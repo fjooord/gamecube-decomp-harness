@@ -42,7 +42,7 @@ bun run smoke
 The harness needs the codecaine/core checkout beside it, at
 `../../codecaine/core` (the `~/workspace/codebases` layout), with its members
 cloned. `make install` installs Core, then runs `bun install` here. The root
-`postinstall` (`scripts/link-core.sh`) links the Core packages the apps import
+`postinstall` (`apps/server/scripts/link-core.sh`) links the Core packages the apps import
 (`@codecaine-ai/agent-kernel`, `-db`, `-protocol`, `-viewer-core`,
 `-viewer-shell`, `-viewer-ui` and `@codecaine-ai/prompt-kit`) into
 `node_modules/@codecaine-ai/`, from Core's own install. No `bun link`
@@ -132,9 +132,9 @@ the standards aligned is in [runbooks/source-fidelity-audit.md](runbooks/source-
 | --- | --- |
 | `apps/frontend/` | React/Vite dashboard frontend. |
 | `apps/server/` | Bun API/static server plus server-owned jobs, process controls, run orchestration, validation, handoff, agents, tools, knowledge, game registry, platform helpers, smoke tests, and fixtures. |
-| `../../codecaine/core/agent-kernel/` | Live Core peer: `@codecaine-ai/agent-kernel`, `-db` and `-protocol`, linked by `scripts/link-core.sh`. |
-| `../../codecaine/core/trace-viewer/` | Live Core peer: `@codecaine-ai/agent-kernel-viewer-core`, `-viewer-shell` and `-viewer-ui`, linked by `scripts/link-core.sh`. |
-| `../../codecaine/core/prompt-kit/` | Live Core peer: `@codecaine-ai/prompt-kit`, linked by `scripts/link-core.sh`. |
+| `../../codecaine/core/agent-kernel/` | Live Core peer: `@codecaine-ai/agent-kernel`, `-db` and `-protocol`, linked by `apps/server/scripts/link-core.sh`. |
+| `../../codecaine/core/trace-viewer/` | Live Core peer: `@codecaine-ai/agent-kernel-viewer-core`, `-viewer-shell` and `-viewer-ui`, linked by `apps/server/scripts/link-core.sh`. |
+| `../../codecaine/core/prompt-kit/` | Live Core peer: `@codecaine-ai/prompt-kit`, linked by `apps/server/scripts/link-core.sh`. |
 | `../../codecaine/core/docs-system/` | Live Core peer whose docs CLI audits, checks links, and serves this repository's docs. |
 | `games/` | Grouped per-game configuration, workspaces, knowledge, and runtime records. |
 | `runtime/state/` | Shared-service state; game-owned state remains under each game. |

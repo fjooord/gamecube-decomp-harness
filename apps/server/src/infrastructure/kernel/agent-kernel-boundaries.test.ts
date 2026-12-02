@@ -167,7 +167,7 @@ function collectBoundaryFailures(): string[] {
   const chosenRealRoot = existsSync(chosenKernelRoot) ? realpathSync(chosenKernelRoot) : "";
   for (const [packageName, memberRoot] of Object.entries(expectedKernelPackages)) {
     const installed = join(repoRoot, "node_modules", packageName);
-    assert(entryExists(installed), `node_modules/${packageName} must be installed (scripts/link-core.sh)`);
+    assert(entryExists(installed), `node_modules/${packageName} must be installed (apps/server/scripts/link-core.sh)`);
     if (!entryExists(installed) || !existsSync(memberRoot)) continue;
     assert(lstatSync(installed).isSymbolicLink(), `node_modules/${packageName} must be a symlink`);
     assert(
@@ -213,11 +213,11 @@ function collectBoundaryFailures(): string[] {
     for (const [packageName, spec] of Object.entries(dependencies)) {
       assert(
         !packageName.startsWith("@codecaine-ai/"),
-        `${manifestPath} must not declare ${packageName} (${spec}); scripts/link-core.sh links it from codecaine/core`,
+        `${manifestPath} must not declare ${packageName} (${spec}); apps/server/scripts/link-core.sh links it from codecaine/core`,
       );
     }
   }
-  assert(rootPackage.scripts?.postinstall === "sh scripts/link-core.sh", "the root postinstall must run scripts/link-core.sh");
+  assert(rootPackage.scripts?.postinstall === "sh apps/server/scripts/link-core.sh", "the root postinstall must run apps/server/scripts/link-core.sh");
 
   const harnessNeedles = ["@decomp-orchestrator/", "gamecube-decomp-harness", "apps/frontend", "apps/server"];
   for (const file of [chosenKernelRoot, chosenViewerRoot].flatMap((root) => walkSourceFiles(join(root, "packages")))) {

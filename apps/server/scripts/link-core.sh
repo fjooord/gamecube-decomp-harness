@@ -13,7 +13,7 @@
 # first from Core's lockfile.
 set -eu
 
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 CORE="$ROOT/../../codecaine/core"
 PACKAGES="agent-kernel agent-kernel-db agent-kernel-protocol agent-kernel-viewer-core agent-kernel-viewer-shell agent-kernel-viewer-ui prompt-kit"
 
