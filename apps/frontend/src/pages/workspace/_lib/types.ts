@@ -1,7 +1,7 @@
 import type { AppRoute, HarnessDetail, HarnessSubPage } from "@/routing";
 import type { Dashboard, FormState, JsonObject, RunDetails, UiConfig } from "@/lib/format";
 import type { GrainSettings, GrainSettingsPatch } from "@/lib/styleSettings";
-import type { ImprovedMode, WorkMode } from "@/pages/workspace/harness/subphases/run/components/work-tables";
+import type { ImprovedMode, WorkMode } from "@/pages/workspace/harness/subphases/run/components/work-tables/_lib/types";
 import type { processView } from "@/lib/processView";
 
 export type DashboardAction =

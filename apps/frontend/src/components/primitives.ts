@@ -1,20 +1,16 @@
-// generated from src/components/primitives.tsx@b67068fdb9c4de90c3c16183837b9d1fe479d1d38466684032d0c1084cadbb90
-// Rules V-VIEW, V-ATTR, V-EVENT, V-CHILD and V-LIST. Do not edit: fix the rule instead.
-
+/**
+ * The app's shared controls and panels as view functions. Each takes the
+ * caller's h, so a handler option returns the caller's message.
+ */
 import type { View } from "@effect/ui"
 import type { Html } from "@effect/ui/html"
 import type { JsonObject } from "@/lib/format"
 import { unverifiedMatch } from "@/lib/verification"
 
-// TODO(port:V-ATTR) Button: a spread of props onto <button>
-// TODO(port:V-ATTR) Field: a spread of props onto <input>
-// TODO(port:V-ATTR) SelectField: a spread of props onto <select>
-// TODO(port:V-ATTR) CheckboxField: a spread of props onto <input>
-
 // A React child as an Effect UI child: a number is text, a boolean renders nothing, and nested lists are flattened.
 type ViewFlat<T> = T extends ReadonlyArray<infer U> ? ViewFlat<U> : T
 type ViewChild<T> = T extends number ? string : T extends boolean ? undefined : T extends ReadonlyArray<infer U> ? Array<ViewFlat<ViewChild<U>>> : T
-const viewChild = <T>(value: T): ViewChild<T> =>
+export const viewChild = <T>(value: T): ViewChild<T> =>
   (Array.isArray(value)
     ? value.flat(Infinity).map(viewChild)
     : typeof value === "number"
@@ -24,11 +20,138 @@ const viewChild = <T>(value: T): ViewChild<T> =>
     : value) as ViewChild<T>
 
 // A React attribute value: null, undefined and booleans leave the attribute out.
-const viewAttr = (value: unknown): string | undefined =>
+export const viewAttr = (value: unknown): string | undefined =>
   value === null || value === undefined || typeof value === "boolean" ? undefined : String(value)
 
 // A React aria-, data- or booleanish value: booleans render as "true" and "false".
-const viewAria = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : String(value))
+export const viewAria = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : String(value))
+
+export type ButtonTone = "default" | "primary" | "warning" | "danger"
+
+const buttonTone: Record<ButtonTone, string> = {
+  default: "border-line2 bg-raised text-soft hover:border-faint hover:text-fg",
+  primary: "border-up/50 bg-up/10 text-up hover:bg-up/20",
+  warning: "border-warn/50 bg-warn/10 text-warn hover:bg-warn/20",
+  danger: "border-down/50 bg-down/10 text-down hover:bg-down/20",
+}
+
+export interface ButtonOptions<M> {
+  readonly children: View.Input<M>
+  readonly className?: string | undefined
+  readonly icon?: View.Input<M>
+  readonly tone?: ButtonTone | undefined
+  readonly disabled?: boolean | undefined
+  readonly title?: string | undefined
+  readonly type?: "button" | "submit" | undefined
+  readonly ariaLabel?: string | undefined
+  readonly onClick?: M | undefined
+}
+
+/** The React Button: an icon, then the label in a span. */
+export const Button = <M>(h: Html.H<M>, options: ButtonOptions<M>) => {
+  const button = h.button
+    .class(`inline-flex min-h-7 items-center justify-center gap-1.5 border px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] disabled:cursor-not-allowed disabled:opacity-45 ${buttonTone[options.tone ?? "default"]} ${options.className ?? ""}`)
+    .attr("type", options.type)
+    .attr("title", options.title)
+    .attr("aria-label", options.ariaLabel)
+    .disabled(options.disabled ?? false)
+  return (options.onClick === undefined ? button : button.on("click", options.onClick))
+    .children(viewChild(options.icon), h.span.children(viewChild(options.children)))
+}
+
+export interface FieldOptions<M> {
+  readonly label: string
+  readonly className?: string | undefined
+  readonly type?: string | undefined
+  readonly value: string | number
+  readonly min?: number | undefined
+  readonly max?: number | undefined
+  readonly step?: number | undefined
+  readonly placeholder?: string | undefined
+  readonly disabled?: boolean | undefined
+  readonly title?: string | undefined
+  readonly onInput?: ((value: string) => M) | undefined
+}
+
+/** A labelled input: the label text in a span, then the input. */
+export const Field = <M>(h: Html.H<M>, options: FieldOptions<M>) => {
+  const input = h.input
+    .class("mt-1.5 text-[13px] normal-case tracking-normal")
+    .attr("type", options.type)
+    .attr("min", viewAttr(options.min))
+    .attr("max", viewAttr(options.max))
+    .attr("step", viewAttr(options.step))
+    .attr("placeholder", options.placeholder)
+    .attr("title", options.title)
+    .disabled(options.disabled ?? false)
+    .value(String(options.value))
+  const onInput = options.onInput
+  return h.label
+    .class(`mb-3 block text-[10px] uppercase tracking-[0.08em] text-dim ${options.className ?? ""}`)
+    .attr("title", options.title)
+    .children(h.span.children(options.label), onInput === undefined ? input : input.on("input", ({ value }) => onInput(value)))
+}
+
+export type SelectFieldOption = string | number | { readonly label: string; readonly value: string | number }
+
+const selectOptionValue = (option: SelectFieldOption): string | number => (typeof option === "object" ? option.value : option)
+const selectOptionLabel = (option: SelectFieldOption): string | number => (typeof option === "object" ? option.label : option)
+
+export interface SelectFieldOptions<M> {
+  readonly label: string
+  readonly options: ReadonlyArray<SelectFieldOption>
+  readonly value: string | number
+  readonly className?: string | undefined
+  readonly disabled?: boolean | undefined
+  readonly title?: string | undefined
+  readonly onChange?: ((value: string) => M) | undefined
+}
+
+/** A labelled select: the label text in a span, then the select with one option per choice. */
+export const SelectField = <M>(h: Html.H<M>, options: SelectFieldOptions<M>) => {
+  const select = h.select
+    .class("mt-1.5 text-[13px] normal-case tracking-normal")
+    .attr("title", options.title)
+    .disabled(options.disabled ?? false)
+    .value(String(options.value))
+  const onChange = options.onChange
+  return h.label
+    .class(`mb-3 block text-[10px] uppercase tracking-[0.08em] text-dim ${options.className ?? ""}`)
+    .attr("title", options.title)
+    .children(
+      h.span.children(options.label),
+      (onChange === undefined ? select : select.on("change", ({ value }) => onChange(value))).children(
+        options.options.map((option) =>
+          h.option
+            .key(String(selectOptionValue(option)))
+            .attr("value", String(selectOptionValue(option)))
+            .children(String(selectOptionLabel(option))),
+        ),
+      ),
+    )
+}
+
+export interface CheckboxFieldOptions<M> {
+  readonly label: string
+  readonly checked: boolean
+  readonly disabled?: boolean | undefined
+  readonly title?: string | undefined
+  readonly onChange?: ((checked: boolean) => M) | undefined
+}
+
+/** A checkbox, then its label text in a span, inside one label. */
+export const CheckboxField = <M>(h: Html.H<M>, options: CheckboxFieldOptions<M>) => {
+  const input = h.input
+    .class("min-h-4 w-4")
+    .attr("type", "checkbox")
+    .disabled(options.disabled ?? false)
+    .checked(options.checked)
+  const onChange = options.onChange
+  return h.label
+    .class("mt-2 flex items-center gap-2.5 text-xs text-dim")
+    .attr("title", options.title)
+    .children(onChange === undefined ? input : input.on("change", ({ checked }) => onChange(checked)), h.span.children(options.label))
+}
 
 export const UNVERIFIED_TONE = "text-[color:var(--ds-color-status-warning-text,var(--color-status-warning))]";
 

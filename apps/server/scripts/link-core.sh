@@ -34,3 +34,13 @@ for name in $PACKAGES; do
   fi
   ln -sfn "../../../../codecaine/core/node_modules/@codecaine-ai/$name" "$ROOT/node_modules/@codecaine-ai/$name"
 done
+
+# The frontend renders the Core viewers, which are Effect UI components. It
+# takes @effect/ui from Core too, so the app and the viewers share one copy
+# (Core installs it from the pinned tarball in its mirror).
+if [ ! -e "$CORE/node_modules/@effect/ui/package.json" ]; then
+  echo "link-core: codecaine/core does not provide @effect/ui. Run bun run mirror in the Core members, then install Core." >&2
+  exit 1
+fi
+mkdir -p "$ROOT/node_modules/@effect"
+ln -sfn "../../../../codecaine/core/node_modules/@effect/ui" "$ROOT/node_modules/@effect/ui"
