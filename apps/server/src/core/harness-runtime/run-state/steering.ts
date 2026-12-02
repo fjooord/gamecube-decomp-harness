@@ -19,7 +19,7 @@ import { Schema } from "effect"
 export const SteeringObservationMode = Schema.Literals(["shadow", "enforce"])
 export type SteeringObservationMode = typeof SteeringObservationMode.Type
 
-// TODO(port:S-STRUCT) SteeringObservationInput stays a TypeScript type: it uses the imported type SteeringProbe.
+// SteeringObservationInput stays a TypeScript type: it uses the imported type SteeringProbe.
 export interface SteeringObservationInput {
   gameId: string;
   unit: string;
@@ -48,7 +48,7 @@ export const SteeringBackfillInput = Schema.Struct({
 })
 export type SteeringBackfillInput = typeof SteeringBackfillInput.Type
 
-// TODO(port:S-STRUCT) SteeringBackfillRecord stays a TypeScript type: it extends the generic type `Required<Omit<SteeringBackfillInput, "report">>`.
+// SteeringBackfillRecord stays a TypeScript type: it extends the generic type `Required<Omit<SteeringBackfillInput, "report">>`.
 export interface SteeringBackfillRecord extends Required<Omit<SteeringBackfillInput, "report">> {
   report: Record<string, unknown>;
   recordedAt: string;
@@ -160,7 +160,7 @@ export function latestSteeringProbe(
   return typeof probe.function === "string" && typeof probe.unit === "string" ? probe as SteeringProbe : null;
 }
 
-// TODO(port:S-STRUCT) SteeringObservationRecord stays a TypeScript type: it extends the generic type `Omit<SteeringObservationInput, "probe" | "scores" | "mode">`.
+// SteeringObservationRecord stays a TypeScript type: it extends the generic type `Omit<SteeringObservationInput, "probe" | "scores" | "mode">`.
 export interface SteeringObservationRecord extends Omit<SteeringObservationInput, "probe" | "scores" | "mode"> {
   id: number;
   mode: string;
@@ -351,7 +351,7 @@ export type SteeringRollbackInput = typeof SteeringRollbackInput.Type
 export const SteeringRollbackStatus = Schema.Literals(["rewritten", "rebuild_failed", "recheck_failed", "recheck_not_pass", "reverified"])
 export type SteeringRollbackStatus = typeof SteeringRollbackStatus.Type
 
-// TODO(port:S-STRUCT) SteeringRollbackRecord stays a TypeScript type: it extends the generic type `Omit<SteeringRollbackInput, "baseRev">`.
+// SteeringRollbackRecord stays a TypeScript type: it extends the generic type `Omit<SteeringRollbackInput, "baseRev">`.
 export interface SteeringRollbackRecord extends Omit<SteeringRollbackInput, "baseRev"> {
   id: number;
   baseRev: string | null;

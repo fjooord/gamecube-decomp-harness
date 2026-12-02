@@ -30,7 +30,7 @@ export const StackOnlyFunctionRecord = Schema.Struct({
 })
 export type StackOnlyFunctionRecord = typeof StackOnlyFunctionRecord.Type
 
-// TODO(port:S-STRUCT) StackOnlyFunctionInput stays a TypeScript type: it intersects `Omit<StackOnlyFunctionRecord, "recordedAt" | "runId" | "evidence" | "frameCompiled" | "frameTarget">`, which is not a struct of this file.
+// StackOnlyFunctionInput stays a TypeScript type: it intersects `Omit<StackOnlyFunctionRecord, "recordedAt" | "runId" | "evidence" | "frameCompiled" | "frameTarget">`, which is not a struct of this file.
 export type StackOnlyFunctionInput = Omit<StackOnlyFunctionRecord, "recordedAt" | "runId" | "evidence" | "frameCompiled" | "frameTarget"> & {
   runId?: string | null;
   evidence?: Record<string, unknown>;

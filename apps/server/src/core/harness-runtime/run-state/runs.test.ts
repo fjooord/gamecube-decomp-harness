@@ -44,7 +44,7 @@ function readyRun(store: StateStore, graphDbPath?: string) {
     "matched_code_percent",
     100,
     4,
-    { gameId: "melee", graphDbPath },
+    { gameId: "melee", ...(graphDbPath === undefined ? {} : { graphDbPath }) },
     {
       baseRevision: "base-abc",
       configurationSnapshot: { desired_workers: 4, nested: { beta: 2, alpha: 1 } },
@@ -105,7 +105,7 @@ describe("run state contract", () => {
 
     expect(ready).toMatchObject({ status: "ready", revision: 1, inputs: { base_revision: "base-abc" } });
     expect(creationEvents.map((event) => event.eventType)).toEqual(["run.drafted", "run.readied"]);
-    expect(ready.causedByEventId).toBe(creationEvents[1]?.eventId);
+    expect<string | null | undefined>(ready.causedByEventId).toBe(creationEvents[1]?.eventId);
     expect(creationEvents[1]?.causationId).toBe(creationEvents[0]?.eventId);
     expect(creationEvents[0]?.correlationId).toBe(ready.id);
     expect(creationEvents[1]?.correlationId).toBe(ready.id);
@@ -129,7 +129,7 @@ describe("run state contract", () => {
       from_status: "ready",
       to_status: "active",
     });
-    expect(active.causedByEventId).toBe(acceptedEvents[2]?.eventId);
+    expect<string | null | undefined>(active.causedByEventId).toBe(acceptedEvents[2]?.eventId);
 
     expect(() =>
       transitionRun(store, ready.id, {

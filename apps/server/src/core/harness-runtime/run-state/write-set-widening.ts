@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { WriteSetWideningMode } from "@server/core/game-registry/runtime-options.js";
 import { verifyClaimToken } from "@server/core/job-queue/kernel.js";
-import { immediateTransaction, now, withBusyRetry, type StateStore } from "@server/core/orchestrator-state";
+import { immediateTransactionEffect, now, nowEffect, withBusyRetry, withBusyRetryEffect, type StateStore } from "@server/core/orchestrator-state";
 import {
   normalizeWriteSetEntries,
-  widenClaimWriteSet,
+  widenClaimWriteSetEffect,
+  type WorkerStateError,
   type WorkerWriteAuthority,
 } from "./worker-state.js";
 import {
@@ -14,7 +15,13 @@ import {
   type WriteSetCategory,
   type WriteSetEntry,
 } from "./write-set-categories.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
+
+/** A widening write was refused: its row, decision or claim does not match. */
+export class WriteSetWideningError extends Data.TaggedError("WriteSetWideningError")<{ readonly message: string }> {}
+
+const wideningError = (message: string) => new WriteSetWideningError({ message });
 
 type WidenableCategory = WideningRequest["category"];
 
@@ -32,7 +39,7 @@ export type HeaderReadinessVerdict = typeof HeaderReadinessVerdict.Type
 /** Resolves header readiness for paths; only supplied while the game's ordering is active. */
 export type HeaderReadinessResolver = (headerPaths: string[]) => Promise<Map<string, HeaderReadinessVerdict>>;
 
-// TODO(port:S-STRUCT) HeaderReadinessCheck stays a TypeScript type: it uses the generic type `ReadonlyMap<string, HeaderReadinessVerdict>`.
+// HeaderReadinessCheck stays a TypeScript type: it uses the generic type `ReadonlyMap<string, HeaderReadinessVerdict>`.
 /**
  * Header readiness for one widening request, with the ordering mode:
  * `enforce` denies a not-ready/unresolved header; `shadow` approves exactly
@@ -45,19 +52,20 @@ export interface HeaderReadinessCheck {
 
 const READINESS_DENIAL_PREFIX = "Widening denied: order-and-scope readiness:";
 
-// TODO(port:S-STRUCT) DecideWideningInput stays a TypeScript type: it uses the imported type WideningRequest.
+// DecideWideningInput stays a TypeScript type: it uses the imported type WideningRequest.
 export interface DecideWideningInput {
   request: WideningRequest;
   sourcePath: string;
   wideningId: string;
   allowOwningHeader: boolean;
-  headerDeclaresEvidenceSymbol?: boolean;
+  /** Undefined when the caller could not tell. */
+  headerDeclaresEvidenceSymbol?: boolean | undefined;
 }
 
 export const WriteSetWideningStatus = Schema.Literals(["requested", "approved", "denied", "routed_cross_module", "validated", "validation_failed", "reverted"])
 export type WriteSetWideningStatus = typeof WriteSetWideningStatus.Type
 
-// TODO(port:S-STRUCT) WriteSetWideningRecord stays a TypeScript type: it uses WidenableCategory, which stays a TypeScript type.
+// WriteSetWideningRecord stays a TypeScript type: it uses WidenableCategory, which stays a TypeScript type.
 export interface WriteSetWideningRecord {
   id: string;
   runId: string;
@@ -80,7 +88,7 @@ export interface WriteSetWideningRecord {
   validatedAt: string | null;
 }
 
-// TODO(port:S-STRUCT) CreateWriteSetWideningInput stays a TypeScript type: it uses the imported type WideningRequest.
+// CreateWriteSetWideningInput stays a TypeScript type: it uses the imported type WideningRequest.
 export interface CreateWriteSetWideningInput {
   id?: string;
   runId: string;
@@ -105,7 +113,7 @@ export const RequestWriteSetWideningDeniedPath = Schema.Struct({
 })
 export type RequestWriteSetWideningDeniedPath = typeof RequestWriteSetWideningDeniedPath.Type
 
-// TODO(port:S-STRUCT) RequestWriteSetWideningResult stays a TypeScript type: it uses the imported type WriteSetWideningMode.
+// RequestWriteSetWideningResult stays a TypeScript type: it uses the imported type WriteSetWideningMode.
 export interface RequestWriteSetWideningResult {
   approved_paths: string[];
   denied: RequestWriteSetWideningDeniedPath[];
@@ -128,7 +136,7 @@ export const BuildInSessionWideningRequestsInput = Schema.Struct({
 })
 export type BuildInSessionWideningRequestsInput = typeof BuildInSessionWideningRequestsInput.Type
 
-// TODO(port:S-STRUCT) InSessionWideningRequestDraft stays a TypeScript type: it uses the imported type WriteSetCategory.
+// InSessionWideningRequestDraft stays a TypeScript type: it uses the imported type WriteSetCategory.
 export interface InSessionWideningRequestDraft {
   path: string;
   category: WriteSetCategory;
@@ -136,7 +144,7 @@ export interface InSessionWideningRequestDraft {
   denied: RequestWriteSetWideningDeniedPath | null;
 }
 
-// TODO(port:S-STRUCT) ExecuteWriteSetWideningRequestInput stays a TypeScript type: it uses the imported type StateStore.
+// ExecuteWriteSetWideningRequestInput stays a TypeScript type: it uses the imported type StateStore.
 export interface ExecuteWriteSetWideningRequestInput {
   store: StateStore;
   runId: string;
@@ -148,7 +156,8 @@ export interface ExecuteWriteSetWideningRequestInput {
   sourcePath: string;
   mode: WriteSetWideningMode;
   authority: WorkerWriteAuthority;
-  headerDeclaresEvidenceSymbol?: boolean;
+  /** Undefined when the caller could not tell. */
+  headerDeclaresEvidenceSymbol?: boolean | undefined;
   wideningId?: string;
   /**
    * Ordering active only: readiness of the requested headers, resolved by the
@@ -158,7 +167,7 @@ export interface ExecuteWriteSetWideningRequestInput {
   headerReadiness?: HeaderReadinessCheck;
 }
 
-// TODO(port:S-STRUCT) ExecuteWriteSetWideningRequestResult stays a TypeScript type: it uses the imported type WideningRequest.
+// ExecuteWriteSetWideningRequestResult stays a TypeScript type: it uses the imported type WideningRequest.
 export interface ExecuteWriteSetWideningRequestResult {
   wideningId: string;
   request: WideningRequest;
@@ -189,13 +198,13 @@ export interface CreateRequestWriteSetWideningHandlerInput {
   onProcessed?: (result: ExecuteWriteSetWideningRequestResult) => void | Promise<void>;
 }
 
-// TODO(port:S-STRUCT) SurfacedOutOfWriteSetChange stays a TypeScript type: it uses the imported type WriteSetCategory.
+// SurfacedOutOfWriteSetChange stays a TypeScript type: it uses the imported type WriteSetCategory.
 export interface SurfacedOutOfWriteSetChange {
   path: string;
   category?: WriteSetCategory;
 }
 
-// TODO(port:S-STRUCT) SurfacedOutOfWriteSetTelemetry stays a TypeScript type: it uses the imported type WriteSetCategory.
+// SurfacedOutOfWriteSetTelemetry stays a TypeScript type: it uses the imported type WriteSetCategory.
 export interface SurfacedOutOfWriteSetTelemetry {
   paths: string[];
   categories?: Record<string, WriteSetCategory>;
@@ -466,10 +475,14 @@ export function draftWideningRequestFromOutOfWriteSet(
   sourcePath: string,
 ): WideningRequest | null {
   const changes: SurfacedOutOfWriteSetChange[] = isSurfacedTelemetryObject(telemetry)
-    ? telemetry.paths.map((path) => ({ path, category: telemetry.categories?.[path] }))
+    ? telemetry.paths.map((path) => {
+        const category = telemetry.categories?.[path];
+        return category === undefined ? { path } : { path, category };
+      })
     : [...telemetry];
   const paths = [...new Set(changes.map((change) => normalizedRepoPath(change.path)).filter(Boolean))];
-  if (paths.length === 0) return null;
+  const [firstPath] = paths;
+  if (firstPath === undefined) return null;
 
   const categories = new Set<WidenableCategory>();
   for (const path of paths) {
@@ -479,8 +492,8 @@ export function draftWideningRequestFromOutOfWriteSet(
     if (categorized === "target-source" || categorized === "other") return null;
     categories.add(categorized);
   }
-  if (categories.size !== 1) return null;
-  const category = [...categories][0];
+  const [category] = [...categories];
+  if (categories.size !== 1 || category === undefined) return null;
 
   return {
     schema_version: "write_set_widening_request_v1",
@@ -492,7 +505,7 @@ export function draftWideningRequestFromOutOfWriteSet(
         symbol: "",
         current: "",
         required: "",
-        expected_owner: paths[0],
+        expected_owner: firstPath,
       },
       objdiff: {
         unit: "",
@@ -544,7 +557,14 @@ function wideningFromRow(row: Record<string, unknown>): WriteSetWideningRecord {
 }
 
 export function createWriteSetWidening(store: StateStore, input: CreateWriteSetWideningInput): WriteSetWideningRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(createWriteSetWideningEffect(store, input));
+}
+
+export const createWriteSetWideningEffect = (
+  store: StateStore,
+  input: CreateWriteSetWideningInput,
+): Effect.Effect<WriteSetWideningRecord, Rejected> =>
+  immediateTransactionEffect(store.db, fromSync(() => {
     const id = input.id ?? randomUUID();
     store.db
       .query(
@@ -572,8 +592,7 @@ export function createWriteSetWidening(store: StateStore, input: CreateWriteSetW
       );
     const row = store.db.query("SELECT * FROM write_set_widenings WHERE id = ?").get(id) as Record<string, unknown>;
     return wideningFromRow(row);
-  });
-}
+  }));
 
 export function getWriteSetWidening(store: StateStore, id: string): WriteSetWideningRecord | null {
   const row = withBusyRetry(
@@ -597,10 +616,19 @@ export function recordWriteSetWideningDecision(
   id: string,
   decision: WideningDecision,
 ): WriteSetWideningRecord {
-  if (decision.wideningId !== id) throw new Error(`Widening decision id ${decision.wideningId} does not match row ${id}`);
-  return immediateTransaction(store.db, () => {
-    const decidedAt = now();
-    const result = store.db
+  return runSync(recordWriteSetWideningDecisionEffect(store, id, decision));
+}
+
+export const recordWriteSetWideningDecisionEffect = (
+  store: StateStore,
+  id: string,
+  decision: WideningDecision,
+): Effect.Effect<WriteSetWideningRecord, WriteSetWideningError | Rejected> =>
+  Effect.gen(function* () {
+  if (decision.wideningId !== id) return yield* wideningError(`Widening decision id ${decision.wideningId} does not match row ${id}`);
+  return yield* immediateTransactionEffect(store.db, Effect.gen(function* () {
+    const decidedAt = yield* nowEffect;
+    const result = yield* fromSync(() => store.db
       .query(
         `
           UPDATE write_set_widenings
@@ -617,12 +645,11 @@ export function recordWriteSetWideningDecision(
         decision.validationTier,
         decidedAt,
         id,
-      );
-    if (result.changes !== 1) throw new Error(`Unknown write-set widening ${id}`);
-    const row = store.db.query("SELECT * FROM write_set_widenings WHERE id = ?").get(id) as Record<string, unknown>;
-    return wideningFromRow(row);
+      ));
+    if (result.changes !== 1) return yield* wideningError(`Unknown write-set widening ${id}`);
+    return yield* fromSync(() => wideningFromRow(store.db.query("SELECT * FROM write_set_widenings WHERE id = ?").get(id) as Record<string, unknown>));
+  }));
   });
-}
 
 export function recordWriteSetWideningValidation(
   store: StateStore,
@@ -632,8 +659,20 @@ export function recordWriteSetWideningValidation(
     evidence?: Record<string, unknown>;
   },
 ): WriteSetWideningRecord {
-  return immediateTransaction(store.db, () => {
-    const result = store.db
+  return runSync(recordWriteSetWideningValidationEffect(store, id, input));
+}
+
+export const recordWriteSetWideningValidationEffect = (
+  store: StateStore,
+  id: string,
+  input: {
+    status: "validated" | "validation_failed" | "reverted";
+    evidence?: Record<string, unknown>;
+  },
+): Effect.Effect<WriteSetWideningRecord, WriteSetWideningError | Rejected> =>
+  immediateTransactionEffect(store.db, Effect.gen(function* () {
+    const validatedAt = yield* nowEffect;
+    const result = yield* fromSync(() => store.db
       .query(
         `
           UPDATE write_set_widenings
@@ -641,12 +680,10 @@ export function recordWriteSetWideningValidation(
           WHERE id = ?
         `,
       )
-      .run(input.status, JSON.stringify(input.evidence ?? {}), now(), id);
-    if (result.changes !== 1) throw new Error(`Unknown write-set widening ${id}`);
-    const row = store.db.query("SELECT * FROM write_set_widenings WHERE id = ?").get(id) as Record<string, unknown>;
-    return wideningFromRow(row);
-  });
-}
+      .run(input.status, JSON.stringify(input.evidence ?? {}), validatedAt, id));
+    if (result.changes !== 1) return yield* wideningError(`Unknown write-set widening ${id}`);
+    return yield* fromSync(() => wideningFromRow(store.db.query("SELECT * FROM write_set_widenings WHERE id = ?").get(id) as Record<string, unknown>));
+  }));
 
 function requestsMatch(record: WriteSetWideningRecord, request: WideningRequest): boolean {
   return (
@@ -677,16 +714,20 @@ function recordedDecision(record: WriteSetWideningRecord): WideningDecision | nu
   };
 }
 
-function currentWriteSet(store: StateStore, claimId: string): { writeSet: string[]; entries: WriteSetEntry[] } {
-  const row = withBusyRetry(
-    () => store.db
-      .query("SELECT write_set_json, write_set_entries_json FROM target_claims WHERE id = ? AND status = 'active'")
-      .get(claimId) as Record<string, unknown> | undefined,
-  );
-  if (!row) throw new Error(`Active target claim not found: ${claimId}`);
-  const entries = normalizeWriteSetEntries(row.write_set_entries_json, row.write_set_json);
-  return { writeSet: entries.map((entry) => entry.path), entries };
-}
+const currentWriteSet = (
+  store: StateStore,
+  claimId: string,
+): Effect.Effect<{ writeSet: string[]; entries: WriteSetEntry[] }, WriteSetWideningError | Rejected> =>
+  Effect.gen(function* () {
+    const row = yield* withBusyRetryEffect(fromSync(
+      () => store.db
+        .query("SELECT write_set_json, write_set_entries_json FROM target_claims WHERE id = ? AND status = 'active'")
+        .get(claimId) as Record<string, unknown> | null,
+    ));
+    if (!row) return yield* wideningError(`Active target claim not found: ${claimId}`);
+    const entries = normalizeWriteSetEntries(row.write_set_entries_json, row.write_set_json);
+    return { writeSet: entries.map((entry) => entry.path), entries };
+  });
 
 export function shouldApplyWideningDecision(
   mode: WriteSetWideningMode,
@@ -738,126 +779,137 @@ export function applyHeaderReadiness(
 export function executeWriteSetWidening(
   input: ExecuteWriteSetWideningRequestInput,
 ): ExecuteWriteSetWideningRequestResult {
-  if (!("host" in input.authority)) verifyClaimToken(input.store, input.authority);
-
-  const normalizedRequest: WideningRequest = {
-    ...input.request,
-    paths: [...new Set(input.request.paths.map(normalizedRepoPath))],
-    evidence: {
-      ...input.request.evidence,
-      mismatched_declaration: {
-        ...input.request.evidence.mismatched_declaration,
-        expected_owner: normalizedRepoPath(input.request.evidence.mismatched_declaration.expected_owner),
-      },
-    },
-  };
-  const prior = writeSetWideningsForClaim(input.store, input.targetClaimId).find((record) =>
-    requestsMatch(record, normalizedRequest),
-  );
-  const wideningId = prior?.id ?? input.wideningId ?? randomUUID();
-  if (!prior) {
-    createWriteSetWidening(input.store, {
-      id: wideningId,
-      runId: input.runId,
-      epochId: input.epochId,
-      targetClaimId: input.targetClaimId,
-      workerStateId: input.workerStateId,
-      attemptIndex: input.attemptIndex,
-      request: normalizedRequest,
-    });
-  }
-
-  const recorded = prior ? recordedDecision(prior) : null;
-  // A readiness denial depends on the revision, so it is decided again.
-  let decision = recorded && !isReadinessDenial(recorded) ? recorded : null;
-  if (!decision) {
-    decision = decideWidening({
-      request: normalizedRequest,
-      sourcePath: input.sourcePath,
-      wideningId,
-      allowOwningHeader: input.mode === "shadow" || input.mode === "header",
-      headerDeclaresEvidenceSymbol: input.headerDeclaresEvidenceSymbol,
-    });
-  }
-  // Cached approvals are re-checked against readiness as well as fresh ones.
-  decision = applyHeaderReadiness(decision, input.headerReadiness);
-  if (!recorded || recorded.status !== decision.status || recorded.reason !== decision.reason) {
-    recordWriteSetWideningDecision(input.store, wideningId, decision);
-  }
-
-  const before = currentWriteSet(input.store, input.targetClaimId);
-  const apply = shouldApplyWideningDecision(input.mode, decision);
-  const newPaths = apply
-    ? decision.approvedPaths.filter((path) => !before.writeSet.includes(path))
-    : [];
-  const after = newPaths.length > 0
-    ? widenClaimWriteSet(
-        input.store,
-        input.targetClaimId,
-        newPaths.map((path) => ({
-          path,
-          category: normalizedRequest.category,
-          rung: normalizedRequest.rung,
-          addedBy: "widening" as const,
-          wideningId,
-        })),
-        input.authority,
-      )
-    : before;
-
-  return {
-    wideningId,
-    request: normalizedRequest,
-    decision,
-    applied: apply,
-    idempotent: Boolean(prior),
-    newPaths,
-    writeSetAfter: after.writeSet,
-    entriesAfter: after.entries,
-  };
+  return runSync(executeWriteSetWideningEffect(input));
 }
+
+export const executeWriteSetWideningEffect = (
+  input: ExecuteWriteSetWideningRequestInput,
+): Effect.Effect<ExecuteWriteSetWideningRequestResult, WriteSetWideningError | WorkerStateError | Rejected> =>
+  Effect.gen(function* () {
+    const authority = input.authority;
+    if (!("host" in authority)) yield* fromSync(() => verifyClaimToken(input.store, authority));
+
+    const normalizedRequest: WideningRequest = {
+      ...input.request,
+      paths: [...new Set(input.request.paths.map(normalizedRepoPath))],
+      evidence: {
+        ...input.request.evidence,
+        mismatched_declaration: {
+          ...input.request.evidence.mismatched_declaration,
+          expected_owner: normalizedRepoPath(input.request.evidence.mismatched_declaration.expected_owner),
+        },
+      },
+    };
+    const prior = (yield* fromSync(() => writeSetWideningsForClaim(input.store, input.targetClaimId))).find((record) =>
+      requestsMatch(record, normalizedRequest),
+    );
+    const wideningId = prior?.id ?? input.wideningId ?? randomUUID();
+    if (!prior) {
+      yield* createWriteSetWideningEffect(input.store, {
+        id: wideningId,
+        runId: input.runId,
+        epochId: input.epochId,
+        targetClaimId: input.targetClaimId,
+        workerStateId: input.workerStateId,
+        attemptIndex: input.attemptIndex,
+        request: normalizedRequest,
+      });
+    }
+
+    const recorded = prior ? recordedDecision(prior) : null;
+    // A readiness denial depends on the revision, so it is decided again.
+    let decision = recorded && !isReadinessDenial(recorded) ? recorded : null;
+    if (!decision) {
+      decision = decideWidening({
+        request: normalizedRequest,
+        sourcePath: input.sourcePath,
+        wideningId,
+        allowOwningHeader: input.mode === "shadow" || input.mode === "header",
+        headerDeclaresEvidenceSymbol: input.headerDeclaresEvidenceSymbol,
+      });
+    }
+    // Cached approvals are re-checked against readiness as well as fresh ones.
+    decision = applyHeaderReadiness(decision, input.headerReadiness);
+    if (!recorded || recorded.status !== decision.status || recorded.reason !== decision.reason) {
+      yield* recordWriteSetWideningDecisionEffect(input.store, wideningId, decision);
+    }
+
+    const before = yield* currentWriteSet(input.store, input.targetClaimId);
+    const apply = shouldApplyWideningDecision(input.mode, decision);
+    const newPaths = apply
+      ? decision.approvedPaths.filter((path) => !before.writeSet.includes(path))
+      : [];
+    const after = newPaths.length > 0
+      ? yield* widenClaimWriteSetEffect(
+          input.store,
+          input.targetClaimId,
+          newPaths.map((path) => ({
+            path,
+            category: normalizedRequest.category,
+            rung: normalizedRequest.rung,
+            addedBy: "widening" as const,
+            wideningId,
+          })),
+          input.authority,
+        )
+      : before;
+
+    const result: ExecuteWriteSetWideningRequestResult = {
+      wideningId,
+      request: normalizedRequest,
+      decision,
+      applied: apply,
+      idempotent: Boolean(prior),
+      newPaths,
+      writeSetAfter: after.writeSet,
+      entriesAfter: after.entries,
+    };
+    return result;
+  });
 
 export const executeWriteSetWideningRequest = executeWriteSetWidening;
 
 export function createRequestWriteSetWideningHandler(
   context: CreateRequestWriteSetWideningHandlerInput,
 ): RequestWriteSetWideningHandler {
-  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
-  return async (input) => {
+  return (input) => runPromise(Effect.gen(function* () {
     const drafts = buildInSessionWideningRequests({
       ...input,
       sourcePath: context.sourcePath,
       symbol: context.symbol,
       unit: context.unit,
-      scoreWithout: context.scoreWithout,
+      ...(context.scoreWithout === undefined ? {} : { scoreWithout: context.scoreWithout }),
     });
     const approvedPaths: string[] = [];
     const denied: RequestWriteSetWideningDeniedPath[] = [];
     let applied = false;
-    let writeSetAfter = currentWriteSet(context.store, context.targetClaimId).writeSet;
+    let writeSetAfter = (yield* currentWriteSet(context.store, context.targetClaimId)).writeSet;
 
     for (const draft of drafts) {
-      if (!draft.request) {
+      const request = draft.request;
+      if (!request) {
         if (draft.denied) denied.push(draft.denied);
         continue;
       }
-      const result = executeWriteSetWidening({
+      const headerDeclaresEvidenceSymbol = yield* fromPromise(() => context.headerDeclaresEvidenceSymbol?.(request));
+      const headerReadiness = context.headerReadiness;
+      const result = yield* executeWriteSetWideningEffect({
         store: context.store,
         runId: context.runId,
         epochId: context.epochId,
         targetClaimId: context.targetClaimId,
         workerStateId: context.workerStateId,
         attemptIndex: context.attemptIndex,
-        request: draft.request,
+        request,
         sourcePath: context.sourcePath,
         mode: context.mode,
         authority: context.authority,
-        headerDeclaresEvidenceSymbol: await context.headerDeclaresEvidenceSymbol?.(draft.request),
-        ...(context.headerReadiness && draft.request.rung === 3
+        headerDeclaresEvidenceSymbol,
+        ...(headerReadiness && request.rung === 3
           ? {
               headerReadiness: {
-                mode: context.headerReadiness.mode,
-                verdicts: await context.headerReadiness.resolve(draft.request.paths.map(normalizedRepoPath)),
+                mode: headerReadiness.mode,
+                verdicts: yield* fromPromise(() => headerReadiness.resolve(request.paths.map(normalizedRepoPath))),
               },
             }
           : {}),
@@ -876,7 +928,7 @@ export function createRequestWriteSetWideningHandler(
           ),
         });
       }
-      await context.onProcessed?.(result);
+      yield* fromPromise(() => context.onProcessed?.(result));
     }
 
     const response: RequestWriteSetWideningResult = {
@@ -894,5 +946,5 @@ export function createRequestWriteSetWideningHandler(
       response.message = "Write-set widening mode is off, so decisions were not applied to the claim write set.";
     }
     return response;
-  };
+  }));
 }

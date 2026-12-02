@@ -31,6 +31,8 @@ function withBoard(run: (root: string, store: ReturnType<typeof openState>) => v
 }
 
 const OPTIONS = { reportPath: "build/GMSJ01/report.json" };
+const boardOptions = (stackOnly: ReturnType<typeof stackOnlyIndexForGame>) =>
+  stackOnly === undefined ? OPTIONS : { ...OPTIONS, stackOnly };
 const record = (store: ReturnType<typeof openState>, symbol: string, fuzzy: number) =>
   recordStackOnlyFunction(store, { gameId: "sms", unit: "mario/M3DUtil/MActor", symbol, fuzzy, source: "backfill" });
 
@@ -41,9 +43,9 @@ describe("stack-only functions on the board", () => {
       record(store, "edited", 88); // recorded before a later source change moved it to 91
       const stackOnly = stackOnlyIndexForGame(store, { gameId: "sms", stackFramePolicy: "stop_at_frame" });
 
-      const symbols = loadBoardSnapshot(root, { ...OPTIONS, stackOnly }).candidates.map((c) => c.symbol);
+      const symbols = loadBoardSnapshot(root, boardOptions(stackOnly)).candidates.map((c) => c.symbol);
       expect(symbols).toEqual(["edited", "open"]);
-      expect([...loadStackOnlyTargetKeys(root, { ...OPTIONS, stackOnly })]).toEqual(["mario/M3DUtil/MActor::frameOnly"]);
+      expect([...loadStackOnlyTargetKeys(root, boardOptions(stackOnly))]).toEqual(["mario/M3DUtil/MActor::frameOnly"]);
     });
   });
 
@@ -52,7 +54,7 @@ describe("stack-only functions on the board", () => {
       record(store, "frameOnly", 97.5);
       const stackOnly = stackOnlyIndexForGame(store, { gameId: "sms", stackFramePolicy: "match_frame" });
       expect(stackOnly).toBeUndefined();
-      expect(loadBoardSnapshot(root, { ...OPTIONS, stackOnly }).candidates.map((c) => c.symbol)).toEqual(["frameOnly", "edited", "open"]);
+      expect(loadBoardSnapshot(root, boardOptions(stackOnly)).candidates.map((c) => c.symbol)).toEqual(["frameOnly", "edited", "open"]);
     });
   });
 
@@ -68,9 +70,9 @@ describe("stack-only functions on the board", () => {
       expect(isRecordedStackOnly(stackOnly, "mario/M3DUtil/MActor::frameOnly", 97.5)).toBe(true);
       expect(isRecordedStackOnly(stackOnly, "M3DUtil/MActor::frameOnly", 97.5)).toBe(true);
       expect(isRecordedStackOnly(stackOnly, "mario/M3DUtil/MActor::frameOnly", 98)).toBe(false);
-      expect(loadBoardSnapshot(root, { ...OPTIONS, stackOnly }).candidates.map((c) => c.symbol)).toEqual(["open"]);
+      expect(loadBoardSnapshot(root, boardOptions(stackOnly)).candidates.map((c) => c.symbol)).toEqual(["open"]);
       // Settlement keys keep the report's spelling.
-      expect([...loadStackOnlyTargetKeys(root, { ...OPTIONS, stackOnly })].sort()).toEqual(["mario/M3DUtil/MActor::edited", "mario/M3DUtil/MActor::frameOnly"]);
+      expect([...loadStackOnlyTargetKeys(root, boardOptions(stackOnly))].sort()).toEqual(["mario/M3DUtil/MActor::edited", "mario/M3DUtil/MActor::frameOnly"]);
 
       // A clear under the report unit removes the short-unit row.
       clearStackOnlyFunction(store, { gameId: "sms", unit: "mario/M3DUtil/MActor", symbol: "frameOnly" });

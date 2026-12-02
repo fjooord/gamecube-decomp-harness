@@ -1,9 +1,11 @@
 import { resolve } from "node:path";
 import { packageRoot } from "@server/core/knowledge";
 import { editScopePolicyJson, type EditScopeOrderingPolicy } from "@server/core/validation/edit-scope/edit-scope.js";
-import { runCommand, type CommandResult } from "@server/infrastructure/shell";
+import type { CommandResult } from "@server/infrastructure/shell";
+import { runCommandEffect } from "@server/infrastructure/shell/run-command.js";
+import { fromPromise, runPromise, tryCatch } from "@server/core/shared/run";
 import type { HeaderReadinessResolver, HeaderReadinessVerdict } from "./write-set-widening.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 
 /**
  * Default `HeaderReadinessResolver` for widening rung 3 (plan v3 section 3).
@@ -116,20 +118,32 @@ export function hostReadinessIndexRunner(
   options: { scriptPath?: string; cwd?: string; timeoutMs?: number } = {},
 ): ReadinessIndexRunner {
   const scriptPath = options.scriptPath ?? resolve(packageRoot(), "toolpacks/gamecube-decomp", READINESS_TOOLPACK_PATH);
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return async (args) => {
-    try {
-      return await runCommand(options.cwd ?? packageRoot(), ["python3", scriptPath, ...args], {
-        timeoutMs: options.timeoutMs ?? READINESS_INDEX_TIMEOUT_MS,
-        env: { ORCH_ORDERING_MODE: policy.mode },
-      });
-    } catch (error) {
-      return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
-    }
-  };
+  return (args) => runPromise(tryCatch(
+    runCommandEffect(options.cwd ?? packageRoot(), ["python3", scriptPath, ...args], {
+      timeoutMs: options.timeoutMs ?? READINESS_INDEX_TIMEOUT_MS,
+      env: { ORCH_ORDERING_MODE: policy.mode },
+    }),
+    (error): Effect.Effect<CommandResult> =>
+      Effect.succeed({ exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) }),
+  ));
 }
 
-// TODO(port:A-FN): loadClasses: convertible: no await or throw in try, no runner in reach, no returned Promise
+/** Runs `readiness.py index` once and parses its classes; null when it fails or prints no contract. */
+const readClasses = (params: {
+  repoRoot: string;
+  rev: string;
+  policy: EditScopeOrderingPolicy;
+  runner: ReadinessIndexRunner;
+}) =>
+  Effect.gen(function* () {
+    const result = yield* fromPromise(() => params.runner([
+      "index", "--repo", params.repoRoot, "--rev", params.rev, "--policy-json", editScopePolicyJson(params.policy), "--json",
+    ]));
+    if (result.exitCode !== 0) return null;
+    return yield* Effect.try(() => parseReadinessClasses(JSON.parse(result.stdout))).pipe(Effect.orElseSucceed(() => null));
+  });
+
+// loadClasses stays a Promise function: its cache shares one Promise between concurrent callers.
 async function loadClasses(params: {
   repoRoot: string;
   rev: string;
@@ -139,18 +153,7 @@ async function loadClasses(params: {
   const key = `${params.repoRoot}\0${params.rev}\0${editScopePolicyJson(params.policy)}`;
   let cached = indexCache.get(key);
   if (!cached) {
-    // TODO(port:A-CALLBACK): callback: it sits inside a ported function, and a runner must not run inside an Effect
-    cached = (async () => {
-      const result = await params.runner([
-        "index", "--repo", params.repoRoot, "--rev", params.rev, "--policy-json", editScopePolicyJson(params.policy), "--json",
-      ]);
-      if (result.exitCode !== 0) return null;
-      try {
-        return parseReadinessClasses(JSON.parse(result.stdout));
-      } catch {
-        return null;
-      }
-    })();
+    cached = runPromise(readClasses(params));
     indexCache.set(key, cached);
     // A failed load is not cached: the next widening request retries.
     void cached.then((classes) => {
@@ -171,28 +174,23 @@ export function createHeaderReadinessResolver(params: {
   readHeader: (path: string) => Promise<string | null>;
   runner?: ReadinessIndexRunner;
 }): HeaderReadinessResolver {
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return async (headerPaths) => {
+  return (headerPaths) => runPromise(Effect.gen(function* () {
     const verdicts = new Map<string, HeaderReadinessVerdict>();
-    if (!params.rev || headerPaths.length === 0) return verdicts;
-    const classes = await loadClasses({
+    const rev = params.rev;
+    if (!rev || headerPaths.length === 0) return verdicts;
+    const classes = yield* fromPromise(() => loadClasses({
       repoRoot: params.repoRoot,
-      rev: params.rev,
+      rev,
       policy: params.policy,
       runner: params.runner ?? hostReadinessIndexRunner(params.policy),
-    });
+    }));
     if (!classes) return verdicts;
     for (const path of headerPaths) {
-      let text: string | null = null;
-      try {
-        text = await params.readHeader(path);
-      } catch {
-        text = null;
-      }
+      const text = yield* fromPromise(() => params.readHeader(path)).pipe(Effect.orElseSucceed(() => null));
       // Keyed by the normalized repo path `applyHeaderReadiness` looks up.
       const key = path.trim().replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/\/{2,}/g, "/");
       if (text !== null) verdicts.set(key, headerReadinessVerdict(text, classes));
     }
     return verdicts;
-  };
+  }));
 }

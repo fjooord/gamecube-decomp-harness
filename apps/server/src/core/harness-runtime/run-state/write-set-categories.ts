@@ -12,7 +12,7 @@ export const WriteSetEntry = Schema.Struct({
 })
 export type WriteSetEntry = typeof WriteSetEntry.Type
 
-// TODO(port:S-STRUCT) WideningRequest stays a TypeScript type: it uses the generic type `Exclude<WriteSetCategory, "target-source" | "other">`.
+// WideningRequest stays a TypeScript type: it uses the generic type `Exclude<WriteSetCategory, "target-source" | "other">`.
 export interface WideningRequest {
   schema_version: "write_set_widening_request_v1";
   paths: string[];

@@ -1,7 +1,8 @@
-import { runCommand } from "@server/infrastructure/shell";
+import { runCommandEffect } from "@server/infrastructure/shell/run-command.js";
+import { fromPromise, runPromise, tryCatch } from "@server/core/shared/run";
 import type { UnverifiedMatchRecord } from "./unverified-matches.js";
 import { unverifiedReportLocator } from "./unverified-report-locator.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 
 /**
  * The full gate report provisioning writes into the worker sandbox for a
@@ -16,7 +17,7 @@ export const UNVERIFIED_REPORT_SOURCE_MAX_CHARS = 512 * 1024;
 export const UnverifiedReportTrustedBaseSource = Schema.Union([Schema.Struct({ rev: Schema.mutableKey(Schema.NullOr(Schema.String)), path: Schema.mutableKey(Schema.NullOr(Schema.String)), text: Schema.mutableKey(Schema.String), truncated: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ total_chars: Schema.mutableKey(Schema.Number), kept_chars: Schema.mutableKey(Schema.Number) }))) }), Schema.Struct({ rev: Schema.mutableKey(Schema.NullOr(Schema.String)), path: Schema.mutableKey(Schema.NullOr(Schema.String)), unavailable: Schema.mutableKey(Schema.String) })])
 export type UnverifiedReportTrustedBaseSource = typeof UnverifiedReportTrustedBaseSource.Type
 
-// TODO(port:S-STRUCT) UnverifiedReportBody stays a TypeScript type: it uses `typeof UNVERIFIED_REPORT_SCHEMA`, which has no exact Schema.
+// UnverifiedReportBody stays a TypeScript type: it uses `typeof UNVERIFIED_REPORT_SCHEMA`, which has no exact Schema.
 export interface UnverifiedReportBody {
   schema: typeof UNVERIFIED_REPORT_SCHEMA;
   unit: string;
@@ -31,7 +32,7 @@ export interface UnverifiedReportBody {
   trusted_base_source: UnverifiedReportTrustedBaseSource;
 }
 
-// TODO(port:S-ALIAS) ReportRecord stays a TypeScript type: it uses the generic type `Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "baseRev" | "sourcePath" | "recordedAt" | "report">`.
+// ReportRecord stays a TypeScript type: it uses the generic type `Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "baseRev" | "sourcePath" | "recordedAt" | "report">`.
 type ReportRecord = Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "baseRev" | "sourcePath" | "recordedAt" | "report">;
 type GitShow = (repoRoot: string, command: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
@@ -39,14 +40,21 @@ function safeSourcePath(path: string | null): boolean {
   return !!path && !path.startsWith("/") && !path.includes("\0") && !path.split("/").some((part) => !part || part === "." || part === "..");
 }
 
-// TODO(port:A-FN): trustedBaseSource: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function trustedBaseSource(record: ReportRecord, hostRepoRoot: string, gitShow: GitShow): Promise<UnverifiedReportTrustedBaseSource> {
+/** `git show` through the caller's runner, or the host shell (60 s timeout). */
+const runGitShow = (gitShow: GitShow | undefined, repoRoot: string, command: string[]) =>
+  gitShow ? fromPromise(() => gitShow(repoRoot, command)) : runCommandEffect(repoRoot, command, { timeoutMs: 60_000 });
+
+const trustedBaseSource = (
+  record: ReportRecord,
+  hostRepoRoot: string,
+  gitShow: GitShow | undefined,
+): Effect.Effect<UnverifiedReportTrustedBaseSource> => {
   const rev = record.baseRev ?? null;
   const path = record.sourcePath ?? null;
-  if (!rev) return { rev, path, unavailable: "the record has no trusted base revision" };
-  if (!safeSourcePath(path)) return { rev, path, unavailable: "the record has no usable source path" };
-  try {
-    const result = await gitShow(hostRepoRoot, ["git", "show", `${rev}:${path}`]);
+  if (!rev) return Effect.succeed({ rev, path, unavailable: "the record has no trusted base revision" });
+  if (!safeSourcePath(path)) return Effect.succeed({ rev, path, unavailable: "the record has no usable source path" });
+  return tryCatch(Effect.gen(function* () {
+    const result = yield* runGitShow(gitShow, hostRepoRoot, ["git", "show", `${rev}:${path}`]);
     if (result.exitCode !== 0) {
       return { rev, path, unavailable: `git show ${rev}:${path} failed (${result.exitCode}): ${(result.stderr || result.stdout).trim().slice(-400)}` };
     }
@@ -57,18 +65,23 @@ async function trustedBaseSource(record: ReportRecord, hostRepoRoot: string, git
       text: result.stdout.slice(0, UNVERIFIED_REPORT_SOURCE_MAX_CHARS),
       truncated: { total_chars: result.stdout.length, kept_chars: UNVERIFIED_REPORT_SOURCE_MAX_CHARS },
     };
-  } catch (error) {
-    return { rev, path, unavailable: `git show failed: ${error instanceof Error ? error.message : String(error)}` };
-  }
-}
+  }), (error) => Effect.succeed({ rev, path, unavailable: `git show failed: ${error instanceof Error ? error.message : String(error)}` }));
+};
 
-// TODO(port:A-FN): unverifiedReportBody: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The report body provisioning writes at `unverifiedReportLocator(record)`. Never throws. */
-export async function unverifiedReportBody(
+export function unverifiedReportBody(
   record: ReportRecord,
   options: { hostRepoRoot: string; gitShow?: GitShow },
 ): Promise<UnverifiedReportBody> {
-  return {
+  return runPromise(unverifiedReportBodyEffect(record, options));
+}
+
+export const unverifiedReportBodyEffect = (
+  record: ReportRecord,
+  options: { hostRepoRoot: string; gitShow?: GitShow },
+): Effect.Effect<UnverifiedReportBody> =>
+  Effect.gen(function* () {
+  const body: UnverifiedReportBody = {
     schema: UNVERIFIED_REPORT_SCHEMA,
     unit: record.unit,
     symbol: record.symbol,
@@ -77,18 +90,26 @@ export async function unverifiedReportBody(
     source_path: record.sourcePath ?? null,
     recorded_at: record.recordedAt,
     report: record.report ?? {},
-    trusted_base_source: await trustedBaseSource(record, options.hostRepoRoot, options.gitShow ?? ((cwd, command) => runCommand(cwd, command, { timeoutMs: 60_000 }))),
+    trusted_base_source: yield* trustedBaseSource(record, options.hostRepoRoot, options.gitShow),
   };
-}
+  return body;
+  });
 
-// TODO(port:A-FN): unverifiedReportSandboxFile: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The sandbox file (`relativePath`, JSON `content`) carrying the target's full gate report. */
-export async function unverifiedReportSandboxFile(
+export function unverifiedReportSandboxFile(
   record: ReportRecord,
   options: { hostRepoRoot: string; gitShow?: GitShow },
 ): Promise<{ relativePath: string; content: string }> {
-  return {
-    relativePath: unverifiedReportLocator(record),
-    content: `${JSON.stringify(await unverifiedReportBody(record, options), null, 2)}\n`,
-  };
+  return runPromise(unverifiedReportSandboxFileEffect(record, options));
 }
+
+export const unverifiedReportSandboxFileEffect = (
+  record: ReportRecord,
+  options: { hostRepoRoot: string; gitShow?: GitShow },
+): Effect.Effect<{ relativePath: string; content: string }> =>
+  Effect.gen(function* () {
+    return {
+      relativePath: unverifiedReportLocator(record),
+      content: `${JSON.stringify(yield* unverifiedReportBodyEffect(record, options), null, 2)}\n`,
+    };
+  });

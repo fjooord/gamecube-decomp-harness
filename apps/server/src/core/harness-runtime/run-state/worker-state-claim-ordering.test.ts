@@ -124,7 +124,7 @@ function readmitClosedClaim(store: StateStore, claimed: ClaimedTarget) {
 describe("worker target claim ordering", () => {
   test("skips a re-admitted target with selectable evidence and claims the next target in the same call", () => {
     const store = tempState();
-    const warning = spyOn(console, "warn").mockImplementation(() => {});
+    const warning = spyOn(console, "log").mockImplementation(() => {});
     try {
       const run = setupEpoch(store, [candidate(1, "src/first.c"), candidate(2, "src/second.c")]);
       const first = claim(store, run.id, "worker-1")!;
@@ -134,7 +134,7 @@ describe("worker target claim ordering", () => {
       expect(claim(store, run.id, "worker-2")?.target.symbol).toBe("fn_2");
       expect(claim(store, run.id, "worker-3")).toBeNull();
       expect(warning).toHaveBeenCalledTimes(1);
-      expect(warning.mock.calls[0]?.[0]).toContain(first.epochTargetId);
+      expect(warning.mock.calls[0]?.join(" ")).toContain(first.epochTargetId);
     } finally {
       warning.mockRestore();
       store.db.close();
@@ -143,7 +143,7 @@ describe("worker target claim ordering", () => {
 
   test("self-heals a skipped target to finished with its best checkpoint selected and applied evidence preserved", () => {
     const store = tempState();
-    const warning = spyOn(console, "warn").mockImplementation(() => {});
+    const warning = spyOn(console, "log").mockImplementation(() => {});
     try {
       const run = setupEpoch(store, [candidate(1, "src/first.c")]);
       const first = claim(store, run.id, "worker-1")!;

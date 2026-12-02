@@ -162,7 +162,7 @@ export function certifiedBaseline(store: StateStore, target: CertificationTarget
   };
 }
 
-// TODO(port:S-STRUCT) CertifiedProgressInput stays a TypeScript type: it uses the generic type `Pick<CertifiedBaselineRecord, "certifiedScore">`.
+// CertifiedProgressInput stays a TypeScript type: it uses the generic type `Pick<CertifiedBaselineRecord, "certifiedScore">`.
 export interface CertifiedProgressInput {
   /** The stored high-water mark (`certifiedBaseline`), if any. */
   stored: Pick<CertifiedBaselineRecord, "certifiedScore"> | null;

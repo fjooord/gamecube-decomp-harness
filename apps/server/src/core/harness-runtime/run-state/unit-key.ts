@@ -126,7 +126,7 @@ function keyNormalizer(prefixes: readonly string[]): (key: string) => string {
 
 const UNIT_KEYS = Symbol.for("gamecube-decomp.unit-keys");
 
-// TODO(port:S-ALIAS) KeyedIndex stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
+// KeyedIndex stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 type KeyedIndex = ReadonlySet<string> | ReadonlyMap<string, unknown>;
 
 /**
