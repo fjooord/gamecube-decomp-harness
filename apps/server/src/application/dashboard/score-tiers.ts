@@ -21,10 +21,10 @@ import { gitRevAncestry } from "@server/core/validation/steering/unverified-cert
 import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
 import { Effect, Schema } from "effect"
 
-export const ScoreTierState = Schema.Literals(["in_branch", "in_upstream"])
-export type ScoreTierState = typeof ScoreTierState.Type
-export const ScoreTimelineKind = Schema.Literals(["baseline", "epoch_finish", "pr_sync", "legacy"])
-export type ScoreTimelineKind = typeof ScoreTimelineKind.Type
+const ScoreTierState = Schema.Literals(["in_branch", "in_upstream"])
+type ScoreTierState = typeof ScoreTierState.Type
+const ScoreTimelineKind = Schema.Literals(["baseline", "epoch_finish", "pr_sync", "legacy"])
+type ScoreTimelineKind = typeof ScoreTimelineKind.Type
 
 export const ScoreTierMatch = Schema.Struct({
   targetKey: Schema.mutableKey(Schema.String),
@@ -55,7 +55,7 @@ export const ScoreTierImprovement = Schema.Struct({
 })
 export type ScoreTierImprovement = typeof ScoreTierImprovement.Type
 
-export const ScoreTierPoint = Schema.Struct({
+const ScoreTierPoint = Schema.Struct({
   savePointId: Schema.mutableKey(Schema.String),
   commitSha: Schema.mutableKey(Schema.NullOr(Schema.String)),
   score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -64,7 +64,7 @@ export const ScoreTierPoint = Schema.Struct({
   label: Schema.mutableKey(Schema.NullOr(Schema.String)),
   createdAt: Schema.mutableKey(Schema.String)
 })
-export type ScoreTierPoint = typeof ScoreTierPoint.Type
+type ScoreTierPoint = typeof ScoreTierPoint.Type
 
 export const DashboardScoreTiers = Schema.Struct({
   baseline: Schema.mutableKey(Schema.Struct({ score: Schema.mutableKey(Schema.NullOr(Schema.Number)), measures: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))), anchorRevision: Schema.mutableKey(Schema.NullOr(Schema.String)), savePointId: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
@@ -297,7 +297,7 @@ export function withholdUnverifiedMatches<T extends { matches: ScoreTierMatch[];
 }
 
 /** Normalize saved evidence labels for the score chart. */
-export function scoreTimelineKind(triggerKind: string, label: string | null): ScoreTimelineKind {
+function scoreTimelineKind(triggerKind: string, label: string | null): ScoreTimelineKind {
   if (triggerKind === "baseline" || triggerKind === "init") return "baseline";
   if (triggerKind === "pr_sync" || triggerKind === "sync") return "pr_sync";
   if (triggerKind === "epoch_finish" || triggerKind === "epoch" || /epoch[\s_-]*(?:finish|boundary|\d+)/i.test(label ?? "")) {

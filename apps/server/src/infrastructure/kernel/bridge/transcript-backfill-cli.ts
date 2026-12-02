@@ -8,7 +8,7 @@ import { getDefaultMeleeKernelRuntime } from "./runtime.js";
 import { runMeleeTranscriptBackfillEffect } from "./transcript-backfill.js";
 
 /** The command line is wrong, or the kernel runtime is unavailable. */
-export class TranscriptBackfillCliError extends Data.TaggedError("TranscriptBackfillCliError")<{
+class TranscriptBackfillCliError extends Data.TaggedError("TranscriptBackfillCliError")<{
   readonly message: string;
 }> {}
 

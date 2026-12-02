@@ -27,15 +27,15 @@ export const MELEE_INLINE_CONTEXT_LOADER_KINDS = [
   "qa-repair-queue-summary",
 ] as const;
 
-export interface MeleeSessionContextLoaderDeclaration {
+interface MeleeSessionContextLoaderDeclaration {
   kind: typeof MELEE_SESSION_CONTEXT_LOADER_KIND;
   label?: string;
   [key: string]: unknown;
 }
 
-export type MeleeInlineContextLoaderKind = (typeof MELEE_INLINE_CONTEXT_LOADER_KINDS)[number];
+type MeleeInlineContextLoaderKind = (typeof MELEE_INLINE_CONTEXT_LOADER_KINDS)[number];
 
-export interface MeleeInlineContextLoaderDeclaration {
+interface MeleeInlineContextLoaderDeclaration {
   kind: MeleeInlineContextLoaderKind;
   ref?: string;
   label?: string;
@@ -64,7 +64,7 @@ function renderSessionContext(ctx: LoaderResolveContext): string {
   );
 }
 
-export function createMeleeSessionContextLoader(): Loader<MeleeSessionContextLoaderDeclaration> {
+function createMeleeSessionContextLoader(): Loader<MeleeSessionContextLoaderDeclaration> {
   // resolve stays async: the agent-kernel Loader contract awaits a Promise, and the body cannot fail.
   return {
     kind: MELEE_SESSION_CONTEXT_LOADER_KIND,
@@ -80,7 +80,7 @@ export function createMeleeSessionContextLoader(): Loader<MeleeSessionContextLoa
   };
 }
 
-export function createMeleeInlineContextLoader(
+function createMeleeInlineContextLoader(
   kind: MeleeInlineContextLoaderKind,
 ): Loader<MeleeInlineContextLoaderDeclaration> {
   // resolve stays async: the agent-kernel Loader contract awaits a Promise, and the body cannot fail.
@@ -98,7 +98,7 @@ export function createMeleeInlineContextLoader(
   };
 }
 
-export function registerMeleeLoaders(catalog: LoaderCatalog): LoaderCatalog {
+function registerMeleeLoaders(catalog: LoaderCatalog): LoaderCatalog {
   if (!catalog.has(MELEE_SESSION_CONTEXT_LOADER_KIND)) {
     catalog.register(createMeleeSessionContextLoader());
   }

@@ -52,7 +52,7 @@ export const parseCalibrationArgsEffect = (argv: readonly string[]): Effect.Effe
   return { command, flags };
 });
 
-export function stringFlag(args: CalibrationArgs, name: string): string | undefined {
+function stringFlag(args: CalibrationArgs, name: string): string | undefined {
   return runSync(stringFlagEffect(args, name));
 }
 
@@ -62,7 +62,7 @@ export const stringFlagEffect = (args: CalibrationArgs, name: string): Effect.Ef
   return Effect.succeed(value);
 };
 
-export function requiredFlag(args: CalibrationArgs, name: string): string {
+function requiredFlag(args: CalibrationArgs, name: string): string {
   return runSync(requiredFlagEffect(args, name));
 }
 
@@ -76,7 +76,7 @@ export function switchFlag(args: CalibrationArgs, name: string): boolean {
   return args.flags.get(name) === true;
 }
 
-export function integerFlag(args: CalibrationArgs, name: string): number | undefined {
+function integerFlag(args: CalibrationArgs, name: string): number | undefined {
   return runSync(integerFlagEffect(args, name));
 }
 
@@ -88,7 +88,7 @@ export const integerFlagEffect = (args: CalibrationArgs, name: string): Effect.E
   return parsed;
 });
 
-export function numberFlag(args: CalibrationArgs, name: string): number | undefined {
+function numberFlag(args: CalibrationArgs, name: string): number | undefined {
   return runSync(numberFlagEffect(args, name));
 }
 
@@ -101,10 +101,10 @@ export const numberFlagEffect = (args: CalibrationArgs, name: string): Effect.Ef
 });
 
 /** Live model calls are opt-in (plan §6.9, §7.3): `--engine live` needs this set to 1. */
-export const LIVE_OPT_IN_ENV = "MODEL_NODES_LIVE";
+const LIVE_OPT_IN_ENV = "MODEL_NODES_LIVE";
 
 /** Refuse live model calls unless MODEL_NODES_LIVE=1 in `env`, or in the process environment when no env is given. */
-export function assertLiveOptIn(what: string, env?: Record<string, string | undefined>): void {
+function assertLiveOptIn(what: string, env?: Record<string, string | undefined>): void {
   runSync(env === undefined ? assertLiveOptInEffect(what) : assertLiveOptInEffect(what).pipe(withEnv(env)));
 }
 
@@ -116,7 +116,7 @@ export const assertLiveOptInEffect = (what: string): Effect.Effect<void, Calibra
 });
 
 /** The engine; `live` is refused here, before anything is read or written, unless MODEL_NODES_LIVE=1. */
-export function engineFlag(args: CalibrationArgs, allowed: readonly CalibrationEngine[] = CALIBRATION_ENGINES): CalibrationEngine {
+function engineFlag(args: CalibrationArgs, allowed: readonly CalibrationEngine[] = CALIBRATION_ENGINES): CalibrationEngine {
   return runSync(engineFlagEffect(args, allowed));
 }
 
@@ -133,7 +133,7 @@ export const engineFlagEffect = (
 });
 
 /** Rejects flags the command does not know, so a typo never silently changes behaviour. */
-export function assertKnownFlags(args: CalibrationArgs, known: readonly string[]): void {
+function assertKnownFlags(args: CalibrationArgs, known: readonly string[]): void {
   runSync(assertKnownFlagsEffect(args, known));
 }
 

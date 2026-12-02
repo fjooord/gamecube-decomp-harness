@@ -50,7 +50,7 @@ export function parseBehaviourDataset(text: string, source = "dataset"): Behavio
   return runSync(parseBehaviourDatasetEffect(text, source));
 }
 
-export const parseBehaviourDatasetEffect = (text: string, source = "dataset"): Effect.Effect<BehaviourHunk[], BehaviourDatasetError> => Effect.gen(function* () {
+const parseBehaviourDatasetEffect = (text: string, source = "dataset"): Effect.Effect<BehaviourHunk[], BehaviourDatasetError> => Effect.gen(function* () {
   const rows: BehaviourHunk[] = [];
   const seen = new Set<string>();
   for (const [index, line] of text.split("\n").entries()) {
@@ -84,7 +84,7 @@ export const parseBehaviourDatasetEffect = (text: string, source = "dataset"): E
   return rows;
 });
 
-export function readBehaviourDataset(path: string): BehaviourHunk[] {
+function readBehaviourDataset(path: string): BehaviourHunk[] {
   return runSync(readBehaviourDatasetEffect(path));
 }
 

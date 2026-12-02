@@ -1,19 +1,19 @@
 import { fromPromise, Rejected, runPromise, tryCatch } from "@server/core/shared/run";
 import { Effect, Schema } from "effect"
 
-export const OperationStepStatus = Schema.Literals(["pending", "running", "done", "failed", "skipped"])
-export type OperationStepStatus = typeof OperationStepStatus.Type
-export const OperationStatus = Schema.Literals(["running", "done", "failed"])
-export type OperationStatus = typeof OperationStatus.Type
+const OperationStepStatus = Schema.Literals(["pending", "running", "done", "failed", "skipped"])
+type OperationStepStatus = typeof OperationStepStatus.Type
+const OperationStatus = Schema.Literals(["running", "done", "failed"])
+type OperationStatus = typeof OperationStatus.Type
 
-export const OperationStepRecord = Schema.Struct({
+const OperationStepRecord = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
   status: Schema.mutableKey(OperationStepStatus),
   startedAt: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   endedAt: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   detail: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type OperationStepRecord = typeof OperationStepRecord.Type
+type OperationStepRecord = typeof OperationStepRecord.Type
 
 export const OperationRecord = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
@@ -143,14 +143,14 @@ export function createOperationStateService(): OperationStateService {
   };
 }
 
-export const operationState = createOperationStateService();
+const operationState = createOperationStateService();
 
-export const beginOperation = operationState.beginOperation;
-export const operationStep = operationState.operationStep;
-export const operationStepDetail = operationState.operationStepDetail;
-export const operationNextHint = operationState.operationNextHint;
-export const failOperationStep = operationState.failOperationStep;
-export const endOperation = operationState.endOperation;
-export const withOperation = operationState.withOperation;
-export const getOperation = operationState.getOperation;
-export const getOperationSnapshot = operationState.getOperationSnapshot;
+const beginOperation = operationState.beginOperation;
+const operationStep = operationState.operationStep;
+const operationStepDetail = operationState.operationStepDetail;
+const operationNextHint = operationState.operationNextHint;
+const failOperationStep = operationState.failOperationStep;
+const endOperation = operationState.endOperation;
+const withOperation = operationState.withOperation;
+const getOperation = operationState.getOperation;
+const getOperationSnapshot = operationState.getOperationSnapshot;

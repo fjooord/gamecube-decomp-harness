@@ -1,4 +1,4 @@
-export function stripPiFailureTrailer(rawText: string): string {
+function stripPiFailureTrailer(rawText: string): string {
   const marker = "\n\n[Pi session failed]\n";
   const markerAt = rawText.indexOf(marker);
   return (markerAt >= 0 ? rawText.slice(0, markerAt) : rawText).trim();
@@ -33,7 +33,7 @@ function findArrayStart(rawText: string, propertyName: string): number {
   return rawText.indexOf("[", propertyAt);
 }
 
-export function extractCompleteObjectsFromArray(rawText: string, propertyName: string): Record<string, unknown>[] {
+function extractCompleteObjectsFromArray(rawText: string, propertyName: string): Record<string, unknown>[] {
   const text = stripPiFailureTrailer(rawText);
   const arrayAt = findArrayStart(text, propertyName);
   if (arrayAt < 0) return [];
@@ -88,7 +88,7 @@ export function extractCompleteObjectsFromArray(rawText: string, propertyName: s
   return objects;
 }
 
-export function numberField(value: unknown): number | null {
+function numberField(value: unknown): number | null {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string") {
     const parsed = Number.parseFloat(value);

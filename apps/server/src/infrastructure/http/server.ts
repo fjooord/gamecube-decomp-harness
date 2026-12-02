@@ -101,7 +101,7 @@ const { port, hotReloadEnabled, dashboardStreamIntervalMs } = runSync(
  * blocks the action, or a failed child command. The route turns its message
  * (and `status`, when set) into the JSON error response, as it did the old throw.
  */
-export class DashboardRequestError extends Data.TaggedError("DashboardRequestError")<{
+class DashboardRequestError extends Data.TaggedError("DashboardRequestError")<{
   readonly message: string;
   readonly status?: number;
 }> {}
@@ -934,7 +934,7 @@ const harnessControlDeps: HarnessControlDeps = {
 let harnessReconcileTimer: ReturnType<typeof setInterval> | undefined;
 let harnessReconcileInFlight = false;
 
-export function reconcileDesiredHarnesses(): Promise<void> {
+function reconcileDesiredHarnesses(): Promise<void> {
   if (harnessReconcileInFlight) return Promise.resolve();
   harnessReconcileInFlight = true;
   return runPromise(

@@ -20,7 +20,7 @@ import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 import { LEGACY_HARNESS_ROOT } from "../source-root.js";
 import { Schema } from "effect"
 
-export const FIXTURE_GAME = "melee";
+const FIXTURE_GAME = "melee";
 export const JEV_MODEL = "typesafe/jev-1.13.0";
 export const FIXTURE_TOKEN = "sk-test-ABCDEFGH12345678";
 
@@ -259,7 +259,7 @@ function residueFinding(file: string, line: number, excerpt: string, name: strin
   };
 }
 
-export const CASTS_FINDINGS: QaScanFinding[] = [
+const CASTS_FINDINGS: QaScanFinding[] = [
   castFinding(1869, "templates_800[0] = *(char**) &lbl_804DA6C4;"),
   castFinding(1870, "templates_900[0] = *(char**) &lbl_804DA6CC;"),
   castFinding(1871, "templates_800[1] = *(char**) &lbl_804DA6C8;"),

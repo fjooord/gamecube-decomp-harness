@@ -32,7 +32,7 @@ export const DEFAULT_BEHAVIOUR_DATASET = "objectives/sms-real-codegen/data/sms-b
 /** Artifact root, relative to the harness repo root (same convention as `analysis/advisory-adjudication/`). */
 export const DEFAULT_BEHAVIOUR_OUT_ROOT = "analysis/steering-behaviour-review";
 /** The pinned Jev release the worker's decisions use (not the advisory threshold table's key). */
-export const DEFAULT_BEHAVIOUR_MODEL = NODE_DECIDE_MODEL;
+const DEFAULT_BEHAVIOUR_MODEL = NODE_DECIDE_MODEL;
 
 const ENGINES = ["live", "fake"] as const;
 type Engine = (typeof ENGINES)[number];
@@ -58,7 +58,7 @@ export function parseBehaviourReviewArgs(argv: readonly string[], now: Date = ne
   return runSync(parseBehaviourReviewArgsEffect(argv, now));
 }
 
-export const parseBehaviourReviewArgsEffect = (argv: readonly string[], now: Date = new Date()): Effect.Effect<BehaviourReviewArgs, BehaviourReviewArgsError> => Effect.gen(function* () {
+const parseBehaviourReviewArgsEffect = (argv: readonly string[], now: Date = new Date()): Effect.Effect<BehaviourReviewArgs, BehaviourReviewArgsError> => Effect.gen(function* () {
   const flags = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -91,7 +91,7 @@ export const parseBehaviourReviewArgsEffect = (argv: readonly string[], now: Dat
   return parsed;
 });
 
-export function steeringBehaviourReview(argv: readonly string[], print: (line: string) => void = console.log): Promise<void> {
+function steeringBehaviourReview(argv: readonly string[], print: (line: string) => void = console.log): Promise<void> {
   return runPromise(steeringBehaviourReviewEffect(argv, print));
 }
 

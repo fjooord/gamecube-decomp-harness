@@ -15,10 +15,10 @@ import { fromPromise, fromSync, runPromise, runSync } from "@server/core/shared/
 import { Console, Data, Effect } from "effect";
 
 /** The dry-run state cannot be read: no database, no single game harness, no anchor, or a run of another game. */
-export class BoundarySyncStateError extends Data.TaggedError("BoundarySyncStateError")<{ readonly message: string }> {}
+class BoundarySyncStateError extends Data.TaggedError("BoundarySyncStateError")<{ readonly message: string }> {}
 
 /** boundary-sync was called without --dry-run, or with --run-id but no value. */
-export class BoundarySyncUsageError extends Data.TaggedError("BoundarySyncUsageError")<{ readonly message: string }> {}
+class BoundarySyncUsageError extends Data.TaggedError("BoundarySyncUsageError")<{ readonly message: string }> {}
 
 const stateError = (message: string) => new BoundarySyncStateError({ message });
 
@@ -43,7 +43,7 @@ export function loadBoundarySyncDryRunState(stateDir: string, gameId?: string, r
   return runSync(loadBoundarySyncDryRunStateEffect(stateDir, gameId, runId));
 }
 
-export const loadBoundarySyncDryRunStateEffect = (stateDir: string, gameId?: string, runId?: string) => Effect.gen(function* () {
+const loadBoundarySyncDryRunStateEffect = (stateDir: string, gameId?: string, runId?: string) => Effect.gen(function* () {
   const databasePath = resolve(stateDir, "orchestrator.sqlite");
   if (!existsSync(databasePath)) return yield* stateError(`Boundary sync state database not found: ${databasePath}`);
   const db = yield* fromSync(() => new Database(databasePath, { readonly: true, strict: true }));

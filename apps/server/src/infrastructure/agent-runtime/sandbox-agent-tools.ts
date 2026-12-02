@@ -191,7 +191,7 @@ function withWorkspaceCwd<T extends { execute(...args: any[]): unknown }>(defini
   };
 }
 
-export function createSandboxReadToolDefinition(handle: SandboxHandle, workspaceRoot: string) {
+function createSandboxReadToolDefinition(handle: SandboxHandle, workspaceRoot: string) {
   const root = normalizedWorkspaceRoot(workspaceRoot);
   return withWorkspaceCwd(createReadToolDefinition(root, {
     autoResizeImages: false,
@@ -199,7 +199,7 @@ export function createSandboxReadToolDefinition(handle: SandboxHandle, workspace
   }), root);
 }
 
-export function createSandboxEditToolDefinition(handle: SandboxHandle, workspaceRoot: string) {
+function createSandboxEditToolDefinition(handle: SandboxHandle, workspaceRoot: string) {
   const root = normalizedWorkspaceRoot(workspaceRoot);
   return withWorkspaceCwd(createEditToolDefinition(root, {
     operations: sandboxEditOperations(handle),

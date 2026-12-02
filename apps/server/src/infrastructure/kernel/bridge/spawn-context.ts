@@ -13,8 +13,8 @@ import {
 } from "./session-mapping.js";
 import { Schema } from "effect"
 
-export const MeleeKernelSpawnContainerKind = Schema.Literals(["run", "worker", "worker-integration", "postmortem", "intake-postmortem", "intake-knowledge", "knowledge-curation", "pr", "pr-split", "pr-review", "pr-repair", "reconcile"])
-export type MeleeKernelSpawnContainerKind = typeof MeleeKernelSpawnContainerKind.Type
+const MeleeKernelSpawnContainerKind = Schema.Literals(["run", "worker", "worker-integration", "postmortem", "intake-postmortem", "intake-knowledge", "knowledge-curation", "pr", "pr-split", "pr-review", "pr-repair", "reconcile"])
+type MeleeKernelSpawnContainerKind = typeof MeleeKernelSpawnContainerKind.Type
 
 export const MeleeKernelSpawnContextInput = Schema.Struct({
   kind: Schema.mutableKey(MeleeKernelSpawnContainerKind),

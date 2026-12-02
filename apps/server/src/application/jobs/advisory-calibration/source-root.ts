@@ -47,7 +47,7 @@ export function openSqliteReadOnly(path: string): ReadOnlySqlite {
   return runSync(openSqliteReadOnlyEffect(path));
 }
 
-export const openSqliteReadOnlyEffect = (path: string): Effect.Effect<ReadOnlySqlite, SourceRootError | Rejected> => Effect.gen(function* () {
+const openSqliteReadOnlyEffect = (path: string): Effect.Effect<ReadOnlySqlite, SourceRootError | Rejected> => Effect.gen(function* () {
   if (!existsSync(path)) return yield* sourceError(`SQLite database not found: ${path}`);
   return yield* fromSync((): ReadOnlySqlite => {
     const wal = `${path}-wal`;
@@ -150,11 +150,11 @@ export const openSourceRootEffect = (dir: string, game: string): Effect.Effect<S
  * final symlink (dangling or not) and the not-yet-created tail, which is
  * resolved against its nearest existing ancestor.
  */
-export function canonicalTarget(path: string, depth = 0): string {
+function canonicalTarget(path: string, depth = 0): string {
   return runSync(canonicalTargetEffect(path, depth));
 }
 
-export const canonicalTargetEffect = (path: string, depth = 0): Effect.Effect<string, SourceRootError | Rejected> => Effect.gen(function* () {
+const canonicalTargetEffect = (path: string, depth = 0): Effect.Effect<string, SourceRootError | Rejected> => Effect.gen(function* () {
   const absolute = resolve(path);
   if (depth > 40) return yield* sourceError(`too many symbolic links resolving ${path}`);
   const link = yield* Effect.option(fromSync(() => lstatSync(absolute).isSymbolicLink()));

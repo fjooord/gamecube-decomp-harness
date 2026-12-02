@@ -3,8 +3,8 @@ import type { CompletionIndexSource } from "@server/core/harness-runtime/phases/
 import { savePointProgress } from "./score-tiers.js";
 import { Schema } from "effect"
 
-export const BoundaryStepState = Schema.Literals(["pending", "running", "done", "warning", "failed", "skipped"])
-export type BoundaryStepState = typeof BoundaryStepState.Type
+const BoundaryStepState = Schema.Literals(["pending", "running", "done", "warning", "failed", "skipped"])
+type BoundaryStepState = typeof BoundaryStepState.Type
 
 export const BoundaryStep = Schema.Struct({
   key: Schema.mutableKey(Schema.String),
@@ -18,7 +18,7 @@ export const BoundaryStep = Schema.Struct({
 })
 export type BoundaryStep = typeof BoundaryStep.Type
 
-export const BoundaryAttempt = Schema.Struct({
+const BoundaryAttempt = Schema.Struct({
   attempt: Schema.mutableKey(Schema.Number),
   reconciled: Schema.mutableKey(Schema.Boolean),
   startedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
@@ -28,7 +28,7 @@ export const BoundaryAttempt = Schema.Struct({
   failedStep: Schema.mutableKey(Schema.NullOr(Schema.String)),
   artifactDir: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type BoundaryAttempt = typeof BoundaryAttempt.Type
+type BoundaryAttempt = typeof BoundaryAttempt.Type
 
 export const BoundaryView = Schema.Struct({
   epochId: Schema.mutableKey(Schema.String),

@@ -18,7 +18,7 @@ import { fromPromise, runPromise } from "@server/core/shared/run";
 import { Data, Effect } from "effect";
 import { parseCalibrationArgsEffect } from "./args.js";
 
-export const ADVISORY_CALIBRATION_COMMANDS = [
+const ADVISORY_CALIBRATION_COMMANDS = [
   "build-dataset",
   "shadow-export",
   "extract",
@@ -31,9 +31,9 @@ export const ADVISORY_CALIBRATION_COMMANDS = [
 ] as const;
 
 /** The command is not an advisory-calibration command. */
-export class UnknownCalibrationCommand extends Data.TaggedError("UnknownCalibrationCommand")<{ readonly message: string }> {}
+class UnknownCalibrationCommand extends Data.TaggedError("UnknownCalibrationCommand")<{ readonly message: string }> {}
 
-export function advisoryCalibration(argv: readonly string[]): Promise<void> {
+function advisoryCalibration(argv: readonly string[]): Promise<void> {
   return runPromise(advisoryCalibrationEffect(argv));
 }
 

@@ -50,12 +50,12 @@ import {
   type MeleeTraceWriter,
 } from "./trace-writer.js";
 
-export type ContainerUpsertPort = (
+type ContainerUpsertPort = (
   db: unknown,
   data: NewContainer,
 ) => Promise<Container | NewContainer>;
 
-export type TraceEventsInsertPort = (
+type TraceEventsInsertPort = (
   db: unknown,
   events: TraceEvent[],
 ) => Promise<number>;
@@ -107,13 +107,13 @@ function dedupeContainers(containers: NewContainer[]): NewContainer[] {
   return [...byId.values()];
 }
 
-export interface UpsertMeleeSpawnContextContainersInput {
+interface UpsertMeleeSpawnContextContainersInput {
   context: MeleeKernelSpawnContext;
   db: unknown;
   upsert?: ContainerUpsertPort;
 }
 
-export const upsertMeleeSpawnContextContainersEffect = Effect.fn("upsertMeleeSpawnContextContainers")(function* ({
+const upsertMeleeSpawnContextContainersEffect = Effect.fn("upsertMeleeSpawnContextContainers")(function* ({
   context,
   db,
   upsert = upsertMeleeContainer,
@@ -151,7 +151,7 @@ export const upsertMeleeSpawnContextContainersEffect = Effect.fn("upsertMeleeSpa
   }
 });
 
-export function upsertMeleeSpawnContextContainers(input: UpsertMeleeSpawnContextContainersInput): Promise<void> {
+function upsertMeleeSpawnContextContainers(input: UpsertMeleeSpawnContextContainersInput): Promise<void> {
   return runPromise(upsertMeleeSpawnContextContainersEffect(input));
 }
 
@@ -168,7 +168,7 @@ const firstContainerId = (db: unknown, where: unknown) =>
         .limit(1),
   ).pipe(Effect.map(([row]) => row?.id));
 
-export const resolveMeleeKernelTraceIdentityEffect = Effect.fn("resolveMeleeKernelTraceIdentity")(function* (
+const resolveMeleeKernelTraceIdentityEffect = Effect.fn("resolveMeleeKernelTraceIdentity")(function* (
   db: unknown,
   id: string,
 ) {
@@ -199,7 +199,7 @@ export function resolveMeleeKernelTraceIdentity(db: unknown, id: string): Promis
   return runPromise(resolveMeleeKernelTraceIdentityEffect(db, id));
 }
 
-export function createDbMeleeKernelTraceRowsLister(
+function createDbMeleeKernelTraceRowsLister(
   db: unknown,
   _config: MeleeKernelBridgeConfig,
 ): KernelTraceRowsLister {

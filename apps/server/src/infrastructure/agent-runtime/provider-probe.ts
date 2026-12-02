@@ -12,7 +12,7 @@ export const ProviderProbeResult = Schema.Struct({
 export type ProviderProbeResult = typeof ProviderProbeResult.Type
 
 /** The probe's model is not in the Pi model registry. */
-export class ProviderProbeError extends Data.TaggedError("ProviderProbeError")<{
+class ProviderProbeError extends Data.TaggedError("ProviderProbeError")<{
   readonly message: string;
 }> {}
 

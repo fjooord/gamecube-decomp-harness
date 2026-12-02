@@ -10,21 +10,21 @@ export type JsonObject = typeof JsonObject.Type
 
 const GRACEFUL_STOP_TIMEOUT_MS = 35_000;
 
-export const CliResult = Schema.Struct({
+const CliResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   stdout: Schema.mutableKey(Schema.String),
   stderr: Schema.mutableKey(Schema.String)
 })
-export type CliResult = typeof CliResult.Type
+type CliResult = typeof CliResult.Type
 
-export const ManagedProcessGame = Schema.Struct({
+const ManagedProcessGame = Schema.Struct({
   graphDbPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   repoRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   stateDir: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type ManagedProcessGame = typeof ManagedProcessGame.Type
+type ManagedProcessGame = typeof ManagedProcessGame.Type
 
 export interface ManagedProcess {
   child: ChildProcess;
@@ -114,7 +114,7 @@ function processGroupAlive(pid: number): boolean {
 }
 
 /** A liveness probe (kill 0) failed for a reason other than "no such process", such as EPERM. */
-export class ProcessProbeError extends Data.TaggedError("ProcessProbeError")<{ readonly message: string; readonly cause: unknown }> {}
+class ProcessProbeError extends Data.TaggedError("ProcessProbeError")<{ readonly message: string; readonly cause: unknown }> {}
 
 const errnoCode = (error: unknown): string | undefined =>
   typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;

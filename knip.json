@@ -3,23 +3,36 @@
   "workspaces": {
     ".": {
       "entry": [
-        "apps/server/src/server.ts",
-        "apps/server/src/job-runner.ts",
-        "apps/server/scripts/**/*.ts",
-        "apps/server/tests/**/*.ts",
-        "apps/server/poc-*.ts",
-        "apps/server/src/**/*.test.ts",
         "toolpacks/**/*.ts",
         "objectives/**/*.ts",
         "runbooks/**/*.ts",
         "analysis/scripts/**/*.ts"
       ],
       "project": [
-        "apps/server/**/*.ts",
         "toolpacks/**/*.ts",
         "objectives/**/*.ts",
         "runbooks/**/*.ts",
         "analysis/scripts/**/*.ts"
+      ]
+    },
+    "apps/server": {
+      "entry": [
+        "src/server.ts",
+        "src/job-runner.ts",
+        "scripts/**/*.ts",
+        "tests/**/*.ts",
+        "poc-*.ts",
+        "src/**/*.test.ts",
+        "src/core/validation/build/task-worker.ts",
+        "src/core/knowledge-v2/stack-prune/cli.ts",
+        "src/core/orchestrator-state/storage/migrations/tools/*.ts",
+        "src/infrastructure/kernel/nodes/__fixtures__/*.ts",
+        "src/infrastructure/kernel/nodes/baml-contract.typecheck.ts",
+        "src/probe-livesandbox-tmp.ts",
+        "src/core/agent-catalog/agents/*/*/{context,tools,state}.ts"
+      ],
+      "project": [
+        "**/*.ts"
       ]
     },
     "apps/frontend": {

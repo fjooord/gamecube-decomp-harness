@@ -38,7 +38,7 @@ import { Config, Data, Effect, Option, Schema } from "effect"
 import { fromPromise, fromSync, runPromise, runSync } from "@server/core/shared/run";
 
 /** A kernel spawn was asked for something this adapter cannot run. */
-export class MeleeKernelSpawnError extends Data.TaggedError("MeleeKernelSpawnError")<{
+class MeleeKernelSpawnError extends Data.TaggedError("MeleeKernelSpawnError")<{
   readonly message: string;
 }> {}
 
@@ -53,7 +53,7 @@ export type BuildMeleeKernelToolFactories = (
   piOptions: PiRunOptions,
 ) => ExtensionFactory[];
 
-export interface MeleeKernelPipelineSpawnOptions extends KernelSpawnOptions {
+interface MeleeKernelPipelineSpawnOptions extends KernelSpawnOptions {
   /**
    * Compatibility metadata retained in the harness marker while the app moves
    * to the live kernel's container/run identity model.
@@ -70,7 +70,7 @@ export type MeleeKernelPipelineSpawnAgent = (
   opts?: MeleeKernelPipelineSpawnOptions,
 ) => Promise<KernelSpawnAgentResult>;
 
-export interface MeleeCreateSpawnAgentAdapters {
+interface MeleeCreateSpawnAgentAdapters {
   loadAgent(name: string, opts?: MeleeKernelPipelineSpawnOptions): ParsedAgent;
   loadAgentResolver(name: string): Promise<AgentContextResolver | null>;
   buildPrivateRegisterFactory(name: string): Promise<ExtensionFactory | null>;
@@ -87,11 +87,11 @@ export type KernelSpawnAgentFactoryPort = (
   adapters: MeleeCreateSpawnAgentAdapters,
 ) => MeleeKernelPipelineSpawnAgent;
 
-export type KernelTraceWriterSinkLike = {
+type KernelTraceWriterSinkLike = {
   submit?: (event: TraceEvent) => unknown;
 };
 
-export interface MeleeCreateSpawnAgentRuntime {
+interface MeleeCreateSpawnAgentRuntime {
   db: unknown;
   config: Pick<MeleeKernelBridgeConfig, "markerConfig" | "piSessionsDir">;
   traceWriter?: KernelTraceWriterSinkLike;

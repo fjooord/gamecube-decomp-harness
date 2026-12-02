@@ -30,7 +30,7 @@ const piAgentSessions = kernelPiAgentSessions as any;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MELEE_AGENT_RUN_NAMESPACE = "56de4ed7-1d44-47ff-8f3b-c5e1b9071f25";
 
-export const MeleeTranscriptBackfillRootSummary = Schema.Struct({
+const MeleeTranscriptBackfillRootSummary = Schema.Struct({
   root: Schema.mutableKey(Schema.String),
   files: Schema.mutableKey(Schema.Number),
   eventsInserted: Schema.mutableKey(Schema.Number),
@@ -41,7 +41,7 @@ export const MeleeTranscriptBackfillRootSummary = Schema.Struct({
   agentRunsSkipped: Schema.mutableKey(Schema.Number),
   warnings: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
 })
-export type MeleeTranscriptBackfillRootSummary = typeof MeleeTranscriptBackfillRootSummary.Type
+type MeleeTranscriptBackfillRootSummary = typeof MeleeTranscriptBackfillRootSummary.Type
 
 export const MeleeTranscriptBackfillSummary = Schema.Struct({
   files: Schema.mutableKey(Schema.Number),

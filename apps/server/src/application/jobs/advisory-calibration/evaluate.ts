@@ -17,15 +17,15 @@ import { clopperPearsonUpper } from "./statistics.js";
 import type { HumanLabel, SplitSide } from "./types.js";
 import { Schema } from "effect"
 
-export const Outcome = Schema.Literals(["accept", "abstain", "reject"])
-export type Outcome = typeof Outcome.Type
+const Outcome = Schema.Literals(["accept", "abstain", "reject"])
+type Outcome = typeof Outcome.Type
 
-export const Matrix = Schema.Struct({
+const Matrix = Schema.Struct({
   accept: Schema.mutableKey(Schema.Number),
   abstain: Schema.mutableKey(Schema.Number),
   reject: Schema.mutableKey(Schema.Number)
 })
-export type Matrix = typeof Matrix.Type
+type Matrix = typeof Matrix.Type
 
 export const LabelledMatrix = Schema.Struct({
   justified: Schema.mutableKey(Matrix),
@@ -86,14 +86,14 @@ export const HeldoutResult = Schema.Struct({
 export type HeldoutResult = typeof HeldoutResult.Type
 
 /** Reported numbers are rounded to 6 decimals so reports are byte-stable. */
-export function round6(value: number): number {
+function round6(value: number): number {
   return Math.round(value * 1e6) / 1e6;
 }
 
 const EPS = 1e-9;
 
 /** The kernel's bool rule (plan §4.3): p ≥ passAt passes, p ≤ failAt fails, else abstain. */
-export function outcomeOf(probability: number, t: Thresholds): Outcome {
+function outcomeOf(probability: number, t: Thresholds): Outcome {
   if (probability >= t.passAt - EPS) return "accept";
   if (probability <= t.failAt + EPS) return "reject";
   return "abstain";
