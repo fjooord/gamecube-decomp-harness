@@ -5,7 +5,14 @@ import { dirname, join } from "node:path";
 import { ensureSandboxToolData, sandboxQaAssetsStamp } from "../../../../../apps/server/src/core/job-queue/provisioning.js";
 import type { SandboxHandle } from "../../../../../apps/server/src/core/job-queue/sandbox.js";
 import { ASM_WINDOW_INDEX_FILES } from "../../../../../apps/server/src/core/tools/wrappers/asm-window-search.js";
+import { runSync } from "../../../../../apps/server/src/core/shared/run.js";
+import { processEnvWith } from "../../../../../apps/server/src/infrastructure/agent-runtime/runtime/process-env.js";
+import { Config, Effect, Option } from "effect";
 import { bundlePlan } from "./bundle-plan";
+
+const hostPath = () => runSync(Config.option(Config.String("PATH")).pipe(Effect.map((path) => Option.getOrElse(path, () => ""))));
+/** The test environment with the fake tools in `bin` first on PATH. */
+const binEnv = (bin: string) => processEnvWith({ PATH: `${bin}:${hostPath()}` });
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -106,7 +113,7 @@ function bundleInputs(root: string, gameDir: string) {
 function spawnBundle(root: string, bin: string, extra: string[] = []) {
   return Bun.spawnSync(["bash", join(import.meta.dir, "build_image_bundle.sh"), "--harness-root", root,
     "--game", "zelda", "--profile", "4-core", ...extra, "--out", join(root, "bundle.tar")],
-    { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    { env: binEnv(bin) });
 }
 function bundle(root: string, bin: string, extra: string[] = []) {
   const out = join(root, "bundle.tar");
@@ -206,7 +213,7 @@ test("a QA asset symlink that leaves the harness root fails the bundle", () => {
   writeFileSync(join(outside, "secret.json"), "{}");
   symlinkSync(join(outside, "secret.json"), join(gameDir, "config/escape.json"));
   const result = Bun.spawnSync(["bash", join(import.meta.dir, "build_image_bundle.sh"), "--harness-root", root,
-    "--game", "zelda", "--out", join(root, "bundle.tar")], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    "--game", "zelda", "--out", join(root, "bundle.tar")], { env: binEnv(bin) });
   expect(result.exitCode).not.toBe(0);
   expect(result.stderr.toString()).toContain("symlink leaves the harness root");
 });
@@ -220,7 +227,7 @@ test("a permitted directory link holding a link that leaves the harness root fai
   symlinkSync(join(outside, "secret.json"), join(gameDir, "shared/escape.json"));
   symlinkSync(join(gameDir, "shared"), join(gameDir, "knowledge/sources/injectable/decomp_standards/standards/shared"));
   const spawn = () => Bun.spawnSync(["bash", join(import.meta.dir, "build_image_bundle.sh"), "--harness-root", root,
-    "--game", "zelda", "--out", join(root, "bundle.tar")], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    "--game", "zelda", "--out", join(root, "bundle.tar")], { env: binEnv(bin) });
   let result = spawn();
   expect(result.exitCode).not.toBe(0);
   expect(result.stderr.toString()).toContain("symlink leaves the harness root");

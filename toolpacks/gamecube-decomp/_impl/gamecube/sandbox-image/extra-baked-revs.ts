@@ -30,7 +30,13 @@
 import { Database } from "bun:sqlite";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { Schema } from "effect"
+import { fromSync, runPromise, runSync } from "../../../../../apps/server/src/core/shared/run.js";
+import { Console, Data, Effect, Schema } from "effect"
+
+/** The command line or the state DB path is not usable. */
+export class ExtraBakedRevsError extends Data.TaggedError("ExtraBakedRevsError")<{ readonly message: string }> {}
+
+const extraRevsError = (message: string) => new ExtraBakedRevsError({ message });
 
 export const ExtraRevSource = Schema.Literals(["unverified", "run", "claim", "job"])
 export type ExtraRevSource = typeof ExtraRevSource.Type
@@ -77,8 +83,9 @@ export function collectExtraBakedRevs(db: Database, gameId: string): ExtraBakedR
       invalid.add(value);
       return;
     }
-    if (!sources.has(rev)) sources.set(rev, new Set());
-    sources.get(rev)!.add(source);
+    const named = sources.get(rev) ?? new Set<ExtraRevSource>();
+    named.add(source);
+    sources.set(rev, named);
   };
 
   const unverified = columns(db, "steering_unverified_matches");
@@ -122,7 +129,7 @@ export function collectExtraBakedRevs(db: Database, gameId: string): ExtraBakedR
   const revs = [...sources.keys()].sort();
   return {
     revs,
-    sources: Object.fromEntries(revs.map((rev) => [rev, [...sources.get(rev)!].sort()])),
+    sources: Object.fromEntries(revs.map((rev) => [rev, [...(sources.get(rev) ?? [])].sort()])),
     invalid: [...invalid].sort(),
   };
 }
@@ -135,11 +142,16 @@ export function resolveInRepo(repo: string, rev: string): string | null {
 }
 
 /** Open the state DB read-only: a file path, or a state dir holding `orchestrator.sqlite`. */
-export function openStateDbReadonly(path: string): Database {
+export const openStateDbReadonlyEffect = (path: string) => Effect.gen(function* () {
   const resolved = resolve(path);
-  const file = existsSync(resolved) && statSync(resolved).isDirectory() ? join(resolved, "orchestrator.sqlite") : resolved;
-  if (!existsSync(file)) throw new Error(`state DB not found: ${file}`);
-  return new Database(file, { readonly: true });
+  const isDirectory = yield* fromSync(() => existsSync(resolved) && statSync(resolved).isDirectory());
+  const file = isDirectory ? join(resolved, "orchestrator.sqlite") : resolved;
+  if (!existsSync(file)) return yield* extraRevsError(`state DB not found: ${file}`);
+  return yield* fromSync(() => new Database(file, { readonly: true }));
+});
+
+export function openStateDbReadonly(path: string): Database {
+  return runSync(openStateDbReadonlyEffect(path));
 }
 
 export function renderExtraRevsFile(params: { gameId: string; stateDb: string; revs: string[]; sources: Record<string, ExtraRevSource[]> }): string {
@@ -163,63 +175,83 @@ const CliOptions = Schema.Struct({
 })
 type CliOptions = typeof CliOptions.Type
 
-function parseArgs(argv: string[]): CliOptions {
+const USAGE = "Usage: bun extra-baked-revs.ts --state-db <orchestrator.sqlite | state dir> --game <id> --out <file> [--repo <checkout>]";
+
+/** The options of the command line, or "help" for -h and --help. */
+const parseArgs = (argv: string[]): Effect.Effect<CliOptions | "help", ExtraBakedRevsError> => Effect.gen(function* () {
   const options: CliOptions = {};
   for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i]!;
-    const value = () => { const v = argv[++i]; if (v === undefined) throw new Error(`${flag} needs a value`); return v; };
+    const flag = argv[i];
+    if (flag === undefined) break;
+    const value = (): Effect.Effect<string, ExtraBakedRevsError> => {
+      const v = argv[++i];
+      return v === undefined ? Effect.fail(extraRevsError(`${flag} needs a value`)) : Effect.succeed(v);
+    };
     switch (flag) {
-      case "--state-db": options.stateDb = value(); break;
-      case "--game": options.gameId = value(); break;
-      case "--out": options.out = resolve(value()); break;
-      case "--repo": options.repo = resolve(value()); break;
-      case "-h": case "--help":
-        console.log("Usage: bun extra-baked-revs.ts --state-db <orchestrator.sqlite | state dir> --game <id> --out <file> [--repo <checkout>]");
-        process.exit(0);
-      default: throw new Error(`unknown argument: ${flag}`);
+      case "--state-db": options.stateDb = yield* value(); break;
+      case "--game": options.gameId = yield* value(); break;
+      case "--out": options.out = resolve(yield* value()); break;
+      case "--repo": options.repo = resolve(yield* value()); break;
+      case "-h": case "--help": return "help";
+      default: return yield* extraRevsError(`unknown argument: ${flag}`);
     }
   }
-  if (!options.stateDb) throw new Error("--state-db is required (opened read-only)");
-  if (!options.gameId) throw new Error("--game is required");
-  if (!options.out) throw new Error("--out is required");
+  yield* requiredOptions(options);
   return options;
-}
+});
 
-export function runExtraBakedRevs(options: CliOptions, warn: (line: string) => void = (line) => console.error(line)): string[] {
-  const db = openStateDbReadonly(options.stateDb!);
-  let collected: ExtraBakedRevs;
-  try {
-    collected = collectExtraBakedRevs(db, options.gameId!);
-  } finally {
-    db.close();
-  }
-  for (const value of collected.invalid) warn(`WARNING: dropping ${JSON.stringify(value)}: not a commit SHA`);
+/** The three options every run needs, or the failure that names the first one missing. */
+const requiredOptions = (options: CliOptions) => Effect.gen(function* () {
+  if (!options.stateDb) return yield* extraRevsError("--state-db is required (opened read-only)");
+  if (!options.gameId) return yield* extraRevsError("--game is required");
+  if (!options.out) return yield* extraRevsError("--out is required");
+  return { stateDb: options.stateDb, gameId: options.gameId, out: options.out };
+});
+
+export const runExtraBakedRevsEffect = (
+  options: CliOptions,
+  warn: (line: string) => Effect.Effect<void> = (line) => Console.error(line),
+) => Effect.gen(function* () {
+  const { stateDb, gameId, out } = yield* requiredOptions(options);
+  const db = yield* openStateDbReadonlyEffect(stateDb);
+  const collected = yield* fromSync(() => collectExtraBakedRevs(db, gameId)).pipe(Effect.ensuring(Effect.sync(() => db.close())));
+  for (const value of collected.invalid) yield* warn(`WARNING: dropping ${JSON.stringify(value)}: not a commit SHA`);
   const final = new Map<string, ExtraRevSource[]>();
   for (const rev of collected.revs) {
-    const from = collected.sources[rev]!;
+    const from = collected.sources[rev] ?? [];
     if (!options.repo) {
-      if (rev.length < 40) warn(`WARNING: ${rev} is a short SHA; pass --repo to resolve it now`);
+      if (rev.length < 40) yield* warn(`WARNING: ${rev} is a short SHA; pass --repo to resolve it now`);
       final.set(rev, from);
       continue;
     }
-    const full = resolveInRepo(options.repo, rev);
+    const repo = options.repo;
+    const full = yield* fromSync(() => resolveInRepo(repo, rev));
     if (!full) {
-      warn(`WARNING: dropping ${rev} (${from.join(", ")}): not a commit in ${options.repo}`);
+      yield* warn(`WARNING: dropping ${rev} (${from.join(", ")}): not a commit in ${options.repo}`);
       continue;
     }
     final.set(full, [...new Set([...(final.get(full) ?? []), ...from])].sort());
   }
   const revs = [...final.keys()].sort();
-  writeFileSync(options.out!, renderExtraRevsFile({ gameId: options.gameId!, stateDb: resolve(options.stateDb!), revs, sources: Object.fromEntries(final) }));
+  const text = renderExtraRevsFile({ gameId, stateDb: resolve(stateDb), revs, sources: Object.fromEntries(final) });
+  yield* fromSync(() => writeFileSync(out, text));
   return revs;
+});
+
+export function runExtraBakedRevs(options: CliOptions, warn: (line: string) => void = (line) => console.error(line)): string[] {
+  return runSync(runExtraBakedRevsEffect(options, (line) => Effect.sync(() => warn(line))));
 }
 
+const main = Effect.gen(function* () {
+  const options = yield* parseArgs(process.argv.slice(2));
+  if (options === "help") return yield* Console.log(USAGE);
+  const revs = yield* runExtraBakedRevsEffect(options);
+  yield* Console.error(`wrote ${revs.length} revision(s)`);
+});
+
 if (import.meta.main) {
-  try {
-    const revs = runExtraBakedRevs(parseArgs(process.argv.slice(2)));
-    console.error(`wrote ${revs.length} revision(s)`);
-  } catch (error) {
+  runPromise(main).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  }
+  });
 }
