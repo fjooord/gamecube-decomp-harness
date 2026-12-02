@@ -47,9 +47,9 @@ async function fixture(
   const raw = await provider.create(createParams);
   const sleeping = wrapSandboxHandleWithSleep(raw, {
     debounceMs: options.debounceMs ?? 1_000,
-    now: options.now,
-    log: options.log,
-    transitionRetryDelaysMs: options.transitionRetryDelaysMs,
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.log ? { log: options.log } : {}),
+    ...(options.transitionRetryDelaysMs ? { transitionRetryDelaysMs: options.transitionRetryDelaysMs } : {}),
   });
   return { provider, raw, sleeping };
 }

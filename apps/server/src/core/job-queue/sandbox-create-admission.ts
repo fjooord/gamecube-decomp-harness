@@ -1,3 +1,6 @@
+import { Config, Console, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, Rejected, runPromise, runSync } from "@server/core/shared/run"
+
 /**
  * Worker-sandbox create admission (scale fix S11). Daytona answers a create
  * beyond the account's concurrency quota or request rate with a refusal
@@ -42,18 +45,19 @@ export const SANDBOX_HOLD_PROBE_ENV = "ORCH_SANDBOX_ALLOCATION_HOLD_PROBE_MS";
 /** Age after which an unconfirmed allocation hold is released and reported as an error, ms (default 30 min). */
 export const SANDBOX_HOLD_MAX_AGE_ENV = "ORCH_SANDBOX_ALLOCATION_HOLD_MAX_AGE_MS";
 
-export interface SandboxCreateAdmissionOptions {
-  maxConcurrentCreates: number;
-  minIntervalMs: number;
-  maxAlive: number;
-  maxWaitMs: number;
-  retryBaseMs: number;
-  retryMaxMs: number;
-  maxRateRetries: number;
-  quotaProbeMs: number;
-  holdProbeMs: number;
-  holdMaxAgeMs: number;
-}
+export const SandboxCreateAdmissionOptions = Schema.Struct({
+  maxConcurrentCreates: Schema.mutableKey(Schema.Number),
+  minIntervalMs: Schema.mutableKey(Schema.Number),
+  maxAlive: Schema.mutableKey(Schema.Number),
+  maxWaitMs: Schema.mutableKey(Schema.Number),
+  retryBaseMs: Schema.mutableKey(Schema.Number),
+  retryMaxMs: Schema.mutableKey(Schema.Number),
+  maxRateRetries: Schema.mutableKey(Schema.Number),
+  quotaProbeMs: Schema.mutableKey(Schema.Number),
+  holdProbeMs: Schema.mutableKey(Schema.Number),
+  holdMaxAgeMs: Schema.mutableKey(Schema.Number)
+})
+export type SandboxCreateAdmissionOptions = typeof SandboxCreateAdmissionOptions.Type
 
 function envNumber(env: Record<string, string | undefined>, name: string, fallback: number, min: number): number {
   const raw = env[name];
@@ -62,7 +66,23 @@ function envNumber(env: Record<string, string | undefined>, name: string, fallba
   return Number.isFinite(value) && value >= min ? Math.floor(value) : fallback;
 }
 
-export function sandboxCreateAdmissionOptionsFromEnv(env: Record<string, string | undefined> = process.env): SandboxCreateAdmissionOptions {
+const ADMISSION_ENV_NAMES = [
+  SANDBOX_CREATE_CONCURRENCY_ENV, SANDBOX_CREATE_MIN_INTERVAL_ENV, SANDBOX_MAX_ALIVE_ENV, SANDBOX_CREATE_MAX_WAIT_ENV,
+  SANDBOX_CREATE_RETRY_BASE_ENV, SANDBOX_CREATE_RETRY_MAX_ENV, SANDBOX_CREATE_RATE_RETRIES_ENV, SANDBOX_QUOTA_PROBE_ENV,
+  SANDBOX_HOLD_PROBE_ENV, SANDBOX_HOLD_MAX_AGE_ENV,
+] as const;
+
+/** The admission env variables, read through Config. */
+const admissionEnv = Effect.forEach(ADMISSION_ENV_NAMES, (name) =>
+  Config.option(Config.String(name)).pipe(Effect.map((value) => [name, Option.getOrUndefined(value)] as const)),
+).pipe(Effect.map((entries): Record<string, string | undefined> => Object.fromEntries(entries)));
+
+/** Admission options from `env`, or from the process environment (through Config) when `env` is absent. */
+export function sandboxCreateAdmissionOptionsFromEnv(env?: Record<string, string | undefined>): SandboxCreateAdmissionOptions {
+  return admissionOptions(env ?? runSync(admissionEnv));
+}
+
+function admissionOptions(env: Record<string, string | undefined>): SandboxCreateAdmissionOptions {
   return {
     maxConcurrentCreates: envNumber(env, SANDBOX_CREATE_CONCURRENCY_ENV, 16, 1),
     minIntervalMs: envNumber(env, SANDBOX_CREATE_MIN_INTERVAL_ENV, 0, 0),
@@ -77,7 +97,11 @@ export function sandboxCreateAdmissionOptionsFromEnv(env: Record<string, string 
   };
 }
 
-export type CreateRefusal = { kind: "quota" | "rate"; retryAfterMs: number | null };
+export const CreateRefusal = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literals(["quota", "rate"])),
+  retryAfterMs: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type CreateRefusal = typeof CreateRefusal.Type
 
 function errorField(error: unknown, key: string): unknown {
   return error && typeof error === "object" ? (error as Record<string, unknown>)[key] : undefined;
@@ -112,12 +136,10 @@ export function classifyCreateRefusal(error: unknown): CreateRefusal | null {
   return { kind: quota ? "quota" : "rate", retryAfterMs: retryAfterMs(error) };
 }
 
-export class SandboxCreateTimeoutError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "SandboxCreateTimeoutError";
-  }
-}
+/** A create could not get a slot, or stayed refused, before its `maxWaitMs` deadline. */
+export class SandboxCreateTimeoutError extends Data.TaggedError("SandboxCreateTimeoutError")<{ readonly message: string; readonly cause?: unknown }> {}
+
+const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 export interface SandboxCreateAdmissionDeps {
   now?: () => number;
@@ -186,16 +208,20 @@ export class SandboxCreateAdmission {
     for (const wake of waiters) wake();
   }
 
-  /** Waits for a create slot; throws `SandboxCreateTimeoutError` past `deadline` (epoch ms). */
-  async acquire(deadline: number): Promise<void> {
+  /** Waits for a create slot; rejects with `SandboxCreateTimeoutError` past `deadline` (epoch ms). */
+  acquire(deadline: number): Promise<void> {
+    return runPromise(this.acquireEffect(deadline));
+  }
+
+  private acquireEffect(deadline: number): Effect.Effect<void, SandboxCreateTimeoutError> {
     let counted = false;
-    try {
+    return Effect.gen({ self: this }, function* () {
       while (true) {
         // Never accept a slot past the deadline, however free it is: a create that ran out its
         // wait (queueing, backoff, retry cleanup) must not allocate.
         if (this.now() > deadline) {
           this.stats.timeouts += 1;
-          throw new SandboxCreateTimeoutError(`sandbox create admission timed out (${JSON.stringify(this.snapshot())})`);
+          return yield* new SandboxCreateTimeoutError({ message: `sandbox create admission timed out (${JSON.stringify(this.snapshot())})` });
         }
         const wait = this.waitMs();
         if (wait === 0) {
@@ -207,7 +233,7 @@ export class SandboxCreateAdmission {
         const remaining = deadline - this.now();
         if (remaining <= 0) {
           this.stats.timeouts += 1;
-          throw new SandboxCreateTimeoutError(`sandbox create admission timed out after queueing (${JSON.stringify(this.snapshot())})`);
+          return yield* new SandboxCreateTimeoutError({ message: `sandbox create admission timed out after queueing (${JSON.stringify(this.snapshot())})` });
         }
         if (!counted) {
           counted = true;
@@ -216,20 +242,18 @@ export class SandboxCreateAdmission {
           this.stats.maxQueued = Math.max(this.stats.maxQueued, this.queued);
         }
         // Blocked while failed creates' allocations hold slots: ask the reconciler to confirm them gone.
-        if (this.holds.size > 0 && await this.probeHolds()) continue;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await new Promise<void>((resolve) => {
-          this.waiters.push(resolve);
-          const holdWait = this.holds.size > 0 ? this.options().holdProbeMs : Number.POSITIVE_INFINITY;
-          const ms = Math.min(remaining, holdWait, Number.isFinite(wait) ? wait : remaining);
-          timer = setTimeout(resolve, ms);
+        if (this.holds.size > 0 && (yield* this.probeHolds())) continue;
+        const holdWait = this.holds.size > 0 ? this.options().holdProbeMs : Number.POSITIVE_INFINITY;
+        const ms = Math.min(remaining, holdWait, Number.isFinite(wait) ? wait : remaining);
+        yield* Effect.callback<void>((resume) => {
+          const wake = () => resume(Effect.void);
+          this.waiters.push(wake);
+          const timer = setTimeout(wake, ms);
           timer.unref?.();
+          return Effect.sync(() => clearTimeout(timer));
         });
-        if (timer) clearTimeout(timer);
       }
-    } finally {
-      if (counted) this.queued -= 1;
-    }
+    }).pipe(Effect.ensuring(Effect.sync(() => { if (counted) this.queued -= 1; })));
   }
 
   /**
@@ -310,19 +334,21 @@ export class SandboxCreateAdmission {
   }
 
   /** At most once per `holdProbeMs`: expire old holds, then run the reconciler. True when a hold was released. */
-  private async probeHolds(): Promise<boolean> {
-    if (this.now() - this.lastHoldProbe < this.options().holdProbeMs) return false;
-    this.lastHoldProbe = this.now();
-    const before = this.holds.size;
-    this.expireHolds();
-    if (this.holds.size > 0 && this.holdReconciler) {
-      try {
-        await this.holdReconciler();
-      } catch (error) {
-        console.warn(`[sandbox] held-allocation reconciliation failed: ${error instanceof Error ? error.message : String(error)}`);
+  private probeHolds(): Effect.Effect<boolean> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.now() - this.lastHoldProbe < this.options().holdProbeMs) return false;
+      this.lastHoldProbe = this.now();
+      const before = this.holds.size;
+      this.expireHolds();
+      const reconciler = this.holdReconciler;
+      if (this.holds.size > 0 && reconciler) {
+        yield* fromPromise(() => reconciler()).pipe(
+          Effect.catchTag("Rejected", (error) =>
+            Console.warn(`[sandbox] held-allocation reconciliation failed: ${describe(error.cause)}`)),
+        );
       }
-    }
-    return this.holds.size < before;
+      return this.holds.size < before;
+    });
   }
 
   /** A sandbox this process created was deleted (any reason): its quota slot frees. */
@@ -344,79 +370,98 @@ export class SandboxCreateAdmission {
    * also at most `maxRateRetries` times). Any other error is rethrown as is.
    * `track: false` for sandboxes that delete themselves (not counted alive).
    */
-  async run<T extends { sandboxId: string }>(
+  run<T extends { sandboxId: string }>(
     create: () => Promise<T>,
-    runOptions: {
-      track?: boolean;
-      /**
-       * Runs after a refusal's backoff and before the next slot is requested,
-       * outside a slot (e.g. confirming a held allocation gone, which may be
-       * what frees the slot). A throw backs off again until the deadline.
-       */
-      beforeRetry?: () => Promise<void>;
-    } = {},
+    runOptions: { track?: boolean; beforeRetry?: () => Promise<void> } = {},
   ): Promise<T> {
-    const options = this.options();
-    const started = this.now();
-    const deadline = started + options.maxWaitMs;
-    let refusals = 0;
-    let rateRefusals = 0;
-    while (true) {
-      await this.acquire(deadline);
-      let result: T;
-      try {
-        result = await create();
-      } catch (error) {
+    const beforeRetry = runOptions.beforeRetry;
+    return runPromise(this.runEffect(fromPromise(create), {
+      ...(runOptions.track === undefined ? {} : { track: runOptions.track }),
+      ...(beforeRetry ? { beforeRetry: fromPromise(beforeRetry) } : {}),
+    }));
+  }
+
+  /** `run` for Effect callers. A Rejected failure is classified by what it holds. */
+  runEffect<T extends { sandboxId: string }, E, E2 = never>(
+    create: Effect.Effect<T, E>,
+    runOptions: AdmissionRunOptions<E2> = {},
+  ): Effect.Effect<T, SandboxCreateTimeoutError | E | E2 | Rejected> {
+    return Effect.gen({ self: this }, function* () {
+      const options = this.options();
+      const started = this.now();
+      const deadline = started + options.maxWaitMs;
+      let refusals = 0;
+      let rateRefusals = 0;
+      while (true) {
+        yield* this.acquireEffect(deadline);
+        const attempt = yield* Effect.result(create);
+        if (attempt._tag === "Success") {
+          this.created(attempt.success.sandboxId, runOptions.track ?? true);
+          return attempt.success;
+        }
+        const failure = attempt.failure;
+        const error = unwrap(failure);
         const refusal = classifyCreateRefusal(error);
         this.failed(refusal);
-        if (!refusal) throw error;
+        if (!refusal) return yield* Effect.fail(failure);
         if (refusal.kind === "rate") rateRefusals += 1;
-        if (refusal.kind === "rate" && rateRefusals > options.maxRateRetries) throw error;
+        if (refusal.kind === "rate" && rateRefusals > options.maxRateRetries) return yield* Effect.fail(failure);
         const delay = this.backoffMs(refusals, refusal);
         refusals += 1;
         if (this.now() + delay >= deadline) {
           this.stats.timeouts += 1;
-          throw new SandboxCreateTimeoutError(
-            `sandbox create still refused after ${refusals} attempt(s) over ${Math.round((this.now() - started) / 1000)}s: ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          );
+          return yield* new SandboxCreateTimeoutError({
+            message: `sandbox create still refused after ${refusals} attempt(s) over ${Math.round((this.now() - started) / 1000)}s: ${describe(error)}`,
+            cause: error,
+          });
         }
-        await this.sleep(delay);
-        if (runOptions.beforeRetry) await this.untilDone(runOptions.beforeRetry, refusals, deadline, started);
+        yield* fromPromise(() => this.sleep(delay));
+        const beforeRetry = runOptions.beforeRetry;
+        if (beforeRetry) yield* this.untilDone(beforeRetry, refusals, deadline, started);
         if (this.now() > deadline) {
           this.stats.timeouts += 1;
-          throw new SandboxCreateTimeoutError(
-            `sandbox create ran out its wait (${options.maxWaitMs} ms) during retry cleanup after ${refusals} refusal(s): ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          );
+          return yield* new SandboxCreateTimeoutError({
+            message: `sandbox create ran out its wait (${options.maxWaitMs} ms) during retry cleanup after ${refusals} refusal(s): ${describe(error)}`,
+            cause: error,
+          });
         }
-        continue;
       }
-      this.created(result.sandboxId, runOptions.track ?? true);
-      return result;
-    }
+    });
   }
 
-  /** Retries `work` with backoff until it succeeds; throws `SandboxCreateTimeoutError` past `deadline`. */
-  private async untilDone(work: () => Promise<void>, refusals: number, deadline: number, started: number): Promise<void> {
-    for (let attempt = refusals; ; attempt += 1) {
-      try {
-        await work();
-        return;
-      } catch (error) {
+  /** Retries `work` with backoff until it succeeds; fails with `SandboxCreateTimeoutError` past `deadline`. */
+  private untilDone<E>(work: Effect.Effect<void, E>, refusals: number, deadline: number, started: number): Effect.Effect<void, SandboxCreateTimeoutError | Rejected> {
+    return Effect.gen({ self: this }, function* () {
+      for (let attempt = refusals; ; attempt += 1) {
+        const done = yield* Effect.result(work);
+        if (done._tag === "Success") return;
+        const error = unwrap(done.failure);
         const delay = this.backoffMs(attempt, classifyCreateRefusal(error) ?? { kind: "rate", retryAfterMs: null });
         if (this.now() + delay >= deadline) {
           this.stats.timeouts += 1;
-          throw new SandboxCreateTimeoutError(
-            `sandbox create could not confirm an earlier allocation deleted over ${Math.round((this.now() - started) / 1000)}s: ${error instanceof Error ? error.message : String(error)}`,
-            { cause: error },
-          );
+          return yield* new SandboxCreateTimeoutError({
+            message: `sandbox create could not confirm an earlier allocation deleted over ${Math.round((this.now() - started) / 1000)}s: ${describe(error)}`,
+            cause: error,
+          });
         }
-        await this.sleep(delay);
+        yield* fromPromise(() => this.sleep(delay));
       }
-    }
+    });
   }
 }
+
+interface AdmissionRunOptions<E> {
+  track?: boolean;
+  /**
+   * Runs after a refusal's backoff and before the next slot is requested,
+   * outside a slot (e.g. confirming a held allocation gone, which may be
+   * what frees the slot). A throw backs off again until the deadline.
+   */
+  beforeRetry?: Effect.Effect<void, E>;
+}
+
+/** What a failure holds: the reason of a Rejected, else the failure itself. */
+const unwrap = (failure: unknown): unknown => failure instanceof Rejected ? failure.cause : failure;
 
 const heldSlot = (requestId: string) => `allocation:${requestId}`;
 

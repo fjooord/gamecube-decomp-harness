@@ -10,13 +10,12 @@
       "bun-types"
     ],
     "ignoreDeprecations": "6.0",
-    "baseUrl": ".",
     "paths": {
       "@/*": [
-        "apps/frontend/src/*"
+        "./apps/frontend/src/*"
       ],
       "@server/*": [
-        "apps/server/src/*"
+        "./apps/server/src/*"
       ]
     },
     "jsx": "react-jsx"

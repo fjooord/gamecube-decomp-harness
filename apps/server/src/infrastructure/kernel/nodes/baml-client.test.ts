@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
 
 const SERVER_DIR = resolve(import.meta.dir, "../../../..");
 const BAML_SRC = join(SERVER_DIR, "baml_src");
@@ -40,7 +41,7 @@ describe("generated BAML client", () => {
 
     const result = Bun.spawnSync(
       [process.execPath, "--bun", join(bamlPackageDir(), "cli.js"), "generate", "--from", src],
-      { cwd: SERVER_DIR, stdout: "pipe", stderr: "pipe", env: { ...process.env, BAML_LOG: "error" } },
+      { cwd: SERVER_DIR, stdout: "pipe", stderr: "pipe", env: processEnvWith({ BAML_LOG: "error" }) },
     );
     expect(result.exitCode, result.stderr.toString()).toBe(0);
 

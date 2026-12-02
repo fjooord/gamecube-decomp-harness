@@ -34,6 +34,20 @@ import type {
   MeleeKernelSpawnOptions,
 } from "./kernel.js";
 import { createMeleeLoaderCatalog } from "./loaders.js";
+import { Config, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, fromSync, runPromise, runSync } from "@server/core/shared/run";
+
+/** A kernel spawn was asked for something this adapter cannot run. */
+export class MeleeKernelSpawnError extends Data.TaggedError("MeleeKernelSpawnError")<{
+  readonly message: string;
+}> {}
+
+/** The fields of `fields` whose value is not undefined, for exact optional properties. */
+function definedFields<T extends Record<string, unknown>>(fields: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as {
+    [K in keyof T]?: Exclude<T[K], undefined>;
+  };
+}
 
 export type BuildMeleeKernelToolFactories = (
   piOptions: PiRunOptions,
@@ -111,10 +125,11 @@ function expandTilde(path: string): string {
   return path;
 }
 
-function defaultPiAgentDir(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.PI_CODING_AGENT_DIR;
-  return configured ? expandTilde(configured) : join(homedir(), ".pi", "agent");
-}
+const defaultPiAgentDir = Config.option(Config.String("PI_CODING_AGENT_DIR")).pipe(
+  Config.map((configured) =>
+    Option.isSome(configured) && configured.value ? expandTilde(configured.value) : join(homedir(), ".pi", "agent"),
+  ),
+);
 
 function modelOverride(
   piOptions: PiRunOptions,
@@ -177,10 +192,24 @@ function traceWriterSink(
   };
 }
 
-async function writeOutput(path: string, text: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, text);
-}
+const writeOutput = (path: string, text: string) =>
+  fromPromise(() => mkdir(dirname(path), { recursive: true })).pipe(
+    Effect.andThen(fromPromise(() => writeFile(path, text))),
+  );
+
+/** Write the system prompt, the user prompt and the response text beside each other. */
+const writeOutputs = (
+  paths: Pick<PiRunResult, "outputPath" | "systemPromptPath" | "userPromptPath">,
+  texts: { system: string; user: string; output: string },
+) =>
+  Effect.all(
+    [
+      writeOutput(paths.systemPromptPath, texts.system),
+      writeOutput(paths.userPromptPath, texts.user),
+      writeOutput(paths.outputPath, texts.output),
+    ],
+    { concurrency: "unbounded", discard: true },
+  );
 
 function promptWithRenderedContext(piOptions: PiRunOptions, prompt: string): string {
   const renderedContext = piOptions.prompt.kernelContext?.renderedContext?.trim();
@@ -218,7 +247,7 @@ function spawnSignalWithTimeout(
   piOptions: PiRunOptions,
 ): { signal?: AbortSignal; cleanup: () => void; timedOut: () => boolean } {
   if (!piOptions.timeoutMs || piOptions.timeoutMs <= 0) {
-    return { signal, cleanup: () => {}, timedOut: () => false };
+    return { ...(signal ? { signal } : {}), cleanup: () => {}, timedOut: () => false };
   }
   const controller = new AbortController();
   let didTimeOut = false;
@@ -242,7 +271,7 @@ function spawnSignalWithTimeout(
   };
 }
 
-function buildKernelSpawnOptions({
+const buildKernelSpawnOptions = Effect.fn("buildKernelSpawnOptions")(function* ({
   context,
   piOptions,
   runtime,
@@ -254,13 +283,17 @@ function buildKernelSpawnOptions({
   runtime: MeleeCreateSpawnAgentRuntime;
   spawnOptions?: MeleeKernelSpawnOptions;
   onRunStarted?: KernelSpawnOptions["onRunStarted"];
-}): MeleeKernelPipelineSpawnOptions {
+}) {
   const appSessionId = context.appSessionId;
   if (!appSessionId) {
-    throw new Error("Kernel createSpawnAgent strategy requires kernelContext.appSessionId");
+    return yield* new MeleeKernelSpawnError({
+      message: "Kernel createSpawnAgent strategy requires kernelContext.appSessionId",
+    });
   }
   if (!context.containerId) {
-    throw new Error("Kernel createSpawnAgent strategy requires kernelContext.containerId");
+    return yield* new MeleeKernelSpawnError({
+      message: "Kernel createSpawnAgent strategy requires kernelContext.containerId",
+    });
   }
   const metadata = context.metadata ?? {};
   const lineage = context.containerLineage ?? [];
@@ -276,10 +309,15 @@ function buildKernelSpawnOptions({
     metadataString(metadata, "stateDir") ??
     workingDir;
 
-  return {
+  const traceWriter = traceWriterSink(runtime.traceWriter);
+  const options: MeleeKernelPipelineSpawnOptions = {
     workingDir,
-    thinkingLevel: piOptions.thinkingLevel,
-    signal: spawnOptions?.abortSignal,
+    ...definedFields({
+      thinkingLevel: piOptions.thinkingLevel,
+      signal: spawnOptions?.abortSignal,
+      traceWriter,
+      onRunStarted,
+    }),
     appSessionId,
     appSessionSlug,
     appSessionDir,
@@ -288,16 +326,15 @@ function buildKernelSpawnOptions({
     // harness marker until Melee completes that identity migration.
     sessionDir: appSessionDir,
     captureRequestSnapshots: false,
-    traceWriter: traceWriterSink(runtime.traceWriter),
     piSessionsDir: runtime.config.piSessionsDir,
-    piAgentDir: metadataString(metadata, "piAgentDir") ?? defaultPiAgentDir(),
+    piAgentDir: metadataString(metadata, "piAgentDir") ?? (yield* defaultPiAgentDir),
     containerId: context.containerId,
     trigger: "system",
     phase: context.phase ?? piOptions.role,
     displayLabel: leaf?.label ?? piOptions.role,
-    onRunStarted,
   };
-}
+  return options;
+});
 
 function createAppSessionBinding(
   runtime: MeleeCreateSpawnAgentRuntime,
@@ -357,10 +394,11 @@ const RUNTIME_CONTEXT_RESOLVERS_SYMBOL = Symbol.for(
   "melee-decomp-orchestrator.kernel-runtime-context-resolvers",
 );
 
-interface RuntimeCatalog {
-  root: string;
-  resolverToken?: string;
-}
+const RuntimeCatalog = Schema.Struct({
+  root: Schema.mutableKey(Schema.String),
+  resolverToken: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type RuntimeCatalog = typeof RuntimeCatalog.Type
 
 function runtimeContextResolvers(): Map<string, AgentContextResolver> {
   const globals = globalThis as unknown as Record<symbol, unknown>;
@@ -371,13 +409,13 @@ function runtimeContextResolvers(): Map<string, AgentContextResolver> {
   return created;
 }
 
-async function writeRuntimeCatalog(
+const writeRuntimeCatalog = Effect.fn("writeRuntimeCatalog")(function* (
   parsedAgent: ParsedAgent,
   contextResolver: AgentContextResolver | null,
-): Promise<RuntimeCatalog> {
-  const root = await mkdtemp(join(tmpdir(), "melee-kernel-agent-"));
+) {
+  const root = yield* fromPromise(() => mkdtemp(join(tmpdir(), "melee-kernel-agent-")));
   const agentDir = join(root, "agent");
-  await mkdir(agentDir, { recursive: true });
+  yield* fromPromise(() => mkdir(agentDir, { recursive: true }));
 
   const config = parsedAgent.config;
   const manifest = {
@@ -406,12 +444,17 @@ async function writeRuntimeCatalog(
       },
     ],
   };
-  await Promise.all([
-    writeFile(join(agentDir, "agent.json"), `${JSON.stringify(manifest, null, 2)}\n`),
-    writeFile(join(agentDir, "prompt.json"), `${JSON.stringify(promptDocument, null, 2)}\n`),
-  ]);
+  yield* fromPromise(() =>
+    Promise.all([
+      writeFile(join(agentDir, "agent.json"), `${JSON.stringify(manifest, null, 2)}\n`),
+      writeFile(join(agentDir, "prompt.json"), `${JSON.stringify(promptDocument, null, 2)}\n`),
+    ]),
+  );
 
-  if (!contextResolver) return { root };
+  if (!contextResolver) {
+    const catalog: RuntimeCatalog = { root };
+    return catalog;
+  }
   const resolverToken = randomUUID();
   runtimeContextResolvers().set(resolverToken, contextResolver);
   const contextModule = [
@@ -421,9 +464,18 @@ async function writeRuntimeCatalog(
     "export { context };",
     "",
   ].join("\n");
-  await writeFile(join(agentDir, "context.ts"), contextModule);
-  return { root, resolverToken };
-}
+  yield* fromPromise(() => writeFile(join(agentDir, "context.ts"), contextModule));
+  const catalog: RuntimeCatalog = { root, resolverToken };
+  return catalog;
+});
+
+/** Write the runtime catalog, and remove it (and its resolver) when the scope closes. */
+const scopedRuntimeCatalog = (parsedAgent: ParsedAgent, contextResolver: AgentContextResolver | null) =>
+  Effect.acquireRelease(writeRuntimeCatalog(parsedAgent, contextResolver), (catalog) =>
+    Effect.sync(() => {
+      if (catalog.resolverToken) runtimeContextResolvers().delete(catalog.resolverToken);
+    }).pipe(Effect.andThen(fromPromise(() => rm(catalog.root, { recursive: true, force: true })).pipe(Effect.orDie))),
+  );
 
 function liveKernelLoaders(adapters: MeleeCreateSpawnAgentAdapters) {
   const catalog = adapters.createContextCatalog();
@@ -446,44 +498,64 @@ function liveKernelLogger(
 }
 
 const defaultCreateSpawnAgent: KernelSpawnAgentFactoryPort = (adapters) => {
-  return async (name, prompt, ctx, opts = {}) => {
-    const parsedAgent = adapters.loadAgent(name, opts);
-    const contextResolver = await adapters.loadAgentResolver(name);
-    const privateRegisterFactory = await adapters.buildPrivateRegisterFactory(name);
-    const runtimeCatalog = await writeRuntimeCatalog(parsedAgent, contextResolver);
-    let kernel: ReturnType<typeof createLiveKernel> | null = null;
-    try {
-      if (!opts.containerId) {
-        throw new Error("Kernel createSpawnAgent strategy requires opts.containerId");
-      }
-      kernel = createLiveKernel({
-        id: MELEE_KERNEL_ID,
-        db: adapters.getDb() as CreateKernelConfig["db"],
-        catalog: { roots: [{ path: runtimeCatalog.root, listed: false }] },
-        loaders: liveKernelLoaders(adapters),
-        sharedTools: (config) => [
-          ...adapters.buildToolFactories(config),
-          ...(privateRegisterFactory ? [privateRegisterFactory] : []),
-        ],
-        createSessionBinding: adapters.createAppSessionBinding
-          ? (spawnOptions) =>
-              adapters.createAppSessionBinding?.(
-                spawnOptions as MeleeKernelPipelineSpawnOptions,
-              )
-          : undefined,
-        piLifecycleCustomType: adapters.piLifecycleCustomType,
-        logger: liveKernelLogger(adapters.logger),
-      });
-      return await kernel.spawnAgent(name, prompt, ctx, opts);
-    } finally {
-      kernel?.dispose();
-      if (runtimeCatalog.resolverToken) {
-        runtimeContextResolvers().delete(runtimeCatalog.resolverToken);
-      }
-      await rm(runtimeCatalog.root, { recursive: true, force: true });
-    }
-  };
+  // The kernel awaits the spawn function's Promise.
+  return (name, prompt, ctx, opts = {}) =>
+    runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const parsedAgent = yield* fromSync(() => adapters.loadAgent(name, opts));
+          const contextResolver = yield* fromPromise(() => adapters.loadAgentResolver(name));
+          const privateRegisterFactory = yield* fromPromise(() => adapters.buildPrivateRegisterFactory(name));
+          const runtimeCatalog = yield* scopedRuntimeCatalog(parsedAgent, contextResolver);
+          if (!opts.containerId) {
+            return yield* new MeleeKernelSpawnError({
+              message: "Kernel createSpawnAgent strategy requires opts.containerId",
+            });
+          }
+          const createSessionBinding = adapters.createAppSessionBinding;
+          const logger = liveKernelLogger(adapters.logger);
+          const db = adapters.getDb() as CreateKernelConfig["db"];
+          const kernel = yield* Effect.acquireRelease(
+            fromSync(() =>
+              createLiveKernel({
+                id: MELEE_KERNEL_ID,
+                ...(db === undefined ? {} : { db }),
+                catalog: { roots: [{ path: runtimeCatalog.root, listed: false }] },
+                loaders: liveKernelLoaders(adapters),
+                sharedTools: (config) => [
+                  ...adapters.buildToolFactories(config),
+                  ...(privateRegisterFactory ? [privateRegisterFactory] : []),
+                ],
+                ...(createSessionBinding
+                  ? {
+                      createSessionBinding: (spawnOptions: KernelSpawnOptions) =>
+                        createSessionBinding(spawnOptions as MeleeKernelPipelineSpawnOptions),
+                    }
+                  : {}),
+                ...(adapters.piLifecycleCustomType === undefined
+                  ? {}
+                  : { piLifecycleCustomType: adapters.piLifecycleCustomType }),
+                ...(logger ? { logger } : {}),
+              }),
+            ),
+            (created) => Effect.sync(() => created.dispose()),
+          );
+          return yield* fromPromise(() => kernel.spawnAgent(name, prompt, ctx, opts));
+        }),
+      ),
+    );
 };
+
+/** Patch process.env for the Pi session, and restore it when the session ends. */
+const withProcessEnvPatch = <A, E, R>(
+  env: Record<string, string | undefined> | undefined,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => applyProcessEnvPatch(env)),
+    () => effect,
+    (restore) => Effect.sync(restore),
+  );
 
 export function createMeleeKernelSpawnAgent(
   options: CreateMeleeKernelSpawnAgentOptions,
@@ -491,24 +563,26 @@ export function createMeleeKernelSpawnAgent(
   const createSpawnAgent = options.createSpawnAgent ?? defaultCreateSpawnAgent;
   const createSpawnContext = options.createSpawnContext ?? defaultCreateSpawnContext;
 
-  return async function spawnWithKernelCreateSpawnAgent(
-    name,
-    prompt,
-    context,
-    spawnOptions,
-  ): Promise<PiRunResult> {
+  const spawn = Effect.fn("spawnWithKernelCreateSpawnAgent")(function* (
+    name: string,
+    prompt: string,
+    context: MeleeKernelSpawnContext | null | undefined,
+    spawnOptions: MeleeKernelSpawnOptions | undefined,
+  ) {
     const spawnContext: MeleeKernelSpawnContext = context ?? {
       workingDir: options.piOptions.cwd,
       phase: options.piOptions.role,
     };
     const expectedAgentName = options.expectedAgentName ?? options.piOptions.role;
     if (name !== expectedAgentName) {
-      throw new Error(
-        `Melee kernel spawn mismatch: expected ${expectedAgentName}, got ${name}`,
-      );
+      return yield* new MeleeKernelSpawnError({
+        message: `Melee kernel spawn mismatch: expected ${expectedAgentName}, got ${name}`,
+      });
     }
     if (options.piOptions.dryRun) {
-      throw new Error("Kernel createSpawnAgent strategy does not support Pi dryRun");
+      return yield* new MeleeKernelSpawnError({
+        message: "Kernel createSpawnAgent strategy does not support Pi dryRun",
+      });
     }
 
     const parsedAgent = parsedAgentForMeleeKernelSpawn(
@@ -516,38 +590,39 @@ export function createMeleeKernelSpawnAgent(
       options.piOptions,
       spawnOptions,
     );
+    const loadParsedAgent = (agentName: string) =>
+      agentName === name
+        ? Effect.succeed(parsedAgent)
+        : Effect.fail(new MeleeKernelSpawnError({ message: `No Melee parsed agent loaded for "${agentName}"` }));
+    const appSessionBinding = createAppSessionBinding(options.runtime, options.piOptions);
     const adapters: MeleeCreateSpawnAgentAdapters = {
-      loadAgent(agentName) {
-        if (agentName !== name) {
-          throw new Error(`No Melee parsed agent loaded for "${agentName}"`);
-        }
-        return parsedAgent;
-      },
+      // The kernel calls loadAgent as a plain function, so a wrong name throws for it.
+      loadAgent: (agentName) => runSync(loadParsedAgent(agentName)),
       loadAgentResolver:
         options.loadAgentResolver ??
-        (async (agentName) => (agentName === name ? options.contextResolver ?? null : null)),
+        ((agentName) => Promise.resolve(agentName === name ? options.contextResolver ?? null : null)),
       buildPrivateRegisterFactory:
-        options.buildPrivateRegisterFactory ?? (async () => null),
+        options.buildPrivateRegisterFactory ?? (() => Promise.resolve(null)),
       buildToolFactories: () => options.buildToolFactories?.(options.piOptions) ?? [],
       createContextCatalog: () => createMeleeLoaderCatalog(),
       createSpawnContext,
       getDb: () => options.runtime.db,
-      createAppSessionBinding: createAppSessionBinding(options.runtime, options.piOptions),
+      ...(appSessionBinding ? { createAppSessionBinding: appSessionBinding } : {}),
       piLifecycleCustomType: options.runtime.config.markerConfig.lifecycle,
-      logger: options.logger,
+      ...(options.logger ? { logger: options.logger } : {}),
     };
     const kernelSpawn = createSpawnAgent(adapters);
     const timeoutSignal = spawnSignalWithTimeout(spawnOptions?.abortSignal, options.piOptions);
     // The kernel throws on its error path, so the run identity it reports at
     // start is the only record of which run failed.
     let startedRun: { runId: string; containerId: string } | undefined;
-    const kernelOptions = buildKernelSpawnOptions({
+    const kernelOptions = yield* buildKernelSpawnOptions({
       context: spawnContext,
       piOptions: options.piOptions,
       runtime: options.runtime,
       spawnOptions: {
         ...spawnOptions,
-        abortSignal: timeoutSignal.signal,
+        ...(timeoutSignal.signal ? { abortSignal: timeoutSignal.signal } : {}),
       },
       onRunStarted: (info) => {
         startedRun = info;
@@ -556,12 +631,13 @@ export function createMeleeKernelSpawnAgent(
     const userPrompt = options.contextResolver
       ? prompt
       : promptWithRenderedContext(options.piOptions, prompt);
-    const restoreEnv = applyProcessEnvPatch(options.piOptions.env);
-    try {
-      let result: KernelSpawnAgentResult;
-      try {
-        result = await kernelSpawn(name, userPrompt, null, kernelOptions);
-      } catch (error) {
+    const sessionDir = () =>
+      spawnContext.containerId
+        ? sessionDirFor(options.runtime, spawnContext.containerId, options.piOptions)
+        : undefined;
+
+    const failedRun = (error: unknown) =>
+      Effect.gen(function* () {
         const timedOut = timeoutSignal.timedOut();
         const aborted = timedOut || Boolean(timeoutSignal.signal?.aborted);
         const message = timedOut
@@ -575,69 +651,69 @@ export function createMeleeKernelSpawnAgent(
         const responseText = providerError
           ? `[Pi provider error]\n${providerError}\n`
           : `[Pi session failed]\n${message}\n`;
-        await Promise.all([
-          writeOutput(paths.systemPromptPath, parsedAgent.body),
-          writeOutput(paths.userPromptPath, userPrompt),
-          writeOutput(paths.outputPath, responseText),
-        ]);
-        return {
+        yield* writeOutputs(paths, { system: parsedAgent.body, user: userPrompt, output: responseText });
+        const failed: PiRunResult = {
           sessionId,
-          sessionDir: spawnContext.containerId
-            ? sessionDirFor(options.runtime, spawnContext.containerId, options.piOptions)
-            : undefined,
           ...paths,
           rawText: responseText,
           dryRun: false,
           failed: true,
           error: message,
-          providerError,
-          kernelRunId: startedRun?.runId,
-          kernelContainerId: startedRun?.containerId,
+          ...definedFields({
+            sessionDir: sessionDir(),
+            providerError,
+            kernelRunId: startedRun?.runId,
+            kernelContainerId: startedRun?.containerId,
+          }),
         };
-      } finally {
-        timeoutSignal.cleanup();
-      }
+        return failed;
+      });
 
-      try {
+    const finishedRun = (result: KernelSpawnAgentResult) =>
+      Effect.gen(function* () {
         const providerError = kernelSpawnProviderError(result);
         const responseText = responseTextForKernelSpawn(result, providerError);
         const sessionId = String((result.session as { sessionId?: unknown }).sessionId ?? randomUUID());
         const paths = resultPaths(options.piOptions, sessionId);
-        await Promise.all([
-          writeOutput(paths.systemPromptPath, parsedAgent.body),
-          writeOutput(paths.userPromptPath, userPrompt),
-          writeOutput(paths.outputPath, responseText),
-        ]);
+        yield* writeOutputs(paths, { system: parsedAgent.body, user: userPrompt, output: responseText });
         const aborted = result.aborted || Boolean(timeoutSignal.signal?.aborted);
+        const sessionFile = (result.session as { sessionFile?: unknown }).sessionFile;
 
-        return {
+        const finished: PiRunResult = {
           sessionId,
-          sessionFile:
-            typeof (result.session as { sessionFile?: unknown }).sessionFile === "string"
-              ? (result.session as { sessionFile: string }).sessionFile
-              : undefined,
-          sessionDir: spawnContext.containerId
-            ? sessionDirFor(options.runtime, spawnContext.containerId, options.piOptions)
-            : undefined,
           ...paths,
           rawText: responseText,
           dryRun: false,
-          failed: aborted ? true : undefined,
-          error: aborted
-            ? timeoutSignal.timedOut()
-              ? timeoutMessage(options.piOptions)
-              : "Pi session aborted"
-            : undefined,
-          providerError,
-          kernelRunId: result.runId ?? startedRun?.runId,
-          kernelContainerId: result.containerId ?? startedRun?.containerId,
-          kernelPiSessionId: result.piSessionId,
+          ...definedFields({
+            sessionFile: typeof sessionFile === "string" ? sessionFile : undefined,
+            sessionDir: sessionDir(),
+            failed: aborted ? true : undefined,
+            error: aborted
+              ? timeoutSignal.timedOut()
+                ? timeoutMessage(options.piOptions)
+                : "Pi session aborted"
+              : undefined,
+            providerError,
+            kernelRunId: result.runId ?? startedRun?.runId,
+            kernelContainerId: result.containerId ?? startedRun?.containerId,
+            kernelPiSessionId: result.piSessionId,
+          }),
         };
-      } finally {
-        result.session.dispose?.();
-      }
-    } finally {
-      restoreEnv();
-    }
-  };
+        return finished;
+      }).pipe(Effect.ensuring(Effect.sync(() => result.session.dispose?.())));
+
+    return yield* withProcessEnvPatch(
+      options.piOptions.env,
+      fromPromise(() => kernelSpawn(name, userPrompt, null, kernelOptions)).pipe(
+        Effect.ensuring(Effect.sync(() => timeoutSignal.cleanup())),
+        Effect.matchEffect({
+          onFailure: (rejected) => failedRun(rejected.cause),
+          onSuccess: finishedRun,
+        }),
+      ),
+    );
+  });
+
+  // The harness awaits the spawn adapter's Promise.
+  return (name, prompt, context, spawnOptions) => runPromise(spawn(name, prompt, context, spawnOptions));
 }

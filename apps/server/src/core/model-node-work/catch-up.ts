@@ -5,6 +5,8 @@ import { DEFAULT_CHECKPOINT_KNOWLEDGE_CAP } from "@server/core/game-registry/run
 import { enqueueJob, getJobByDedupeKey, requeueJob } from "@server/core/job-queue/kernel.js";
 import { gameKnowledgeRoot, knowledgeStorePath } from "@server/core/knowledge/paths.js";
 import { immediateTransaction, now, type StateStore } from "@server/core/orchestrator-state";
+import { Config, Data, Effect, Option, Schema } from "effect";
+import { runSync } from "@server/core/shared/run";
 
 export const MODEL_NODE_JOB_KINDS = ["checkpoint_adjudication", "checkpoint_knowledge"] as const;
 export type ModelNodeJobKind = (typeof MODEL_NODE_JOB_KINDS)[number];
@@ -13,11 +15,12 @@ export const CATCH_UP_BATCH_SIZE = 50;
 /** Enqueue is SQL only; one scan stops starting new batches after this budget. */
 export const DEFAULT_CATCH_UP_BUDGET_MS = 1_000;
 
-export interface CatchUpOptions {
-  at?: string;
-  batchSize?: number;
-  budgetMs?: number;
-}
+export const CatchUpOptions = Schema.Struct({
+  at: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  batchSize: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  budgetMs: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type CatchUpOptions = typeof CatchUpOptions.Type
 
 /**
  * Record the first time a lane kind started in this state directory
@@ -41,10 +44,11 @@ export function modelNodeLaneEnabledSince(store: StateStore, kind: ModelNodeJobK
   return row?.enabled_since ?? null;
 }
 
-interface BatchResult {
-  scanned: number;
-  enqueued: number;
-}
+const BatchResult = Schema.Struct({
+  scanned: Schema.mutableKey(Schema.Number),
+  enqueued: Schema.mutableKey(Schema.Number)
+})
+type BatchResult = typeof BatchResult.Type
 
 /** Repeat full batches until one comes back short or the time budget is spent. */
 function scanInBatches(batch: (limit: number) => BatchResult, options: CatchUpOptions): number {
@@ -58,12 +62,13 @@ function scanInBatches(batch: (limit: number) => BatchResult, options: CatchUpOp
   }
 }
 
-interface AdjudicationCandidateRow {
-  id: string;
-  run_id: string;
-  game_id: string;
-  trace_id: string | null;
-}
+const AdjudicationCandidateRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String),
+  game_id: Schema.mutableKey(Schema.String),
+  trace_id: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type AdjudicationCandidateRow = typeof AdjudicationCandidateRow.Type
 
 /**
  * Enqueue `checkpoint_adjudication` for every eligible shadow candidate
@@ -112,18 +117,20 @@ export function catchUpAdjudication(
   }), options);
 }
 
-interface SettledEpochRow {
-  id: string;
-  game_id: string;
-  trace_id: string | null;
-  queued: number;
-}
+const SettledEpochRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  game_id: Schema.mutableKey(Schema.String),
+  trace_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  queued: Schema.mutableKey(Schema.Number)
+})
+type SettledEpochRow = typeof SettledEpochRow.Type
 
-interface KnowledgeCandidateRow {
-  integration_id: string;
-  checkpoint_id: string;
-  run_id: string;
-}
+const KnowledgeCandidateRow = Schema.Struct({
+  integration_id: Schema.mutableKey(Schema.String),
+  checkpoint_id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String)
+})
+type KnowledgeCandidateRow = typeof KnowledgeCandidateRow.Type
 
 export interface KnowledgeCatchUpOptions extends CatchUpOptions {
   /** Narrows the scan to one epoch (the post-boundary trigger). */
@@ -153,10 +160,11 @@ export const SUBMISSION_NOT_FOUND = "submission-not-found";
 export const STRANDED_SCAN_LIMIT = 1_000;
 
 /** A position in (completed_at, dedupe_key) order. */
-interface StrandedPosition {
-  completedAt: string;
-  dedupeKey: string;
-}
+const StrandedPosition = Schema.Struct({
+  completedAt: Schema.mutableKey(Schema.String),
+  dedupeKey: Schema.mutableKey(Schema.String)
+})
+type StrandedPosition = typeof StrandedPosition.Type
 
 /**
  * One sweep over the stranded jobs: it starts at the oldest and ends at the
@@ -166,10 +174,11 @@ interface StrandedPosition {
  * cannot keep a sweep from returning to older jobs, and every candidate is
  * examined within a bounded number of scans.
  */
-interface StrandedSweep {
-  after: StrandedPosition | null;
-  through: StrandedPosition;
-}
+const StrandedSweep = Schema.Struct({
+  after: Schema.mutableKey(Schema.NullOr(StrandedPosition)),
+  through: Schema.mutableKey(StrandedPosition)
+})
+type StrandedSweep = typeof StrandedSweep.Type
 
 /** The current sweep of each store, per scan scope. Kept per process: a restart begins a new sweep. */
 const strandedSweeps = new WeakMap<object, Map<string, StrandedSweep>>();
@@ -180,28 +189,39 @@ const STRANDED_CANDIDATE = `kind = 'checkpoint_knowledge' AND status = 'failed' 
 
 export type IngestedSubmissions = (gameId: string, checkpointIds: readonly string[]) => ReadonlySet<string>;
 
-function isUnderTestRunner(): boolean {
-  return process.env.NODE_ENV === "test"
-    || process.env.BUN_TEST !== undefined
-    || (typeof Bun !== "undefined" && Bun.env.NODE_ENV === "test");
-}
+/** knowledgeStoreSubmissions was called without an injected reader under a test runner. */
+export class DefaultKnowledgeStoreUnderTestError extends Data.TaggedError("DefaultKnowledgeStoreUnderTestError")<{
+  readonly message: string;
+}> {}
+
+const isUnderTestRunner = Effect.gen(function* () {
+  const nodeEnv = yield* Config.option(Config.String("NODE_ENV"));
+  const bunTest = yield* Config.option(Config.String("BUN_TEST"));
+  return Option.contains(nodeEnv, "test") || Option.isSome(bunTest);
+});
 
 /** Checkpoint ids among `checkpointIds` that a submission of the game's knowledge store records (`runtime_ref`). */
 export function knowledgeStoreSubmissions(gameId: string, checkpointIds: readonly string[]): ReadonlySet<string> {
-  if (isUnderTestRunner()) {
-    throw new Error("knowledge catch-up refuses the default knowledge store under a test runner; pass ingestedSubmissions");
-  }
-  const path = knowledgeStorePath(gameKnowledgeRoot(gameId));
-  if (!existsSync(path)) return new Set();
-  const db = new Database(path, { readonly: true });
-  try {
-    return new Set(db
-      .query<{ runtime_ref: string }, [string]>("SELECT runtime_ref FROM submission WHERE runtime_ref IN (SELECT value FROM json_each(?))")
-      .all(JSON.stringify(checkpointIds))
-      .map((row) => row.runtime_ref));
-  } finally {
-    db.close();
-  }
+  return runSync(
+    Effect.gen(function* () {
+      if (yield* isUnderTestRunner) {
+        return yield* new DefaultKnowledgeStoreUnderTestError({
+          message: "knowledge catch-up refuses the default knowledge store under a test runner; pass ingestedSubmissions",
+        });
+      }
+      const path = knowledgeStorePath(gameKnowledgeRoot(gameId));
+      if (!existsSync(path)) return new Set<string>();
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => new Database(path, { readonly: true })),
+        (db) =>
+          Effect.sync(() => new Set(db
+            .query<{ runtime_ref: string }, [string]>("SELECT runtime_ref FROM submission WHERE runtime_ref IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(checkpointIds))
+            .map((row) => row.runtime_ref))),
+        (db) => Effect.sync(() => db.close()),
+      );
+    }),
+  );
 }
 
 function jobErrorMessage(errorJson: string | null): string {

@@ -1,5 +1,6 @@
 import type { NewContainer } from "@agent-kernel/db";
 
+import { invariant } from "@server/core/shared/invariant";
 import { MELEE_KERNEL_ID } from "./config.js";
 
 import type { MeleeKernelSpawnContext } from "./kernel.js";
@@ -10,41 +11,32 @@ import {
   type MeleeContainerKind,
   type MeleeCycleRef,
 } from "./session-mapping.js";
+import { Schema } from "effect"
 
-export type MeleeKernelSpawnContainerKind =
-  | "run"
-  | "worker"
-  | "worker-integration"
-  | "postmortem"
-  | "intake-postmortem"
-  | "intake-knowledge"
-  | "knowledge-curation"
-  | "pr"
-  | "pr-split"
-  | "pr-review"
-  | "pr-repair"
-  | "reconcile";
+export const MeleeKernelSpawnContainerKind = Schema.Literals(["run", "worker", "worker-integration", "postmortem", "intake-postmortem", "intake-knowledge", "knowledge-curation", "pr", "pr-split", "pr-review", "pr-repair", "reconcile"])
+export type MeleeKernelSpawnContainerKind = typeof MeleeKernelSpawnContainerKind.Type
 
-export interface MeleeKernelSpawnContextInput {
-  kind: MeleeKernelSpawnContainerKind;
-  gameId?: string | null;
-  sessionId?: string | null;
-  runId?: string | null;
-  epochId?: string | number | null;
-  claimId?: string | null;
-  itemId?: string | null;
-  targetId?: string | null;
-  prId?: string | null;
-  reviewId?: string | null;
-  repairId?: string | null;
+export const MeleeKernelSpawnContextInput = Schema.Struct({
+  kind: Schema.mutableKey(MeleeKernelSpawnContainerKind),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  sessionId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  epochId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Union([Schema.String, Schema.Number])))),
+  claimId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  itemId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  targetId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  prId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  reviewId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  repairId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Names one knowledge job so two jobs never land on the same container. */
-  jobId?: string | null;
+  jobId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Human label for a knowledge job ("Curator review", "Backfill", ...). */
-  jobKind?: string | null;
-  phase?: string | null;
-  workingDir?: string | null;
-  metadata?: Record<string, unknown>;
-}
+  jobKind: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  phase: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  workingDir: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type MeleeKernelSpawnContextInput = typeof MeleeKernelSpawnContextInput.Type
 
 const DEFAULT_GAME_ID = "melee";
 const MANUAL_SESSION_ID = "manual";
@@ -91,8 +83,8 @@ function containerRecord(input: {
   ref: MeleeCycleRef;
   appSessionId: string;
   kind: string;
-  workingDir?: string;
-  metadata?: Record<string, unknown>;
+  workingDir?: string | undefined;
+  metadata?: Record<string, unknown> | undefined;
 }): NewContainer {
   const createdAt = new Date().toISOString();
   return {
@@ -133,8 +125,8 @@ function describedRecord(input: {
   kind: MeleeContainerKind;
   ref: MeleeCycleRef;
   appSessionId: string;
-  workingDir?: string;
-  metadata?: Record<string, unknown>;
+  workingDir?: string | undefined;
+  metadata?: Record<string, unknown> | undefined;
 }): NewContainer {
   const descriptor = describeMeleeContainer(input.kind, input.ref, input.metadata ?? {});
   return containerRecord({
@@ -422,14 +414,15 @@ export function createMeleeKernelSpawnContext(
   // of recomputing an id beside the lineage) is what keeps the two in sync.
   const lineage = containerLineage(input, ref, appSessionId);
   const container = lineage.at(-1);
-  if (!container) throw new Error(`Unable to build Melee spawn lineage for kind ${input.kind}`);
+  invariant(container, `Unable to build Melee spawn lineage for kind ${input.kind}`);
+  const workingDir = nonEmpty(input.workingDir);
 
   return {
     appSessionId,
     containerId: container.id,
     containerLineage: lineage,
     phase: nonEmpty(input.phase) ?? defaultPhase(input.kind),
-    workingDir: nonEmpty(input.workingDir),
+    ...(workingDir ? { workingDir } : {}),
     metadata: {
       containerKind: input.kind,
       gameId: ref.gameId,

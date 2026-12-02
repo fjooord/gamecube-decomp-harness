@@ -1,69 +1,76 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gameLayoutPath, readGameDescriptorConfig } from "./config.js";
+import { gameLayoutPath, readGameDescriptorConfigEffect, readObject } from "./config.js";
 import type { GameFormattingConfig, GameSymbolCheckConfig } from "./build-layout.js";
+import { Effect, Schema } from "effect";
+import { runSync } from "@server/core/shared/run";
+import { GameConfigError } from "./errors.js";
 
 export interface GameValidationDefaults {
-  qaTarget?: string;
-  reportPath?: string;
-  reportChangesPath?: string;
-  objdiffPath?: string;
+  qaTarget?: string | undefined;
+  reportPath?: string | undefined;
+  reportChangesPath?: string | undefined;
+  objdiffPath?: string | undefined;
   /** Game-owned vendor paths excluded from worker target admission. */
-  targetExcludePrefixes?: string[];
-  addressNamedStaticDataAllowlist?: AddressNamedStaticDataAllowlistEntry[];
+  targetExcludePrefixes?: string[] | undefined;
+  addressNamedStaticDataAllowlist?: AddressNamedStaticDataAllowlistEntry[] | undefined;
   /** Per-attempt worker micro-gate: fail attempts whose rebuilt TU loses an exact non-code section. */
-  workerSectionParityGate?: boolean;
+  workerSectionParityGate?: boolean | undefined;
   /** Per-attempt worker micro-gate: fail attempts whose rebuilt TU references symbols outside the link universe. */
-  workerUndefinedSymbolGate?: boolean;
+  workerUndefinedSymbolGate?: boolean | undefined;
   /** Per-attempt worker micro-gate: fail attempts whose diff adds banned idioms (section-order hacks, bare short/long, K&R declarations). */
-  workerBannedIdiomGate?: boolean;
+  workerBannedIdiomGate?: boolean | undefined;
   /** Per-attempt worker micro-gate: fail attempts whose changed sources are not clang-formatted (requires `formatting`). */
-  workerFormattingGate?: boolean;
+  workerFormattingGate?: boolean | undefined;
   /** Upstream CI clang-format policy; unset skips every formatting gate and step. */
-  formatting?: GameFormattingConfig;
+  formatting?: GameFormattingConfig | undefined;
   /** Per-attempt worker micro-gate: fail attempts whose changed units report new map-symbol validation errors (requires `symbolCheck`). */
-  workerSymbolValidationGate?: boolean;
+  workerSymbolValidationGate?: boolean | undefined;
   /** Upstream CI map-symbol validator; unset skips the symbol_validation gate and the boundary/Sync symbol-check. */
-  symbolCheck?: GameSymbolCheckConfig;
+  symbolCheck?: GameSymbolCheckConfig | undefined;
   /** Refuse epoch admission when the knowledge board lacks fresh objdiff report provenance. */
-  epochAdmissionFreshReportGate?: boolean;
+  epochAdmissionFreshReportGate?: boolean | undefined;
   /** Refuse candidate spikes above this multiple of a recent non-empty epoch. */
-  epochAdmissionCandidateMultiple?: number;
+  epochAdmissionCandidateMultiple?: number | undefined;
   /** Refuse epochs with more candidates than this absolute limit. */
-  epochAdmissionCandidateCap?: number;
+  epochAdmissionCandidateCap?: number | undefined;
   /** Retry failed epoch boundaries with persisted exponential backoff. */
-  epochBoundaryRetryEnabled?: boolean;
-  epochBoundaryRetryMaxAttempts?: number;
-  epochBoundaryRetryBaseMs?: number;
-  epochBoundaryRetryMaxMs?: number;
+  epochBoundaryRetryEnabled?: boolean | undefined;
+  epochBoundaryRetryMaxAttempts?: number | undefined;
+  epochBoundaryRetryBaseMs?: number | undefined;
+  epochBoundaryRetryMaxMs?: number | undefined;
 }
 
-export interface AddressNamedStaticDataAllowlistEntry {
-  symbol: string;
-  file?: string;
-  reason?: string;
-}
+export const AddressNamedStaticDataAllowlistEntry = Schema.Struct({
+  symbol: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.optional(Schema.String)),
+  reason: Schema.mutableKey(Schema.optional(Schema.String))
+})
+export type AddressNamedStaticDataAllowlistEntry = typeof AddressNamedStaticDataAllowlistEntry.Type
 
-export interface GameDashboardDefaults {
-  agentTimeoutSeconds?: number;
-  goalValue?: number;
-}
+export const GameDashboardDefaults = Schema.Struct({
+  agentTimeoutSeconds: Schema.mutableKey(Schema.optional(Schema.Number)),
+  goalValue: Schema.mutableKey(Schema.optional(Schema.Number))
+})
+export type GameDashboardDefaults = typeof GameDashboardDefaults.Type
 
-export interface GamePrDefaults {
-  groupMode?: string;
-  titlePrefix?: string;
-  branchPrefix?: string;
-  maxFilesPerPr?: number;
-  splitStrategy?: string;
-  improvementMinGainPoints?: number;
-  improvementMinMatchedBytes?: number;
-}
+export const GamePrDefaults = Schema.Struct({
+  groupMode: Schema.mutableKey(Schema.optional(Schema.String)),
+  titlePrefix: Schema.mutableKey(Schema.optional(Schema.String)),
+  branchPrefix: Schema.mutableKey(Schema.optional(Schema.String)),
+  maxFilesPerPr: Schema.mutableKey(Schema.optional(Schema.Number)),
+  splitStrategy: Schema.mutableKey(Schema.optional(Schema.String)),
+  improvementMinGainPoints: Schema.mutableKey(Schema.optional(Schema.Number)),
+  improvementMinMatchedBytes: Schema.mutableKey(Schema.optional(Schema.Number))
+})
+export type GamePrDefaults = typeof GamePrDefaults.Type
 
-export interface GameKnowledgeConfig {
-  globalSources?: string[];
-  gameSources?: string[];
-}
+export const GameKnowledgeConfig = Schema.Struct({
+  globalSources: Schema.mutableKey(Schema.optional(Schema.mutable(Schema.Array(Schema.String)))),
+  gameSources: Schema.mutableKey(Schema.optional(Schema.mutable(Schema.Array(Schema.String))))
+})
+export type GameKnowledgeConfig = typeof GameKnowledgeConfig.Type
 
 /**
  * How far matching goes on stack frames. `match_frame` (Melee) lets workers
@@ -104,19 +111,19 @@ export type GameSyncMergePolicy = (typeof GAME_SYNC_MERGE_POLICIES)[number];
 export const DEFAULT_GAME_SYNC_MERGE_POLICY: GameSyncMergePolicy = "score";
 
 export interface GameMatchingConfig {
-  stackFramePolicy?: StackFramePolicy;
-  steeringGate?: SteeringGateMode;
+  stackFramePolicy?: StackFramePolicy | undefined;
+  steeringGate?: SteeringGateMode | undefined;
   /** Unset = `score`; read through `matchingBudgetExtension`. */
-  budgetExtension?: BudgetExtensionMode;
+  budgetExtension?: BudgetExtensionMode | undefined;
   /** Unset = `score`; read through `matchingSyncMergePolicy`. */
-  syncMergePolicy?: GameSyncMergePolicy;
+  syncMergePolicy?: GameSyncMergePolicy | undefined;
   /**
    * objdiff module names that prefix report units but not the units steering
    * state stores (SMS `["mario"]`: report `mario/Animal/AnimalBase`, steering
    * `Animal/AnimalBase`). Unset = none (Melee): units compare as written.
    * Read through `run-state/unit-key.ts`.
    */
-  unitModulePrefixes?: string[];
+  unitModulePrefixes?: string[] | undefined;
 }
 
 /**
@@ -128,46 +135,51 @@ export interface GameMatchingConfig {
 export const ORDERING_MODES = ["off", "shadow", "enforce"] as const;
 export type OrderingMode = (typeof ORDERING_MODES)[number];
 
-export interface GameOrderingScope {
+export const GameOrderingScope = Schema.Struct({
   /** Soft limit (warnings only): foreign headers touched by one change. */
-  maxForeignHeaders?: number;
+  maxForeignHeaders: Schema.mutableKey(Schema.optional(Schema.Number)),
   /** Soft limit (warnings only): changed lines in foreign headers. */
-  maxForeignHeaderLines?: number;
-}
+  maxForeignHeaderLines: Schema.mutableKey(Schema.optional(Schema.Number))
+})
+export type GameOrderingScope = typeof GameOrderingScope.Type
 
 export interface GameOrderingConfig {
   mode: OrderingMode;
   /** Globs (fnmatch, `*` crosses `/`) of order-gated source paths such as registries. */
   gatedPaths: string[];
-  scope?: GameOrderingScope;
+  scope?: GameOrderingScope | undefined;
   /**
    * Registry classes (SMS `MarNameRefGen`) whose name tables are filled in a
    * fixed order; unset = none. Read through `orderingRegistries`.
    */
-  registries?: string[];
+  registries?: string[] | undefined;
 }
 
-export interface GameSandboxResourceClass {
-  cpu?: number;
-  memory_gib?: number;
-  disk_gib?: number;
-}
+export const GameSandboxResourceClass = Schema.Struct({
+  cpu: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  memory_gib: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  disk_gib: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameSandboxResourceClass = typeof GameSandboxResourceClass.Type
 
-export interface GameSandboxProfileConfig {
-  resource_class?: GameSandboxResourceClass;
-  snapshot_name?: string;
-  snapshot_baked_rev?: string;
-  workspace_root?: string;
+export const GameSandboxProfileConfig = Schema.Struct({
+  resource_class: Schema.mutableKey(Schema.optional(GameSandboxResourceClass)),
+  snapshot_name: Schema.mutableKey(Schema.optional(Schema.String)),
+  snapshot_baked_rev: Schema.mutableKey(Schema.optional(Schema.String)),
+  workspace_root: Schema.mutableKey(Schema.optional(Schema.String)),
   /** Multiplier for CPU-sensitive tool timeout defaults; must be positive. */
-  timeout_scale?: number;
-}
+  timeout_scale: Schema.mutableKey(Schema.optional(Schema.Number))
+})
+export type GameSandboxProfileConfig = typeof GameSandboxProfileConfig.Type
 
-export interface GameSandboxConfig extends GameSandboxProfileConfig {
-  default_profile?: string;
+export const GameSandboxConfig = Schema.Struct({
+  ...GameSandboxProfileConfig.fields,
+  default_profile: Schema.mutableKey(Schema.optional(Schema.String)),
   /** Profile used for Daytona builds (Sync, settlement, final validation, CI); defaults to default_profile. */
-  build_profile?: string;
-  profiles?: Record<string, GameSandboxProfileConfig>;
-}
+  build_profile: Schema.mutableKey(Schema.optional(Schema.String)),
+  profiles: Schema.mutableKey(Schema.optional(Schema.Record(Schema.String, Schema.mutableKey(GameSandboxProfileConfig))))
+})
+export type GameSandboxConfig = typeof GameSandboxConfig.Type
 
 export interface SandboxRuntimeOptions {
   resource_class: Required<GameSandboxResourceClass>;
@@ -188,49 +200,50 @@ export interface ResolvedSandboxConfig extends ResolvedSandboxProfile {
 
 export interface GameDescriptor {
   id: string;
-  displayName?: string;
-  kind?: string;
-  repoRoot?: string;
-  stateDir?: string;
-  graphDb?: string;
-  processName?: string;
-  baseRef?: string;
-  localEnv?: string;
-  validation?: GameValidationDefaults;
-  dashboard?: GameDashboardDefaults;
-  pr?: GamePrDefaults;
-  knowledge?: GameKnowledgeConfig;
-  matching?: GameMatchingConfig;
+  displayName?: string | undefined;
+  kind?: string | undefined;
+  repoRoot?: string | undefined;
+  stateDir?: string | undefined;
+  graphDb?: string | undefined;
+  processName?: string | undefined;
+  baseRef?: string | undefined;
+  localEnv?: string | undefined;
+  validation?: GameValidationDefaults | undefined;
+  dashboard?: GameDashboardDefaults | undefined;
+  pr?: GamePrDefaults | undefined;
+  knowledge?: GameKnowledgeConfig | undefined;
+  matching?: GameMatchingConfig | undefined;
   /** Optional; absent stays absent so unconfigured games keep their configuration fingerprint. */
-  ordering?: GameOrderingConfig;
-  sandbox?: GameSandboxConfig;
+  ordering?: GameOrderingConfig | undefined;
+  sandbox?: GameSandboxConfig | undefined;
 }
 
-export interface GamesConfig {
-  defaultGame?: string;
-}
+export const GamesConfig = Schema.Struct({
+  defaultGame: Schema.mutableKey(Schema.optional(Schema.String))
+})
+export type GamesConfig = typeof GamesConfig.Type
 
 export interface GameResolveOverrides {
-  displayName?: string;
-  kind?: string;
-  repoRoot?: string;
-  stateDir?: string;
-  graphDb?: string;
-  processName?: string;
-  baseRef?: string;
-  localEnv?: string;
-  validation?: GameValidationDefaults;
-  dashboard?: GameDashboardDefaults;
-  pr?: GamePrDefaults;
-  sandbox?: GameSandboxConfig;
+  displayName?: string | undefined;
+  kind?: string | undefined;
+  repoRoot?: string | undefined;
+  stateDir?: string | undefined;
+  graphDb?: string | undefined;
+  processName?: string | undefined;
+  baseRef?: string | undefined;
+  localEnv?: string | undefined;
+  validation?: GameValidationDefaults | undefined;
+  dashboard?: GameDashboardDefaults | undefined;
+  pr?: GamePrDefaults | undefined;
+  sandbox?: GameSandboxConfig | undefined;
 }
 
 export interface GameResolveOptions {
-  gameId?: string;
-  orchestratorRoot?: string;
-  useDefaultGame?: boolean;
-  explicitOverrides?: GameResolveOverrides;
-  explicitOverrideBaseDir?: string;
+  gameId?: string | undefined;
+  orchestratorRoot?: string | undefined;
+  useDefaultGame?: boolean | undefined;
+  explicitOverrides?: GameResolveOverrides | undefined;
+  explicitOverrideBaseDir?: string | undefined;
 }
 
 export interface ResolvedGame {
@@ -249,13 +262,13 @@ export interface ResolvedGame {
   knowledge: Required<GameKnowledgeConfig>;
   matching: ResolvedGameMatching;
   /** Present only when game.json configures `ordering`. */
-  ordering?: GameOrderingConfig;
+  ordering?: GameOrderingConfig | undefined;
   sandbox: ResolvedSandboxConfig;
   orchestratorRoot: string;
   gamesRoot: string;
   gameDir: string;
   descriptorPath: string;
-  localOverridePath?: string;
+  localOverridePath?: string | undefined;
   warnings: string[];
 }
 
@@ -263,39 +276,41 @@ export interface ResolvedGame {
 export type ResolvedGameMatching = Required<Omit<GameMatchingConfig, "budgetExtension" | "syncMergePolicy" | "unitModulePrefixes">> & Pick<GameMatchingConfig, "budgetExtension" | "syncMergePolicy" | "unitModulePrefixes">;
 
 /** The game's budget-extension rule (`matching.budgetExtension`, default `score`). */
-export function matchingBudgetExtension(game: { matching?: Pick<GameMatchingConfig, "budgetExtension"> | null } | null | undefined): BudgetExtensionMode {
+export function matchingBudgetExtension(game: { matching?: Pick<GameMatchingConfig, "budgetExtension"> | null | undefined } | null | undefined): BudgetExtensionMode {
   return game?.matching?.budgetExtension ?? DEFAULT_BUDGET_EXTENSION;
 }
 
 /** The game's boundary-sync conflict rule (`matching.syncMergePolicy`, default `score`). */
-export function matchingSyncMergePolicy(game: { matching?: Pick<GameMatchingConfig, "syncMergePolicy"> | null } | null | undefined): GameSyncMergePolicy {
+export function matchingSyncMergePolicy(game: { matching?: Pick<GameMatchingConfig, "syncMergePolicy"> | null | undefined } | null | undefined): GameSyncMergePolicy {
   return game?.matching?.syncMergePolicy ?? DEFAULT_GAME_SYNC_MERGE_POLICY;
 }
 
 /** The game's fixed-order registry classes (`ordering.registries`, default none). */
-export function orderingRegistries(game: { ordering?: Pick<GameOrderingConfig, "registries"> | null } | null | undefined): string[] {
+export function orderingRegistries(game: { ordering?: Pick<GameOrderingConfig, "registries"> | null | undefined } | null | undefined): string[] {
   return [...(game?.ordering?.registries ?? [])];
 }
 
 /** Optional keys stay unset for unconfigured games so their configuration fingerprint is stable. */
-type OptionalValidationKey = "targetExcludePrefixes" | "formatting" | "symbolCheck";
+const OptionalValidationKey = Schema.Literals(["targetExcludePrefixes", "formatting", "symbolCheck"])
+type OptionalValidationKey = typeof OptionalValidationKey.Type
 export type ResolvedGameValidation = Required<Omit<GameValidationDefaults, OptionalValidationKey>> & Pick<GameValidationDefaults, OptionalValidationKey>;
 
-export interface GameSummary {
-  id: string;
-  displayName: string;
-  kind: string;
-  repoRoot: string;
-  stateDir: string;
-  graphDbPath: string;
-  processName: string;
-  baseRef: string;
-  descriptorPath: string;
-  localOverridePath?: string;
-  repoRootExists: boolean;
-  stateDirExists: boolean;
-  graphDbExists: boolean;
-}
+export const GameSummary = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  displayName: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.String),
+  repoRoot: Schema.mutableKey(Schema.String),
+  stateDir: Schema.mutableKey(Schema.String),
+  graphDbPath: Schema.mutableKey(Schema.String),
+  processName: Schema.mutableKey(Schema.String),
+  baseRef: Schema.mutableKey(Schema.String),
+  descriptorPath: Schema.mutableKey(Schema.String),
+  localOverridePath: Schema.mutableKey(Schema.optional(Schema.String)),
+  repoRootExists: Schema.mutableKey(Schema.Boolean),
+  stateDirExists: Schema.mutableKey(Schema.Boolean),
+  graphDbExists: Schema.mutableKey(Schema.Boolean)
+})
+export type GameSummary = typeof GameSummary.Type
 
 const gameIdPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
@@ -371,20 +386,13 @@ export function gamesRoot(root = orchestratorRoot()): string {
   return resolve(root, "games");
 }
 
+const fail = (message: string) => new GameConfigError({ message });
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function readJsonObject(path: string): Record<string, unknown> {
-  const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-  if (!isObject(parsed)) throw new Error(`Expected JSON object in ${path}`);
-  return parsed;
-}
-
-function readOptionalJsonObject(path: string): Record<string, unknown> | null {
-  if (!existsSync(path)) return null;
-  return readJsonObject(path);
-}
+const readOptionalJsonObject = (path: string) => (existsSync(path) ? readObject(path) : Effect.succeed(null));
 
 function stringField(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
@@ -398,82 +406,94 @@ function stringArrayField(value: unknown): string[] | undefined {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && Boolean(item.trim())) : undefined;
 }
 
-function addressNamedStaticDataAllowlistField(value: unknown): AddressNamedStaticDataAllowlistEntry[] | undefined {
+const includes = (values: readonly string[], value: unknown): value is string =>
+  typeof value === "string" && values.includes(value);
+
+const addressNamedStaticDataAllowlistField = Effect.fn("addressNamedStaticDataAllowlistField")(function* (value: unknown) {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value)) throw new Error("validation.addressNamedStaticDataAllowlist must be an array");
-  return value.map((entry, index) => {
-    if (typeof entry === "string" && entry.trim()) return { symbol: entry.trim() };
-    if (!isObject(entry)) throw new Error(`validation.addressNamedStaticDataAllowlist[${index}] must be a symbol string or object`);
+  if (!Array.isArray(value)) return yield* fail("validation.addressNamedStaticDataAllowlist must be an array");
+  const entries: AddressNamedStaticDataAllowlistEntry[] = [];
+  for (const [index, entry] of value.entries()) {
+    if (typeof entry === "string" && entry.trim()) {
+      entries.push({ symbol: entry.trim() });
+      continue;
+    }
+    if (!isObject(entry)) {
+      return yield* fail(`validation.addressNamedStaticDataAllowlist[${index}] must be a symbol string or object`);
+    }
     const symbol = stringField(entry.symbol);
-    if (!symbol) throw new Error(`validation.addressNamedStaticDataAllowlist[${index}].symbol must be a non-empty string`);
+    if (!symbol) return yield* fail(`validation.addressNamedStaticDataAllowlist[${index}].symbol must be a non-empty string`);
     if (entry.file !== undefined && !stringField(entry.file)) {
-      throw new Error(`validation.addressNamedStaticDataAllowlist[${index}].file must be a non-empty string`);
+      return yield* fail(`validation.addressNamedStaticDataAllowlist[${index}].file must be a non-empty string`);
     }
     if (entry.reason !== undefined && !stringField(entry.reason)) {
-      throw new Error(`validation.addressNamedStaticDataAllowlist[${index}].reason must be a non-empty string`);
+      return yield* fail(`validation.addressNamedStaticDataAllowlist[${index}].reason must be a non-empty string`);
     }
     const file = stringField(entry.file);
     const reason = stringField(entry.reason);
-    return { symbol, ...(file ? { file } : {}), ...(reason ? { reason } : {}) };
-  });
-}
+    entries.push({ symbol, ...(file ? { file } : {}), ...(reason ? { reason } : {}) });
+  }
+  return entries;
+});
 
 const CLANG_FORMAT_VERSION_RE = /^\d+\.\d+\.\d+$/;
 
-function formattingField(value: unknown): GameFormattingConfig | undefined {
+const formattingField = Effect.fn("formattingField")(function* (value: unknown) {
   if (value === undefined || value === null) return undefined;
-  if (!isObject(value)) throw new Error("validation.formatting must be an object");
+  if (!isObject(value)) return yield* fail("validation.formatting must be an object");
   const version = stringField(value.clangFormatVersion);
   if (!version || !CLANG_FORMAT_VERSION_RE.test(version.trim())) {
-    throw new Error("validation.formatting.clangFormatVersion must be an exact major.minor.patch version");
+    return yield* fail("validation.formatting.clangFormatVersion must be an exact major.minor.patch version");
   }
-  return { clangFormatVersion: version.trim() };
-}
+  return { clangFormatVersion: version.trim() } satisfies GameFormattingConfig;
+});
 
 const CHECKOUT_RELATIVE_PATH_RE = /^(?!\/)(?!\.\.(?:\/|$))(?:[^\0\n]+\/)*[^\0\n]+$/;
 
-function symbolCheckField(value: unknown): GameSymbolCheckConfig | undefined {
+const checkoutRelativePath = (path: string | undefined): path is string =>
+  path !== undefined && path !== "" && CHECKOUT_RELATIVE_PATH_RE.test(path) && !path.split("/").includes("..");
+
+const symbolCheckField = Effect.fn("symbolCheckField")(function* (value: unknown) {
   if (value === undefined || value === null) return undefined;
-  if (!isObject(value)) throw new Error("validation.symbolCheck must be an object");
+  if (!isObject(value)) return yield* fail("validation.symbolCheck must be an object");
   const script = stringField(value.script)?.trim();
   const map = stringField(value.map)?.trim();
-  for (const [key, path] of [["script", script], ["map", map]] as const) {
-    if (!path || !CHECKOUT_RELATIVE_PATH_RE.test(path) || path.split("/").includes("..")) {
-      throw new Error(`validation.symbolCheck.${key} must be a checkout-relative path`);
-    }
-  }
-  return { script: script!, map: map! };
-}
+  if (!checkoutRelativePath(script)) return yield* fail("validation.symbolCheck.script must be a checkout-relative path");
+  if (!checkoutRelativePath(map)) return yield* fail("validation.symbolCheck.map must be a checkout-relative path");
+  return { script, map } satisfies GameSymbolCheckConfig;
+});
 
-function validationFromObject(value: unknown): GameValidationDefaults | undefined {
+const booleanEntry = <K extends string>(key: K, value: unknown): { [P in K]?: boolean } =>
+  (typeof value === "boolean" ? { [key]: value } : {}) as { [P in K]?: boolean };
+
+const validationFromObject = Effect.fn("validationFromObject")(function* (value: unknown) {
   if (!isObject(value)) return undefined;
+  const addressNamedStaticDataAllowlist = yield* addressNamedStaticDataAllowlistField(value.addressNamedStaticDataAllowlist);
+  const formatting = yield* formattingField(value.formatting);
+  const symbolCheck = yield* symbolCheckField(value.symbolCheck);
   return {
     qaTarget: stringField(value.qaTarget),
     reportPath: stringField(value.reportPath),
     reportChangesPath: stringField(value.reportChangesPath),
     objdiffPath: stringField(value.objdiffPath),
     targetExcludePrefixes: stringArrayField(value.targetExcludePrefixes),
-    addressNamedStaticDataAllowlist: addressNamedStaticDataAllowlistField(value.addressNamedStaticDataAllowlist),
-    ...(typeof value.workerSectionParityGate === "boolean" ? { workerSectionParityGate: value.workerSectionParityGate } : {}),
-    ...(typeof value.workerUndefinedSymbolGate === "boolean" ? { workerUndefinedSymbolGate: value.workerUndefinedSymbolGate } : {}),
-    ...(typeof value.workerBannedIdiomGate === "boolean" ? { workerBannedIdiomGate: value.workerBannedIdiomGate } : {}),
-    ...(typeof value.workerFormattingGate === "boolean" ? { workerFormattingGate: value.workerFormattingGate } : {}),
-    formatting: formattingField(value.formatting),
-    ...(typeof value.workerSymbolValidationGate === "boolean" ? { workerSymbolValidationGate: value.workerSymbolValidationGate } : {}),
-    symbolCheck: symbolCheckField(value.symbolCheck),
-    ...(typeof value.epochAdmissionFreshReportGate === "boolean"
-      ? { epochAdmissionFreshReportGate: value.epochAdmissionFreshReportGate }
-      : {}),
+    addressNamedStaticDataAllowlist,
+    ...booleanEntry("workerSectionParityGate", value.workerSectionParityGate),
+    ...booleanEntry("workerUndefinedSymbolGate", value.workerUndefinedSymbolGate),
+    ...booleanEntry("workerBannedIdiomGate", value.workerBannedIdiomGate),
+    ...booleanEntry("workerFormattingGate", value.workerFormattingGate),
+    formatting,
+    ...booleanEntry("workerSymbolValidationGate", value.workerSymbolValidationGate),
+    symbolCheck,
+    ...booleanEntry("epochAdmissionFreshReportGate", value.epochAdmissionFreshReportGate),
     epochAdmissionCandidateMultiple: numberField(value.epochAdmissionCandidateMultiple),
     epochAdmissionCandidateCap: numberField(value.epochAdmissionCandidateCap),
-    ...(typeof value.epochBoundaryRetryEnabled === "boolean"
-      ? { epochBoundaryRetryEnabled: value.epochBoundaryRetryEnabled }
-      : {}),
+    ...booleanEntry("epochBoundaryRetryEnabled", value.epochBoundaryRetryEnabled),
     epochBoundaryRetryMaxAttempts: numberField(value.epochBoundaryRetryMaxAttempts),
     epochBoundaryRetryBaseMs: numberField(value.epochBoundaryRetryBaseMs),
     epochBoundaryRetryMaxMs: numberField(value.epochBoundaryRetryMaxMs),
-  };
-}
+  } satisfies GameValidationDefaults;
+});
 
 function dashboardFromObject(value: unknown): GameDashboardDefaults | undefined {
   if (!isObject(value)) return undefined;
@@ -496,81 +516,86 @@ function prFromObject(value: unknown): GamePrDefaults | undefined {
   };
 }
 
-function matchingFromObject(value: unknown): GameMatchingConfig | undefined {
+const matchingFromObject = Effect.fn("matchingFromObject")(function* (value: unknown) {
   if (!isObject(value)) return undefined;
   const policy = stringField(value.stackFramePolicy);
-  if (policy !== undefined && !(STACK_FRAME_POLICIES as readonly string[]).includes(policy)) {
-    throw new Error(`Invalid matching.stackFramePolicy: ${policy}`);
+  if (policy !== undefined && !includes(STACK_FRAME_POLICIES, policy)) {
+    return yield* fail(`Invalid matching.stackFramePolicy: ${policy}`);
   }
-  if (value.steeringGate !== undefined && (typeof value.steeringGate !== "string" || !(STEERING_GATE_MODES as readonly string[]).includes(value.steeringGate))) {
-    throw new Error(`Invalid matching.steeringGate: ${String(value.steeringGate)}`);
+  const { steeringGate, budgetExtension, syncMergePolicy, unitModulePrefixes } = value;
+  if (steeringGate !== undefined && !includes(STEERING_GATE_MODES, steeringGate)) {
+    return yield* fail(`Invalid matching.steeringGate: ${String(steeringGate)}`);
   }
-  if (value.budgetExtension !== undefined && (typeof value.budgetExtension !== "string" || !(BUDGET_EXTENSION_MODES as readonly string[]).includes(value.budgetExtension))) {
-    throw new Error(`Invalid matching.budgetExtension: ${String(value.budgetExtension)} (expected score or certified)`);
+  if (budgetExtension !== undefined && !includes(BUDGET_EXTENSION_MODES, budgetExtension)) {
+    return yield* fail(`Invalid matching.budgetExtension: ${String(budgetExtension)} (expected score or certified)`);
   }
-  if (value.syncMergePolicy !== undefined && (typeof value.syncMergePolicy !== "string" || !(GAME_SYNC_MERGE_POLICIES as readonly string[]).includes(value.syncMergePolicy))) {
-    throw new Error(`Invalid matching.syncMergePolicy: ${String(value.syncMergePolicy)} (expected score or certified)`);
+  if (syncMergePolicy !== undefined && !includes(GAME_SYNC_MERGE_POLICIES, syncMergePolicy)) {
+    return yield* fail(`Invalid matching.syncMergePolicy: ${String(syncMergePolicy)} (expected score or certified)`);
   }
-  if (value.unitModulePrefixes !== undefined && (!Array.isArray(value.unitModulePrefixes)
-    || !value.unitModulePrefixes.every((prefix) => typeof prefix === "string" && /^[A-Za-z0-9_.-]+$/.test(prefix)))) {
-    throw new Error(`Invalid matching.unitModulePrefixes: expected module names without "/"`);
+  const prefixes = Array.isArray(unitModulePrefixes) ? unitModulePrefixes : undefined;
+  if (unitModulePrefixes !== undefined && (prefixes === undefined
+    || !prefixes.every((prefix) => typeof prefix === "string" && /^[A-Za-z0-9_.-]+$/.test(prefix)))) {
+    return yield* fail(`Invalid matching.unitModulePrefixes: expected module names without "/"`);
   }
   return {
     ...(policy === undefined ? {} : { stackFramePolicy: policy as StackFramePolicy }),
-    ...(value.steeringGate === undefined ? {} : { steeringGate: value.steeringGate as SteeringGateMode }),
-    ...(value.budgetExtension === undefined ? {} : { budgetExtension: value.budgetExtension as BudgetExtensionMode }),
-    ...(value.syncMergePolicy === undefined ? {} : { syncMergePolicy: value.syncMergePolicy as GameSyncMergePolicy }),
-    ...(value.unitModulePrefixes === undefined ? {} : { unitModulePrefixes: [...value.unitModulePrefixes as string[]] }),
-  };
-}
+    ...(steeringGate === undefined ? {} : { steeringGate: steeringGate as SteeringGateMode }),
+    ...(budgetExtension === undefined ? {} : { budgetExtension: budgetExtension as BudgetExtensionMode }),
+    ...(syncMergePolicy === undefined ? {} : { syncMergePolicy: syncMergePolicy as GameSyncMergePolicy }),
+    ...(prefixes === undefined ? {} : { unitModulePrefixes: prefixes.map(String) }),
+  } satisfies GameMatchingConfig;
+});
 
 const ORDERING_KEYS = new Set(["mode", "gatedPaths", "scope", "registries"]);
 const ORDERING_SCOPE_KEYS = new Set(["maxForeignHeaders", "maxForeignHeaderLines"]);
 
 /** Strict: unknown keys, bad modes, non-string globs and non-integer limits are errors. */
-function orderingFromObject(value: unknown): GameOrderingConfig | undefined {
+const orderingFromObject = Effect.fn("orderingFromObject")(function* (value: unknown) {
   if (value === undefined) return undefined;
-  if (!isObject(value)) throw new Error("Invalid ordering: expected an object");
+  if (!isObject(value)) return yield* fail("Invalid ordering: expected an object");
   for (const key of Object.keys(value)) {
-    if (!ORDERING_KEYS.has(key)) throw new Error(`Invalid ordering: unknown key ${key}`);
+    if (!ORDERING_KEYS.has(key)) return yield* fail(`Invalid ordering: unknown key ${key}`);
   }
-  if (typeof value.mode !== "string" || !(ORDERING_MODES as readonly string[]).includes(value.mode)) {
-    throw new Error(`Invalid ordering.mode: ${String(value.mode)}`);
+  if (!includes(ORDERING_MODES, value.mode)) {
+    return yield* fail(`Invalid ordering.mode: ${String(value.mode)}`);
   }
-  const gatedPaths = value.gatedPaths ?? [];
+  const gatedPaths: unknown = value.gatedPaths ?? [];
   if (!Array.isArray(gatedPaths) || gatedPaths.some((path) => typeof path !== "string" || !path.trim())) {
-    throw new Error("Invalid ordering.gatedPaths: expected an array of non-empty glob strings");
+    return yield* fail("Invalid ordering.gatedPaths: expected an array of non-empty glob strings");
   }
   let scope: GameOrderingScope | undefined;
   if (value.scope !== undefined) {
-    if (!isObject(value.scope)) throw new Error("Invalid ordering.scope: expected an object");
-    scope = {};
+    if (!isObject(value.scope)) return yield* fail("Invalid ordering.scope: expected an object");
+    const limits: { -readonly [K in keyof GameOrderingScope]: GameOrderingScope[K] } = {};
     for (const [key, limit] of Object.entries(value.scope)) {
-      if (!ORDERING_SCOPE_KEYS.has(key)) throw new Error(`Invalid ordering.scope: unknown key ${key}`);
+      if (!ORDERING_SCOPE_KEYS.has(key)) return yield* fail(`Invalid ordering.scope: unknown key ${key}`);
       if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) {
-        throw new Error(`Invalid ordering.scope.${key}: ${String(limit)} (expected a non-negative integer)`);
+        return yield* fail(`Invalid ordering.scope.${key}: ${String(limit)} (expected a non-negative integer)`);
       }
-      scope[key as keyof GameOrderingScope] = limit;
+      limits[key as keyof GameOrderingScope] = limit;
     }
+    scope = limits;
   }
   const registries = value.registries;
   if (registries !== undefined && (!Array.isArray(registries) || registries.some((name) => typeof name !== "string" || !/^[A-Za-z_]\w*$/.test(name)))) {
-    throw new Error("Invalid ordering.registries: expected an array of class names");
+    return yield* fail("Invalid ordering.registries: expected an array of class names");
   }
   return {
     mode: value.mode as OrderingMode,
-    gatedPaths: [...(gatedPaths as string[])],
+    gatedPaths: gatedPaths.map(String),
     ...(scope ? { scope } : {}),
-    ...(registries === undefined ? {} : { registries: [...(registries as string[])] }),
-  };
-}
+    ...(Array.isArray(registries) ? { registries: registries.map(String) } : {}),
+  } satisfies GameOrderingConfig;
+});
 
 /** Effective-config constraint: enforced ordering needs the steering run that certifies UNUSED reconstructions. */
-function assertOrderingConstraints(game: Pick<ResolvedGame, "gameId" | "matching" | "ordering">): void {
+const assertOrderingConstraints = Effect.fn("assertOrderingConstraints")(function* (
+  game: Pick<ResolvedGame, "gameId" | "matching" | "ordering">,
+) {
   if (game.ordering?.mode === "enforce" && game.matching.steeringGate === "off") {
-    throw new Error(`Invalid configuration for ${game.gameId}: ordering.mode enforce requires matching.steeringGate shadow or enforce`);
+    return yield* fail(`Invalid configuration for ${game.gameId}: ordering.mode enforce requires matching.steeringGate shadow or enforce`);
   }
-}
+});
 
 function knowledgeFromObject(value: unknown): GameKnowledgeConfig | undefined {
   if (!isObject(value)) return undefined;
@@ -580,14 +605,14 @@ function knowledgeFromObject(value: unknown): GameKnowledgeConfig | undefined {
   };
 }
 
-function sandboxProfileFromObject(value: unknown): GameSandboxProfileConfig | undefined {
+const sandboxProfileFromObject = Effect.fn("sandboxProfileFromObject")(function* (value: unknown) {
   if (!isObject(value)) return undefined;
   const config: GameSandboxProfileConfig = {};
   if (isObject(value.resource_class)) {
     for (const key of ["cpu", "memory_gib", "disk_gib"] as const) {
       const amount = value.resource_class[key];
       if (amount !== undefined && (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0)) {
-        throw new Error(`Sandbox profile has invalid ${key}: ${String(amount)}`);
+        return yield* fail(`Sandbox profile has invalid ${key}: ${String(amount)}`);
       }
     }
     const resourceClass: GameSandboxResourceClass = {};
@@ -608,35 +633,39 @@ function sandboxProfileFromObject(value: unknown): GameSandboxProfileConfig | un
   if (value.timeout_scale !== undefined) {
     const scale = value.timeout_scale;
     if (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0) {
-      throw new Error(`Sandbox profile has invalid timeout_scale: ${String(scale)}`);
+      return yield* fail(`Sandbox profile has invalid timeout_scale: ${String(scale)}`);
     }
     config.timeout_scale = scale;
   }
   return config;
-}
+});
 
-function sandboxFromObject(value: unknown): GameSandboxConfig | undefined {
+const sandboxFromObject = Effect.fn("sandboxFromObject")(function* (value: unknown) {
   if (!isObject(value)) return undefined;
-  const config: GameSandboxConfig = sandboxProfileFromObject(value) ?? {};
+  const config: GameSandboxConfig = (yield* sandboxProfileFromObject(value)) ?? {};
   const defaultProfile = stringField(value.default_profile);
   if (defaultProfile !== undefined) config.default_profile = defaultProfile;
   const buildProfile = stringField(value.build_profile);
   if (buildProfile !== undefined) config.build_profile = buildProfile;
   if (isObject(value.profiles)) {
-    const profiles = Object.fromEntries(
-      Object.entries(value.profiles)
-        .map(([name, profile]) => [name, sandboxProfileFromObject(profile)] as const)
-        .filter((entry): entry is [string, GameSandboxProfileConfig] => Boolean(entry[1])),
-    );
+    const profiles: Record<string, GameSandboxProfileConfig> = {};
+    for (const [name, profile] of Object.entries(value.profiles)) {
+      const parsed = yield* sandboxProfileFromObject(profile);
+      if (parsed) profiles[name] = parsed;
+    }
     if (Object.keys(profiles).length > 0) config.profiles = profiles;
   }
   return config;
-}
+});
 
-function descriptorFromObject(value: Record<string, unknown>, path: string): GameDescriptor {
+const descriptorFromObject = Effect.fn("descriptorFromObject")(function* (value: Record<string, unknown>, path: string) {
   const id = stringField(value.id);
-  if (!id) throw new Error(`Game descriptor ${path} is missing id`);
-  if (!gameIdPattern.test(id)) throw new Error(`Invalid game id in ${path}: ${id}`);
+  if (!id) return yield* fail(`Game descriptor ${path} is missing id`);
+  if (!gameIdPattern.test(id)) return yield* fail(`Invalid game id in ${path}: ${id}`);
+  const validation = yield* validationFromObject(value.validation);
+  const matching = yield* matchingFromObject(value.matching);
+  const ordering = value.ordering === undefined ? undefined : yield* orderingFromObject(value.ordering);
+  const sandbox = yield* sandboxFromObject(value.sandbox);
   return {
     id,
     displayName: stringField(value.displayName),
@@ -647,19 +676,25 @@ function descriptorFromObject(value: Record<string, unknown>, path: string): Gam
     processName: stringField(value.processName),
     baseRef: stringField(value.baseRef),
     localEnv: stringField(value.localEnv),
-    validation: validationFromObject(value.validation),
+    validation,
     dashboard: dashboardFromObject(value.dashboard),
     pr: prFromObject(value.pr),
     knowledge: knowledgeFromObject(value.knowledge),
-    matching: matchingFromObject(value.matching),
-    ...(value.ordering === undefined ? {} : { ordering: orderingFromObject(value.ordering) }),
-    sandbox: sandboxFromObject(value.sandbox),
-  };
-}
+    matching,
+    ...(value.ordering === undefined ? {} : { ordering }),
+    sandbox,
+  } satisfies GameDescriptor;
+});
 
-function overrideFromObject(value: Record<string, unknown>, path: string, expectedId: string): GameResolveOverrides & { id?: string } {
+type GameOverride = GameResolveOverrides & { id?: string | undefined };
+
+const overrideFromObject = Effect.fn("overrideFromObject")(function* (
+  value: Record<string, unknown>,
+  path: string,
+  expectedId: string,
+) {
   const id = stringField(value.id);
-  if (id && id !== expectedId) throw new Error(`Local game override ${path} has id ${id}, expected ${expectedId}`);
+  if (id && id !== expectedId) return yield* fail(`Local game override ${path} has id ${id}, expected ${expectedId}`);
   return {
     id,
     displayName: stringField(value.displayName),
@@ -670,12 +705,12 @@ function overrideFromObject(value: Record<string, unknown>, path: string, expect
     processName: stringField(value.processName),
     baseRef: stringField(value.baseRef),
     localEnv: stringField(value.localEnv),
-    validation: validationFromObject(value.validation),
+    validation: yield* validationFromObject(value.validation),
     dashboard: dashboardFromObject(value.dashboard),
     pr: prFromObject(value.pr),
-    sandbox: sandboxFromObject(value.sandbox),
-  };
-}
+    sandbox: yield* sandboxFromObject(value.sandbox),
+  } satisfies GameOverride;
+});
 
 function mergeNested<T extends object>(base: T | undefined, override: T | undefined): T | undefined {
   if (!base && !override) return undefined;
@@ -718,7 +753,7 @@ function mergeSandbox(
   };
 }
 
-function mergeDescriptor(base: GameDescriptor, override: GameResolveOverrides & { id?: string }): GameDescriptor {
+function mergeDescriptor(base: GameDescriptor, override: GameOverride): GameDescriptor {
   const next: GameDescriptor = { ...base };
   if (override.displayName !== undefined) next.displayName = override.displayName;
   if (override.kind !== undefined) next.kind = override.kind;
@@ -737,45 +772,43 @@ function mergeDescriptor(base: GameDescriptor, override: GameResolveOverrides & 
   return next;
 }
 
-function readGamesConfig(root: string): GamesConfig {
-  const raw = readOptionalJsonObject(resolve(gamesRoot(root), "config.json"));
-  if (!raw) return {};
-  return {
-    defaultGame: stringField(raw.defaultGame),
-  };
-}
+const readGamesConfig = Effect.fn("readGamesConfig")(function* (root: string) {
+  const raw = yield* readOptionalJsonObject(resolve(gamesRoot(root), "config.json"));
+  if (!raw) return {} satisfies GamesConfig;
+  return { defaultGame: stringField(raw.defaultGame) } satisfies GamesConfig;
+});
 
 function descriptorPathFor(root: string, gameId: string): string | null {
   const descriptorPath = resolve(gamesRoot(root), gameId, "game.json");
   return existsSync(descriptorPath) ? descriptorPath : null;
 }
 
-function descriptorIds(root: string): string[] {
+/** The game folders under games/. A transient or unreadable entry is skipped. */
+const descriptorIds = Effect.fn("descriptorIds")(function* (root: string) {
   const ids = new Set<string>();
   const dir = gamesRoot(root);
   if (!existsSync(dir)) return [];
   for (const entry of readdirSync(dir)) {
     if (!gameIdPattern.test(entry)) continue;
-    try {
-      if (statSync(resolve(dir, entry)).isDirectory() && descriptorPathFor(root, entry)) ids.add(entry);
-    } catch {
-      // Ignore transient or unreadable directory entries.
-    }
+    const isGameDir = yield* Effect.try(() => statSync(resolve(dir, entry)).isDirectory() && descriptorPathFor(root, entry) !== null).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+    if (isGameDir) ids.add(entry);
   }
   return [...ids].sort();
-}
+});
 
-function selectedGameId(options: GameResolveOptions, root: string): string {
+const selectedGameId = Effect.fn("selectedGameId")(function* (options: GameResolveOptions, root: string) {
   const explicit = options.gameId?.trim();
   if (explicit) return explicit;
-  if (!options.useDefaultGame) throw new Error("No game id provided");
-  const configDefault = readGamesConfig(root).defaultGame;
+  if (!options.useDefaultGame) return yield* fail("No game id provided");
+  const configDefault = (yield* readGamesConfig(root)).defaultGame;
   if (configDefault) return configDefault;
-  const ids = descriptorIds(root);
-  if (ids.length === 1) return ids[0];
-  if (ids.length === 0) throw new Error(`No games found under ${gamesRoot(root)}`);
-  throw new Error(`Multiple games are configured (${ids.join(", ")}); pass --game <id> or set games/config.json defaultGame`);
-}
+  const [only, ...others] = yield* descriptorIds(root);
+  if (only !== undefined && others.length === 0) return only;
+  if (only === undefined) return yield* fail(`No games found under ${gamesRoot(root)}`);
+  return yield* fail(`Multiple games are configured (${[only, ...others].join(", ")}); pass --game <id> or set games/config.json defaultGame`);
+});
 
 function resolvePathCandidate(value: string | undefined, baseDir: string, fallback: string): string {
   const raw = value || fallback;
@@ -804,7 +837,7 @@ function requiredSandboxProfile(
   };
 }
 
-function requiredSandbox(value: GameSandboxConfig | undefined): ResolvedSandboxConfig {
+const requiredSandbox = Effect.fn("requiredSandbox")(function* (value: GameSandboxConfig | undefined) {
   const base: ResolvedSandboxProfile = {
     resource_class: requiredNested(defaultSandbox.resource_class, value?.resource_class),
     snapshot_name: value?.snapshot_name ?? defaultSandbox.snapshot_name,
@@ -820,25 +853,25 @@ function requiredSandbox(value: GameSandboxConfig | undefined): ResolvedSandboxC
   );
   const defaultProfile = value?.default_profile ?? (Object.keys(profiles).length ? "2-core" : "");
   if (defaultProfile && !profiles[defaultProfile]) {
-    throw new Error(`Sandbox default profile ${defaultProfile} is not defined`);
+    return yield* fail(`Sandbox default profile ${defaultProfile} is not defined`);
   }
   const buildProfile = value?.build_profile ?? defaultProfile;
   if (buildProfile && !profiles[buildProfile]) {
-    throw new Error(`Sandbox build profile ${buildProfile} is not defined`);
+    return yield* fail(`Sandbox build profile ${buildProfile} is not defined`);
   }
   for (const [name, profile] of Object.entries({ base, ...profiles })) {
     for (const [resource, amount] of Object.entries(profile.resource_class)) {
-      if (!Number.isInteger(amount) || amount <= 0) throw new Error(`Sandbox profile ${name} has invalid ${resource}: ${amount}`);
+      if (!Number.isInteger(amount) || amount <= 0) return yield* fail(`Sandbox profile ${name} has invalid ${resource}: ${amount}`);
     }
-    if (!profile.workspace_root.startsWith("/")) throw new Error(`Sandbox profile ${name} workspace_root must be absolute`);
+    if (!profile.workspace_root.startsWith("/")) return yield* fail(`Sandbox profile ${name} workspace_root must be absolute`);
   }
-  return { ...base, default_profile: defaultProfile, build_profile: buildProfile, profiles };
-}
+  return { ...base, default_profile: defaultProfile, build_profile: buildProfile, profiles } satisfies ResolvedSandboxConfig;
+});
 
-function selectedSandboxProfile(
+const selectedSandboxProfile = Effect.fn("selectedSandboxProfile")(function* (
   game: Pick<ResolvedGame, "sandbox"> | null | undefined,
   profileName: string | undefined,
-): ResolvedSandboxProfile {
+) {
   const sandbox: ResolvedSandboxConfig = game?.sandbox ?? {
     ...defaultSandbox,
     timeout_scale: 1,
@@ -847,10 +880,10 @@ function selectedSandboxProfile(
     profiles: {},
   };
   const selectedProfile = profileName?.trim() || sandbox.default_profile;
-  const selected = selectedProfile ? sandbox.profiles[selectedProfile] : sandbox;
-  if (!selected) throw new Error(`Sandbox profile ${selectedProfile} is not defined`);
+  const selected: ResolvedSandboxProfile | undefined = selectedProfile ? sandbox.profiles[selectedProfile] : sandbox;
+  if (!selected) return yield* fail(`Sandbox profile ${selectedProfile} is not defined`);
   return selected;
-}
+});
 
 /** Runtime options for Daytona builds (Sync, settlement, final validation, CI). */
 export function buildSandboxRuntimeOptions(game?: Pick<ResolvedGame, "sandbox"> | null): SandboxRuntimeOptions {
@@ -859,18 +892,19 @@ export function buildSandboxRuntimeOptions(game?: Pick<ResolvedGame, "sandbox"> 
 
 /** CPU-sensitive tool timeout multiplier for a profile; 1 when unset or the profile is unknown. */
 export function sandboxTimeoutScale(game?: Pick<ResolvedGame, "sandbox"> | null, profileName?: string): number {
-  try {
-    return selectedSandboxProfile(game, profileName).timeout_scale ?? 1;
-  } catch {
-    return 1;
-  }
+  return runSync(
+    selectedSandboxProfile(game, profileName).pipe(
+      Effect.map((profile) => profile.timeout_scale ?? 1),
+      Effect.catchTag("GameConfigError", () => Effect.succeed(1)),
+    ),
+  );
 }
 
 export function sandboxRuntimeOptions(
   game?: Pick<ResolvedGame, "sandbox"> | null,
   profileName?: string,
 ): SandboxRuntimeOptions {
-  const selected = selectedSandboxProfile(game, profileName);
+  const selected = runSync(selectedSandboxProfile(game, profileName));
   return {
     resource_class: { ...selected.resource_class },
     snapshot_name: selected.snapshot_name,
@@ -887,21 +921,21 @@ function gameWarnings(game: Pick<ResolvedGame, "repoRoot" | "graphDbPath" | "loc
   return warnings;
 }
 
-export function resolveGame(options: GameResolveOptions = {}): ResolvedGame {
+export const resolveGameEffect = Effect.fn("resolveGame")(function* (options: GameResolveOptions = {}) {
   const root = orchestratorRoot(options.orchestratorRoot);
-  const gameId = selectedGameId(options, root);
-  if (!gameIdPattern.test(gameId)) throw new Error(`Invalid game id: ${gameId}`);
+  const gameId = yield* selectedGameId(options, root);
+  if (!gameIdPattern.test(gameId)) return yield* fail(`Invalid game id: ${gameId}`);
 
   const descriptorPath = descriptorPathFor(root, gameId);
-  if (!descriptorPath) throw new Error(`Game descriptor not found for ${gameId}`);
+  if (!descriptorPath) return yield* fail(`Game descriptor not found for ${gameId}`);
   const gameDir = dirname(descriptorPath);
 
-  const descriptor = descriptorFromObject(readGameDescriptorConfig(descriptorPath), descriptorPath);
-  if (descriptor.id !== gameId) throw new Error(`Game descriptor ${descriptorPath} has id ${descriptor.id}, expected ${gameId}`);
+  const descriptor = yield* descriptorFromObject(yield* readGameDescriptorConfigEffect(descriptorPath), descriptorPath);
+  if (descriptor.id !== gameId) return yield* fail(`Game descriptor ${descriptorPath} has id ${descriptor.id}, expected ${gameId}`);
 
   const localOverridePath = gameLayoutPath(gameDir, "config/local.json");
-  const localOverrideRaw = readOptionalJsonObject(localOverridePath);
-  const localOverride = localOverrideRaw ? overrideFromObject(localOverrideRaw, localOverridePath, gameId) : {};
+  const localOverrideRaw = yield* readOptionalJsonObject(localOverridePath);
+  const localOverride = localOverrideRaw ? yield* overrideFromObject(localOverrideRaw, localOverridePath, gameId) : {};
   const explicitBase = resolve(options.explicitOverrideBaseDir ?? process.cwd());
   const explicit = options.explicitOverrides ?? {};
   const explicitResolved: GameResolveOverrides = {
@@ -949,7 +983,7 @@ export function resolveGame(options: GameResolveOptions = {}): ResolvedGame {
       ...(merged.matching?.unitModulePrefixes === undefined ? {} : { unitModulePrefixes: merged.matching.unitModulePrefixes }),
     },
     ...(merged.ordering ? { ordering: merged.ordering } : {}),
-    sandbox: requiredSandbox(merged.sandbox),
+    sandbox: yield* requiredSandbox(merged.sandbox),
     orchestratorRoot: root,
     gamesRoot: gamesRoot(root),
     gameDir,
@@ -957,9 +991,13 @@ export function resolveGame(options: GameResolveOptions = {}): ResolvedGame {
     localOverridePath: localOverrideRaw ? localOverridePath : undefined,
     warnings: [],
   };
-  assertOrderingConstraints(resolved);
+  yield* assertOrderingConstraints(resolved);
   resolved.warnings = gameWarnings(resolved);
   return resolved;
+});
+
+export function resolveGame(options: GameResolveOptions = {}): ResolvedGame {
+  return runSync(resolveGameEffect(options));
 }
 
 export function gameToSummary(game: ResolvedGame): GameSummary {
@@ -982,5 +1020,9 @@ export function gameToSummary(game: ResolvedGame): GameSummary {
 
 export function listGames(options: Pick<GameResolveOptions, "orchestratorRoot"> = {}): GameSummary[] {
   const root = orchestratorRoot(options.orchestratorRoot);
-  return descriptorIds(root).map((id) => gameToSummary(resolveGame({ orchestratorRoot: root, gameId: id })));
+  return runSync(
+    descriptorIds(root).pipe(
+      Effect.flatMap((ids) => Effect.forEach(ids, (id) => resolveGameEffect({ orchestratorRoot: root, gameId: id }).pipe(Effect.map(gameToSummary)))),
+    ),
+  );
 }

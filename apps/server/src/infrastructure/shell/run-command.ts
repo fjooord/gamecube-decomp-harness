@@ -1,95 +1,120 @@
 import { isGameBuildCommand, remoteBuildsEnabled, runBuildCommand } from "@server/core/validation/build/execution.js";
+import { Effect, Schema } from "effect";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 
-export interface CommandResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
+export const CommandResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String),
+});
+export type CommandResult = typeof CommandResult.Type;
 
 export interface RunCommandOptions {
-  env?: Record<string, string | undefined>;
-  timeoutMs?: number;
+  env?: Record<string, string | undefined> | undefined;
+  timeoutMs?: number | undefined;
 }
 
-export async function runCommand(repoRoot: string, command: string[], options: RunCommandOptions = {}): Promise<CommandResult> {
-  if (remoteBuildsEnabled() && isGameBuildCommand(command)) return runBuildCommand(repoRoot, command, options);
+/** True when the command is a game build that runs remotely (core/validation, a later slice). */
+const remoteGameBuild = (command: string[]) => fromSync(() => remoteBuildsEnabled() && isGameBuildCommand(command));
+
+/** Kill the whole process group (ninja's children inherit our pipes), or the child alone when that fails. */
+function killGroup(proc: Bun.Subprocess): void {
+  try {
+    process.kill(-proc.pid, "SIGKILL");
+  } catch {
+    proc.kill(9);
+  }
+}
+
+export const runCommandEffect = Effect.fn("runCommand")(function* (
+  repoRoot: string,
+  command: string[],
+  options: RunCommandOptions = {},
+) {
+  if (yield* remoteGameBuild(command)) return yield* fromPromise(() => runBuildCommand(repoRoot, command, options));
   let timedOut = false;
   const timeoutArmed = Boolean(options.timeoutMs && options.timeoutMs > 0);
   // Detach only when a timeout can fire: the kill must reach the whole process
-  // group (ninja's children inherit our pipes), but an unconditionally detached
-  // child would survive a SIGINT to the server.
-  const proc = Bun.spawn(command, {
-    cwd: repoRoot,
-    detached: timeoutArmed,
-    env: options.env ? { ...Bun.env, ...options.env } : Bun.env,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const timeout =
-    timeoutArmed
-      ? setTimeout(() => {
-          timedOut = true;
-          try {
-            process.kill(-proc.pid, "SIGKILL");
-          } catch {
-            proc.kill(9);
-          }
-        }, options.timeoutMs)
-      : null;
-  const stdoutPromise = new Response(proc.stdout).text();
-  const stderrPromise = new Response(proc.stderr).text();
-  try {
-    const [stdout, stderr, exitCode] = await Promise.all([stdoutPromise, stderrPromise, proc.exited]);
-    if (!timedOut) return { exitCode, stdout, stderr };
-    const timeoutSeconds = Math.round((options.timeoutMs ?? 0) / 1000);
-    return {
-      exitCode: 124,
-      stdout,
-      stderr: `${stderr}${stderr.endsWith("\n") || !stderr ? "" : "\n"}Command timed out after ${timeoutSeconds}s: ${command.join(" ")}`,
-    };
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
+  // group, but an unconditionally detached child would survive a SIGINT to the server.
+  const proc = yield* fromSync(() =>
+    Bun.spawn(command, {
+      cwd: repoRoot,
+      detached: timeoutArmed,
+      env: options.env ? { ...Bun.env, ...options.env } : Bun.env,
+      stdout: "pipe",
+      stderr: "pipe",
+    }),
+  );
+  const timeout = timeoutArmed
+    ? setTimeout(() => {
+        timedOut = true;
+        killGroup(proc);
+      }, options.timeoutMs)
+    : null;
+  const [stdout, stderr, exitCode] = yield* fromPromise(() =>
+    Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]),
+  ).pipe(Effect.ensuring(Effect.sync(() => (timeout ? clearTimeout(timeout) : undefined))));
+  if (!timedOut) return { exitCode, stdout, stderr } satisfies CommandResult;
+  const timeoutSeconds = Math.round((options.timeoutMs ?? 0) / 1000);
+  return {
+    exitCode: 124,
+    stdout,
+    stderr: `${stderr}${stderr.endsWith("\n") || !stderr ? "" : "\n"}Command timed out after ${timeoutSeconds}s: ${command.join(" ")}`,
+  } satisfies CommandResult;
+});
+
+export function runCommand(repoRoot: string, command: string[], options: RunCommandOptions = {}): Promise<CommandResult> {
+  return runPromise(runCommandEffect(repoRoot, command, options));
 }
 
-/**
- * Like runCommand, but emits each output chunk as it arrives while still
- * collecting the full result. Long builds stay observable (the dashboard
- * streams child stderr live) instead of going silent until exit.
- */
-export async function runCommandStreaming(
-  repoRoot: string,
-  command: string[],
-  onOutput: (chunk: string, stream: "stdout" | "stderr") => void,
-): Promise<CommandResult> {
-  if (remoteBuildsEnabled() && isGameBuildCommand(command)) {
-    onOutput("Starting game build in Daytona\n", "stderr");
-    const result = await runBuildCommand(repoRoot, command);
-    if (result.stdout) onOutput(result.stdout, "stdout");
-    if (result.stderr) onOutput(result.stderr, "stderr");
-    return result;
-  }
-  const proc = Bun.spawn(command, {
-    cwd: repoRoot,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const collect = async (stream: ReadableStream<Uint8Array>, name: "stdout" | "stderr"): Promise<string> => {
+/** Collect a child stream, emitting each decoded chunk as it arrives. */
+const collect = (stream: ReadableStream<Uint8Array>, onChunk: (value: string) => void) =>
+  fromPromise(async () => {
     const decoder = new TextDecoder();
     const chunks: string[] = [];
     for await (const chunk of stream) {
       const value = decoder.decode(chunk, { stream: true });
       if (!value) continue;
       chunks.push(value);
-      onOutput(value, name);
+      onChunk(value);
     }
     const tail = decoder.decode();
     if (tail) {
       chunks.push(tail);
-      onOutput(tail, name);
+      onChunk(tail);
     }
     return chunks.join("");
-  };
-  const [stdout, stderr, exitCode] = await Promise.all([collect(proc.stdout, "stdout"), collect(proc.stderr, "stderr"), proc.exited]);
-  return { exitCode, stdout, stderr };
+  });
+
+/**
+ * Like runCommand, but emits each output chunk as it arrives while still
+ * collecting the full result. Long builds stay observable (the dashboard
+ * streams child stderr live) instead of going silent until exit.
+ */
+export function runCommandStreaming(
+  repoRoot: string,
+  command: string[],
+  onOutput: (chunk: string, stream: "stdout" | "stderr") => void,
+): Promise<CommandResult> {
+  return runPromise(
+    Effect.gen(function* () {
+      if (yield* remoteGameBuild(command)) {
+        onOutput("Starting game build in Daytona\n", "stderr");
+        const result = yield* fromPromise(() => runBuildCommand(repoRoot, command));
+        if (result.stdout) onOutput(result.stdout, "stdout");
+        if (result.stderr) onOutput(result.stderr, "stderr");
+        return result;
+      }
+      const proc = yield* fromSync(() => Bun.spawn(command, { cwd: repoRoot, stdout: "pipe", stderr: "pipe" }));
+      const [stdout, stderr, exitCode] = yield* Effect.all(
+        [
+          collect(proc.stdout, (value) => onOutput(value, "stdout")),
+          collect(proc.stderr, (value) => onOutput(value, "stderr")),
+          fromPromise(() => proc.exited),
+        ],
+        { concurrency: "unbounded" },
+      );
+      return { exitCode, stdout, stderr } satisfies CommandResult;
+    }),
+  );
 }

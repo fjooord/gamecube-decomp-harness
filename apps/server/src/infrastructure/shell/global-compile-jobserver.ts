@@ -121,7 +121,7 @@ function pathWithoutWrapper(currentPath: string | undefined, binDir: string): st
 }
 
 export function globalCompileEnvironment(params: {
-  currentPath?: string;
+  currentPath?: string | undefined;
   paths: GlobalCompileJobserverPaths;
   realNinjaPath: string;
   slots: number;

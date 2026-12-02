@@ -1,5 +1,7 @@
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { Config, Effect } from "effect";
+import { runSync } from "@server/core/shared/run";
 import { loadLocalEnv } from "./local.js";
 
 /**
@@ -9,6 +11,11 @@ import { loadLocalEnv } from "./local.js";
  * at another file. Returns the loaded path, if any.
  */
 export function loadCodecaineEnv(): string[] {
-  const file = process.env.CODECAINE_ENV_FILE?.trim() || join(homedir(), ".config/codecaine/env");
+  const file = runSync(
+    Effect.gen(function* () {
+      const configured = yield* Config.String("CODECAINE_ENV_FILE").pipe(Config.withDefault(""));
+      return configured.trim() || join(homedir(), ".config/codecaine/env");
+    }),
+  );
   return loadLocalEnv({ root: dirname(file), filenames: [basename(file)] });
 }

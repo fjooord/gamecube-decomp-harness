@@ -1,12 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Schema } from "effect"
 
-export interface LoadLocalEnvOptions {
-  root?: string;
-  filenames?: string[];
-  override?: boolean;
-}
+export const LoadLocalEnvOptions = Schema.Struct({
+  root: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  filenames: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  override: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type LoadLocalEnvOptions = typeof LoadLocalEnvOptions.Type
 
 const loadedEnvFiles = new Set<string>();
 

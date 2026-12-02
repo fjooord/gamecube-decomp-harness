@@ -14,13 +14,16 @@ import { MELEE_KERNEL_ID } from "../bridge/config.js";
 import { upsertMeleeContainer } from "../bridge/database.js";
 import { closeDefaultMeleeKernelRuntime, getDefaultMeleeKernelRuntime } from "../bridge/runtime.js";
 import { closeNodeKernel, getNodeKernel } from "./node-kernel";
+import { hostEnv } from "./__fixtures__/host-env";
 
 const CODEX_LB = { hostname: "127.0.0.1", port: 2455 };
-const LIVE = process.env.MODEL_NODES_LIVE === "1";
-const DB_ENV = ["ORCH_AGENT_KERNEL_DB_PATH", "AGENT_KERNEL_DB_PATH", "ORCH_AGENT_KERNEL_DATABASE_URL", "AGENT_KERNEL_DATABASE_URL"];
+const LIVE = hostEnv("MODEL_NODES_LIVE") === "1";
+// Isolated store: the kernel settings read only the host's Pi agent dir, never a
+// configured kernel database path, so the kernel DB lands in the temp state dir.
+const kernelEnv = (): Record<string, string | undefined> => ({ PI_CODING_AGENT_DIR: hostEnv("PI_CODING_AGENT_DIR") });
 
 function piAgentDir(): string {
-  const configured = process.env.PI_CODING_AGENT_DIR;
+  const configured = hostEnv("PI_CODING_AGENT_DIR");
   if (!configured) return join(homedir(), ".pi", "agent");
   return configured.startsWith("~/") ? join(homedir(), configured.slice(2)) : configured;
 }
@@ -41,7 +44,7 @@ function credentialValues(): string[] {
     };
     visit(JSON.parse(readFileSync(path, "utf8")));
   }
-  for (const name of ["TYPESAFE_API_KEY", "CODEX_LB_API_KEY", "OPENAI_API_KEY"]) add(process.env[name]);
+  for (const name of ["TYPESAFE_API_KEY", "CODEX_LB_API_KEY", "OPENAI_API_KEY"]) add(hostEnv(name));
   return [...values];
 }
 
@@ -57,7 +60,6 @@ async function codexLbReachable(): Promise<boolean> {
 
 let skipReason: string | null = LIVE ? null : "MODEL_NODES_LIVE is not 1";
 let stateDir = "";
-const savedDbEnv = DB_ENV.map((name) => [name, process.env[name]] as const);
 
 beforeAll(async () => {
   if (skipReason === null && !(await codexLbReachable())) skipReason = `codex-lb is not reachable at ${CODEX_LB.hostname}:${CODEX_LB.port}`;
@@ -65,16 +67,13 @@ beforeAll(async () => {
     console.log(`[live.smoke] skipped: ${skipReason}`);
     return;
   }
-  // Isolated store: the kernel DB lands in a temp state dir, never a configured one.
   stateDir = mkdtempSync(join(tmpdir(), "mn-live-nodes-"));
-  for (const name of DB_ENV) delete process.env[name];
 });
 
 afterAll(async () => {
   if (!stateDir) return;
   await closeNodeKernel();
   await closeDefaultMeleeKernelRuntime();
-  for (const [name, value] of savedDbEnv) if (value !== undefined) process.env[name] = value;
   rmSync(stateDir, { recursive: true, force: true });
 });
 
@@ -83,8 +82,9 @@ describe.skipIf(!LIVE)("node kernel live smoke", () => {
     "ContractProbe and ExtractCheckpointKnowledge through codex-lb leave no credential in the kernel DB",
     async () => {
       if (skipReason !== null) return;
-      const kernel = await getNodeKernel({ stateDir });
-      const runtime = await getDefaultMeleeKernelRuntime();
+      const env = kernelEnv();
+      const kernel = await getNodeKernel({ stateDir, env });
+      const runtime = await getDefaultMeleeKernelRuntime({ database: { env } });
       expect(kernel).not.toBeNull();
       const containerId = `melee:live-smoke-${randomUUID()}:session`;
       const now = new Date().toISOString();

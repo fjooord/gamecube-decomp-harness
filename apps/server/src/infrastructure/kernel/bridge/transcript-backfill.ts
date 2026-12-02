@@ -19,6 +19,8 @@ import {
 import { eq } from "drizzle-orm";
 
 import { MELEE_KERNEL_MARKER_CONFIG } from "./config.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, runPromise } from "@server/core/shared/run";
 
 // The linked package owns a separate Drizzle declaration. Keep its private
 // type identity out of this narrow storage adapter.
@@ -28,29 +30,31 @@ const piAgentSessions = kernelPiAgentSessions as any;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MELEE_AGENT_RUN_NAMESPACE = "56de4ed7-1d44-47ff-8f3b-c5e1b9071f25";
 
-export interface MeleeTranscriptBackfillRootSummary {
-  root: string;
-  files: number;
-  eventsInserted: number;
-  eventsSkipped: number;
-  piSessionsInserted: number;
-  piSessionsSkipped: number;
-  agentRunsInserted: number;
-  agentRunsSkipped: number;
-  warnings: string[];
-}
+export const MeleeTranscriptBackfillRootSummary = Schema.Struct({
+  root: Schema.mutableKey(Schema.String),
+  files: Schema.mutableKey(Schema.Number),
+  eventsInserted: Schema.mutableKey(Schema.Number),
+  eventsSkipped: Schema.mutableKey(Schema.Number),
+  piSessionsInserted: Schema.mutableKey(Schema.Number),
+  piSessionsSkipped: Schema.mutableKey(Schema.Number),
+  agentRunsInserted: Schema.mutableKey(Schema.Number),
+  agentRunsSkipped: Schema.mutableKey(Schema.Number),
+  warnings: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type MeleeTranscriptBackfillRootSummary = typeof MeleeTranscriptBackfillRootSummary.Type
 
-export interface MeleeTranscriptBackfillSummary {
-  files: number;
-  eventsInserted: number;
-  eventsSkipped: number;
-  piSessionsInserted: number;
-  piSessionsSkipped: number;
-  agentRunsInserted: number;
-  agentRunsSkipped: number;
-  dryRun: boolean;
-  roots: MeleeTranscriptBackfillRootSummary[];
-}
+export const MeleeTranscriptBackfillSummary = Schema.Struct({
+  files: Schema.mutableKey(Schema.Number),
+  eventsInserted: Schema.mutableKey(Schema.Number),
+  eventsSkipped: Schema.mutableKey(Schema.Number),
+  piSessionsInserted: Schema.mutableKey(Schema.Number),
+  piSessionsSkipped: Schema.mutableKey(Schema.Number),
+  agentRunsInserted: Schema.mutableKey(Schema.Number),
+  agentRunsSkipped: Schema.mutableKey(Schema.Number),
+  dryRun: Schema.mutableKey(Schema.Boolean),
+  roots: Schema.mutableKey(Schema.mutable(Schema.Array(MeleeTranscriptBackfillRootSummary)))
+})
+export type MeleeTranscriptBackfillSummary = typeof MeleeTranscriptBackfillSummary.Type
 
 export interface MeleeTranscriptBackfillIdentityStore {
   hasPiSession(db: unknown, id: string): Promise<boolean>;
@@ -81,8 +85,8 @@ function stableUuid(namespace: string, name: string): string {
   const namespaceBytes = Buffer.from(namespace.replaceAll("-", ""), "hex");
   const hash = createHash("sha1").update(namespaceBytes).update(name).digest();
   const bytes = Buffer.from(hash.subarray(0, 16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  bytes[6] = (bytes.readUInt8(6) & 0x0f) | 0x50;
+  bytes[8] = (bytes.readUInt8(8) & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
@@ -105,22 +109,22 @@ function findLastEvent(
   predicate: (event: PiEvent) => boolean,
 ): PiEvent | undefined {
   for (let index = events.length - 1; index >= 0; index--) {
-    if (predicate(events[index])) return events[index];
+    const event = events[index];
+    if (event && predicate(event)) return event;
   }
   return undefined;
 }
 
-async function enumerateJsonl(root: string): Promise<string[]> {
+/** Every .jsonl file under `root`. A directory that cannot be read is skipped. */
+const enumerateJsonl = Effect.fn("enumerateJsonl")(function* (root: string) {
   const files: string[] = [];
   const pending = [root];
-  while (pending.length > 0) {
-    const dir = pending.pop()!;
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    const directory = dir;
+    const entries = yield* fromPromise(() => readdir(directory, { withFileTypes: true })).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (!entries) continue;
     for (const entry of entries) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) pending.push(path);
@@ -128,7 +132,7 @@ async function enumerateJsonl(root: string): Promise<string[]> {
     }
   }
   return files.sort();
-}
+});
 
 function recoverIdentity(events: PiEvent[]): RecoveredIdentity | null {
   const session = events.find((event) => event.type === "session");
@@ -210,30 +214,26 @@ function recoverIdentity(events: PiEvent[]): RecoveredIdentity | null {
   };
 }
 
+/** Run a store query for the identity store's Promise contract: true when it returned a row. */
+const anyRow = (query: () => Promise<unknown[]>): Promise<boolean> =>
+  runPromise(fromPromise(query).pipe(Effect.map((rows) => rows.length > 0)));
+
 const defaultIdentityStore: MeleeTranscriptBackfillIdentityStore = {
-  async hasPiSession(db, id) {
-    const rows = await (db as any).select({ id: piAgentSessions.id })
-      .from(piAgentSessions).where(eq(piAgentSessions.id, id)).limit(1);
-    return rows.length > 0;
-  },
-  async hasAgentRun(db, id) {
-    const rows = await (db as any).select({ id: agentRuns.id })
-      .from(agentRuns).where(eq(agentRuns.id, id)).limit(1);
-    return rows.length > 0;
-  },
-  async insertPiSession(db, row) {
-    const inserted = await (db as any).insert(piAgentSessions).values(row)
-      .onConflictDoNothing({ target: piAgentSessions.id }).returning({ id: piAgentSessions.id });
-    return inserted.length > 0;
-  },
-  async insertAgentRun(db, row) {
-    const inserted = await (db as any).insert(agentRuns).values(row)
-      .onConflictDoNothing({ target: agentRuns.id }).returning({ id: agentRuns.id });
-    return inserted.length > 0;
-  },
+  hasPiSession: (db, id) =>
+    anyRow(() => (db as any).select({ id: piAgentSessions.id })
+      .from(piAgentSessions).where(eq(piAgentSessions.id, id)).limit(1)),
+  hasAgentRun: (db, id) =>
+    anyRow(() => (db as any).select({ id: agentRuns.id })
+      .from(agentRuns).where(eq(agentRuns.id, id)).limit(1)),
+  insertPiSession: (db, row) =>
+    anyRow(() => (db as any).insert(piAgentSessions).values(row)
+      .onConflictDoNothing({ target: piAgentSessions.id }).returning({ id: piAgentSessions.id })),
+  insertAgentRun: (db, row) =>
+    anyRow(() => (db as any).insert(agentRuns).values(row)
+      .onConflictDoNothing({ target: agentRuns.id }).returning({ id: agentRuns.id })),
 };
 
-async function dryRunBackfill(files: string[]): Promise<BackfillSummary> {
+const dryRunBackfill = Effect.fn("dryRunBackfill")(function* (files: string[]) {
   const summary: BackfillSummary = {
     filesProcessed: 0,
     eventsMapped: 0,
@@ -242,7 +242,7 @@ async function dryRunBackfill(files: string[]): Promise<BackfillSummary> {
     warnings: [],
   };
   for (const file of files) {
-    const { events, malformedLines, truncatedTail } = await readJsonlFile(file);
+    const { events, malformedLines, truncatedTail } = yield* fromPromise(() => readJsonlFile(file));
     const mapper = new EventMapper({
       sessionBinding: { customType: MELEE_KERNEL_MARKER_CONFIG.sessionBinding },
       lifecycleCustomType: MELEE_KERNEL_MARKER_CONFIG.lifecycle,
@@ -257,58 +257,82 @@ async function dryRunBackfill(files: string[]): Promise<BackfillSummary> {
   }
   summary.eventsInserted = summary.eventsMapped;
   return summary;
-}
+});
 
-export async function runMeleeTranscriptBackfill(
+const runMeleeTranscriptBackfillEffect = Effect.fn("runMeleeTranscriptBackfill")(function* (
   options: RunMeleeTranscriptBackfillOptions,
-): Promise<MeleeTranscriptBackfillSummary> {
+) {
   const identityStore = options.ports?.identityStore ?? defaultIdentityStore;
   const backfill = options.ports?.backfill ?? runBackfill;
-  const rootFiles = await Promise.all(options.roots.map(async (root) => ({ root, files: await enumerateJsonl(root) })));
+  const rootFiles = yield* Effect.forEach(
+    options.roots,
+    (root) => enumerateJsonl(root).pipe(Effect.map((files) => ({ root, files }))),
+    { concurrency: "unbounded" },
+  );
 
-  const roots = await Promise.all(rootFiles.map(async ({ root, files }) => {
-    options.log?.(`Backfilling ${files.length} transcript(s) under ${root}`);
-    const eventSummary = options.dryRun
-      ? await dryRunBackfill(files)
-      : await backfill({
-          files,
-          db: options.db as RunBackfillOptions["db"],
-          batchSize: options.batchSize,
-          acceptContainerId: (id) => id.startsWith("melee:") || UUID_RE.test(id),
-          mapper: {
-            sessionBinding: { customType: MELEE_KERNEL_MARKER_CONFIG.sessionBinding },
-            lifecycleCustomType: MELEE_KERNEL_MARKER_CONFIG.lifecycle,
-            subagentLinkCustomType: MELEE_KERNEL_MARKER_CONFIG.subagentLink,
-          },
-        });
-
-    const counts = { piSessionsInserted: 0, piSessionsSkipped: 0, agentRunsInserted: 0, agentRunsSkipped: 0 };
-    await Promise.all(files.map(async (file) => {
-      const { events } = await readJsonlFile(file);
+  const recoverFileIdentity = (file: string, counts: Record<
+    "piSessionsInserted" | "piSessionsSkipped" | "agentRunsInserted" | "agentRunsSkipped",
+    number
+  >) =>
+    Effect.gen(function* () {
+      const { events } = yield* fromPromise(() => readJsonlFile(file));
       const identity = recoverIdentity(events);
       if (!identity) return;
-      const sessionExists = await identityStore.hasPiSession(options.db, identity.piSession.id);
+      const sessionExists = yield* fromPromise(() => identityStore.hasPiSession(options.db, identity.piSession.id));
       if (sessionExists) counts.piSessionsSkipped++;
-      else if (options.dryRun || await identityStore.insertPiSession(options.db, identity.piSession)) counts.piSessionsInserted++;
-      else counts.piSessionsSkipped++;
+      else if (options.dryRun || (yield* fromPromise(() => identityStore.insertPiSession(options.db, identity.piSession)))) {
+        counts.piSessionsInserted++;
+      } else counts.piSessionsSkipped++;
 
-      const runExists = await identityStore.hasAgentRun(options.db, identity.agentRun.id);
+      const runExists = yield* fromPromise(() => identityStore.hasAgentRun(options.db, identity.agentRun.id));
       if (runExists) counts.agentRunsSkipped++;
-      else if (options.dryRun || await identityStore.insertAgentRun(options.db, identity.agentRun)) counts.agentRunsInserted++;
-      else counts.agentRunsSkipped++;
-    }));
+      else if (options.dryRun || (yield* fromPromise(() => identityStore.insertAgentRun(options.db, identity.agentRun)))) {
+        counts.agentRunsInserted++;
+      } else counts.agentRunsSkipped++;
+    });
 
-    return {
-      root,
-      files: files.length,
-      eventsInserted: eventSummary.eventsInserted,
-      eventsSkipped: eventSummary.eventsSkipped,
-      ...counts,
-      warnings: eventSummary.warnings,
-    };
-  }));
+  const roots = yield* Effect.forEach(
+    rootFiles,
+    ({ root, files }) =>
+      Effect.gen(function* () {
+        options.log?.(`Backfilling ${files.length} transcript(s) under ${root}`);
+        const db = options.db as RunBackfillOptions["db"];
+        const eventSummary = options.dryRun
+          ? yield* dryRunBackfill(files)
+          : yield* fromPromise(() =>
+              backfill({
+                files,
+                ...(db === undefined ? {} : { db }),
+                ...(options.batchSize === undefined ? {} : { batchSize: options.batchSize }),
+                acceptContainerId: (id) => id.startsWith("melee:") || UUID_RE.test(id),
+                mapper: {
+                  sessionBinding: { customType: MELEE_KERNEL_MARKER_CONFIG.sessionBinding },
+                  lifecycleCustomType: MELEE_KERNEL_MARKER_CONFIG.lifecycle,
+                  subagentLinkCustomType: MELEE_KERNEL_MARKER_CONFIG.subagentLink,
+                },
+              }),
+            );
 
-  return {
+        const counts = { piSessionsInserted: 0, piSessionsSkipped: 0, agentRunsInserted: 0, agentRunsSkipped: 0 };
+        yield* Effect.forEach(files, (file) => recoverFileIdentity(file, counts), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+
+        const rootSummary: MeleeTranscriptBackfillRootSummary = {
+          root,
+          files: files.length,
+          eventsInserted: eventSummary.eventsInserted,
+          eventsSkipped: eventSummary.eventsSkipped,
+          ...counts,
+          warnings: eventSummary.warnings,
+        };
+        return rootSummary;
+      }),
+    { concurrency: "unbounded" },
+  );
+
+  const summary: MeleeTranscriptBackfillSummary = {
     files: roots.reduce((sum, root) => sum + root.files, 0),
     eventsInserted: roots.reduce((sum, root) => sum + root.eventsInserted, 0),
     eventsSkipped: roots.reduce((sum, root) => sum + root.eventsSkipped, 0),
@@ -319,4 +343,13 @@ export async function runMeleeTranscriptBackfill(
     dryRun: options.dryRun ?? false,
     roots,
   };
+  return summary;
+});
+
+export { runMeleeTranscriptBackfillEffect };
+
+export function runMeleeTranscriptBackfill(
+  options: RunMeleeTranscriptBackfillOptions,
+): Promise<MeleeTranscriptBackfillSummary> {
+  return runPromise(runMeleeTranscriptBackfillEffect(options));
 }

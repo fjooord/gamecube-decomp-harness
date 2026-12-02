@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Data } from "effect";
 
 import { openState, type StateStore } from "@server/core/harness-runtime/run-state";
 import { enqueueJob, getJobByDedupeKey } from "@server/core/job-queue/kernel.js";
@@ -42,10 +43,9 @@ function drainMicrotasks(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-class Matching extends Error {
+class Matching extends Data.TaggedError("Matching")<{ readonly message: string }> {
   constructor() {
-    super("matching: retry me on the long schedule");
-    this.name = "Matching";
+    super({ message: "matching: retry me on the long schedule" });
   }
 }
 

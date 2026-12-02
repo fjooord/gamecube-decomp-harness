@@ -21,6 +21,8 @@ import {
 } from "./lane.js";
 import { createAdjudicationHandler } from "./handlers/adjudication.js";
 import { checkpointKnowledgeRetry, createCheckpointKnowledgeHandler } from "@server/core/knowledge-v2/checkpoint-feed/handler.js";
+import { Effect, Schema } from "effect";
+import { fromPromise, runPromise } from "@server/core/shared/run";
 
 export {
   CATCH_UP_BATCH_SIZE,
@@ -71,14 +73,15 @@ export function defaultModelNodeHandlers(globals: GlobalArgs): ModelNodeHandlers
   };
 }
 
-export interface ModelNodeLanesConfig {
+export const ModelNodeLanesConfig = Schema.Struct({
   /** Run the `checkpoint_adjudication` lane. */
-  adjudication: boolean;
+  adjudication: Schema.mutableKey(Schema.Boolean),
   /** Run the `checkpoint_knowledge` lane. */
-  knowledge: boolean;
+  knowledge: Schema.mutableKey(Schema.Boolean),
   /** Most `checkpoint_knowledge` jobs per settled epoch. */
-  knowledgeCap?: number;
-}
+  knowledgeCap: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type ModelNodeLanesConfig = typeof ModelNodeLanesConfig.Type
 
 export interface ModelNodeLanes {
   /** Kinds that enqueue (the run's flags). */
@@ -100,13 +103,13 @@ export interface StartModelNodeLanesParams {
   config: ModelNodeLanesConfig;
   handlers: ModelNodeHandlers;
   /** Dry run (`globals.dryRunAgents`): enqueue only; every handler is dropped, so nothing is claimed or executed. */
-  dryRun?: boolean;
-  shouldClaim?: () => boolean;
-  onFatalError?: ModelNodeFatalErrorHandler;
-  onShutdownAbandoned?: (count: number) => void;
-  log?: (message: string) => void;
+  dryRun?: boolean | undefined;
+  shouldClaim?: (() => boolean) | undefined;
+  onFatalError?: ModelNodeFatalErrorHandler | undefined;
+  onShutdownAbandoned?: ((count: number) => void) | undefined;
+  log?: ((message: string) => void) | undefined;
   /** Lane overrides (timings, clock) for tests. */
-  lane?: Pick<ModelNodeLaneOptions, "concurrency" | "leaseMs" | "maxAttempts" | "catchUpEveryMs" | "intervalMs" | "now">;
+  lane?: Pick<ModelNodeLaneOptions, "concurrency" | "leaseMs" | "maxAttempts" | "catchUpEveryMs" | "intervalMs" | "now"> | undefined;
 }
 
 export function startModelNodeLanes(params: StartModelNodeLanesParams): ModelNodeLanes {
@@ -172,13 +175,18 @@ export function startModelNodeLanes(params: StartModelNodeLanesParams): ModelNod
       });
     },
     catchUp: catchUpAll,
-    stop: async (options = {}) => {
-      catchUpAll();
-      running.clear();
-      await Promise.all(lanes.map((lane) => lane.stop({
-        maxWaitMs: options.maxWaitMs ?? MODEL_NODE_LANE_DEFAULTS.stopMaxWaitMs,
-      })));
-    },
+    stop: (options = {}) =>
+      runPromise(
+        Effect.gen(function* () {
+          catchUpAll();
+          running.clear();
+          const maxWaitMs = options.maxWaitMs ?? MODEL_NODE_LANE_DEFAULTS.stopMaxWaitMs;
+          yield* Effect.forEach(lanes, (lane) => fromPromise(() => lane.stop({ maxWaitMs })), {
+            concurrency: "unbounded",
+            discard: true,
+          });
+        }),
+      ),
   };
 }
 
@@ -198,11 +206,11 @@ export function startModelNodeLanesIfEnabled(params: {
   advisoryAdjudication: AdvisoryAdjudicationMode;
   checkpointKnowledgeFeed: boolean;
   checkpointKnowledgeCap: number;
-  handlers?: Partial<ModelNodeHandlers>;
-  shouldClaim?: () => boolean;
-  onFatalError?: (cause: unknown, context: { job: JobRecord | null; operation: string }) => void;
-  onShutdownAbandoned?: (count: number) => void;
-  start?: typeof startModelNodeLanes;
+  handlers?: Partial<ModelNodeHandlers> | undefined;
+  shouldClaim?: (() => boolean) | undefined;
+  onFatalError?: ModelNodeFatalErrorHandler | undefined;
+  onShutdownAbandoned?: ((count: number) => void) | undefined;
+  start?: typeof startModelNodeLanes | undefined;
 }): ModelNodeLanes | null {
   const config: ModelNodeLanesConfig = {
     adjudication: params.advisoryAdjudication !== "off",

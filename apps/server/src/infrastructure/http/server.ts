@@ -72,8 +72,11 @@ import { createUiCommandRunner } from "@server/infrastructure/shell/ui-command-r
 import { localFontResponse } from "@server/infrastructure/http/local-fonts";
 import type { GameRuntimeContext, GameSummary, ResolvedGame } from "@server/core/game-registry";
 import { loadKernelAgentsPayload } from "@server/core/agent-catalog/kernel-preview";
+import { Config, Data, Effect, Schema } from "effect";
+import { fromPromise, fromSync, reason, Rejected, runPromise, runSync } from "@server/core/shared/run";
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 const packageRoot = resolve(import.meta.dir, "../../../../..");
 const defaultRepoRoot = packageRoot;
@@ -81,9 +84,36 @@ const defaultStateDir = resolveOrchestratorLayout(packageRoot).stateDir;
 const serverJobPath = resolve(packageRoot, "apps/server/src/job-runner.ts");
 const builtStaticRoot = resolve(packageRoot, "apps/frontend/dist");
 const staticRoot = builtStaticRoot;
-const port = Number(Bun.env.ORCH_UI_PORT ?? 8787);
-const hotReloadEnabled = /^(1|true|yes)$/i.test(Bun.env.ORCH_UI_HOT_RELOAD ?? "");
-const dashboardStreamIntervalMs = Math.max(500, Math.trunc(Number(Bun.env.ORCH_UI_DASHBOARD_INTERVAL_MS ?? 2500)) || 2500);
+const { port, hotReloadEnabled, dashboardStreamIntervalMs } = runSync(
+  Effect.gen(function* () {
+    const portValue = yield* Config.String("ORCH_UI_PORT").pipe(Config.withDefault("8787"));
+    const hotReload = yield* Config.String("ORCH_UI_HOT_RELOAD").pipe(Config.withDefault(""));
+    const interval = yield* Config.String("ORCH_UI_DASHBOARD_INTERVAL_MS").pipe(Config.withDefault("2500"));
+    return {
+      port: Number(portValue),
+      hotReloadEnabled: /^(1|true|yes)$/i.test(hotReload),
+      dashboardStreamIntervalMs: Math.max(500, Math.trunc(Number(interval)) || 2500),
+    };
+  }),
+);
+
+/**
+ * A dashboard request the server refuses: a missing game or run, a state that
+ * blocks the action, or a failed child command. The route turns its message
+ * (and `status`, when set) into the JSON error response, as it did the old throw.
+ */
+export class DashboardRequestError extends Data.TaggedError("DashboardRequestError")<{
+  readonly message: string;
+  readonly status?: number;
+}> {}
+
+const refuse = (message: string) => new DashboardRequestError({ message });
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Open the orchestrator state store (core/orchestrator-state, a later slice), use it, and always close it. */
+const withStore = <A, E>(stateDir: string, use: (store: ReturnType<typeof openState>) => Effect.Effect<A, E>) =>
+  Effect.acquireUseRelease(fromSync(() => openState(stateDir)), use, (store) => Effect.sync(() => store.db.close()));
 
 const hotReloadClients = new Map<ReadableStreamDefaultController<Uint8Array>, ReturnType<typeof setInterval>>();
 const hotReloadEncoder = new TextEncoder();
@@ -95,9 +125,7 @@ let hotReloadWatcher: FSWatcher | null = null;
 let processController: ManagedProcessController;
 
 function activeHarnessId(stateDir: string, gameId: string): string | null {
-  const store = openState(stateDir);
-  try { return getHarnessState(store.db, gameId)?.identity.harness_id ?? null; }
-  finally { store.db.close(); }
+  return runSync(withStore(stateDir, (store) => fromSync(() => getHarnessState(store.db, gameId)?.identity.harness_id ?? null)));
 }
 
 function json(data: unknown, init: ResponseInit = {}): Response {
@@ -264,14 +292,20 @@ function gameKernelTraceHref(
   return `/workspace/trace?${params.toString()}`;
 }
 
-function kernelTraceRowText(value: unknown, field: string): string {
-  if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`Kernel trace row has invalid ${field}`);
-  }
-  return value.trim();
+const kernelTraceRowText = (value: unknown, field: string) =>
+  typeof value !== "string" || !value.trim()
+    ? Effect.fail(refuse(`Kernel trace row has invalid ${field}`))
+    : Effect.succeed(value.trim());
+
+interface KernelTraceRow {
+  appSessionId: unknown;
+  containerId: unknown;
+  eventData: unknown;
+  kernelEventId: unknown;
 }
 
-async function readKernelTraceLinkages(
+/** Reads the kernel trace rows of a game's events (the reader lives in core/harness-state, a later slice). */
+function readKernelTraceLinkages(
   gameId: string,
   gameEventIds: readonly string[],
   appSessionIds: readonly string[],
@@ -281,45 +315,43 @@ async function readKernelTraceLinkages(
     appSessionIds,
     gameEventIds,
     () => kernelRuntime.runtime(),
-    async (current) => {
-      const db = current.db as KernelTraceDatabase;
-      const rows = await buildGameKernelTraceQuery(
-        db,
-        gameId,
-        gameEventIds,
-        appSessionIds,
-      );
-      const observations = rows.flatMap((row: {
-        appSessionId: unknown;
-        containerId: unknown;
-        eventData: unknown;
-        kernelEventId: unknown;
-      }): KernelTraceEventObservation[] => {
-        const appSessionId = kernelTraceRowText(row.appSessionId, "app_session_id");
-        const containerId = kernelTraceRowText(row.containerId, "container_id");
-        const kernelEventId = kernelTraceRowText(row.kernelEventId, "id");
-        return [{
-          app_session_id: appSessionId,
-          container_id: containerId,
-          event_data: row.eventData,
-          kernel_event_id: kernelEventId,
-          trace_url: gameKernelTraceHref(gameId, appSessionId, containerId),
-        }];
-      });
-      return kernelTraceLinkagesFromObservations(observations, gameId, gameEventIds);
-    },
+    (current) =>
+      runPromise(
+        Effect.gen(function* () {
+          const db = current.db as KernelTraceDatabase;
+          const rows = yield* fromPromise(() => buildGameKernelTraceQuery(db, gameId, gameEventIds, appSessionIds));
+          const kernelRows: ReadonlyArray<KernelTraceRow> = rows;
+          const observations = yield* Effect.forEach(kernelRows, (row) =>
+            Effect.gen(function* () {
+              const appSessionId = yield* kernelTraceRowText(row.appSessionId, "app_session_id");
+              const containerId = yield* kernelTraceRowText(row.containerId, "container_id");
+              const kernelEventId = yield* kernelTraceRowText(row.kernelEventId, "id");
+              return {
+                app_session_id: appSessionId,
+                container_id: containerId,
+                event_data: row.eventData,
+                kernel_event_id: kernelEventId,
+                trace_url: gameKernelTraceHref(gameId, appSessionId, containerId),
+              } satisfies KernelTraceEventObservation;
+            }));
+          return yield* fromPromise(() => kernelTraceLinkagesFromObservations(observations, gameId, gameEventIds));
+        }),
+      ),
   );
 }
 
-function readGameEventDatabase<T>(stateDir: string, read: (db: Database) => T): T {
+const gameEventDatabase = <T>(stateDir: string, read: (db: Database) => T): Effect.Effect<T, DashboardRequestError | Rejected> => {
   const databasePath = resolve(stateDir, "orchestrator.sqlite");
-  if (!existsSync(databasePath)) throw new Error("Game event database is unavailable");
-  const db = new Database(databasePath, { readonly: true });
-  try {
-    return read(db);
-  } finally {
-    db.close();
-  }
+  if (!existsSync(databasePath)) return Effect.fail(refuse("Game event database is unavailable"));
+  return Effect.acquireUseRelease(
+    fromSync(() => new Database(databasePath, { readonly: true })),
+    (db) => fromSync(() => read(db)),
+    (db) => Effect.sync(() => db.close()),
+  );
+};
+
+function readGameEventDatabase<T>(stateDir: string, read: (db: Database) => T): T {
+  return runSync(gameEventDatabase(stateDir, read));
 }
 
 const eventReadApi = {
@@ -332,35 +364,43 @@ const eventReadApi = {
   listCorrelations(stateDir: string, gameId: string) {
     return readGameEventDatabase(stateDir, (db) => listGameEventCorrelations(db, gameId));
   },
-  async reconstructEvents(
+  reconstructEvents(
     stateDir: string,
     gameId: string,
     correlationId: string,
     options: GameEventReconstructionPageOptions,
   ) {
-    const kernelConfigured = Boolean(kernelRuntime.databaseUrl()?.trim());
-    const { reconstruction, appSessionIds } = readGameEventDatabase(stateDir, (db) => ({
-      reconstruction: reconstructGameEvents(db, gameId, correlationId, options),
-      appSessionIds: kernelConfigured
-        ? readGameKernelAppSessionIds(db, gameId)
-        : [],
-    }));
-    return enrichGameEventReconstructionFromKernelReader(
-      reconstruction,
-      (gameEventIds) =>
-        readKernelTraceLinkages(gameId, gameEventIds, appSessionIds),
+    return runPromise(
+      Effect.gen(function* () {
+        const kernelConfigured = Boolean(kernelRuntime.databaseUrl()?.trim());
+        const { reconstruction, appSessionIds } = yield* gameEventDatabase(stateDir, (db) => ({
+          reconstruction: reconstructGameEvents(db, gameId, correlationId, options),
+          appSessionIds: kernelConfigured
+            ? readGameKernelAppSessionIds(db, gameId)
+            : [],
+        }));
+        return yield* fromPromise(() =>
+          enrichGameEventReconstructionFromKernelReader(
+            reconstruction,
+            (gameEventIds) => readKernelTraceLinkages(gameId, gameEventIds, appSessionIds),
+          ));
+      }),
     );
   },
 };
 
-export async function closeKernelRuntimeForTests(): Promise<void> {
-  if (harnessReconcileTimer) clearInterval(harnessReconcileTimer);
-  harnessReconcileTimer = undefined;
-  await kernelRuntime.closeForTests();
+export function closeKernelRuntimeForTests(): Promise<void> {
+  return runPromise(
+    Effect.gen(function* () {
+      if (harnessReconcileTimer) clearInterval(harnessReconcileTimer);
+      harnessReconcileTimer = undefined;
+      yield* fromPromise(() => kernelRuntime.closeForTests());
+    }),
+  );
 }
 
-export async function reconcileSyncStartup(): Promise<void> {
-  await syncRuntime.reconcileStartup({});
+export function reconcileSyncStartup(): Promise<void> {
+  return runPromise(fromPromise(() => syncRuntime.reconcileStartup({})).pipe(Effect.asVoid));
 }
 
 const campaignStatus = createCampaignStatusService({
@@ -428,22 +468,23 @@ function runActionProjection(
   body: JsonObject,
   actionId: Extract<ActionProjection["action_id"], `run.${string}`>,
 ): ActionProjection {
-  const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: true });
-  const bodyGameId = typeof body.gameId === "string" ? body.gameId.trim() : "";
-  const gameId = paths.game?.gameId ?? bodyGameId;
-  if (!gameId) throw new Error(`Cannot game ${actionId} without a game id`);
-  const runId = typeof body.runId === "string" && body.runId.trim() ? body.runId.trim() : undefined;
-  const store = openState(paths.stateDir);
-  try {
-    const action = gameRunActionState(store, gameId, {
-      hasActiveProcess: (stateDir) => processController.hasActiveProcess(stateDir),
-      runId,
-    }).availableActions.find((candidate) => candidate.action_id === actionId);
-    if (!action) throw new Error(`Missing ${actionId} action projection`);
-    return action;
-  } finally {
-    store.db.close();
-  }
+  return runSync(
+    Effect.gen(function* () {
+      const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body, { useDefaultGame: true }));
+      const bodyGameId = typeof body.gameId === "string" ? body.gameId.trim() : "";
+      const gameId = paths.game?.gameId ?? bodyGameId;
+      if (!gameId) return yield* refuse(`Cannot game ${actionId} without a game id`);
+      const runId = typeof body.runId === "string" && body.runId.trim() ? body.runId.trim() : undefined;
+      const action = yield* withStore(paths.stateDir, (store) =>
+        fromSync(() =>
+          gameRunActionState(store, gameId, {
+            hasActiveProcess: (stateDir) => processController.hasActiveProcess(stateDir),
+            ...(runId === undefined ? {} : { runId }),
+          }).availableActions.find((candidate) => candidate.action_id === actionId)));
+      if (!action) return yield* refuse(`Missing ${actionId} action projection`);
+      return action;
+    }),
+  );
 }
 
 const standards = createStandardsService({
@@ -484,24 +525,26 @@ function dashboardEvents(url: URL): Response {
     controllerRef.enqueue(hotReloadEncoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
   };
 
-  const pushDashboard = async (force = false): Promise<void> => {
-    if (!controllerRef || closed || inFlight) return;
+  /** Push the dashboard, or a tick when it did not change; a failure becomes a dashboard-error event. */
+  const pushDashboard = (force = false): Promise<void> => {
+    if (!controllerRef || closed || inFlight) return Promise.resolve();
     inFlight = true;
-    try {
-      const dashboard = await dashboardReadModel.runDashboard(paths);
-      const signature = dashboardReadModel.dashboardStableSignature(dashboard);
-      const payload = JSON.stringify(dashboard);
-      if (force || signature !== lastSignature) {
-        lastSignature = signature;
-        controllerRef.enqueue(hotReloadEncoder.encode(`event: dashboard\ndata: ${payload}\n\n`));
-      } else {
-        send("dashboard-tick", dashboardReadModel.dashboardTick(dashboard));
-      }
-    } catch (error) {
-      send("dashboard-error", { error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      inFlight = false;
-    }
+    return runPromise(
+      Effect.gen(function* () {
+        const dashboard = yield* fromPromise(() => dashboardReadModel.runDashboard(paths));
+        const signature = dashboardReadModel.dashboardStableSignature(dashboard);
+        const payload = JSON.stringify(dashboard);
+        if (force || signature !== lastSignature) {
+          lastSignature = signature;
+          controllerRef?.enqueue(hotReloadEncoder.encode(`event: dashboard\ndata: ${payload}\n\n`));
+        } else {
+          send("dashboard-tick", dashboardReadModel.dashboardTick(dashboard));
+        }
+      }).pipe(
+        Effect.catchCause((cause) => Effect.sync(() => send("dashboard-error", { error: errorText(reason(cause)) }))),
+        Effect.ensuring(Effect.sync(() => { inFlight = false; })),
+      ),
+    );
   };
 
   const close = (): void => {
@@ -536,25 +579,17 @@ function dashboardEvents(url: URL): Response {
   });
 }
 
-async function checkpointRun(body: JsonObject): Promise<JsonObject> {
-  const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: true });
+const checkpointRunEffect = Effect.fn("checkpointRun")(function* (body: JsonObject) {
+  const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body, { useDefaultGame: true }));
   const runId = typeof body.runId === "string" && body.runId.trim()
     ? body.runId.trim()
     : latestRunId(paths.stateDir);
-  if (!runId) throw new Error("No run found. Initialize a run before creating a checkpoint.");
+  if (!runId) return yield* refuse("No run found. Initialize a run before creating a checkpoint.");
   if (processController.hasActiveProcess(paths.stateDir).active) {
-    throw new Error("Checkpoint cannot start while the managed run process is active.");
+    return yield* refuse("Checkpoint cannot start while the managed run process is active.");
   }
-
-  const store = openState(paths.stateDir);
-  const run = (() => {
-    try {
-      return getRun(store, runId);
-    } finally {
-      store.db.close();
-    }
-  })();
-  if (!run) throw new Error(`Run not found: ${runId}`);
+  const run = yield* withStore(paths.stateDir, (store) => fromSync(() => getRun(store, runId)));
+  if (!run) return yield* refuse(`Run not found: ${runId}`);
 
   const command = ["bun", serverJobPath];
   if (paths.game) command.push("--game", paths.game.gameId);
@@ -567,76 +602,82 @@ async function checkpointRun(body: JsonObject): Promise<JsonObject> {
     "--run-id",
     runId,
   );
-  const result = await commandRunner.runCli(command);
+  const result = yield* fromPromise(() => commandRunner.runCli(command));
   if (result.exitCode !== 0) {
-    throw new Error(
-      `Run checkpoint failed (${result.exitCode}): ${commandRunner.outputTail(result.stderr || result.stdout, 800)}`,
-    );
+    return yield* refuse(`Run checkpoint failed (${result.exitCode}): ${commandRunner.outputTail(result.stderr || result.stdout, 800)}`);
   }
-  const checkpoint = savePoints.parseCliJsonOutput(result.stdout);
-  const savePoint = await savePoints.boundarySavePoint(
-    paths,
-    "checkpoint",
-    `run ${runId} checkpoint`,
-  );
+  const checkpoint = yield* fromSync(() => savePoints.parseCliJsonOutput(result.stdout));
+  const savePoint = yield* fromPromise(() => savePoints.boundarySavePoint(paths, "checkpoint", `run ${runId} checkpoint`));
   return {
     game: paths.game ? gameToSummary(paths.game) : null,
     ...checkpoint,
     savePoint,
-  };
+  } satisfies JsonObject;
+});
+
+function checkpointRun(body: JsonObject): Promise<JsonObject> {
+  return runPromise(checkpointRunEffect(body));
 }
 
-function resumeRun(body: JsonObject): JsonObject {
-  const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: true });
+const resumeRunEffect = Effect.fn("resumeRun")(function* (body: JsonObject) {
+  const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body, { useDefaultGame: true }));
   const runId = typeof body.runId === "string" && body.runId.trim()
     ? body.runId.trim()
     : latestRunId(paths.stateDir);
-  if (!runId) throw new Error("No run found. Initialize a run before resuming.");
-  const store = openState(paths.stateDir);
-  try {
-    const currentRun = getRun(store, runId);
-    if (!currentRun) throw new Error(`Run not found: ${runId}`);
-    const gameId = paths.game?.gameId ?? currentRun.gameId;
-    if (!gameId) throw new Error(`Run ${runId} cannot resume without a game id`);
-    const commandId = typeof body.commandId === "string" && body.commandId.trim()
-      ? body.commandId.trim()
-      : `command-run-resume-${randomUUID()}`;
-    const { run } = activateRun({
-      actor: "operator",
-      commandId,
-      gameId,
-      reason: "operator resumed run",
-      runId,
-      store,
-    });
-    uiLog("ui", `run ${runId} resumed`);
-    return {
-      resumed: true,
-      game: paths.game ? gameToSummary(paths.game) : null,
-      repoRoot: paths.repoRoot,
-      stateDir: paths.stateDir,
-      run,
-    };
-  } finally {
-    store.db.close();
-  }
+  if (!runId) return yield* refuse("No run found. Initialize a run before resuming.");
+  return yield* withStore(paths.stateDir, (store) =>
+    Effect.gen(function* () {
+      const currentRun = yield* fromSync(() => getRun(store, runId));
+      if (!currentRun) return yield* refuse(`Run not found: ${runId}`);
+      const gameId = paths.game?.gameId ?? currentRun.gameId;
+      if (!gameId) return yield* refuse(`Run ${runId} cannot resume without a game id`);
+      const commandId = typeof body.commandId === "string" && body.commandId.trim()
+        ? body.commandId.trim()
+        : `command-run-resume-${randomUUID()}`;
+      const { run } = yield* fromSync(() =>
+        activateRun({
+          actor: "operator",
+          commandId,
+          gameId,
+          reason: "operator resumed run",
+          runId,
+          store,
+        }));
+      uiLog("ui", `run ${runId} resumed`);
+      return {
+        resumed: true,
+        game: paths.game ? gameToSummary(paths.game) : null,
+        repoRoot: paths.repoRoot,
+        stateDir: paths.stateDir,
+        run,
+      } satisfies JsonObject;
+    }));
+});
+
+function resumeRun(body: JsonObject): JsonObject {
+  return runSync(resumeRunEffect(body));
 }
 
-async function handleApi(req: Request, url: URL): Promise<Response> {
+/**
+ * The /api routes. Each route module (api/, a later slice) answers or passes
+ * with null; the first answer wins. Every call into a route goes through the
+ * fromPromise boundary wrapper.
+ */
+const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
   const localFont = localFontResponse(req, url);
   if (localFont) return localFont;
 
-  const events = await handleEventsApiRoute(req, url, {
+  const events = yield* fromPromise(() => handleEventsApiRoute(req, url, {
     json,
     gameContext,
     queryEvents: eventReadApi.queryEvents,
     queryEventsDescending: eventReadApi.queryEventsDescending,
     listCorrelations: eventReadApi.listCorrelations,
     reconstructEvents: eventReadApi.reconstructEvents,
-  });
+  }));
   if (events) return events;
 
-  const sync = await handleSyncApiRoute(req, url, {
+  const sync = yield* fromPromise(() => handleSyncApiRoute(req, url, {
     action: syncRuntime.action,
     cancel: syncRuntime.cancel,
     json,
@@ -644,10 +685,10 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
     recover: syncRuntime.recover,
     resolveConflict: syncRuntime.resolveConflict,
     start: syncRuntime.start,
-  });
+  }));
   if (sync) return sync;
 
-  const dashboard = await handleDashboardApiRoute(req, url, {
+  const dashboard = yield* fromPromise(() => handleDashboardApiRoute(req, url, {
     availableGames: gameContext.availableGames,
     dashboardEvents,
     dashboardStreamIntervalMs,
@@ -668,229 +709,247 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
     runDetails: (stateDir, runId, game) => dashboardReadModel.runDetails(stateDir, runId, game as ResolvedGame | null),
     boundaryStepDetail: (stateDir, runId, query) => dashboardReadModel.boundaryStepDetail(stateDir, runId, query),
     workerStateTrace: (stateDir, runId, workerStateId) => dashboardReadModel.workerStateTrace(stateDir, runId, workerStateId),
-  });
+  }));
   if (dashboard) return dashboard;
 
-  const kernel = await handleKernelApiRoute(url, {
+  const kernel = yield* fromPromise(() => handleKernelApiRoute(url, {
     json,
     kernelReadApiResponse: kernelRuntime.readApiResponse,
     kernelRuntimeRequired: kernelRuntime.kernelRuntimeRequired,
     kernelStatus: kernelRuntime.status,
     kernelTraceJson: (data) => compactTraceJson(req, data),
     kernelWorkerTrace: kernelRuntime.workerTrace,
-  });
+  }));
   if (kernel) return kernel;
 
-  const agents = await handleAgentsApiRoute(url, {
+  const agents = yield* fromPromise(() => handleAgentsApiRoute(url, {
     json,
     loadKernelAgentsPayload: (paths, options) => loadKernelAgentsPayload(paths as GameRuntimeContext, options),
     requestPaths: gameContext.requestPaths,
-  });
+  }));
   if (agents) return agents;
 
-  const knowledge = await handleKnowledgeApiRoute(req, url, {
-    action: (body) => {
-      const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: true });
-      const gameId = paths.game?.gameId ?? (typeof body.gameId === "string" ? body.gameId.trim() : "");
-      if (!gameId) throw new Error("Cannot resolve knowledge.process without a game id");
-      const store = openState(paths.stateDir);
-      try {
-        const action = getHarnessStateView(store, gameId).available_actions.find(
-          (candidate) => candidate.action_id === "knowledge.process",
-        );
-        if (!action || action.action_id !== "knowledge.process") throw new Error("Missing knowledge.process action projection");
-        return {
-          ...action,
-          action_id: "knowledge.process" as const,
-          subject_kind: "game" as const,
-          confirmation_required: false as const,
-        };
-      } finally {
-        store.db.close();
-      }
-    },
+  const knowledge = yield* fromPromise(() => handleKnowledgeApiRoute(req, url, {
+    action: (body) =>
+      runSync(
+        Effect.gen(function* () {
+          const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body, { useDefaultGame: true }));
+          const gameId = paths.game?.gameId ?? (typeof body.gameId === "string" ? body.gameId.trim() : "");
+          if (!gameId) return yield* refuse("Cannot resolve knowledge.process without a game id");
+          const action = yield* withStore(paths.stateDir, (store) =>
+            fromSync(() => getHarnessStateView(store, gameId).available_actions.find(
+              (candidate) => candidate.action_id === "knowledge.process",
+            )));
+          if (!action || action.action_id !== "knowledge.process") return yield* refuse("Missing knowledge.process action projection");
+          return {
+            ...action,
+            action_id: "knowledge.process" as const,
+            subject_kind: "game" as const,
+            confirmation_required: false as const,
+          };
+        }),
+      ),
     applyStandardEdit: (edit, game) => standards.applyStandardEdit(edit, game as ResolvedGame | null),
     json,
     loadStandardsPayload: (game) => standards.loadStandardsPayload(game as ResolvedGame | null),
     requestPaths: gameContext.requestPaths,
-    triggerBackgroundKnowledgeProcess: async () => {
-      // The legacy absorption lane was retired, so there is no queued work to process.
-      return { outcome: "empty", jobId: null, revision: null };
-    },
-  });
+    // The legacy absorption lane was retired, so there is no queued work to process.
+    triggerBackgroundKnowledgeProcess: () => Promise.resolve({ outcome: "empty", jobId: null, revision: null }),
+  }));
   if (knowledge) return knowledge;
 
-  const knowledgeV2 = await handleKnowledgeV2ApiRoute(req, url, { json });
+  const knowledgeV2 = yield* fromPromise(() => handleKnowledgeV2ApiRoute(req, url, { json }));
   if (knowledgeV2) return knowledgeV2;
 
-  const harnessControl = await handleHarnessApiRoute(req, url, harnessControlDeps);
+  const harnessControl = yield* fromPromise(() => handleHarnessApiRoute(req, url, harnessControlDeps));
   if (harnessControl) return harnessControl;
 
-  const processControl = await handleProcessControlApiRoute(req, url, {
+  const processControl = yield* fromPromise(() => handleProcessControlApiRoute(req, url, {
     json,
     processStatus: (stateDir, game) => processStatusService.processStatus(stateDir, game as ResolvedGame | null),
     requestPaths: gameContext.requestPaths,
     runActionProjection,
     startManagedProcess: processControlRuntime.startManagedProcess,
     stopManaged: processControlRuntime.stopManaged,
-  });
+  }));
   if (processControl) return processControl;
 
-  const handoff = await handleHandoffApiRoute(req, url, {
+  const handoff = yield* fromPromise(() => handleHandoffApiRoute(req, url, {
     checkpointRun,
     createSavePoint: savePoints.createSavePoint,
     json,
-  });
+  }));
   if (handoff) return handoff;
 
   if (url.pathname === "/api/run/configuration" && (req.method === "GET" || req.method === "POST")) {
-    const body = req.method === "GET" ? Object.fromEntries(url.searchParams) : await req.json();
-    if (typeof body.gameId !== "string" || !body.gameId.trim()) return json({ error: "gameId is required" }, { status: 400 });
-    const paths = gameContext.resolveDashboardGame(body);
-    const store = openState(paths.stateDir);
-    try {
-      const harness = getHarnessState(store.db, body.gameId);
-      const runId = harness?.history.run_id;
-      if (!runId) throw new Error("Initialize a Run before saving settings");
-      if (req.method === "GET") return json({ run: getRun(store, runId) });
-      const settings = body.settings;
-      if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("settings must be an object");
-      if (settings.sandbox_profile && !paths.game?.sandbox.profiles[settings.sandbox_profile]) throw new Error("Unknown sandbox profile");
-      return json({
-        run: updatePreparedRunConfiguration(store, runId, body.expectedRevision, settings, `run-config-${randomUUID()}`, {
-          hasActiveProcess: (stateDir) => processController.hasActiveProcess(stateDir),
-        }),
-      });
-    } catch (error) {
-      return json({ error: error instanceof Error ? error.message : String(error) }, { status: 409 });
-    } finally { store.db.close(); }
+    const body: JsonObject = req.method === "GET" ? Object.fromEntries(url.searchParams) : yield* fromPromise(() => req.json());
+    const gameId = body.gameId;
+    if (typeof gameId !== "string" || !gameId.trim()) return json({ error: "gameId is required" }, { status: 400 });
+    const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body));
+    // Every failure inside the store is a 409 with its message, as before.
+    return yield* withStore(paths.stateDir, (store) =>
+      Effect.gen(function* () {
+        const harness = yield* fromSync(() => getHarnessState(store.db, gameId));
+        const runId = harness?.history.run_id;
+        if (!runId) return yield* refuse("Initialize a Run before saving settings");
+        if (req.method === "GET") return json({ run: yield* fromSync(() => getRun(store, runId)) });
+        const settings = body.settings;
+        if (!settings || typeof settings !== "object" || Array.isArray(settings)) return yield* refuse("settings must be an object");
+        const profile = (settings as JsonObject).sandbox_profile;
+        if (profile && !paths.game?.sandbox.profiles[String(profile)]) return yield* refuse("Unknown sandbox profile");
+        const run = yield* fromSync(() =>
+          updatePreparedRunConfiguration(store, runId, body.expectedRevision as number, settings as JsonObject, `run-config-${randomUUID()}`, {
+            hasActiveProcess: (stateDir) => processController.hasActiveProcess(stateDir),
+          }));
+        return json({ run });
+      }).pipe(Effect.catchCause((cause) => Effect.succeed(json({ error: errorText(reason(cause)) }, { status: 409 })))));
   }
 
-  const runs = await handleRunsApiRoute(req, url, {
+  const runs = yield* fromPromise(() => handleRunsApiRoute(req, url, {
     cancelRun: runControlRuntime.cancel,
     forceReleaseLease: runControlRuntime.forceReleaseLease,
     hardStopRun: runControlRuntime.hardStop,
     json,
     recoverRun: runControlRuntime.recover,
-    resumeRun: async (body) => {
-      const resumed = resumeRun(body);
-      const response = await processControlRuntime.startManagedProcess(body);
-      const process = (await response.json().catch(() => null)) as JsonObject | null;
-      if (!response.ok) {
-        throw new Error(
-          typeof process?.error === "string"
-            ? process.error
-            : `Run process restart failed with HTTP ${response.status}`,
-        );
-      }
-      return { ...resumed, process };
-    },
+    resumeRun: (body) =>
+      runPromise(
+        Effect.gen(function* () {
+          const resumed = yield* resumeRunEffect(body);
+          const response = yield* fromPromise(() => processControlRuntime.startManagedProcess(body));
+          const process = (yield* fromPromise(() => response.json()).pipe(Effect.orElseSucceed(() => null))) as JsonObject | null;
+          if (!response.ok) {
+            return yield* refuse(
+              typeof process?.error === "string"
+                ? process.error
+                : `Run process restart failed with HTTP ${response.status}`,
+            );
+          }
+          return { ...resumed, process };
+        }),
+      ),
     runActionProjection,
-    setDesiredWorkers: (body) => {
-      const store = openState(gameContext.resolveDashboardGame(body).stateDir);
-      try {
-        const runId = getHarnessState(store.db, String(body.gameId))?.history.run_id;
-        if (!runId) throw new Error("Initialize a Run before changing workers");
-        const { previousDesiredWorkers, run } = setRunDesiredWorkersLive(store, runId, Number(body.workers), {
-          commandId: `run-desired-workers-${randomUUID()}`,
-        });
-        return { runId, previousDesiredWorkers, desiredWorkers: run.desiredWorkers, run };
-      } finally { store.db.close(); }
-    },
-  });
+    setDesiredWorkers: (body) =>
+      runSync(
+        Effect.gen(function* () {
+          const stateDir = (yield* fromSync(() => gameContext.resolveDashboardGame(body))).stateDir;
+          return yield* withStore(stateDir, (store) =>
+            Effect.gen(function* () {
+              const runId = (yield* fromSync(() => getHarnessState(store.db, String(body.gameId))))?.history.run_id;
+              if (!runId) return yield* refuse("Initialize a Run before changing workers");
+              const { previousDesiredWorkers, run } = yield* fromSync(() =>
+                setRunDesiredWorkersLive(store, runId, Number(body.workers), {
+                  commandId: `run-desired-workers-${randomUUID()}`,
+                }));
+              return { runId, previousDesiredWorkers, desiredWorkers: run.desiredWorkers, run };
+            }));
+        }),
+      ),
+  }));
   if (runs) return runs;
 
-  const validation = await handleValidationApiRoute(req, url, {
+  const validation = yield* fromPromise(() => handleValidationApiRoute(req, url, {
     json,
     runReportNow: validationRuntime.runReportNow,
-  });
+  }));
   if (validation) return validation;
 
-  const evidenceReviews = await handleEvidenceReviewsApiRoute(req, url, {
+  const evidenceReviews = yield* fromPromise(() => handleEvidenceReviewsApiRoute(req, url, {
     json,
-    listReviews: ({ url: requestUrl, gameId, status }) => {
-      const store = openState(gameContext.requestPaths(requestUrl, { useDefaultGame: false }).stateDir);
-      try {
-        return listEvidenceReviews(store, { gameId, status: status === "all" ? null : status });
-      } finally { store.db.close(); }
-    },
+    listReviews: ({ url: requestUrl, gameId, status }) =>
+      runSync(
+        Effect.gen(function* () {
+          const stateDir = (yield* fromSync(() => gameContext.requestPaths(requestUrl, { useDefaultGame: false }))).stateDir;
+          return yield* withStore(stateDir, (store) =>
+            fromSync(() => listEvidenceReviews(store, { gameId, status: status === "all" ? null : status })));
+        }),
+      ),
     // An approval writes the game's site-bound approvals file and requeues the target only when no run process is live.
-    decideReview: async (body) => {
-      const paths = gameContext.resolveDashboardGame(body.raw, { useDefaultGame: false });
-      if (paths.game && paths.game.gameId !== body.gameId) throw Object.assign(new Error("The selected game does not match its resolved configuration"), { status: 409 });
-      const store = openState(paths.stateDir);
-      try {
-        return await decideEvidenceReview(store, {
-          gameId: body.gameId,
-          id: body.id,
-          decision: body.decision,
-          note: body.note,
-          revision: body.revision,
-          decidedBy: body.decidedBy,
-          approvalsPath: steeringApprovalsPath(paths.game, packageRoot),
-          requeueAllowed: !processController.hasActiveProcess(paths.stateDir).active,
-        });
-      } finally { store.db.close(); }
-    },
-  });
+    decideReview: (body) =>
+      runPromise(
+        Effect.gen(function* () {
+          const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body.raw, { useDefaultGame: false }));
+          if (paths.game && paths.game.gameId !== body.gameId) {
+            return yield* new DashboardRequestError({ message: "The selected game does not match its resolved configuration", status: 409 });
+          }
+          return yield* withStore(paths.stateDir, (store) =>
+            fromPromise(() =>
+              decideEvidenceReview(store, {
+                gameId: body.gameId,
+                id: body.id,
+                decision: body.decision,
+                note: body.note,
+                revision: body.revision,
+                decidedBy: body.decidedBy,
+                approvalsPath: steeringApprovalsPath(paths.game, packageRoot),
+                requeueAllowed: !processController.hasActiveProcess(paths.stateDir).active,
+              })));
+        }),
+      ),
+  }));
   if (evidenceReviews) return evidenceReviews;
 
   return json({ error: "not found" }, { status: 404 });
-}
+});
 
 
 const harnessControlDeps: HarnessControlDeps = {
-    openStore: (body) => {
-      const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: false });
-      if (paths.game?.gameId !== body.gameId) throw new Error("The selected game does not match its resolved configuration");
-      return openState(paths.stateDir);
-    },
+    openStore: (body) =>
+      runSync(
+        Effect.gen(function* () {
+          const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body, { useDefaultGame: false }));
+          if (paths.game?.gameId !== body.gameId) return yield* refuse("The selected game does not match its resolved configuration");
+          return yield* fromSync(() => openState(paths.stateDir));
+        }),
+      ),
     processActive: (stateDir) => processController.hasActiveProcess(stateDir).active,
     observeUpstreamDrift: (harness) => {
       const paths = gameContext.resolveDashboardGame({ gameId: harness.identity.game_id }, { useDefaultGame: false });
       const { remote, branch } = parseBaseRef(paths.game?.baseRef ?? "origin/master");
       return observeUpstreamDrift({ repoRoot: harness.source.worktree, upstreamRef: `${remote}/${branch}`, acceptedUpstream: harness.source.upstream_revision });
     },
-    initializeRun: async (body) => {
-      const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: false });
-      const store = openState(paths.stateDir);
-      let worktree: string;
-      try {
-        const harness = getHarnessState(store.db, String(body.gameId));
-        if (!harness) throw new Error("Initial Sync is required");
-        worktree = harness.source.worktree;
-        // Reconcile a CLI completion whose HTTP response or ownership attachment was interrupted.
-        const existing = store.db.query("SELECT subject_id FROM game_events WHERE game_id = ? AND event_type = 'run.drafted' AND causation_id = ? ORDER BY sequence DESC LIMIT 1").get(String(body.gameId), String(body.commandId)) as { subject_id: string } | null;
-        if (existing) {
-          const run = getRun(store, existing.subject_id);
-          if (run?.status === "ready") return run.id;
-          throw new Error("Run initialization was interrupted; recover its existing run before retrying");
-        }
-      } finally { store.db.close(); }
-      const init = initRunCommand(paths, body, serverJobPath, worktree);
-      init.command.push("--command-id", String(body.commandId));
-      const result = await commandRunner.runCli(init.command);
-      if (result.exitCode !== 0) throw new Error(`Run initialization failed: ${commandRunner.outputTail(result.stderr || result.stdout, 800)}`);
-      const parsed = savePoints.parseCliJsonOutput(result.stdout);
-      const runId = String((parsed.run as JsonObject | undefined)?.id || "");
-      if (!runId) throw new Error("Run initialization returned no run identity");
-      return runId;
-    },
+    initializeRun: (body) =>
+      runPromise(
+        Effect.gen(function* () {
+          const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body, { useDefaultGame: false }));
+          // Reconcile a CLI completion whose HTTP response or ownership attachment was interrupted.
+          const prepared = yield* withStore(paths.stateDir, (store) =>
+            Effect.gen(function* () {
+              const harness = yield* fromSync(() => getHarnessState(store.db, String(body.gameId)));
+              if (!harness) return yield* refuse("Initial Sync is required");
+              const existing = store.db.query("SELECT subject_id FROM game_events WHERE game_id = ? AND event_type = 'run.drafted' AND causation_id = ? ORDER BY sequence DESC LIMIT 1").get(String(body.gameId), String(body.commandId)) as { subject_id: string } | null;
+              if (!existing) return { worktree: harness.source.worktree, runId: null };
+              const run = yield* fromSync(() => getRun(store, existing.subject_id));
+              if (run?.status === "ready") return { worktree: harness.source.worktree, runId: run.id };
+              return yield* refuse("Run initialization was interrupted; recover its existing run before retrying");
+            }));
+          if (prepared.runId !== null) return prepared.runId;
+          const init = yield* fromSync(() => initRunCommand(paths, body, serverJobPath, prepared.worktree));
+          init.command.push("--command-id", String(body.commandId));
+          const result = yield* fromPromise(() => commandRunner.runCli(init.command));
+          if (result.exitCode !== 0) return yield* refuse(`Run initialization failed: ${commandRunner.outputTail(result.stderr || result.stdout, 800)}`);
+          const parsed = yield* fromSync(() => savePoints.parseCliJsonOutput(result.stdout));
+          const runId = String((parsed.run as JsonObject | undefined)?.id || "");
+          if (!runId) return yield* refuse("Run initialization returned no run identity");
+          return runId;
+        }),
+      ),
     startRun: processControlRuntime.startManagedProcess,
     resumeRun,
   };
 let harnessReconcileTimer: ReturnType<typeof setInterval> | undefined;
 let harnessReconcileInFlight = false;
 
-export async function reconcileDesiredHarnesses(): Promise<void> {
-  if (harnessReconcileInFlight) return;
+export function reconcileDesiredHarnesses(): Promise<void> {
+  if (harnessReconcileInFlight) return Promise.resolve();
   harnessReconcileInFlight = true;
-  try {
-    for (const game of gameContext.availableGames()) {
-      const response = await reconcileDesiredHarnessRun({ gameId: game.id }, harnessControlDeps);
-      if (!response.ok) uiLog("stderr", `Harness reconciliation for ${game.id}: ${await response.text()}`);
-    }
-  } finally { harnessReconcileInFlight = false; }
+  return runPromise(
+    Effect.gen(function* () {
+      for (const game of yield* fromSync(() => gameContext.availableGames())) {
+        const response = yield* fromPromise(() => reconcileDesiredHarnessRun({ gameId: game.id }, harnessControlDeps));
+        if (!response.ok) uiLog("stderr", `Harness reconciliation for ${game.id}: ${yield* fromPromise(() => response.text())}`);
+      }
+    }).pipe(Effect.ensuring(Effect.sync(() => { harnessReconcileInFlight = false; }))),
+  );
 }
 
 function staticResponse(pathname: string): Response {
@@ -906,16 +965,17 @@ function staticResponse(pathname: string): Response {
   return staticFile(path);
 }
 
-export async function fetchServer(req: Request): Promise<Response> {
-  const url = new URL(req.url);
-  try {
-    const kernel = await handleKernelReadRoute(req, url, { kernelReadApiResponse: kernelRuntime.readApiResponse });
-    if (kernel) return kernel;
-    if (url.pathname.startsWith("/api/")) return await handleApi(req, url);
-    return staticResponse(url.pathname);
-  } catch (error) {
-    return json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
-  }
+/** The one runner of the HTTP edge: any failure of a request is a 500 with its message. */
+export function fetchServer(req: Request): Promise<Response> {
+  return runPromise(
+    Effect.gen(function* () {
+      const url = new URL(req.url);
+      const kernel = yield* fromPromise(() => handleKernelReadRoute(req, url, { kernelReadApiResponse: kernelRuntime.readApiResponse }));
+      if (kernel) return kernel;
+      if (url.pathname.startsWith("/api/")) return yield* handleApi(req, url);
+      return staticResponse(url.pathname);
+    }).pipe(Effect.catchCause((cause) => Effect.succeed(json({ error: errorText(reason(cause)) }, { status: 500 })))),
+  );
 }
 
 export function serveServer(): ReturnType<typeof Bun.serve> {

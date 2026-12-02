@@ -14,21 +14,12 @@ import { startMockResponsesServer, type MockResponsesServer } from "./__fixtures
 import { NODE_CALL_MODEL } from "./functions";
 import { closeNodeKernel, getNodeKernel } from "./node-kernel";
 
-// Variables that would point the kernel runtime or Pi somewhere other than the temp dirs.
-const ISOLATED_ENV = [
-  "ORCH_AGENT_KERNEL_DB_PATH",
-  "AGENT_KERNEL_DB_PATH",
-  "ORCH_AGENT_KERNEL_DATABASE_URL",
-  "AGENT_KERNEL_DATABASE_URL",
-  "ORCH_AGENT_KERNEL_DISABLED",
-  "ORCH_AGENT_KERNEL_DISABLE",
-  "ORCH_AGENT_KERNEL_REQUIRED",
-  "PI_CODING_AGENT_DIR",
-] as const;
+// The kernel settings read an explicit environment, so no host variable
+// (a database path, a Pi agent dir) points them away from the temp dirs.
+type TestEnv = Record<string, string | undefined>;
 
 const realFetch = globalThis.fetch;
 let server: MockResponsesServer;
-let savedEnv: Array<[string, string | undefined]> = [];
 const tempDirs: string[] = [];
 
 function tempDir(prefix: string): string {
@@ -82,18 +73,12 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
-  savedEnv = ISOLATED_ENV.map((name) => [name, process.env[name]]);
-  for (const name of ISOLATED_ENV) delete process.env[name];
   server.requests.length = 0;
 });
 
 afterEach(async () => {
   await closeNodeKernel();
   await closeDefaultMeleeKernelRuntime();
-  for (const [name, value] of savedEnv) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -113,19 +98,18 @@ describe("node kernel", () => {
 
   test("getNodeKernel returns null when the kernel runtime is disabled, and does not cache the null", async () => {
     const stateDir = tempDir("mn-state-");
-    process.env.ORCH_AGENT_KERNEL_DISABLED = "1";
+    const disabled: TestEnv = { ORCH_AGENT_KERNEL_DISABLED: "1" };
 
-    expect(await getNodeKernel({ stateDir })).toBeNull();
+    expect(await getNodeKernel({ stateDir, env: disabled })).toBeNull();
     expect(existsSync(join(stateDir, "agent-kernel.sqlite"))).toBe(false);
 
-    delete process.env.ORCH_AGENT_KERNEL_DISABLED;
-    expect(await getNodeKernel({ stateDir })).not.toBeNull();
+    expect(await getNodeKernel({ stateDir, env: {} })).not.toBeNull();
   });
 
   test("getNodeKernel shares the melee kernel DB; a call through the codex-lb route persists no credential", async () => {
     const stateDir = tempDir("mn-state-");
     const apiKey = `sk-key-marker-${randomUUID()}`;
-    process.env.PI_CODING_AGENT_DIR = writePiAgentDir(apiKey);
+    const env: TestEnv = { PI_CODING_AGENT_DIR: writePiAgentDir(apiKey) };
     server.reply({
       kind: "output",
       text: JSON.stringify({
@@ -137,12 +121,12 @@ describe("node kernel", () => {
       echo: apiKey,
     });
 
-    const kernel = await getNodeKernel({ stateDir });
+    const kernel = await getNodeKernel({ stateDir, env });
     expect(kernel).not.toBeNull();
-    expect(await getNodeKernel({ stateDir })).toBe(kernel);
+    expect(await getNodeKernel({ stateDir, env })).toBe(kernel);
 
     // The node kernel writes into the default melee runtime's database.
-    const runtime = await getDefaultMeleeKernelRuntime();
+    const runtime = await getDefaultMeleeKernelRuntime({ database: { env } });
     const databasePath = join(stateDir, "agent-kernel.sqlite");
     expect(runtime?.databasePath).toBe(databasePath);
     const containerId = `melee:test-${randomUUID()}:session`;
@@ -213,7 +197,7 @@ describe("node kernel", () => {
     for (const bytes of files) expect(bytes.includes(Buffer.from(apiKey))).toBe(false);
 
     // Closing dropped the singleton: the next caller gets a fresh kernel.
-    const reopened = await getNodeKernel({ stateDir });
+    const reopened = await getNodeKernel({ stateDir, env });
     expect(reopened).not.toBeNull();
     expect(reopened).not.toBe(kernel);
   });

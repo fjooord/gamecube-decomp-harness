@@ -153,7 +153,7 @@ describe("Melee kernel spawn run identity", () => {
         aborted: false,
         session: { sessionId: "pi-session-succeeded", messages: [], dispose() {} } as any,
         runId: "run-succeeded",
-        containerId: opts.containerId,
+        ...(opts.containerId ? { containerId: opts.containerId } : {}),
         piSessionId: "pi-session-succeeded",
       };
     })(await kernelSpawnOptions());

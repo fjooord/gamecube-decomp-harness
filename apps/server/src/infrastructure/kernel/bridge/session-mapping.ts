@@ -3,34 +3,13 @@ import { createHash } from "node:crypto";
 import type { NewContainer } from "@agent-kernel/db";
 
 import { MELEE_KERNEL_ID } from "./config.js";
+import { Schema } from "effect"
 
 const MELEE_APP_SESSION_NAMESPACE = "0dbd5814-75c3-4dc8-9b3b-0f6277cc2b08";
 const MELEE_WORKFLOW_TRACE_EVENT_NAMESPACE = "ced83bd4-c12c-5a72-9ae8-507d0da283cf";
 
-export type MeleeContainerKind =
-  | "session"
-  | "prepare"
-  | "sync"
-  | "sync-intake"
-  | "intake"
-  | "intake-item"
-  | "intake-postmortem"
-  | "intake-knowledge"
-  | "knowledge"
-  | "knowledge-job"
-  | "baseline"
-  | "run"
-  | "epoch"
-  | "worker"
-  | "worker-integration"
-  | "postmortem"
-  | "pr"
-  | "pr-handoff"
-  | "pr-qa"
-  | "pr-split"
-  | "pr-review"
-  | "pr-repair"
-  | "pr-publication";
+export const MeleeContainerKind = Schema.Literals(["session", "prepare", "sync", "sync-intake", "intake", "intake-item", "intake-postmortem", "intake-knowledge", "knowledge", "knowledge-job", "baseline", "run", "epoch", "worker", "worker-integration", "postmortem", "pr", "pr-handoff", "pr-qa", "pr-split", "pr-review", "pr-repair", "pr-publication"])
+export type MeleeContainerKind = typeof MeleeContainerKind.Type
 
 /**
  * Every phase either writer emits, in rough cycle order. Both container writers
@@ -65,81 +44,101 @@ export const MELEE_PHASE_VOCABULARY = [
   "publication",
 ];
 
-export interface MeleeCycleRef {
-  gameId: string;
-  sessionId: string;
-}
+export const MeleeCycleRef = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  sessionId: Schema.mutableKey(Schema.String)
+})
+export type MeleeCycleRef = typeof MeleeCycleRef.Type
 
-export interface MeleeWorkflowTraceEventRef extends MeleeCycleRef {
-  containerId: string;
-  eventType: string;
-  operation: string;
-  gameEventId: string;
-  status: string;
-}
+export const MeleeWorkflowTraceEventRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  containerId: Schema.mutableKey(Schema.String),
+  eventType: Schema.mutableKey(Schema.String),
+  operation: Schema.mutableKey(Schema.String),
+  gameEventId: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String)
+})
+export type MeleeWorkflowTraceEventRef = typeof MeleeWorkflowTraceEventRef.Type
 
-export interface MeleeRunRef extends MeleeCycleRef {
-  runId: string;
-}
+export const MeleeRunRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  runId: Schema.mutableKey(Schema.String)
+})
+export type MeleeRunRef = typeof MeleeRunRef.Type
 
-export interface MeleeEpochRef extends MeleeRunRef {
-  epochId: string | number;
-}
+export const MeleeEpochRef = Schema.Struct({
+  ...MeleeRunRef.fields,
+  epochId: Schema.mutableKey(Schema.Union([Schema.String, Schema.Number]))
+})
+export type MeleeEpochRef = typeof MeleeEpochRef.Type
 
-export interface MeleeClaimRef extends MeleeEpochRef {
-  claimId: string;
-  targetId?: string;
-}
+export const MeleeClaimRef = Schema.Struct({
+  ...MeleeEpochRef.fields,
+  claimId: Schema.mutableKey(Schema.String),
+  targetId: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type MeleeClaimRef = typeof MeleeClaimRef.Type
 
-export interface MeleeKnowledgeJobRef extends MeleeCycleRef {
-  jobKey: string;
-}
+export const MeleeKnowledgeJobRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  jobKey: Schema.mutableKey(Schema.String)
+})
+export type MeleeKnowledgeJobRef = typeof MeleeKnowledgeJobRef.Type
 
-export interface MeleePrRef extends MeleeCycleRef {
-  prId?: string;
-}
+export const MeleePrRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  prId: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type MeleePrRef = typeof MeleePrRef.Type
 
-export interface MeleeIntakePrRef extends MeleeCycleRef {
-  prId: string | number;
-}
+export const MeleeIntakePrRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  prId: Schema.mutableKey(Schema.Union([Schema.String, Schema.Number]))
+})
+export type MeleeIntakePrRef = typeof MeleeIntakePrRef.Type
 
-export interface MeleeReviewRef extends MeleePrRef {
-  reviewId: string;
-}
+export const MeleeReviewRef = Schema.Struct({
+  ...MeleePrRef.fields,
+  reviewId: Schema.mutableKey(Schema.String)
+})
+export type MeleeReviewRef = typeof MeleeReviewRef.Type
 
-export interface MeleeRepairRef extends MeleePrRef {
-  repairId: string;
-}
+export const MeleeRepairRef = Schema.Struct({
+  ...MeleePrRef.fields,
+  repairId: Schema.mutableKey(Schema.String)
+})
+export type MeleeRepairRef = typeof MeleeRepairRef.Type
 
-export interface MeleeContainerDescriptor {
-  id: string;
-  kind: MeleeContainerKind;
-  appSessionId: string;
-  parentContainerId: string | null;
-  label: string;
-  phase: string;
-  metadata: Record<string, unknown>;
-}
+export const MeleeContainerDescriptor = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(MeleeContainerKind),
+  appSessionId: Schema.mutableKey(Schema.String),
+  parentContainerId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  label: Schema.mutableKey(Schema.String),
+  phase: Schema.mutableKey(Schema.String),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type MeleeContainerDescriptor = typeof MeleeContainerDescriptor.Type
 
 export interface BuildMeleeContainerInput {
   kind: MeleeContainerKind;
   ref: MeleeCycleRef;
-  parentContainerId?: string | null;
-  label?: string;
-  phase?: string;
-  workingDir?: string | null;
-  worktreePath?: string | null;
-  status?: NewContainer["status"];
-  metadata?: Record<string, unknown>;
-  startedAt?: string | null;
+  parentContainerId?: string | null | undefined;
+  label?: string | undefined;
+  phase?: string | undefined;
+  workingDir?: string | null | undefined;
+  worktreePath?: string | null | undefined;
+  status?: NewContainer["status"] | undefined;
+  metadata?: Record<string, unknown> | undefined;
+  startedAt?: string | null | undefined;
 }
 
 function stableUuid(namespace: string, name: string): string {
   const namespaceBytes = Buffer.from(namespace.replace(/-/g, ""), "hex");
   const hash = createHash("sha1").update(namespaceBytes).update(name).digest();
   const bytes = Buffer.from(hash.subarray(0, 16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  bytes[6] = (bytes.readUInt8(6) & 0x0f) | 0x50;
+  bytes[8] = (bytes.readUInt8(8) & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

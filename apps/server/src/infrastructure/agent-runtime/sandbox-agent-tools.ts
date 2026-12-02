@@ -16,6 +16,15 @@ import type {
   RequestWriteSetWideningHandler,
   RequestWriteSetWideningInput,
 } from "@server/core/harness-runtime/run-state/write-set-widening.js";
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, Rejected, runPromise } from "@server/core/shared/run";
+
+/** A sandbox tool call was aborted, got a bad argument, or its command failed. */
+export class SandboxToolError extends Data.TaggedError("SandboxToolError")<{
+  readonly message: string;
+}> {}
+
+const toolError = (message: string) => new SandboxToolError({ message });
 
 export const DEFAULT_SANDBOX_BASH_TIMEOUT_MS = 30 * 60 * 1_000;
 export const DEFAULT_SANDBOX_FILE_TOOL_TIMEOUT_MS = 60 * 1_000;
@@ -73,38 +82,35 @@ function definedEnvironment(env: NodeJS.ProcessEnv | undefined): Record<string, 
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
-function bashTimeoutMs(timeoutSeconds: number | undefined): number {
-  if (timeoutSeconds === undefined) return DEFAULT_SANDBOX_BASH_TIMEOUT_MS;
+function bashTimeoutMs(timeoutSeconds: number | undefined): Effect.Effect<number, SandboxToolError> {
+  if (timeoutSeconds === undefined) return Effect.succeed(DEFAULT_SANDBOX_BASH_TIMEOUT_MS);
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
-    throw new Error("Invalid timeout: must be a finite number of seconds");
+    return Effect.fail(toolError("Invalid timeout: must be a finite number of seconds"));
   }
   const timeoutMs = timeoutSeconds * 1_000;
   if (timeoutMs > MAX_TIMEOUT_MS) {
-    throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_SECONDS} seconds`);
+    return Effect.fail(toolError(`Invalid timeout: maximum is ${MAX_TIMEOUT_SECONDS} seconds`));
   }
-  return timeoutMs;
+  return Effect.succeed(timeoutMs);
 }
 
-async function execWithAbort(
+/** Run a sandbox command. An abort of `signal` fails it at once; a late result is ignored. */
+function execWithAbort(
   handle: SandboxHandle,
   command: string[],
   opts: { cwd: string; env?: Record<string, string>; timeoutMs: number },
   signal: AbortSignal | undefined,
   abortMessage: string,
-): Promise<SandboxExecResult> {
-  if (signal?.aborted) throw new Error(abortMessage);
-  if (!signal) return handle.exec(command, opts);
-
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => reject(new Error(abortMessage));
+): Effect.Effect<SandboxExecResult, SandboxToolError | Rejected> {
+  if (signal?.aborted) return Effect.fail(toolError(abortMessage));
+  const exec = fromPromise(() => handle.exec(command, opts));
+  if (!signal) return exec;
+  const aborted = Effect.callback<never, SandboxToolError>((resume) => {
+    const onAbort = () => resume(Effect.fail(toolError(abortMessage)));
     signal.addEventListener("abort", onAbort, { once: true });
+    return Effect.sync(() => signal.removeEventListener("abort", onAbort));
   });
-  try {
-    return await Promise.race([handle.exec(command, opts), aborted]);
-  } finally {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
-  }
+  return Effect.raceFirst(exec, aborted);
 }
 
 /**
@@ -118,49 +124,47 @@ export function sandboxBashOperations(
   handle: SandboxHandle,
   workspaceRoot: string,
 ): BashOperations {
+  // Pi awaits the exec Promise.
   return {
-    async exec(command, cwd, { onData, signal, timeout, env }) {
-      const result = await execWithAbort(
-        handle,
-        ["/bin/bash", "-lc", command],
-        {
-          cwd: workspaceCwd(cwd, workspaceRoot),
-          env: definedEnvironment(env),
-          timeoutMs: bashTimeoutMs(timeout),
-        },
-        signal,
-        "aborted",
-      );
-      if (signal?.aborted) throw new Error("aborted");
-      if (result.stdout) onData(Buffer.from(result.stdout));
-      if (result.stderr) onData(Buffer.from(result.stderr));
-      return { exitCode: result.exitCode };
-    },
+    exec: (command, cwd, { onData, signal, timeout, env }) =>
+      runPromise(
+        Effect.gen(function* () {
+          const environment = definedEnvironment(env);
+          const result = yield* execWithAbort(
+            handle,
+            ["/bin/bash", "-lc", command],
+            {
+              cwd: workspaceCwd(cwd, workspaceRoot),
+              ...(environment ? { env: environment } : {}),
+              timeoutMs: yield* bashTimeoutMs(timeout),
+            },
+            signal,
+            "aborted",
+          );
+          if (signal?.aborted) return yield* toolError("aborted");
+          if (result.stdout) onData(Buffer.from(result.stdout));
+          if (result.stderr) onData(Buffer.from(result.stderr));
+          return { exitCode: result.exitCode };
+        }),
+      ),
   };
 }
 
+// Pi's read and edit tools await these operations' Promises.
 function sandboxReadOperations(handle: SandboxHandle) {
   return {
-    async access(absolutePath: string): Promise<void> {
-      await handle.readFile(absolutePath);
-    },
-    async readFile(absolutePath: string): Promise<Buffer> {
-      return Buffer.from(await handle.readFile(absolutePath), "utf8");
-    },
+    access: (absolutePath: string): Promise<void> =>
+      runPromise(fromPromise(() => handle.readFile(absolutePath)).pipe(Effect.asVoid)),
+    readFile: (absolutePath: string): Promise<Buffer> =>
+      runPromise(fromPromise(() => handle.readFile(absolutePath)).pipe(Effect.map((text) => Buffer.from(text, "utf8")))),
   };
 }
 
 function sandboxEditOperations(handle: SandboxHandle) {
   return {
-    async access(absolutePath: string): Promise<void> {
-      await handle.readFile(absolutePath);
-    },
-    async readFile(absolutePath: string): Promise<Buffer> {
-      return Buffer.from(await handle.readFile(absolutePath), "utf8");
-    },
-    async writeFile(absolutePath: string, content: string): Promise<void> {
-      await handle.writeFile(absolutePath, content);
-    },
+    ...sandboxReadOperations(handle),
+    writeFile: (absolutePath: string, content: string): Promise<void> =>
+      runPromise(fromPromise(() => handle.writeFile(absolutePath, content)).pipe(Effect.asVoid)),
   };
 }
 
@@ -202,28 +206,29 @@ export function createSandboxEditToolDefinition(handle: SandboxHandle, workspace
   }), root);
 }
 
-async function sandboxPathKind(
+const sandboxPathKind = Effect.fn("sandboxPathKind")(function* (
   handle: SandboxHandle,
   absolutePath: string,
   workspaceRoot: string,
   signal?: AbortSignal,
-): Promise<"directory" | "file"> {
-  const result = await execWithAbort(
+) {
+  const result = yield* execWithAbort(
     handle,
     ["find", absolutePath, "-maxdepth", "0", "-type", "d", "-print"],
     { cwd: normalizedWorkspaceRoot(workspaceRoot), timeoutMs: DEFAULT_SANDBOX_FILE_TOOL_TIMEOUT_MS },
     signal,
     "Operation aborted",
   );
-  if (result.exitCode !== 0) throw new Error(`Path not found: ${absolutePath}`);
-  return result.stdout.trim().length > 0 ? "directory" : "file";
-}
+  if (result.exitCode !== 0) return yield* toolError(`Path not found: ${absolutePath}`);
+  return result.stdout.trim().length > 0 ? ("directory" as const) : ("file" as const);
+});
 
-interface RipgrepMatch {
-  filePath: string;
-  lineNumber: number;
-  lineText: string;
-}
+const RipgrepMatch = Schema.Struct({
+  filePath: Schema.mutableKey(Schema.String),
+  lineNumber: Schema.mutableKey(Schema.Number),
+  lineText: Schema.mutableKey(Schema.String)
+})
+type RipgrepMatch = typeof RipgrepMatch.Type
 
 function parseRipgrepMatches(stdout: string, cwd: string, limit: number): RipgrepMatch[] {
   const matches: RipgrepMatch[] = [];
@@ -258,13 +263,13 @@ function grepDisplayPath(filePath: string, searchPath: string, isDirectory: bool
   return relativePath && !relativePath.startsWith("..") ? relativePath : filePath;
 }
 
-async function formatGrepMatch(
+const formatGrepMatch = Effect.fn("formatGrepMatch")(function* (
   handle: SandboxHandle,
   match: RipgrepMatch,
   searchPath: string,
   isDirectory: boolean,
   context: number,
-): Promise<{ lines: string[]; truncated: boolean }> {
+) {
   const displayPath = grepDisplayPath(match.filePath, searchPath, isDirectory);
   if (context === 0) {
     const sanitized = match.lineText.replace(/\r\n/g, "\n").replace(/\r/g, "").replace(/\n$/, "");
@@ -272,10 +277,10 @@ async function formatGrepMatch(
     return { lines: [`${displayPath}:${match.lineNumber}: ${line.text}`], truncated: line.wasTruncated };
   }
 
-  let content: string;
-  try {
-    content = await handle.readFile(match.filePath);
-  } catch {
+  const content = yield* fromPromise(() => handle.readFile(match.filePath)).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+  if (content === null) {
     return { lines: [`${displayPath}:${match.lineNumber}: (unable to read file)`], truncated: false };
   }
   const fileLines = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
@@ -290,16 +295,17 @@ async function formatGrepMatch(
     lines.push(`${displayPath}${separator}${lineNumber}${separator} ${line.text}`);
   }
   return { lines, truncated };
-}
+});
 
 export function createSandboxGrepToolDefinition(handle: SandboxHandle, workspaceRoot: string) {
   const root = normalizedWorkspaceRoot(workspaceRoot);
   const base = createGrepToolDefinition(root);
+  // Pi awaits the tool's execute Promise.
   const definition: typeof base = {
     ...base,
-    async execute(_toolCallId, params, signal) {
+    execute: (_toolCallId, params, signal) => runPromise(Effect.gen(function* () {
       const searchPath = path.resolve(root, params.path ?? ".");
-      const pathKind = await sandboxPathKind(handle, searchPath, root, signal);
+      const pathKind = yield* sandboxPathKind(handle, searchPath, root, signal);
       const isDirectory = pathKind === "directory";
       const commandCwd = isDirectory ? searchPath : path.dirname(searchPath);
       const target = isDirectory ? "." : path.basename(searchPath);
@@ -318,7 +324,7 @@ export function createSandboxGrepToolDefinition(handle: SandboxHandle, workspace
         ...rgArgs,
       ];
 
-      const result = await execWithAbort(
+      const result = yield* execWithAbort(
         handle,
         command,
         { cwd: commandCwd, timeoutMs: DEFAULT_SANDBOX_FILE_TOOL_TIMEOUT_MS },
@@ -326,12 +332,12 @@ export function createSandboxGrepToolDefinition(handle: SandboxHandle, workspace
         "Operation aborted",
       );
       if (result.exitCode !== 0 && result.exitCode !== 1) {
-        throw new Error(result.stderr.trim() || `ripgrep exited with code ${result.exitCode}`);
+        return yield* toolError(result.stderr.trim() || `ripgrep exited with code ${result.exitCode}`);
       }
 
       const boundedMatches = parseRipgrepMatches(result.stdout, commandCwd, effectiveLimit + 1);
       if (boundedMatches.length === 0) {
-        return { content: [{ type: "text", text: "No matches found" }], details: undefined };
+        return { content: [{ type: "text" as const, text: "No matches found" }], details: undefined };
       }
       const matchLimitReached = boundedMatches.length > effectiveLimit;
       const matches = boundedMatches.slice(0, effectiveLimit);
@@ -340,8 +346,8 @@ export function createSandboxGrepToolDefinition(handle: SandboxHandle, workspace
       const outputLines: string[] = [];
       let linesTruncated = false;
       for (const match of matches) {
-        if (signal?.aborted) throw new Error("Operation aborted");
-        const formatted = await formatGrepMatch(handle, match, searchPath, isDirectory, context);
+        if (signal?.aborted) return yield* toolError("Operation aborted");
+        const formatted = yield* formatGrepMatch(handle, match, searchPath, isDirectory, context);
         outputLines.push(...formatted.lines);
         linesTruncated ||= formatted.truncated;
       }
@@ -363,32 +369,32 @@ export function createSandboxGrepToolDefinition(handle: SandboxHandle, workspace
         ...(linesTruncated ? { linesTruncated: true as const } : {}),
       };
       return {
-        content: [{ type: "text", text: output }],
+        content: [{ type: "text" as const, text: output }],
         details: Object.keys(details).length > 0 ? details : undefined,
       };
-    },
+    })),
   };
   return definition;
 }
 
 export function createSandboxGlobToolDefinition(handle: SandboxHandle, workspaceRoot: string) {
   const root = normalizedWorkspaceRoot(workspaceRoot);
+  // Pi's find tool awaits these operations' Promises.
   const base = createFindToolDefinition(root, {
     operations: {
-      async exists(absolutePath) {
-        try {
-          await sandboxPathKind(handle, absolutePath, root);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      async glob(pattern, cwd, options) {
+      exists: (absolutePath) =>
+        runPromise(
+          sandboxPathKind(handle, absolutePath, root).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ),
+        ),
+      glob: (pattern, cwd, options) => runPromise(Effect.gen(function* () {
         const remoteLimit = Math.max(1, Math.trunc(options.limit));
         const patternArgs = pattern.includes("/")
           ? ["-path", pattern.startsWith("/") ? pattern : `*/${pattern}`]
           : ["-name", pattern];
-        const result = await handle.exec(
+        const result = yield* fromPromise(() => handle.exec(
           [
             "/bin/bash",
             "-lc",
@@ -408,14 +414,16 @@ export function createSandboxGlobToolDefinition(handle: SandboxHandle, workspace
             "-print",
           ],
           { cwd, timeoutMs: DEFAULT_SANDBOX_FILE_TOOL_TIMEOUT_MS },
-        );
-        if (result.exitCode !== 0) throw new Error(result.stderr.trim() || `find exited with code ${result.exitCode}`);
+        ));
+        if (result.exitCode !== 0) {
+          return yield* toolError(result.stderr.trim() || `find exited with code ${result.exitCode}`);
+        }
         return result.stdout
           .split("\n")
           .map((line) => line.trim())
           .filter(Boolean)
           .slice(0, options.limit);
-      },
+      })),
     },
   });
   return withWorkspaceCwd({ ...base, name: "glob", label: "glob" }, root);
@@ -433,6 +441,7 @@ export function createSandboxFileToolDefinitions(handle: SandboxHandle, workspac
 export function createRequestWriteSetWideningToolDefinition(
   handler: RequestWriteSetWideningHandler,
 ) {
+  // Pi awaits the tool's execute Promise.
   return {
     name: "request_write_set_widening",
     label: "Request Write-Set Widening",
@@ -469,19 +478,19 @@ export function createRequestWriteSetWideningToolDefinition(
       additionalProperties: false,
     },
     executionMode: "sequential" as const,
-    async execute(
+    execute: (
       _toolCallId: string,
       params: Record<string, unknown>,
       _signal?: AbortSignal,
       _onUpdate?: unknown,
       _ctx?: unknown,
-    ) {
+    ) => runPromise(Effect.gen(function* () {
       const input: RequestWriteSetWideningInput = {
         paths: Array.isArray(params.paths) ? params.paths.map(String) : [],
         reason: typeof params.reason === "string" ? params.reason : "",
         ...(typeof params.evidence === "string" ? { evidence: params.evidence } : {}),
       };
-      const result = await handler(input);
+      const result = yield* fromPromise(() => handler(input));
       const response = result.mode === "shadow"
         ? {
             ...result,
@@ -494,6 +503,6 @@ export function createRequestWriteSetWideningToolDefinition(
         content: [{ type: "text" as const, text }],
         details: { mode: response.mode, applied: response.applied },
       };
-    },
+    })),
   };
 }

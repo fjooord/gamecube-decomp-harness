@@ -1,4 +1,6 @@
 import type { SandboxExecResult, SandboxHandle } from "./sandbox.js";
+import { Data, Effect, Fiber, Result, Schema } from "effect"
+import { fromPromise, runPromise, runSync, type Rejected } from "@server/core/shared/run"
 
 export interface SandboxSleepOptions {
   debounceMs: number;
@@ -8,27 +10,23 @@ export interface SandboxSleepOptions {
   transitionRetryDelaysMs?: readonly number[];
 }
 
-export interface SandboxSleepStats {
-  stopCount: number;
-  startCount: number;
-  stoppedMs: number;
-  stopFailures: number;
-  startFailures: number;
-  lastTransitionAt: number;
-}
+export const SandboxSleepStats = Schema.Struct({
+  stopCount: Schema.mutableKey(Schema.Number),
+  startCount: Schema.mutableKey(Schema.Number),
+  stoppedMs: Schema.mutableKey(Schema.Number),
+  stopFailures: Schema.mutableKey(Schema.Number),
+  startFailures: Schema.mutableKey(Schema.Number),
+  lastTransitionAt: Schema.mutableKey(Schema.Number)
+})
+export type SandboxSleepStats = typeof SandboxSleepStats.Type
 
 export interface SleepingSandboxHandle extends SandboxHandle {
   close(): Promise<void>;
   stats(): SandboxSleepStats;
 }
 
-type SandboxSleepState =
-  | "started"
-  | "stopPending"
-  | "stopping"
-  | "stopped"
-  | "starting"
-  | "closed";
+const SandboxSleepState = Schema.Literals(["started", "stopPending", "stopping", "stopped", "starting", "closed"])
+type SandboxSleepState = typeof SandboxSleepState.Type
 
 const START_RETRY_DELAY_MS = 25;
 // A stop can still be settling on Daytona's side when the next operation wakes the
@@ -39,9 +37,8 @@ const TRANSITIONAL_SANDBOX_STATE = /state change in progress|not in a (?:stoppab
 // operation never ran and is safe to repeat once the sandbox is awake again.
 const SANDBOX_NOT_RUNNING = /failed to resolve container IP|Is the Sandbox started\?/i;
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+/** The handle is closed, a transition was asked for from a state it cannot start from, or the options are invalid. */
+export class SandboxSleepError extends Data.TaggedError("SandboxSleepError")<{ readonly message: string }> {}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -50,11 +47,12 @@ function errorMessage(error: unknown): string {
 class SandboxSleepController {
   private state: SandboxSleepState = "started";
   private activeOperations = 0;
-  private debounceTimer?: ReturnType<typeof setTimeout>;
-  private transitionPromise?: Promise<void>;
-  private stoppedAt?: number;
+  private debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The stop or start in flight. Every caller that waits for it joins this one fiber. */
+  private transition: Fiber.Fiber<void, Rejected> | undefined;
+  private stoppedAt: number | undefined;
   private closeRequested = false;
-  private closePromise?: Promise<void>;
+  private closePromise: Promise<void> | undefined;
   private readonly idleWaiters = new Set<() => void>();
   private readonly now: () => number;
   private readonly log: (message: string) => void;
@@ -84,16 +82,29 @@ class SandboxSleepController {
     this.counters.lastTransitionAt = at;
   }
 
-  private closedError(): Error {
-    return new Error(`sleeping sandbox handle ${this.handle.sandboxId} is closed`);
+  private closedError(): SandboxSleepError {
+    return new SandboxSleepError({ message: `sleeping sandbox handle ${this.handle.sandboxId} is closed` });
   }
 
-  private assertOpen(): void {
-    if (this.closeRequested || this.state === "closed") throw this.closedError();
+  private assertOpen(): Effect.Effect<void, SandboxSleepError> {
+    return Effect.suspend(() => this.closeRequested || this.state === "closed" ? Effect.fail(this.closedError()) : Effect.void);
   }
 
-  private clearTransition(promise: Promise<void>): void {
-    if (this.transitionPromise === promise) this.transitionPromise = undefined;
+  /** Waits for the transition in flight, if any. */
+  private awaitTransition(): Effect.Effect<void, Rejected> {
+    return Effect.suspend(() => this.transition ? Fiber.join(this.transition) : Effect.void);
+  }
+
+  /** Runs `body` as the transition in flight, on its own fiber, and waits for it. */
+  private startTransition(body: Effect.Effect<void, Rejected>): Effect.Effect<void, Rejected> {
+    return Effect.gen({ self: this }, function* () {
+      let fiber: Fiber.Fiber<void, Rejected> | undefined;
+      fiber = yield* Effect.forkDetach(body.pipe(
+        Effect.ensuring(Effect.sync(() => { if (fiber !== undefined && this.transition === fiber) this.transition = undefined; })),
+      ));
+      this.transition = fiber;
+      return yield* Fiber.join(fiber);
+    });
   }
 
   private cancelPendingStop(): void {
@@ -110,118 +121,114 @@ class SandboxSleepController {
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = undefined;
       if (this.closeRequested || this.activeOperations !== 0 || this.state !== "stopPending") return;
-      this.beginStop();
+      // A timer callback, outside any Effect: the stop runs on its own and never fails.
+      void runPromise(this.beginStop());
     }, this.debounceMs);
   }
 
-  private beginStop(): Promise<void> {
-    if (this.state === "stopping" && this.transitionPromise) return this.transitionPromise;
-    if (this.state === "stopped") return Promise.resolve();
-    if (this.state !== "started" && this.state !== "stopPending") {
-      return Promise.reject(new Error(`cannot stop sandbox ${this.handle.sandboxId} while ${this.state}`));
-    }
-
-    if (this.debounceTimer) {
-      clearTimeout(this.debounceTimer);
-      this.debounceTimer = undefined;
-    }
-    this.setState("stopping");
-    const transition = (async () => {
-      try {
-        await this.handle.stop();
-        this.counters.stopCount += 1;
-        const at = this.now();
-        this.stoppedAt = at;
-        this.setState("stopped", at);
-      } catch (error) {
-        this.counters.stopFailures += 1;
-        this.log(`sandbox sleep stop failed for ${this.handle.sandboxId}: ${errorMessage(error)}`);
-        this.setState("started");
+  private beginStop(): Effect.Effect<void, SandboxSleepError | Rejected> {
+    return Effect.suspend((): Effect.Effect<void, SandboxSleepError | Rejected> => {
+      if (this.state === "stopping" && this.transition) return Fiber.join(this.transition);
+      if (this.state === "stopped") return Effect.void;
+      if (this.state !== "started" && this.state !== "stopPending") {
+        return Effect.fail(new SandboxSleepError({ message: `cannot stop sandbox ${this.handle.sandboxId} while ${this.state}` }));
       }
-    })();
-    this.transitionPromise = transition;
-    void transition.then(
-      () => this.clearTransition(transition),
-      () => this.clearTransition(transition),
-    );
-    return transition;
+
+      if (this.debounceTimer) {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = undefined;
+      }
+      this.setState("stopping");
+      return this.startTransition(fromPromise(() => this.handle.stop()).pipe(
+        Effect.match({
+          onSuccess: () => {
+            this.counters.stopCount += 1;
+            const at = this.now();
+            this.stoppedAt = at;
+            this.setState("stopped", at);
+          },
+          onFailure: (error) => {
+            this.counters.stopFailures += 1;
+            this.log(`sandbox sleep stop failed for ${this.handle.sandboxId}: ${errorMessage(error.cause)}`);
+            this.setState("started");
+          },
+        }),
+      ));
+    });
   }
 
-  private beginStart(): Promise<void> {
-    if (this.state === "starting" && this.transitionPromise) return this.transitionPromise;
-    if (this.state === "started") return Promise.resolve();
-    if (this.state !== "stopped") {
-      return Promise.reject(new Error(`cannot start sandbox ${this.handle.sandboxId} while ${this.state}`));
-    }
+  private beginStart(): Effect.Effect<void, SandboxSleepError | Rejected> {
+    return Effect.suspend((): Effect.Effect<void, SandboxSleepError | Rejected> => {
+      if (this.state === "starting" && this.transition) return Fiber.join(this.transition);
+      if (this.state === "started") return Effect.void;
+      if (this.state !== "stopped") {
+        return Effect.fail(new SandboxSleepError({ message: `cannot start sandbox ${this.handle.sandboxId} while ${this.state}` }));
+      }
 
-    const at = this.now();
-    if (this.stoppedAt !== undefined) {
-      this.counters.stoppedMs += Math.max(0, at - this.stoppedAt);
-      this.stoppedAt = undefined;
-    }
-    this.setState("starting", at);
-    const transition = (async () => {
-      let lastError: unknown;
-      let transitionWaits = 0;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (attempt > 0) await delay(START_RETRY_DELAY_MS);
-        try {
-          await this.handle.start();
-          this.counters.startCount += 1;
-          this.setState("started");
-          return;
-        } catch (error) {
-          lastError = error;
+      const at = this.now();
+      if (this.stoppedAt !== undefined) {
+        this.counters.stoppedMs += Math.max(0, at - this.stoppedAt);
+        this.stoppedAt = undefined;
+      }
+      this.setState("starting", at);
+      return this.startTransition(Effect.gen({ self: this }, function* () {
+        let lastError: Rejected | undefined;
+        let transitionWaits = 0;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          if (attempt > 0) yield* Effect.sleep(START_RETRY_DELAY_MS);
+          const started = yield* fromPromise(() => this.handle.start()).pipe(Effect.result);
+          if (Result.isSuccess(started)) {
+            this.counters.startCount += 1;
+            this.setState("started");
+            return;
+          }
+          lastError = started.failure;
+          const message = errorMessage(started.failure.cause);
           this.counters.startFailures += 1;
-          this.log(
-            `sandbox sleep start attempt ${attempt + 1} failed for ${this.handle.sandboxId}: ${errorMessage(error)}`,
-          );
+          this.log(`sandbox sleep start attempt ${attempt + 1} failed for ${this.handle.sandboxId}: ${message}`);
           // A transitional state does not use up an ordinary retry; it waits for the transition.
           const transitionDelay = this.transitionRetryDelaysMs[transitionWaits];
-          if (transitionDelay !== undefined && TRANSITIONAL_SANDBOX_STATE.test(errorMessage(error))) {
+          if (transitionDelay !== undefined && TRANSITIONAL_SANDBOX_STATE.test(message)) {
             transitionWaits += 1;
             attempt -= 1;
-            await delay(transitionDelay);
+            yield* Effect.sleep(transitionDelay);
           }
         }
-      }
 
-      const stoppedAt = this.now();
-      this.stoppedAt = stoppedAt;
-      this.setState("stopped", stoppedAt);
-      throw lastError;
-    })();
-    this.transitionPromise = transition;
-    void transition.then(
-      () => this.clearTransition(transition),
-      () => this.clearTransition(transition),
-    );
-    return transition;
+        const stoppedAt = this.now();
+        this.stoppedAt = stoppedAt;
+        this.setState("stopped", stoppedAt);
+        // Two attempts ran, so the loop set lastError.
+        if (lastError) return yield* lastError;
+      }));
+    });
   }
 
-  private async ensureStarted(): Promise<void> {
-    this.cancelPendingStop();
-    while (true) {
-      this.assertOpen();
-      if (this.state === "started") return;
-      if (this.state === "stopPending") {
-        this.cancelPendingStop();
-        continue;
+  private ensureStarted(): Effect.Effect<void, SandboxSleepError | Rejected> {
+    return Effect.gen({ self: this }, function* () {
+      this.cancelPendingStop();
+      while (true) {
+        yield* this.assertOpen();
+        if (this.state === "started") return;
+        if (this.state === "stopPending") {
+          this.cancelPendingStop();
+          continue;
+        }
+        if (this.state === "stopping") {
+          yield* this.awaitTransition();
+          continue;
+        }
+        if (this.state === "stopped") {
+          yield* this.beginStart();
+          return;
+        }
+        if (this.state === "starting") {
+          yield* this.awaitTransition();
+          return;
+        }
+        return yield* this.closedError();
       }
-      if (this.state === "stopping") {
-        await this.transitionPromise;
-        continue;
-      }
-      if (this.state === "stopped") {
-        await this.beginStart();
-        return;
-      }
-      if (this.state === "starting") {
-        await this.transitionPromise;
-        return;
-      }
-      throw this.closedError();
-    }
+    });
   }
 
   private finishOperation(): void {
@@ -232,29 +239,31 @@ class SandboxSleepController {
     this.armPendingStop();
   }
 
-  private async operation<T>(run: () => Promise<T>): Promise<T> {
-    for (let attempt = 0; ; attempt += 1) {
-      this.assertOpen();
-      this.cancelPendingStop();
-      while (true) {
-        await this.ensureStarted();
-        this.assertOpen();
-        if (this.state !== "started") continue;
-        this.activeOperations += 1;
-        break;
-      }
-      try {
-        return await run();
-      } catch (error) {
-        if (attempt > 0 || !SANDBOX_NOT_RUNNING.test(errorMessage(error))) throw error;
+  private operation<T>(run: () => Promise<T>): Promise<T> {
+    return runPromise(Effect.gen({ self: this }, function* () {
+      for (let attempt = 0; ; attempt += 1) {
+        yield* this.assertOpen();
+        this.cancelPendingStop();
+        while (true) {
+          yield* this.ensureStarted();
+          yield* this.assertOpen();
+          if (this.state !== "started") continue;
+          this.activeOperations += 1;
+          break;
+        }
+        const outcome = yield* fromPromise(run).pipe(
+          Effect.result,
+          Effect.ensuring(Effect.sync(() => this.finishOperation())),
+        );
+        if (Result.isSuccess(outcome)) return outcome.success;
+        const message = errorMessage(outcome.failure.cause);
+        if (attempt > 0 || !SANDBOX_NOT_RUNNING.test(message)) return yield* outcome.failure;
         // A stop that timed out can still complete on Daytona's side after this
         // controller assumed the sandbox stayed started. Wake it and retry once.
-        this.log(`sandbox ${this.handle.sandboxId} was not running for an operation; waking it and retrying: ${errorMessage(error)}`);
-      } finally {
-        this.finishOperation();
+        this.log(`sandbox ${this.handle.sandboxId} was not running for an operation; waking it and retrying: ${message}`);
+        this.markStoppedAfterNotRunning();
       }
-      this.markStoppedAfterNotRunning();
-    }
+    }));
   }
 
   private markStoppedAfterNotRunning(): void {
@@ -265,46 +274,52 @@ class SandboxSleepController {
     this.setState("stopped", at);
   }
 
-  private waitUntilIdle(): Promise<void> {
-    if (this.activeOperations === 0) return Promise.resolve();
-    return new Promise((resolve) => this.idleWaiters.add(resolve));
+  private waitUntilIdle(): Effect.Effect<void> {
+    return Effect.callback<void>((resume) => {
+      if (this.activeOperations === 0) resume(Effect.void);
+      else this.idleWaiters.add(() => resume(Effect.void));
+    });
   }
 
-  async stop(): Promise<void> {
-    this.assertOpen();
-    this.cancelPendingStop();
-
-    while (true) {
-      await this.waitUntilIdle();
-      this.assertOpen();
+  stop(): Promise<void> {
+    return runPromise(Effect.gen({ self: this }, function* () {
+      yield* this.assertOpen();
       this.cancelPendingStop();
-      if (this.activeOperations !== 0) continue;
-      if (this.state === "stopped") return;
-      if (this.state === "stopping") {
-        await this.transitionPromise;
-        return;
-      }
-      if (this.state === "starting") {
-        await this.transitionPromise;
-        this.assertOpen();
-        continue;
-      }
-      if (this.state === "started") {
-        await this.beginStop();
-        return;
-      }
-      if (this.state === "stopPending") {
+
+      while (true) {
+        yield* this.waitUntilIdle();
+        yield* this.assertOpen();
         this.cancelPendingStop();
-        continue;
+        if (this.activeOperations !== 0) continue;
+        if (this.state === "stopped") return;
+        if (this.state === "stopping") {
+          yield* this.awaitTransition();
+          return;
+        }
+        if (this.state === "starting") {
+          yield* this.awaitTransition();
+          yield* this.assertOpen();
+          continue;
+        }
+        if (this.state === "started") {
+          yield* this.beginStop();
+          return;
+        }
+        if (this.state === "stopPending") {
+          this.cancelPendingStop();
+          continue;
+        }
+        return yield* this.closedError();
       }
-      throw this.closedError();
-    }
+    }));
   }
 
-  async start(): Promise<void> {
-    this.assertOpen();
-    this.cancelPendingStop();
-    await this.ensureStarted();
+  start(): Promise<void> {
+    return runPromise(Effect.gen({ self: this }, function* () {
+      yield* this.assertOpen();
+      this.cancelPendingStop();
+      yield* this.ensureStarted();
+    }));
   }
 
   exec(
@@ -335,11 +350,10 @@ class SandboxSleepController {
     if (this.state === "closed") return Promise.resolve();
     this.closeRequested = true;
     this.cancelPendingStop();
-    this.closePromise = (async () => {
-      const transition = this.transitionPromise;
-      if (transition) await transition.catch(() => undefined);
-      this.setState("closed");
-    })();
+    this.closePromise = runPromise(this.awaitTransition().pipe(
+      Effect.ignore,
+      Effect.andThen(Effect.sync(() => this.setState("closed"))),
+    ));
     return this.closePromise;
   }
 
@@ -352,10 +366,18 @@ export function wrapSandboxHandleWithSleep(
   handle: SandboxHandle,
   options: SandboxSleepOptions,
 ): SleepingSandboxHandle {
-  if (!Number.isFinite(options.debounceMs) || options.debounceMs < 0) {
-    throw new Error("sandbox sleep debounceMs must be a non-negative finite number");
-  }
-  const controller = new SandboxSleepController(handle, options.debounceMs, options);
+  return runSync(wrapSandboxHandleWithSleepEffect(handle, options));
+}
+
+const wrapSandboxHandleWithSleepEffect = (
+  handle: SandboxHandle,
+  options: SandboxSleepOptions,
+): Effect.Effect<SleepingSandboxHandle, SandboxSleepError> =>
+  !Number.isFinite(options.debounceMs) || options.debounceMs < 0
+    ? Effect.fail(new SandboxSleepError({ message: "sandbox sleep debounceMs must be a non-negative finite number" }))
+    : Effect.sync(() => sleepingHandle(handle, new SandboxSleepController(handle, options.debounceMs, options)));
+
+function sleepingHandle(handle: SandboxHandle, controller: SandboxSleepController): SleepingSandboxHandle {
   return {
     sandboxId: handle.sandboxId,
     stop: () => controller.stop(),

@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 
 import { startMockResponsesServer, type MockResponsesServer } from "./__fixtures__/mock-responses-server";
+import { minimalChildEnv } from "./__fixtures__/host-env";
 
 const CHILD = join(import.meta.dir, "__fixtures__/baml-native-output-child.ts");
 const REPO_ROOT = resolve(import.meta.dir, "../../../../../..");
@@ -47,8 +48,7 @@ interface ChildRun {
 /** A minimal environment: no inherited credentials or BAML settings; `ambient` is the BAML_LOG under test. */
 async function runChild(mode: "adapter" | "control", ambient?: string): Promise<ChildRun> {
   const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "",
-    HOME: process.env.HOME ?? "",
+    ...minimalChildEnv(),
     MN_CLOSED_URL: `http://127.0.0.1:${closedPort}/v1`,
     MN_HTTP_URL: server.url("/http/v1"),
     MN_PARSE_URL: server.url("/parse/v1"),
@@ -56,7 +56,6 @@ async function runChild(mode: "adapter" | "control", ambient?: string): Promise<
     MN_KEY_MARKER: KEY_MARKER,
     MN_HEADER_MARKER: HEADER_MARKER,
   };
-  if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
   if (ambient !== undefined) env.BAML_LOG = ambient;
   const child = Bun.spawn([process.execPath, CHILD, mode], { cwd: REPO_ROOT, env, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([

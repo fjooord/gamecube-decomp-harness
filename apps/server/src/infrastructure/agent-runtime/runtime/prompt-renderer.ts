@@ -1,23 +1,26 @@
-export interface PromptTemplateValues {
-  AVAILABLE_TOOLS_XML?: string;
-  BASELINE_XML?: string;
-  CURATOR_CONTEXT_JSON?: string;
-  CURATOR_OUTPUT_SCHEMA_JSON?: string;
-  CURRENT_STATE_JSON?: string;
-  DECOMP_STANDARDS_XML?: string;
-  FILES_TO_READ_JSON?: string;
-  PI_TOOLS_JSON?: string;
-  PR_CONTEXT_JSON?: string;
-  PR_CONTEXT_XML?: string;
-  PR_OUTPUT_SCHEMA_JSON?: string;
-  PR_SPLITTER_CONTEXT_JSON?: string;
-  PR_SPLITTER_OUTPUT_SCHEMA_JSON?: string;
-  RESOURCES_JSON?: string;
-  PRIMARY_SOURCE_PATH?: string;
-  TARGET_FILE_XML?: string;
-  TARGET_GRAPH_FILE_CARD_XML?: string;
-  TARGET_XML?: string;
-}
+import { Schema } from "effect"
+
+export const PromptTemplateValues = Schema.Struct({
+  AVAILABLE_TOOLS_XML: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  BASELINE_XML: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  CURATOR_CONTEXT_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  CURATOR_OUTPUT_SCHEMA_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  CURRENT_STATE_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  DECOMP_STANDARDS_XML: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  FILES_TO_READ_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  PI_TOOLS_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  PR_CONTEXT_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  PR_CONTEXT_XML: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  PR_OUTPUT_SCHEMA_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  PR_SPLITTER_CONTEXT_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  PR_SPLITTER_OUTPUT_SCHEMA_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  RESOURCES_JSON: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  PRIMARY_SOURCE_PATH: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  TARGET_FILE_XML: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  TARGET_GRAPH_FILE_CARD_XML: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  TARGET_XML: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type PromptTemplateValues = typeof PromptTemplateValues.Type
 
 export function stableJson(value: unknown): string {
   return JSON.stringify(value, null, 2);

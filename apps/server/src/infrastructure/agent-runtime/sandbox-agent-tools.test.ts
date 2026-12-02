@@ -158,7 +158,6 @@ describe("sandboxBashOperations", () => {
     expect(DEFAULT_SANDBOX_BASH_TIMEOUT_MS).toBeGreaterThan(10_000);
     expect(provider.execCalls[0]?.opts).toEqual({
       cwd: "/sandbox/workspace/subdir",
-      env: undefined,
       timeoutMs: DEFAULT_SANDBOX_BASH_TIMEOUT_MS,
     });
   });
@@ -267,7 +266,6 @@ describe("sandbox file tool definitions", () => {
     ]);
     expect(grepCall?.opts).toEqual({
       cwd: "/workspace/src",
-      env: undefined,
       timeoutMs: DEFAULT_SANDBOX_FILE_TOOL_TIMEOUT_MS,
     });
   });
@@ -355,7 +353,8 @@ describe("sandbox file tool definitions", () => {
     expect(findCall?.command[2]).toContain('find "$@" | head -n "$max_results"');
     expect(findCall?.command.slice(3)).toEqual([
       "sandbox-find",
-      "2",
+      // Pi 1.5 asks for one result past the limit to tell "exactly N" from "more than N".
+      "3",
       "/workspace/src",
       "-type",
       "f",

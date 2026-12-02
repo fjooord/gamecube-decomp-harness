@@ -10,6 +10,13 @@ import type { PiPromptBundle, PiRunResult, RuntimeAgentRole } from "@server/core
 import { loadLocalEnv } from "@server/infrastructure/env";
 import { buildAgentTools, type AgentToolProfileInput, type AgentToolRuntimeContext } from "@server/core/tools/index.js";
 import { applyProcessEnvPatch } from "./process-env.js";
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise, tryCatch } from "@server/core/shared/run";
+
+/** The Pi SDK has no model or session manager for a run. */
+export class PiAgentError extends Data.TaggedError("PiAgentError")<{
+  readonly message: string;
+}> {}
 
 export interface PiRunOptions {
   role: RuntimeAgentRole;
@@ -45,15 +52,17 @@ export interface PiRunOptions {
   piLifecycleCustomType?: string;
 }
 
-export interface PiCustomSessionEntry {
-  customType: string;
-  data?: Record<string, unknown>;
-}
+export const PiCustomSessionEntry = Schema.Struct({
+  customType: Schema.mutableKey(Schema.String),
+  data: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type PiCustomSessionEntry = typeof PiCustomSessionEntry.Type
 
-export interface PiToolRegistration {
-  customTools: Array<{ name: string }>;
-  excludedTools: string[];
-}
+export const PiToolRegistration = Schema.Struct({
+  customTools: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String) })))),
+  excludedTools: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type PiToolRegistration = typeof PiToolRegistration.Type
 
 export const DEFAULT_PI_PROVIDER = "codex-lb";
 export const DEFAULT_PI_MODEL = "gpt-5.6-sol";
@@ -72,10 +81,10 @@ export function defaultPiSessionDir(role: RuntimeAgentRole): string {
   return resolve(defaultPiSessionRoot(), role);
 }
 
-async function writeOutput(path: string, text: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, text);
-}
+const writeOutput = (path: string, text: string) =>
+  fromPromise(() => mkdir(dirname(path), { recursive: true })).pipe(
+    Effect.andThen(fromPromise(() => writeFile(path, text))),
+  );
 
 // The provider expects "xhigh"; "x-high"/"x_high" variants make it error and fall
 // back to a different model, so normalize here where every agent's config flows through.
@@ -231,21 +240,20 @@ function attachPiLifecycleLogger(session: any, customType: string): (() => void)
   });
 }
 
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number | undefined, message: string): Promise<T> {
-  if (!timeoutMs || timeoutMs <= 0) return promise;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeout = setTimeout(() => reject(new Error(message)), timeoutMs);
-  });
-  try {
-    return await Promise.race([promise, timeoutPromise]);
-  } finally {
-    if (timeout) clearTimeout(timeout);
-  }
+/** Fail with `message` when `effect` runs longer than `timeoutMs`. No limit when it is unset or not positive. */
+function withTimeout<A, E>(
+  effect: Effect.Effect<A, E>,
+  timeoutMs: number | undefined,
+  message: string,
+): Effect.Effect<A, E | PiAgentError> {
+  if (!timeoutMs || timeoutMs <= 0) return effect;
+  return effect.pipe(
+    Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.fail(new PiAgentError({ message })) }),
+  );
 }
 
-export async function runPiAgent(options: PiRunOptions): Promise<PiRunResult> {
-  loadLocalEnv();
+const runPiAgentEffect = Effect.fn("runPiAgent")(function* (options: PiRunOptions) {
+  yield* fromSync(() => loadLocalEnv());
   const sessionId = randomUUID();
   const outputPath = resolve(options.outputDir, `${options.role}_${sessionId}.txt`);
   const systemPromptPath = resolve(options.outputDir, `${options.role}_${sessionId}.system.md`);
@@ -258,16 +266,16 @@ export async function runPiAgent(options: PiRunOptions): Promise<PiRunResult> {
   };
   const toolRegistration = buildPiToolRegistration(
     options,
-    buildAgentTools(toolContext, options.toolProfile),
+    yield* fromSync(() => buildAgentTools(toolContext, options.toolProfile)),
   );
   const { customTools } = toolRegistration;
-  await writeOutput(systemPromptPath, options.prompt.systemPrompt);
-  await writeOutput(userPromptPath, options.prompt.userPrompt);
+  yield* writeOutput(systemPromptPath, options.prompt.systemPrompt);
+  yield* writeOutput(userPromptPath, options.prompt.userPrompt);
 
   if (options.dryRun) {
     const rawText = dryRunTranscript(options, { systemPromptPath, userPromptPath }, customTools);
-    await writeOutput(outputPath, rawText);
-    return {
+    yield* writeOutput(outputPath, rawText);
+    const dryRunResult: PiRunResult = {
       sessionId,
       sessionDir: options.sessionDir ?? defaultPiSessionDir(options.role),
       outputPath,
@@ -276,44 +284,45 @@ export async function runPiAgent(options: PiRunOptions): Promise<PiRunResult> {
       rawText,
       dryRun: true,
     };
+    return dryRunResult;
   }
 
-  const pi = (await import("@agent-kernel/kernel/pi-sdk")) as Record<string, any>;
+  const pi = (yield* fromPromise(() => import("@agent-kernel/kernel/pi-sdk"))) as Record<string, any>;
   const config = piConfig(options);
   const sessionDir = options.sessionDir ?? defaultPiSessionDir(options.role);
-  await mkdir(sessionDir, { recursive: true });
-  const authStorage = pi.AuthStorage?.create?.();
-  const modelRegistry = pi.ModelRegistry?.create?.(authStorage);
-  const model = modelRegistry?.find?.(config.provider, config.model);
+  yield* fromPromise(() => mkdir(sessionDir, { recursive: true }));
+  const { authStorage, modelRegistry, model } = yield* fromSync(() => {
+    const authStorage = pi.AuthStorage?.create?.();
+    const modelRegistry = pi.ModelRegistry?.create?.(authStorage);
+    return { authStorage, modelRegistry, model: modelRegistry?.find?.(config.provider, config.model) };
+  });
   if (!model) {
-    throw new Error(`Pi model not found: ${config.provider}/${config.model}`);
+    return yield* new PiAgentError({ message: `Pi model not found: ${config.provider}/${config.model}` });
   }
   const hostCwd = options.hostCwd ?? options.cwd;
-  const sessionManager = pi.SessionManager?.create?.(hostCwd, sessionDir);
+  const sessionManager = yield* fromSync(() => pi.SessionManager?.create?.(hostCwd, sessionDir));
   if (!sessionManager) {
-    throw new Error("Pi SessionManager.create is unavailable; cannot persist session files");
+    return yield* new PiAgentError({ message: "Pi SessionManager.create is unavailable; cannot persist session files" });
   }
   let resourceLoader: any;
   if (typeof pi.DefaultResourceLoader === "function") {
-    resourceLoader = new pi.DefaultResourceLoader({
+    resourceLoader = yield* fromSync(() => new pi.DefaultResourceLoader({
       cwd: hostCwd,
       agentDir: typeof pi.getAgentDir === "function" ? pi.getAgentDir() : hostCwd,
       systemPromptOverride: () => options.prompt.systemPrompt,
       appendSystemPromptOverride: () => [],
-    });
-    await resourceLoader.reload?.();
+    }));
+    yield* fromPromise(() => resourceLoader.reload?.());
   }
-  const previousCwd = process.cwd();
-  const restoreEnv = applyProcessEnvPatch(options.env);
   let rawText = "";
   let finalAssistantText = "";
   let session: any;
   let unsubscribe: (() => void) | undefined;
   let unsubscribeLifecycle: (() => void) | undefined;
 
-  try {
-    process.chdir(hostCwd);
-    const created = await pi.createAgentSession({
+  const runSession = Effect.gen(function* () {
+    yield* fromSync(() => process.chdir(hostCwd));
+    const created = yield* fromPromise(() => pi.createAgentSession({
       cwd: hostCwd,
       authStorage,
       model,
@@ -327,7 +336,7 @@ export async function runPiAgent(options: PiRunOptions): Promise<PiRunResult> {
       ...(toolRegistration.excludedTools.length
         ? { excludeTools: toolRegistration.excludedTools }
         : {}),
-    });
+    }));
     session = created.session;
     for (const entry of options.customSessionEntries ?? []) {
       appendCustomEntry(session.sessionManager, entry.customType, entry.data);
@@ -352,48 +361,65 @@ export async function runPiAgent(options: PiRunOptions): Promise<PiRunResult> {
         }
       }
     });
-    await withTimeout(
-      session.prompt(options.prompt.userPrompt),
+    yield* withTimeout(
+      fromPromise(() => session.prompt(options.prompt.userPrompt)),
       options.timeoutMs,
       `${options.role} Pi session timed out after ${Math.round((options.timeoutMs ?? 0) / 1000)}s`,
     );
     const outputText = finalAssistantText || rawText;
-    await writeOutput(outputPath, outputText);
+    yield* writeOutput(outputPath, outputText);
     const providerError =
       lastAssistantStopReason === "error" ? lastAssistantErrorMessage ?? "provider ended the session with an error and no message" : undefined;
-    return {
+    const completed: PiRunResult = {
       sessionId: String(session.sessionId ?? sessionId),
-      sessionFile: typeof session.sessionFile === "string" ? session.sessionFile : undefined,
+      ...(typeof session.sessionFile === "string" ? { sessionFile: session.sessionFile } : {}),
       sessionDir,
       outputPath,
       systemPromptPath,
       userPromptPath,
       rawText: outputText,
       dryRun: false,
-      providerError,
+      ...(providerError === undefined ? {} : { providerError }),
     };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const outputText = finalAssistantText || rawText;
-    const failureText = outputText ? `${outputText}\n\n[Pi session failed]\n${message}\n` : `[Pi session failed]\n${message}\n`;
-    await writeOutput(outputPath, failureText);
-    return {
-      sessionId: String(session?.sessionId ?? sessionId),
-      sessionFile: typeof session?.sessionFile === "string" ? session.sessionFile : undefined,
-      sessionDir,
-      outputPath,
-      systemPromptPath,
-      userPromptPath,
-      rawText: failureText,
-      dryRun: false,
-      failed: true,
-      error: message,
-    };
-  } finally {
-    unsubscribeLifecycle?.();
-    unsubscribe?.();
-    session?.dispose?.();
-    process.chdir(previousCwd);
-    restoreEnv();
-  }
+    return completed;
+  });
+
+  const failedSession = (error: unknown) =>
+    Effect.gen(function* () {
+      const message = error instanceof Error ? error.message : String(error);
+      const outputText = finalAssistantText || rawText;
+      const failureText = outputText ? `${outputText}\n\n[Pi session failed]\n${message}\n` : `[Pi session failed]\n${message}\n`;
+      yield* writeOutput(outputPath, failureText);
+      const failed: PiRunResult = {
+        sessionId: String(session?.sessionId ?? sessionId),
+        ...(typeof session?.sessionFile === "string" ? { sessionFile: session.sessionFile } : {}),
+        sessionDir,
+        outputPath,
+        systemPromptPath,
+        userPromptPath,
+        rawText: failureText,
+        dryRun: false,
+        failed: true,
+        error: message,
+      };
+      return failed;
+    });
+
+  // The session runs in the host cwd with the env overrides; both are restored after it.
+  return yield* Effect.acquireUseRelease(
+    Effect.sync(() => ({ previousCwd: process.cwd(), restoreEnv: applyProcessEnvPatch(options.env) })),
+    () => tryCatch(runSession, failedSession),
+    ({ previousCwd, restoreEnv }) =>
+      Effect.sync(() => {
+        unsubscribeLifecycle?.();
+        unsubscribe?.();
+        session?.dispose?.();
+        process.chdir(previousCwd);
+        restoreEnv();
+      }),
+  );
+});
+
+export function runPiAgent(options: PiRunOptions): Promise<PiRunResult> {
+  return runPromise(runPiAgentEffect(options));
 }

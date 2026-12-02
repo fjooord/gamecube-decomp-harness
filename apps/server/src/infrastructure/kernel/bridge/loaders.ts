@@ -65,6 +65,7 @@ function renderSessionContext(ctx: LoaderResolveContext): string {
 }
 
 export function createMeleeSessionContextLoader(): Loader<MeleeSessionContextLoaderDeclaration> {
+  // resolve stays async: the agent-kernel Loader contract awaits a Promise, and the body cannot fail.
   return {
     kind: MELEE_SESSION_CONTEXT_LOADER_KIND,
     async resolve(_decl, ctx) {
@@ -82,6 +83,7 @@ export function createMeleeSessionContextLoader(): Loader<MeleeSessionContextLoa
 export function createMeleeInlineContextLoader(
   kind: MeleeInlineContextLoaderKind,
 ): Loader<MeleeInlineContextLoaderDeclaration> {
+  // resolve stays async: the agent-kernel Loader contract awaits a Promise, and the body cannot fail.
   return {
     kind,
     async resolve(decl) {

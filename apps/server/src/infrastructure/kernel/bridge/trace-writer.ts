@@ -7,6 +7,8 @@ import {
   type EventType,
   type TraceEvent,
 } from "@agent-kernel/protocol";
+import { Effect } from "effect";
+import { fromPromise, Rejected, runPromise } from "@server/core/shared/run";
 
 export type TraceEventBatchInsertPort = (events: TraceEvent[]) => Promise<number>;
 
@@ -65,29 +67,47 @@ export class MeleeTraceWriter {
     };
   }
 
-  async submit(events: TraceEvent | TraceEvent[]): Promise<number> {
-    const batch = Array.isArray(events) ? events : [events];
-    const insert = this.insertBatch(batch);
-    this.outstandingInserts.add(insert);
-    try {
-      return await insert;
-    } finally {
-      this.outstandingInserts.delete(insert);
-    }
+  /** Insert one event or a batch. flush() waits for every insert still in flight. */
+  submitEffect(events: TraceEvent | TraceEvent[]): Effect.Effect<number, Rejected> {
+    return Effect.suspend(() => {
+      const batch = Array.isArray(events) ? events : [events];
+      const insert = this.insertBatch(batch);
+      this.outstandingInserts.add(insert);
+      return fromPromise(() => insert).pipe(
+        Effect.ensuring(Effect.sync(() => this.outstandingInserts.delete(insert))),
+      );
+    });
   }
 
-  async flush(): Promise<void> {
-    const results = await Promise.allSettled(this.outstandingInserts);
-    const failed = results.find(
-      (result): result is PromiseRejectedResult => result.status === "rejected",
+  submit(events: TraceEvent | TraceEvent[]): Promise<number> {
+    return runPromise(this.submitEffect(events));
+  }
+
+  /** Wait for the inserts in flight. It fails with the reason of the first failed insert. */
+  flushEffect(): Effect.Effect<void, Rejected> {
+    return fromPromise(() => Promise.allSettled(this.outstandingInserts)).pipe(
+      Effect.flatMap((results) => {
+        const failed = results.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        return failed ? Effect.fail(new Rejected({ cause: failed.reason })) : Effect.void;
+      }),
     );
-    if (failed) throw failed.reason;
   }
 
-  async submitAppEvent(input: AppTraceEventInput): Promise<TraceEvent> {
-    const event = this.createAppEvent(input);
-    await this.submit(event);
-    return event;
+  flush(): Promise<void> {
+    return runPromise(this.flushEffect());
+  }
+
+  submitAppEventEffect(input: AppTraceEventInput): Effect.Effect<TraceEvent, Rejected> {
+    return Effect.suspend(() => {
+      const event = this.createAppEvent(input);
+      return this.submitEffect(event).pipe(Effect.as(event));
+    });
+  }
+
+  submitAppEvent(input: AppTraceEventInput): Promise<TraceEvent> {
+    return runPromise(this.submitAppEventEffect(input));
   }
 }
 

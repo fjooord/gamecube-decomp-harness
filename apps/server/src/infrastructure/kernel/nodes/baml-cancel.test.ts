@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { join, resolve } from "node:path";
 
 import type { CancelScenarioResult } from "./__fixtures__/baml-cancel-child";
+import { minimalChildEnv } from "./__fixtures__/host-env";
 
 const CHILD = join(import.meta.dir, "__fixtures__/baml-cancel-child.ts");
 const REPO_ROOT = resolve(import.meta.dir, "../../../../../..");
@@ -18,8 +19,7 @@ describe("BAML native cancellation", () => {
     "an abort during the request or the retry backoff, and the deadline during backoff, stop BAML and end the run aborted",
     async () => {
       // No inherited credentials or BAML settings.
-      const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" };
-      if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
+      const env = minimalChildEnv();
       const child = Bun.spawn([process.execPath, CHILD], { cwd: REPO_ROOT, env, stdout: "pipe", stderr: "pipe" });
       const [stdout, stderr, code] = await Promise.all([
         new Response(child.stdout).text(),

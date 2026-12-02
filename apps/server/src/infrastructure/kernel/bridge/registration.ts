@@ -1,3 +1,4 @@
+import { fromPromise, runPromise } from "@server/core/shared/run";
 import {
   createMeleeKernelBridgeConfig,
   type CreateMeleeKernelBridgeConfigInput,
@@ -28,7 +29,7 @@ export type KernelRegistrationUpsertPort = (
   data: NewKernelRegistration,
 ) => Promise<KernelRegistration>;
 
-async function snapshotKernelRegistration(
+function snapshotKernelRegistration(
   _db: unknown,
   data: NewKernelRegistration,
 ): Promise<KernelRegistration> {
@@ -36,13 +37,13 @@ async function snapshotKernelRegistration(
   // shared registration table. The Melee runtime retains this in-memory
   // snapshot for its existing status endpoint.
   const now = new Date().toISOString();
-  return {
+  return Promise.resolve({
     ...data,
     registeredAt: now,
     lastSeenAt: now,
     createdAt: now,
     updatedAt: now,
-  };
+  });
 }
 
 export function buildMeleeKernelRegistration(
@@ -67,11 +68,13 @@ export interface UpsertMeleeKernelRegistrationOptions {
   upsert?: KernelRegistrationUpsertPort;
 }
 
-export async function upsertMeleeKernelRegistration({
+export const upsertMeleeKernelRegistrationEffect = ({
   db,
   config,
   upsert = snapshotKernelRegistration,
-}: UpsertMeleeKernelRegistrationOptions): Promise<KernelRegistration> {
-  const resolvedConfig = createMeleeKernelBridgeConfig(config);
-  return upsert(db, buildMeleeKernelRegistration(resolvedConfig));
+}: UpsertMeleeKernelRegistrationOptions) =>
+  fromPromise(() => upsert(db, buildMeleeKernelRegistration(createMeleeKernelBridgeConfig(config))));
+
+export function upsertMeleeKernelRegistration(options: UpsertMeleeKernelRegistrationOptions): Promise<KernelRegistration> {
+  return runPromise(upsertMeleeKernelRegistrationEffect(options));
 }

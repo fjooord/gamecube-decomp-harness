@@ -54,12 +54,10 @@ describe("WorkspaceExec", () => {
       },
       {
         cwd: "/workspace/melee",
-        env: undefined,
         timeoutMs: 45_000,
       },
       {
         cwd: "/workspace/melee",
-        env: undefined,
         timeoutMs: DEFAULT_SANDBOX_WORKSPACE_TIMEOUT_MS,
       },
     ]);

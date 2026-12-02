@@ -1,27 +1,32 @@
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { Config, Console, Data, Effect, Option, Result, Schema } from "effect";
+import { fromPromise, fromSync, Rejected, runPromise } from "@server/core/shared/run";
 import { sharedSandboxCreateAdmission, type SandboxCreateAdmission } from "./sandbox-create-admission.js";
 
-export interface SandboxExecResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
+export const SandboxExecResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type SandboxExecResult = typeof SandboxExecResult.Type
 
-export interface SandboxResourceClass {
-  cpu: number;
-  memoryGiB: number;
-  diskGiB: number;
-}
+export const SandboxResourceClass = Schema.Struct({
+  cpu: Schema.mutableKey(Schema.Number),
+  memoryGiB: Schema.mutableKey(Schema.Number),
+  diskGiB: Schema.mutableKey(Schema.Number)
+})
+export type SandboxResourceClass = typeof SandboxResourceClass.Type
 
-export interface SandboxCreateParams {
-  snapshot: string;
-  labels: Record<string, string>;
-  resources: SandboxResourceClass;
-  ttlMinutes: number;
+export const SandboxCreateParams = Schema.Struct({
+  snapshot: Schema.mutableKey(Schema.String),
+  labels: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  resources: Schema.mutableKey(SandboxResourceClass),
+  ttlMinutes: Schema.mutableKey(Schema.Number),
   /** Build sandboxes expire on inactivity and delete upon stopping. */
-  ephemeral?: boolean;
-}
+  ephemeral: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type SandboxCreateParams = typeof SandboxCreateParams.Type
 
 export interface SandboxHandle {
   readonly sandboxId: string;
@@ -37,7 +42,8 @@ export interface SandboxHandle {
   writeFile(remotePath: string, content: string): Promise<void>;
 }
 
-export type SandboxDeleteReason = "settlement" | "reap" | "reconciliation" | "provision_failure" | "retry_reprovision";
+export const SandboxDeleteReason = Schema.Literals(["settlement", "reap", "reconciliation", "provision_failure", "retry_reprovision"])
+export type SandboxDeleteReason = typeof SandboxDeleteReason.Type
 
 export interface SandboxProvider {
   create(params: SandboxCreateParams): Promise<SandboxHandle>;
@@ -50,11 +56,12 @@ export interface SandboxProvider {
   delete(sandboxId: string, reason: SandboxDeleteReason): Promise<void>;
 }
 
-interface DaytonaExecResponse {
-  exitCode?: number;
-  stdout?: string;
-  stderr?: string;
-}
+const DaytonaExecResponse = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stderr: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type DaytonaExecResponse = typeof DaytonaExecResponse.Type
 
 interface DaytonaFileSystem {
   uploadFile(source: string | Buffer, remotePath: string): Promise<void>;
@@ -110,6 +117,8 @@ export interface DaytonaSandboxProviderOptions {
    * admission; null disables it (a refusal then fails the create).
    */
   createAdmission?: SandboxCreateAdmission | null;
+  /** Reuse one Daytona session per handle. Absent: read `ORCH_DAYTONA_SESSION_REUSE` at each command. */
+  sessionReuse?: boolean;
 }
 
 const DEFAULT_TRANSIENT_RETRY_DELAYS_MS = [2_000, 5_000] as const;
@@ -130,31 +139,39 @@ export function isTransientDaytonaFailure(error: unknown): boolean {
  * dropped sockets). Command execution is not routed here: re-running a
  * command whose response was lost could apply it twice.
  */
-async function retryTransient<T>(delaysMs: readonly number[], operation: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await operation();
-    } catch (error) {
+const retryTransient = <T>(delaysMs: readonly number[], operation: Effect.Effect<T, Rejected>): Effect.Effect<T, Rejected> =>
+  Effect.gen(function* () {
+    for (let attempt = 0; ; attempt += 1) {
+      const outcome = yield* Effect.result(operation);
+      if (Result.isSuccess(outcome)) return outcome.success;
       const delayMs = delaysMs[attempt];
-      if (delayMs === undefined || !isTransientDaytonaFailure(error)) throw error;
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, delayMs));
+      if (delayMs === undefined || !isTransientDaytonaFailure(outcome.failure.cause)) return yield* outcome.failure;
+      yield* Effect.sleep(delayMs);
     }
-  }
-}
+  });
 
-function shellQuote(value: string): string {
-  if (value.includes("\0")) throw new Error("sandbox command arguments must not contain NUL bytes");
+/** A command could not be built, timed out, ran without an exit code, or lost its session. */
+export class SandboxExecError extends Data.TaggedError("SandboxExecError")<{ readonly message: string; readonly cause?: unknown }> {}
+/** The Daytona provider is not configured (no API key) or its SDK lacks a call this code needs. */
+export class DaytonaProviderError extends Data.TaggedError("DaytonaProviderError")<{ readonly message: string }> {}
+/** A fake sandbox was used after delete or while stopped, or a fake file is missing. */
+export class FakeSandboxError extends Data.TaggedError("FakeSandboxError")<{ readonly message: string }> {}
+
+function quote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 function shellCommand(
   command: string[],
   opts: { cwd?: string; env?: Record<string, string> },
-): string {
-  if (!command.length) throw new Error("sandbox exec requires a non-empty command");
-  const env = Object.entries(opts.env ?? {}).map(([key, value]) => shellQuote(`${key}=${value}`));
-  const invocation = [env.length ? "env" : "", ...env, ...command.map(shellQuote)].filter(Boolean).join(" ");
-  return opts.cwd ? `cd ${shellQuote(opts.cwd)} && ${invocation}` : invocation;
+): Effect.Effect<string, SandboxExecError> {
+  if (!command.length) return Effect.fail(new SandboxExecError({ message: "sandbox exec requires a non-empty command" }));
+  const env = Object.entries(opts.env ?? {}).map(([key, value]) => `${key}=${value}`);
+  if ([...env, ...command, opts.cwd ?? ""].some((value) => value.includes("\0"))) {
+    return Effect.fail(new SandboxExecError({ message: "sandbox command arguments must not contain NUL bytes" }));
+  }
+  const invocation = [env.length ? "env" : "", ...env.map(quote), ...command.map(quote)].filter(Boolean).join(" ");
+  return Effect.succeed(opts.cwd ? `cd ${quote(opts.cwd)} && ${invocation}` : invocation);
 }
 
 /** Sandbox path a command claims (atomically, with `mkdir`) before it runs (see `isolatedShellCommand`). */
@@ -179,9 +196,11 @@ function isolatedShellCommand(
   command: string[],
   opts: { cwd?: string; env?: Record<string, string> },
   commandId: string,
-): string {
-  const lost = `{ echo ${shellQuote(execClaimLostMarker(commandId))} >&2; exit ${EXEC_CLAIM_LOST_EXIT}; }`;
-  return `(mkdir ${shellQuote(execClaimPath(commandId))} 2>/dev/null || ${lost}; ${shellCommand(command, opts)}) </dev/null`;
+): Effect.Effect<string, SandboxExecError> {
+  const lost = `{ echo ${quote(execClaimLostMarker(commandId))} >&2; exit ${EXEC_CLAIM_LOST_EXIT}; }`;
+  return shellCommand(command, opts).pipe(
+    Effect.map((inner) => `(mkdir ${quote(execClaimPath(commandId))} 2>/dev/null || ${lost}; ${inner}) </dev/null`),
+  );
 }
 
 /** One reused Daytona session per sandbox handle (default on); "0" or "false" restores a session per command. */
@@ -190,10 +209,15 @@ export const DAYTONA_SESSION_REUSE_ENV = "ORCH_DAYTONA_SESSION_REUSE";
 const MAX_IDLE_SESSIONS = 4;
 const SESSION_MISSING = /session\b[^\n]*\b(?:not found|does not exist|expired|ended|closed)|no such session/i;
 
-function sessionReuseEnabled(): boolean {
-  const value = process.env[DAYTONA_SESSION_REUSE_ENV]?.trim().toLowerCase();
-  return value !== "0" && value !== "false" && value !== "off";
-}
+/** Session reuse from the environment, read at each command. */
+const sessionReuseFromEnv = Config.option(Config.String(DAYTONA_SESSION_REUSE_ENV)).pipe(
+  Effect.map((raw) => {
+    const value = Option.getOrUndefined(raw)?.trim().toLowerCase();
+    return value !== "0" && value !== "false" && value !== "off";
+  }),
+  // An unreadable variable leaves the default: reuse on.
+  Effect.orElseSucceed(() => true),
+);
 
 /** A reused session that is gone (sandbox restarted, session expired): the command never ran in it. */
 function isSessionMissing(error: unknown): boolean {
@@ -201,11 +225,10 @@ function isSessionMissing(error: unknown): boolean {
   return isNotFound(error) || SESSION_MISSING.test(message);
 }
 
-function timeoutSeconds(timeoutMs: number): number {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error("sandbox exec timeoutMs must be a positive finite number");
-  }
-  return Math.max(1, Math.ceil(timeoutMs / 1_000));
+function timeoutSeconds(timeoutMs: number): Effect.Effect<number, SandboxExecError> {
+  return !Number.isFinite(timeoutMs) || timeoutMs <= 0
+    ? Effect.fail(new SandboxExecError({ message: "sandbox exec timeoutMs must be a positive finite number" }))
+    : Effect.succeed(Math.max(1, Math.ceil(timeoutMs / 1_000)));
 }
 
 function isNotFound(error: unknown): boolean {
@@ -222,10 +245,12 @@ function isNotFound(error: unknown): boolean {
     || candidate.response?.status === 404;
 }
 
-async function defaultDaytonaClientFactory(config: { apiKey: string }): Promise<DaytonaClient> {
+const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+function defaultDaytonaClientFactory(config: { apiKey: string }): Promise<DaytonaClient> {
   const moduleName = "@daytonaio/sdk";
-  const sdk = await import(moduleName) as { Daytona: new (value: { apiKey: string }) => DaytonaClient };
-  return new sdk.Daytona(config);
+  return (import(moduleName) as Promise<{ Daytona: new (value: { apiKey: string }) => DaytonaClient }>)
+    .then((sdk) => new sdk.Daytona(config));
 }
 
 class DaytonaSandboxHandle implements SandboxHandle {
@@ -236,152 +261,167 @@ class DaytonaSandboxHandle implements SandboxHandle {
   constructor(
     private readonly sandbox: DaytonaSandbox,
     private readonly retryDelaysMs: readonly number[] = DEFAULT_TRANSIENT_RETRY_DELAYS_MS,
+    private readonly sessionReuse: Effect.Effect<boolean> = sessionReuseFromEnv,
   ) {
     this.sandboxId = sandbox.id;
   }
 
-  private retry<T>(operation: () => Promise<T>): Promise<T> {
-    return retryTransient(this.retryDelaysMs, operation);
+  private retry<T>(operation: () => Promise<T>): Effect.Effect<T, Rejected> {
+    return retryTransient(this.retryDelaysMs, fromPromise(operation));
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
     // A stopped sandbox loses its sessions.
     this.idleSessions = [];
-    await this.sandbox.stop(60);
+    return runPromise(fromPromise(() => this.sandbox.stop(60)));
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
     this.idleSessions = [];
-    await this.sandbox.start(60);
+    return runPromise(fromPromise(() => this.sandbox.start(60)));
   }
 
-  private async takeSession(): Promise<{ id: string; reused: boolean }> {
-    const idle = this.idleSessions.pop();
-    if (idle) return { id: idle, reused: true };
-    const id = `orch-exec-${randomUUID()}`;
-    await this.retry(() => this.sandbox.process.createSession(id));
-    return { id, reused: false };
+  private takeSession(): Effect.Effect<{ id: string; reused: boolean }, Rejected> {
+    return Effect.suspend((): Effect.Effect<{ id: string; reused: boolean }, Rejected> => {
+      const idle = this.idleSessions.pop();
+      if (idle) return Effect.succeed({ id: idle, reused: true });
+      const id = `orch-exec-${randomUUID()}`;
+      return this.retry(() => this.sandbox.process.createSession(id)).pipe(Effect.as({ id, reused: false }));
+    });
   }
 
-  private releaseSession(sessionId: string): void {
-    if (this.idleSessions.length < MAX_IDLE_SESSIONS) this.idleSessions.push(sessionId);
-    else this.discardSession(sessionId);
+  private releaseSession(sessionId: string): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.idleSessions.length >= MAX_IDLE_SESSIONS) return this.discardSession(sessionId);
+      this.idleSessions.push(sessionId);
+      return Effect.void;
+    });
   }
 
   /** Best effort and not awaited: a session that failed or timed out may still be running its command. */
-  private discardSession(sessionId: string): void {
-    void this.retry(() => this.sandbox.process.deleteSession(sessionId)).catch(() => undefined);
+  private discardSession(sessionId: string): Effect.Effect<void> {
+    return Effect.forkDetach(this.retry(() => this.sandbox.process.deleteSession(sessionId)).pipe(Effect.ignore)).pipe(Effect.asVoid);
   }
 
-  async exec(
+  exec(
     command: string[],
     opts: { cwd?: string; env?: Record<string, string>; timeoutMs: number },
   ): Promise<SandboxExecResult> {
-    if (!sessionReuseEnabled()) return this.execInFreshSession(command, opts);
-    const commandId = randomUUID();
-    const request = { command: isolatedShellCommand(command, opts, commandId), runAsync: false as const, suppressInputEcho: true as const };
-    for (let attempt = 0; ; attempt += 1) {
-      const session = await this.takeSession();
-      let result: DaytonaExecResponse;
-      try {
-        result = await this.sandbox.process.executeSessionCommand(session.id, request, timeoutSeconds(opts.timeoutMs));
-      } catch (error) {
-        this.discardSession(session.id);
-        // Only a reused session that vanished is retried (once, on a fresh session), with the
-        // same command id: the id claim lets at most one delivery run, even if the original was
-        // accepted and starts late. Any other failure may have run it, so it is not re-run.
-        if (session.reused && attempt === 0 && isSessionMissing(error)) continue;
-        if (attempt > 0) throw new Error(`Daytona sandbox ${this.sandboxId}: the command's session ended and its replay failed; it may have run once: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-        throw error;
+    return runPromise(Effect.gen({ self: this }, function* () {
+      if (!(yield* this.sessionReuse)) return yield* this.execInFreshSession(command, opts);
+      const commandId = randomUUID();
+      const request = { command: yield* isolatedShellCommand(command, opts, commandId), runAsync: false as const, suppressInputEcho: true as const };
+      const seconds = yield* timeoutSeconds(opts.timeoutMs);
+      for (let attempt = 0; ; attempt += 1) {
+        const session = yield* this.takeSession();
+        const executed = yield* fromPromise(() => this.sandbox.process.executeSessionCommand(session.id, request, seconds)).pipe(Effect.result);
+        if (Result.isFailure(executed)) {
+          const error = executed.failure.cause;
+          yield* this.discardSession(session.id);
+          // Only a reused session that vanished is retried (once, on a fresh session), with the
+          // same command id: the id claim lets at most one delivery run, even if the original was
+          // accepted and starts late. Any other failure may have run it, so it is not re-run.
+          if (session.reused && attempt === 0 && isSessionMissing(error)) continue;
+          if (attempt > 0) {
+            return yield* new SandboxExecError({
+              message: `Daytona sandbox ${this.sandboxId}: the command's session ended and its replay failed; it may have run once: ${describe(error)}`,
+              cause: error,
+            });
+          }
+          return yield* executed.failure;
+        }
+        const result = executed.success;
+        if (attempt > 0 && result.exitCode === EXEC_CLAIM_LOST_EXIT && (result.stderr ?? "").includes(execClaimLostMarker(commandId))) {
+          // The original delivery claimed the id: it ran (or is running) in the closed session, result unknown.
+          yield* this.releaseSession(session.id);
+          return yield* new SandboxExecError({ message: `Daytona sandbox ${this.sandboxId}: the session ended after the command started; not re-run (it may have completed)` });
+        }
+        if (typeof result.exitCode !== "number") {
+          yield* this.discardSession(session.id);
+          return yield* new SandboxExecError({ message: `Daytona sandbox ${this.sandboxId} returned no exit code` });
+        }
+        yield* this.releaseSession(session.id);
+        return {
+          exitCode: result.exitCode,
+          stdout: result.stdout ?? "",
+          stderr: result.stderr ?? "",
+        };
       }
-      if (attempt > 0 && result.exitCode === EXEC_CLAIM_LOST_EXIT && (result.stderr ?? "").includes(execClaimLostMarker(commandId))) {
-        // The original delivery claimed the id: it ran (or is running) in the closed session, result unknown.
-        this.releaseSession(session.id);
-        throw new Error(`Daytona sandbox ${this.sandboxId}: the session ended after the command started; not re-run (it may have completed)`);
-      }
-      if (typeof result.exitCode !== "number") {
-        this.discardSession(session.id);
-        throw new Error(`Daytona sandbox ${this.sandboxId} returned no exit code`);
-      }
-      this.releaseSession(session.id);
-      return {
-        exitCode: result.exitCode,
-        stdout: result.stdout ?? "",
-        stderr: result.stderr ?? "",
-      };
-    }
+    }));
   }
 
   /** One session per command (create, run, delete): `ORCH_DAYTONA_SESSION_REUSE=0`. */
-  private async execInFreshSession(
+  private execInFreshSession(
     command: string[],
     opts: { cwd?: string; env?: Record<string, string>; timeoutMs: number },
-  ): Promise<SandboxExecResult> {
-    const sessionId = `orch-exec-${randomUUID()}`;
-    await this.retry(() => this.sandbox.process.createSession(sessionId));
-    let operationFailed = true;
-    try {
-      const result = await this.sandbox.process.executeSessionCommand(
-        sessionId,
-        {
-          command: shellCommand(command, opts),
-          runAsync: false,
-          suppressInputEcho: true,
-        },
-        timeoutSeconds(opts.timeoutMs),
-      );
-      if (typeof result.exitCode !== "number") {
-        throw new Error(`Daytona sandbox ${this.sandboxId} returned no exit code`);
-      }
-      operationFailed = false;
-      return {
-        exitCode: result.exitCode,
-        stdout: result.stdout ?? "",
-        stderr: result.stderr ?? "",
-      };
-    } finally {
+  ): Effect.Effect<SandboxExecResult, SandboxExecError | Rejected> {
+    return Effect.gen({ self: this }, function* () {
+      const sessionId = `orch-exec-${randomUUID()}`;
+      yield* this.retry(() => this.sandbox.process.createSession(sessionId));
       const cleanup = this.retry(() => this.sandbox.process.deleteSession(sessionId));
-      if (operationFailed) await cleanup.catch(() => undefined);
-      else await cleanup;
+      const run = Effect.gen({ self: this }, function* () {
+        const shell = yield* shellCommand(command, opts);
+        const seconds = yield* timeoutSeconds(opts.timeoutMs);
+        const result = yield* fromPromise(() => this.sandbox.process.executeSessionCommand(
+          sessionId,
+          { command: shell, runAsync: false, suppressInputEcho: true },
+          seconds,
+        ));
+        if (typeof result.exitCode !== "number") {
+          return yield* new SandboxExecError({ message: `Daytona sandbox ${this.sandboxId} returned no exit code` });
+        }
+        return {
+          exitCode: result.exitCode,
+          stdout: result.stdout ?? "",
+          stderr: result.stderr ?? "",
+        };
+      });
+      // A failed command keeps its own error; a cleanup failure fails only a command that succeeded.
+      const executed = yield* Effect.result(run);
+      if (Result.isFailure(executed)) {
+        yield* Effect.ignore(cleanup);
+        return yield* Effect.fail(executed.failure);
+      }
+      yield* cleanup;
+      return executed.success;
+    });
+  }
+
+  uploadFile(localPath: string, remotePath: string): Promise<void> {
+    return runPromise(this.retry(() => this.sandbox.fs.uploadFile(localPath, remotePath)));
+  }
+
+  downloadFile(remotePath: string, localPath: string): Promise<void> {
+    return runPromise(this.retry(() => this.sandbox.fs.downloadFile(remotePath, localPath)));
+  }
+
+  readFile(remotePath: string): Promise<string> {
+    return runPromise(this.retry(() => this.sandbox.fs.downloadFile(remotePath)).pipe(Effect.map((content) => content.toString("utf8"))));
+  }
+
+  writeFile(remotePath: string, content: string): Promise<void> {
+    return runPromise(this.retry(() => this.sandbox.fs.uploadFile(Buffer.from(content, "utf8"), remotePath)));
+  }
+}
+
+function handle(sandbox: DaytonaSandbox, retryDelaysMs: readonly number[], sessionReuse: Effect.Effect<boolean>): SandboxHandle {
+  return new DaytonaSandboxHandle(sandbox, retryDelaysMs, sessionReuse);
+}
+
+/** The Daytona list response, as an async iterable, an array, or a page of `items` or `sandboxes`. */
+const collectSandboxes = (value: unknown): Effect.Effect<DaytonaSandbox[], DaytonaProviderError | Rejected> =>
+  fromPromise(() => value).pipe(Effect.flatMap((resolved): Effect.Effect<DaytonaSandbox[], DaytonaProviderError | Rejected> => {
+    if (resolved && typeof resolved === "object" && Symbol.asyncIterator in resolved) {
+      return fromPromise(() => Array.fromAsync(resolved as AsyncIterable<DaytonaSandbox>));
     }
-  }
-
-  async uploadFile(localPath: string, remotePath: string): Promise<void> {
-    await this.retry(() => this.sandbox.fs.uploadFile(localPath, remotePath));
-  }
-
-  async downloadFile(remotePath: string, localPath: string): Promise<void> {
-    await this.retry(() => this.sandbox.fs.downloadFile(remotePath, localPath));
-  }
-
-  async readFile(remotePath: string): Promise<string> {
-    return (await this.retry(() => this.sandbox.fs.downloadFile(remotePath))).toString("utf8");
-  }
-
-  async writeFile(remotePath: string, content: string): Promise<void> {
-    await this.retry(() => this.sandbox.fs.uploadFile(Buffer.from(content, "utf8"), remotePath));
-  }
-}
-
-function handle(sandbox: DaytonaSandbox, retryDelaysMs?: readonly number[]): SandboxHandle {
-  return new DaytonaSandboxHandle(sandbox, retryDelaysMs);
-}
-
-async function collectSandboxes(value: unknown): Promise<DaytonaSandbox[]> {
-  const resolved = await value;
-  if (resolved && typeof resolved === "object" && Symbol.asyncIterator in resolved) {
-    const sandboxes: DaytonaSandbox[] = [];
-    for await (const sandbox of resolved as AsyncIterable<DaytonaSandbox>) sandboxes.push(sandbox);
-    return sandboxes;
-  }
-  if (Array.isArray(resolved)) return resolved as DaytonaSandbox[];
-  if (resolved && typeof resolved === "object") {
-    const record = resolved as { items?: unknown; sandboxes?: unknown };
-    const items = record.items ?? record.sandboxes;
-    if (Array.isArray(items)) return items as DaytonaSandbox[];
-  }
-  throw new Error("Daytona list returned an unsupported response");
-}
+    if (Array.isArray(resolved)) return Effect.succeed(resolved as DaytonaSandbox[]);
+    if (resolved && typeof resolved === "object") {
+      const record = resolved as { items?: unknown; sandboxes?: unknown };
+      const items = record.items ?? record.sandboxes;
+      if (Array.isArray(items)) return Effect.succeed(items as DaytonaSandbox[]);
+    }
+    return Effect.fail(new DaytonaProviderError({ message: "Daytona list returned an unsupported response" }));
+  }));
 
 /** Label carrying one logical create's id on every attempt (provenance; see `DaytonaSandboxProvider.create`). */
 export const SANDBOX_CREATE_REQUEST_LABEL = "orch_create_request";
@@ -390,107 +430,116 @@ export const SANDBOX_CREATE_ATTEMPT_LABEL = "orch_create_attempt";
 
 export class DaytonaSandboxProvider implements SandboxProvider {
   private readonly clientFactory: DaytonaClientFactory;
-  private readonly readApiKey: () => string | undefined;
+  private readonly readApiKey: Effect.Effect<string | undefined, Config.ConfigError | Rejected>;
   private readonly retryDelaysMs: readonly number[];
   private readonly createAdmission: SandboxCreateAdmission | null;
-  private clientPromise?: Promise<DaytonaClient>;
+  private readonly sessionReuse: Effect.Effect<boolean>;
+  private clientPromise: Promise<DaytonaClient> | undefined;
 
   constructor(options: DaytonaSandboxProviderOptions = {}) {
     this.clientFactory = options.clientFactory ?? defaultDaytonaClientFactory;
-    this.readApiKey = options.readApiKey ?? (() => process.env.DAYTONA_API_KEY);
+    const readApiKey = options.readApiKey;
+    this.readApiKey = readApiKey
+      ? fromSync(readApiKey)
+      : Config.option(Config.String("DAYTONA_API_KEY")).pipe(Effect.map(Option.getOrUndefined));
     this.retryDelaysMs = options.transientRetryDelaysMs ?? DEFAULT_TRANSIENT_RETRY_DELAYS_MS;
+    this.sessionReuse = options.sessionReuse === undefined ? sessionReuseFromEnv : Effect.succeed(options.sessionReuse);
     this.createAdmission = options.createAdmission === undefined ? sharedSandboxCreateAdmission() : options.createAdmission;
     // Creates blocked behind held allocations ask the most recent provider to confirm them gone.
     this.createAdmission?.setHoldReconciler(() => this.reconcileHeldAllocations());
   }
 
-  private client(): Promise<DaytonaClient> {
-    if (this.clientPromise) return this.clientPromise;
-    const apiKey = this.readApiKey()?.trim();
-    if (!apiKey) {
-      throw new Error("DAYTONA_API_KEY is required to use DaytonaSandboxProvider");
-    }
-    this.clientPromise = Promise.resolve(this.clientFactory({ apiKey }));
-    return this.clientPromise;
+  private client(): Effect.Effect<DaytonaClient, DaytonaProviderError | Config.ConfigError | Rejected> {
+    return Effect.gen({ self: this }, function* () {
+      const cached = this.clientPromise;
+      if (cached) return yield* fromPromise(() => cached);
+      const apiKey = (yield* this.readApiKey)?.trim();
+      if (!apiKey) {
+        return yield* new DaytonaProviderError({ message: "DAYTONA_API_KEY is required to use DaytonaSandboxProvider" });
+      }
+      // Every later call shares this one client; a factory throw rejects it.
+      const created = Promise.resolve(apiKey).then((key) => this.clientFactory({ apiKey: key }));
+      this.clientPromise = created;
+      return yield* fromPromise(() => created);
+    });
   }
 
-  async create(params: SandboxCreateParams): Promise<SandboxHandle> {
-    const client = await this.client();
-    // The SDK allocates the sandbox before its proxy lookup and start wait, so
-    // a refusal (429) or startup failure can arrive after an allocation. Every
-    // allocation attempt carries its own immutable `orch_create_attempt` label
-    // (beside the create's `orch_create_request`), and a failed attempt's
-    // cleanup and quota hold are keyed by that attempt label alone: whoever
-    // cleans up late (a stalled reconciler) can only ever delete that failed
-    // attempt's sandbox, never a later attempt that succeeded.
-    const requestId = randomUUID();
-    /** Failed attempts whose allocations are not yet confirmed deleted. */
-    const failedAttempts = new Set<string>();
-    // Only ephemeral (build) sandboxes retry creation on a transient error: a duplicate left by a
-    // lost response stops on inactivity and deletes itself. Worker sandboxes have their own
-    // reprovision and reconciliation path.
-    const createOnce = async () => {
-      const attemptId = randomUUID();
-      try {
-        return await client.create({
+  create(params: SandboxCreateParams): Promise<SandboxHandle> {
+    return runPromise(this.createEffect(params));
+  }
+
+  private createEffect(params: SandboxCreateParams) {
+    return Effect.gen({ self: this }, function* () {
+      const client = yield* this.client();
+      // The SDK allocates the sandbox before its proxy lookup and start wait, so
+      // a refusal (429) or startup failure can arrive after an allocation. Every
+      // allocation attempt carries its own immutable `orch_create_attempt` label
+      // (beside the create's `orch_create_request`), and a failed attempt's
+      // cleanup and quota hold are keyed by that attempt label alone: whoever
+      // cleans up late (a stalled reconciler) can only ever delete that failed
+      // attempt's sandbox, never a later attempt that succeeded.
+      const requestId = randomUUID();
+      /** Failed attempts whose allocations are not yet confirmed deleted. */
+      const failedAttempts = new Set<string>();
+      // Only ephemeral (build) sandboxes retry creation on a transient error: a duplicate left by a
+      // lost response stops on inactivity and deletes itself. Worker sandboxes have their own
+      // reprovision and reconciliation path.
+      const createOnce = Effect.suspend(() => {
+        const attemptId = randomUUID();
+        return fromPromise(() => client.create({
           snapshot: params.snapshot,
           labels: { ...params.labels, [SANDBOX_CREATE_REQUEST_LABEL]: requestId, [SANDBOX_CREATE_ATTEMPT_LABEL]: attemptId },
           // Daytona API: "Cannot specify Sandbox resources when using a snapshot".
           autoStopInterval: params.ephemeral ? params.ttlMinutes : 0,
           ...(params.ephemeral ? { autoDeleteInterval: 0 } : {}),
           ttlMinutes: params.ttlMinutes,
-        }, { timeout: CREATE_START_TIMEOUT_SECONDS });
-      } catch (error) {
-        failedAttempts.add(attemptId);
-        throw error;
-      }
-    };
-    const createChecked = () => params.ephemeral ? retryTransient(this.retryDelaysMs, createOnce) : createOnce();
-    const admission = this.createAdmission;
-    // A failed attempt's allocation is deleted while the attempt still holds its admission slot.
-    // If that cleanup fails, the allocation keeps a quota slot in the shared admission (keyed by
-    // its attempt label) until a later cleanup, this create's retry or `reconcileHeldAllocations`,
-    // confirms it gone; a concurrent create never doubles up on it.
-    const confirmFailedAttemptsGone = async () => {
-      for (const attemptId of [...failedAttempts]) {
-        await this.deleteAllocations(client, { [SANDBOX_CREATE_ATTEMPT_LABEL]: attemptId });
-        failedAttempts.delete(attemptId);
-        admission?.releaseHold(attemptId);
-      }
-    };
-    const holdUnconfirmed = (cleanup: unknown, when: string) => {
-      for (const attemptId of failedAttempts) {
-        if (admission && !params.ephemeral) admission.holdAllocation(attemptId);
-        console.warn(`[sandbox] ${when}: could not confirm its allocation deleted; it keeps a quota slot until reconciliation confirms it (label ${SANDBOX_CREATE_ATTEMPT_LABEL}=${attemptId}): ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`);
-      }
-    };
-    // Earlier failed creates' holds are confirmed gone (or expired) before this one queues.
-    if (admission?.heldRequestIds().length) await this.reconcileHeldAllocations().catch(() => undefined);
-    try {
-      // Refusals (quota, rate limit) are queued and retried; ephemeral build
-      // sandboxes delete themselves and are not counted against the alive cap.
-      const sandbox = admission
-        ? (await admission.run(async () => {
-            try {
-              const created = await createChecked();
-              return { sandboxId: created.id, created };
-            } catch (error) {
-              await confirmFailedAttemptsGone().catch((cleanup: unknown) => holdUnconfirmed(cleanup, "a refused create"));
-              throw error;
-            }
-          }, {
-            track: !params.ephemeral,
-            beforeRetry: async () => { if ([...failedAttempts].some((attemptId) => admission.isHeld(attemptId))) await confirmFailedAttemptsGone(); },
-          })).created
-        : await createChecked();
-      // Transiently failed attempts an ephemeral create retried past: best effort, by their own labels.
-      if (failedAttempts.size > 0) void confirmFailedAttemptsGone().catch(() => undefined);
-      return handle(sandbox, this.retryDelaysMs);
-    } catch (error) {
-      // Nothing is returned, so nothing this request allocated may stay alive.
-      await confirmFailedAttemptsGone().catch((cleanup: unknown) => holdUnconfirmed(cleanup, "a failed create"));
-      throw error;
-    }
+        }, { timeout: CREATE_START_TIMEOUT_SECONDS })).pipe(Effect.tapError(() => Effect.sync(() => failedAttempts.add(attemptId))));
+      });
+      const createChecked = params.ephemeral ? retryTransient(this.retryDelaysMs, createOnce) : createOnce;
+      const admission = this.createAdmission;
+      // A failed attempt's allocation is deleted while the attempt still holds its admission slot.
+      // If that cleanup fails, the allocation keeps a quota slot in the shared admission (keyed by
+      // its attempt label) until a later cleanup, this create's retry or `reconcileHeldAllocations`,
+      // confirms it gone; a concurrent create never doubles up on it.
+      const confirmFailedAttemptsGone = Effect.gen({ self: this }, function* () {
+        for (const attemptId of [...failedAttempts]) {
+          yield* this.deleteAllocations(client, { [SANDBOX_CREATE_ATTEMPT_LABEL]: attemptId });
+          failedAttempts.delete(attemptId);
+          admission?.releaseHold(attemptId);
+        }
+      });
+      const confirmOrHold = (when: string) => confirmFailedAttemptsGone.pipe(Effect.catch((failure) => {
+        const cleanup = failure instanceof Rejected ? failure.cause : failure;
+        return Effect.forEach([...failedAttempts], (attemptId) => {
+          if (admission && !params.ephemeral) admission.holdAllocation(attemptId);
+          return Console.warn(`[sandbox] ${when}: could not confirm its allocation deleted; it keeps a quota slot until reconciliation confirms it (label ${SANDBOX_CREATE_ATTEMPT_LABEL}=${attemptId}): ${describe(cleanup)}`);
+        }, { discard: true });
+      }));
+      // Earlier failed creates' holds are confirmed gone (or expired) before this one queues.
+      if (admission?.heldRequestIds().length) yield* this.reconcileHeldAllocationsEffect();
+      const created = Effect.gen({ self: this }, function* () {
+        // Refusals (quota, rate limit) are queued and retried; ephemeral build
+        // sandboxes delete themselves and are not counted against the alive cap.
+        const sandbox = admission
+          ? (yield* admission.runEffect(
+              createChecked.pipe(
+                Effect.map((made) => ({ sandboxId: made.id, created: made })),
+                Effect.tapError(() => confirmOrHold("a refused create")),
+              ),
+              {
+                track: !params.ephemeral,
+                beforeRetry: Effect.suspend(() =>
+                  [...failedAttempts].some((attemptId) => admission.isHeld(attemptId)) ? confirmFailedAttemptsGone : Effect.void),
+              },
+            )).created
+          : yield* createChecked;
+        // Transiently failed attempts an ephemeral create retried past: best effort, by their own labels.
+        if (failedAttempts.size > 0) yield* Effect.forkDetach(Effect.ignore(confirmFailedAttemptsGone));
+        return handle(sandbox, this.retryDelaysMs, this.sessionReuse);
+      });
+      // Nothing is returned on a failure, so nothing this request allocated may stay alive.
+      return yield* created.pipe(Effect.tapError(() => confirmOrHold("a failed create")));
+    });
   }
 
   /**
@@ -500,113 +549,122 @@ export class DaytonaSandboxProvider implements SandboxProvider {
    * stalled run of this can never delete a later attempt that succeeded. Holds past their max age are released and reported. The run
    * loop's sandbox reconciliation and every create call this; it never throws.
    */
-  async reconcileHeldAllocations(): Promise<{ released: string[]; held: string[]; expired: string[] }> {
-    const admission = this.createAdmission;
-    const out = { released: [] as string[], held: [] as string[], expired: [] as string[] };
-    if (!admission) return out;
-    let client: DaytonaClient | null = null;
-    try {
-      client = await this.client();
-    } catch {}
-    for (const attemptId of admission.heldRequestIds()) {
-      try {
-        if (!client) throw new Error("no Daytona client");
-        await this.deleteAllocations(client, { [SANDBOX_CREATE_ATTEMPT_LABEL]: attemptId });
-        admission.releaseHold(attemptId);
-        out.released.push(attemptId);
-      } catch (error) {
-        out.held.push(attemptId);
-        console.warn(`[sandbox] held allocation ${SANDBOX_CREATE_ATTEMPT_LABEL}=${attemptId} still unconfirmed: ${error instanceof Error ? error.message : String(error)}`);
+  reconcileHeldAllocations(): Promise<{ released: string[]; held: string[]; expired: string[] }> {
+    return runPromise(this.reconcileHeldAllocationsEffect());
+  }
+
+  private reconcileHeldAllocationsEffect(): Effect.Effect<{ released: string[]; held: string[]; expired: string[] }> {
+    return Effect.gen({ self: this }, function* () {
+      const admission = this.createAdmission;
+      const out = { released: [] as string[], held: [] as string[], expired: [] as string[] };
+      if (!admission) return out;
+      const client = yield* Effect.result(this.client());
+      for (const attemptId of admission.heldRequestIds()) {
+        const deletion = Result.isSuccess(client)
+          ? this.deleteAllocations(client.success, { [SANDBOX_CREATE_ATTEMPT_LABEL]: attemptId })
+          : Effect.fail(new DaytonaProviderError({ message: "no Daytona client" }));
+        const deleted = yield* Effect.result(deletion);
+        if (Result.isSuccess(deleted)) {
+          admission.releaseHold(attemptId);
+          out.released.push(attemptId);
+        } else {
+          out.held.push(attemptId);
+          const failure = deleted.failure;
+          yield* Console.warn(`[sandbox] held allocation ${SANDBOX_CREATE_ATTEMPT_LABEL}=${attemptId} still unconfirmed: ${describe(failure instanceof Rejected ? failure.cause : failure)}`);
+        }
       }
-    }
-    out.expired = admission.expireHolds();
-    out.held = out.held.filter((attemptId) => !out.expired.includes(attemptId));
-    return out;
+      out.expired = admission.expireHolds();
+      out.held = out.held.filter((attemptId) => !out.expired.includes(attemptId));
+      return out;
+    });
   }
 
   /** Deletes every sandbox carrying `attemptLabels` (the allocation of one failed attempt). */
-  private async deleteAllocations(client: DaytonaClient, attemptLabels: Record<string, string>): Promise<void> {
-    const allocated = await collectSandboxes(client.list({ labels: { ...attemptLabels } }));
-    for (const sandbox of allocated) {
-      console.warn(`[sandbox] deleting ${sandbox.id}: allocated by a create that was refused or failed after allocation`);
-      if (sandbox.delete) await sandbox.delete(60, true);
-      else if (client.delete) await client.delete(sandbox, 60, true);
-      else throw new Error("Daytona SDK does not expose sandbox deletion");
-    }
+  private deleteAllocations(client: DaytonaClient, attemptLabels: Record<string, string>): Effect.Effect<void, DaytonaProviderError | Rejected> {
+    return Effect.gen(function* () {
+      const allocated = yield* collectSandboxes(client.list({ labels: { ...attemptLabels } }));
+      for (const sandbox of allocated) {
+        yield* Console.warn(`[sandbox] deleting ${sandbox.id}: allocated by a create that was refused or failed after allocation`);
+        yield* deleteSandboxVia(client, sandbox);
+      }
+    });
   }
 
-  async get(sandboxId: string): Promise<SandboxHandle | null> {
-    try {
-      const client = await this.client();
-      return handle(await retryTransient(this.retryDelaysMs, () => client.get(sandboxId)), this.retryDelaysMs);
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
+  get(sandboxId: string): Promise<SandboxHandle | null> {
+    return runPromise(this.client().pipe(
+      Effect.flatMap((client) => retryTransient(this.retryDelaysMs, fromPromise(() => client.get(sandboxId)))),
+      Effect.map((sandbox): SandboxHandle | null => handle(sandbox, this.retryDelaysMs, this.sessionReuse)),
+      Effect.catchTag("Rejected", (error) => isNotFound(error.cause) ? Effect.succeed(null) : Effect.fail(error)),
+    ));
   }
 
-  async listByLabels(
+  listByLabels(
     labels: Record<string, string>,
   ): Promise<Array<{ sandboxId: string; labels: Record<string, string> }>> {
-    const sandboxes = await collectSandboxes((await this.client()).list({ labels: { ...labels } }));
-    return sandboxes.map((sandbox) => ({
-      sandboxId: sandbox.id,
-      labels: { ...(sandbox.labels ?? {}) },
-    }));
+    return runPromise(this.client().pipe(
+      Effect.flatMap((client) => collectSandboxes(client.list({ labels: { ...labels } }))),
+      Effect.map((sandboxes) => sandboxes.map((sandbox) => ({
+        sandboxId: sandbox.id,
+        labels: { ...(sandbox.labels ?? {}) },
+      }))),
+    ));
   }
 
-  async delete(sandboxId: string, _reason: SandboxDeleteReason): Promise<void> {
-    let sandbox: DaytonaSandbox;
-    try {
-      sandbox = await (await this.client()).get(sandboxId);
-    } catch (error) {
-      if (isNotFound(error)) {
+  delete(sandboxId: string, _reason: SandboxDeleteReason): Promise<void> {
+    return runPromise(Effect.gen({ self: this }, function* () {
+      const client = yield* this.client();
+      const found = yield* fromPromise(() => client.get(sandboxId)).pipe(Effect.result);
+      if (Result.isFailure(found)) {
+        if (!isNotFound(found.failure.cause)) return yield* found.failure;
         this.createAdmission?.deleted(sandboxId);
         return;
       }
-      throw error;
-    }
-    if (sandbox.delete) await sandbox.delete(60, true);
-    else {
-      const client = await this.client();
-      if (!client.delete) throw new Error("Daytona SDK does not expose sandbox deletion");
-      await client.delete(sandbox, 60, true);
-    }
-    this.createAdmission?.deleted(sandboxId);
+      yield* deleteSandboxVia(client, found.success);
+      this.createAdmission?.deleted(sandboxId);
+    }));
   }
 }
 
-export interface FakeSandboxExecCall {
-  sandboxId: string;
-  command: string[];
-  opts: { cwd?: string; env?: Record<string, string>; timeoutMs: number };
-}
+/** Deletes one SDK sandbox, through the sandbox object or the client, whichever the SDK version has. */
+const deleteSandboxVia = (client: DaytonaClient, sandbox: DaytonaSandbox): Effect.Effect<void, DaytonaProviderError | Rejected> => {
+  const viaSandbox = sandbox.delete?.bind(sandbox);
+  if (viaSandbox) return fromPromise(() => viaSandbox(60, true));
+  const viaClient = client.delete?.bind(client);
+  if (viaClient) return fromPromise(() => viaClient(sandbox, 60, true));
+  return Effect.fail(new DaytonaProviderError({ message: "Daytona SDK does not expose sandbox deletion" }));
+};
 
-export interface FakeSandboxRecord {
-  sandboxId: string;
-  labels: Record<string, string>;
-  params: SandboxCreateParams;
-}
+export const FakeSandboxExecCall = Schema.Struct({
+  sandboxId: Schema.mutableKey(Schema.String),
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  opts: Schema.mutableKey(Schema.Struct({ cwd: Schema.mutableKey(Schema.optionalKey(Schema.String)), env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String)))), timeoutMs: Schema.mutableKey(Schema.Number) }))
+})
+export type FakeSandboxExecCall = typeof FakeSandboxExecCall.Type
 
-export type FakeSandboxRuntimeState = "started" | "stopped";
+export const FakeSandboxRecord = Schema.Struct({
+  sandboxId: Schema.mutableKey(Schema.String),
+  labels: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  params: Schema.mutableKey(SandboxCreateParams)
+})
+export type FakeSandboxRecord = typeof FakeSandboxRecord.Type
 
-export type FakeSandboxOperation =
-  | "stop"
-  | "start"
-  | "exec"
-  | "uploadFile"
-  | "downloadFile"
-  | "readFile"
-  | "writeFile";
+export const FakeSandboxRuntimeState = Schema.Literals(["started", "stopped"])
+export type FakeSandboxRuntimeState = typeof FakeSandboxRuntimeState.Type
 
-export interface FakeSandboxOperationCall {
-  sandboxId: string;
-  operation: FakeSandboxOperation;
-}
+export const FakeSandboxOperation = Schema.Literals(["stop", "start", "exec", "uploadFile", "downloadFile", "readFile", "writeFile"])
+export type FakeSandboxOperation = typeof FakeSandboxOperation.Type
 
-export interface FakeSandboxDeletion extends FakeSandboxRecord {
-  reason: SandboxDeleteReason;
-}
+export const FakeSandboxOperationCall = Schema.Struct({
+  sandboxId: Schema.mutableKey(Schema.String),
+  operation: Schema.mutableKey(FakeSandboxOperation)
+})
+export type FakeSandboxOperationCall = typeof FakeSandboxOperationCall.Type
+
+export const FakeSandboxDeletion = Schema.Struct({
+  ...FakeSandboxRecord.fields,
+  reason: Schema.mutableKey(SandboxDeleteReason)
+})
+export type FakeSandboxDeletion = typeof FakeSandboxDeletion.Type
 
 type FakeExecScript =
   | SandboxExecResult
@@ -665,7 +723,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     return state && !state.deleted ? state.state : null;
   }
 
-  async create(params: SandboxCreateParams): Promise<SandboxHandle> {
+  create(params: SandboxCreateParams): Promise<SandboxHandle> {
     const sandboxId = `sandbox-${this.nextSandboxId++}`;
     const saved = cloneCreateParams(params);
     const state: FakeSandboxState = {
@@ -678,26 +736,26 @@ export class FakeSandboxProvider implements SandboxProvider {
     };
     this.sandboxes.set(sandboxId, state);
     this.createdSandboxes.push({ sandboxId, labels: { ...state.labels }, params: cloneCreateParams(saved) });
-    return this.fakeHandle(state);
+    return Promise.resolve(this.fakeHandle(state));
   }
 
-  async get(sandboxId: string): Promise<SandboxHandle | null> {
+  get(sandboxId: string): Promise<SandboxHandle | null> {
     const state = this.sandboxes.get(sandboxId);
-    return state && !state.deleted ? this.fakeHandle(state) : null;
+    return Promise.resolve(state && !state.deleted ? this.fakeHandle(state) : null);
   }
 
-  async listByLabels(
+  listByLabels(
     labels: Record<string, string>,
   ): Promise<Array<{ sandboxId: string; labels: Record<string, string> }>> {
-    return [...this.sandboxes.values()]
+    return Promise.resolve([...this.sandboxes.values()]
       .filter((sandbox) => !sandbox.deleted)
       .filter((sandbox) => Object.entries(labels).every(([key, value]) => sandbox.labels[key] === value))
-      .map((sandbox) => ({ sandboxId: sandbox.sandboxId, labels: { ...sandbox.labels } }));
+      .map((sandbox) => ({ sandboxId: sandbox.sandboxId, labels: { ...sandbox.labels } })));
   }
 
-  async delete(sandboxId: string, reason: SandboxDeleteReason): Promise<void> {
+  delete(sandboxId: string, reason: SandboxDeleteReason): Promise<void> {
     const state = this.sandboxes.get(sandboxId);
-    if (!state || state.deleted) return;
+    if (!state || state.deleted) return Promise.resolve();
     state.deleted = true;
     this.deletedSandboxes.push({
       sandboxId,
@@ -705,84 +763,87 @@ export class FakeSandboxProvider implements SandboxProvider {
       params: cloneCreateParams(state.params),
       reason,
     });
+    return Promise.resolve();
   }
 
-  private assertLive(state: FakeSandboxState): void {
-    if (state.deleted) throw new Error(`sandbox ${state.sandboxId} is deleted`);
+  private assertLive(state: FakeSandboxState): Effect.Effect<void, FakeSandboxError> {
+    return Effect.suspend(() => state.deleted
+      ? Effect.fail(new FakeSandboxError({ message: `sandbox ${state.sandboxId} is deleted` }))
+      : Effect.void);
   }
 
-  private assertStarted(state: FakeSandboxState): void {
-    this.assertLive(state);
-    if (state.state === "stopped") {
-      throw new Error(`sandbox ${state.sandboxId} is stopped`);
-    }
+  private assertStarted(state: FakeSandboxState): Effect.Effect<void, FakeSandboxError> {
+    return this.assertLive(state).pipe(Effect.andThen(Effect.suspend(() => state.state === "stopped"
+      ? Effect.fail(new FakeSandboxError({ message: `sandbox ${state.sandboxId} is stopped` }))
+      : Effect.void)));
   }
 
-  private async runTransitionScript(script: FakeTransitionScript | undefined): Promise<void> {
-    if (!script) return;
-    if (script instanceof Error) throw script;
-    await script();
+  /** A scripted Error stands for the provider rejecting the call, and reaches the caller unchanged. */
+  private runTransitionScript(script: FakeTransitionScript | undefined): Effect.Effect<void, Rejected> {
+    if (!script) return Effect.void;
+    if (script instanceof Error) return Effect.fail(new Rejected({ cause: script }));
+    return fromPromise(script);
+  }
+
+  private file(state: FakeSandboxState, remotePath: string): Effect.Effect<Buffer, FakeSandboxError> {
+    return Effect.suspend(() => {
+      const content = state.files.get(remotePath);
+      return content ? Effect.succeed(content) : Effect.fail(new FakeSandboxError({ message: `sandbox file not found: ${remotePath}` }));
+    });
   }
 
   private fakeHandle(state: FakeSandboxState): SandboxHandle {
+    const provider = this;
+    const transition = (operation: "stop" | "start", scripts: FakeTransitionScript[], calls: Array<{ sandboxId: string }>, next: FakeSandboxRuntimeState) =>
+      runPromise(Effect.gen(function* () {
+        yield* provider.assertLive(state);
+        calls.push({ sandboxId: state.sandboxId });
+        provider.operationCalls.push({ sandboxId: state.sandboxId, operation });
+        yield* provider.runTransitionScript(scripts.shift());
+        yield* provider.assertLive(state);
+        state.state = next;
+      }));
     return {
       sandboxId: state.sandboxId,
-      stop: async () => {
-        this.assertLive(state);
-        this.stopCalls.push({ sandboxId: state.sandboxId });
-        this.operationCalls.push({ sandboxId: state.sandboxId, operation: "stop" });
-        await this.runTransitionScript(this.stopScripts.shift());
-        this.assertLive(state);
-        state.state = "stopped";
-      },
-      start: async () => {
-        this.assertLive(state);
-        this.startCalls.push({ sandboxId: state.sandboxId });
-        this.operationCalls.push({ sandboxId: state.sandboxId, operation: "start" });
-        await this.runTransitionScript(this.startScripts.shift());
-        this.assertLive(state);
-        state.state = "started";
-      },
-      exec: async (command, opts) => {
-        this.assertStarted(state);
-        this.operationCalls.push({ sandboxId: state.sandboxId, operation: "exec" });
+      stop: () => transition("stop", this.stopScripts, this.stopCalls, "stopped"),
+      start: () => transition("start", this.startScripts, this.startCalls, "started"),
+      exec: (command, opts) => runPromise(Effect.gen(function* () {
+        yield* provider.assertStarted(state);
+        provider.operationCalls.push({ sandboxId: state.sandboxId, operation: "exec" });
         const call: FakeSandboxExecCall = {
           sandboxId: state.sandboxId,
           command: [...command],
-          opts: { ...opts, env: opts.env ? { ...opts.env } : undefined },
+          opts: { ...opts, ...(opts.env ? { env: { ...opts.env } } : {}) },
         };
-        this.execCalls.push(call);
-        const script = this.execScripts.shift() ?? { exitCode: 0, stdout: "", stderr: "" };
-        if (script instanceof Error) throw script;
-        const result = typeof script === "function" ? await script(call) : script;
+        provider.execCalls.push(call);
+        const script = provider.execScripts.shift() ?? { exitCode: 0, stdout: "", stderr: "" };
+        if (script instanceof Error) return yield* new Rejected({ cause: script });
+        const result = typeof script === "function" ? yield* fromPromise(() => script(call)) : script;
         return { ...result };
-      },
-      uploadFile: async (localPath, remotePath) => {
-        this.assertStarted(state);
-        this.operationCalls.push({ sandboxId: state.sandboxId, operation: "uploadFile" });
-        this.uploadCalls.push({ sandboxId: state.sandboxId, localPath, remotePath });
-        state.files.set(remotePath, await readFile(localPath));
-      },
-      downloadFile: async (remotePath, localPath) => {
-        this.assertStarted(state);
-        this.operationCalls.push({ sandboxId: state.sandboxId, operation: "downloadFile" });
-        this.downloadCalls.push({ sandboxId: state.sandboxId, remotePath, localPath });
-        const content = state.files.get(remotePath);
-        if (!content) throw new Error(`sandbox file not found: ${remotePath}`);
-        await writeFile(localPath, content);
-      },
-      readFile: async (remotePath) => {
-        this.assertStarted(state);
-        this.operationCalls.push({ sandboxId: state.sandboxId, operation: "readFile" });
-        const content = state.files.get(remotePath);
-        if (!content) throw new Error(`sandbox file not found: ${remotePath}`);
-        return content.toString("utf8");
-      },
-      writeFile: async (remotePath, content) => {
-        this.assertStarted(state);
-        this.operationCalls.push({ sandboxId: state.sandboxId, operation: "writeFile" });
+      })),
+      uploadFile: (localPath, remotePath) => runPromise(Effect.gen(function* () {
+        yield* provider.assertStarted(state);
+        provider.operationCalls.push({ sandboxId: state.sandboxId, operation: "uploadFile" });
+        provider.uploadCalls.push({ sandboxId: state.sandboxId, localPath, remotePath });
+        state.files.set(remotePath, yield* fromPromise(() => readFile(localPath)));
+      })),
+      downloadFile: (remotePath, localPath) => runPromise(Effect.gen(function* () {
+        yield* provider.assertStarted(state);
+        provider.operationCalls.push({ sandboxId: state.sandboxId, operation: "downloadFile" });
+        provider.downloadCalls.push({ sandboxId: state.sandboxId, remotePath, localPath });
+        const content = yield* provider.file(state, remotePath);
+        yield* fromPromise(() => writeFile(localPath, content));
+      })),
+      readFile: (remotePath) => runPromise(Effect.gen(function* () {
+        yield* provider.assertStarted(state);
+        provider.operationCalls.push({ sandboxId: state.sandboxId, operation: "readFile" });
+        return (yield* provider.file(state, remotePath)).toString("utf8");
+      })),
+      writeFile: (remotePath, content) => runPromise(Effect.gen(function* () {
+        yield* provider.assertStarted(state);
+        provider.operationCalls.push({ sandboxId: state.sandboxId, operation: "writeFile" });
         state.files.set(remotePath, Buffer.from(content, "utf8"));
-      },
+      })),
     };
   }
 }

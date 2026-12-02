@@ -1,5 +1,6 @@
 import type { JsonObject } from "@server/core/harness-state/events.js";
 import type { StateStore } from "@server/core/orchestrator-state";
+import { Schema } from "effect"
 
 export const JOB_KINDS = [
   "worker",
@@ -14,8 +15,10 @@ export type JobKind = (typeof JOB_KINDS)[number];
 export const JOB_STATUSES = ["queued", "claimed", "running", "waiting", "succeeded", "failed", "cancelled"] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
-export type JobExecutionClass = "local" | "sandbox";
-export type JobActor = "operator" | "runner";
+export const JobExecutionClass = Schema.Literals(["local", "sandbox"])
+export type JobExecutionClass = typeof JobExecutionClass.Type
+export const JobActor = Schema.Literals(["operator", "runner"])
+export type JobActor = typeof JobActor.Type
 
 export interface JobRecord {
   jobId: string; kind: JobKind; dedupeKey: string; gameId: string; runId: string | null;
@@ -33,11 +36,20 @@ export interface JobResult { resultRef?: string | null; detail?: JsonObject; }
 
 /** Durable, JSON-serializable executor handle (persisted on the job row payload as task_handle). */
 export interface TaskHandle extends JsonObject { executorId: string; handleId: string; }
-export interface TaskStatus { state: "running" | "exited"; }
-export interface TaskOutcome {
-  exitCode: number | null; signal: string | null; stdout: string; stderr: string;
-  timedOut: boolean; startedAt: string; endedAt: string;
-}
+export const TaskStatus = Schema.Struct({
+  state: Schema.mutableKey(Schema.Literals(["running", "exited"]))
+})
+export type TaskStatus = typeof TaskStatus.Type
+export const TaskOutcome = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  signal: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String),
+  timedOut: Schema.mutableKey(Schema.Boolean),
+  startedAt: Schema.mutableKey(Schema.String),
+  endedAt: Schema.mutableKey(Schema.String)
+})
+export type TaskOutcome = typeof TaskOutcome.Type
 export interface TaskSpec {
   jobId: string; kind: JobKind; executionClass: JobExecutionClass;
   command: string[]; env: Record<string, string>; cwd: string; timeoutMs: number | null;

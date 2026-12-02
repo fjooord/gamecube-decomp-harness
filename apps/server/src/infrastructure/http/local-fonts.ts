@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { Schema } from "effect"
 
-type LocalFont = {
-  file: string;
-};
+const LocalFont = Schema.Struct({
+  file: Schema.mutableKey(Schema.String)
+})
+type LocalFont = typeof LocalFont.Type
 
 const tx02RoutePrefix = "/api/local-fonts/tx-02/";
 

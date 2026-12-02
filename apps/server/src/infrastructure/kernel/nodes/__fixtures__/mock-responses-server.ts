@@ -3,29 +3,29 @@
 // the request body sets `stream: true` (the codex-lb /backend-api/ route).
 // Every request is recorded so a test can check what was actually sent.
 
-export type MockResponsesReply =
-  | {
-      kind: "output";
-      /** The assistant's output text. */
-      text: string;
-      /** Served model id; defaults to the requested model. */
-      model?: string;
-      usage?: { input_tokens: number; output_tokens: number; reasoning_tokens?: number; cached_tokens?: number };
-      /** Copied into the response's `metadata.echo`, e.g. to echo a credential back. */
-      echo?: string;
-    }
-  | { kind: "status"; status: number; body: unknown }
-  /** Holds the request until the client closes it (then answers 500), or `maxMs` (default 5 s) passes. */
-  | { kind: "hold"; maxMs?: number };
+import { Schema } from "effect"
 
-export interface MockResponsesRequest {
-  method: string;
-  path: string;
-  headers: Record<string, string>;
-  body: any;
+export const MockResponsesReply = Schema.Union([Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("output")),
+  /** The assistant's output text. */
+  text: Schema.mutableKey(Schema.String),
+  /** Served model id; defaults to the requested model. */
+  model: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  usage: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ input_tokens: Schema.mutableKey(Schema.Number), output_tokens: Schema.mutableKey(Schema.Number), reasoning_tokens: Schema.mutableKey(Schema.optionalKey(Schema.Number)), cached_tokens: Schema.mutableKey(Schema.optionalKey(Schema.Number)) }))),
+  /** Copied into the response's `metadata.echo`, e.g. to echo a credential back. */
+  echo: Schema.mutableKey(Schema.optionalKey(Schema.String))
+}), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("status")), status: Schema.mutableKey(Schema.Number), body: Schema.mutableKey(Schema.Unknown) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("hold")), maxMs: Schema.mutableKey(Schema.optionalKey(Schema.Number)) })])
+export type MockResponsesReply = typeof MockResponsesReply.Type
+
+export const MockResponsesRequest = Schema.Struct({
+  method: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.String),
+  headers: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  body: Schema.mutableKey(Schema.Any),
   /** Set when the client closed a held request before the server answered. */
-  clientClosed?: boolean;
-}
+  clientClosed: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type MockResponsesRequest = typeof MockResponsesRequest.Type
 
 export interface MockResponsesServer {
   readonly port: number;
@@ -117,6 +117,7 @@ export function startMockResponsesServer(initial: MockResponsesReply = { kind: "
   const requests: MockResponsesRequest[] = [];
   let next: MockResponsesReply | ((request: MockResponsesRequest) => MockResponsesReply) = initial;
 
+  // fetch stays async: a test fixture for the Bun.serve handler contract.
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -157,6 +158,7 @@ export function startMockResponsesServer(initial: MockResponsesReply = { kind: "
     },
   });
 
+  // stop stays async: a test fixture; the tests await it.
   return {
     get port() {
       return server.port!;

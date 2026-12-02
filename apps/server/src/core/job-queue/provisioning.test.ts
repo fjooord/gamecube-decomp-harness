@@ -26,6 +26,10 @@ import {
 } from "./provisioning.js";
 import { FakeSandboxProvider } from "./sandbox.js";
 
+/** Provisioning env: packed tars kept for reuse, or deleted after their last user. */
+const KEEP_TARS = { [SANDBOX_TOOLPACK_TAR_TTL_ENV]: "60000" };
+const DROP_TARS = { [SANDBOX_TOOLPACK_TAR_TTL_ENV]: "0" };
+
 const roots: string[] = [];
 
 /** The one sandbox exec that lists which wanted revisions the image already holds (followed by the revisions). */
@@ -106,7 +110,7 @@ describe("provisionSandboxWorkspace", () => {
     }));
     const hostCalls: Array<{ cwd: string; command: string[]; timeoutMs?: number }> = [];
     const commandRunner: ProvisionCommandRunner = async (cwd, command, options) => {
-      hostCalls.push({ cwd, command, timeoutMs: options?.timeoutMs });
+      hostCalls.push({ cwd, command, ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) });
       if (isBundleCreate(command)) await writeFile(command[command.indexOf("create") + 1]!, "bundle");
       return { exitCode: 0, stdout: "", stderr: "" };
     };
@@ -142,24 +146,24 @@ describe("provisionSandboxWorkspace", () => {
     expect(hostCalls[2]?.command).toEqual(["git", "-c", "pack.threads=1", "bundle", "create", expect.any(String), bundleRef!, "^baked-rev"]);
     expect(hostCalls[3]?.command).toEqual(["git", "update-ref", "-d", bundleRef!]);
     expect(provider.execCalls.slice(0, 5).map(({ command, opts }) => ({ command, opts }))).toEqual([
-      { command: [...SEED_PROBE, "base-rev"], opts: { cwd: "/opt/melee", timeoutMs: 1_200_000, env: undefined } },
-      { command: ["git", "bundle", "verify", "/tmp/melee-claim-seed.bundle"], opts: { cwd: "/opt/melee", timeoutMs: 1_200_000, env: undefined } },
-      { command: ["git", "fetch", "/tmp/melee-claim-seed.bundle", "base-rev"], opts: { cwd: "/opt/melee", timeoutMs: 1_200_000, env: undefined } },
-      { command: ["git", "checkout", "--force", "--detach", "base-rev"], opts: { cwd: "/opt/melee", timeoutMs: 1_200_000, env: undefined } },
+      { command: [...SEED_PROBE, "base-rev"], opts: { cwd: "/opt/melee", timeoutMs: 1_200_000 } },
+      { command: ["git", "bundle", "verify", "/tmp/melee-claim-seed.bundle"], opts: { cwd: "/opt/melee", timeoutMs: 1_200_000 } },
+      { command: ["git", "fetch", "/tmp/melee-claim-seed.bundle", "base-rev"], opts: { cwd: "/opt/melee", timeoutMs: 1_200_000 } },
+      { command: ["git", "checkout", "--force", "--detach", "base-rev"], opts: { cwd: "/opt/melee", timeoutMs: 1_200_000 } },
       {
         command: ["bash", "-lc", expect.stringContaining("ln -sfn"), "--", "/opt/mwcc", "/opt/mwcc"],
-        opts: { timeoutMs: 180_000, env: undefined },
+        opts: { timeoutMs: 180_000 },
       },
     ]);
     expect(provider.execCalls.at(-2)).toEqual({
       sandboxId: "sandbox-1",
       command: ["/bin/sh", "-c", "test -x build/tools/wibo-real && test -x build/tools/objdiff-cli && test -x build/tools/dtk"],
-      opts: { cwd: "/opt/melee", timeoutMs: 1_200_000, env: undefined },
+      opts: { cwd: "/opt/melee", timeoutMs: 1_200_000 },
     });
     expect(provider.execCalls.at(-1)).toEqual({
       sandboxId: "sandbox-1",
       command: ["python3", "-c", expect.stringContaining("subprocess.run(['build/tools/wibo-real','--help']")],
-      opts: { cwd: "/opt/melee", timeoutMs: 1_200_000, env: undefined },
+      opts: { cwd: "/opt/melee", timeoutMs: 1_200_000 },
     });
     expect(provider.uploadCalls.map(({ remotePath }) => remotePath)).toEqual([
       "/tmp/melee-claim-seed.bundle",
@@ -273,13 +277,7 @@ const enoexec = (kernel: string) => ({
 });
 
 describe("provisionSandboxWorkspace wibo exec retry", () => {
-  const savedAttempts = process.env[SANDBOX_WIBO_EXEC_ATTEMPTS_ENV];
-  afterEach(() => {
-    if (savedAttempts === undefined) delete process.env[SANDBOX_WIBO_EXEC_ATTEMPTS_ENV];
-    else process.env[SANDBOX_WIBO_EXEC_ATTEMPTS_ENV] = savedAttempts;
-  });
-
-  async function provisionSameRev(provider: FakeSandboxProvider) {
+  async function provisionSameRev(provider: FakeSandboxProvider, env: Record<string, string> = {}) {
     const { store, sourceRepoRoot } = await sandboxFixture("provision-wibo-");
     const run = provisionSandboxWorkspace({
       provider,
@@ -293,12 +291,12 @@ describe("provisionSandboxWorkspace wibo exec retry", () => {
       labels: sandboxLabels,
       reportArtifactSources: [],
       event: sandboxEvent(store),
+      env,
     });
     return { store, run };
   }
 
   test("an ENOEXEC wibo probe deletes that sandbox and provisions a fresh one", async () => {
-    delete process.env[SANDBOX_WIBO_EXEC_ATTEMPTS_ENV];
     const provider = scriptWiboProbes(new FakeSandboxProvider(), [enoexec("6.18.15")]);
     const { store, run } = await provisionSameRev(provider);
 
@@ -313,9 +311,8 @@ describe("provisionSandboxWorkspace wibo exec retry", () => {
   });
 
   test("every attempt on a runner that cannot exec wibo fails naming the cause, each sandbox deleted", async () => {
-    process.env[SANDBOX_WIBO_EXEC_ATTEMPTS_ENV] = "3";
     const provider = scriptWiboProbes(new FakeSandboxProvider(), [enoexec("6.18.15"), enoexec("6.18.15"), enoexec("6.18.16"), null]);
-    const { run } = await provisionSameRev(provider);
+    const { run } = await provisionSameRev(provider, { [SANDBOX_WIBO_EXEC_ATTEMPTS_ENV]: "3" });
 
     await expect(run).rejects.toThrow(/3 sandboxes in a row .* cannot exec the 32-bit i386 wibo binary \(ENOEXEC; kernels 6\.18\.15, 6\.18\.15, 6\.18\.16\)/);
     expect(provider.createdSandboxes).toHaveLength(3);
@@ -323,7 +320,6 @@ describe("provisionSandboxWorkspace wibo exec retry", () => {
   });
 
   test("a wibo probe failure other than ENOEXEC is not retried", async () => {
-    delete process.env[SANDBOX_WIBO_EXEC_ATTEMPTS_ENV];
     const provider = scriptWiboProbes(new FakeSandboxProvider(), [{ exitCode: 1, stdout: "", stderr: "python3: command not found" }]);
     const { run } = await provisionSameRev(provider);
 
@@ -398,7 +394,7 @@ describe("sandbox seed bundle", () => {
     ]);
     const updates = calls.filter((command) => command[1] === "update-ref" && command[2] !== "-d");
     expect(updates.map((command) => command[3])).toEqual(["base-rev", "trusted-base"]);
-    expect(bundleCreates(calls)[0]?.slice(6)).toEqual([updates[0]![2], updates[1]![2], "^baked-rev"]);
+    expect(bundleCreates(calls)[0]?.slice(6)).toEqual([updates[0]![2]!, updates[1]![2]!, "^baked-rev"]);
     expect(calls.filter((command) => command[2] === "-d").map((command) => command[3])).toEqual(updates.map((command) => command[2]));
     const commands = sandboxCommands(provider);
     expect(commands).toContainEqual(["git", "fetch", "/tmp/melee-claim-seed.bundle", "base-rev", "trusted-base"]);
@@ -599,33 +595,27 @@ describe("ensureSandboxToolpack shared tar", () => {
     const before = sharedToolpackTarCount();
     const provider = new FakeSandboxProvider();
     const sandboxes = await Promise.all([1, 2, 3].map(() => provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 })));
-    process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "60000";
-    try {
-      await Promise.all(sandboxes.map((sandbox) => ensureSandboxToolpack(sandbox, { hostToolpackRoot, toolpackId: "shared-pack" })));
-      // Three uploads of one packed tar (same host file), each sandbox stamped.
-      expect(provider.uploadCalls).toHaveLength(3);
-      expect(new Set(provider.uploadCalls.map((call) => call.localPath)).size).toBe(1);
-      const tarPath = provider.uploadCalls[0]!.localPath;
-      expect(existsSync(tarPath)).toBeTrue();
-      // Bounded: earlier tests' idle tars are evicted beyond two.
-      expect(sharedToolpackTarCount()).toBeLessThanOrEqual(Math.max(2, before));
-      const stamps = await Promise.all(sandboxes.map((sandbox) => sandbox.readFile("/opt/toolpacks/shared-pack/.ready")));
-      expect(new Set(stamps).size).toBe(1);
+    await Promise.all(sandboxes.map((sandbox) => ensureSandboxToolpack(sandbox, { hostToolpackRoot, toolpackId: "shared-pack", env: KEEP_TARS })));
+    // Three uploads of one packed tar (same host file), each sandbox stamped.
+    expect(provider.uploadCalls).toHaveLength(3);
+    expect(new Set(provider.uploadCalls.map((call) => call.localPath)).size).toBe(1);
+    const tarPath = provider.uploadCalls[0]!.localPath;
+    expect(existsSync(tarPath)).toBeTrue();
+    // Bounded: earlier tests' idle tars are evicted beyond two.
+    expect(sharedToolpackTarCount()).toBeLessThanOrEqual(Math.max(2, before));
+    const stamps = await Promise.all(sandboxes.map((sandbox) => sandbox.readFile("/opt/toolpacks/shared-pack/.ready")));
+    expect(new Set(stamps).size).toBe(1);
 
-      // New content is a new stamp and a new tar; the idle old one is kept (bounded) until its TTL.
-      await writeFile(file, "print('changed')\n");
-      await utimes(file, new Date("2026-03-01T00:00:00Z"), new Date("2026-03-01T00:00:00Z"));
-      const late = await provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
-      process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "0";
-      await ensureSandboxToolpack(late, { hostToolpackRoot, toolpackId: "shared-pack" });
-      const newTar = provider.uploadCalls.at(-1)!.localPath;
-      expect(newTar).not.toBe(tarPath);
-      // TTL 0: a tar is deleted as soon as its last user is done.
-      expect(existsSync(newTar)).toBeFalse();
-      expect(await late.readFile("/opt/toolpacks/shared-pack/.ready")).not.toBe(stamps[0]);
-    } finally {
-      delete process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV];
-    }
+    // New content is a new stamp and a new tar; the idle old one is kept (bounded) until its TTL.
+    await writeFile(file, "print('changed')\n");
+    await utimes(file, new Date("2026-03-01T00:00:00Z"), new Date("2026-03-01T00:00:00Z"));
+    const late = await provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
+    await ensureSandboxToolpack(late, { hostToolpackRoot, toolpackId: "shared-pack", env: DROP_TARS });
+    const newTar = provider.uploadCalls.at(-1)!.localPath;
+    expect(newTar).not.toBe(tarPath);
+    // TTL 0: a tar is deleted as soon as its last user is done.
+    expect(existsSync(newTar)).toBeFalse();
+    expect(await late.readFile("/opt/toolpacks/shared-pack/.ready")).not.toBe(stamps[0]);
   });
 });
 
@@ -656,33 +646,26 @@ describe("ensureSandboxToolpack shared tar integrity and bound", () => {
       await target!.downloadFile(remote.remotePath, localTar);
       return execFileSync("tar", ["-xOf", localTar, "toolpacks/race-pack/api/run.py"]).toString();
     };
-    process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "60000";
-    try {
-      const first = await sandbox();
-      process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "0";
-      await ensureSandboxToolpack(first, params);
-      const stampA = (await first.readFile("/opt/toolpacks/race-pack/.ready")).trim();
-      process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "60000";
+    const first = await sandbox();
+    await ensureSandboxToolpack(first, { ...params, env: DROP_TARS });
+    const stampA = (await first.readFile("/opt/toolpacks/race-pack/.ready")).trim();
 
-      // The probe computed stamp A; the tree becomes B while the remote stamp is read: the sandbox
-      // gets B with B's own stamp, and nothing is cached under A.
-      const second = mutateDuringProbe(await sandbox(), "/opt/toolpacks/race-pack/.ready", () => write("print('B')\n"));
-      await ensureSandboxToolpack(second, params);
-      expect(await tarText(1)).toBe("print('B')\n");
-      const stampB = (await second.readFile("/opt/toolpacks/race-pack/.ready")).trim();
-      expect(stampB).not.toBe(stampA);
+    // The probe computed stamp A; the tree becomes B while the remote stamp is read: the sandbox
+    // gets B with B's own stamp, and nothing is cached under A.
+    const second = mutateDuringProbe(await sandbox(), "/opt/toolpacks/race-pack/.ready", () => write("print('B')\n"));
+    await ensureSandboxToolpack(second, { ...params, env: KEEP_TARS });
+    expect(await tarText(1)).toBe("print('B')\n");
+    const stampB = (await second.readFile("/opt/toolpacks/race-pack/.ready")).trim();
+    expect(stampB).not.toBe(stampA);
 
-      // A restored within the TTL: a fresh pack of A, never the B tar.
-      await write("print('A')\n");
-      const third = await sandbox();
-      await ensureSandboxToolpack(third, params);
-      expect(await tarText(2)).toBe("print('A')\n");
-      expect((await third.readFile("/opt/toolpacks/race-pack/.ready")).trim()).toBe(stampA);
-      expect(provider.uploadCalls[2]!.localPath).not.toBe(provider.uploadCalls[1]!.localPath);
-      expect(existsSync(provider.uploadCalls[1]!.localPath)).toBeFalse();
-    } finally {
-      delete process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV];
-    }
+    // A restored within the TTL: a fresh pack of A, never the B tar.
+    await write("print('A')\n");
+    const third = await sandbox();
+    await ensureSandboxToolpack(third, { ...params, env: KEEP_TARS });
+    expect(await tarText(2)).toBe("print('A')\n");
+    expect((await third.readFile("/opt/toolpacks/race-pack/.ready")).trim()).toBe(stampA);
+    expect(provider.uploadCalls[2]!.localPath).not.toBe(provider.uploadCalls[1]!.localPath);
+    expect(existsSync(provider.uploadCalls[1]!.localPath)).toBeFalse();
   });
 
   test("concurrent packs of distinct trees still leave at most two idle tars once released", async () => {
@@ -691,19 +674,14 @@ describe("ensureSandboxToolpack shared tar integrity and bound", () => {
     const at = new Date("2026-05-01T00:00:00Z");
     const packs = await Promise.all(["one", "two", "three"].map((name) => pack(root, `bound-${name}`, `print('${name}')\n`, at)));
     const provider = new FakeSandboxProvider();
-    process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "60000";
-    try {
-      await Promise.all(packs.map(async ({ hostToolpackRoot }, index) => {
-        const sandbox = await provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
-        await ensureSandboxToolpack(sandbox, { hostToolpackRoot, toolpackId: `bound-${["one", "two", "three"][index]}` });
-      }));
-      expect(provider.uploadCalls).toHaveLength(3);
-      expect(sharedToolpackTarCount()).toBeLessThanOrEqual(2);
-      await Bun.sleep(20);
-      expect(provider.uploadCalls.filter((call) => existsSync(call.localPath)).length).toBeLessThanOrEqual(2);
-    } finally {
-      delete process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV];
-    }
+    await Promise.all(packs.map(async ({ hostToolpackRoot }, index) => {
+      const sandbox = await provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
+      await ensureSandboxToolpack(sandbox, { hostToolpackRoot, toolpackId: `bound-${["one", "two", "three"][index]}`, env: KEEP_TARS });
+    }));
+    expect(provider.uploadCalls).toHaveLength(3);
+    expect(sharedToolpackTarCount()).toBeLessThanOrEqual(2);
+    await Bun.sleep(20);
+    expect(provider.uploadCalls.filter((call) => existsSync(call.localPath)).length).toBeLessThanOrEqual(2);
   });
 });
 
@@ -840,38 +818,32 @@ describe("ensureSandboxQaAssets", () => {
     const { orchestratorRoot } = await qaFixture();
     const provider = new FakeSandboxProvider();
     const sandboxes = await Promise.all([1, 2, 3].map(() => provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 })));
-    process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "60000";
-    try {
-      await Promise.all(sandboxes.map((sandbox) => ensureSandboxQaAssets(sandbox, { orchestratorRoot, gameId: "sms" })));
-      expect(provider.uploadCalls).toHaveLength(3);
-      expect(new Set(provider.uploadCalls.map((call) => call.localPath)).size).toBe(1);
-      const tarPath = provider.uploadCalls[0]!.localPath;
-      expect(existsSync(tarPath)).toBeTrue();
-      expect(sharedQaAssetTarCount()).toBeGreaterThanOrEqual(1);
-      expect(sharedQaAssetTarCount()).toBeLessThanOrEqual(2);
-      const stamp = await sandboxQaAssetsStamp({ orchestratorRoot, gameId: "sms" });
-      for (const sandbox of sandboxes) expect((await sandbox.readFile(SANDBOX_QA_STAMP_PATH)).trim()).toBe(stamp);
+    await Promise.all(sandboxes.map((sandbox) => ensureSandboxQaAssets(sandbox, { orchestratorRoot, gameId: "sms", env: KEEP_TARS })));
+    expect(provider.uploadCalls).toHaveLength(3);
+    expect(new Set(provider.uploadCalls.map((call) => call.localPath)).size).toBe(1);
+    const tarPath = provider.uploadCalls[0]!.localPath;
+    expect(existsSync(tarPath)).toBeTrue();
+    expect(sharedQaAssetTarCount()).toBeGreaterThanOrEqual(1);
+    expect(sharedQaAssetTarCount()).toBeLessThanOrEqual(2);
+    const stamp = await sandboxQaAssetsStamp({ orchestratorRoot, gameId: "sms" });
+    for (const sandbox of sandboxes) expect((await sandbox.readFile(SANDBOX_QA_STAMP_PATH)).trim()).toBe(stamp);
 
-      // A later drifted sandbox within the TTL reuses the packed tar.
-      const late = await provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
-      await ensureSandboxQaAssets(late, { orchestratorRoot, gameId: "sms" });
-      expect(provider.uploadCalls.at(-1)!.localPath).toBe(tarPath);
+    // A later drifted sandbox within the TTL reuses the packed tar.
+    const late = await provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
+    await ensureSandboxQaAssets(late, { orchestratorRoot, gameId: "sms", env: KEEP_TARS });
+    expect(provider.uploadCalls.at(-1)!.localPath).toBe(tarPath);
 
-      // New content is a new stamp and a new tar; TTL 0 deletes it after its last user.
-      const changed = resolve(orchestratorRoot, "games/sms/config/tools/checkdiff.json");
-      await writeFile(changed, "{\"changed\":true}");
-      await utimes(changed, new Date("2026-03-01T00:00:00Z"), new Date("2026-03-01T00:00:00Z"));
-      const fresh = await provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
-      process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "0";
-      await ensureSandboxQaAssets(fresh, { orchestratorRoot, gameId: "sms" });
-      const newTar = provider.uploadCalls.at(-1)!.localPath;
-      expect(newTar).not.toBe(tarPath);
-      expect(existsSync(newTar)).toBeFalse();
-      expect((await fresh.readFile(SANDBOX_QA_STAMP_PATH)).trim()).toBe(await sandboxQaAssetsStamp({ orchestratorRoot, gameId: "sms" }));
-      expect((await fresh.readFile(SANDBOX_QA_STAMP_PATH)).trim()).not.toBe(stamp);
-    } finally {
-      delete process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV];
-    }
+    // New content is a new stamp and a new tar; TTL 0 deletes it after its last user.
+    const changed = resolve(orchestratorRoot, "games/sms/config/tools/checkdiff.json");
+    await writeFile(changed, "{\"changed\":true}");
+    await utimes(changed, new Date("2026-03-01T00:00:00Z"), new Date("2026-03-01T00:00:00Z"));
+    const fresh = await provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
+    await ensureSandboxQaAssets(fresh, { orchestratorRoot, gameId: "sms", env: DROP_TARS });
+    const newTar = provider.uploadCalls.at(-1)!.localPath;
+    expect(newTar).not.toBe(tarPath);
+    expect(existsSync(newTar)).toBeFalse();
+    expect((await fresh.readFile(SANDBOX_QA_STAMP_PATH)).trim()).toBe(await sandboxQaAssetsStamp({ orchestratorRoot, gameId: "sms" }));
+    expect((await fresh.readFile(SANDBOX_QA_STAMP_PATH)).trim()).not.toBe(stamp);
   });
 
   test("refuses a symlink that leaves the orchestrator root", async () => {
@@ -957,13 +929,13 @@ describe("sandbox seed bundle against real git", () => {
       requiredRevs: [revs.trusted!],
     });
 
-    expect(result.seed).toEqual({ kind, requiredRevs: [revs.trusted] });
+    expect(result.seed).toEqual({ kind, requiredRevs: [revs.trusted!] });
     const bundle = execFileSync("git", ["bundle", "list-heads", resolve(root, "sandbox-seed.bundle")], { cwd: host }).toString();
     expect(bundle.split("\n").filter(Boolean)).toHaveLength(2);
     // A thin bundle's only prerequisite is the baked commit; a full one has none.
     const header = readFileSync(resolve(root, "sandbox-seed.bundle")).toString("latin1").split("\n\n")[0]!;
     expect(header.split("\n").filter((line) => line.startsWith("-")).map((line) => line.slice(1, 41))).toEqual(kind === "thin" ? [revs.baked!] : []);
-    expect(git(workspaceRoot, "rev-parse", "HEAD")).toBe(revs.base);
+    expect(git(workspaceRoot, "rev-parse", "HEAD")).toBe(revs.base!);
     expect(git(workspaceRoot, "show", `${revs.trusted}:src/a.c`)).toBe("// trusted");
     // The temporary seed refs are gone from the host.
     expect(git(host, "for-each-ref", "refs/decomp-orchestrator/")).toBe("");
@@ -996,13 +968,13 @@ describe("sandbox seed bundle against real git", () => {
       requiredRevs: [revs.trusted!],
     });
 
-    expect(result.seed).toEqual({ kind: "thin", requiredRevs: [revs.trusted], bakedExtra: [revs.trusted] });
+    expect(result.seed).toEqual({ kind: "thin", requiredRevs: [revs.trusted!], bakedExtra: [revs.trusted!] });
     // Only the base travelled, as a thin bundle whose one prerequisite is the baked commit.
     const bundle = execFileSync("git", ["bundle", "list-heads", resolve(root, "sandbox-seed.bundle")], { cwd: host }).toString();
     expect(bundle.split("\n").filter(Boolean)).toHaveLength(1);
     const header = readFileSync(resolve(root, "sandbox-seed.bundle")).toString("latin1").split("\n\n")[0]!;
     expect(header.split("\n").filter((line) => line.startsWith("-")).map((line) => line.slice(1, 41))).toEqual([revs.baked!]);
-    expect(git(workspaceRoot, "rev-parse", "HEAD")).toBe(revs.base);
+    expect(git(workspaceRoot, "rev-parse", "HEAD")).toBe(revs.base!);
     expect(git(workspaceRoot, "show", `${revs.trusted}:src/a.c`)).toBe("// trusted");
   }, 30_000);
 });
@@ -1045,29 +1017,24 @@ describe("ensureSandboxToolData", () => {
     const changed = resolve(hostRoot, "indexes/manifest.json");
     const stampPath = "/opt/tool-data/asm_window_search/.ready";
     const fresh = () => provider.create({ snapshot: "fixture", labels: {}, resources: { cpu: 1, memoryGiB: 1, diskGiB: 1 }, ttlMinutes: 1 });
-    process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV] = "0";
-    try {
-      const first = await fresh();
-      await ensureSandboxToolData(first, tree);
-      const stampA = await first.readFile(stampPath);
+    const first = await fresh();
+    await ensureSandboxToolData(first, tree, DROP_TARS);
+    const stampA = await first.readFile(stampPath);
 
-      // Probed as A, the manifest becomes B while the remote stamp is read: B travels with B's stamp.
-      const second = mutateDuringProbe(await fresh(), stampPath, () => writeFile(changed, "B\n"));
-      await ensureSandboxToolData(second, tree);
-      const localTar = resolve(root, "probe.tar.gz");
-      await second.downloadFile("/tmp/tool-data-asm_window_search.tar.gz", localTar);
-      expect(execFileSync("tar", ["-xzOf", localTar, "indexes/manifest.json"]).toString()).toBe("B\n");
-      expect(await second.readFile(stampPath)).not.toBe(stampA);
+    // Probed as A, the manifest becomes B while the remote stamp is read: B travels with B's stamp.
+    const second = mutateDuringProbe(await fresh(), stampPath, () => writeFile(changed, "B\n"));
+    await ensureSandboxToolData(second, tree, DROP_TARS);
+    const localTar = resolve(root, "probe.tar.gz");
+    await second.downloadFile("/tmp/tool-data-asm_window_search.tar.gz", localTar);
+    expect(execFileSync("tar", ["-xzOf", localTar, "indexes/manifest.json"]).toString()).toBe("B\n");
+    expect(await second.readFile(stampPath)).not.toBe(stampA);
 
-      // A restored: the sandbox holding B is not mistaken for A and resyncs.
-      await writeFile(changed, "indexes/manifest.json\n");
-      const uploads = provider.uploadCalls.length;
-      await ensureSandboxToolData(second, tree);
-      expect(provider.uploadCalls).toHaveLength(uploads + 1);
-      expect(await second.readFile(stampPath)).toBe(stampA);
-    } finally {
-      delete process.env[SANDBOX_TOOLPACK_TAR_TTL_ENV];
-    }
+    // A restored: the sandbox holding B is not mistaken for A and resyncs.
+    await writeFile(changed, "indexes/manifest.json\n");
+    const uploads = provider.uploadCalls.length;
+    await ensureSandboxToolData(second, tree, DROP_TARS);
+    expect(provider.uploadCalls).toHaveLength(uploads + 1);
+    expect(await second.readFile(stampPath)).toBe(stampA);
   });
 
   test("uploads nothing when the host lacks an index file", async () => {
@@ -1135,17 +1102,9 @@ describe("host git answers shared across provisions", () => {
 });
 
 describe("shared seed bundle packing", () => {
-  async function withEnv<T>(env: Record<string, string>, body: () => Promise<T>): Promise<T> {
-    const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-    Object.assign(process.env, env);
-    try {
-      return await body();
-    } finally {
-      for (const [key, value] of Object.entries(saved)) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
+  /** `body` gets an uploadSeedBundle that reads its env knobs from `env`. */
+  function withEnv<T>(env: Record<string, string>, body: (upload: typeof uploadSeedBundle) => Promise<T>): Promise<T> {
+    return body((params) => uploadSeedBundle({ ...params, env }));
   }
 
   /** A host git double whose `bundle create` takes `packMs` and records the peak number of packs in flight. */
@@ -1190,7 +1149,7 @@ describe("shared seed bundle packing", () => {
     const sourceRepoRoot = await sourceRepo();
     const { calls, bundlePaths, runner } = packingRunner();
     const { provider, handles } = await sandboxes(5);
-    await withEnv({ ORCH_SANDBOX_BUNDLE_TTL_MS: "0" }, () => Promise.all(handles.map((sandbox, index) => uploadSeedBundle({
+    await withEnv({ ORCH_SANDBOX_BUNDLE_TTL_MS: "0" }, (upload) => Promise.all(handles.map((sandbox, index) => upload({
       sandbox, runner, sourceRepoRoot, revs: index % 2 ? ["base-rev", "trusted"] : ["trusted", "base-rev"], exclude: "baked-rev",
     }))));
 
@@ -1208,7 +1167,7 @@ describe("shared seed bundle packing", () => {
     const sourceRepoRoot = await sourceRepo();
     const { calls, runner, peak } = packingRunner({ packMs: 30 });
     const { handles } = await sandboxes(6);
-    await withEnv({ ORCH_SANDBOX_BUNDLE_CONCURRENCY: "2", ORCH_SANDBOX_BUNDLE_TTL_MS: "0" }, () => Promise.all(handles.map((sandbox, index) => uploadSeedBundle({
+    await withEnv({ ORCH_SANDBOX_BUNDLE_CONCURRENCY: "2", ORCH_SANDBOX_BUNDLE_TTL_MS: "0" }, (upload) => Promise.all(handles.map((sandbox, index) => upload({
       sandbox, runner, sourceRepoRoot, revs: [`base-${index}`], exclude: index % 2 ? "baked-rev" : null,
     }))));
 
@@ -1221,8 +1180,8 @@ describe("shared seed bundle packing", () => {
     const sourceRepoRoot = await sourceRepo();
     const { calls, bundlePaths, runner } = packingRunner();
     const { handles } = await sandboxes(2);
-    const upload = (sandbox: (typeof handles)[number]) => uploadSeedBundle({ sandbox, runner, sourceRepoRoot, revs: ["base-rev"], exclude: "baked-rev" });
-    await withEnv({ ORCH_SANDBOX_BUNDLE_TTL_MS: "50" }, async () => {
+    await withEnv({ ORCH_SANDBOX_BUNDLE_TTL_MS: "50" }, async (uploadWithEnv) => {
+      const upload = (sandbox: (typeof handles)[number]) => uploadWithEnv({ sandbox, runner, sourceRepoRoot, revs: ["base-rev"], exclude: "baked-rev" });
       await upload(handles[0]!);
       expect(existsSync(bundlePaths[0]!)).toBeTrue();
       await upload(handles[1]!);
@@ -1236,7 +1195,7 @@ describe("shared seed bundle packing", () => {
     const sourceRepoRoot = await sourceRepo();
     const failing = packingRunner({ failPack: true });
     const { provider, handles } = await sandboxes(4);
-    const results = await withEnv({ ORCH_SANDBOX_BUNDLE_TTL_MS: "60000" }, () => Promise.allSettled(handles.slice(0, 3).map((sandbox) => uploadSeedBundle({
+    const results = await withEnv({ ORCH_SANDBOX_BUNDLE_TTL_MS: "60000" }, (upload) => Promise.allSettled(handles.slice(0, 3).map((sandbox) => upload({
       sandbox, runner: failing.runner, sourceRepoRoot, revs: ["base-rev"], exclude: null,
     }))));
     expect(results.map((result) => result.status)).toEqual(["rejected", "rejected", "rejected"]);
@@ -1246,7 +1205,7 @@ describe("shared seed bundle packing", () => {
     expect(provider.uploadCalls).toEqual([]);
 
     const retry = packingRunner();
-    await withEnv({ ORCH_SANDBOX_BUNDLE_TTL_MS: "0" }, () => uploadSeedBundle({ sandbox: handles[3]!, runner: retry.runner, sourceRepoRoot, revs: ["base-rev"], exclude: null }));
+    await withEnv({ ORCH_SANDBOX_BUNDLE_TTL_MS: "0" }, (upload) => upload({ sandbox: handles[3]!, runner: retry.runner, sourceRepoRoot, revs: ["base-rev"], exclude: null }));
     expect(bundleCreates(retry.calls)).toHaveLength(1);
   });
 });

@@ -118,6 +118,12 @@ function fixtureRows(): KernelTraceReadRows {
     startedAt: "2026-06-24T18:00:00.000Z",
     endedAt: null,
     createdAt: "2026-06-24T18:00:00.000Z",
+    engine: null,
+    run_id: null,
+    node_path: null,
+    invocation_id: null,
+    attempt_id: null,
+    loop_path: null,
   };
   const childContainer: Container = {
     ...rootContainer,
@@ -815,8 +821,8 @@ describe("container identity has one authority", () => {
       ALL_KINDS.map((kind) => describeMeleeContainer(kind, ref, fullMetadata).phase),
     );
     for (const input of [
-      { kind: "knowledge-curation" as const, phase: undefined },
-      { kind: "reconcile" as const, phase: undefined },
+      { kind: "knowledge-curation" as const },
+      { kind: "reconcile" as const },
     ]) {
       const context = createMeleeKernelSpawnContext({
         ...input,
@@ -1566,7 +1572,7 @@ describe("kernel runtime composition", () => {
     await runtime.upsertSpawnContainers(context);
     await runtime.traceWriter.submitAppEvent({
       appSessionId: context.appSessionId ?? "",
-      containerId: context.containerId,
+      ...(context.containerId ? { containerId: context.containerId } : {}),
       type: "melee:runtime_smoke",
       eventData: { ok: true },
     });
@@ -1872,7 +1878,7 @@ describe("kernel Pi runtime bridge", () => {
     });
 
     expect(calls).toHaveLength(1);
-    expect(calls[0].prompt.userPrompt).toBe("full rendered worker context\n\nUse the injected worker context.");
+    expect(calls[0]?.prompt.userPrompt).toBe("full rendered worker context\n\nUse the injected worker context.");
   });
 
   test("rejects non-dry spawns when the kernel createSpawnAgent path is unavailable", async () => {

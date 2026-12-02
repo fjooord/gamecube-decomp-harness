@@ -13,6 +13,8 @@ import * as schema from "@agent-kernel/db/schema";
 import type { TraceEvent } from "@agent-kernel/protocol";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Config, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, fromSync, Rejected, runPromise, runSync, withEnv } from "@server/core/shared/run";
 
 // The linked Agent Kernel source owns a second physical Drizzle declaration.
 // Keep that type identity contained at this adapter boundary.
@@ -30,17 +32,18 @@ export const DEFAULT_AGENT_KERNEL_DATABASE_URL = pathToFileURL(
   DEFAULT_AGENT_KERNEL_DB_PATH,
 ).href;
 
-export interface OpenMeleeKernelDatabaseOptions {
-  databasePath?: string | null;
-  stateDir?: string | null;
-  env?: Record<string, string | undefined>;
+export const OpenMeleeKernelDatabaseOptions = Schema.Struct({
+  databasePath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  stateDir: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.UndefinedOr(Schema.String))))),
   /** Compatibility input. Only file: URLs are accepted. */
-  databaseUrl?: string | null;
+  databaseUrl: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Former Postgres option retained so existing callers still compile. */
-  maxConnections?: number;
+  maxConnections: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
   /** Former Postgres option retained so existing callers still compile. */
-  suppressNotices?: boolean;
-}
+  suppressNotices: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type OpenMeleeKernelDatabaseOptions = typeof OpenMeleeKernelDatabaseOptions.Type
 
 export interface MeleeKernelDatabaseHandle {
   db: MeleeKernelDatabase;
@@ -59,60 +62,87 @@ function resolveDatabasePath(path: string): string {
   return resolve(path);
 }
 
-export function meleeKernelDatabasePathFromEnv(
-  env: Record<string, string | undefined> = process.env,
-): string | null {
-  const configured = env.ORCH_AGENT_KERNEL_DB_PATH ?? env.AGENT_KERNEL_DB_PATH;
+/** A Postgres or other non-file Agent Kernel database URL. */
+export class MeleeKernelDatabaseError extends Data.TaggedError("MeleeKernelDatabaseError")<{
+  readonly message: string;
+}> {}
+
+type EnvRecord = Record<string, string | undefined>;
+
+/** One optional environment variable, read through Config. */
+const optionalEnv = (name: string) => Config.option(Config.String(name)).pipe(Config.map(Option.getOrUndefined));
+
+/** Read Config from `env` when given, else from the process environment of the facade run. */
+const fromEnvSource = (env: EnvRecord | undefined) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => (env ? effect.pipe(withEnv(env)) : effect);
+
+export const meleeKernelDatabasePathFromEnvEffect = Effect.gen(function* () {
+  const configured = (yield* optionalEnv("ORCH_AGENT_KERNEL_DB_PATH")) ?? (yield* optionalEnv("AGENT_KERNEL_DB_PATH"));
   return configured?.trim() ? resolveDatabasePath(configured) : null;
+});
+
+export function meleeKernelDatabasePathFromEnv(env?: EnvRecord): string | null {
+  return runSync(meleeKernelDatabasePathFromEnvEffect.pipe(fromEnvSource(env)));
 }
 
 /** Legacy environment reader retained for source compatibility only. */
-export function meleeKernelDatabaseUrlFromEnv(
-  env: Record<string, string | undefined> = process.env,
-): string | null {
-  return env.ORCH_AGENT_KERNEL_DATABASE_URL ?? env.AGENT_KERNEL_DATABASE_URL ?? null;
+export function meleeKernelDatabaseUrlFromEnv(env?: EnvRecord): string | null {
+  return runSync(
+    Effect.gen(function* () {
+      return (yield* optionalEnv("ORCH_AGENT_KERNEL_DATABASE_URL")) ?? (yield* optionalEnv("AGENT_KERNEL_DATABASE_URL")) ?? null;
+    }).pipe(fromEnvSource(env)),
+  );
 }
 
-export function resolveMeleeKernelDatabasePath(
+export const resolveMeleeKernelDatabasePathEffect = Effect.fn("resolveMeleeKernelDatabasePath")(function* (
   options: OpenMeleeKernelDatabaseOptions = {},
-): string {
+) {
   if (options.databasePath?.trim()) {
     return resolveDatabasePath(options.databasePath);
   }
 
   if (options.databaseUrl?.trim()) {
     if (!options.databaseUrl.startsWith("file:")) {
-      throw new Error(
-        "Postgres Agent Kernel URLs are no longer supported; set ORCH_AGENT_KERNEL_DB_PATH or databasePath.",
-      );
+      return yield* new MeleeKernelDatabaseError({
+        message: "Postgres Agent Kernel URLs are no longer supported; set ORCH_AGENT_KERNEL_DB_PATH or databasePath.",
+      });
     }
     return resolveDatabasePath(fileURLToPath(options.databaseUrl));
   }
 
-  const envPath = meleeKernelDatabasePathFromEnv(options.env);
+  const envPath = yield* meleeKernelDatabasePathFromEnvEffect.pipe(fromEnvSource(options.env));
   if (envPath) return envPath;
   if (options.stateDir?.trim()) {
     return resolve(options.stateDir, "agent-kernel.sqlite");
   }
   return DEFAULT_AGENT_KERNEL_DB_PATH;
+});
+
+export function resolveMeleeKernelDatabasePath(
+  options: OpenMeleeKernelDatabaseOptions = {},
+): string {
+  return runSync(resolveMeleeKernelDatabasePathEffect(options));
 }
 
-export function meleeKernelRuntimeRequiredFromEnv(
-  env: Record<string, string | undefined> = process.env,
-): boolean {
-  return /^(1|true|yes)$/i.test(env.ORCH_AGENT_KERNEL_REQUIRED ?? "");
+export const meleeKernelRuntimeRequiredFromEnvEffect = Effect.map(
+  optionalEnv("ORCH_AGENT_KERNEL_REQUIRED"),
+  (value) => /^(1|true|yes)$/i.test(value ?? ""),
+);
+
+export function meleeKernelRuntimeRequiredFromEnv(env?: EnvRecord): boolean {
+  return runSync(meleeKernelRuntimeRequiredFromEnvEffect.pipe(fromEnvSource(env)));
 }
 
-export async function ensureKernelObservabilitySchema(db: unknown): Promise<void> {
-  await ensureAgentKernelObservabilitySchema(meleeDb(db));
+export const ensureKernelObservabilitySchemaEffect = (db: unknown) =>
+  fromPromise(() => ensureAgentKernelObservabilitySchema(meleeDb(db)));
+
+export function ensureKernelObservabilitySchema(db: unknown): Promise<void> {
+  return runPromise(ensureKernelObservabilitySchemaEffect(db));
 }
 
-export async function upsertMeleeContainer(
-  db: unknown,
-  input: NewContainer,
-): Promise<Container> {
+export const upsertMeleeContainerEffect = (db: unknown, input: NewContainer): Effect.Effect<Container, Rejected> => {
   const database = meleeDb(db) as any;
-  const [row] = await database
+  const query = () => database
     .insert(sqliteSchema.containers)
     .values(input)
     .onConflictDoUpdate({
@@ -140,16 +170,20 @@ export async function upsertMeleeContainer(
       },
     })
     .returning();
-  return row as Container;
+  return fromPromise(query).pipe(Effect.map(([row]: unknown[]) => row as Container));
+};
+
+export function upsertMeleeContainer(
+  db: unknown,
+  input: NewContainer,
+): Promise<Container> {
+  return runPromise(upsertMeleeContainerEffect(db, input));
 }
 
-export async function insertMeleeTraceEventsBatch(
-  db: unknown,
-  events: TraceEvent[],
-): Promise<number> {
-  if (events.length === 0) return 0;
+export const insertMeleeTraceEventsBatchEffect = (db: unknown, events: TraceEvent[]): Effect.Effect<number, Rejected> => {
+  if (events.length === 0) return Effect.succeed(0);
   const database = meleeDb(db) as any;
-  const inserted = await database
+  const query = () => database
     .insert(sqliteSchema.traceEvents)
     .values(events.map((event) => ({
       eventId: event.eventId,
@@ -168,15 +202,19 @@ export async function insertMeleeTraceEventsBatch(
     })))
     .onConflictDoNothing({ target: sqliteSchema.traceEvents.eventId })
     .returning({ eventId: sqliteSchema.traceEvents.eventId });
-  return inserted.length;
+  return fromPromise(query).pipe(Effect.map((inserted: unknown[]) => inserted.length));
+};
+
+export function insertMeleeTraceEventsBatch(
+  db: unknown,
+  events: TraceEvent[],
+): Promise<number> {
+  return runPromise(insertMeleeTraceEventsBatchEffect(db, events));
 }
 
-export async function upsertMeleePiAgentSession(
-  db: unknown,
-  data: NewPiAgentSession,
-): Promise<PiAgentSession> {
+export const upsertMeleePiAgentSessionEffect = (db: unknown, data: NewPiAgentSession): Effect.Effect<PiAgentSession, Rejected> => {
   const database = meleeDb(db) as any;
-  const [row] = await database
+  const query = () => database
     .insert(sqliteSchema.piAgentSessions)
     .values(data)
     .onConflictDoUpdate({
@@ -196,15 +234,19 @@ export async function upsertMeleePiAgentSession(
       },
     })
     .returning();
-  return row as PiAgentSession;
+  return fromPromise(query).pipe(Effect.map(([row]: unknown[]) => row as PiAgentSession));
+};
+
+export function upsertMeleePiAgentSession(
+  db: unknown,
+  data: NewPiAgentSession,
+): Promise<PiAgentSession> {
+  return runPromise(upsertMeleePiAgentSessionEffect(db, data));
 }
 
-export async function upsertMeleeAgentRun(
-  db: unknown,
-  data: NewAgentRun,
-): Promise<AgentRun> {
+export const upsertMeleeAgentRunEffect = (db: unknown, data: NewAgentRun): Effect.Effect<AgentRun, Rejected> => {
   const database = meleeDb(db) as any;
-  const [row] = await database
+  const query = () => database
     .insert(sqliteSchema.agentRuns)
     .values(data)
     .onConflictDoUpdate({
@@ -231,19 +273,36 @@ export async function upsertMeleeAgentRun(
       },
     })
     .returning();
-  return row as AgentRun;
+  return fromPromise(query).pipe(Effect.map(([row]: unknown[]) => row as AgentRun));
+};
+
+export function upsertMeleeAgentRun(
+  db: unknown,
+  data: NewAgentRun,
+): Promise<AgentRun> {
+  return runPromise(upsertMeleeAgentRunEffect(db, data));
 }
 
-export async function openMeleeKernelDatabase(
+export const openMeleeKernelDatabaseEffect = Effect.fn("openMeleeKernelDatabase")(function* (
   options: OpenMeleeKernelDatabaseOptions = {},
-): Promise<MeleeKernelDatabaseHandle> {
-  const databasePath = resolveMeleeKernelDatabasePath(options);
-  const handle = openKernelDatabase({ path: databasePath });
-  handle.db.run("PRAGMA busy_timeout = 30000");
-  return {
+) {
+  const databasePath = yield* resolveMeleeKernelDatabasePathEffect(options);
+  const handle = yield* fromSync(() => {
+    const opened = openKernelDatabase({ path: databasePath });
+    opened.db.run("PRAGMA busy_timeout = 30000");
+    return opened;
+  });
+  const handleResult: MeleeKernelDatabaseHandle = {
     db: handle.db,
     databasePath: handle.path,
     databaseUrl: pathToFileURL(handle.path).href,
-    close: async () => handle.close(),
+    close: () => runPromise(fromPromise(() => handle.close())),
   };
+  return handleResult;
+});
+
+export function openMeleeKernelDatabase(
+  options: OpenMeleeKernelDatabaseOptions = {},
+): Promise<MeleeKernelDatabaseHandle> {
+  return runPromise(openMeleeKernelDatabaseEffect(options));
 }

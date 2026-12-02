@@ -8,6 +8,7 @@ import { bamlEngine } from "@agent-kernel/kernel/baml-engine";
 import type { CallEngine, EngineAttempt, PiTransport, PiTransportRequest, ResolvedRoute } from "@agent-kernel/kernel/model-nodes";
 
 import { startMockResponsesServer, type MockResponsesServer } from "./__fixtures__/mock-responses-server";
+import { applyProcessEnvPatch, processEnvNamesWithPrefix } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { NODE_CALL_MANIFESTS } from "./functions";
 import { NODE_CALL_RETRY_POLICY, type NodeCalls } from "./node-kernel";
 
@@ -119,8 +120,10 @@ describe("real BAML engine", () => {
   });
 
   test("real generated client renders through the inert registry with no placeholder env and fetch disabled", async () => {
-    const savedKernelEnv = Object.entries(process.env).filter(([name]) => name.startsWith("KERNEL_"));
-    for (const [name] of savedKernelEnv) delete process.env[name];
+    // No KERNEL_* placeholder variable may be set while the client renders.
+    const restoreKernelEnv = applyProcessEnvPatch(
+      Object.fromEntries(processEnvNamesWithPrefix("KERNEL_").map((name) => [name, undefined])),
+    );
     try {
       const marker = `prompt-marker-${randomUUID()}`;
       const sent: PiTransportRequest[] = [];
@@ -174,7 +177,7 @@ describe("real BAML engine", () => {
       expect(server.requests).toHaveLength(0);
       expect(fetchCalls).toBe(0);
     } finally {
-      for (const [name, value] of savedKernelEnv) process.env[name] = value;
+      restoreKernelEnv();
     }
   });
 });

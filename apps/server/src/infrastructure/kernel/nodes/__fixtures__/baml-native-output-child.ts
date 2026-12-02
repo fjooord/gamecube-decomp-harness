@@ -15,9 +15,10 @@ import { getBamlFiles } from "@server/generated/baml_client/inlinedbaml";
 
 import { NODE_CALL_MANIFESTS } from "../functions";
 import { NODE_CALL_RETRY_POLICY, type NodeCalls } from "../node-kernel";
+import { hostEnv } from "./host-env";
 
 const mode = process.argv[2];
-const env = (name: string) => process.env[name] ?? "";
+const env = (name: string) => hostEnv(name) ?? "";
 const promptMarker = env("MN_PROMPT_MARKER");
 const apiKey = env("MN_KEY_MARKER");
 const headerToken = env("MN_HEADER_MARKER");
@@ -38,6 +39,7 @@ function route(baseUrl: string): ResolvedRoute {
 }
 
 // For the Pi path: a model reply that echoes every marker and does not parse.
+// complete stays async: a test fixture for the kernel PiTransport contract, which awaits a Promise.
 const echoingTransport: PiTransport = {
   async complete() {
     return {
@@ -59,6 +61,7 @@ const echoingTransport: PiTransport = {
   },
 };
 
+// invoke stays async: this child script drives the kernel engine's Promise API and runs no Effect.
 async function invoke(engine: CallEngine<NodeCalls>, baseUrl: string) {
   const outcome = await engine.invoke({
     name: "ContractProbe",
@@ -96,5 +99,5 @@ if (mode === "control") {
     { name: "native-parse", ...(await invoke(native, env("MN_PARSE_URL"))) },
     { name: "pi-parse", ...(await invoke(engineFor("pi"), "http://unused.invalid/v1")) },
   ];
-  console.log(`RESULT ${JSON.stringify({ mode, ambientAfter: process.env.BAML_LOG ?? null, results })}`);
+  console.log(`RESULT ${JSON.stringify({ mode, ambientAfter: hostEnv("BAML_LOG") ?? null, results })}`);
 }
