@@ -25,6 +25,9 @@
     "apps/server/src/core/orchestrator-state",
     "apps/server/src/core/validation",
     "apps/server/src/core/agent-catalog",
-    "apps/server/src/core/harness-runtime/run-state"
+    "apps/server/src/core/harness-runtime/run-state",
+    "apps/server/src/core/harness-runtime/phases/running",
+    "apps/server/src/core/harness-runtime/dispatch-guard.ts",
+    "apps/server/src/core/harness-runtime/dispatch-guard.test.ts"
   ]
 }
