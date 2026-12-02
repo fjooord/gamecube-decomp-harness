@@ -1,5 +1,5 @@
 import { getRunEffect, setRunDesiredWorkersLiveEffect, updatePreparedRunConfigurationEffect } from "@server/core/harness-runtime/run-state/runs";
-import { handleHarnessApiRoute, reconcileDesiredHarnessRun, type HarnessControlDeps } from "@server/api/routes/harness.js";
+import { handleHarnessApiRouteEffect, reconcileDesiredHarnessRunEffect, type HarnessControlDeps } from "@server/api/routes/harness.js";
 import { getHarnessState } from "@server/core/harness-state/state.js";
 import { observeUpstreamDrift } from "@server/core/harness-state/upstream-drift.js";
 import { parseBaseRef } from "@server/core/harness-runtime/phases/sync/upstream.js";
@@ -8,7 +8,7 @@ import { resolveOrchestratorLayout } from "@server/core/config/orchestrator";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { resolve } from "node:path";
 import { Database } from "bun:sqlite";
-import { handleAgentsApiRoute } from "@server/api/routes/agents";
+import { handleAgentsApiRouteEffect } from "@server/api/routes/agents";
 import { createCampaignStatusService } from "@server/application/dashboard/campaign-status";
 import { createDashboardKernelRuntimeService } from "@server/infrastructure/kernel/runtime";
 import { createOperationStateService } from "@server/application/dashboard/operation-state";
@@ -22,11 +22,11 @@ import {
 import { latestChildDirectory, latestPrSplitPlanSummary } from "@server/core/harness-runtime/phases/pr/artifacts";
 import { createPrRecordsService } from "@server/core/harness-runtime/phases/pr/pr-records";
 import { createSavePointRuntime } from "@server/core/harness-runtime/phases/pr/save-points-runtime";
-import { handleHandoffApiRoute } from "@server/api/routes/handoff";
-import { handleKernelApiRoute, handleKernelReadRoute } from "@server/api/routes/kernel";
-import { handleKnowledgeApiRoute } from "@server/api/routes/knowledge";
-import { handleKnowledgeV2ApiRoute } from "@server/api/routes/knowledge-v2";
-import { handleEventsApiRoute } from "@server/api/routes/events";
+import { handleHandoffApiRouteEffect } from "@server/api/routes/handoff";
+import { handleKernelApiRouteEffect, handleKernelReadRouteEffect } from "@server/api/routes/kernel";
+import { handleKnowledgeApiRouteEffect } from "@server/api/routes/knowledge";
+import { handleKnowledgeV2ApiRouteEffect } from "@server/api/routes/knowledge-v2";
+import { handleEventsApiRouteEffect } from "@server/api/routes/events";
 import { createStandardsService } from "@server/core/knowledge/standards";
 import { sourceRoot } from "@server/core/knowledge";
 import {
@@ -50,18 +50,18 @@ import {
 } from "@server/core/harness-state/kernel-links";
 import { createProcessControlRuntime } from "@server/core/harness-runtime/phases/running/process-control/runtime";
 import { createRunControlRuntime } from "@server/core/harness-runtime/phases/running/run-control-runtime";
-import { handleProcessControlApiRoute } from "@server/api/routes/process-control";
+import { handleProcessControlApiRouteEffect } from "@server/api/routes/process-control";
 import { createProcessStatusService } from "@server/application/dashboard/process-status";
 import { latestRunId } from "@server/core/harness-runtime/run-state/latest-run";
-import { handleRunsApiRoute } from "@server/api/routes/runs";
+import { handleRunsApiRouteEffect } from "@server/api/routes/runs";
 import { initRunCommand } from "@server/core/harness-runtime/phases/running/service/init-run-command.js";
-import { handleDashboardApiRoute } from "@server/api/routes/dashboard";
-import { handleSyncApiRoute } from "@server/api/routes/sync";
+import { handleDashboardApiRouteEffect } from "@server/api/routes/dashboard";
+import { handleSyncApiRouteEffect } from "@server/api/routes/sync";
 import { createSyncRuntime } from "@server/core/harness-runtime/phases/sync/runtime";
 import { activateRunEffect } from "@server/core/harness-runtime/phases/running/run-control";
 import { createValidationRuntime } from "@server/core/validation/runtime";
-import { handleValidationApiRoute } from "@server/api/routes/validation";
-import { handleEvidenceReviewsApiRoute } from "@server/api/routes/evidence-reviews";
+import { handleValidationApiRouteEffect } from "@server/api/routes/validation";
+import { handleEvidenceReviewsApiRouteEffect } from "@server/api/routes/evidence-reviews";
 import { decideEvidenceReviewEffect, listEvidenceReviews } from "@server/core/harness-runtime/run-state/evidence-reviews";
 import { steeringApprovalsPath } from "@server/core/agent-catalog/agents/running/worker/steering-validation";
 import { createManagedProcessController, type ManagedProcessController } from "@server/infrastructure/process-control/managed-process-controller";
@@ -665,17 +665,17 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
   const localFont = localFontResponse(req, url);
   if (localFont) return localFont;
 
-  const events = yield* fromPromise(() => handleEventsApiRoute(req, url, {
+  const events = yield* handleEventsApiRouteEffect(req, url, {
     json,
     gameContext,
     queryEvents: eventReadApi.queryEvents,
     queryEventsDescending: eventReadApi.queryEventsDescending,
     listCorrelations: eventReadApi.listCorrelations,
     reconstructEvents: eventReadApi.reconstructEvents,
-  }));
+  });
   if (events) return events;
 
-  const sync = yield* fromPromise(() => handleSyncApiRoute(req, url, {
+  const sync = yield* handleSyncApiRouteEffect(req, url, {
     action: syncRuntime.action,
     cancel: syncRuntime.cancel,
     json,
@@ -683,10 +683,10 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
     recover: syncRuntime.recover,
     resolveConflict: syncRuntime.resolveConflict,
     start: syncRuntime.start,
-  }));
+  });
   if (sync) return sync;
 
-  const dashboard = yield* fromPromise(() => handleDashboardApiRoute(req, url, {
+  const dashboard = yield* handleDashboardApiRouteEffect(req, url, {
     availableGames: gameContext.availableGames,
     dashboardEvents,
     dashboardStreamIntervalMs,
@@ -707,27 +707,27 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
     runDetails: (stateDir, runId, game) => dashboardReadModel.runDetails(stateDir, runId, game as ResolvedGame | null),
     boundaryStepDetail: (stateDir, runId, query) => dashboardReadModel.boundaryStepDetail(stateDir, runId, query),
     workerStateTrace: (stateDir, runId, workerStateId) => dashboardReadModel.workerStateTrace(stateDir, runId, workerStateId),
-  }));
+  });
   if (dashboard) return dashboard;
 
-  const kernel = yield* fromPromise(() => handleKernelApiRoute(url, {
+  const kernel = yield* handleKernelApiRouteEffect(url, {
     json,
     kernelReadApiResponse: kernelRuntime.readApiResponse,
     kernelRuntimeRequired: kernelRuntime.kernelRuntimeRequired,
     kernelStatus: kernelRuntime.status,
     kernelTraceJson: (data) => compactTraceJson(req, data),
     kernelWorkerTrace: kernelRuntime.workerTrace,
-  }));
+  });
   if (kernel) return kernel;
 
-  const agents = yield* fromPromise(() => handleAgentsApiRoute(url, {
+  const agents = yield* handleAgentsApiRouteEffect(url, {
     json,
     loadKernelAgentsPayload: (paths, options) => loadKernelAgentsPayload(paths as GameRuntimeContext, options),
     requestPaths: gameContext.requestPaths,
-  }));
+  });
   if (agents) return agents;
 
-  const knowledge = yield* fromPromise(() => handleKnowledgeApiRoute(req, url, {
+  const knowledge = yield* handleKnowledgeApiRouteEffect(req, url, {
     action: (body) =>
       runSync(
         Effect.gen(function* () {
@@ -753,30 +753,30 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
     requestPaths: gameContext.requestPaths,
     // The legacy absorption lane was retired, so there is no queued work to process.
     triggerBackgroundKnowledgeProcess: () => Promise.resolve({ outcome: "empty", jobId: null, revision: null }),
-  }));
+  });
   if (knowledge) return knowledge;
 
-  const knowledgeV2 = yield* fromPromise(() => handleKnowledgeV2ApiRoute(req, url, { json }));
+  const knowledgeV2 = yield* handleKnowledgeV2ApiRouteEffect(req, url, { json });
   if (knowledgeV2) return knowledgeV2;
 
-  const harnessControl = yield* fromPromise(() => handleHarnessApiRoute(req, url, harnessControlDeps));
+  const harnessControl = yield* handleHarnessApiRouteEffect(req, url, harnessControlDeps);
   if (harnessControl) return harnessControl;
 
-  const processControl = yield* fromPromise(() => handleProcessControlApiRoute(req, url, {
+  const processControl = yield* handleProcessControlApiRouteEffect(req, url, {
     json,
     processStatus: (stateDir, game) => processStatusService.processStatus(stateDir, game as ResolvedGame | null),
     requestPaths: gameContext.requestPaths,
     runActionProjection,
     startManagedProcess: processControlRuntime.startManagedProcess,
     stopManaged: processControlRuntime.stopManaged,
-  }));
+  });
   if (processControl) return processControl;
 
-  const handoff = yield* fromPromise(() => handleHandoffApiRoute(req, url, {
+  const handoff = yield* handleHandoffApiRouteEffect(req, url, {
     checkpointRun,
     createSavePoint: savePoints.createSavePoint,
     json,
-  }));
+  });
   if (handoff) return handoff;
 
   if (url.pathname === "/api/run/configuration" && (req.method === "GET" || req.method === "POST")) {
@@ -802,7 +802,7 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
       }).pipe(Effect.catchCause((cause) => Effect.succeed(json({ error: errorText(reason(cause)) }, { status: 409 })))));
   }
 
-  const runs = yield* fromPromise(() => handleRunsApiRoute(req, url, {
+  const runs = yield* handleRunsApiRouteEffect(req, url, {
     cancelRun: runControlRuntime.cancel,
     forceReleaseLease: runControlRuntime.forceReleaseLease,
     hardStopRun: runControlRuntime.hardStop,
@@ -840,16 +840,16 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
             }));
         }),
       ),
-  }));
+  });
   if (runs) return runs;
 
-  const validation = yield* fromPromise(() => handleValidationApiRoute(req, url, {
+  const validation = yield* handleValidationApiRouteEffect(req, url, {
     json,
     runReportNow: validationRuntime.runReportNow,
-  }));
+  });
   if (validation) return validation;
 
-  const evidenceReviews = yield* fromPromise(() => handleEvidenceReviewsApiRoute(req, url, {
+  const evidenceReviews = yield* handleEvidenceReviewsApiRouteEffect(req, url, {
     json,
     listReviews: ({ url: requestUrl, gameId, status }) =>
       runSync(
@@ -880,7 +880,7 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
             }));
         }),
       ),
-  }));
+  });
   if (evidenceReviews) return evidenceReviews;
 
   return json({ error: "not found" }, { status: 404 });
@@ -940,7 +940,7 @@ export function reconcileDesiredHarnesses(): Promise<void> {
   return runPromise(
     Effect.gen(function* () {
       for (const game of yield* fromSync(() => gameContext.availableGames())) {
-        const response = yield* fromPromise(() => reconcileDesiredHarnessRun({ gameId: game.id }, harnessControlDeps));
+        const response = yield* reconcileDesiredHarnessRunEffect({ gameId: game.id }, harnessControlDeps);
         if (!response.ok) uiLog("stderr", `Harness reconciliation for ${game.id}: ${yield* fromPromise(() => response.text())}`);
       }
     }).pipe(Effect.ensuring(Effect.sync(() => { harnessReconcileInFlight = false; }))),
@@ -965,7 +965,7 @@ export function fetchServer(req: Request): Promise<Response> {
   return runPromise(
     Effect.gen(function* () {
       const url = new URL(req.url);
-      const kernel = yield* fromPromise(() => handleKernelReadRoute(req, url, { kernelReadApiResponse: kernelRuntime.readApiResponse }));
+      const kernel = yield* handleKernelReadRouteEffect(req, url, { kernelReadApiResponse: kernelRuntime.readApiResponse });
       if (kernel) return kernel;
       if (url.pathname.startsWith("/api/")) return yield* handleApi(req, url);
       return staticResponse(url.pathname);
