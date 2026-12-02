@@ -5,7 +5,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 
-import { disableNetwork } from "@agent-kernel/kernel/model-nodes/testing";
+import { disableNetwork } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 
 import {
   ATTEMPT_PATCH,

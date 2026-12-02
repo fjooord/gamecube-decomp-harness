@@ -21,7 +21,7 @@
 // fired, accepts a warning.
 import { createHash } from "node:crypto";
 
-import type { DecisionOutcome, GateCheckResult, GateCheckSpec, GateResult, GateStepOutcome } from "@agent-kernel/kernel/model-nodes";
+import type { DecisionOutcome, GateCheckResult, GateCheckSpec, GateResult, GateStepOutcome } from "@codecaine-ai/agent-kernel/model-nodes";
 import type { AdvisoryCase, AdvisoryFindingRef, AdvisoryJudgement, CheckpointKnowledge } from "@server/generated/baml_client";
 import {
   advisoryFingerprint,

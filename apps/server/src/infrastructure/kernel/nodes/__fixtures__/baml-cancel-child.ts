@@ -13,9 +13,9 @@
 // never records a response.
 import { Database } from "bun:sqlite";
 import * as baml from "@boundaryml/baml";
-import { createKernel, KernelCallError } from "@agent-kernel/kernel";
-import { bamlEngine } from "@agent-kernel/kernel/baml-engine";
-import { createTempKernelDb, FAKE_CALL_MODEL_REF, fakePiModels } from "@agent-kernel/kernel/model-nodes/testing";
+import { createKernel, KernelCallError } from "@codecaine-ai/agent-kernel";
+import { bamlEngine } from "@codecaine-ai/agent-kernel/baml-engine";
+import { createTempKernelDb, FAKE_CALL_MODEL_REF, fakePiModels } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 import { b } from "@server/generated/baml_client";
 import { getBamlFiles } from "@server/generated/baml_client/inlinedbaml";
 

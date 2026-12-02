@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { defineConfig } from "vite";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
-const CORE_ROOT = resolve(import.meta.dirname, "../../../../Codecaine/Core");
+const CORE_ROOT = resolve(import.meta.dirname, "../../../../codecaine/core");
 
 export default defineConfig({
   root: import.meta.dirname,

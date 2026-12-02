@@ -5,9 +5,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { updateAgentRunStatus } from "@agent-kernel/db";
-import { runTraceDoctor } from "@agent-kernel/kernel/doctor";
-import type { DecisionEngine, EngineRequest, EngineResult } from "@agent-kernel/kernel/model-nodes";
+import { updateAgentRunStatus } from "@codecaine-ai/agent-kernel-db";
+import { runTraceDoctor } from "@codecaine-ai/agent-kernel/doctor";
+import type { DecisionEngine, EngineRequest, EngineResult } from "@codecaine-ai/agent-kernel/model-nodes";
 import {
   createFakeCallEngine,
   createTempKernel,
@@ -18,7 +18,7 @@ import {
   fakePiModels,
   type FakeCallResponse,
   type TempKernel,
-} from "@agent-kernel/kernel/model-nodes/testing";
+} from "@codecaine-ai/agent-kernel/model-nodes/testing";
 
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { openState, type StateStore } from "@server/core/harness-runtime/run-state";

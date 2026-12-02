@@ -7,6 +7,7 @@ import { runMeleeTranscriptBackfill } from "./bridge/transcript-backfill.js";
 
 type PackageJson = {
   name?: string;
+  scripts?: Record<string, string>;
   workspaces?: string[];
   dependencies?: Record<string, string>;
   exports?: Record<string, string> | string;
@@ -20,33 +21,20 @@ const selfPath = fileURLToPath(import.meta.url);
 const vendoredKernelRoot = join(repoRoot, "packages", "agent-kernel");
 const coreRoot = join(repoRoot, "..", "..", "codecaine", "core");
 const chosenKernelRoot = join(coreRoot, "agent-kernel");
-const installedKernelRoot = fileURLToPath(new URL("../../../../../node_modules/@agent-kernel/kernel", import.meta.url));
+const chosenViewerRoot = join(coreRoot, "trace-viewer");
 const docsKernelRoot = join(repoRoot, "ai_docs", "agent-kernel");
 
-const expectedKernelPackages = [
-  "@agent-kernel/db",
-  "@agent-kernel/kernel",
-  "@agent-kernel/protocol",
-  "@agent-kernel/viewer-core",
-  "@agent-kernel/viewer-shell",
-  "@agent-kernel/viewer-ui",
-] as const;
-
-const expectedLinkedDependencies = {
-  "apps/server/package.json": {
-    "@agent-kernel/db": "link:@agent-kernel/db",
-    "@agent-kernel/kernel": "link:@agent-kernel/kernel",
-    "@agent-kernel/protocol": "link:@agent-kernel/protocol",
-    "@agent-kernel/viewer-core": "link:@agent-kernel/viewer-core",
-    "@codecaine-ai/prompt-kit": "link:@codecaine-ai/prompt-kit",
-  },
-  "apps/frontend/package.json": {
-    "@agent-kernel/viewer-core": "link:@agent-kernel/viewer-core",
-    "@agent-kernel/viewer-shell": "link:@agent-kernel/viewer-shell",
-    "@agent-kernel/viewer-ui": "link:@agent-kernel/viewer-ui",
-    "@codecaine-ai/prompt-kit": "link:@codecaine-ai/prompt-kit",
-  },
+// Each package and the Core member folder that holds it.
+const expectedKernelPackages = {
+  "@codecaine-ai/agent-kernel-db": chosenKernelRoot,
+  "@codecaine-ai/agent-kernel": chosenKernelRoot,
+  "@codecaine-ai/agent-kernel-protocol": chosenKernelRoot,
+  "@codecaine-ai/agent-kernel-viewer-core": chosenViewerRoot,
+  "@codecaine-ai/agent-kernel-viewer-shell": chosenViewerRoot,
+  "@codecaine-ai/agent-kernel-viewer-ui": chosenViewerRoot,
 } as const;
+const kernelPrefix = "@codecaine-ai/agent-kernel";
+const appManifests = ["apps/server/package.json", "apps/frontend/package.json"] as const;
 
 function repoRelative(path: string): string {
   const rel = relative(repoRoot, path);
@@ -116,7 +104,7 @@ function walkSourceFiles(start: string, results: string[] = [], seenRealDirs = n
 function exportedSpecifiers(packageJsonPath: string): Set<string> {
   const pkg = readJson(packageJsonPath);
   const specifiers = new Set<string>();
-  if (!pkg.name?.startsWith("@agent-kernel/")) return specifiers;
+  if (!pkg.name?.startsWith(kernelPrefix)) return specifiers;
 
   if (!pkg.exports || typeof pkg.exports === "string") {
     specifiers.add(pkg.name);
@@ -159,13 +147,14 @@ function collectBoundaryFailures(): string[] {
     if (!existsSync(absolutePath)) continue;
     const paths = readJson(absolutePath).compilerOptions?.paths ?? {};
     for (const [alias, targets] of Object.entries(paths)) {
-      if (!alias.startsWith("@agent-kernel/")) continue;
+      if (!alias.startsWith(kernelPrefix)) continue;
       for (const target of targets) {
         const normalizedTarget = target.split("\\").join("/");
         assert(
-          normalizedTarget.includes("codecaine/core/agent-kernel/packages/") &&
+          (normalizedTarget.includes("codecaine/core/agent-kernel/packages/") ||
+            normalizedTarget.includes("codecaine/core/trace-viewer/packages/")) &&
             !normalizedTarget.includes("packages/agent-kernel/packages/"),
-          `${tsconfigPath} must resolve ${alias} through linked node_modules or ../../codecaine/core/agent-kernel, got ${target}`,
+          `${tsconfigPath} must resolve ${alias} through linked node_modules or ../../codecaine/core, got ${target}`,
         );
       }
     }
@@ -176,12 +165,14 @@ function collectBoundaryFailures(): string[] {
   assert(existsSync(join(chosenKernelRoot, "packages")), "the live sibling ../../codecaine/core/agent-kernel/packages must exist");
 
   const chosenRealRoot = existsSync(chosenKernelRoot) ? realpathSync(chosenKernelRoot) : "";
-  assert(entryExists(installedKernelRoot), "node_modules/@agent-kernel/kernel must be installed");
-  if (entryExists(installedKernelRoot) && chosenRealRoot) {
-    assert(lstatSync(installedKernelRoot).isSymbolicLink(), "node_modules/@agent-kernel/kernel must be a symlink");
+  for (const [packageName, memberRoot] of Object.entries(expectedKernelPackages)) {
+    const installed = join(repoRoot, "node_modules", packageName);
+    assert(entryExists(installed), `node_modules/${packageName} must be installed (scripts/link-core.sh)`);
+    if (!entryExists(installed) || !existsSync(memberRoot)) continue;
+    assert(lstatSync(installed).isSymbolicLink(), `node_modules/${packageName} must be a symlink`);
     assert(
-      realpathSync(installedKernelRoot).startsWith(`${chosenRealRoot}${sep}`),
-      "node_modules/@agent-kernel/kernel must resolve inside ../../codecaine/core/agent-kernel",
+      realpathSync(installed).startsWith(`${realpathSync(memberRoot)}${sep}`),
+      `node_modules/${packageName} must resolve inside ${repoRelative(memberRoot)}`,
     );
   }
   assert(existsSync(docsKernelRoot), "ai_docs/agent-kernel must resolve to the live sibling");
@@ -194,38 +185,42 @@ function collectBoundaryFailures(): string[] {
   }
 
   const chosenPackageDirs = new Map<string, string>();
-  const packageRoot = join(chosenKernelRoot, "packages");
-
-  for (const entry of existsSync(packageRoot) ? readdirSync(packageRoot) : []) {
-    const manifest = join(packageRoot, entry, "package.json");
-    if (!existsSync(manifest)) continue;
-    const pkg = readJson(manifest);
-    const packageName = pkg.name;
-    if (!packageName || !expectedKernelPackages.includes(packageName as (typeof expectedKernelPackages)[number])) continue;
-    const realDir = realpathSync(dirname(manifest));
-    if (chosenRealRoot && !realDir.startsWith(`${chosenRealRoot}${sep}packages${sep}`)) {
-      fail(`${packageName} is outside the chosen kernel source: ${repoRelative(manifest)} -> ${realDir}`);
-      continue;
+  for (const memberRoot of new Set(Object.values(expectedKernelPackages))) {
+    const packageRoot = join(memberRoot, "packages");
+    const memberRealRoot = existsSync(memberRoot) ? realpathSync(memberRoot) : "";
+    for (const entry of existsSync(packageRoot) ? readdirSync(packageRoot) : []) {
+      const manifest = join(packageRoot, entry, "package.json");
+      if (!existsSync(manifest)) continue;
+      const packageName = readJson(manifest).name;
+      if (!packageName || expectedKernelPackages[packageName as keyof typeof expectedKernelPackages] !== memberRoot) continue;
+      const realDir = realpathSync(dirname(manifest));
+      if (!realDir.startsWith(`${memberRealRoot}${sep}packages${sep}`)) {
+        fail(`${packageName} is outside the chosen Core source: ${repoRelative(manifest)} -> ${realDir}`);
+        continue;
+      }
+      chosenPackageDirs.set(packageName, dirname(manifest));
     }
-    chosenPackageDirs.set(packageName, dirname(manifest));
   }
 
-  for (const packageName of expectedKernelPackages) {
-    assert(chosenPackageDirs.has(packageName), `${packageName} must be present under ../../codecaine/core/agent-kernel/packages`);
+  for (const [packageName, memberRoot] of Object.entries(expectedKernelPackages)) {
+    assert(chosenPackageDirs.has(packageName), `${packageName} must be present under ${repoRelative(memberRoot)}/packages`);
   }
 
-  for (const [manifestPath, expectedDependencies] of Object.entries(expectedLinkedDependencies)) {
-    const appPackage = readJson(join(repoRoot, manifestPath));
-    for (const [packageName, expectedLink] of Object.entries(expectedDependencies)) {
+  // The apps reach Core only through the postinstall links: a link: or file:
+  // dependency on a Core package cannot install from a clean clone.
+  for (const manifestPath of appManifests) {
+    const dependencies = readJson(join(repoRoot, manifestPath)).dependencies ?? {};
+    for (const [packageName, spec] of Object.entries(dependencies)) {
       assert(
-        appPackage.dependencies?.[packageName] === expectedLink,
-        `${manifestPath} must declare ${packageName} as ${expectedLink}`,
+        !packageName.startsWith("@codecaine-ai/"),
+        `${manifestPath} must not declare ${packageName} (${spec}); scripts/link-core.sh links it from codecaine/core`,
       );
     }
   }
+  assert(rootPackage.scripts?.postinstall === "sh scripts/link-core.sh", "the root postinstall must run scripts/link-core.sh");
 
   const harnessNeedles = ["@decomp-orchestrator/", "gamecube-decomp-harness", "apps/frontend", "apps/server"];
-  for (const file of walkSourceFiles(join(chosenKernelRoot, "packages"))) {
+  for (const file of [chosenKernelRoot, chosenViewerRoot].flatMap((root) => walkSourceFiles(join(root, "packages")))) {
     const text = readFileSync(file, "utf8");
     for (const needle of harnessNeedles) {
       if (text.includes(needle)) fail(`kernel source must not import or reference harness path ${needle}: ${repoRelative(file)}`);
@@ -239,11 +234,11 @@ function collectBoundaryFailures(): string[] {
     }
   }
   assert(
-    allowedSpecifiers.has("@agent-kernel/kernel/transcript-recovery"),
-    "the live kernel must export @agent-kernel/kernel/transcript-recovery",
+    allowedSpecifiers.has("@codecaine-ai/agent-kernel/transcript-recovery"),
+    "the live kernel must export @codecaine-ai/agent-kernel/transcript-recovery",
   );
 
-  const importPattern = /(?:from\s+|import\s*\(|require\s*\()\s*["'](@agent-kernel\/[^"']+)["']/g;
+  const importPattern = /(?:from\s+|import\s*\(|require\s*\()\s*["'](@codecaine-ai\/agent-kernel(?:-[a-z-]+)?(?:\/[^"']*)?)["']/g;
   const directPathImportPattern =
     /(?:from\s+|import\s*\(|require\s*\()\s*["'][^"']*(?:ai_docs\/agent-kernel|vendor\/agent-kernel\/packages\/|packages\/agent-kernel\/packages\/|agent-kernel\/packages\/)[^"']*["']/;
   const appRoots = ["apps", "tests"].map((root) => join(repoRoot, root));
@@ -253,22 +248,21 @@ function collectBoundaryFailures(): string[] {
     for (const file of walkSourceFiles(root)) {
       const text = readFileSync(file, "utf8");
       if (directPathImportPattern.test(text)) {
-        fail(`app code must use @agent-kernel/* package exports instead of direct kernel paths: ${repoRelative(file)}`);
+        fail(`app code must use ${kernelPrefix}* package exports instead of direct kernel paths: ${repoRelative(file)}`);
       }
 
       let match: RegExpExecArray | null;
       while ((match = importPattern.exec(text))) {
         const specifier = match[1] ?? "";
         observedSpecifiers.add(specifier);
-        assert(specifier !== "@agent-kernel/tailer", `removed import @agent-kernel/tailer in ${repoRelative(file)}`);
-        assert(allowedSpecifiers.has(specifier), `unknown or unexported @agent-kernel import ${specifier} in ${repoRelative(file)}`);
+        assert(allowedSpecifiers.has(specifier), `unknown or unexported ${kernelPrefix} import ${specifier} in ${repoRelative(file)}`);
       }
     }
   }
 
   assert(
-    observedSpecifiers.has("@agent-kernel/kernel/transcript-recovery"),
-    "the bridge must use the compatible live @agent-kernel/kernel/transcript-recovery boundary",
+    observedSpecifiers.has("@codecaine-ai/agent-kernel/transcript-recovery"),
+    "the bridge must use the compatible live @codecaine-ai/agent-kernel/transcript-recovery boundary",
   );
 
   return failures;

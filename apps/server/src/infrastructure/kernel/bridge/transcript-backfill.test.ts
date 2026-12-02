@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, test } from "bun:test";
-import type { NewAgentRun, NewPiAgentSession } from "@agent-kernel/db";
+import type { NewAgentRun, NewPiAgentSession } from "@codecaine-ai/agent-kernel-db";
 
 import {
   runMeleeTranscriptBackfill,

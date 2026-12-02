@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { KernelTraceSessionDetail, KernelTraceSessionSummary } from "@agent-kernel/viewer-core";
+import type { KernelTraceSessionDetail, KernelTraceSessionSummary } from "@codecaine-ai/agent-kernel-viewer-core";
 
 import { currentEpochId, epochOptionsFor } from "@/components/details-rail/_components/worker-reports/epoch-selector";
 

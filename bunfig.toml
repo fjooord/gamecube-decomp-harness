@@ -7,5 +7,5 @@ root = "apps"
 
 [install]
 # Keep the hoisted layout: the agent-kernel boundary test resolves the
-# root node_modules/@agent-kernel/* links, which the isolated linker drops.
+# root node_modules/@codecaine-ai/* links that scripts/link-core.sh makes.
 linker = "hoisted"

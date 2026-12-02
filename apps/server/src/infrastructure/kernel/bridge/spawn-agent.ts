@@ -3,25 +3,25 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import type { ExtensionContext, ExtensionFactory } from "@agent-kernel/kernel/pi-sdk";
+import type { ExtensionContext, ExtensionFactory } from "@codecaine-ai/agent-kernel/pi-sdk";
 import {
   createKernel as createLiveKernel,
   type CreateKernelConfig,
-} from "@agent-kernel/kernel";
+} from "@codecaine-ai/agent-kernel";
 import {
   type KernelSpawnAgentResult,
   type KernelSpawnOptions,
   type ParsedAgent,
   type SpawnAgentLoggerLike,
-} from "@agent-kernel/kernel/spawn-pipeline";
-import type { SessionBindingInput } from "@agent-kernel/kernel/spawn-pipeline/pi-session-factory";
+} from "@codecaine-ai/agent-kernel/spawn-pipeline";
+import type { SessionBindingInput } from "@codecaine-ai/agent-kernel/spawn-pipeline/pi-session-factory";
 import {
   createSpawnContext as defaultCreateSpawnContext,
   type AgentContextResolver,
   type CreateSpawnContextParams,
   type SpawnContext,
-} from "@agent-kernel/kernel/context";
-import type { TraceEvent } from "@agent-kernel/protocol";
+} from "@codecaine-ai/agent-kernel/context";
+import type { TraceEvent } from "@codecaine-ai/agent-kernel-protocol";
 import type { PiRunResult } from "@server/core/shared/types";
 import { gameGatedAgentToolIds } from "@server/core/tools/profiles/index.js";
 import type { PiRunOptions } from "@server/infrastructure/agent-runtime/runtime";

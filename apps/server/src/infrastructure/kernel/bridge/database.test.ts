@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { getContainer } from "@agent-kernel/db";
+import { getContainer } from "@codecaine-ai/agent-kernel-db";
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 

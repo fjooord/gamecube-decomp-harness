@@ -2,7 +2,7 @@
 // kernel's BAML engine checks at construction that every key names a
 // generated function; the `satisfies` clause makes a missing manifest a
 // compile error.
-import type { CallManifest, FnName } from "@agent-kernel/kernel/model-nodes";
+import type { CallManifest, FnName } from "@codecaine-ai/agent-kernel/model-nodes";
 import type { b } from "@server/generated/baml_client";
 
 export type NodeFunctionName = FnName<typeof b>;

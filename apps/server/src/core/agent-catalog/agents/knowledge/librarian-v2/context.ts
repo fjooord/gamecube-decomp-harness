@@ -1,8 +1,8 @@
 import { librarianSourceContext, type LibrarianSourceContextOptions } from "@server/core/knowledge-v2/source-context.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { defineContext } from "@agent-kernel/kernel/agent-definition";
-import type { LoaderDeclaration } from "@agent-kernel/kernel/context";
+import { defineContext } from "@codecaine-ai/agent-kernel/agent-definition";
+import type { LoaderDeclaration } from "@codecaine-ai/agent-kernel/context";
 import type { PiPromptBundle, RunGameMetadata } from "@server/core/shared/types";
 import {
   createInlineAgentContextResolver,

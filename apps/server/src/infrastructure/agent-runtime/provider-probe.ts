@@ -1,4 +1,4 @@
-import { ModelRuntime } from "@agent-kernel/kernel/pi-sdk";
+import { ModelRuntime } from "@codecaine-ai/agent-kernel/pi-sdk";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadLocalEnv } from "@server/infrastructure/env";

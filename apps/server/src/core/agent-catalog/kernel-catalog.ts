@@ -1,6 +1,6 @@
 import { renderXmlMarkdown, type PromptDocument } from "@codecaine-ai/prompt-kit";
-import type { AgentContextResolver, LoaderDeclaration } from "@agent-kernel/kernel/context";
-import type { ParsedAgent } from "@agent-kernel/kernel/spawn-pipeline";
+import type { AgentContextResolver, LoaderDeclaration } from "@codecaine-ai/agent-kernel/context";
+import type { ParsedAgent } from "@codecaine-ai/agent-kernel/spawn-pipeline";
 import type { RuntimeAgentRole, PiPromptBundle } from "@server/core/shared/types";
 
 import { DEFAULT_PI_THINKING_LEVEL } from "@server/infrastructure/agent-runtime/runtime";

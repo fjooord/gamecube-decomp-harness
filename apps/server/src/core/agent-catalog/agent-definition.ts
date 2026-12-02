@@ -3,8 +3,8 @@ import {
   type AgentManifest,
   type AgentPrivateTools,
   type NormalizedAgentManifest,
-} from "@agent-kernel/kernel/agent-definition";
-import type { AgentContextResolver } from "@agent-kernel/kernel/context";
+} from "@codecaine-ai/agent-kernel/agent-definition";
+import type { AgentContextResolver } from "@codecaine-ai/agent-kernel/context";
 import type { PromptDocument } from "@codecaine-ai/prompt-kit";
 import { Data, Effect } from "effect";
 import { fromSync, runSync } from "@server/core/shared/run";

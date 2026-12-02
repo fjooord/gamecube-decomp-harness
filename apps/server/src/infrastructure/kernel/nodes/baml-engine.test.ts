@@ -4,8 +4,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 
-import { bamlEngine } from "@agent-kernel/kernel/baml-engine";
-import type { CallEngine, EngineAttempt, PiTransport, PiTransportRequest, ResolvedRoute } from "@agent-kernel/kernel/model-nodes";
+import { bamlEngine } from "@codecaine-ai/agent-kernel/baml-engine";
+import type { CallEngine, EngineAttempt, PiTransport, PiTransportRequest, ResolvedRoute } from "@codecaine-ai/agent-kernel/model-nodes";
 
 import { startMockResponsesServer, type MockResponsesServer } from "./__fixtures__/mock-responses-server";
 import { applyProcessEnvPatch, processEnvNamesWithPrefix } from "@server/infrastructure/agent-runtime/runtime/process-env";

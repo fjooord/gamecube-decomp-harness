@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runTraceDoctor } from "@agent-kernel/kernel/doctor";
+import { runTraceDoctor } from "@codecaine-ai/agent-kernel/doctor";
 
 import { MELEE_KERNEL_ID } from "../bridge/config.js";
 import { upsertMeleeContainer } from "../bridge/database.js";

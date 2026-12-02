@@ -39,8 +39,16 @@ bun run check
 bun run smoke
 ```
 
-`make install` idempotently registers the sibling Core packages with Bun, then
-installs their registered package-name `link:` dependencies.
+The harness needs the codecaine/core checkout beside it, at
+`../../codecaine/core` (the `~/workspace/codebases` layout), with its members
+cloned. `make install` installs Core, then runs `bun install` here. The root
+`postinstall` (`scripts/link-core.sh`) links the Core packages the apps import
+(`@codecaine-ai/agent-kernel`, `-db`, `-protocol`, `-viewer-core`,
+`-viewer-shell`, `-viewer-ui` and `@codecaine-ai/prompt-kit`) into
+`node_modules/@codecaine-ai/`, from Core's own install. No `bun link`
+registration is needed, so a clean clone installs with
+`bun install --frozen-lockfile`. If Core has no install yet, the postinstall
+installs it first.
 
 `bun run smoke` uses dry-run agents and fixture data, so it does not require a
 live provider or edit a real decompilation checkout.
@@ -124,9 +132,10 @@ the standards aligned is in [runbooks/source-fidelity-audit.md](runbooks/source-
 | --- | --- |
 | `apps/frontend/` | React/Vite dashboard frontend. |
 | `apps/server/` | Bun API/static server plus server-owned jobs, process controls, run orchestration, validation, handoff, agents, tools, knowledge, game registry, platform helpers, smoke tests, and fixtures. |
-| `../Core/agent-kernel/` | Live Core peer consumed through registered package-name `link:` dependencies; `make install` registers the packages before installing. |
-| `../Core/prompt-kit/` | Live Core peer registered by `make install` and consumed through its package-name `link:` dependency. |
-| `../Core/docs-system/` | Live Core peer whose docs CLI audits, checks links, and serves this repository's docs. |
+| `../../codecaine/core/agent-kernel/` | Live Core peer: `@codecaine-ai/agent-kernel`, `-db` and `-protocol`, linked by `scripts/link-core.sh`. |
+| `../../codecaine/core/trace-viewer/` | Live Core peer: `@codecaine-ai/agent-kernel-viewer-core`, `-viewer-shell` and `-viewer-ui`, linked by `scripts/link-core.sh`. |
+| `../../codecaine/core/prompt-kit/` | Live Core peer: `@codecaine-ai/prompt-kit`, linked by `scripts/link-core.sh`. |
+| `../../codecaine/core/docs-system/` | Live Core peer whose docs CLI audits, checks links, and serves this repository's docs. |
 | `games/` | Grouped per-game configuration, workspaces, knowledge, and runtime records. |
 | `runtime/state/` | Shared-service state; game-owned state remains under each game. |
 | `docs/` | Foundation, system design, implementation details, runbooks, and preserved design artifacts. |

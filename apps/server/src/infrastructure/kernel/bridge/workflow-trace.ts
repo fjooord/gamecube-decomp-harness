@@ -1,9 +1,9 @@
-import type { NewContainer } from "@agent-kernel/db";
+import type { NewContainer } from "@codecaine-ai/agent-kernel-db";
 import {
   TraceLevel,
   type EventData,
   type TraceEvent,
-} from "@agent-kernel/protocol";
+} from "@codecaine-ai/agent-kernel-protocol";
 
 import type { MeleeKernelSpawnContext } from "./kernel.js";
 import type { MeleeKernelRuntime } from "./runtime.js";

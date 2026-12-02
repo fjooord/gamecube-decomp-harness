@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   createBashToolDefinition,
   type BashOperations,
-} from "@agent-kernel/kernel/pi-sdk";
+} from "@codecaine-ai/agent-kernel/pi-sdk";
 import type { PiPromptBundle, PiRunResult, RuntimeAgentRole } from "@server/core/shared/types";
 import { loadLocalEnv } from "@server/infrastructure/env";
 import { buildAgentTools, type AgentToolProfileInput, type AgentToolRuntimeContext } from "@server/core/tools/index.js";
@@ -287,7 +287,7 @@ const runPiAgentEffect = Effect.fn("runPiAgent")(function* (options: PiRunOption
     return dryRunResult;
   }
 
-  const pi = (yield* fromPromise(() => import("@agent-kernel/kernel/pi-sdk"))) as Record<string, any>;
+  const pi = (yield* fromPromise(() => import("@codecaine-ai/agent-kernel/pi-sdk"))) as Record<string, any>;
   const config = piConfig(options);
   const sessionDir = options.sessionDir ?? defaultPiSessionDir(options.role);
   yield* fromPromise(() => mkdir(sessionDir, { recursive: true }));

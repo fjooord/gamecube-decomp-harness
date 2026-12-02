@@ -1,4 +1,4 @@
-import type { NewContainer } from "@agent-kernel/db";
+import type { NewContainer } from "@codecaine-ai/agent-kernel-db";
 
 import { MELEE_KERNEL_ID } from "./config.js";
 

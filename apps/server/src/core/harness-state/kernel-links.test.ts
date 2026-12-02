@@ -5,7 +5,7 @@ import {
   insertTraceEventsBatch,
   openKernelDatabase,
   upsertContainer,
-} from "@agent-kernel/db";
+} from "@codecaine-ai/agent-kernel-db";
 import { FINAL_SCHEMA_DDL } from "@server/core/orchestrator-state/storage/ddl";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 

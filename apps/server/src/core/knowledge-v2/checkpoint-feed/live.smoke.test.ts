@@ -21,9 +21,9 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { runTraceDoctor } from "@agent-kernel/kernel/doctor";
-import { disableNetwork } from "@agent-kernel/kernel/model-nodes/testing";
-import { ModelRegistry, ModelRuntime } from "@agent-kernel/kernel/pi-sdk";
+import { runTraceDoctor } from "@codecaine-ai/agent-kernel/doctor";
+import { disableNetwork } from "@codecaine-ai/agent-kernel/model-nodes/testing";
+import { ModelRegistry, ModelRuntime } from "@codecaine-ai/agent-kernel/pi-sdk";
 
 import { DEFAULT_PI_MODEL, DEFAULT_PI_PROVIDER, DEFAULT_PI_THINKING_LEVEL } from "@server/core/game-registry/runtime-defaults.js";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";

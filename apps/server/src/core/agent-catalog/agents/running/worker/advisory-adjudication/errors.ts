@@ -5,7 +5,7 @@
 // abort kinds and the adjudication's own reasons. Anything else is
 // `unexpected-error`. Kernel errors are matched by name and code, never by
 // importing the kernel's classes, so the worker path loads no kernel module.
-import type { GateResult } from "@agent-kernel/kernel/model-nodes";
+import type { GateResult } from "@codecaine-ai/agent-kernel/model-nodes";
 
 import type { AdvisoryAbstainReason, LlmReviewIneligibleReason } from "./types.js";
 

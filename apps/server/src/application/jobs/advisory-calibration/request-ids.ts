@@ -9,7 +9,7 @@
 // request under the same parent keeps its id and replays; an edited prompt,
 // question set, model or argument, or another dataset (another parent) in the
 // same database, gets a new id and a fresh run.
-import type { DecisionQuestion } from "@agent-kernel/kernel/model-nodes";
+import type { DecisionQuestion } from "@codecaine-ai/agent-kernel/model-nodes";
 import { NODE_CALL_MANIFESTS, NODE_CALL_MODEL, type NodeFunctionName } from "@server/infrastructure/kernel/nodes/functions.js";
 
 import { canonicalJson, sha256Hex } from "./store.js";

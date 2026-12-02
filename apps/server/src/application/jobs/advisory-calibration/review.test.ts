@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { disableNetwork } from "@agent-kernel/kernel/model-nodes/testing";
+import { disableNetwork } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 
 import { parseCalibrationArgs } from "./args.js";
 import { reviewCommand, type ReviewIO } from "./review.js";

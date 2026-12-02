@@ -4,7 +4,7 @@
 // worker's justified-advisory question (advisory-adjudication/question.ts) and
 // its model-keyed thresholds (advisory-adjudication/config.json) are neither
 // read nor changed here. Changing the wording invalidates the thresholds.
-import type { BoolQuestion } from "@agent-kernel/kernel/model-nodes";
+import type { BoolQuestion } from "@codecaine-ai/agent-kernel/model-nodes";
 import { runSync } from "@server/core/shared/run";
 import { Data, Effect, Schema } from "effect"
 

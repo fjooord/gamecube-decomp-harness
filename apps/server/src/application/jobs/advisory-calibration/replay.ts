@@ -20,8 +20,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
-import type { DoctorReport } from "@agent-kernel/kernel/doctor";
-import { fakeOk } from "@agent-kernel/kernel/model-nodes/testing";
+import type { DoctorReport } from "@codecaine-ai/agent-kernel/doctor";
+import { fakeOk } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 import {
   adjudicateAdvisoriesEffect,
   thresholdsFor,

@@ -3,7 +3,7 @@
 // were measured with (R3 §9); it names the `finding`, `hunk` and
 // `justification` fields of the advisory state (state.ts). Changing the
 // wording invalidates calibrated thresholds.
-import type { BoolQuestion } from "@agent-kernel/kernel/model-nodes";
+import type { BoolQuestion } from "@codecaine-ai/agent-kernel/model-nodes";
 
 import type { AdvisoryThresholds } from "./config.js";
 

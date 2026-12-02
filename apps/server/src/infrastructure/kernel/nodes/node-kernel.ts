@@ -14,7 +14,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import type { CreateKernelConfig, KernelInstance, KernelLogger, ModelPriceTable } from "@agent-kernel/kernel";
+import type { CreateKernelConfig, KernelInstance, KernelLogger, ModelPriceTable } from "@codecaine-ai/agent-kernel";
 import type { b } from "@server/generated/baml_client";
 
 import { Config, Effect, Option } from "effect";
@@ -71,8 +71,8 @@ const createNodeKernel = Effect.fn("createNodeKernel")(function* (stateDir: stri
   if (!runtime) return null;
   const [{ createKernel }, { bamlEngine }, baml, { b: client }, { getBamlFiles }] = yield* fromPromise(() =>
     Promise.all([
-      import("@agent-kernel/kernel"),
-      import("@agent-kernel/kernel/baml-engine"),
+      import("@codecaine-ai/agent-kernel"),
+      import("@codecaine-ai/agent-kernel/baml-engine"),
       import("@boundaryml/baml"),
       import("@server/generated/baml_client"),
       import("@server/generated/baml_client/inlinedbaml"),

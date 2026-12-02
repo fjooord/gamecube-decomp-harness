@@ -1,8 +1,8 @@
 @import "tailwindcss";
-@source "../../../../Core/agent-kernel/packages/viewer-shell/src";
-@source "../../../../Core/agent-kernel/packages/viewer-ui/src";
-@source "../../../../../Codecaine/Core/prompt-kit/packages/prompt-kit/src";
-@source "../../../../../Codecaine/Core/annotations/src";
+@source "../../../../../codecaine/core/trace-viewer/packages/viewer-shell/src";
+@source "../../../../../codecaine/core/trace-viewer/packages/viewer-ui/src";
+@source "../../../../../codecaine/core/prompt-kit/packages/prompt-kit/src";
+@source "../../../../../codecaine/core/annotations/src";
 
 /*
  * Prompt-kit host tokens.

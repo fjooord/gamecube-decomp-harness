@@ -5,12 +5,12 @@ import type {
   KernelTraceReadRows,
   PiAgentSessionWithEventCount,
   TraceEventRow as KernelTraceEventRow,
-} from "@agent-kernel/db";
-import { getKernelTraceReadRows } from "@agent-kernel/db";
+} from "@codecaine-ai/agent-kernel-db";
+import { getKernelTraceReadRows } from "@codecaine-ai/agent-kernel-db";
 import type {
   KernelTraceReadQuery,
   KernelTraceReadService,
-} from "@agent-kernel/kernel/read-api";
+} from "@codecaine-ai/agent-kernel/read-api";
 import type {
   AgentRun,
   JsonObject,
@@ -21,7 +21,7 @@ import type {
   PiSessionWithCount,
   TraceEventRow,
   TraceSessionMeta,
-} from "@agent-kernel/viewer-core";
+} from "@codecaine-ai/agent-kernel-viewer-core";
 
 import { Effect } from "effect";
 import { fromPromise, runPromise } from "@server/core/shared/run";

@@ -2,10 +2,10 @@ import {
   type Container,
   type KernelTraceReadRows,
   type NewContainer,
-} from "@agent-kernel/db";
-import * as schema from "@agent-kernel/db/schema";
-import { createKernelTraceReadApi } from "@agent-kernel/kernel/read-api";
-import type { TraceEvent } from "@agent-kernel/protocol";
+} from "@codecaine-ai/agent-kernel-db";
+import * as schema from "@codecaine-ai/agent-kernel-db/schema";
+import { createKernelTraceReadApi } from "@codecaine-ai/agent-kernel/read-api";
+import type { TraceEvent } from "@codecaine-ai/agent-kernel-protocol";
 import { and, desc, eq, isNull, like, or, sql } from "drizzle-orm";
 import { Config, Effect, Option } from "effect";
 import { fromPromise, Rejected, runPromise, withEnv } from "@server/core/shared/run";

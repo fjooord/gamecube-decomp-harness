@@ -2,8 +2,8 @@ import {
   KERNEL_TRACE_READ_PATHS,
   type KernelTraceSessionDetail,
   type KernelTraceSessionListResponse,
-} from "@agent-kernel/viewer-core";
-import type { AgentViewerDefinition } from "@agent-kernel/viewer-ui";
+} from "@codecaine-ai/agent-kernel-viewer-core";
+import type { AgentViewerDefinition } from "@codecaine-ai/agent-kernel-viewer-ui";
 import type { BoundaryStepDetail } from "./boundary-step-detail-types";
 import type {
   Dashboard,

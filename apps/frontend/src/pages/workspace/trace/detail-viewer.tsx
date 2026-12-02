@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { buildTraceSpans, type KernelTraceSessionDetail } from "@agent-kernel/viewer-core";
-import { KernelTraceViewer } from "@agent-kernel/viewer-shell";
+import { buildTraceSpans, type KernelTraceSessionDetail } from "@codecaine-ai/agent-kernel-viewer-core";
+import { KernelTraceViewer } from "@codecaine-ai/agent-kernel-viewer-shell";
 
 function rootedContainers(detail: KernelTraceSessionDetail) {
   const containers = detail.containers ?? (detail.container ? [detail.container] : []);

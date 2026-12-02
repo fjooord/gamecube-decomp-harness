@@ -4,8 +4,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 
-import { disableNetwork, fakeFailure, fakeOk, untilAborted } from "@agent-kernel/kernel/model-nodes/testing";
-import type { CallFailure } from "@agent-kernel/kernel/model-nodes";
+import { disableNetwork, fakeFailure, fakeOk, untilAborted } from "@codecaine-ai/agent-kernel/model-nodes/testing";
+import type { CallFailure } from "@codecaine-ai/agent-kernel/model-nodes";
 
 import {
   ATTEMPT_PATCH,

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { disableNetwork } from "@agent-kernel/kernel/model-nodes/testing";
+import { disableNetwork } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 
 import { LABEL_ADVISORY_MODEL } from "@server/infrastructure/kernel/nodes/functions.js";
 

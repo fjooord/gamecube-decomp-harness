@@ -1,3 +1,3 @@
 /// <reference types="vite/client" />
 
-declare module "@agent-kernel/viewer-ui/styles";
+declare module "@codecaine-ai/agent-kernel-viewer-ui/styles";

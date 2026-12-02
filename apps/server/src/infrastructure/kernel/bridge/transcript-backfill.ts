@@ -7,7 +7,7 @@ import {
   piAgentSessions as kernelPiAgentSessions,
   type NewAgentRun,
   type NewPiAgentSession,
-} from "@agent-kernel/db";
+} from "@codecaine-ai/agent-kernel-db";
 import {
   EventMapper,
   readJsonlFile,
@@ -15,7 +15,7 @@ import {
   type BackfillSummary,
   type PiEvent,
   type RunBackfillOptions,
-} from "@agent-kernel/kernel/transcript-recovery";
+} from "@codecaine-ai/agent-kernel/transcript-recovery";
 import { eq } from "drizzle-orm";
 
 import { MELEE_KERNEL_MARKER_CONFIG } from "./config.js";

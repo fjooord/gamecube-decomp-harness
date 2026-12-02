@@ -11,8 +11,8 @@ import type {
   ConfirmedCheckpointKnowledge,
   ProbeResult,
 } from "@server/generated/baml_client/types";
-import { bamlEngine, type BamlRuntimeLike } from "@agent-kernel/kernel/baml-engine";
-import type { CallArgs, CallResult, FnName } from "@agent-kernel/kernel/model-nodes";
+import { bamlEngine, type BamlRuntimeLike } from "@codecaine-ai/agent-kernel/baml-engine";
+import type { CallArgs, CallResult, FnName } from "@codecaine-ai/agent-kernel/model-nodes";
 type Eq<X, Y> = (<T>() => T extends X ? 1 : 2) extends (<T>() => T extends Y ? 1 : 2) ? true : false;
 const runtime: BamlRuntimeLike = baml;                                // module satisfies the structural type
 const engine = bamlEngine({ client: b, baml, sources: getBamlFiles(), manifests: {} });
@@ -38,6 +38,6 @@ const extractResult: Eq<CallResult<typeof b, "ExtractCheckpointKnowledge">, Chec
 const confirmedArgs: Eq<CallArgs<typeof b, "ExtractConfirmedCheckpointKnowledge">, [input: ConfirmedCheckpointInput]> = true;
 const confirmedResult: Eq<CallResult<typeof b, "ExtractConfirmedCheckpointKnowledge">, ConfirmedCheckpointKnowledge> = true;
 const log: baml.FunctionLog | null = new baml.Collector("x").last;    // FunctionLog → BamlFunctionLogLike below
-const like: import("@agent-kernel/kernel/baml-engine").BamlFunctionLogLike | null = log;
+const like: import("@codecaine-ai/agent-kernel/baml-engine").BamlFunctionLogLike | null = log;
 void runtime; void engine; void ok; void args; void like; void namesExact; void argsExact; void resultExact;
 void extractArgs; void extractResult; void confirmedArgs; void confirmedResult;

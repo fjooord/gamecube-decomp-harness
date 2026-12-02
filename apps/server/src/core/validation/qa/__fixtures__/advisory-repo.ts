@@ -27,7 +27,7 @@ import {
   buildLlmReviewCandidate,
   type AdvisoryAdjudication,
 } from "@server/core/agent-catalog/agents/running/worker/advisory-adjudication";
-import { disableNetwork, fakeOk } from "@agent-kernel/kernel/model-nodes/testing";
+import { disableNetwork, fakeOk } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 import {
   bool,
   createAdjudicationHarness,

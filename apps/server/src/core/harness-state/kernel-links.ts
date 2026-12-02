@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import {
   containers as kernelContainers,
   traceEvents as kernelTraceEvents,
-} from "@agent-kernel/db";
+} from "@codecaine-ai/agent-kernel-db";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Data, Effect, Result, Schema } from "effect"
 import { fromPromise, Rejected, runPromise, runSync } from "@server/core/shared/run"

@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TraceSource, type TraceEvent } from "@agent-kernel/protocol";
-import type { NewContainer } from "@agent-kernel/db";
+import { TraceSource, type TraceEvent } from "@codecaine-ai/agent-kernel-protocol";
+import type { NewContainer } from "@codecaine-ai/agent-kernel-db";
 
 import { openState } from "@server/core/orchestrator-state";
 import { initializeHarnessState } from "@server/core/harness-state/state.js";
