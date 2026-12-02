@@ -65,7 +65,7 @@ function compactMeasures(measures: RunningEpochJsonObject): RunningEpochJsonObje
   };
 }
 
-// TODO(port:S-STRUCT) RunningEpochHistoryOptions stays a TypeScript type: it uses the imported type CompletionIndexSource.
+// RunningEpochHistoryOptions stays a TypeScript type: it uses the imported type CompletionIndexSource.
 export interface RunningEpochHistoryOptions {
   /**
    * Steering-gated games' completion holds: active `unverified_match`
@@ -170,7 +170,8 @@ export function runningEpochCheckpointProgress(params: {
 }): RunningEpochCheckpointProgress {
   const workers = Number.isFinite(params.desiredWorkers) && params.desiredWorkers > 0 ? params.desiredWorkers : CHECKPOINT_FALLBACK_WORKERS;
   const interval = workers * CHECKPOINT_ROTATIONS;
-  const lastEpochAt = params.epochs.length > 0 ? stringValue(params.epochs[params.epochs.length - 1].createdAt) : "";
+  const lastEpoch = params.epochs.at(-1);
+  const lastEpochAt = lastEpoch ? stringValue(lastEpoch.createdAt) : "";
   const since = lastEpochAt || params.runCreatedAt;
   const completions = params.workerStates.filter(
     (workerState) => stringValue(workerState.lifecycleStatus) !== "error" && stringValue(workerState.createdAt) > since,

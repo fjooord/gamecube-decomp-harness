@@ -46,7 +46,7 @@ export interface BreakageGateCommandRunner {
   (cmd: string[], opts: { cwd: string }): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }
 
-// TODO(port:A-FN): defaultCommandRunner: its variable has a type annotation that types the parameters
+// defaultCommandRunner stays a Promise function: it is the default BreakageGateCommandRunner, a Promise API.
 const defaultCommandRunner: BreakageGateCommandRunner = async (cmd, opts) => {
   const process = Bun.spawn(cmd, { cwd: opts.cwd, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([
@@ -57,7 +57,7 @@ const defaultCommandRunner: BreakageGateCommandRunner = async (cmd, opts) => {
   return { exitCode, stdout, stderr };
 };
 
-// TODO(port:A-FN): exists: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+// exists stays a Promise function: it never fails (a stat error reads as absent).
 async function exists(path: string): Promise<boolean> {
   try {
     await stat(path);
@@ -162,7 +162,7 @@ export function classifyMasterBreakages(
   return { breakages, moved };
 }
 
-// TODO(port:A-FN): fetchUpstreamMasterReport: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+// fetchUpstreamMasterReport stays a Promise function: it never fails (every failure is a reason in its result), and callers inject it as a Promise API.
 export async function fetchUpstreamMasterReport(input: {
   repoRoot: string;
   stateDir: string;
@@ -221,7 +221,7 @@ export async function fetchUpstreamMasterReport(input: {
   }
 }
 
-// TODO(port:A-FN): runMasterBreakageGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+// runMasterBreakageGate stays a Promise function: it never fails (every failure is a skipped result with reasons).
 export async function runMasterBreakageGate(input: {
   repoRoot: string;
   stateDir: string;
@@ -253,7 +253,7 @@ export async function runMasterBreakageGate(input: {
         stateDir: input.stateDir,
         anchorSha: input.anchorSha,
         version,
-        runCommand: input.runCommand,
+        ...(input.runCommand ? { runCommand: input.runCommand } : {}),
       });
       if (!("reason" in fetched)) {
         baselineKind = "upstream_ci";

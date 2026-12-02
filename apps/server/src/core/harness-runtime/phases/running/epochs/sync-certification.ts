@@ -44,7 +44,7 @@ function landedCertificateRevisions(store: StateStore, gameId: string, unit: str
   return landedCertificates(store, gameId, { unit, symbol }).filter((landed) => landed.kind === "gate_pass").map((landed) => landed.integratedRev);
 }
 
-// TODO(port:A-FN): syncCertificationReader: it returns `NO_SYNC_CERTIFICATION`, which may be a Promise
+// syncCertificationReader stays a Promise function: it throws nothing itself, and boundary sync takes it as the loadCertification Promise callback.
 /**
  * Certification of our functions at the pinned ours revision (by default the
  * checkout's HEAD when the reader is built, before the merge). Only a fresh
@@ -74,7 +74,7 @@ export async function syncCertificationReader(
   const gameId = game.gameId ?? "";
   if (!gameId || !steeringGateActive(game.steeringGate as Parameters<typeof steeringGateActive>[0])) return NO_SYNC_CERTIFICATION;
   const git = options.git ?? defaultGit(repoRoot);
-  const held = await steeringCompletionIndex(store, { gameId, steeringGate: game.steeringGate }, repoRoot) ?? new Set<string>();
+  const held = await steeringCompletionIndex(store, { gameId, steeringGate: game.steeringGate ?? null }, repoRoot) ?? new Set<string>();
   const resolved = git(["rev-parse", "--verify", `${options.oursRevision ?? "HEAD"}^{commit}`]);
   const ours = resolved.exitCode === 0 ? resolved.stdout.trim() : "";
   const fullRevisions = new Map<string, string | null>();

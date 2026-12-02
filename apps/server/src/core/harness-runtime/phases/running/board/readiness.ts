@@ -33,7 +33,7 @@ export const ReadinessSummaryCounts = Schema.Struct({
 })
 export type ReadinessSummaryCounts = typeof ReadinessSummaryCounts.Type
 
-// TODO(port:S-STRUCT) ReadinessIndex stays a TypeScript type: it uses the generic type `Map<string, TargetReadiness>`.
+// ReadinessIndex stays a TypeScript type: it uses the generic type `Map<string, TargetReadiness>`.
 /** Parsed `readiness.py index --json`, keyed by `unit::symbol`. */
 export interface ReadinessIndex {
   identity: ReadinessIdentity;
@@ -41,7 +41,7 @@ export interface ReadinessIndex {
   summary: ReadinessSummaryCounts;
 }
 
-// TODO(port:S-STRUCT) BoardReadinessOptions stays a TypeScript type: it uses ReadinessIndex, which stays a TypeScript type.
+// BoardReadinessOptions stays a TypeScript type: it uses ReadinessIndex, which stays a TypeScript type.
 /** What admission needs from the epoch's readiness load. */
 export interface BoardReadinessOptions {
   /** The loaded index; absent when the load failed (`readinessUnavailable`). */
@@ -55,7 +55,7 @@ export interface BoardReadinessOptions {
   readinessRev?: string;
 }
 
-// TODO(port:S-STRUCT) ReadinessFrontier stays a TypeScript type: it uses the imported type TargetCandidate.
+// ReadinessFrontier stays a TypeScript type: it uses the imported type TargetCandidate.
 export interface ReadinessFrontier {
   candidates: TargetCandidate[];
   blocked?: BlockedCandidate[];

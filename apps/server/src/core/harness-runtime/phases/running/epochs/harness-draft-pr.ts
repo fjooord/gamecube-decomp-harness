@@ -1,7 +1,7 @@
-import { getHarnessState } from "@server/core/harness-state/state.js";
+import { getHarnessStateEffect } from "@server/core/harness-state/state.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { recordDashboardArtifact, type StateStore } from "@server/core/orchestrator-state";
+import { recordDashboardArtifactEffect, type StateStore } from "@server/core/orchestrator-state";
 import { packageRoot } from "@server/core/knowledge/paths.js";
 import { branchSteeringHolds, type SteeringPrHold } from "@server/core/harness-runtime/phases/pr/checkpoint/steering-holds.js";
 import { gameSteeringGate } from "@server/core/tools/steering-gate.js";
@@ -11,13 +11,19 @@ import {
   orderingActive,
   orderingEnforced,
   prScopeSummary,
-  runPrScopeCheck,
+  runPrScopeCheckEffect,
   type EditScopeOrderingPolicy,
   type EditScopeRunner,
   type OrderingMode,
   type PrScopeSummary,
 } from "@server/core/validation/edit-scope/edit-scope.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, runPromise, tryCatch, type Rejected } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
+
+/** A draft PR publication step failed; the publish records it as a `failed` result. */
+export class HarnessDraftPrError extends Data.TaggedError("HarnessDraftPrError")<{ readonly message: string }> {}
+
+const draftPrError = (message: string) => new HarnessDraftPrError({ message });
 
 export const HARNESS_DRAFT_PR_ARTIFACT_TYPE = "harness_draft_pr";
 export const HARNESS_DRAFT_PR_ARTIFACT_KEY = "current";
@@ -37,7 +43,7 @@ export type HarnessDraftPrCommandResult = typeof HarnessDraftPrCommandResult.Typ
 
 export type HarnessDraftPrCommandRunner = (cwd: string, command: string[]) => Promise<HarnessDraftPrCommandResult>;
 
-// TODO(port:S-STRUCT) HarnessDraftPrPublishInput stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
+// HarnessDraftPrPublishInput stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
 export interface HarnessDraftPrPublishInput {
   baseRef?: string | null;
   body?: string;
@@ -75,14 +81,14 @@ export interface HarnessDraftPrPublishInput {
   unusedChecksStale?: string[] | null;
 }
 
-// TODO(port:S-STRUCT) HarnessDraftPrPublishDeps stays a TypeScript type: it uses HarnessDraftPrCommandRunner, which stays a TypeScript type.
+// HarnessDraftPrPublishDeps stays a TypeScript type: it uses HarnessDraftPrCommandRunner, which stays a TypeScript type.
 export interface HarnessDraftPrPublishDeps {
   runCommand?: HarnessDraftPrCommandRunner;
   /** Runs `edit_scope.py pr`; defaults to the host toolpack copy. */
   editScopeRunner?: EditScopeRunner;
 }
 
-// TODO(port:S-STRUCT) HarnessDraftPrScopeCheck stays a TypeScript type: it uses the imported type PrScopeSummary.
+// HarnessDraftPrScopeCheck stays a TypeScript type: it uses the imported type PrScopeSummary.
 /** The PR scope check bound to the exact SHA it covered (and that was, or would have been, pushed). */
 export interface HarnessDraftPrScopeCheck extends PrScopeSummary {
   mode: OrderingMode;
@@ -93,7 +99,7 @@ export interface HarnessDraftPrScopeCheck extends PrScopeSummary {
   durationMs: number;
 }
 
-// TODO(port:S-STRUCT) HarnessDraftPrPublishResult stays a TypeScript type: it uses HarnessDraftPrScopeCheck, which stays a TypeScript type.
+// HarnessDraftPrPublishResult stays a TypeScript type: it uses HarnessDraftPrScopeCheck, which stays a TypeScript type.
 export interface HarnessDraftPrPublishResult {
   baseBranch: string;
   baseRef: string;
@@ -142,13 +148,11 @@ function outputTail(text: string, maxLength = 1500): string {
   return text.slice(text.length - maxLength);
 }
 
-function parseJson(value: string, label: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch (error) {
-    throw new Error(`${label} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
+const parseJson = (value: string, label: string): Effect.Effect<unknown, HarnessDraftPrError> =>
+  Effect.try({
+    try: (): unknown => JSON.parse(value),
+    catch: (error) => draftPrError(`${label} returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`),
+  });
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -169,21 +173,21 @@ function numberValue(value: unknown): number | null {
 
 function parseGithubRepoSlug(remoteUrl: string): string {
   const match = remoteUrl.trim().match(/github\.com[:/]([^/]+\/[^/.]+)(?:\.git)?$/);
-  return match ? match[1] : "";
+  return match?.[1] ?? "";
 }
 
 function parseGithubOwner(remoteUrl: string): string {
   const match = remoteUrl.trim().match(/github\.com[:/]([^/]+)\//);
-  return match ? match[1] : "";
+  return match?.[1] ?? "";
 }
 
 function normalizeBaseBranch(baseRef: string): string {
   const trimmed = baseRef.trim() || "origin/master";
   const withoutHeads = trimmed.replace(/^refs\/heads\//, "");
   const remoteMatch = withoutHeads.match(/^refs\/remotes\/[^/]+\/(.+)$/);
-  if (remoteMatch) return remoteMatch[1];
+  if (remoteMatch?.[1]) return remoteMatch[1];
   const commonRemoteMatch = withoutHeads.match(/^(?:origin|upstream)\/(.+)$/);
-  return commonRemoteMatch ? commonRemoteMatch[1] : withoutHeads;
+  return commonRemoteMatch?.[1] ?? withoutHeads;
 }
 
 function draftPrBody(): string {
@@ -212,77 +216,82 @@ function steeringHoldsBodySection(holds: readonly SteeringPrHold[]): string {
   ].join("\n");
 }
 
-// TODO(port:A-FN): defaultRunCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
+// defaultRunCommand stays a Promise function: it is the default HarnessDraftPrCommandRunner, a Promise API.
 async function defaultRunCommand(cwd: string, command: string[]): Promise<HarnessDraftPrCommandResult> {
   const proc = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { exitCode, stdout, stderr };
 }
 
-// TODO(port:A-FN): runChecked: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function runChecked(
+const runCommandEffect = (runCommand: HarnessDraftPrCommandRunner, cwd: string, command: string[]) =>
+  fromPromise(() => runCommand(cwd, command));
+
+const runChecked = (
   runCommand: HarnessDraftPrCommandRunner,
   cwd: string,
   command: string[],
   label: string,
-): Promise<HarnessDraftPrCommandResult> {
-  const result = await runCommand(cwd, command);
-  if (result.exitCode !== 0) {
-    throw new Error(`${label} failed (${result.exitCode ?? "signal"}): ${outputTail(result.stderr || result.stdout || "no output")}`);
-  }
-  return result;
-}
+) =>
+  Effect.gen(function* () {
+    const result = yield* runCommandEffect(runCommand, cwd, command);
+    if (result.exitCode !== 0) {
+      return yield* draftPrError(`${label} failed (${result.exitCode ?? "signal"}): ${outputTail(result.stderr || result.stdout || "no output")}`);
+    }
+    return result;
+  });
 
-// TODO(port:A-FN): findOpenPullRequest: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function findOpenPullRequest(
+const findOpenPullRequest = (
   runCommand: HarnessDraftPrCommandRunner,
   repoRoot: string,
   repoSlug: string,
   forkOwner: string,
   branch: string,
-): Promise<GithubPull | null> {
-  const head = encodeURIComponent(`${forkOwner}:${branch}`);
-  const endpoint = `repos/${repoSlug}/pulls?head=${head}&state=open`;
-  const result = await runChecked(runCommand, repoRoot, ["gh", "api", endpoint], "gh api pull lookup");
-  const parsed = parseJson(result.stdout, "gh api pull lookup");
-  if (!Array.isArray(parsed)) throw new Error("gh api pull lookup returned a non-array payload");
-  const first = parsed.map(asObject)[0];
-  if (!first) return null;
-  return {
-    draft: typeof first.draft === "boolean" ? first.draft : null,
-    number: numberValue(first.number),
-    state: stringValue(first.state),
-    url: stringValue(first.html_url, stringValue(first.url)) || null,
-  };
-}
-
-// TODO(port:A-FN): writeDefaultPrBody: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function writeDefaultPrBody(stateDir: string, runId: string, body: string): Promise<string> {
-  const dir = resolve(stateDir, "harness_draft_pr", runId);
-  await mkdir(dir, { recursive: true });
-  const bodyPath = resolve(dir, "draft_body.md");
-  await writeFile(bodyPath, body.endsWith("\n") ? body : `${body}\n`, "utf8");
-  return bodyPath;
-}
-
-function recordPublication(input: HarnessDraftPrPublishInput, result: HarnessDraftPrPublishResult): HarnessDraftPrPublishResult {
-  recordDashboardArtifact(input.store, {
-    runId: input.runId,
-    gameId: input.gameId ?? null,
-    artifactType: HARNESS_DRAFT_PR_ARTIFACT_TYPE,
-    artifactKey: HARNESS_DRAFT_PR_ARTIFACT_KEY,
-    sourcePath: result.bodyPath ?? null,
-    sourceLabel: result.status,
-    payload: result as unknown as Record<string, unknown>,
+) =>
+  Effect.gen(function* () {
+    const head = encodeURIComponent(`${forkOwner}:${branch}`);
+    const endpoint = `repos/${repoSlug}/pulls?head=${head}&state=open`;
+    const result = yield* runChecked(runCommand, repoRoot, ["gh", "api", endpoint], "gh api pull lookup");
+    const parsed = yield* parseJson(result.stdout, "gh api pull lookup");
+    if (!Array.isArray(parsed)) return yield* draftPrError("gh api pull lookup returned a non-array payload");
+    const first = parsed.map(asObject)[0];
+    if (!first) return null;
+    const pull: GithubPull = {
+      draft: typeof first.draft === "boolean" ? first.draft : null,
+      number: numberValue(first.number),
+      state: stringValue(first.state),
+      url: stringValue(first.html_url, stringValue(first.url)) || null,
+    };
+    return pull;
   });
-  return result;
-}
 
-// TODO(port:A-FN): publishHarnessDraftPrInner: it uses `runCommand` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-async function publishHarnessDraftPrInner(
+const writeDefaultPrBody = (stateDir: string, runId: string, body: string) =>
+  Effect.gen(function* () {
+    const dir = resolve(stateDir, "harness_draft_pr", runId);
+    yield* fromPromise(() => mkdir(dir, { recursive: true }));
+    const bodyPath = resolve(dir, "draft_body.md");
+    yield* fromPromise(() => writeFile(bodyPath, body.endsWith("\n") ? body : `${body}\n`, "utf8"));
+    return bodyPath;
+  });
+
+const recordPublication = (input: HarnessDraftPrPublishInput, result: HarnessDraftPrPublishResult) =>
+  Effect.as(
+    recordDashboardArtifactEffect(input.store, {
+      runId: input.runId,
+      gameId: input.gameId ?? null,
+      artifactType: HARNESS_DRAFT_PR_ARTIFACT_TYPE,
+      artifactKey: HARNESS_DRAFT_PR_ARTIFACT_KEY,
+      sourcePath: result.bodyPath ?? null,
+      sourceLabel: result.status,
+      payload: result as unknown as Record<string, unknown>,
+    }),
+    result,
+  );
+
+const publishHarnessDraftPrInner = (
   input: HarnessDraftPrPublishInput,
   deps: HarnessDraftPrPublishDeps & { runCommand: HarnessDraftPrCommandRunner },
-): Promise<HarnessDraftPrPublishResult> {
+) =>
+  Effect.gen(function* () {
   const runCommand = deps.runCommand;
   const baseRef = input.baseRef?.trim() || "origin/master";
   const baseBranch = normalizeBaseBranch(baseRef);
@@ -291,22 +300,23 @@ async function publishHarnessDraftPrInner(
   // that exact commit, so a HEAD that moves mid-publish cannot slip through.
   const ordering = input.ordering && orderingActive(input.ordering.mode) ? input.ordering : null;
 
-  const branchResult = await runChecked(runCommand, input.repoRoot, ["git", "rev-parse", "--abbrev-ref", "HEAD"], "read current branch");
+  const branchResult = yield* runChecked(runCommand, input.repoRoot, ["git", "rev-parse", "--abbrev-ref", "HEAD"], "read current branch");
   const branch = branchResult.stdout.trim();
-  if (!input.gameId) throw new Error("Draft PR publication requires a selected game");
-  const harness = getHarnessState(input.store.db, input.gameId);
-  if (!harness || harness.history.run_id !== input.runId || resolve(harness.source.worktree) !== resolve(input.repoRoot)) throw new Error("Draft PR publication requires the owning harness worktree and run");
-  if (!branch || branch === "HEAD") throw new Error("Draft PR publication requires an attached harness branch");
+  const gameId = input.gameId;
+  if (!gameId) return yield* draftPrError("Draft PR publication requires a selected game");
+  const harness = yield* getHarnessStateEffect(input.store.db, gameId);
+  if (!harness || harness.history.run_id !== input.runId || resolve(harness.source.worktree) !== resolve(input.repoRoot)) return yield* draftPrError("Draft PR publication requires the owning harness worktree and run");
+  if (!branch || branch === "HEAD") return yield* draftPrError("Draft PR publication requires an attached harness branch");
   const harnessId = harness.identity.harness_id;
   const title = input.title?.trim() || `${DEFAULT_HARNESS_DRAFT_PR_TITLE} ${harnessId.slice(0, 8)}`;
   const headSha = ordering
-    ? (await runChecked(runCommand, input.repoRoot, ["git", "rev-parse", "--verify", `${input.commitSha?.trim() || "HEAD"}^{commit}`], "resolve publication head")).stdout.trim()
+    ? (yield* runChecked(runCommand, input.repoRoot, ["git", "rev-parse", "--verify", `${input.commitSha?.trim() || "HEAD"}^{commit}`], "resolve publication head")).stdout.trim()
     : input.commitSha?.trim()
-      || (await runChecked(runCommand, input.repoRoot, ["git", "rev-parse", "HEAD"], "read harness HEAD")).stdout.trim();
-  if (ordering && !/^[0-9a-f]{40,64}$/.test(headSha)) throw new Error(`publication head did not resolve to a commit SHA: ${headSha || "empty"}`);
-  const diff = await runCommand(input.repoRoot, ["git", "diff", "--quiet", `${baseRef}...${ordering ? headSha : "HEAD"}`]);
+      || (yield* runChecked(runCommand, input.repoRoot, ["git", "rev-parse", "HEAD"], "read harness HEAD")).stdout.trim();
+  if (ordering && !/^[0-9a-f]{40,64}$/.test(headSha)) return yield* draftPrError(`publication head did not resolve to a commit SHA: ${headSha || "empty"}`);
+  const diff = yield* runCommandEffect(runCommand, input.repoRoot, ["git", "diff", "--quiet", `${baseRef}...${ordering ? headSha : "HEAD"}`]);
   if (diff.exitCode === 0) {
-    return recordPublication(input, {
+    return yield* recordPublication(input, {
       baseBranch,
       baseRef,
       branch,
@@ -326,22 +336,22 @@ async function publishHarnessDraftPrInner(
     });
   }
   if (diff.exitCode !== 1) {
-    throw new Error(`git diff against ${baseRef} failed (${diff.exitCode ?? "signal"}): ${outputTail(diff.stderr || diff.stdout || "no output")}`);
+    return yield* draftPrError(`git diff against ${baseRef} failed (${diff.exitCode ?? "signal"}): ${outputTail(diff.stderr || diff.stdout || "no output")}`);
   }
 
-  const originUrl = (await runChecked(runCommand, input.repoRoot, ["git", "remote", "get-url", "origin"], "read origin remote")).stdout.trim();
-  const forkUrl = (await runChecked(runCommand, input.repoRoot, ["git", "remote", "get-url", "fork"], "read fork remote")).stdout.trim();
+  const originUrl = (yield* runChecked(runCommand, input.repoRoot, ["git", "remote", "get-url", "origin"], "read origin remote")).stdout.trim();
+  const forkUrl = (yield* runChecked(runCommand, input.repoRoot, ["git", "remote", "get-url", "fork"], "read fork remote")).stdout.trim();
   const repoSlug = parseGithubRepoSlug(originUrl);
   const forkOwner = parseGithubOwner(forkUrl);
-  if (!repoSlug) throw new Error(`origin remote is not a GitHub repository URL: ${originUrl}`);
-  if (!forkOwner) throw new Error(`fork remote is not a GitHub repository URL: ${forkUrl}`);
+  if (!repoSlug) return yield* draftPrError(`origin remote is not a GitHub repository URL: ${originUrl}`);
+  if (!forkOwner) return yield* draftPrError(`fork remote is not a GitHub repository URL: ${forkUrl}`);
 
   let scopeCheck: HarnessDraftPrScopeCheck | null = null;
   if (ordering) {
     // Immediately before the push: the check is bound to `headSha`, and only
     // `headSha` is pushed.
     const runner = deps.editScopeRunner ?? hostEditScopeRunner(hostEditScopeScriptPath(packageRoot()), input.repoRoot, ordering);
-    const check = await runPrScopeCheck({
+    const check = yield* runPrScopeCheckEffect({
       runner,
       repo: input.repoRoot,
       base: baseRef,
@@ -357,7 +367,7 @@ async function publishHarnessDraftPrInner(
       ...summary, warnings: [...summary.warnings, ...(input.unusedChecksStale ?? [])],
     };
     if (orderingEnforced(ordering.mode) && scopeCheck.problem) {
-      return recordPublication(input, {
+      return yield* recordPublication(input, {
         baseBranch,
         baseRef,
         branch,
@@ -381,7 +391,7 @@ async function publishHarnessDraftPrInner(
     }
   }
 
-  await runChecked(
+  yield* runChecked(
     runCommand,
     input.repoRoot,
     ordering
@@ -389,19 +399,20 @@ async function publishHarnessDraftPrInner(
       : ["git", "push", "--force-with-lease", "-u", "fork", `HEAD:${branch}`],
     "push cycle branch",
   );
-  let pull = await findOpenPullRequest(runCommand, input.repoRoot, repoSlug, forkOwner, branch);
-  // TODO(port:A-CALLBACK): branchSteeringHolds callback: it uses `runCommand` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-  const holds = await branchSteeringHolds(
+  let pull = yield* findOpenPullRequest(runCommand, input.repoRoot, repoSlug, forkOwner, branch);
+  // The ancestry callback stays a Promise: branchSteeringHolds (phases/pr) awaits it.
+  const steeringGate = input.steeringGate !== undefined ? input.steeringGate : yield* fromSync(() => gameSteeringGate({ gameId }));
+  const holds = yield* fromPromise(() => branchSteeringHolds(
     input.store,
-    { gameId: input.gameId, steeringGate: input.steeringGate !== undefined ? input.steeringGate : gameSteeringGate({ gameId: input.gameId }) },
+    { gameId, steeringGate },
     async (rev) => (await runCommand(input.repoRoot, ["git", "merge-base", "--is-ancestor", rev, headSha])).exitCode === 0,
-  );
+  ));
   const holdsSection = steeringHoldsBodySection(holds);
   const body = input.body ?? draftPrBody();
-  const bodyPath = await writeDefaultPrBody(input.stateDir, input.runId, holdsSection ? `${body.trimEnd()}\n\n${holdsSection}` : body);
+  const bodyPath = yield* writeDefaultPrBody(input.stateDir, input.runId, holdsSection ? `${body.trimEnd()}\n\n${holdsSection}` : body);
   let created = false;
   if (!pull) {
-    const create = await runChecked(
+    const create = yield* runChecked(
       runCommand,
       input.repoRoot,
       ["gh", "pr", "create", "--repo", repoSlug, "--head", `${forkOwner}:${branch}`, "--base", baseBranch, "--draft", "--title", title, "--body-file", bodyPath],
@@ -412,7 +423,7 @@ async function publishHarnessDraftPrInner(
     pull = { draft: true, number, state: "open", url: url || null };
     created = true;
   } else {
-    await runChecked(
+    yield* runChecked(
       runCommand,
       input.repoRoot,
       ["gh", "pr", "edit", String(pull.number ?? pull.url ?? ""), "--repo", repoSlug, "--title", title, "--body-file", bodyPath],
@@ -420,7 +431,7 @@ async function publishHarnessDraftPrInner(
     );
   }
 
-  return recordPublication(input, {
+  return yield* recordPublication(input, {
     baseBranch,
     baseRef,
     bodyPath,
@@ -445,17 +456,22 @@ async function publishHarnessDraftPrInner(
     title,
     url: pull.url,
   });
-}
+  });
 
-// TODO(port:A-FN): publishHarnessDraftPr: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function publishHarnessDraftPr(
   input: HarnessDraftPrPublishInput,
   deps: HarnessDraftPrPublishDeps = {},
 ): Promise<HarnessDraftPrPublishResult> {
+  return runPromise(publishHarnessDraftPrEffect(input, deps));
+}
+
+/** Publishes the draft PR; any failure is recorded and returned as a `failed` result. */
+export const publishHarnessDraftPrEffect = (
+  input: HarnessDraftPrPublishInput,
+  deps: HarnessDraftPrPublishDeps = {},
+): Effect.Effect<HarnessDraftPrPublishResult, Rejected> => {
   const fullDeps = { ...deps, runCommand: deps.runCommand ?? defaultRunCommand };
-  try {
-    return await publishHarnessDraftPrInner(input, fullDeps);
-  } catch (error) {
+  return tryCatch(publishHarnessDraftPrInner(input, fullDeps), (error) => {
     const baseRef = input.baseRef?.trim() || "origin/master";
     const result: HarnessDraftPrPublishResult = {
       baseBranch: normalizeBaseBranch(baseRef),
@@ -474,5 +490,5 @@ export async function publishHarnessDraftPr(
       title: input.title?.trim() || DEFAULT_HARNESS_DRAFT_PR_TITLE,
     };
     return recordPublication(input, result);
-  }
-}
+  });
+};

@@ -97,7 +97,8 @@ describe("buildEditScopeAttestation", () => {
     expect(build({ result: { ...result, error: "timeout" } })).toBeNull();
     expect(build({ unusedResult: result })).toBeNull();
     expect(build({ usedUnusedChecks: true })).toBeNull();
-    expect(build({ result: { ...result, report: { ...result.report!, scope_inputs: undefined } } })).toBeNull();
+    const { scope_inputs: _scopeInputs, ...reportWithoutInputs } = result.report!;
+    expect(build({ result: { ...result, report: reportWithoutInputs } })).toBeNull();
     expect(build({ baseRev: "0000000" })).toBeNull();
     expect(build({ patchText: "" })).toBeNull();
   });

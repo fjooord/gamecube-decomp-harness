@@ -38,7 +38,7 @@ export function readBaselineSourceCommit(baselinePath: string): string | null {
   }
 }
 
-// TODO(port:A-FN): writeBaselineSource: convertible: no await or throw in try, no runner in reach, no returned Promise
+// writeBaselineSource stays a Promise function: it has no failure of its own beyond the file write.
 export async function writeBaselineSource(baselinePath: string, commitSha: string, reportPath: string | null): Promise<void> {
   const value: BaselineSource = { version: 1, commit_sha: commitSha, report_path: reportPath, recorded_at: new Date().toISOString() };
   await writeFile(baselineSourcePath(baselinePath), `${JSON.stringify(value, null, 2)}\n`);
@@ -87,7 +87,7 @@ export function acceptedReportForCommit(store: StateStore, stateDir: string, com
   return null;
 }
 
-// TODO(port:A-FN): prepareEpochBaseline: convertible: no await or throw in try, no runner in reach, no returned Promise
+// prepareEpochBaseline stays a Promise function: it has no failure of its own (a missing baseline is an unverified decision).
 /**
  * Make `baselinePath` hold the report of the commit the epoch started from.
  * Keeps a baseline whose recorded commit already matches, otherwise seeds it

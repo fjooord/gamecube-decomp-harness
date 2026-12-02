@@ -11,7 +11,7 @@ import {
   editScopeProblem,
   editScopeRejectionReason,
   hostEditScopeRunner,
-  runEditScope,
+  runEditScopeEffect,
   type EditScopeOrderingPolicy,
   type EditScopeResult,
   type EditScopeRunner,
@@ -20,50 +20,60 @@ import {
   UNUSED_RECERTIFY_INSTRUCTION,
   checkpointUnusedChecks,
   evidenceInlinedTrailers,
-  partitionUnusedChecksByContent,
+  partitionUnusedChecksByContentEffect,
   type BoundUnusedCheck,
   type UnusedCheckFreshness,
 } from "@server/core/validation/edit-scope/unused-evidence.js";
 import { REJECTED_OUT_OF_SCOPE_DISPOSITION } from "@server/core/harness-runtime/run-state/worker-output-integration.js";
-import { activeUnverifiedMatch, clearUnverifiedMatchIfCertified, integrationClearedBy } from "@server/core/harness-runtime/run-state/unverified-matches.js";
-import { CERTIFIED_INPUTS_KEY, compileInputsFresh } from "@server/core/validation/steering/certified-inputs.js";
+import { activeUnverifiedMatch, clearUnverifiedMatchIfCertifiedEffect, integrationClearedBy } from "@server/core/harness-runtime/run-state/unverified-matches.js";
+import { CERTIFIED_INPUTS_KEY, compileInputsFreshEffect, type CompileInputsFreshness } from "@server/core/validation/steering/certified-inputs.js";
 import { canonicalTargetKey, targetKey } from "@server/core/harness-runtime/run-state/unit-key.js";
 import {
   checkpointUnverifiedCertification,
   gitRevAncestry,
-  sourceFreshBeforeApply,
+  sourceFreshBeforeApplyEffect,
   sourceUnchangedSinceClaim,
   type SourceFreshness,
   type UnverifiedMatchCertification,
 } from "@server/core/validation/steering/unverified-certification.js";
-import { rejectWorkerOutputIntegrationRecord } from "./reject-output.js";
+import { rejectWorkerOutputIntegrationRecordEffect } from "./reject-output.js";
 import {
   EDIT_SCOPE_ATTESTATION_KEY,
-  verifyEditScopeAttestation,
+  verifyEditScopeAttestationEffect,
   type AttestationCheck,
 } from "./scope-attestation.js";
 import {
   addEvent,
   getRun,
   getWorkerOutputIntegration,
-  updateWorkerOutputIntegration,
   workerOutputIntegrationQueueSummary,
   type StateStore,
   type WorkerOutputIntegrationRecord,
   type WorkerOutputIntegrationStatus,
 } from "@server/core/harness-runtime/run-state";
-import { claimNextJob, completeJob, failJob } from "@server/core/job-queue/kernel.js";
-import { requireLease } from "@server/core/harness-state";
-import { Schema } from "effect"
+import { updateWorkerOutputIntegrationEffect } from "@server/core/harness-runtime/run-state/worker-output-integration.js";
+import { claimNextJob, completeJobEffect, failJobEffect } from "@server/core/job-queue/kernel.js";
+import { requireLeaseEffect } from "@server/core/harness-state/lease.js";
+import { fromPromise, fromSync, runPromise, tryCatch } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
 type CommandRunner = typeof runCommand;
 
-function revalidateIntegrationLease(store: StateStore, leaseId: string): void {
-  if (!leaseId.trim()) throw new Error("worker output integration requires a dispatch lease id");
-  requireLease(store, leaseId);
-}
+/** The integration queue cannot go on: no lease, or a git step it must finish failed. */
+export class WorkerOutputIntegrationQueueError extends Data.TaggedError("WorkerOutputIntegrationQueueError")<{ readonly message: string }> {}
 
-// TODO(port:S-STRUCT) WorkerOutputIntegrationApplyResult stays a TypeScript type: it uses the imported type WorkerOutputIntegrationStatus.
+const queueError = (message: string) => new WorkerOutputIntegrationQueueError({ message });
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const runGit = (commandRunner: CommandRunner, ...args: Parameters<CommandRunner>) => fromPromise(() => commandRunner(...args));
+
+const revalidateIntegrationLease = (store: StateStore, leaseId: string) =>
+  leaseId.trim()
+    ? Effect.asVoid(requireLeaseEffect(store, leaseId))
+    : Effect.fail(queueError("worker output integration requires a dispatch lease id"));
+
+// WorkerOutputIntegrationApplyResult stays a TypeScript type: it uses the imported type WorkerOutputIntegrationStatus.
 export interface WorkerOutputIntegrationApplyResult {
   id: string;
   status: WorkerOutputIntegrationStatus;
@@ -77,7 +87,7 @@ export interface WorkerOutputIntegrationApplyResult {
   integratedRev: string | null;
 }
 
-// TODO(port:S-STRUCT) WorkerOutputIntegrationQueueResult stays a TypeScript type: it uses WorkerOutputIntegrationApplyResult, which stays a TypeScript type.
+// WorkerOutputIntegrationQueueResult stays a TypeScript type: it uses WorkerOutputIntegrationApplyResult, which stays a TypeScript type.
 export interface WorkerOutputIntegrationQueueResult {
   processed: WorkerOutputIntegrationApplyResult[];
   queueSummary: Record<string, unknown>;
@@ -253,13 +263,10 @@ function conflictItem(params: {
   };
 }
 
-// TODO(port:A-FN): writeSummary: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function writeSummary(path: string, result: WorkerOutputIntegrationApplyResult, extra: Record<string, unknown> = {}): Promise<void> {
-  await writeFile(path, `${JSON.stringify({ ...result, ...extra }, null, 2)}\n`);
-}
+const writeSummary = (path: string, result: WorkerOutputIntegrationApplyResult, extra: Record<string, unknown> = {}) =>
+  fromPromise(() => writeFile(path, `${JSON.stringify({ ...result, ...extra }, null, 2)}\n`));
 
-// TODO(port:A-FN): updateAndSummarize: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function updateAndSummarize(
+const updateAndSummarize = (
   store: StateStore,
   record: WorkerOutputIntegrationRecord,
   update: {
@@ -276,42 +283,43 @@ async function updateAndSummarize(
     metadata?: Record<string, unknown>;
     integratedRev?: string | null;
   },
-): Promise<WorkerOutputIntegrationApplyResult> {
-  const updated = updateWorkerOutputIntegration(store, record.id, {
-    status: update.status,
-    disposition: update.disposition,
-    summaryPath: update.artifacts.summaryPath,
-    itemPath: update.itemPath ?? null,
-    checkStdoutPath: update.checkStdoutPath ?? null,
-    checkStderrPath: update.checkStderrPath ?? null,
-    applyStdoutPath: update.applyStdoutPath ?? null,
-    applyStderrPath: update.applyStderrPath ?? null,
-    failureReasons: update.failureReasons ?? [],
-    conflictPaths: update.conflictPaths ?? [],
-    metadata: update.metadata,
+) =>
+  Effect.gen(function* () {
+    const updated = yield* updateWorkerOutputIntegrationEffect(store, record.id, {
+      status: update.status,
+      disposition: update.disposition,
+      summaryPath: update.artifacts.summaryPath,
+      itemPath: update.itemPath ?? null,
+      checkStdoutPath: update.checkStdoutPath ?? null,
+      checkStderrPath: update.checkStderrPath ?? null,
+      applyStdoutPath: update.applyStdoutPath ?? null,
+      applyStderrPath: update.applyStderrPath ?? null,
+      failureReasons: update.failureReasons ?? [],
+      conflictPaths: update.conflictPaths ?? [],
+      ...(update.metadata === undefined ? {} : { metadata: update.metadata }),
+    });
+    const result: WorkerOutputIntegrationApplyResult = {
+      id: updated.id,
+      status: updated.status,
+      disposition: updated.disposition,
+      patchPath: updated.patchPath,
+      itemPath: updated.itemPath,
+      summaryPath: updated.summaryPath,
+      failureReasons: updated.failureReasons,
+      conflictPaths: updated.conflictPaths,
+      integratedRev: update.integratedRev ?? null,
+    };
+    yield* writeSummary(update.artifacts.summaryPath, result, {
+      queue_record: {
+        worker_state_id: updated.workerStateId,
+        worker_checkpoint_id: updated.workerCheckpointId,
+        target_claim_id: updated.targetClaimId,
+        epoch_target_id: updated.epochTargetId,
+        write_set: updated.writeSet,
+      },
+    });
+    return result;
   });
-  const result: WorkerOutputIntegrationApplyResult = {
-    id: updated.id,
-    status: updated.status,
-    disposition: updated.disposition,
-    patchPath: updated.patchPath,
-    itemPath: updated.itemPath,
-    summaryPath: updated.summaryPath,
-    failureReasons: updated.failureReasons,
-    conflictPaths: updated.conflictPaths,
-    integratedRev: update.integratedRev ?? null,
-  };
-  await writeSummary(update.artifacts.summaryPath, result, {
-    queue_record: {
-      worker_state_id: updated.workerStateId,
-      worker_checkpoint_id: updated.workerCheckpointId,
-      target_claim_id: updated.targetClaimId,
-      epoch_target_id: updated.epochTargetId,
-      write_set: updated.writeSet,
-    },
-  });
-  return result;
-}
 
 function markTentative(store: StateStore, record: WorkerOutputIntegrationRecord): void {
   if (record.workerCheckpointId) {
@@ -319,28 +327,27 @@ function markTentative(store: StateStore, record: WorkerOutputIntegrationRecord)
   }
 }
 
-// TODO(port:A-FN): compensateAppliedPatch: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function compensateAppliedPatch(params: {
+const compensateAppliedPatch = (params: {
   commandRunner: CommandRunner;
   leaseId: string;
   repoRoot: string;
   patchPath: string;
   paths: string[];
   store: StateStore;
-}): Promise<string[]> {
-  const failures: string[] = [];
-  revalidateIntegrationLease(params.store, params.leaseId);
-  const reverse = await params.commandRunner(params.repoRoot, ["git", "apply", "--reverse", params.patchPath]);
-  if (reverse.exitCode !== 0) failures.push(`reverse apply failed: ${outputTail(reverse.stderr || reverse.stdout, 1000)}`);
-  if (params.paths.length > 0) {
-    revalidateIntegrationLease(params.store, params.leaseId);
-    const restage = await params.commandRunner(params.repoRoot, ["git", "add", "--", ...params.paths]);
-    if (restage.exitCode !== 0) failures.push(`index cleanup failed: ${outputTail(restage.stderr || restage.stdout, 1000)}`);
-  }
-  return failures;
-}
+}) =>
+  Effect.gen(function* () {
+    const failures: string[] = [];
+    yield* revalidateIntegrationLease(params.store, params.leaseId);
+    const reverse = yield* runGit(params.commandRunner, params.repoRoot, ["git", "apply", "--reverse", params.patchPath]);
+    if (reverse.exitCode !== 0) failures.push(`reverse apply failed: ${outputTail(reverse.stderr || reverse.stdout, 1000)}`);
+    if (params.paths.length > 0) {
+      yield* revalidateIntegrationLease(params.store, params.leaseId);
+      const restage = yield* runGit(params.commandRunner, params.repoRoot, ["git", "add", "--", ...params.paths]);
+      if (restage.exitCode !== 0) failures.push(`index cleanup failed: ${outputTail(restage.stderr || restage.stdout, 1000)}`);
+    }
+    return failures;
+  });
 
-// TODO(port:A-FN): contentCapturedByHead: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Detects the stage/commit race where another commit (a resolver commit or a
  * boundary `add -A` sweep) captured the applied content first: the working
@@ -349,25 +356,26 @@ async function compensateAppliedPatch(params: {
  * in HEAD. Reverse-applying in that state would silently revert accepted
  * work, so callers must treat this as success at the current HEAD.
  */
-async function contentCapturedByHead(commandRunner: CommandRunner, repoRoot: string, paths: string[]): Promise<string | null> {
-  const status = await commandRunner(repoRoot, ["git", "status", "--porcelain", "--", ...paths]);
-  if (status.exitCode !== 0 || status.stdout.trim()) return null;
-  const head = await commandRunner(repoRoot, ["git", "rev-parse", "HEAD"]);
-  return head.exitCode === 0 && head.stdout.trim() ? head.stdout.trim() : null;
-}
+const contentCapturedByHead = (commandRunner: CommandRunner, repoRoot: string, paths: string[]) =>
+  Effect.gen(function* () {
+    const status = yield* runGit(commandRunner, repoRoot, ["git", "status", "--porcelain", "--", ...paths]);
+    if (status.exitCode !== 0 || status.stdout.trim()) return null;
+    const head = yield* runGit(commandRunner, repoRoot, ["git", "rev-parse", "HEAD"]);
+    return head.exitCode === 0 && head.stdout.trim() ? head.stdout.trim() : null;
+  });
 
-// TODO(port:A-FN): patchPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Paths touched by a patch, from `git apply --numstat` (covers empty write sets). */
-async function patchPaths(commandRunner: CommandRunner, repoRoot: string, patchPath: string): Promise<string[]> {
-  const numstat = await commandRunner(repoRoot, ["git", "apply", "--numstat", patchPath]);
-  if (numstat.exitCode !== 0) return [];
-  return uniqueStrings(
-    numstat.stdout
-      .split("\n")
-      .map((line) => line.split("\t")[2] ?? "")
-      .filter(Boolean),
-  );
-}
+const patchPaths = (commandRunner: CommandRunner, repoRoot: string, patchPath: string) =>
+  Effect.gen(function* () {
+    const numstat = yield* runGit(commandRunner, repoRoot, ["git", "apply", "--numstat", patchPath]);
+    if (numstat.exitCode !== 0) return [];
+    return uniqueStrings(
+      numstat.stdout
+        .split("\n")
+        .map((line) => line.split("\t")[2] ?? "")
+        .filter(Boolean),
+    );
+  });
 
 export function integrationCommitMessage(record: Pick<WorkerOutputIntegrationRecord, "id" | "targetKey" | "workerCheckpointId">): string {
   const target = (record.targetKey ?? record.id).replace(/[\r\n]+/g, " ");
@@ -424,34 +432,35 @@ function integratedUnverifiedCertification(record: WorkerOutputIntegrationRecord
   return record.targetKey !== null && canonicalTargetKey(game, record.targetKey) === targetKey(game, certification.unit, certification.symbol) ? certification : null;
 }
 
-// TODO(port:A-FN): unverifiedFreshnessBeforeApply: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Before `git apply`, for a checkpoint that would clear its target's
  * `unverified_match` row: whether the row's source file on disk is still the
  * claim base's (`sourceFreshBeforeApply`). Null when there is nothing to
- * clear. Never throws (a failure is stale).
+ * clear. Never fails (a failure is stale).
  */
-async function unverifiedFreshnessBeforeApply(params: {
+const unverifiedFreshnessBeforeApply = (params: {
   store: StateStore;
   commandRunner: CommandRunner;
   repoRoot: string;
   record: WorkerOutputIntegrationRecord;
   metadata: Record<string, unknown>;
-}): Promise<SourceFreshness | null> {
-  const certification = integratedUnverifiedCertification(params.record, params.metadata);
-  if (!certification) return null;
-  try {
-    const row = activeUnverifiedMatch(params.store, { gameId: certification.game_id, unit: certification.unit, symbol: certification.symbol });
-    return await sourceFreshBeforeApply({
-      repoRoot: params.repoRoot, claimBaseRev: certification.claim_base_rev, row, run: (cwd, command) => params.commandRunner(cwd, command),
-    });
-  } catch (error) {
-    return { sourcePath: null, recordedAt: null, stale: `content freshness could not be checked: ${error instanceof Error ? error.message : String(error)}` };
-  }
-}
+}): Effect.Effect<SourceFreshness | null> =>
+  Effect.gen(function* () {
+    const certification = integratedUnverifiedCertification(params.record, params.metadata);
+    if (!certification) return null;
+    return yield* tryCatch(
+      Effect.gen(function* () {
+        const row = yield* fromSync(() => activeUnverifiedMatch(params.store, { gameId: certification.game_id, unit: certification.unit, symbol: certification.symbol }));
+        return yield* sourceFreshBeforeApplyEffect({
+          repoRoot: params.repoRoot, claimBaseRev: certification.claim_base_rev, row, run: (cwd, command) => params.commandRunner(cwd, command),
+        });
+      }),
+      (error): Effect.Effect<SourceFreshness> =>
+        Effect.succeed({ sourcePath: null, recordedAt: null, stale: `content freshness could not be checked: ${errorText(error)}` }),
+    );
+  });
 
-// TODO(port:A-FN): clearCertifiedUnverifiedMatch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function clearCertifiedUnverifiedMatch(params: {
+const clearCertifiedUnverifiedMatch = (params: {
   store: StateStore;
   commandRunner: CommandRunner;
   repoRoot: string;
@@ -463,50 +472,52 @@ async function clearCertifiedUnverifiedMatch(params: {
   integratedRev: string;
   /** `unverifiedFreshnessBeforeApply`'s result for this integration. */
   beforeApply: SourceFreshness | null;
-}): Promise<Record<string, unknown> | null> {
-  const { record } = params;
-  const certification = integratedUnverifiedCertification(record, params.metadata);
-  if (!certification) return null;
-  const facts = {
-    game_id: certification.game_id, unit: certification.unit, symbol: certification.symbol, base_rev: certification.base_rev,
-    claim_base_rev: certification.claim_base_rev ?? null, pre_apply_rev: params.preApplyRev || null, checkpoint_id: record.workerCheckpointId,
-  };
-  // The whole compile, not only the target source, must be what was certified: a header landed since keeps the hold.
-  let inputs: Awaited<ReturnType<typeof compileInputsFresh>>;
-  try {
-    inputs = await compileInputsFresh({
-      inputs: params.metadata[CERTIFIED_INPUTS_KEY],
-      claimBaseRev: certification.claim_base_rev ?? "",
-      preApplyRev: params.preApplyRev,
-      integratedRev: params.integratedRev,
-      repoRoot: params.repoRoot,
-      run: params.commandRunner,
-    });
-  } catch (error) {
-    inputs = { fresh: false, checked: 0, changed: [], reason: `compile-input freshness could not be checked: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  if (!inputs.fresh) {
-    return { ...facts, cleared: false, refused: inputs.reason ?? "the certified build's compile inputs are not the landing's", compile_inputs_changed: inputs.changed };
-  }
-  const git = (cwd: string, command: string[]) => params.commandRunner(cwd, command);
-  try {
-    const result = await clearUnverifiedMatchIfCertified(params.store, {
-      gameId: certification.game_id,
-      unit: certification.unit,
-      symbol: certification.symbol,
-      clearedBy: integrationClearedBy(record.id),
-      clearedRev: params.integratedRev || null,
-      certifiedBaseRev: certification.base_rev,
-      isAncestor: gitRevAncestry(params.repoRoot, git),
-      fresh: sourceUnchangedSinceClaim({
-        repoRoot: params.repoRoot, claimBaseRev: certification.claim_base_rev, preApplyRev: params.preApplyRev, beforeApply: params.beforeApply, run: git,
+}): Effect.Effect<Record<string, unknown> | null> =>
+  Effect.gen(function* () {
+    const { record } = params;
+    const certification = integratedUnverifiedCertification(record, params.metadata);
+    if (!certification) return null;
+    const facts = {
+      game_id: certification.game_id, unit: certification.unit, symbol: certification.symbol, base_rev: certification.base_rev,
+      claim_base_rev: certification.claim_base_rev ?? null, pre_apply_rev: params.preApplyRev || null, checkpoint_id: record.workerCheckpointId,
+    };
+    // The whole compile, not only the target source, must be what was certified: a header landed since keeps the hold.
+    const inputs = yield* tryCatch(
+      compileInputsFreshEffect({
+        inputs: params.metadata[CERTIFIED_INPUTS_KEY],
+        claimBaseRev: certification.claim_base_rev ?? "",
+        preApplyRev: params.preApplyRev,
+        integratedRev: params.integratedRev,
+        repoRoot: params.repoRoot,
+        run: params.commandRunner,
       }),
-    });
-    return { ...facts, cleared: result.cleared, row_base_rev: result.rowBaseRev, ...(result.refused ? { refused: result.refused } : {}) };
-  } catch (error) {
-    return { ...facts, cleared: false, error: error instanceof Error ? error.message : String(error) };
-  }
-}
+      (error): Effect.Effect<CompileInputsFreshness> =>
+        Effect.succeed({ fresh: false, checked: 0, changed: [], reason: `compile-input freshness could not be checked: ${errorText(error)}` }),
+    );
+    if (!inputs.fresh) {
+      return { ...facts, cleared: false, refused: inputs.reason ?? "the certified build's compile inputs are not the landing's", compile_inputs_changed: inputs.changed };
+    }
+    const git = (cwd: string, command: string[]) => params.commandRunner(cwd, command);
+    return yield* tryCatch(
+      Effect.gen(function* () {
+        const result = yield* clearUnverifiedMatchIfCertifiedEffect(params.store, {
+          gameId: certification.game_id,
+          unit: certification.unit,
+          symbol: certification.symbol,
+          clearedBy: integrationClearedBy(record.id),
+          clearedRev: params.integratedRev || null,
+          certifiedBaseRev: certification.base_rev,
+          isAncestor: gitRevAncestry(params.repoRoot, git),
+          fresh: sourceUnchangedSinceClaim({
+            repoRoot: params.repoRoot, claimBaseRev: certification.claim_base_rev, preApplyRev: params.preApplyRev, beforeApply: params.beforeApply, run: git,
+          }),
+        });
+        const cleared: Record<string, unknown> = { ...facts, cleared: result.cleared, row_base_rev: result.rowBaseRev, ...(result.refused ? { refused: result.refused } : {}) };
+        return cleared;
+      }),
+      (error): Effect.Effect<Record<string, unknown>> => Effect.succeed({ ...facts, cleared: false, error: errorText(error) }),
+    );
+  });
 
 const IntegrationContentBeforeApply = Schema.Struct({
   target_key: Schema.mutableKey(Schema.NullOr(Schema.String)),
@@ -516,39 +527,39 @@ const IntegrationContentBeforeApply = Schema.Struct({
 })
 type IntegrationContentBeforeApply = typeof IntegrationContentBeforeApply.Type
 
-// TODO(port:A-FN): integrationContentBeforeApply: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Whole-file evidence for every landing, including rollback-only targets without an unverified certification. */
-async function integrationContentBeforeApply(params: {
+const integrationContentBeforeApply = (params: {
   store: StateStore;
   record: WorkerOutputIntegrationRecord;
   commandRunner: CommandRunner;
   repoRoot: string;
-}): Promise<IntegrationContentBeforeApply> {
+}): Effect.Effect<IntegrationContentBeforeApply> => {
   const bound: IntegrationContentBeforeApply = { target_key: params.record.targetKey, source_path: null, claim_base_rev: null };
-  try {
-    const source = targetSnapshot(params.store, params.record).source_path;
-    bound.source_path = typeof source === "string" && source ? source : null;
-    const claim = params.store.db.query("SELECT base_rev FROM target_claims WHERE id = ?").get(params.record.targetClaimId) as { base_rev: unknown } | undefined;
-    bound.claim_base_rev = typeof claim?.base_rev === "string" && claim.base_rev ? claim.base_rev : null;
-    if (!bound.target_key) return { ...bound, reason: "the integration has no target key" };
-    if (!bound.source_path) return { ...bound, reason: "the epoch target has no source path" };
-    if (!bound.claim_base_rev || bound.claim_base_rev.startsWith("-")) return { ...bound, reason: "the target claim has no usable base revision" };
-    const tracked = await params.commandRunner(params.repoRoot, ["git", "cat-file", "-e", `${bound.claim_base_rev}:${bound.source_path}`]);
-    if (tracked.exitCode !== 0) return { ...bound, reason: `${bound.source_path} is not in the claim base ${bound.claim_base_rev}` };
-    const diff = await params.commandRunner(params.repoRoot, ["git", "diff", "--quiet", "--no-ext-diff", bound.claim_base_rev, "--", bound.source_path]);
-    if (diff.exitCode !== 0) return {
-      ...bound,
-      reason: diff.exitCode === 1
-        ? `${bound.source_path} differs from the claim base before the apply`
-        : `could not compare ${bound.source_path} with the claim base before the apply`,
-    };
-    return bound;
-  } catch (error) {
-    return { ...bound, reason: `content freshness could not be checked: ${error instanceof Error ? error.message : String(error)}` };
-  }
-}
+  return tryCatch(
+    Effect.gen(function* () {
+      const source = (yield* fromSync(() => targetSnapshot(params.store, params.record))).source_path;
+      bound.source_path = typeof source === "string" && source ? source : null;
+      const claim = yield* fromSync(() => params.store.db.query("SELECT base_rev FROM target_claims WHERE id = ?").get(params.record.targetClaimId) as { base_rev: unknown } | undefined);
+      bound.claim_base_rev = typeof claim?.base_rev === "string" && claim.base_rev ? claim.base_rev : null;
+      if (!bound.target_key) return { ...bound, reason: "the integration has no target key" };
+      if (!bound.source_path) return { ...bound, reason: "the epoch target has no source path" };
+      if (!bound.claim_base_rev || bound.claim_base_rev.startsWith("-")) return { ...bound, reason: "the target claim has no usable base revision" };
+      const tracked = yield* runGit(params.commandRunner, params.repoRoot, ["git", "cat-file", "-e", `${bound.claim_base_rev}:${bound.source_path}`]);
+      if (tracked.exitCode !== 0) return { ...bound, reason: `${bound.source_path} is not in the claim base ${bound.claim_base_rev}` };
+      const diff = yield* runGit(params.commandRunner, params.repoRoot, ["git", "diff", "--quiet", "--no-ext-diff", bound.claim_base_rev, "--", bound.source_path]);
+      if (diff.exitCode !== 0) return {
+        ...bound,
+        reason: diff.exitCode === 1
+          ? `${bound.source_path} differs from the claim base before the apply`
+          : `could not compare ${bound.source_path} with the claim base before the apply`,
+      };
+      return bound;
+    }),
+    (error): Effect.Effect<IntegrationContentBeforeApply> =>
+      Effect.succeed({ ...bound, reason: `content freshness could not be checked: ${errorText(error)}` }),
+  );
+};
 
-// TODO(port:A-FN): integratedContentFreshness: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * A failed proof is metadata only: the patch already landed and must remain
  * accepted. Fresh needs both the target source unchanged since the claim base
@@ -557,62 +568,68 @@ async function integrationContentBeforeApply(params: {
  * (`compileInputsFresh`, from the checkpoint's `certified_inputs`); a missing
  * or unknown input record is not fresh. `compile_inputs` lists what changed.
  */
-async function integratedContentFreshness(params: {
+const integratedContentFreshness = (params: {
   beforeApply: IntegrationContentBeforeApply;
   preApplyRev: string;
   integratedRev: string;
   commandRunner: CommandRunner;
   repoRoot: string;
   checkpointMetadata: Record<string, unknown>;
-}): Promise<Record<string, unknown>> {
-  const source = await integratedSourceFreshness(params);
-  if (source.fresh !== true) return source;
-  try {
-    const inputs = await compileInputsFresh({
-      inputs: params.checkpointMetadata[CERTIFIED_INPUTS_KEY],
-      claimBaseRev: String(params.beforeApply.claim_base_rev ?? ""),
-      preApplyRev: params.preApplyRev,
-      integratedRev: params.integratedRev,
-      repoRoot: params.repoRoot,
-      run: params.commandRunner,
-    });
-    return inputs.fresh
-      ? { ...source, compile_inputs: { checked: inputs.checked, changed: [] } }
-      : { ...source, fresh: false, reason: inputs.reason, compile_inputs: { checked: inputs.checked, changed: inputs.changed } };
-  } catch (error) {
-    return { ...source, fresh: false, reason: `compile-input freshness could not be checked: ${error instanceof Error ? error.message : String(error)}` };
-  }
-}
+}): Effect.Effect<Record<string, unknown>> =>
+  Effect.gen(function* () {
+    const source = yield* integratedSourceFreshness(params);
+    if (source.fresh !== true) return source;
+    return yield* tryCatch(
+      Effect.map(
+        compileInputsFreshEffect({
+          inputs: params.checkpointMetadata[CERTIFIED_INPUTS_KEY],
+          claimBaseRev: String(params.beforeApply.claim_base_rev ?? ""),
+          preApplyRev: params.preApplyRev,
+          integratedRev: params.integratedRev,
+          repoRoot: params.repoRoot,
+          run: params.commandRunner,
+        }),
+        (inputs): Record<string, unknown> => inputs.fresh
+          ? { ...source, compile_inputs: { checked: inputs.checked, changed: [] } }
+          : { ...source, fresh: false, reason: inputs.reason, compile_inputs: { checked: inputs.checked, changed: inputs.changed } },
+      ),
+      (error): Effect.Effect<Record<string, unknown>> =>
+        Effect.succeed({ ...source, fresh: false, reason: `compile-input freshness could not be checked: ${errorText(error)}` }),
+    );
+  });
 
-// TODO(port:A-FN): integratedSourceFreshness: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function integratedSourceFreshness(params: {
+const integratedSourceFreshness = (params: {
   beforeApply: IntegrationContentBeforeApply;
   preApplyRev: string;
   integratedRev: string;
   commandRunner: CommandRunner;
   repoRoot: string;
-}): Promise<Record<string, unknown>> {
+}): Effect.Effect<Record<string, unknown>> => {
   const bound = { ...params.beforeApply, pre_apply_rev: params.preApplyRev, integrated_rev: params.integratedRev };
-  if (bound.reason) return { fresh: false, ...bound };
-  if (!bound.claim_base_rev || !bound.source_path || !params.preApplyRev || params.preApplyRev.startsWith("-") || !params.integratedRev) {
-    return { fresh: false, ...bound, reason: "the landing has incomplete content freshness evidence" };
+  if (bound.reason) return Effect.succeed({ fresh: false, ...bound });
+  const claimBaseRev = bound.claim_base_rev;
+  const sourcePath = bound.source_path;
+  if (!claimBaseRev || !sourcePath || !params.preApplyRev || params.preApplyRev.startsWith("-") || !params.integratedRev) {
+    return Effect.succeed({ fresh: false, ...bound, reason: "the landing has incomplete content freshness evidence" });
   }
-  try {
-    const diff = await params.commandRunner(params.repoRoot, ["git", "diff", "--quiet", "--no-ext-diff", bound.claim_base_rev, params.preApplyRev, "--", bound.source_path]);
-    if (diff.exitCode === 0) return { fresh: true, ...bound };
-    return {
-      fresh: false, ...bound,
-      reason: diff.exitCode === 1
-        ? `${bound.source_path} changed between the claim base and the pre-apply revision`
-        : `could not compare ${bound.source_path} between the claim base and the pre-apply revision`,
-    };
-  } catch (error) {
-    return { fresh: false, ...bound, reason: `landed content freshness could not be checked: ${error instanceof Error ? error.message : String(error)}` };
-  }
-}
+  return tryCatch(
+    Effect.map(
+      runGit(params.commandRunner, params.repoRoot, ["git", "diff", "--quiet", "--no-ext-diff", claimBaseRev, params.preApplyRev, "--", sourcePath]),
+      (diff): Record<string, unknown> => diff.exitCode === 0
+        ? { fresh: true, ...bound }
+        : {
+            fresh: false, ...bound,
+            reason: diff.exitCode === 1
+              ? `${sourcePath} changed between the claim base and the pre-apply revision`
+              : `could not compare ${sourcePath} between the claim base and the pre-apply revision`,
+          },
+    ),
+    (error): Effect.Effect<Record<string, unknown>> =>
+      Effect.succeed({ fresh: false, ...bound, reason: `landed content freshness could not be checked: ${errorText(error)}` }),
+  );
+};
 
-// TODO(port:A-FN): commitAppliedPatch: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function commitAppliedPatch(params: {
+const commitAppliedPatch = (params: {
   commandRunner: CommandRunner;
   leaseId: string;
   repoRoot: string;
@@ -621,50 +638,50 @@ async function commitAppliedPatch(params: {
   paths?: string[];
   store: StateStore;
   unusedChecks?: readonly BoundUnusedCheck[] | null;
-}): Promise<{ preApplyRev: string; integratedRev: string }> {
-  let paths = uniqueStrings(params.paths ?? params.record.writeSet);
-  if (paths.length === 0) paths = await patchPaths(params.commandRunner, params.repoRoot, params.patchPath);
-  if (paths.length === 0) throw new Error("worker integration cannot commit an empty write set");
-  const before = await params.commandRunner(params.repoRoot, ["git", "rev-parse", "HEAD"]);
-  if (before.exitCode !== 0 || !before.stdout.trim()) {
-    throw new Error(`worker integration could not resolve pre-apply revision: ${outputTail(before.stderr || before.stdout)}`);
-  }
-  revalidateIntegrationLease(params.store, params.leaseId);
-  const stage = await params.commandRunner(params.repoRoot, ["git", "add", "--", ...paths]);
-  if (stage.exitCode !== 0) {
-    const capturedRev = await contentCapturedByHead(params.commandRunner, params.repoRoot, paths);
-    if (capturedRev) return { preApplyRev: before.stdout.trim(), integratedRev: capturedRev };
-    const cleanup = await compensateAppliedPatch({ ...params, paths });
-    throw new Error(
-      [`worker integration git add failed: ${outputTail(stage.stderr || stage.stdout)}`, ...cleanup].join("; "),
-    );
-  }
-  revalidateIntegrationLease(params.store, params.leaseId);
-  const commit = await params.commandRunner(params.repoRoot, [
-    "git",
-    "commit",
-    "--no-verify",
-    ...integrationCommitMessageArgs(params.record, params.unusedChecks),
-    "--",
-    ...paths,
-  ]);
-  if (commit.exitCode !== 0) {
-    const capturedRev = await contentCapturedByHead(params.commandRunner, params.repoRoot, paths);
-    if (capturedRev) return { preApplyRev: before.stdout.trim(), integratedRev: capturedRev };
-    const cleanup = await compensateAppliedPatch({ ...params, paths });
-    throw new Error(
-      [`worker integration git commit failed: ${outputTail(commit.stderr || commit.stdout)}`, ...cleanup].join("; "),
-    );
-  }
-  const after = await params.commandRunner(params.repoRoot, ["git", "rev-parse", "HEAD"]);
-  if (after.exitCode !== 0 || !after.stdout.trim()) {
-    throw new Error(`worker integration could not resolve integrated revision: ${outputTail(after.stderr || after.stdout)}`);
-  }
-  return { preApplyRev: before.stdout.trim(), integratedRev: after.stdout.trim() };
-}
+}) =>
+  Effect.gen(function* () {
+    let paths = uniqueStrings(params.paths ?? params.record.writeSet);
+    if (paths.length === 0) paths = yield* patchPaths(params.commandRunner, params.repoRoot, params.patchPath);
+    if (paths.length === 0) return yield* queueError("worker integration cannot commit an empty write set");
+    const before = yield* runGit(params.commandRunner, params.repoRoot, ["git", "rev-parse", "HEAD"]);
+    if (before.exitCode !== 0 || !before.stdout.trim()) {
+      return yield* queueError(`worker integration could not resolve pre-apply revision: ${outputTail(before.stderr || before.stdout)}`);
+    }
+    yield* revalidateIntegrationLease(params.store, params.leaseId);
+    const stage = yield* runGit(params.commandRunner, params.repoRoot, ["git", "add", "--", ...paths]);
+    if (stage.exitCode !== 0) {
+      const capturedRev = yield* contentCapturedByHead(params.commandRunner, params.repoRoot, paths);
+      if (capturedRev) return { preApplyRev: before.stdout.trim(), integratedRev: capturedRev };
+      const cleanup = yield* compensateAppliedPatch({ ...params, paths });
+      return yield* queueError(
+        [`worker integration git add failed: ${outputTail(stage.stderr || stage.stdout)}`, ...cleanup].join("; "),
+      );
+    }
+    yield* revalidateIntegrationLease(params.store, params.leaseId);
+    const commit = yield* runGit(params.commandRunner, params.repoRoot, [
+      "git",
+      "commit",
+      "--no-verify",
+      ...integrationCommitMessageArgs(params.record, params.unusedChecks),
+      "--",
+      ...paths,
+    ]);
+    if (commit.exitCode !== 0) {
+      const capturedRev = yield* contentCapturedByHead(params.commandRunner, params.repoRoot, paths);
+      if (capturedRev) return { preApplyRev: before.stdout.trim(), integratedRev: capturedRev };
+      const cleanup = yield* compensateAppliedPatch({ ...params, paths });
+      return yield* queueError(
+        [`worker integration git commit failed: ${outputTail(commit.stderr || commit.stdout)}`, ...cleanup].join("; "),
+      );
+    }
+    const after = yield* runGit(params.commandRunner, params.repoRoot, ["git", "rev-parse", "HEAD"]);
+    if (after.exitCode !== 0 || !after.stdout.trim()) {
+      return yield* queueError(`worker integration could not resolve integrated revision: ${outputTail(after.stderr || after.stdout)}`);
+    }
+    return { preApplyRev: before.stdout.trim(), integratedRev: after.stdout.trim() };
+  });
 
-// TODO(port:A-FN): handleApplyConflict: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function handleApplyConflict(params: {
+const handleApplyConflict = (params: {
   artifacts: ApplyArtifacts;
   command: string[];
   exitCode: number;
@@ -677,44 +694,46 @@ async function handleApplyConflict(params: {
   store: StateStore;
   record: WorkerOutputIntegrationRecord;
   disposition: string;
-}): Promise<WorkerOutputIntegrationApplyResult> {
-  const item = conflictItem({
-    record: params.record,
-    target: targetSnapshot(params.store, params.record),
-    checkpoint: checkpointSnapshot(params.store, params.record),
-    command: params.command,
-    exitCode: params.exitCode,
-    stdout: params.stdout,
-    stderr: params.stderr,
-    stdoutPath: params.stdoutPath,
-    stderrPath: params.stderrPath,
-    conflictPaths: params.conflictPaths,
-    failureReasons: params.failureReasons,
-  });
-  await writeFile(params.artifacts.itemPath, `${JSON.stringify(item, null, 2)}\n`);
+}) =>
+  Effect.gen(function* () {
+    const item = yield* fromSync(() => conflictItem({
+      record: params.record,
+      target: targetSnapshot(params.store, params.record),
+      checkpoint: checkpointSnapshot(params.store, params.record),
+      command: params.command,
+      exitCode: params.exitCode,
+      stdout: params.stdout,
+      stderr: params.stderr,
+      stdoutPath: params.stdoutPath,
+      stderrPath: params.stderrPath,
+      conflictPaths: params.conflictPaths,
+      failureReasons: params.failureReasons,
+    }));
+    yield* fromPromise(() => writeFile(params.artifacts.itemPath, `${JSON.stringify(item, null, 2)}\n`));
 
-  const result = await updateAndSummarize(params.store, params.record, {
-    status: "conflict",
-    disposition: params.disposition,
-    artifacts: params.artifacts,
-    itemPath: params.artifacts.itemPath,
-    checkStdoutPath: params.artifacts.checkStdoutPath,
-    checkStderrPath: params.artifacts.checkStderrPath,
-    applyStdoutPath: params.disposition === "apply_failed" ? params.artifacts.applyStdoutPath : null,
-    applyStderrPath: params.disposition === "apply_failed" ? params.artifacts.applyStderrPath : null,
-    failureReasons: params.failureReasons,
-    conflictPaths: params.conflictPaths,
-    metadata: {
-      queue_summary_path: params.artifacts.queueSummaryPath,
-    },
+    const result = yield* updateAndSummarize(params.store, params.record, {
+      status: "conflict",
+      disposition: params.disposition,
+      artifacts: params.artifacts,
+      itemPath: params.artifacts.itemPath,
+      checkStdoutPath: params.artifacts.checkStdoutPath,
+      checkStderrPath: params.artifacts.checkStderrPath,
+      applyStdoutPath: params.disposition === "apply_failed" ? params.artifacts.applyStdoutPath : null,
+      applyStderrPath: params.disposition === "apply_failed" ? params.artifacts.applyStderrPath : null,
+      failureReasons: params.failureReasons,
+      conflictPaths: params.conflictPaths,
+      metadata: {
+        queue_summary_path: params.artifacts.queueSummaryPath,
+      },
+    });
+    const queueSummary = yield* fromSync(() => workerOutputIntegrationQueueSummary(params.store, params.record.runId));
+    yield* fromPromise(() => writeFile(
+      params.artifacts.queueSummaryPath,
+      `${JSON.stringify(queueSummary, null, 2)}\n`,
+    ));
+    yield* fromSync(() => addEvent(params.store, params.record.runId, "worker_integration_conflict", "worker-output-integration", result));
+    return result;
   });
-  await writeFile(
-    params.artifacts.queueSummaryPath,
-    `${JSON.stringify(workerOutputIntegrationQueueSummary(params.store, params.record.runId), null, 2)}\n`,
-  );
-  addEvent(params.store, params.record.runId, "worker_integration_conflict", "worker-output-integration", result);
-  return result;
-}
 
 /** The record's target unit, as the scope checks name it (null when the target has none). */
 function integrationTargetUnit(store: StateStore, record: WorkerOutputIntegrationRecord): string | null {
@@ -722,7 +741,7 @@ function integrationTargetUnit(store: StateStore, record: WorkerOutputIntegratio
   return typeof unit === "string" && unit ? unit : null;
 }
 
-// TODO(port:S-STRUCT) WorkerOutputIntegrationScopeOptions stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
+// WorkerOutputIntegrationScopeOptions stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
 /** Integration-gate inputs for the order-and-scope fence (plan v3 section 5). */
 export interface WorkerOutputIntegrationScopeOptions {
   /** The game's ordering policy; null (or mode off) never runs the checker. */
@@ -753,7 +772,7 @@ function storedOrderingMode(snapshot: Record<string, unknown> | null | undefined
   return typeof snapshot?.ordering_mode === "string" ? snapshot.ordering_mode : null;
 }
 
-// TODO(port:S-STRUCT) RunOrderingResolution stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
+// RunOrderingResolution stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
 export interface RunOrderingResolution {
   policy: EditScopeOrderingPolicy | null;
   /** Why the policy is unknown (`ordering_unresolved: ...`), else null. */
@@ -782,7 +801,7 @@ export function runOrderingPolicy(store: StateStore, runId: string): RunOrdering
   }
 }
 
-// TODO(port:S-STRUCT) IntegrationScopeCheck stays a TypeScript type: it uses the imported type EditScopeResult.
+// IntegrationScopeCheck stays a TypeScript type: it uses the imported type EditScopeResult.
 interface IntegrationScopeCheck {
   result: EditScopeResult;
   headRev: string | null;
@@ -800,7 +819,6 @@ function failedScopeResult(mode: EditScopeOrderingPolicy["mode"], error: string,
   return { mode, report: null, error, durationMs: Date.now() - started };
 }
 
-// TODO(port:A-FN): buildIntegrationOverlay: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Post-apply texts of the patch's changed files over the current HEAD,
  * mirrored by repo-relative path under `<dir>/overlay` (the layout
@@ -809,54 +827,54 @@ function failedScopeResult(mode: EditScopeOrderingPolicy["mode"], error: string,
  * tree are never touched. Deleted files cannot be expressed in an overlay and
  * are listed separately.
  */
-async function buildIntegrationOverlay(params: {
+const buildIntegrationOverlay = (params: {
   commandRunner: CommandRunner;
   repoRoot: string;
   patchPath: string;
   dir: string;
-}): Promise<{ headRev: string; overlayDir: string; changedPaths: string[]; deletedPaths: string[] }> {
-  await rm(params.dir, { recursive: true, force: true });
-  const overlayDir = resolve(params.dir, "overlay");
-  await mkdir(overlayDir, { recursive: true });
-  const env = { GIT_INDEX_FILE: resolve(params.dir, "index") };
-  // TODO(port:A-CALLBACK): run: it sits inside a ported function, and a runner must not run inside an Effect
-  const run = async (command: string[], label: string) => {
-    const result = await params.commandRunner(params.repoRoot, command, { env });
-    if (result.exitCode !== 0) throw new Error(`${label} exited ${result.exitCode}: ${outputTail(result.stderr || result.stdout, 600)}`);
-    return result.stdout;
-  };
-  const headRev = (await run(["git", "rev-parse", "HEAD"], "git rev-parse HEAD")).trim();
-  if (!headRev) throw new Error("git rev-parse HEAD returned no revision");
-  await run(["git", "read-tree", headRev], "git read-tree");
-  await run(["git", "apply", "--cached", params.patchPath], "git apply --cached");
-  const status = await run(["git", "diff", "--cached", "--name-status", "--no-renames", headRev], "git diff --cached");
-  const changedPaths: string[] = [];
-  const deletedPaths: string[] = [];
-  for (const line of status.split("\n")) {
-    const [code, path] = line.split("\t");
-    if (!code || !path) continue;
-    if (path.startsWith("/") || path.split("/").includes("..")) throw new Error(`patch path escapes the repo: ${path}`);
-    changedPaths.push(path);
-    if (code.startsWith("D")) {
-      deletedPaths.push(path);
-      continue;
+}) =>
+  Effect.gen(function* () {
+    yield* fromPromise(() => rm(params.dir, { recursive: true, force: true }));
+    const overlayDir = resolve(params.dir, "overlay");
+    yield* fromPromise(() => mkdir(overlayDir, { recursive: true }));
+    const env = { GIT_INDEX_FILE: resolve(params.dir, "index") };
+    const run = (command: string[], label: string) =>
+      Effect.gen(function* () {
+        const result = yield* runGit(params.commandRunner, params.repoRoot, command, { env });
+        if (result.exitCode !== 0) return yield* queueError(`${label} exited ${result.exitCode}: ${outputTail(result.stderr || result.stdout, 600)}`);
+        return result.stdout;
+      });
+    const headRev = (yield* run(["git", "rev-parse", "HEAD"], "git rev-parse HEAD")).trim();
+    if (!headRev) return yield* queueError("git rev-parse HEAD returned no revision");
+    yield* run(["git", "read-tree", headRev], "git read-tree");
+    yield* run(["git", "apply", "--cached", params.patchPath], "git apply --cached");
+    const status = yield* run(["git", "diff", "--cached", "--name-status", "--no-renames", headRev], "git diff --cached");
+    const changedPaths: string[] = [];
+    const deletedPaths: string[] = [];
+    for (const line of status.split("\n")) {
+      const [code, path] = line.split("\t");
+      if (!code || !path) continue;
+      if (path.startsWith("/") || path.split("/").includes("..")) return yield* queueError(`patch path escapes the repo: ${path}`);
+      changedPaths.push(path);
+      if (code.startsWith("D")) {
+        deletedPaths.push(path);
+        continue;
+      }
+      const text = yield* run(["git", "show", `:${path}`], `git show :${path}`);
+      const target = resolve(overlayDir, path);
+      yield* fromPromise(() => mkdir(dirname(target), { recursive: true }));
+      yield* fromPromise(() => writeFile(target, text));
     }
-    const text = await run(["git", "show", `:${path}`], `git show :${path}`);
-    const target = resolve(overlayDir, path);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, text);
-  }
-  return { headRev, overlayDir, changedPaths, deletedPaths };
-}
+    return { headRev, overlayDir, changedPaths, deletedPaths };
+  });
 
-// TODO(port:A-FN): runIntegrationScopeGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Classifies the actual patch over the current HEAD (`edit_scope.py check
  * --overlay-dir`), with the checkpoint's bound UNUSED evidence. Runs under the
- * queue's serial claim, so HEAD cannot move underneath it. Never throws:
- * overlay or checker failures come back as `error`.
+ * queue's serial claim, so HEAD cannot move underneath it. Overlay or checker
+ * failures come back as `error`.
  */
-async function runIntegrationScopeGate(params: {
+const runIntegrationScopeGate = (params: {
   commandRunner: CommandRunner;
   repoRoot: string;
   record: WorkerOutputIntegrationRecord;
@@ -864,69 +882,75 @@ async function runIntegrationScopeGate(params: {
   store: StateStore;
   artifacts: ApplyArtifacts;
   ordering: EditScopeOrderingPolicy;
-  runner?: EditScopeRunner;
+  runner?: EditScopeRunner | undefined;
   unusedChecks: readonly BoundUnusedCheck[] | null;
-}): Promise<IntegrationScopeCheck> {
-  const started = Date.now();
-  const dir = resolve(params.artifacts.artifactDir, "edit_scope");
-  const unit = targetSnapshot(params.store, params.record).unit;
-  const targetUnit = typeof unit === "string" && unit ? unit : null;
-  let overlay: Awaited<ReturnType<typeof buildIntegrationOverlay>>;
-  try {
-    overlay = await buildIntegrationOverlay({ commandRunner: params.commandRunner, repoRoot: params.repoRoot, patchPath: params.patchPath, dir });
-  } catch (error) {
-    return {
-      result: failedScopeResult(params.ordering.mode, `integration overlay failed: ${error instanceof Error ? error.message : String(error)}`, started),
-      headRev: null, targetUnit, overlayDir: null, changedPaths: [], deletedPaths: [], staleUnusedChecks: [], staleReconstructed: [],
-    };
-  }
-  // Certificates bind to unit content, not to the claim base: a check stays
-  // valid while its unit inputs are byte-identical in the texts being checked
-  // (the patch's post-apply texts over HEAD), whatever HEAD moved by.
-  const deleted = new Set(overlay.deletedPaths);
-  const patched = new Set(overlay.changedPaths);
-  // TODO(port:A-CALLBACK): readText: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const readText = async (path: string): Promise<string | null> => {
-    if (deleted.has(path)) return null;
-    if (patched.has(path)) {
-      try {
-        return await readFile(resolve(overlay.overlayDir, path), "utf8");
-      } catch {
-        return null;
-      }
+}) =>
+  Effect.gen(function* () {
+    const started = Date.now();
+    const dir = resolve(params.artifacts.artifactDir, "edit_scope");
+    const unit = (yield* fromSync(() => targetSnapshot(params.store, params.record))).unit;
+    const targetUnit = typeof unit === "string" && unit ? unit : null;
+    const built = yield* tryCatch(
+      Effect.map(
+        buildIntegrationOverlay({ commandRunner: params.commandRunner, repoRoot: params.repoRoot, patchPath: params.patchPath, dir }),
+        (overlay) => ({ overlay, error: null }),
+      ),
+      (error) => Effect.succeed({ overlay: null, error: errorText(error) }),
+    );
+    const overlay = built.overlay;
+    if (!overlay) {
+      const failed: IntegrationScopeCheck = {
+        result: failedScopeResult(params.ordering.mode, `integration overlay failed: ${built.error}`, started),
+        headRev: null, targetUnit, overlayDir: null, changedPaths: [], deletedPaths: [], staleUnusedChecks: [], staleReconstructed: [],
+      };
+      return failed;
     }
-    const shown = await params.commandRunner(params.repoRoot, ["git", "show", `${overlay.headRev}:${path}`]);
-    return shown.exitCode === 0 ? shown.stdout : null;
-  };
-  const freshness: UnusedCheckFreshness = params.unusedChecks
-    ? await partitionUnusedChecksByContent(params.unusedChecks, readText)
-    : { fresh: [], stale: [] };
-  const staleReconstructed = freshness.stale.filter((entry) => patched.has(entry.check.file) && !deleted.has(entry.check.file));
-  const args = ["check", "--repo", params.repoRoot, "--base-rev", overlay.headRev, "--overlay-dir", overlay.overlayDir];
-  if (targetUnit) args.push("--target-unit", targetUnit);
-  if (params.unusedChecks) {
-    const unusedPath = resolve(dir, "unused_checks.json");
-    await writeFile(unusedPath, `${JSON.stringify(freshness.fresh, null, 2)}\n`);
-    args.push("--unused-checks", unusedPath);
-  }
-  const result = await runEditScope({
-    runner: params.runner ?? hostEditScopeRunner(integrationEditScopeScript(), params.repoRoot, params.ordering),
-    where: "host",
-    args,
-    policy: params.ordering,
-    artifactPath: resolve(dir, "report.json"),
+    // Certificates bind to unit content, not to the claim base: a check stays
+    // valid while its unit inputs are byte-identical in the texts being checked
+    // (the patch's post-apply texts over HEAD), whatever HEAD moved by.
+    const deleted = new Set(overlay.deletedPaths);
+    const patched = new Set(overlay.changedPaths);
+    const readText = (path: string) =>
+      Effect.gen(function* () {
+        if (deleted.has(path)) return null;
+        if (patched.has(path)) {
+          return yield* fromPromise(() => readFile(resolve(overlay.overlayDir, path), "utf8")).pipe(
+            Effect.catch(() => Effect.succeed(null)),
+          );
+        }
+        const shown = yield* runGit(params.commandRunner, params.repoRoot, ["git", "show", `${overlay.headRev}:${path}`]);
+        return shown.exitCode === 0 ? shown.stdout : null;
+      });
+    const freshness: UnusedCheckFreshness = params.unusedChecks
+      ? yield* partitionUnusedChecksByContentEffect(params.unusedChecks, readText)
+      : { fresh: [], stale: [] };
+    const staleReconstructed = freshness.stale.filter((entry) => patched.has(entry.check.file) && !deleted.has(entry.check.file));
+    const args = ["check", "--repo", params.repoRoot, "--base-rev", overlay.headRev, "--overlay-dir", overlay.overlayDir];
+    if (targetUnit) args.push("--target-unit", targetUnit);
+    if (params.unusedChecks) {
+      const unusedPath = resolve(dir, "unused_checks.json");
+      yield* fromPromise(() => writeFile(unusedPath, `${JSON.stringify(freshness.fresh, null, 2)}\n`));
+      args.push("--unused-checks", unusedPath);
+    }
+    const result = yield* runEditScopeEffect({
+      runner: params.runner ?? hostEditScopeRunner(integrationEditScopeScript(), params.repoRoot, params.ordering),
+      where: "host",
+      args,
+      policy: params.ordering,
+      artifactPath: resolve(dir, "report.json"),
+    });
+    const check: IntegrationScopeCheck = {
+      result,
+      headRev: overlay.headRev,
+      targetUnit,
+      overlayDir: overlay.overlayDir,
+      changedPaths: overlay.changedPaths,
+      deletedPaths: overlay.deletedPaths,
+      staleUnusedChecks: freshness.stale,
+      staleReconstructed,
+    };
+    return check;
   });
-  return {
-    result,
-    headRev: overlay.headRev,
-    targetUnit,
-    overlayDir: overlay.overlayDir,
-    changedPaths: overlay.changedPaths,
-    deletedPaths: overlay.deletedPaths,
-    staleUnusedChecks: freshness.stale,
-    staleReconstructed,
-  };
-}
 
 const UNUSED_REJECT_VERDICTS = new Set(["unused_unverified", "dead_unused"]);
 
@@ -974,14 +998,13 @@ function integrationScopeRecord(check: IntegrationScopeCheck): Record<string, un
   };
 }
 
-// TODO(port:A-FN): rejectOutOfScope: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Enforce: terminal `rejected` / `rejected_out_of_scope`, atomically with the
  * checkpoint deselection, before anything touches the index or working tree.
  * Not a blocking conflict: the target is re-admitted next epoch with the
  * reason in its failure reasons (the attempt history the next claim reads).
  */
-async function rejectOutOfScope(params: {
+const rejectOutOfScope = (params: {
   store: StateStore;
   record: WorkerOutputIntegrationRecord;
   artifacts: ApplyArtifacts;
@@ -990,72 +1013,73 @@ async function rejectOutOfScope(params: {
   problem: string;
   /** Recorded beside the host verdict (the sandbox attestation comparison). */
   extraMetadata?: Record<string, unknown>;
-}): Promise<WorkerOutputIntegrationApplyResult> {
-  const stale = params.check ? staleUnusedFailures(params.check) : [];
-  const reason = stale.length > 0
-    ? `${params.problem}. ${UNUSED_RECERTIFY_INSTRUCTION}`
-    : (params.check ? editScopeRejectionReason(params.check.result) : null) ?? params.problem;
-  const scope = {
-    ...(params.check ? integrationScopeRecord(params.check) : { mode: "enforce", verdict: null, problem: params.problem, ordering_unresolved: params.problem }),
-    ...params.extraMetadata,
-  };
-  const { updated } = rejectWorkerOutputIntegrationRecord(params.store, {
-    outcome: params.record,
-    disposition: REJECTED_OUT_OF_SCOPE_DISPOSITION,
-    actor: "worker-output-integration",
-    reason,
-    metadata: {
-      rejected_by: "edit_scope",
-      reason: params.problem,
-      previous_status: params.record.status,
-      edit_scope: scope,
-      ...(params.check ? {} : { ordering_unresolved: params.problem }),
-    },
-    update: {
-      summaryPath: params.artifacts.summaryPath,
-      itemPath: null,
-      checkStdoutPath: params.artifacts.checkStdoutPath,
-      checkStderrPath: params.artifacts.checkStderrPath,
-      applyStdoutPath: null,
-      applyStderrPath: null,
-      failureReasons: [reason],
-      conflictPaths: [],
-    },
-    checkpointMetadata: {
-      integration_rejection: { disposition: REJECTED_OUT_OF_SCOPE_DISPOSITION, outcome_id: params.record.id, reason, edit_scope: scope },
-    },
-    eventPayload: {
-      outcome_id: params.record.id,
-      target_key: params.record.targetKey,
-      checkpoint_id: params.record.workerCheckpointId,
+}) =>
+  Effect.gen(function* () {
+    const stale = params.check ? staleUnusedFailures(params.check) : [];
+    const reason = stale.length > 0
+      ? `${params.problem}. ${UNUSED_RECERTIFY_INSTRUCTION}`
+      : (params.check ? editScopeRejectionReason(params.check.result) : null) ?? params.problem;
+    const scope = {
+      ...(params.check ? integrationScopeRecord(params.check) : { mode: "enforce", verdict: null, problem: params.problem, ordering_unresolved: params.problem }),
+      ...params.extraMetadata,
+    };
+    const { updated } = yield* rejectWorkerOutputIntegrationRecordEffect(params.store, {
+      outcome: params.record,
       disposition: REJECTED_OUT_OF_SCOPE_DISPOSITION,
-      reason: params.problem,
-      head_rev: params.check?.headRev ?? null,
-    },
+      actor: "worker-output-integration",
+      reason,
+      metadata: {
+        rejected_by: "edit_scope",
+        reason: params.problem,
+        previous_status: params.record.status,
+        edit_scope: scope,
+        ...(params.check ? {} : { ordering_unresolved: params.problem }),
+      },
+      update: {
+        summaryPath: params.artifacts.summaryPath,
+        itemPath: null,
+        checkStdoutPath: params.artifacts.checkStdoutPath,
+        checkStderrPath: params.artifacts.checkStderrPath,
+        applyStdoutPath: null,
+        applyStderrPath: null,
+        failureReasons: [reason],
+        conflictPaths: [],
+      },
+      checkpointMetadata: {
+        integration_rejection: { disposition: REJECTED_OUT_OF_SCOPE_DISPOSITION, outcome_id: params.record.id, reason, edit_scope: scope },
+      },
+      eventPayload: {
+        outcome_id: params.record.id,
+        target_key: params.record.targetKey,
+        checkpoint_id: params.record.workerCheckpointId,
+        disposition: REJECTED_OUT_OF_SCOPE_DISPOSITION,
+        reason: params.problem,
+        head_rev: params.check?.headRev ?? null,
+      },
+    });
+    const result: WorkerOutputIntegrationApplyResult = {
+      id: updated.id,
+      status: updated.status,
+      disposition: updated.disposition,
+      patchPath: updated.patchPath,
+      itemPath: updated.itemPath,
+      summaryPath: updated.summaryPath,
+      failureReasons: updated.failureReasons,
+      conflictPaths: updated.conflictPaths,
+      integratedRev: null,
+    };
+    yield* writeSummary(params.artifacts.summaryPath, result, {
+      queue_record: {
+        worker_state_id: updated.workerStateId,
+        worker_checkpoint_id: updated.workerCheckpointId,
+        target_claim_id: updated.targetClaimId,
+        epoch_target_id: updated.epochTargetId,
+        write_set: updated.writeSet,
+      },
+      edit_scope: scope,
+    });
+    return result;
   });
-  const result: WorkerOutputIntegrationApplyResult = {
-    id: updated.id,
-    status: updated.status,
-    disposition: updated.disposition,
-    patchPath: updated.patchPath,
-    itemPath: updated.itemPath,
-    summaryPath: updated.summaryPath,
-    failureReasons: updated.failureReasons,
-    conflictPaths: updated.conflictPaths,
-    integratedRev: null,
-  };
-  await writeSummary(params.artifacts.summaryPath, result, {
-    queue_record: {
-      worker_state_id: updated.workerStateId,
-      worker_checkpoint_id: updated.workerCheckpointId,
-      target_claim_id: updated.targetClaimId,
-      epoch_target_id: updated.epochTargetId,
-      write_set: updated.writeSet,
-    },
-    edit_scope: scope,
-  });
-  return result;
-}
 
 /** A re-claimed job whose output a gate already rejected: report it, never apply it. */
 function alreadyRejectedResult(record: WorkerOutputIntegrationRecord): WorkerOutputIntegrationApplyResult {
@@ -1072,8 +1096,7 @@ function alreadyRejectedResult(record: WorkerOutputIntegrationRecord): WorkerOut
   };
 }
 
-// TODO(port:A-FN): applyClaimedWorkerOutput: it returns `handleApplyConflict({ artifacts, command: ["c...`, which may be a Promise
-async function applyClaimedWorkerOutput(params: {
+const applyClaimedWorkerOutput = (params: {
   commandRunner: CommandRunner;
   dryRun: boolean;
   leaseId: string;
@@ -1081,228 +1104,228 @@ async function applyClaimedWorkerOutput(params: {
   stateDir: string;
   store: StateStore;
   record: WorkerOutputIntegrationRecord;
-  scope: () => WorkerOutputIntegrationScopeOptions;
-}): Promise<WorkerOutputIntegrationApplyResult> {
-  // A crash between the rejection transaction and completeJob re-claims the
-  // job; the terminal rejection stands and nothing is applied.
-  if (params.record.status === "rejected") return alreadyRejectedResult(params.record);
+  scope: () => Effect.Effect<WorkerOutputIntegrationScopeOptions>;
+}) =>
+  Effect.gen(function* () {
+    // A crash between the rejection transaction and completeJob re-claims the
+    // job; the terminal rejection stands and nothing is applied.
+    if (params.record.status === "rejected") return alreadyRejectedResult(params.record);
 
-  const artifacts = integrationArtifacts(params.stateDir, params.record.runId, params.record.id);
-  await mkdir(artifacts.artifactDir, { recursive: true });
+    const artifacts = integrationArtifacts(params.stateDir, params.record.runId, params.record.id);
+    yield* fromPromise(() => mkdir(artifacts.artifactDir, { recursive: true }));
 
-  if (params.dryRun) {
-    const result = await updateAndSummarize(params.store, params.record, {
-      status: "skipped",
-      disposition: "dry_run",
-      artifacts,
-      failureReasons: ["dry-run agents do not apply worker output patches"],
-    });
-    addEvent(params.store, params.record.runId, "worker_integration_skipped", "worker-output-integration", result);
-    return result;
-  }
-
-  if (!params.record.patchPath || !existsSync(params.record.patchPath)) {
-    const result = await updateAndSummarize(params.store, params.record, {
-      status: "failed",
-      disposition: "missing_patch",
-      artifacts,
-      failureReasons: [`selected checkpoint patch is missing: ${params.record.patchPath ?? "(none)"}`],
-    });
-    addEvent(params.store, params.record.runId, "worker_integration_conflict", "worker-output-integration", result);
-    return result;
-  }
-
-  const patchText = await readFile(params.record.patchPath, "utf8");
-  if (!patchText.trim()) {
-    const result = await updateAndSummarize(params.store, params.record, {
-      status: "skipped",
-      disposition: "empty_patch",
-      artifacts,
-      failureReasons: ["selected checkpoint patch was empty"],
-    });
-    addEvent(params.store, params.record.runId, "worker_integration_skipped", "worker-output-integration", result);
-    return result;
-  }
-
-  const droppedPaths = checkpointOutOfWriteSetPaths(params.store, params.record);
-  if (droppedPaths.length > 0) {
-    const failureReasons = [
-      `checkpoint validation included paths outside the integration write set; filtered patch would drop: ${droppedPaths.join(", ")}`,
-    ];
-    await writeFile(artifacts.checkStdoutPath, "");
-    await writeFile(artifacts.checkStderrPath, `${failureReasons[0]}\n`);
-    return handleApplyConflict({
-      artifacts,
-      command: ["checkpoint", "write-set-invariant"],
-      exitCode: 1,
-      failureReasons,
-      conflictPaths: droppedPaths,
-      stderr: failureReasons[0],
-      stderrPath: artifacts.checkStderrPath,
-      stdout: "",
-      stdoutPath: artifacts.checkStdoutPath,
-      store: params.store,
-      record: params.record,
-      disposition: "checkpoint_write_set_mismatch",
-    });
-  }
-
-  const checkCommand = ["git", "apply", "--check", params.record.patchPath];
-  const check = await params.commandRunner(params.repoRoot, checkCommand);
-  await writeFile(artifacts.checkStdoutPath, check.stdout);
-  await writeFile(artifacts.checkStderrPath, check.stderr);
-  if (check.exitCode !== 0) {
-    const conflictPaths = extractConflictPaths(`${check.stdout}\n${check.stderr}`, params.record.writeSet);
-    const failureReasons = [`git apply --check exited ${check.exitCode}: ${outputTail(check.stderr || check.stdout, 1000)}`];
-    return handleApplyConflict({
-      artifacts,
-      command: checkCommand,
-      exitCode: check.exitCode,
-      failureReasons,
-      conflictPaths,
-      stderr: check.stderr,
-      stderrPath: artifacts.checkStderrPath,
-      stdout: check.stdout,
-      stdoutPath: artifacts.checkStdoutPath,
-      store: params.store,
-      record: params.record,
-      disposition: "apply_check_failed",
-    });
-  }
-
-  // Order-and-scope fence: classify the patch over the current HEAD before it
-  // touches the index or working tree. Enforce rejects on a reject verdict or
-  // any checker failure (fail closed); shadow records and applies.
-  const integratedCheckpointMetadata = checkpointMetadata(params.store, params.record);
-  const unusedChecks = checkpointUnusedChecks(integratedCheckpointMetadata);
-  const { ordering, editScopeRunner, unresolved, storedMode } = params.scope();
-  let scopeRecord: Record<string, unknown> | null = null;
-  if (!ordering && unresolved) {
-    // Unknown policy: fail closed only where the run recorded enforce.
-    if (orderingEnforced(storedMode)) {
-      return rejectOutOfScope({ store: params.store, record: params.record, artifacts, check: null, problem: unresolved });
+    if (params.dryRun) {
+      const result = yield* updateAndSummarize(params.store, params.record, {
+        status: "skipped",
+        disposition: "dry_run",
+        artifacts,
+        failureReasons: ["dry-run agents do not apply worker output patches"],
+      });
+      yield* fromSync(() => addEvent(params.store, params.record.runId, "worker_integration_skipped", "worker-output-integration", result));
+      return result;
     }
-  } else if (ordering && orderingActive(ordering.mode)) {
-    // The host check always decides: a sandbox verdict is worker-forgeable (scope-attestation.ts).
-    const check = await runIntegrationScopeGate({
+
+    const patchPath = params.record.patchPath;
+    if (!patchPath || !existsSync(patchPath)) {
+      const result = yield* updateAndSummarize(params.store, params.record, {
+        status: "failed",
+        disposition: "missing_patch",
+        artifacts,
+        failureReasons: [`selected checkpoint patch is missing: ${patchPath ?? "(none)"}`],
+      });
+      yield* fromSync(() => addEvent(params.store, params.record.runId, "worker_integration_conflict", "worker-output-integration", result));
+      return result;
+    }
+
+    const patchText = yield* fromPromise(() => readFile(patchPath, "utf8"));
+    if (!patchText.trim()) {
+      const result = yield* updateAndSummarize(params.store, params.record, {
+        status: "skipped",
+        disposition: "empty_patch",
+        artifacts,
+        failureReasons: ["selected checkpoint patch was empty"],
+      });
+      yield* fromSync(() => addEvent(params.store, params.record.runId, "worker_integration_skipped", "worker-output-integration", result));
+      return result;
+    }
+
+    const droppedPaths = yield* fromSync(() => checkpointOutOfWriteSetPaths(params.store, params.record));
+    if (droppedPaths.length > 0) {
+      const failure = `checkpoint validation included paths outside the integration write set; filtered patch would drop: ${droppedPaths.join(", ")}`;
+      yield* fromPromise(() => writeFile(artifacts.checkStdoutPath, ""));
+      yield* fromPromise(() => writeFile(artifacts.checkStderrPath, `${failure}\n`));
+      return yield* handleApplyConflict({
+        artifacts,
+        command: ["checkpoint", "write-set-invariant"],
+        exitCode: 1,
+        failureReasons: [failure],
+        conflictPaths: droppedPaths,
+        stderr: failure,
+        stderrPath: artifacts.checkStderrPath,
+        stdout: "",
+        stdoutPath: artifacts.checkStdoutPath,
+        store: params.store,
+        record: params.record,
+        disposition: "checkpoint_write_set_mismatch",
+      });
+    }
+
+    const checkCommand = ["git", "apply", "--check", patchPath];
+    const check = yield* runGit(params.commandRunner, params.repoRoot, checkCommand);
+    yield* fromPromise(() => writeFile(artifacts.checkStdoutPath, check.stdout));
+    yield* fromPromise(() => writeFile(artifacts.checkStderrPath, check.stderr));
+    if (check.exitCode !== 0) {
+      const conflictPaths = extractConflictPaths(`${check.stdout}\n${check.stderr}`, params.record.writeSet);
+      const failureReasons = [`git apply --check exited ${check.exitCode}: ${outputTail(check.stderr || check.stdout, 1000)}`];
+      return yield* handleApplyConflict({
+        artifacts,
+        command: checkCommand,
+        exitCode: check.exitCode,
+        failureReasons,
+        conflictPaths,
+        stderr: check.stderr,
+        stderrPath: artifacts.checkStderrPath,
+        stdout: check.stdout,
+        stdoutPath: artifacts.checkStdoutPath,
+        store: params.store,
+        record: params.record,
+        disposition: "apply_check_failed",
+      });
+    }
+
+    // Order-and-scope fence: classify the patch over the current HEAD before it
+    // touches the index or working tree. Enforce rejects on a reject verdict or
+    // any checker failure (fail closed); shadow records and applies.
+    const integratedCheckpointMetadata = yield* fromSync(() => checkpointMetadata(params.store, params.record));
+    const unusedChecks = checkpointUnusedChecks(integratedCheckpointMetadata);
+    const { ordering, editScopeRunner, unresolved, storedMode } = yield* params.scope();
+    let scopeRecord: Record<string, unknown> | null = null;
+    if (!ordering && unresolved) {
+      // Unknown policy: fail closed only where the run recorded enforce.
+      if (orderingEnforced(storedMode)) {
+        return yield* rejectOutOfScope({ store: params.store, record: params.record, artifacts, check: null, problem: unresolved });
+      }
+    } else if (ordering && orderingActive(ordering.mode)) {
+      // The host check always decides: a sandbox verdict is worker-forgeable (scope-attestation.ts).
+      const check = yield* runIntegrationScopeGate({
+        commandRunner: params.commandRunner,
+        repoRoot: params.repoRoot,
+        record: params.record,
+        patchPath,
+        store: params.store,
+        artifacts,
+        ordering,
+        runner: editScopeRunner,
+        unusedChecks,
+      });
+      const problem = integrationScopeProblem(check);
+      // Only a host reject is compared with the sandbox's attested pass (git calls, not paid on a pass).
+      const attestation = integratedCheckpointMetadata[EDIT_SCOPE_ATTESTATION_KEY];
+      const attested: AttestationCheck | null = problem && attestation !== undefined
+        ? yield* verifyEditScopeAttestationEffect({
+            attestation,
+            patchText,
+            patchPath,
+            policy: ordering,
+            targetUnit: yield* fromSync(() => integrationTargetUnit(params.store, params.record)),
+            commandRunner: params.commandRunner,
+            repoRoot: params.repoRoot,
+            dir: resolve(artifacts.artifactDir, "edit_scope_attestation"),
+          })
+        : null;
+      const sandboxAttestation = attested
+        ? (attested.ok ? { sandbox_attestation: "disagrees", sandbox_attestation_detail: "the sandbox attested a pass over the same patch, files and sources" }
+          : { sandbox_attestation: "not_comparable", sandbox_attestation_detail: attested.reason })
+        : {};
+      if (attested?.ok) {
+        yield* Effect.logWarning(`[integration] ${params.record.id}: host edit-scope check rejected a patch the worker's sandbox attested as a pass over the same inputs (forged or broken sandbox checker)`);
+      }
+      if (problem && orderingEnforced(ordering.mode)) {
+        return yield* rejectOutOfScope({ store: params.store, record: params.record, artifacts, check, problem, extraMetadata: sandboxAttestation });
+      }
+      scopeRecord = { ...integrationScopeRecord(check), ...sandboxAttestation };
+    }
+
+    // Before anything touches the tree: is the target's source still the certified claim-base content?
+    const unverifiedBeforeApply = yield* unverifiedFreshnessBeforeApply({
+      store: params.store, commandRunner: params.commandRunner, repoRoot: params.repoRoot, record: params.record, metadata: integratedCheckpointMetadata,
+    });
+    const contentBeforeApply = yield* integrationContentBeforeApply(params);
+    const applyCommand = ["git", "apply", patchPath];
+    yield* revalidateIntegrationLease(params.store, params.leaseId);
+    const apply = yield* runGit(params.commandRunner, params.repoRoot, applyCommand);
+    yield* fromPromise(() => writeFile(artifacts.applyStdoutPath, apply.stdout));
+    yield* fromPromise(() => writeFile(artifacts.applyStderrPath, apply.stderr));
+    if (apply.exitCode !== 0) {
+      const conflictPaths = extractConflictPaths(`${apply.stdout}\n${apply.stderr}`, params.record.writeSet);
+      const failureReasons = [`git apply exited ${apply.exitCode}: ${outputTail(apply.stderr || apply.stdout, 1000)}`];
+      return yield* handleApplyConflict({
+        artifacts,
+        command: applyCommand,
+        exitCode: apply.exitCode,
+        failureReasons,
+        conflictPaths,
+        stderr: apply.stderr,
+        stderrPath: artifacts.applyStderrPath,
+        stdout: apply.stdout,
+        stdoutPath: artifacts.applyStdoutPath,
+        store: params.store,
+        record: params.record,
+        disposition: "apply_failed",
+      });
+    }
+
+    // Apply-on-accept: every clean apply commits immediately so new workers can
+    // base off the integrated head instead of the epoch-start revision.
+    const revisions = yield* commitAppliedPatch({
+      commandRunner: params.commandRunner,
+      leaseId: params.leaseId,
+      repoRoot: params.repoRoot,
+      record: params.record,
+      patchPath,
+      store: params.store,
+      unusedChecks,
+    });
+    const contentFreshness = yield* integratedContentFreshness({
+      beforeApply: contentBeforeApply, ...revisions, commandRunner: params.commandRunner, repoRoot: params.repoRoot,
+      checkpointMetadata: integratedCheckpointMetadata,
+    });
+    const unverifiedCleared = yield* clearCertifiedUnverifiedMatch({
+      store: params.store,
       commandRunner: params.commandRunner,
       repoRoot: params.repoRoot,
       record: params.record,
-      patchPath: params.record.patchPath,
-      store: params.store,
-      artifacts,
-      ordering,
-      runner: editScopeRunner,
-      unusedChecks,
+      metadata: integratedCheckpointMetadata,
+      preApplyRev: revisions.preApplyRev,
+      integratedRev: revisions.integratedRev,
+      beforeApply: unverifiedBeforeApply,
     });
-    const problem = integrationScopeProblem(check);
-    // Only a host reject is compared with the sandbox's attested pass (git calls, not paid on a pass).
-    const attestation = integratedCheckpointMetadata[EDIT_SCOPE_ATTESTATION_KEY];
-    const attested: AttestationCheck | null = problem && attestation !== undefined
-      ? await verifyEditScopeAttestation({
-          attestation,
-          patchText,
-          patchPath: params.record.patchPath,
-          policy: ordering,
-          targetUnit: integrationTargetUnit(params.store, params.record),
-          commandRunner: params.commandRunner,
-          repoRoot: params.repoRoot,
-          dir: resolve(artifacts.artifactDir, "edit_scope_attestation"),
-        })
-      : null;
-    const sandboxAttestation = attested
-      ? (attested.ok ? { sandbox_attestation: "disagrees", sandbox_attestation_detail: "the sandbox attested a pass over the same patch, files and sources" }
-        : { sandbox_attestation: "not_comparable", sandbox_attestation_detail: attested.reason })
-      : {};
-    if (attested?.ok) {
-      console.warn(`[integration] ${params.record.id}: host edit-scope check rejected a patch the worker's sandbox attested as a pass over the same inputs (forged or broken sandbox checker)`);
-    }
-    if (problem && orderingEnforced(ordering.mode)) {
-      return rejectOutOfScope({ store: params.store, record: params.record, artifacts, check, problem, extraMetadata: sandboxAttestation });
-    }
-    scopeRecord = { ...integrationScopeRecord(check), ...sandboxAttestation };
-  }
-
-  // Before anything touches the tree: is the target's source still the certified claim-base content?
-  const unverifiedBeforeApply = await unverifiedFreshnessBeforeApply({
-    store: params.store, commandRunner: params.commandRunner, repoRoot: params.repoRoot, record: params.record, metadata: integratedCheckpointMetadata,
-  });
-  const contentBeforeApply = await integrationContentBeforeApply(params);
-  const applyCommand = ["git", "apply", params.record.patchPath];
-  revalidateIntegrationLease(params.store, params.leaseId);
-  const apply = await params.commandRunner(params.repoRoot, applyCommand);
-  await writeFile(artifacts.applyStdoutPath, apply.stdout);
-  await writeFile(artifacts.applyStderrPath, apply.stderr);
-  if (apply.exitCode !== 0) {
-    const conflictPaths = extractConflictPaths(`${apply.stdout}\n${apply.stderr}`, params.record.writeSet);
-    const failureReasons = [`git apply exited ${apply.exitCode}: ${outputTail(apply.stderr || apply.stdout, 1000)}`];
-    return handleApplyConflict({
+    const result = yield* updateAndSummarize(params.store, params.record, {
+      status: "applied",
+      disposition: "clean_apply",
       artifacts,
-      command: applyCommand,
-      exitCode: apply.exitCode,
-      failureReasons,
-      conflictPaths,
-      stderr: apply.stderr,
-      stderrPath: artifacts.applyStderrPath,
-      stdout: apply.stdout,
-      stdoutPath: artifacts.applyStdoutPath,
-      store: params.store,
-      record: params.record,
-      disposition: "apply_failed",
+      checkStdoutPath: artifacts.checkStdoutPath,
+      checkStderrPath: artifacts.checkStderrPath,
+      applyStdoutPath: artifacts.applyStdoutPath,
+      applyStderrPath: artifacts.applyStderrPath,
+      metadata: {
+        validation_state: "tentative",
+        pre_apply_rev: revisions.preApplyRev,
+        integrated_rev: revisions.integratedRev,
+        steering_content_freshness: contentFreshness,
+        ...(scopeRecord ? { edit_scope: scopeRecord } : {}),
+        ...(!ordering && unresolved ? { ordering_unresolved: unresolved } : {}),
+        ...(unverifiedCleared ? { unverified_match: unverifiedCleared } : {}),
+      },
+      integratedRev: revisions.integratedRev,
     });
-  }
+    yield* fromSync(() => markTentative(params.store, params.record));
+    yield* fromSync(() => addEvent(params.store, params.record.runId, "worker_integration_applied", "worker-output-integration", result));
+    return result;
+  });
 
-  // Apply-on-accept: every clean apply commits immediately so new workers can
-  // base off the integrated head instead of the epoch-start revision.
-  const revisions = await commitAppliedPatch({
-    commandRunner: params.commandRunner,
-    leaseId: params.leaseId,
-    repoRoot: params.repoRoot,
-    record: params.record,
-    patchPath: params.record.patchPath,
-    store: params.store,
-    unusedChecks,
-  });
-  const contentFreshness = await integratedContentFreshness({
-    beforeApply: contentBeforeApply, ...revisions, commandRunner: params.commandRunner, repoRoot: params.repoRoot,
-    checkpointMetadata: integratedCheckpointMetadata,
-  });
-  const unverifiedCleared = await clearCertifiedUnverifiedMatch({
-    store: params.store,
-    commandRunner: params.commandRunner,
-    repoRoot: params.repoRoot,
-    record: params.record,
-    metadata: integratedCheckpointMetadata,
-    preApplyRev: revisions.preApplyRev,
-    integratedRev: revisions.integratedRev,
-    beforeApply: unverifiedBeforeApply,
-  });
-  const result = await updateAndSummarize(params.store, params.record, {
-    status: "applied",
-    disposition: "clean_apply",
-    artifacts,
-    checkStdoutPath: artifacts.checkStdoutPath,
-    checkStderrPath: artifacts.checkStderrPath,
-    applyStdoutPath: artifacts.applyStdoutPath,
-    applyStderrPath: artifacts.applyStderrPath,
-    metadata: {
-      validation_state: "tentative",
-      pre_apply_rev: revisions.preApplyRev,
-      integrated_rev: revisions.integratedRev,
-      steering_content_freshness: contentFreshness,
-      ...(scopeRecord ? { edit_scope: scopeRecord } : {}),
-      ...(!ordering && unresolved ? { ordering_unresolved: unresolved } : {}),
-      ...(unverifiedCleared ? { unverified_match: unverifiedCleared } : {}),
-    },
-    integratedRev: revisions.integratedRev,
-  });
-  markTentative(params.store, params.record);
-  addEvent(params.store, params.record.runId, "worker_integration_applied", "worker-output-integration", result);
-  return result;
-}
-
-// TODO(port:A-FN): processWorkerOutputIntegrationQueue: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function processWorkerOutputIntegrationQueue(params: {
+/** What `processWorkerOutputIntegrationQueue` reads. */
+export interface ProcessWorkerOutputIntegrationQueueParams {
   commandRunner?: CommandRunner;
   dryRun: boolean;
   leaseId: string;
@@ -1328,41 +1351,49 @@ export async function processWorkerOutputIntegrationQueue(params: {
   runId: string;
   stateDir: string;
   store: StateStore;
-}): Promise<WorkerOutputIntegrationQueueResult> {
-  const processed: WorkerOutputIntegrationApplyResult[] = [];
-  const limit = Math.max(1, Math.trunc(params.limit ?? 64));
-  const commandRunner = params.commandRunner ?? runCommand;
-  let headRev: string | null = null;
-  let scopeOptions: WorkerOutputIntegrationScopeOptions | null = null;
-  const scope = (): WorkerOutputIntegrationScopeOptions => {
-    if (!scopeOptions) {
-      const resolution = params.ordering !== undefined ? null : runOrderingPolicy(params.store, params.runId);
-      scopeOptions = {
-        ordering: resolution ? resolution.policy : params.ordering ?? null,
-        unresolved: resolution?.unresolved ?? null,
-        storedMode: resolution?.storedMode ?? null,
-        ...(params.editScopeRunner ? { editScopeRunner: params.editScopeRunner } : {}),
-      };
-    }
-    return scopeOptions;
-  };
+}
 
-  while (processed.length < limit) {
-    revalidateIntegrationLease(params.store, params.leaseId);
-    const claimed = claimNextJob(params.store, {
-      kind: "integration",
-      concurrencyLimit: 1,
-      leaseMs: 15 * 60_000,
-      runId: params.runId,
-    });
-    if (!claimed) break;
-    const record = getWorkerOutputIntegration(params.store, claimed.job.jobId);
-    if (!record) {
-      failJob(params.store, claimed.token, `integration job ${claimed.job.jobId} has no record view`);
-      continue;
-    }
-    try {
-      const result = await applyClaimedWorkerOutput({
+export function processWorkerOutputIntegrationQueue(params: ProcessWorkerOutputIntegrationQueueParams): Promise<WorkerOutputIntegrationQueueResult> {
+  return runPromise(processWorkerOutputIntegrationQueueEffect(params));
+}
+
+export const processWorkerOutputIntegrationQueueEffect = (params: ProcessWorkerOutputIntegrationQueueParams) =>
+  Effect.gen(function* () {
+    const processed: WorkerOutputIntegrationApplyResult[] = [];
+    const limit = Math.max(1, Math.trunc(params.limit ?? 64));
+    const commandRunner = params.commandRunner ?? runCommand;
+    let headRev: string | null = null;
+    let scopeOptions: WorkerOutputIntegrationScopeOptions | null = null;
+    const scope = (): Effect.Effect<WorkerOutputIntegrationScopeOptions> =>
+      Effect.sync(() => {
+        if (!scopeOptions) {
+          const resolution = params.ordering !== undefined ? null : runOrderingPolicy(params.store, params.runId);
+          scopeOptions = {
+            ordering: resolution ? resolution.policy : params.ordering ?? null,
+            unresolved: resolution?.unresolved ?? null,
+            storedMode: resolution?.storedMode ?? null,
+            ...(params.editScopeRunner ? { editScopeRunner: params.editScopeRunner } : {}),
+          };
+        }
+        return scopeOptions;
+      });
+
+    while (processed.length < limit) {
+      yield* revalidateIntegrationLease(params.store, params.leaseId);
+      const claimed = yield* fromSync(() => claimNextJob(params.store, {
+        kind: "integration",
+        concurrencyLimit: 1,
+        leaseMs: 15 * 60_000,
+        runId: params.runId,
+      }));
+      if (!claimed) break;
+      const record = yield* fromSync(() => getWorkerOutputIntegration(params.store, claimed.job.jobId));
+      if (!record) {
+        yield* failJobEffect(params.store, claimed.token, `integration job ${claimed.job.jobId} has no record view`);
+        continue;
+      }
+      const integrated = Effect.gen(function* () {
+        const result = yield* applyClaimedWorkerOutput({
           commandRunner,
           dryRun: params.dryRun,
           leaseId: params.leaseId,
@@ -1371,19 +1402,20 @@ export async function processWorkerOutputIntegrationQueue(params: {
           store: params.store,
           record,
           scope,
+        });
+        const integratedRev = result.integratedRev;
+        if (integratedRev) yield* fromSync(() => params.onIntegrated?.(integratedRev));
+        yield* completeJobEffect(params.store, claimed.token, { resultRef: result.id });
+        processed.push(result);
+        if (integratedRev) headRev = integratedRev;
       });
-      if (result.integratedRev) params.onIntegrated?.(result.integratedRev);
-      completeJob(params.store, claimed.token, { resultRef: result.id });
-      processed.push(result);
-      if (result.integratedRev) headRev = result.integratedRev;
-    } catch (error) {
-      failJob(params.store, claimed.token, error instanceof Error ? error.message : String(error));
+      yield* tryCatch(integrated, (error) => Effect.asVoid(failJobEffect(params.store, claimed.token, errorText(error))));
     }
-  }
 
-  return {
-    processed,
-    queueSummary: workerOutputIntegrationQueueSummary(params.store, params.runId),
-    headRev,
-  };
-}
+    const result: WorkerOutputIntegrationQueueResult = {
+      processed,
+      queueSummary: yield* fromSync(() => workerOutputIntegrationQueueSummary(params.store, params.runId)),
+      headRev,
+    };
+    return result;
+  });

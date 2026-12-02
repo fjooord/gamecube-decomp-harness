@@ -136,7 +136,7 @@ export function rankConfirmationCandidates(candidates: ConfirmationCandidate[], 
   });
 }
 
-// TODO(port:A-FN): attributeRegressionByRevertBisect: convertible: no await or throw in try, no runner in reach, no returned Promise
+// attributeRegressionByRevertBisect stays a Promise function: it has no failure of its own, and its probe is a Promise dependency.
 /**
  * One-guilty-item revert bisect. Consumer/file-overlap hints only influence
  * order; the supplied global probe is always the decider. The final singleton
@@ -216,7 +216,7 @@ function writeValidationState(params: {
   }
 }
 
-// TODO(port:A-FN): runConfirmationPass: convertible: no await or throw in try, no runner in reach, no returned Promise
+// runConfirmationPass stays a Promise function: it has no failure of its own, and its probe and revert are Promise dependencies.
 export async function runConfirmationPass(params: {
   enabled: boolean;
   store: StateStore;

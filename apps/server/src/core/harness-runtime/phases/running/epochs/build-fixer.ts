@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { Schema } from "effect"
+import { fromPromise, runPromise, type Rejected } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
 export const BuildFixerResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -17,53 +18,64 @@ export const CapturedBuildFixerPatch = Schema.Struct({
 })
 export type CapturedBuildFixerPatch = typeof CapturedBuildFixerPatch.Type
 
-// TODO(port:A-FN): captureBuildFixerPatch: convertible: no await or throw in try, no runner in reach, no returned Promise
+/** The build-fixer patch could not be captured, or it does not reverse-apply in the epoch worktree. */
+export class BuildFixerPatchError extends Data.TaggedError("BuildFixerPatchError")<{ readonly message: string }> {}
+
 /** Captures Git's patch bytes without passing them through a text-normalizing command helper. */
 export async function captureBuildFixerPatch(input: {
   worktreeDir: string;
   patchPath: string;
 }): Promise<CapturedBuildFixerPatch> {
-  const pathspec = [".", ":(exclude)build", ":(exclude,glob)**/build/**"];
-  const proc = Bun.spawn([
-    "git", "-C", input.worktreeDir, "diff", "--no-color", "--binary", "HEAD", "--", ...pathspec,
-  ], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).arrayBuffer(), new Response(proc.stderr).text(), proc.exited,
-  ]);
-  if (exitCode !== 0) {
-    throw new Error(`boundary build-fixer raw diff capture failed: ${stderr.trim() || `git exited ${exitCode}`}`);
-  }
-
-  const captured = new Uint8Array(stdout);
-  let patch = captured;
-  if (captured.length > 0 && captured[captured.length - 1] !== 0x0a) {
-    patch = new Uint8Array(captured.length + 1);
-    patch.set(captured);
-    patch[patch.length - 1] = 0x0a;
-  }
-  await mkdir(dirname(input.patchPath), { recursive: true });
-  await writeFile(input.patchPath, patch);
-
-  const hunkCount = (new TextDecoder().decode(patch).match(/^@@ /gm) ?? []).length;
-  console.info(`[epoch] captured boundary build-fixer patch: ${patch.byteLength} bytes, ${hunkCount} hunk(s)`);
-
-  const check = Bun.spawn([
-    "git", "-C", input.worktreeDir, "apply", "--check", "--reverse", input.patchPath,
-  ], { stdout: "pipe", stderr: "pipe" });
-  const [checkStdout, checkStderr, checkExitCode] = await Promise.all([
-    new Response(check.stdout).text(), new Response(check.stderr).text(), check.exited,
-  ]);
-  if (checkExitCode !== 0) {
-    const detail = [checkStderr.trim(), checkStdout.trim()].filter(Boolean).join("\n");
-    throw new Error(
-      `boundary build-fixer captured patch failed reverse validation in epoch worktree ` +
-      `(${patch.byteLength} bytes, ${hunkCount} hunk(s)): ${detail || `git exited ${checkExitCode}`}`,
-    );
-  }
-  return { patchSize: patch.byteLength, hunkCount };
+  return runPromise(captureBuildFixerPatchEffect(input));
 }
 
-// TODO(port:A-FN): runCodexBuildFixer: convertible: no await or throw in try, no runner in reach, no returned Promise
+export const captureBuildFixerPatchEffect = (input: {
+  worktreeDir: string;
+  patchPath: string;
+}): Effect.Effect<CapturedBuildFixerPatch, BuildFixerPatchError | Rejected> =>
+  Effect.gen(function* () {
+    const pathspec = [".", ":(exclude)build", ":(exclude,glob)**/build/**"];
+    const [stdout, stderr, exitCode] = yield* fromPromise(() => {
+      const proc = Bun.spawn([
+        "git", "-C", input.worktreeDir, "diff", "--no-color", "--binary", "HEAD", "--", ...pathspec,
+      ], { stdout: "pipe", stderr: "pipe" });
+      return Promise.all([new Response(proc.stdout).arrayBuffer(), new Response(proc.stderr).text(), proc.exited]);
+    });
+    if (exitCode !== 0) {
+      return yield* new BuildFixerPatchError({ message: `boundary build-fixer raw diff capture failed: ${stderr.trim() || `git exited ${exitCode}`}` });
+    }
+
+    const captured = new Uint8Array(stdout);
+    let patch = captured;
+    if (captured.length > 0 && captured[captured.length - 1] !== 0x0a) {
+      patch = new Uint8Array(captured.length + 1);
+      patch.set(captured);
+      patch[patch.length - 1] = 0x0a;
+    }
+    yield* fromPromise(() => mkdir(dirname(input.patchPath), { recursive: true }));
+    yield* fromPromise(() => writeFile(input.patchPath, patch));
+
+    const hunkCount = (new TextDecoder().decode(patch).match(/^@@ /gm) ?? []).length;
+    yield* Effect.logInfo(`[epoch] captured boundary build-fixer patch: ${patch.byteLength} bytes, ${hunkCount} hunk(s)`);
+
+    const [checkStdout, checkStderr, checkExitCode] = yield* fromPromise(() => {
+      const check = Bun.spawn([
+        "git", "-C", input.worktreeDir, "apply", "--check", "--reverse", input.patchPath,
+      ], { stdout: "pipe", stderr: "pipe" });
+      return Promise.all([new Response(check.stdout).text(), new Response(check.stderr).text(), check.exited]);
+    });
+    if (checkExitCode !== 0) {
+      const detail = [checkStderr.trim(), checkStdout.trim()].filter(Boolean).join("\n");
+      return yield* new BuildFixerPatchError({
+        message: `boundary build-fixer captured patch failed reverse validation in epoch worktree ` +
+          `(${patch.byteLength} bytes, ${hunkCount} hunk(s)): ${detail || `git exited ${checkExitCode}`}`,
+      });
+    }
+    const result: CapturedBuildFixerPatch = { patchSize: patch.byteLength, hunkCount };
+    return result;
+  });
+
+// runCodexBuildFixer stays a Promise function: it never fails, and its timeout races the child process.
 /** Runs one bounded Codex edit attempt in the supplied worktree. */
 export async function runCodexBuildFixer(input: {
   worktreeDir: string;

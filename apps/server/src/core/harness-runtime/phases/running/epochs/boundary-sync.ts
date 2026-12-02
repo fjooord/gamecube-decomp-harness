@@ -1,13 +1,13 @@
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { reportBoundaryDisplacements, reportRecoveryTargets } from "./boundary-recovery.js";
+import { reportBoundaryDisplacementsEffect, reportRecoveryTargetsEffect } from "./boundary-recovery.js";
 import { buildFixerFailureOutput } from "@server/core/validation/failure-output.js";
 import type { SyncMergePolicy } from "@server/core/game-registry/runtime-options.js";
 import type { GameSyncMergePolicy } from "@server/core/game-registry/resolver.js";
 import { EXACT_SCORE } from "@server/core/validation/objdiff/constants.js";
 import {
-  applyCertifiedMergePolicy,
+  applyCertifiedMergePolicyEffect,
   certifiedDecisionsTsv,
   NO_SYNC_CERTIFICATION,
   UNCERTIFIED_DISPLACED_REASON,
@@ -16,7 +16,7 @@ import {
 } from "./certified-merge.js";
 import { fetchUpstreamMasterReport } from "./breakage-gate.js";
 import { BUILD_FIXER_TIMEOUT_MS, runCodexBuildFixer, type BuildFixerResult } from "./build-fixer.js";
-import { executeBuildTask } from "@server/core/validation/build/execution.js";
+import { executeBuildTaskEffect } from "@server/core/validation/build/execution.js";
 import {
   clangFormatVersionMismatch,
   formattableSourcePaths,
@@ -29,14 +29,32 @@ import {
   type GameSymbolCheckConfig,
   type SymbolCheckResult,
 } from "@server/core/validation/symbols/symbol-check.js";
-import { computeUpstreamDrift, type UpstreamDrift } from "@server/core/harness-state/upstream-drift.js";
+import { computeUpstreamDriftEffect, type UpstreamDrift } from "@server/core/harness-state/upstream-drift.js";
 import {
-  applyScoreMergePolicy,
+  applyScoreMergePolicyEffect,
   policyContestedPaths,
   type PolicyMergeFileLog,
   type PolicyMergeReports,
 } from "./policy-merge.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, reason, runPromise, tryCatch } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
+
+/** Boundary sync stopped: a git step failed, a check refused the head, or its recovery evidence does not match. */
+export class BoundarySyncError extends Data.TaggedError("BoundarySyncError")<{ readonly message: string }> {}
+
+const syncError = (message: string) => new BoundarySyncError({ message });
+
+/** `try { body } finally { cleanup }`: the cleanup runs after the body, and a cleanup failure wins, as a throw in `finally` did. */
+const withFinally = <A, E, E2>(body: Effect.Effect<A, E>, cleanup: Effect.Effect<unknown, E2>): Effect.Effect<A, E | E2> =>
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(body);
+    yield* cleanup;
+    return yield* exit;
+  });
+
+/** `catch (error) { cleanup; throw error }`: the cleanup runs on any failure, then the failure goes on (a cleanup failure wins). */
+const cleanupOnFailure = <A, E, E2>(body: Effect.Effect<A, E>, cleanup: Effect.Effect<unknown, E2>): Effect.Effect<A, E | E2> =>
+  body.pipe(Effect.catchCause((cause) => Effect.andThen(cleanup, Effect.failCause(cause))));
 
 export const BOUNDARY_OVERRIDE_VERDICT = "overridden_by_upstream_requeued" as const;
 const BUILD_FIXER_PATHSPEC = [".", ":(exclude)build", ":(exclude,glob)**/build/**"];
@@ -52,7 +70,7 @@ export const BoundaryTargetState = Schema.Struct({
 })
 export type BoundaryTargetState = typeof BoundaryTargetState.Type
 
-// TODO(port:S-STRUCT) BoundaryDisplacement stays a TypeScript type: it uses `typeof BOUNDARY_OVERRIDE_VERDICT`, which has no exact Schema.
+// BoundaryDisplacement stays a TypeScript type: it uses `typeof BOUNDARY_OVERRIDE_VERDICT`, which has no exact Schema.
 export interface BoundaryDisplacement {
   priorHeadSha?: string;
   resultingHeadSha?: string;
@@ -70,7 +88,7 @@ export interface BoundaryDisplacement {
   reason?: string;
 }
 
-// TODO(port:S-STRUCT) BoundarySyncPlan stays a TypeScript type: it uses BoundaryDisplacement, which stays a TypeScript type.
+// BoundarySyncPlan stays a TypeScript type: it uses BoundaryDisplacement, which stays a TypeScript type.
 export interface BoundarySyncPlan {
   schemaVersion: 1;
   dryRun: boolean;
@@ -168,7 +186,7 @@ export interface BoundarySyncInput {
   onUpstreamDrift?: (drift: UpstreamDrift) => Promise<void> | void;
 }
 
-// TODO(port:S-STRUCT) BoundarySymbolCheckEventDetail stays a TypeScript type: it uses the imported type SymbolCheckResult.
+// BoundarySymbolCheckEventDetail stays a TypeScript type: it uses the imported type SymbolCheckResult.
 export interface BoundarySymbolCheckEventDetail {
   files: string[];
   baselineRevision: string;
@@ -184,7 +202,7 @@ export const BoundaryFormatEventDetail = Schema.Struct({
 })
 export type BoundaryFormatEventDetail = typeof BoundaryFormatEventDetail.Type
 
-// TODO(port:S-ALIAS) BoundaryPolicyFileLog stays a TypeScript type: it uses the imported type PolicyMergeFileLog.
+// BoundaryPolicyFileLog stays a TypeScript type: it uses the imported type PolicyMergeFileLog.
 export type BoundaryPolicyFileLog = PolicyMergeFileLog;
 
 function boundaryBuildFixerPrompt(failure: unknown, anchorBefore: string, anchorAfter: string): string {
@@ -200,124 +218,124 @@ function boundaryBuildFixerPrompt(failure: unknown, anchorBefore: string, anchor
   ].join("\n\n");
 }
 
-// TODO(port:A-FN): boundaryBuildFixerFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function boundaryBuildFixerFiles(runGit: BoundaryGitRunner, repoRoot: string): Promise<string[]> {
-  const untracked = await checkedGit(runGit, repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer untracked file capture");
-  const untrackedFiles = untracked.split("\0").filter(Boolean).sort();
-  if (untrackedFiles.length > 0) {
-    throw new Error(`boundary sync build-fixer created untracked file(s) that cannot be committed: ${untrackedFiles.join(", ")}`);
-  }
-  const changed = await checkedGit(runGit, repoRoot, ["diff", "--name-only", "-z", "HEAD", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer file capture");
-  const files = changed.split("\0").filter(Boolean).sort();
-  if (files.length === 0) throw new Error("boundary sync build-fixer produced no tracked diff");
-  return files;
-}
+const boundaryBuildFixerFiles = (runGit: BoundaryGitRunner, repoRoot: string) =>
+  Effect.gen(function* () {
+    const untracked = yield* checkedGit(runGit, repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer untracked file capture");
+    const untrackedFiles = untracked.split("\0").filter(Boolean).sort();
+    if (untrackedFiles.length > 0) {
+      return yield* syncError(`boundary sync build-fixer created untracked file(s) that cannot be committed: ${untrackedFiles.join(", ")}`);
+    }
+    const changed = yield* checkedGit(runGit, repoRoot, ["diff", "--name-only", "-z", "HEAD", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer file capture");
+    const files = changed.split("\0").filter(Boolean).sort();
+    if (files.length === 0) return yield* syncError("boundary sync build-fixer produced no tracked diff");
+    return files;
+  });
 
-// TODO(port:A-FN): commitBoundaryBuildFixerDiff: it returns `checkedGit(runGit, repoRoot, ["rev-parse", "H...`, which may be a Promise
-async function commitBoundaryBuildFixerDiff(runGit: BoundaryGitRunner, repoRoot: string, files: string[]): Promise<string> {
-  await checkedGit(runGit, repoRoot, ["add", "--", ...files], "build-fixer staging");
-  await checkedGit(runGit, repoRoot, ["commit", "--no-verify", "-m", `boundary sync build-fixer: ${files.join(", ")}`, "--", ...files], "build-fixer commit");
-  return checkedGit(runGit, repoRoot, ["rev-parse", "HEAD"], "build-fixer HEAD resolution");
-}
+const commitBoundaryBuildFixerDiff = (runGit: BoundaryGitRunner, repoRoot: string, files: string[]) =>
+  Effect.gen(function* () {
+    yield* checkedGit(runGit, repoRoot, ["add", "--", ...files], "build-fixer staging");
+    yield* checkedGit(runGit, repoRoot, ["commit", "--no-verify", "-m", `boundary sync build-fixer: ${files.join(", ")}`, "--", ...files], "build-fixer commit");
+    return yield* checkedGit(runGit, repoRoot, ["rev-parse", "HEAD"], "build-fixer HEAD resolution");
+  });
 
-// TODO(port:A-FN): discardBoundaryBuildFixerDiff: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function discardBoundaryBuildFixerDiff(runGit: BoundaryGitRunner, repoRoot: string): Promise<void> {
-  await checkedGit(runGit, repoRoot, ["reset", "--hard", "HEAD"], "build-fixer tracked cleanup");
-  const untracked = await checkedGit(runGit, repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer untracked cleanup scan");
-  const untrackedFiles = untracked.split("\0").filter(Boolean).sort();
-  if (untrackedFiles.length > 0) {
-    await checkedGit(runGit, repoRoot, ["clean", "-fd", "--", ...untrackedFiles], "build-fixer untracked cleanup");
-  }
-}
+const discardBoundaryBuildFixerDiff = (runGit: BoundaryGitRunner, repoRoot: string) =>
+  Effect.gen(function* () {
+    yield* checkedGit(runGit, repoRoot, ["reset", "--hard", "HEAD"], "build-fixer tracked cleanup");
+    const untracked = yield* checkedGit(runGit, repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer untracked cleanup scan");
+    const untrackedFiles = untracked.split("\0").filter(Boolean).sort();
+    if (untrackedFiles.length > 0) {
+      yield* checkedGit(runGit, repoRoot, ["clean", "-fd", "--", ...untrackedFiles], "build-fixer untracked cleanup");
+    }
+  });
 
-// TODO(port:A-FN): prepareBoundaryBuildFixerDiff: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function prepareBoundaryBuildFixerDiff(runGit: BoundaryGitRunner, repoRoot: string): Promise<void> {
-  const status = await checkedGit(runGit, repoRoot, ["status", "--porcelain", "--untracked-files=all", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer baseline check");
-  if (status.trim()) throw new Error(`boundary sync build-fixer requires a clean worktree before editing: ${status}`);
-}
+const prepareBoundaryBuildFixerDiff = (runGit: BoundaryGitRunner, repoRoot: string) =>
+  Effect.gen(function* () {
+    const status = yield* checkedGit(runGit, repoRoot, ["status", "--porcelain", "--untracked-files=all", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer baseline check");
+    if (status.trim()) return yield* syncError(`boundary sync build-fixer requires a clean worktree before editing: ${status}`);
+  });
 
-// TODO(port:A-FN): defaultFormatApply: it returns `executeBuildTask<ClangFormatApplyResult>(inpu...`, which may be a Promise
-async function defaultFormatApply(input: { repoRoot: string; files: string[] }): Promise<ClangFormatApplyResult> {
-  return executeBuildTask<ClangFormatApplyResult>(input.repoRoot, { kind: "format-apply", input: { paths: input.files } });
-}
+const formatApply = (input: BoundarySyncInput, request: { repoRoot: string; files: string[] }) => {
+  const runFormatApply = input.runFormatApply;
+  return runFormatApply
+    ? fromPromise(() => runFormatApply(request))
+    : executeBuildTaskEffect<ClangFormatApplyResult>(request.repoRoot, { kind: "format-apply", input: { paths: request.files } });
+};
 
-// TODO(port:A-FN): formatBoundaryHead: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Formats every source changed since the accepted upstream anchor with the
  * sandbox's pinned clang-format and commits the result, so the head the
  * boundary accepts already passes upstream's lint CI. Formatting is
  * whitespace-only, so the report recomputed above still describes this tree.
  */
-async function formatBoundaryHead(input: BoundarySyncInput, runGit: BoundaryGitRunner, anchorSha: string): Promise<string | null> {
-  const pinned = input.formatting?.clangFormatVersion?.trim();
-  if (!pinned) return null;
-  const changed = await checkedGit(runGit, input.repoRoot, ["diff", "--name-only", "--diff-filter=ACMR", `${anchorSha}..HEAD`], "clang-format file capture");
-  const files = formattableSourcePaths(lines(changed));
-  if (files.length === 0) return null;
-  await prepareBoundaryBuildFixerDiff(runGit, input.repoRoot);
-  input.onFormatEvent?.("started", { files });
-  const applied = await (input.runFormatApply ?? defaultFormatApply)({ repoRoot: input.repoRoot, files });
-  if (applied.status === "tool_unavailable") {
-    throw new Error(`boundary sync clang-format failed: ${applied.toolError ?? "tool unavailable in the sandbox"}`);
-  }
-  const mismatch = clangFormatVersionMismatch(applied.version, pinned);
-  if (mismatch) throw new Error(`boundary sync clang-format refused: ${mismatch}`);
-  input.onFormatEvent?.("finished", { files, version: applied.version, changedFiles: applied.changedFiles });
-  if (!applied.diff.trim()) return null;
-  const temp = await mkdtemp(resolve(tmpdir(), "boundary-format-"));
-  try {
+const formatBoundaryHead = (input: BoundarySyncInput, runGit: BoundaryGitRunner, anchorSha: string) =>
+  Effect.gen(function* () {
+    const pinned = input.formatting?.clangFormatVersion?.trim();
+    if (!pinned) return null;
+    const changed = yield* checkedGit(runGit, input.repoRoot, ["diff", "--name-only", "--diff-filter=ACMR", `${anchorSha}..HEAD`], "clang-format file capture");
+    const files = formattableSourcePaths(lines(changed));
+    if (files.length === 0) return null;
+    yield* prepareBoundaryBuildFixerDiff(runGit, input.repoRoot);
+    input.onFormatEvent?.("started", { files });
+    const applied = yield* formatApply(input, { repoRoot: input.repoRoot, files });
+    if (applied.status === "tool_unavailable") {
+      return yield* syncError(`boundary sync clang-format failed: ${applied.toolError ?? "tool unavailable in the sandbox"}`);
+    }
+    const mismatch = clangFormatVersionMismatch(applied.version, pinned);
+    if (mismatch) return yield* syncError(`boundary sync clang-format refused: ${mismatch}`);
+    input.onFormatEvent?.("finished", { files, version: applied.version, changedFiles: applied.changedFiles });
+    if (!applied.diff.trim()) return null;
+    const temp = yield* fromPromise(() => mkdtemp(resolve(tmpdir(), "boundary-format-")));
     const patchPath = resolve(temp, "clang-format.patch");
-    await writeFile(patchPath, applied.diff.endsWith("\n") ? applied.diff : `${applied.diff}\n`);
-    await checkedGit(runGit, input.repoRoot, ["apply", "--check", patchPath], "clang-format patch check");
-    await checkedGit(runGit, input.repoRoot, ["apply", patchPath], "clang-format patch apply");
-  } catch (error) {
-    await runGit(input.repoRoot, ["checkout", "--", ...files]);
-    throw error;
-  } finally {
-    await rm(temp, { recursive: true, force: true });
-  }
-  const changedFiles = lines(await checkedGit(runGit, input.repoRoot, ["diff", "--name-only", "HEAD", "--", ...files], "clang-format changed file capture"));
-  if (changedFiles.length === 0) return null;
-  await checkedGit(runGit, input.repoRoot, ["add", "--", ...changedFiles], "clang-format staging");
-  await checkedGit(runGit, input.repoRoot, ["commit", "--no-verify", "-m", `boundary sync clang-format: ${changedFiles.length} file(s)`, "--", ...changedFiles], "clang-format commit");
-  const headSha = await checkedGit(runGit, input.repoRoot, ["rev-parse", "HEAD"], "clang-format HEAD resolution");
-  input.onFormatEvent?.("propagated", { files, version: applied.version, changedFiles, commitSha: headSha });
-  return headSha;
-}
+    const applyPatch = Effect.gen(function* () {
+      yield* fromPromise(() => writeFile(patchPath, applied.diff.endsWith("\n") ? applied.diff : `${applied.diff}\n`));
+      yield* checkedGit(runGit, input.repoRoot, ["apply", "--check", patchPath], "clang-format patch check");
+      yield* checkedGit(runGit, input.repoRoot, ["apply", patchPath], "clang-format patch apply");
+    });
+    yield* withFinally(
+      cleanupOnFailure(applyPatch, gitRun(runGit, input.repoRoot, ["checkout", "--", ...files])),
+      fromPromise(() => rm(temp, { recursive: true, force: true })),
+    );
+    const changedFiles = lines(yield* checkedGit(runGit, input.repoRoot, ["diff", "--name-only", "HEAD", "--", ...files], "clang-format changed file capture"));
+    if (changedFiles.length === 0) return null;
+    yield* checkedGit(runGit, input.repoRoot, ["add", "--", ...changedFiles], "clang-format staging");
+    yield* checkedGit(runGit, input.repoRoot, ["commit", "--no-verify", "-m", `boundary sync clang-format: ${changedFiles.length} file(s)`, "--", ...changedFiles], "clang-format commit");
+    const headSha = yield* checkedGit(runGit, input.repoRoot, ["rev-parse", "HEAD"], "clang-format HEAD resolution");
+    input.onFormatEvent?.("propagated", { files, version: applied.version, changedFiles, commitSha: headSha });
+    return headSha;
+  });
 
-// TODO(port:A-FN): defaultSymbolCheck: it returns `executeBuildTask<SymbolCheckResult>(input.rep...`, which may be a Promise
-async function defaultSymbolCheck(input: { repoRoot: string; files: string[]; baselineRevision: string }, config: GameSymbolCheckConfig, version: string): Promise<SymbolCheckResult> {
-  return executeBuildTask<SymbolCheckResult>(input.repoRoot, { kind: "symbol-check", input: { paths: input.files, baselineRevision: input.baselineRevision, script: config.script, map: config.map, version } });
-}
-
-// TODO(port:A-FN): checkBoundarySymbols: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Upstream CI rejects a changed C++ unit whose map-symbol errors are not
  * already present at the merge base, so the boundary refuses to accept a head
  * that would fail there. The baseline is the just-merged upstream head (what a
  * PR's base would be); nothing is auto-fixed, the reasons block acceptance.
  */
-async function checkBoundarySymbols(input: BoundarySyncInput, runGit: BoundaryGitRunner, upstreamHeadSha: string): Promise<void> {
-  const config = input.symbolCheck;
-  if (!config?.script?.trim() || !config.map?.trim()) return;
-  const changed = await checkedGit(runGit, input.repoRoot, ["diff", "--name-only", "--diff-filter=ACMR", `${upstreamHeadSha}..HEAD`, "--", "*.cpp"], "symbol-check file capture");
-  const files = symbolCheckSourcePaths(lines(changed));
-  if (files.length === 0) return;
-  input.onSymbolCheckEvent?.("started", { files, baselineRevision: upstreamHeadSha });
-  const version = input.buildVersion ?? reportVersion(input.reportRelPath ?? "build/GALE01/report.json");
-  const result = await (input.runSymbolCheck ?? ((request) => defaultSymbolCheck(request, config, version)))({ repoRoot: input.repoRoot, files, baselineRevision: upstreamHeadSha });
-  if (result.status === "tool_unavailable") {
-    input.onSymbolCheckEvent?.("finished", { files, baselineRevision: upstreamHeadSha, result, reasons: [result.toolError ?? "symbol check unavailable"] });
-    throw new Error(`boundary sync symbol check could not run: ${result.toolError ?? "tool unavailable in the sandbox"}`);
-  }
-  const reasons = symbolValidationReasons(result);
-  input.onSymbolCheckEvent?.("finished", { files, baselineRevision: upstreamHeadSha, result, reasons });
-  if (reasons.length > 0) {
-    throw new Error(`boundary sync refused: ${result.units.filter((unit) => unit.status === "failed").length} changed unit(s) report new map-symbol validation errors against upstream ${upstreamHeadSha.slice(0, 10)}: ${reasons.join("; ")}`);
-  }
-}
+const checkBoundarySymbols = (input: BoundarySyncInput, runGit: BoundaryGitRunner, upstreamHeadSha: string) =>
+  Effect.gen(function* () {
+    const config = input.symbolCheck;
+    if (!config?.script?.trim() || !config.map?.trim()) return;
+    const changed = yield* checkedGit(runGit, input.repoRoot, ["diff", "--name-only", "--diff-filter=ACMR", `${upstreamHeadSha}..HEAD`, "--", "*.cpp"], "symbol-check file capture");
+    const files = symbolCheckSourcePaths(lines(changed));
+    if (files.length === 0) return;
+    input.onSymbolCheckEvent?.("started", { files, baselineRevision: upstreamHeadSha });
+    const version = input.buildVersion ?? reportVersion(input.reportRelPath ?? "build/GALE01/report.json");
+    const request = { repoRoot: input.repoRoot, files, baselineRevision: upstreamHeadSha };
+    const runSymbolCheck = input.runSymbolCheck;
+    const result = runSymbolCheck
+      ? yield* fromPromise(() => runSymbolCheck(request))
+      : yield* executeBuildTaskEffect<SymbolCheckResult>(request.repoRoot, { kind: "symbol-check", input: { paths: request.files, baselineRevision: request.baselineRevision, script: config.script, map: config.map, version } });
+    if (result.status === "tool_unavailable") {
+      input.onSymbolCheckEvent?.("finished", { files, baselineRevision: upstreamHeadSha, result, reasons: [result.toolError ?? "symbol check unavailable"] });
+      return yield* syncError(`boundary sync symbol check could not run: ${result.toolError ?? "tool unavailable in the sandbox"}`);
+    }
+    const reasons = symbolValidationReasons(result);
+    input.onSymbolCheckEvent?.("finished", { files, baselineRevision: upstreamHeadSha, result, reasons });
+    if (reasons.length > 0) {
+      return yield* syncError(`boundary sync refused: ${result.units.filter((unit) => unit.status === "failed").length} changed unit(s) report new map-symbol validation errors against upstream ${upstreamHeadSha.slice(0, 10)}: ${reasons.join("; ")}`);
+    }
+  });
 
-// TODO(port:S-STRUCT) BoundarySyncResult stays a TypeScript type: it uses BoundarySyncPlan, which stays a TypeScript type.
+// BoundarySyncResult stays a TypeScript type: it uses BoundarySyncPlan, which stays a TypeScript type.
 export interface BoundarySyncResult {
   plan: BoundarySyncPlan;
   /** Whether this invocation changed source HEAD; evidence can complete with false. */
@@ -330,7 +348,7 @@ export interface BoundarySyncResult {
   decisionRecordPath?: string | null;
 }
 
-// TODO(port:A-FN): defaultGit: convertible: no await or throw in try, no runner in reach, no returned Promise
+// defaultGit stays a Promise function: it is the default BoundaryGitRunner, a Promise API.
 async function defaultGit(repoRoot: string, args: string[]): Promise<BoundaryGitResult> {
   const proc = Bun.spawn(["git", "-C", repoRoot, ...args], { stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([
@@ -345,21 +363,26 @@ function output(result: BoundaryGitResult): string {
   return (result.stderr || result.stdout || "no output").trim();
 }
 
-// TODO(port:A-FN): checkedGit: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function checkedGit(runGit: BoundaryGitRunner, repoRoot: string, args: string[], operation: string): Promise<string> {
-  const result = await runGit(repoRoot, args);
-  if (result.exitCode !== 0) throw new Error(`boundary sync ${operation} failed: ${output(result)}`);
-  return result.stdout.trim();
-}
+const gitRun = (runGit: BoundaryGitRunner, repoRoot: string, args: string[]) => fromPromise(() => runGit(repoRoot, args));
+
+const checkedGit = (runGit: BoundaryGitRunner, repoRoot: string, args: string[], operation: string) =>
+  Effect.gen(function* () {
+    const result = yield* gitRun(runGit, repoRoot, args);
+    if (result.exitCode !== 0) return yield* syncError(`boundary sync ${operation} failed: ${output(result)}`);
+    return result.stdout.trim();
+  });
 
 function lines(value: string): string[] {
   return [...new Set(value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))].sort();
 }
 
-// TODO(port:A-FN): readJsonFile: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function readJsonFile(path: string): Promise<unknown> {
-  return JSON.parse(await readFile(path, "utf8"));
-}
+const readJsonFile = (path: string) =>
+  Effect.gen(function* () {
+    const text = yield* fromPromise(() => readFile(path, "utf8"));
+    return yield* fromSync((): unknown => JSON.parse(text));
+  });
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 function reportVersion(reportRelPath: string): string {
   const parts = normalizePath(reportRelPath).split("/").filter(Boolean);
@@ -367,56 +390,55 @@ function reportVersion(reportRelPath: string): string {
   return reportIndex > 0 ? parts[reportIndex - 1]! : parts[1] || "GALE01";
 }
 
-// TODO(port:A-FN): preparePolicyReports: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function preparePolicyReports(input: BoundarySyncInput, upstreamHeadSha: string): Promise<PolicyMergeReports> {
-  const reportRelPath = input.reportRelPath ?? "build/GALE01/report.json";
-  await input.prepareMergeReport?.();
-  const oursPath = resolve(input.repoRoot, reportRelPath);
-  let ours: unknown;
-  try {
-    ours = await readJsonFile(oursPath);
-  } catch (error) {
-    throw new Error(`boundary sync score merge could not read our pre-merge report ${oursPath}: ${error instanceof Error ? error.message : String(error)}`);
-  }
+const preparePolicyReports = (input: BoundarySyncInput, upstreamHeadSha: string) =>
+  Effect.gen(function* () {
+    const reportRelPath = input.reportRelPath ?? "build/GALE01/report.json";
+    const prepareMergeReport = input.prepareMergeReport;
+    if (prepareMergeReport) yield* fromPromise(prepareMergeReport);
+    const oursPath = resolve(input.repoRoot, reportRelPath);
+    const ours = yield* tryCatch(readJsonFile(oursPath), (error) =>
+      Effect.fail(syncError(`boundary sync score merge could not read our pre-merge report ${oursPath}: ${errorText(error)}`)));
 
-  if (!input.stateDir) {
-    return {
-      ours,
-      upstream: {},
-      scoreMode: "upstream-diff-fallback",
-      upstreamReportFallbackReason: "stateDir unavailable for upstream report lookup",
-    };
-  }
-  const fetched = await (input.fetchUpstreamReport ?? fetchUpstreamMasterReport)({
-    repoRoot: input.repoRoot,
-    stateDir: input.stateDir,
-    anchorSha: upstreamHeadSha,
-    version: reportVersion(reportRelPath),
+    const stateDir = input.stateDir;
+    if (!stateDir) {
+      const fallback: PolicyMergeReports = {
+        ours,
+        upstream: {},
+        scoreMode: "upstream-diff-fallback",
+        upstreamReportFallbackReason: "stateDir unavailable for upstream report lookup",
+      };
+      return fallback;
+    }
+    const fetched = yield* fromPromise(() => (input.fetchUpstreamReport ?? fetchUpstreamMasterReport)({
+      repoRoot: input.repoRoot,
+      stateDir,
+      anchorSha: upstreamHeadSha,
+      version: reportVersion(reportRelPath),
+    }));
+    if ("reason" in fetched) {
+      const fallback: PolicyMergeReports = {
+        ours,
+        upstream: {},
+        scoreMode: "upstream-diff-fallback",
+        upstreamReportFallbackReason: fetched.reason,
+      };
+      return fallback;
+    }
+    return yield* tryCatch(
+      Effect.map(readJsonFile(fetched.path), (upstream): PolicyMergeReports => ({
+        ours,
+        upstream,
+        scoreMode: "reports",
+        upstreamReportFallbackReason: null,
+      })),
+      (error) => Effect.succeed<PolicyMergeReports>({
+        ours,
+        upstream: {},
+        scoreMode: "upstream-diff-fallback",
+        upstreamReportFallbackReason: `could not parse upstream report ${fetched.path}: ${errorText(error)}`,
+      }),
+    );
   });
-  if ("reason" in fetched) {
-    return {
-      ours,
-      upstream: {},
-      scoreMode: "upstream-diff-fallback",
-      upstreamReportFallbackReason: fetched.reason,
-    };
-  }
-  try {
-    return {
-      ours,
-      upstream: await readJsonFile(fetched.path),
-      scoreMode: "reports",
-      upstreamReportFallbackReason: null,
-    };
-  } catch (error) {
-    return {
-      ours,
-      upstream: {},
-      scoreMode: "upstream-diff-fallback",
-      upstreamReportFallbackReason: `could not parse upstream report ${fetched.path}: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-}
 
 function policyAdjustedPlan(plan: BoundarySyncPlan, files: BoundaryPolicyFileLog[]): BoundarySyncPlan {
   const byPath = new Map(files.map((entry) => [normalizePath(entry.path), entry]));
@@ -484,15 +506,11 @@ export function withCertifiedDisplacements(
   return [...byKey.values()].sort((left, right) => left.targetKey.localeCompare(right.targetKey));
 }
 
-// TODO(port:A-FN): readMergedReport: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function readMergedReport(input: BoundarySyncInput): Promise<unknown> {
-  if (!input.reportRelPath) return undefined;
-  try {
-    return await readJsonFile(resolve(input.repoRoot, input.reportRelPath));
-  } catch {
-    return undefined;
-  }
-}
+const readMergedReport = (input: BoundarySyncInput): Effect.Effect<unknown> => {
+  const reportRelPath = input.reportRelPath;
+  if (!reportRelPath) return Effect.succeed(undefined);
+  return tryCatch(readJsonFile(resolve(input.repoRoot, reportRelPath)), () => Effect.succeed(undefined));
+};
 
 /**
  * The sync's auditable decision record: `function-decisions.tsv` (one row per
@@ -506,52 +524,53 @@ function decisionRecordPaths(input: BoundarySyncInput, plan: BoundarySyncPlan): 
   return { dir, tsv: resolve(dir, "function-decisions.tsv"), json: resolve(dir, "function-decisions.json") };
 }
 
-// TODO(port:A-FN): readDecisionRecord: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The decisions of the record written at the merge, or null when none was. */
-async function readDecisionRecord(input: BoundarySyncInput, plan: BoundarySyncPlan): Promise<CertifiedFunctionDecision[] | null> {
+const readDecisionRecord = (input: BoundarySyncInput, plan: BoundarySyncPlan): Effect.Effect<CertifiedFunctionDecision[] | null> => {
   const paths = decisionRecordPaths(input, plan);
-  if (!paths) return null;
-  try {
-    const record = await readJsonFile(paths.json) as { local_head?: unknown; upstream_head?: unknown; decisions?: unknown };
-    if (record.local_head !== plan.localHeadSha || record.upstream_head !== plan.upstreamHeadSha || !Array.isArray(record.decisions)) return null;
-    return record.decisions as CertifiedFunctionDecision[];
-  } catch {
-    return null;
-  }
-}
+  if (!paths) return Effect.succeed(null);
+  return tryCatch(
+    Effect.map(readJsonFile(paths.json), (value) => {
+      const record = value as { local_head?: unknown; upstream_head?: unknown; decisions?: unknown };
+      if (record.local_head !== plan.localHeadSha || record.upstream_head !== plan.upstreamHeadSha || !Array.isArray(record.decisions)) return null;
+      return record.decisions as CertifiedFunctionDecision[];
+    }),
+    () => Effect.succeed(null),
+  );
+};
 
-// TODO(port:A-FN): writeDecisionRecord: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function writeDecisionRecord(
+const writeDecisionRecord = (
   input: BoundarySyncInput,
   plan: BoundarySyncPlan,
   decisions: CertifiedFunctionDecision[],
   mergedReport?: unknown,
   postMerge?: { build_fixer: { files: string[]; commit: string } | null },
-): Promise<string | null> {
-  const paths = decisionRecordPaths(input, plan);
-  if (!paths || decisions.length === 0) return null;
-  const dir = paths.dir;
-  await mkdir(dir, { recursive: true });
-  const tsvPath = paths.tsv;
-  const jsonPath = paths.json;
-  const json = {
-    schema: "boundary-sync-function-decisions-v1",
-    rule: "certified",
-    local_head: plan.localHeadSha,
-    upstream_head: plan.upstreamHeadSha,
-    merge_base: plan.mergeBaseSha ?? null,
-    merged_scores: mergedReport !== undefined,
-    // Ours-only edits outside the conflicts keep git's merge; when that tree
-    // did not build, the build fixer's commit (else null) is recorded here.
-    post_merge: postMerge ?? null,
-    decisions,
-  };
-  await writeFile(`${tsvPath}.tmp`, certifiedDecisionsTsv(decisions, mergedReport));
-  await rename(`${tsvPath}.tmp`, tsvPath);
-  await writeFile(`${jsonPath}.tmp`, `${JSON.stringify(json, null, 2)}\n`);
-  await rename(`${jsonPath}.tmp`, jsonPath);
-  return tsvPath;
-}
+) =>
+  Effect.gen(function* () {
+    const paths = decisionRecordPaths(input, plan);
+    if (!paths || decisions.length === 0) return null;
+    const dir = paths.dir;
+    yield* fromPromise(() => mkdir(dir, { recursive: true }));
+    const tsvPath = paths.tsv;
+    const jsonPath = paths.json;
+    const json = {
+      schema: "boundary-sync-function-decisions-v1",
+      rule: "certified",
+      local_head: plan.localHeadSha,
+      upstream_head: plan.upstreamHeadSha,
+      merge_base: plan.mergeBaseSha ?? null,
+      merged_scores: mergedReport !== undefined,
+      // Ours-only edits outside the conflicts keep git's merge; when that tree
+      // did not build, the build fixer's commit (else null) is recorded here.
+      post_merge: postMerge ?? null,
+      decisions,
+    };
+    const tsv = yield* fromSync(() => certifiedDecisionsTsv(decisions, mergedReport));
+    yield* fromPromise(() => writeFile(`${tsvPath}.tmp`, tsv));
+    yield* fromPromise(() => rename(`${tsvPath}.tmp`, tsvPath));
+    yield* fromPromise(() => writeFile(`${jsonPath}.tmp`, `${JSON.stringify(json, null, 2)}\n`));
+    yield* fromPromise(() => rename(`${jsonPath}.tmp`, jsonPath));
+    return tsvPath;
+  });
 
 function normalizePath(path: string): string {
   return path.replace(/^\.\//, "").replace(/\\/g, "/");
@@ -567,63 +586,65 @@ export function parseWorkerIntegrationSubject(subject: string): { targetKey: str
     : null;
 }
 
-function sourcePathForIntegration(targetKey: string, changedFiles: string[], enrichment?: BoundaryTargetState): string {
+const sourcePathForIntegration = (targetKey: string, changedFiles: string[], enrichment?: BoundaryTargetState): Effect.Effect<string, BoundarySyncError> => {
   const normalized = changedFiles.map(normalizePath);
   // A header-only integration can improve its primary translation unit too.
-  if (enrichment?.sourcePath) return normalizePath(enrichment.sourcePath);
+  if (enrichment?.sourcePath) return Effect.succeed(normalizePath(enrichment.sourcePath));
   const unit = targetKey.split("::", 1)[0] ?? "";
   // Report/enrichment metadata is authoritative. Older branch-only recovery may
   // infer a unique source suffix, independent of language or module prefix.
   const variants = [unit, unit.replace(/^[^/]+\//, "")];
   const matches = normalized.filter((path) => /\.(?:c|cc|cpp|cxx|C)$/.test(path) && variants.some((name) =>
     path.replace(/\.(?:c|cc|cpp|cxx|C)$/, "").endsWith(`/${name}`)));
-  if (matches.length === 1) return matches[0]!;
-  throw new Error(`Boundary recovery cannot resolve source for ${targetKey}; changed files: ${normalized.join(", ")}`);
-}
+  const [match] = matches;
+  if (matches.length === 1 && match !== undefined) return Effect.succeed(match);
+  return Effect.fail(syncError(`Boundary recovery cannot resolve source for ${targetKey}; changed files: ${normalized.join(", ")}`));
+};
 
-// TODO(port:A-FN): discoverBranchTargets: it uses `runGit` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-async function discoverBranchTargets(input: {
+const discoverBranchTargets = (input: {
   runGit: BoundaryGitRunner;
   repoRoot: string;
   anchorSha: string;
   localHeadSha: string;
   enrichments: BoundaryTargetState[];
-}): Promise<BoundaryTargetState[]> {
-  const history = await checkedGit(
-    input.runGit,
-    input.repoRoot,
-    ["log", "--format=%H%x09%s", `${input.anchorSha}..${input.localHeadSha}`],
-    "worker integration history",
-  );
-  const enrichmentByKey = new Map(input.enrichments.map((target) => [target.targetKey, target]));
-  const discovered = new Map<string, BoundaryTargetState>();
-  for (const row of history.split(/\r?\n/).filter(Boolean)) {
-    const tab = row.indexOf("\t");
-    if (tab < 0) continue;
-    const commitSha = row.slice(0, tab);
-    const parsed = parseWorkerIntegrationSubject(row.slice(tab + 1));
-    if (!parsed || discovered.has(parsed.targetKey)) continue;
-    const changed = lines(await checkedGit(
+}) =>
+  Effect.gen(function* () {
+    const history = yield* checkedGit(
       input.runGit,
       input.repoRoot,
-      ["show", "--format=", "--name-only", commitSha],
-      `changed files for worker integration ${commitSha}`,
-    ));
-    const enrichment = enrichmentByKey.get(parsed.targetKey);
-    const sourcePath = sourcePathForIntegration(parsed.targetKey, changed, enrichment);
-    const [unit, symbol] = parsed.targetKey.split("::", 2);
-    discovered.set(parsed.targetKey, {
-      epochTargetId: enrichment?.epochTargetId,
-      targetKey: parsed.targetKey,
-      sourcePath,
-      unit: enrichment?.unit ?? unit ?? null,
-      symbol: enrichment?.symbol ?? symbol ?? null,
-      priorKind: enrichment?.priorKind ?? null,
-      priorScore: enrichment?.priorScore ?? null,
-    });
-  }
-  return [...discovered.values()];
-}
+      ["log", "--format=%H%x09%s", `${input.anchorSha}..${input.localHeadSha}`],
+      "worker integration history",
+    );
+    const enrichmentByKey = new Map(input.enrichments.map((target) => [target.targetKey, target]));
+    const discovered = new Map<string, BoundaryTargetState>();
+    for (const row of history.split(/\r?\n/).filter(Boolean)) {
+      const tab = row.indexOf("\t");
+      if (tab < 0) continue;
+      const commitSha = row.slice(0, tab);
+      const parsed = parseWorkerIntegrationSubject(row.slice(tab + 1));
+      if (!parsed || discovered.has(parsed.targetKey)) continue;
+      const changed = lines(yield* checkedGit(
+        input.runGit,
+        input.repoRoot,
+        ["show", "--format=", "--name-only", commitSha],
+        `changed files for worker integration ${commitSha}`,
+      ));
+      const enrichment = enrichmentByKey.get(parsed.targetKey);
+      const sourcePath = yield* sourcePathForIntegration(parsed.targetKey, changed, enrichment);
+      const [unit, symbol] = parsed.targetKey.split("::", 2);
+      const epochTargetId = enrichment?.epochTargetId;
+      discovered.set(parsed.targetKey, {
+        ...(epochTargetId === undefined ? {} : { epochTargetId }),
+        targetKey: parsed.targetKey,
+        sourcePath,
+        unit: enrichment?.unit ?? unit ?? null,
+        symbol: enrichment?.symbol ?? symbol ?? null,
+        priorKind: enrichment?.priorKind ?? null,
+        priorScore: enrichment?.priorScore ?? null,
+      });
+    }
+    return [...discovered.values()];
+  });
 
 export function detectBoundaryDisplacements(input: {
   upstreamTakenFiles: string[];
@@ -647,120 +668,154 @@ export function detectBoundaryDisplacements(input: {
     .sort((left, right) => left.targetKey.localeCompare(right.targetKey));
 }
 
-// TODO(port:A-FN): planBoundarySync: it uses `checkedGit` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /**
  * Fetches the remote and computes the complete reconciliation plan. It does
  * not change the checked-out branch, state store, ledger, reports, or anchor.
  */
 export async function planBoundarySync(input: Omit<BoundarySyncInput, "hooks">): Promise<BoundarySyncPlan> {
-  const runGit = input.runGit ?? defaultGit;
-  const upstreamRef = input.upstreamRef ?? "origin/master";
-  // Fetch the remote the upstream ref lives on (SMS tracks `upstream/main`, Melee `origin/master`).
-  const remote = upstreamRef.includes("/") ? upstreamRef.slice(0, upstreamRef.indexOf("/")) : "origin";
-  await checkedGit(runGit, input.repoRoot, ["fetch", remote], "fetch");
-  const [localHeadSha, upstreamHeadSha] = await Promise.all([
-    checkedGit(runGit, input.repoRoot, ["rev-parse", "HEAD"], "local HEAD resolution"),
-    checkedGit(runGit, input.repoRoot, ["rev-parse", upstreamRef], "upstream HEAD resolution"),
-  ]);
-  const drifted = input.anchorSha !== upstreamHeadSha;
-  // TODO(port:A-CALLBACK): runGit: it returns `runGit(root, args)`, which may be a Promise
-  const upstreamDrift = await computeUpstreamDrift({
-    repoRoot: input.repoRoot, upstreamRef, acceptedUpstream: input.anchorSha, upstreamHead: upstreamHeadSha,
-    runGit: async (root, args) => runGit(root, args),
-  });
-  const mergeBaseSha = drifted
-    ? await checkedGit(runGit, input.repoRoot, ["merge-base", localHeadSha, upstreamHeadSha], "merge-base resolution")
-    : localHeadSha;
-  const [upstreamChanged, locallyChanged] = drifted
-    ? await Promise.all([
-        checkedGit(runGit, input.repoRoot, ["diff", "--name-only", `${mergeBaseSha}..${upstreamHeadSha}`], "upstream diff"),
-        checkedGit(runGit, input.repoRoot, ["diff", "--name-only", `${mergeBaseSha}..${localHeadSha}`], "local diff"),
-      ])
-    : ["", ""];
-  const upstreamChangedFiles = lines(upstreamChanged);
-  const locallyChangedFiles = lines(locallyChanged);
-  const localSet = new Set(locallyChangedFiles);
-  // Only overlapping local/upstream paths can displace confirmed local work.
-  // The selected merge policy decides which functions actually remain ours.
-  const upstreamTakenFiles = upstreamChangedFiles.filter((path) => localSet.has(path));
-  const branchTargets = await discoverBranchTargets({
-    runGit,
-    repoRoot: input.repoRoot,
-    anchorSha: input.anchorSha,
-    localHeadSha,
-    enrichments: input.targets,
-  });
-  const targetsToRequeue = detectBoundaryDisplacements({
-    upstreamTakenFiles,
-    targets: branchTargets,
-    upstreamHeadSha,
-  });
-  return {
-    schemaVersion: 1,
-    dryRun: input.dryRun === true,
-    anchorSha: input.anchorSha,
-    localHeadSha,
-    upstreamHeadSha,
-    mergeBaseSha,
-    drifted,
-    upstreamChangedFiles,
-    locallyChangedFiles,
-    upstreamTakenFiles,
-    targetsToRequeue,
-    ledgerNotes: targetsToRequeue,
-    upstreamDrift: upstreamDrift ?? undefined,
-    actions: drifted
-      ? [input.mergePolicy === "theirs" ? "merge_upstream_theirs" : input.conflictRule === "certified" ? "merge_upstream_certified" : "merge_upstream_score", "recompute_report", "append_override_notes", "requeue_displaced_targets", "knowledge_intake", "rebuild_knowledge_graph", "write_pr_sync_save_point", "advance_anchor", "advance_harness_head"]
-      : ["recompute_report", "knowledge_intake", "rebuild_knowledge_graph", "write_pr_sync_save_point", "advance_anchor", "advance_harness_head"],
-  };
+  return runPromise(planBoundarySyncEffect(input));
 }
 
-// TODO(port:A-FN): runBoundarySync: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+export const planBoundarySyncEffect = (input: Omit<BoundarySyncInput, "hooks">) =>
+  Effect.gen(function* () {
+    const runGit = input.runGit ?? defaultGit;
+    const upstreamRef = input.upstreamRef ?? "origin/master";
+    // Fetch the remote the upstream ref lives on (SMS tracks `upstream/main`, Melee `origin/master`).
+    const remote = upstreamRef.includes("/") ? upstreamRef.slice(0, upstreamRef.indexOf("/")) : "origin";
+    yield* checkedGit(runGit, input.repoRoot, ["fetch", remote], "fetch");
+    const [localHeadSha, upstreamHeadSha] = yield* Effect.all([
+      checkedGit(runGit, input.repoRoot, ["rev-parse", "HEAD"], "local HEAD resolution"),
+      checkedGit(runGit, input.repoRoot, ["rev-parse", upstreamRef], "upstream HEAD resolution"),
+    ], { concurrency: "unbounded" });
+    const drifted = input.anchorSha !== upstreamHeadSha;
+    const upstreamDrift = yield* computeUpstreamDriftEffect({
+      repoRoot: input.repoRoot, upstreamRef, acceptedUpstream: input.anchorSha, upstreamHead: upstreamHeadSha,
+      runGit: (root, args) => runGit(root, args),
+    });
+    const mergeBaseSha = drifted
+      ? yield* checkedGit(runGit, input.repoRoot, ["merge-base", localHeadSha, upstreamHeadSha], "merge-base resolution")
+      : localHeadSha;
+    const [upstreamChanged, locallyChanged] = drifted
+      ? yield* Effect.all([
+          checkedGit(runGit, input.repoRoot, ["diff", "--name-only", `${mergeBaseSha}..${upstreamHeadSha}`], "upstream diff"),
+          checkedGit(runGit, input.repoRoot, ["diff", "--name-only", `${mergeBaseSha}..${localHeadSha}`], "local diff"),
+        ], { concurrency: "unbounded" })
+      : ["", ""];
+    const upstreamChangedFiles = lines(upstreamChanged);
+    const locallyChangedFiles = lines(locallyChanged);
+    const localSet = new Set(locallyChangedFiles);
+    // Only overlapping local/upstream paths can displace confirmed local work.
+    // The selected merge policy decides which functions actually remain ours.
+    const upstreamTakenFiles = upstreamChangedFiles.filter((path) => localSet.has(path));
+    const branchTargets = yield* discoverBranchTargets({
+      runGit,
+      repoRoot: input.repoRoot,
+      anchorSha: input.anchorSha,
+      localHeadSha,
+      enrichments: input.targets,
+    });
+    const targetsToRequeue = detectBoundaryDisplacements({
+      upstreamTakenFiles,
+      targets: branchTargets,
+      upstreamHeadSha,
+    });
+    const plan: BoundarySyncPlan = {
+      schemaVersion: 1,
+      dryRun: input.dryRun === true,
+      anchorSha: input.anchorSha,
+      localHeadSha,
+      upstreamHeadSha,
+      mergeBaseSha,
+      drifted,
+      upstreamChangedFiles,
+      locallyChangedFiles,
+      upstreamTakenFiles,
+      targetsToRequeue,
+      ledgerNotes: targetsToRequeue,
+      ...(upstreamDrift ? { upstreamDrift } : {}),
+      actions: drifted
+        ? [input.mergePolicy === "theirs" ? "merge_upstream_theirs" : input.conflictRule === "certified" ? "merge_upstream_certified" : "merge_upstream_score", "recompute_report", "append_override_notes", "requeue_displaced_targets", "knowledge_intake", "rebuild_knowledge_graph", "write_pr_sync_save_point", "advance_anchor", "advance_harness_head"]
+        : ["recompute_report", "knowledge_intake", "rebuild_knowledge_graph", "write_pr_sync_save_point", "advance_anchor", "advance_harness_head"],
+    };
+    return plan;
+  });
+
 export async function runBoundarySync(input: BoundarySyncInput): Promise<BoundarySyncResult> {
+  return runPromise(runBoundarySyncEffect(input));
+}
+
+type BoundaryRecoveryJournal = {
+  repoRoot: string; plan: BoundarySyncPlan; before: unknown;
+  functionDecisions?: CertifiedFunctionDecision[]; buildFixer?: { files: string[]; commit: string };
+};
+
+const isMissingFile = (error: unknown): boolean =>
+  error !== null && typeof error === "object" && (error as NodeJS.ErrnoException).code === "ENOENT";
+
+/** The pending recovery journal, or null when none was written. */
+const readRecoveryJournal = (pendingPath: string) =>
+  Effect.gen(function* () {
+    const text = yield* fromPromise(() => readFile(pendingPath, "utf8")).pipe(
+      Effect.catch((error) => (isMissingFile(error.cause) ? Effect.succeed(null) : Effect.fail(error))),
+    );
+    if (text === null) return null;
+    return yield* fromSync((): BoundaryRecoveryJournal | null => JSON.parse(text));
+  });
+
+const writeRecoveryJournal = (pendingPath: string, journal: BoundaryRecoveryJournal) =>
+  Effect.gen(function* () {
+    yield* fromPromise(() => writeFile(`${pendingPath}.tmp`, JSON.stringify(journal)));
+    yield* fromPromise(() => rename(`${pendingPath}.tmp`, pendingPath));
+  });
+
+export const runBoundarySyncEffect = (input: BoundarySyncInput) =>
+  Effect.gen(function* () {
   const runGit = input.runGit ?? defaultGit;
   // Keep the pre-merge report across process exits and post-merge failures. A
   // retry must not measure its "before" state from the already-merged checkout.
-  const recoveryDir = input.stateDir && input.reportRelPath ? resolve(input.stateDir, "boundary_recovery") : null;
+  const reportRelPath = input.reportRelPath;
+  const recoveryDir = input.stateDir && reportRelPath ? resolve(input.stateDir, "boundary_recovery") : null;
   const pendingPath = recoveryDir ? resolve(recoveryDir, "pending.json") : null;
   // `functionDecisions`: the certified rule's decisions, saved with the merge so a retry keeps them.
   // `buildFixer`: the fixer's commit, saved as soon as it lands so a retry still records it.
-  let journal: {
-    repoRoot: string; plan: BoundarySyncPlan; before: unknown;
-    functionDecisions?: CertifiedFunctionDecision[]; buildFixer?: { files: string[]; commit: string };
-  } | null = null;
+  let journal: BoundaryRecoveryJournal | null = null;
   if (pendingPath && !input.dryRun) {
-    try { journal = JSON.parse(await readFile(pendingPath, "utf8")); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    journal = yield* readRecoveryJournal(pendingPath);
     if (journal && (journal.repoRoot !== resolve(input.repoRoot) ||
         ![journal.plan.anchorSha, journal.plan.upstreamHeadSha].includes(input.anchorSha))) {
-      throw new Error("Boundary recovery journal does not match accepted source; reconcile it before Sync");
+      return yield* syncError("Boundary recovery journal does not match accepted source; reconcile it before Sync");
     }
   }
-  const plan = journal?.plan ?? await planBoundarySync({ ...input, runGit });
-  if (plan.upstreamDrift) await input.onUpstreamDrift?.(plan.upstreamDrift);
-  if (input.dryRun) return { plan, changed: false, headSha: plan.localHeadSha };
-  if (!input.hooks) throw new Error("boundary sync hooks are required outside dry-run mode");
+  const plan = journal?.plan ?? (yield* planBoundarySyncEffect({ ...input, runGit }));
+  const upstreamDrift = plan.upstreamDrift;
+  const onUpstreamDrift = input.onUpstreamDrift;
+  if (upstreamDrift && onUpstreamDrift) yield* fromPromise(() => onUpstreamDrift(upstreamDrift));
+  if (input.dryRun) {
+    const dryRun: BoundarySyncResult = { plan, changed: false, headSha: plan.localHeadSha };
+    return dryRun;
+  }
+  const hooks = input.hooks;
+  if (!hooks) return yield* syncError("boundary sync hooks are required outside dry-run mode");
   const mergePolicy = input.mergePolicy ?? "score";
   let policyMergeFiles: BoundaryPolicyFileLog[] = [];
   let upstreamAlreadyMerged = !plan.drifted;
   if (plan.drifted) {
-    const ancestor = await runGit(input.repoRoot, ["merge-base", "--is-ancestor", plan.upstreamHeadSha, "HEAD"]);
+    const ancestor = yield* gitRun(runGit, input.repoRoot, ["merge-base", "--is-ancestor", plan.upstreamHeadSha, "HEAD"]);
     if (ancestor.exitCode !== 0 && ancestor.exitCode !== 1) {
-      throw new Error(`boundary sync upstream ancestry check failed: ${output(ancestor)}`);
+      return yield* syncError(`boundary sync upstream ancestry check failed: ${output(ancestor)}`);
     }
     upstreamAlreadyMerged = ancestor.exitCode === 0;
   }
-  if (pendingPath && plan.drifted && !journal) {
-    if (upstreamAlreadyMerged) throw new Error("Upstream is already merged without pre-merge recovery evidence; backfill from the saved epoch report before Sync");
-    const before = await readJsonFile(resolve(input.repoRoot, input.reportRelPath!));
-    reportRecoveryTargets(before); // Validate before any source mutation.
+  if (pendingPath && recoveryDir && reportRelPath && plan.drifted && !journal) {
+    if (upstreamAlreadyMerged) return yield* syncError("Upstream is already merged without pre-merge recovery evidence; backfill from the saved epoch report before Sync");
+    const before = yield* readJsonFile(resolve(input.repoRoot, reportRelPath));
+    yield* reportRecoveryTargetsEffect(before); // Validate before any source mutation.
     journal = { repoRoot: resolve(input.repoRoot), plan, before };
-    await mkdir(recoveryDir!, { recursive: true });
-    await writeFile(`${pendingPath}.tmp`, JSON.stringify(journal));
-    await rename(`${pendingPath}.tmp`, pendingPath);
+    yield* fromPromise(() => mkdir(recoveryDir, { recursive: true }));
+    yield* writeRecoveryJournal(pendingPath, journal);
   }
   if (journal) {
-    await checkedGit(runGit, input.repoRoot, ["merge-base", "--is-ancestor", plan.localHeadSha, "HEAD"], "saved recovery source ancestry");
+    yield* checkedGit(runGit, input.repoRoot, ["merge-base", "--is-ancestor", plan.localHeadSha, "HEAD"], "saved recovery source ancestry");
   }
   // The certified rule replaces the score rule for conflicting functions (`matching.syncMergePolicy`).
   const certifiedRule = mergePolicy === "score" && input.conflictRule === "certified";
@@ -772,13 +827,16 @@ export async function runBoundarySync(input: BoundarySyncInput): Promise<Boundar
       const needsFunctionReports = certifiedRule
         ? contested.some((path) => CERTIFIED_SOURCE_FILE.test(path))
         : contested.some((path) => path.endsWith(".c"));
-      const reports = needsFunctionReports
-        ? await preparePolicyReports(input, plan.upstreamHeadSha)
-        : { ours: {}, upstream: {}, scoreMode: "reports" as const, upstreamReportFallbackReason: null };
+      const reports: PolicyMergeReports = needsFunctionReports
+        ? yield* preparePolicyReports(input, plan.upstreamHeadSha)
+        : { ours: {}, upstream: {}, scoreMode: "reports", upstreamReportFallbackReason: null };
       // Certification describes our pre-merge head: read it before HEAD moves.
-      const certification = certifiedRule ? (input.loadCertification ? await input.loadCertification(plan.localHeadSha) : NO_SYNC_CERTIFICATION) : null;
-      try {
-        await checkedGit(
+      const loadCertification = input.loadCertification;
+      const certification = certifiedRule
+        ? (loadCertification ? yield* fromPromise(() => loadCertification(plan.localHeadSha)) : NO_SYNC_CERTIFICATION)
+        : null;
+      const merge = Effect.gen(function* () {
+        yield* checkedGit(
           runGit,
           input.repoRoot,
           ["merge", "--no-edit", "--no-ff", "--no-commit", "-X", "theirs", plan.upstreamHeadSha],
@@ -794,28 +852,25 @@ export async function runBoundarySync(input: BoundarySyncInput): Promise<Boundar
           reports,
           runGit,
         };
-        const certified = certification ? await applyCertifiedMergePolicy({ ...policyInput, certification }) : null;
-        const applied = certified ?? await applyScoreMergePolicy(policyInput);
+        const certified = certification ? yield* applyCertifiedMergePolicyEffect({ ...policyInput, certification }) : null;
+        const applied = certified ?? (yield* applyScoreMergePolicyEffect(policyInput));
         policyMergeFiles = applied.files;
         functionDecisions = certified?.decisions ?? [];
         if (applied.rewrittenPaths.length > 0) {
-          await checkedGit(runGit, input.repoRoot, ["add", "--", ...applied.rewrittenPaths], "score-policy staging");
+          yield* checkedGit(runGit, input.repoRoot, ["add", "--", ...applied.rewrittenPaths], "score-policy staging");
         }
-        await checkedGit(runGit, input.repoRoot, ["commit", "--no-verify", "--no-edit"], "score-policy merge commit");
-      } catch (error) {
-        await runGit(input.repoRoot, ["merge", "--abort"]);
-        throw error;
-      }
+        yield* checkedGit(runGit, input.repoRoot, ["commit", "--no-verify", "--no-edit"], "score-policy merge commit");
+      });
+      yield* cleanupOnFailure(merge, gitRun(runGit, input.repoRoot, ["merge", "--abort"]));
       // Persist the decisions with the merge, before any post-merge step can fail.
       if (certifiedRule && journal && pendingPath) {
         journal = { ...journal, functionDecisions };
-        await writeFile(`${pendingPath}.tmp`, JSON.stringify(journal));
-        await rename(`${pendingPath}.tmp`, pendingPath);
+        yield* writeRecoveryJournal(pendingPath, journal);
       }
-      decisionRecordPath = await writeDecisionRecord(input, plan, functionDecisions);
+      decisionRecordPath = yield* writeDecisionRecord(input, plan, functionDecisions);
     } else if (certifiedRule) {
       // A retry after the merge: the decisions come back from the journal (else the record written at the merge).
-      const saved = journal?.functionDecisions ?? await readDecisionRecord(input, plan);
+      const saved = journal?.functionDecisions ?? (yield* readDecisionRecord(input, plan));
       if (saved) {
         functionDecisions = saved;
         decisionRecordPath = decisionRecordPaths(input, plan)?.tsv ?? null;
@@ -823,63 +878,60 @@ export async function runBoundarySync(input: BoundarySyncInput): Promise<Boundar
     }
     for (const entry of policyMergeFiles) input.onMergePolicyFile?.(entry);
   } else if (!upstreamAlreadyMerged) {
-    await checkedGit(
+    yield* checkedGit(
       runGit,
       input.repoRoot,
       ["merge", "--no-edit", "--no-ff", "-X", "theirs", plan.upstreamHeadSha],
       "upstream-precedence merge",
     );
   }
-  let headSha = await checkedGit(runGit, input.repoRoot, ["rev-parse", "HEAD"], "merged HEAD resolution");
+  let headSha = yield* checkedGit(runGit, input.repoRoot, ["rev-parse", "HEAD"], "merged HEAD resolution");
   let effectivePlan = upstreamAlreadyMerged
     ? { ...plan, targetsToRequeue: [], ledgerNotes: [] }
     : mergePolicy === "score"
       ? certifiedRule ? certifiedAdjustedPlan(plan, functionDecisions) : policyAdjustedPlan(plan, policyMergeFiles)
       : plan;
 
-  let report: Awaited<ReturnType<BoundarySyncHooks["recomputeReport"]>>;
   // The merged tree the rule produced needed the build fixer (recorded with the decisions).
   let buildFixer: { files: string[]; commit: string } | null = journal?.buildFixer ?? null;
-  try {
-    report = await input.hooks.recomputeReport();
-  } catch (error) {
+  const recomputeReport = fromPromise(() => hooks.recomputeReport());
+  const report = yield* recomputeReport.pipe(Effect.catchCause((recomputeFailure) => Effect.gen(function* () {
     // An unchanged upstream cannot justify source edits during evidence refresh.
-    if (!plan.drifted || input.buildFixerEnabled === false) throw error;
-    await prepareBoundaryBuildFixerDiff(runGit, input.repoRoot);
+    if (!plan.drifted || input.buildFixerEnabled === false) return yield* Effect.failCause(recomputeFailure);
+    yield* prepareBoundaryBuildFixerDiff(runGit, input.repoRoot);
     input.onBuildFixerEvent?.("started");
-    try {
-      const fixer = await (input.runBuildFixer ?? ((fixerInput) => runCodexBuildFixer(fixerInput)))({
+    const fix = Effect.gen(function* () {
+      const fixerInput = {
         worktreeDir: input.repoRoot,
-        prompt: boundaryBuildFixerPrompt(error, effectivePlan.anchorSha, effectivePlan.upstreamHeadSha),
+        prompt: boundaryBuildFixerPrompt(reason(recomputeFailure), effectivePlan.anchorSha, effectivePlan.upstreamHeadSha),
         timeoutMs: BUILD_FIXER_TIMEOUT_MS,
-      });
+      };
+      const fixer = yield* fromPromise(() => (input.runBuildFixer ?? runCodexBuildFixer)(fixerInput));
       input.onBuildFixerEvent?.("finished", fixer);
-      if (fixer.timedOut || fixer.exitCode !== 0) throw error;
-      const fixerFiles = await boundaryBuildFixerFiles(runGit, input.repoRoot);
-      report = await input.hooks.recomputeReport();
-      headSha = await commitBoundaryBuildFixerDiff(runGit, input.repoRoot, fixerFiles);
+      if (fixer.timedOut || fixer.exitCode !== 0) return yield* Effect.failCause(recomputeFailure);
+      const fixerFiles = yield* boundaryBuildFixerFiles(runGit, input.repoRoot);
+      const fixedReport = yield* recomputeReport;
+      headSha = yield* commitBoundaryBuildFixerDiff(runGit, input.repoRoot, fixerFiles);
       input.onBuildFixerEvent?.("propagated", { ...fixer, files: fixerFiles, commitSha: headSha });
       buildFixer = { files: fixerFiles, commit: headSha };
       if (journal && pendingPath) {
         journal = { ...journal, buildFixer };
-        await writeFile(`${pendingPath}.tmp`, JSON.stringify(journal));
-        await rename(`${pendingPath}.tmp`, pendingPath);
+        yield* writeRecoveryJournal(pendingPath, journal);
       }
-    } catch (fixerError) {
-      await discardBoundaryBuildFixerDiff(runGit, input.repoRoot);
-      throw fixerError;
-    }
-  }
+      return fixedReport;
+    });
+    return yield* cleanupOnFailure(fix, discardBoundaryBuildFixerDiff(runGit, input.repoRoot));
+  })));
   // Format after the build-fixer so the accepted head is CI-clean; the
   // committed tree differs from the measured one only by whitespace.
-  const formattedHead = await formatBoundaryHead(input, runGit, effectivePlan.anchorSha);
+  const formattedHead = yield* formatBoundaryHead(input, runGit, effectivePlan.anchorSha);
   if (formattedHead) headSha = formattedHead;
   // Map-symbol validation against the merged upstream: new errors block acceptance.
-  await checkBoundarySymbols(input, runGit, effectivePlan.upstreamHeadSha);
+  yield* checkBoundarySymbols(input, runGit, effectivePlan.upstreamHeadSha);
   if (journal) {
-    const displacements = reportBoundaryDisplacements({
+    const displacements = yield* reportBoundaryDisplacementsEffect({
       before: journal.before,
-      after: await readJsonFile(resolve(input.repoRoot, input.reportRelPath!)),
+      after: yield* readJsonFile(resolve(input.repoRoot, reportRelPath ?? "")),
       priorHeadSha: plan.localHeadSha, resultingHeadSha: headSha, upstreamHeadSha: plan.upstreamHeadSha,
     });
     effectivePlan = { ...plan, targetsToRequeue: displacements, ledgerNotes: displacements };
@@ -890,37 +942,40 @@ export async function runBoundarySync(input: BoundarySyncInput): Promise<Boundar
       priorHeadSha: plan.localHeadSha, resultingHeadSha: headSha, upstreamHeadSha: plan.upstreamHeadSha,
     });
     effectivePlan = { ...effectivePlan, targetsToRequeue: displaced, ledgerNotes: displaced };
-    decisionRecordPath = await writeDecisionRecord(input, plan, functionDecisions, await readMergedReport(input), { build_fixer: buildFixer }) ?? decisionRecordPath;
+    decisionRecordPath = (yield* writeDecisionRecord(input, plan, functionDecisions, yield* readMergedReport(input), { build_fixer: buildFixer })) ?? decisionRecordPath;
   }
   for (const displacement of effectivePlan.targetsToRequeue) {
-    await input.hooks.appendOverrideNote(displacement);
-    await input.hooks.requeueTarget(displacement);
+    yield* fromPromise(() => hooks.appendOverrideNote(displacement));
+    yield* fromPromise(() => hooks.requeueTarget(displacement));
   }
-  await input.hooks.ingestMergedUpstream({
-    previousAnchorSha: effectivePlan.anchorSha,
-    upstreamHeadSha: effectivePlan.upstreamHeadSha,
-  });
-  await input.hooks.rebuildKnowledgeGraph();
-  await input.hooks.writePrSyncSavePoint({
+  const accepted = effectivePlan;
+  yield* fromPromise(() => hooks.ingestMergedUpstream({
+    previousAnchorSha: accepted.anchorSha,
+    upstreamHeadSha: accepted.upstreamHeadSha,
+  }));
+  yield* fromPromise(() => hooks.rebuildKnowledgeGraph());
+  const acceptedHead = headSha;
+  yield* fromPromise(() => hooks.writePrSyncSavePoint({
     kind: "pr_sync",
-    anchorSha: effectivePlan.anchorSha,
-    commitSha: headSha,
-    upstreamHeadSha: effectivePlan.upstreamHeadSha,
+    anchorSha: accepted.anchorSha,
+    commitSha: acceptedHead,
+    upstreamHeadSha: accepted.upstreamHeadSha,
     matchedCodePercent: report.matchedCodePercent ?? null,
     matchedDataPercent: report.matchedDataPercent ?? null,
     measures: report.measures ?? {},
     sectionMeasures: report.sectionMeasures ?? {},
-  });
-  await input.hooks.advanceAnchor({ previousAnchorSha: effectivePlan.anchorSha, upstreamHeadSha: effectivePlan.upstreamHeadSha });
-  await input.hooks.advanceHarnessHead({ previousHeadSha: effectivePlan.localHeadSha, headSha });
-  if (journal && pendingPath) {
-    await rename(pendingPath, resolve(recoveryDir!, `${plan.localHeadSha}-${plan.upstreamHeadSha}.json`));
+  }));
+  yield* fromPromise(() => hooks.advanceAnchor({ previousAnchorSha: accepted.anchorSha, upstreamHeadSha: accepted.upstreamHeadSha }));
+  yield* fromPromise(() => hooks.advanceHarnessHead({ previousHeadSha: accepted.localHeadSha, headSha: acceptedHead }));
+  if (journal && pendingPath && recoveryDir) {
+    yield* fromPromise(() => rename(pendingPath, resolve(recoveryDir, `${plan.localHeadSha}-${plan.upstreamHeadSha}.json`)));
   }
-  return {
-    plan: effectivePlan,
-    changed: headSha !== plan.localHeadSha,
-    headSha,
-    policyMergeFiles: mergePolicy === "score" ? policyMergeFiles : undefined,
+  const result: BoundarySyncResult = {
+    plan: accepted,
+    changed: acceptedHead !== plan.localHeadSha,
+    headSha: acceptedHead,
+    ...(mergePolicy === "score" ? { policyMergeFiles } : {}),
     ...(certifiedRule ? { functionDecisions, decisionRecordPath } : {}),
   };
-}
+  return result;
+  });

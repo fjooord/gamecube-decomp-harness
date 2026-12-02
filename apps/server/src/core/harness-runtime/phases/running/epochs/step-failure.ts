@@ -1,7 +1,6 @@
-// TODO(port:S-STRUCT) PhaseProgressEvent stays a TypeScript type: it mixes an index signature with named keys.
-import { Schema } from "effect"
+import { Data, Schema } from "effect"
 
-// TODO(port:S-STRUCT) PhaseProgressEvent stays a TypeScript type: it mixes an index signature with named keys.
+// PhaseProgressEvent stays a TypeScript type: it mixes an index signature with named keys.
 export interface PhaseProgressEvent {
   phase: string;
   status: string;
@@ -52,28 +51,19 @@ export const BoundaryStepFailureMetadata = Schema.Struct({
 })
 export type BoundaryStepFailureMetadata = typeof BoundaryStepFailureMetadata.Type
 
-// TODO(port:S-STRUCT) BoundaryStepErrorLike stays a TypeScript type: it uses the type Error, which has no Schema here.
+// BoundaryStepErrorLike stays a TypeScript type: it uses the type Error, which has no Schema here.
 export interface BoundaryStepErrorLike extends Error, BoundaryStepFailureMetadata {}
 
-export class BoundaryStepError extends Error implements BoundaryStepFailureMetadata {
-  override readonly name = "BoundaryStepError";
+/** A boundary step failed; it carries the phase and the command output evidence. */
+export class BoundaryStepError extends Data.TaggedError("BoundaryStepError")<{
+  readonly message: string;
   readonly phase: string;
   readonly exitCode?: number;
   readonly stdoutTail?: string;
   readonly stderrTail?: string;
   readonly logPaths?: string[];
   readonly artifactDir?: string;
-
-  constructor(message: string, metadata: BoundaryStepFailureMetadata, options?: ErrorOptions) {
-    super(message, options);
-    this.phase = metadata.phase;
-    this.exitCode = metadata.exitCode;
-    this.stdoutTail = metadata.stdoutTail;
-    this.stderrTail = metadata.stderrTail;
-    this.logPaths = metadata.logPaths;
-    this.artifactDir = metadata.artifactDir;
-  }
-}
+}> {}
 
 function objectValue(error: unknown): Record<string, unknown> | null {
   return error !== null && typeof error === "object" ? error as Record<string, unknown> : null;
@@ -95,16 +85,22 @@ function optionalStringArray(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : undefined;
 }
 
-function compatibleMetadata(error: unknown): Omit<BoundaryStepFailureMetadata, "phase"> & { phase?: string } {
+function compatibleMetadata(error: unknown): Partial<BoundaryStepFailureMetadata> {
   const value = objectValue(error);
   if (!value) return {};
+  const phase = optionalString(value.phase);
+  const exitCode = optionalNumber(value.exitCode);
+  const stdoutTail = optionalString(value.stdoutTail);
+  const stderrTail = optionalString(value.stderrTail);
+  const logPaths = optionalStringArray(value.logPaths);
+  const artifactDir = optionalString(value.artifactDir);
   return {
-    phase: optionalString(value.phase),
-    exitCode: optionalNumber(value.exitCode),
-    stdoutTail: optionalString(value.stdoutTail),
-    stderrTail: optionalString(value.stderrTail),
-    logPaths: optionalStringArray(value.logPaths),
-    artifactDir: optionalString(value.artifactDir),
+    ...(phase === undefined ? {} : { phase }),
+    ...(exitCode === undefined ? {} : { exitCode }),
+    ...(stdoutTail === undefined ? {} : { stdoutTail }),
+    ...(stderrTail === undefined ? {} : { stderrTail }),
+    ...(logPaths === undefined ? {} : { logPaths }),
+    ...(artifactDir === undefined ? {} : { artifactDir }),
   };
 }
 
@@ -127,13 +123,12 @@ export function asBoundaryStepError(
     });
     return error as BoundaryStepErrorLike;
   }
-  return new BoundaryStepError(errorMessage(error), {
+  const artifactDir = metadata.artifactDir ?? compatible.artifactDir;
+  return new BoundaryStepError({
+    message: errorMessage(error),
+    ...compatible,
     phase: metadata.phase,
-    exitCode: compatible.exitCode,
-    stdoutTail: compatible.stdoutTail,
-    stderrTail: compatible.stderrTail,
-    logPaths: compatible.logPaths,
-    artifactDir: metadata.artifactDir ?? compatible.artifactDir,
+    ...(artifactDir === undefined ? {} : { artifactDir }),
   });
 }
 

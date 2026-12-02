@@ -1,8 +1,12 @@
 import { afterAll as afterBuildTests, beforeAll as beforeBuildTests } from "bun:test";
 // The settlement fixture runs a fake local ninja. Production defaults to Daytona.
-let previousBuildMode: string | undefined;
-beforeBuildTests(() => { previousBuildMode = process.env.ORCH_BUILD_EXECUTION; process.env.ORCH_BUILD_EXECUTION = "local"; });
-afterBuildTests(() => { if (previousBuildMode === undefined) delete process.env.ORCH_BUILD_EXECUTION; else process.env.ORCH_BUILD_EXECUTION = previousBuildMode; });
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { runSync } from "@server/core/shared/run";
+import { Config, Effect, Option } from "effect";
+let restoreBuildMode = (): void => {};
+beforeBuildTests(() => { restoreBuildMode = applyProcessEnvPatch({ ORCH_BUILD_EXECUTION: "local" }); });
+afterBuildTests(() => restoreBuildMode());
+const hostPath = () => runSync(Config.option(Config.String("PATH")).pipe(Effect.map((path) => Option.getOrElse(path, () => ""))));
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -261,10 +265,7 @@ fi
 printf '%s\\n' '${JSON.stringify(changes)}' > build/GALE01/report_changes.json
 `);
   chmodSync(ninja, 0o755);
-  const oldPath = process.env.PATH;
-  const oldReuse = process.env.ORCH_REPORT_REUSE;
-  process.env.PATH = `${f.binDir}:${oldPath ?? ""}`;
-  delete process.env.ORCH_REPORT_REUSE;
+  const restoreEnv = applyProcessEnvPatch({ PATH: `${f.binDir}:${hostPath()}`, ORCH_REPORT_REUSE: undefined });
   try {
     const result = await runEpochSettlement(f.store, f.run.id, f.repo, f.stateDir, {
       boundaryBuildFixerEnabled: false, configureCommand: "", epochId: f.epoch.id, gameId: GAME, label: params.label, leaseId: f.leaseId,
@@ -274,10 +275,7 @@ printf '%s\\n' '${JSON.stringify(changes)}' > build/GALE01/report_changes.json
     const prReport = readFileSync(join(result.artifactDir, "pr_report.md"), "utf8");
     return { result, trusted, prReport };
   } finally {
-    if (oldPath === undefined) delete process.env.PATH;
-    else process.env.PATH = oldPath;
-    if (oldReuse === undefined) delete process.env.ORCH_REPORT_REUSE;
-    else process.env.ORCH_REPORT_REUSE = oldReuse;
+    restoreEnv();
   }
 }
 

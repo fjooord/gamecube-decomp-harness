@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { Schema } from "effect"
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 export const LinkCompleteUnitsResult = Schema.Struct({
   completeUnits: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
@@ -80,28 +81,33 @@ export function linkCompleteUnitsInConfigure(configure: string, completeUnits: s
   return { configure: updated, completeUnits: [...new Set(completeUnits)].sort(), flippedUnits, missingUnits };
 }
 
-// TODO(port:A-FN): linkCompleteUnitsFromReport: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function linkCompleteUnitsFromReport(input: {
+export interface LinkCompleteUnitsFromReportInput {
   configurePath: string;
   reportPath: string;
   verify?: () => Promise<LinkCompleteUnitsCheckResult>;
-}): Promise<VerifiedLinkCompleteUnitsResult> {
-  const [configure, reportText] = await Promise.all([
-    readFile(input.configurePath, "utf8"),
-    readFile(input.reportPath, "utf8"),
-  ]);
-  const result = linkCompleteUnitsInConfigure(configure, completeUnitNames(JSON.parse(reportText)));
-  if (result.configure === configure) return { ...result, check: null, status: "unchanged" };
-  await writeFile(input.configurePath, result.configure);
-  if (!input.verify) return { ...result, check: null, status: "kept" };
-  let check: LinkCompleteUnitsCheckResult;
-  try {
-    check = await input.verify();
-  } catch (error) {
-    await writeFile(input.configurePath, configure);
-    throw error;
-  }
-  if (check.exitCode === 0) return { ...result, check, status: "kept" };
-  await writeFile(input.configurePath, configure);
-  return { ...result, check, status: "reverted" };
 }
+
+export async function linkCompleteUnitsFromReport(input: LinkCompleteUnitsFromReportInput): Promise<VerifiedLinkCompleteUnitsResult> {
+  return runPromise(linkCompleteUnitsFromReportEffect(input));
+}
+
+/** A failed verify restores the configure it replaced, then fails as the verify did. */
+export const linkCompleteUnitsFromReportEffect = (
+  input: LinkCompleteUnitsFromReportInput,
+): Effect.Effect<VerifiedLinkCompleteUnitsResult, Rejected> =>
+  Effect.gen(function* () {
+    const [configure, reportText] = yield* fromPromise(() => Promise.all([
+      readFile(input.configurePath, "utf8"),
+      readFile(input.reportPath, "utf8"),
+    ]));
+    const result = yield* fromSync(() => linkCompleteUnitsInConfigure(configure, completeUnitNames(JSON.parse(reportText))));
+    if (result.configure === configure) return { ...result, check: null, status: "unchanged" as const };
+    yield* fromPromise(() => writeFile(input.configurePath, result.configure));
+    const verify = input.verify;
+    if (!verify) return { ...result, check: null, status: "kept" as const };
+    const restore = fromPromise(() => writeFile(input.configurePath, configure));
+    const check = yield* fromPromise(verify).pipe(Effect.tapError(() => restore));
+    if (check.exitCode === 0) return { ...result, check, status: "kept" as const };
+    yield* restore;
+    return { ...result, check, status: "reverted" as const };
+  });

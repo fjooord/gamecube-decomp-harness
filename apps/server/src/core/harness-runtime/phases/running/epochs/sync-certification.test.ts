@@ -157,8 +157,8 @@ describe("sync certification reader", () => {
   test("a game without an active gate certifies nothing (Melee)", async () => {
     const { store: state, dir } = store();
     recordSteeringBackfill(state, { gameId: "melee", unit: "melee/ty/toy", symbol: "fn", analyzedRev: "rev-A", verdict: "pass" });
-    for (const steeringGate of ["off", undefined]) {
-      const lookup = await syncCertificationReader(state, { gameId: "melee", steeringGate }, dir);
+    for (const game of [{ gameId: "melee", steeringGate: "off" }, { gameId: "melee" }]) {
+      const lookup = await syncCertificationReader(state, game, dir);
       expect(lookup({ unit: "main/melee/ty/toy", symbol: "fn", sourcePath: "src/melee/ty/toy.c" }).status).toBe("never_gated");
     }
   });

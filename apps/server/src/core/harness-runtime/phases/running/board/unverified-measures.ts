@@ -43,7 +43,7 @@ export interface RevisionCompletionIndex {
   at(rev: string | null | undefined): UnverifiedIndex;
 }
 
-// TODO(port:S-ALIAS) CompletionIndexSource stays a TypeScript type: it uses the imported type UnverifiedIndex.
+// CompletionIndexSource stays a TypeScript type: it uses the imported type UnverifiedIndex.
 /** A plain index (the same keys for every revision) or a revision-aware one. */
 export type CompletionIndexSource = UnverifiedIndex | RevisionCompletionIndex;
 
@@ -74,10 +74,10 @@ export const UnverifiedMeasures = Schema.Struct({
 })
 export type UnverifiedMeasures = typeof UnverifiedMeasures.Type
 
-// TODO(port:S-STRUCT) WithheldMeasures stays a TypeScript type: it intersects `BoardMeasures`, which is not a struct of this file.
+// WithheldMeasures stays a TypeScript type: it intersects `BoardMeasures`, which is not a struct of this file.
 export type WithheldMeasures = BoardMeasures & JsonObject;
 
-// TODO(port:S-STRUCT) WithheldUnverifiedReport stays a TypeScript type: it uses WithheldMeasures, which stays a TypeScript type.
+// WithheldUnverifiedReport stays a TypeScript type: it uses WithheldMeasures, which stays a TypeScript type.
 export interface WithheldUnverifiedReport {
   measures: WithheldMeasures;
   /** Unit name -> that unit's measures with the same withholding (only units that report measures). */
@@ -304,7 +304,7 @@ function readReport(reportPath: string | null | undefined): JsonObject | null {
   }
 }
 
-// TODO(port:S-STRUCT) UnverifiedReportEntry stays a TypeScript type: it intersects `ReportEntry`, which is not a struct of this file.
+// UnverifiedReportEntry stays a TypeScript type: it intersects `ReportEntry`, which is not a struct of this file.
 /** A function the regression report's progress view withheld: still `unverified_match`. */
 export type UnverifiedReportEntry = ReportEntry & { verification: "unverified_match" };
 

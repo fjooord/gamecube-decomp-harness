@@ -214,7 +214,7 @@ describe("boundary sync with the certified conflict rule (SMS)", () => {
     for (const conflictRule of [undefined, "score"] as const) {
       const fx = fixture();
       const head = git(fx.repo, ["rev-parse", "HEAD"]);
-      await expect(runBoundarySync(input(fx, { conflictRule, loadCertification: async () => certification }, [])))
+      await expect(runBoundarySync(input(fx, { ...(conflictRule === undefined ? {} : { conflictRule }), loadCertification: async () => certification }, [])))
         .rejects.toThrow(`policy merge stopped at contested file ${SOURCE}`);
       expect(git(fx.repo, ["rev-parse", "HEAD"])).toBe(head);
       expect(git(fx.repo, ["status", "--porcelain"])).toBe("");
