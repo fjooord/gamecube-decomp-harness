@@ -25,7 +25,7 @@ import {
   type StateStore,
 } from "@server/core/harness-runtime/run-state";
 import { getRunEffect, transitionRunEffect } from "@server/core/harness-runtime/run-state/runs.js";
-import { activateAcquiredSync } from "@server/core/harness-runtime/phases/sync/activation.js";
+import { activateAcquiredSyncEffect } from "@server/core/harness-runtime/phases/sync/activation.js";
 import type { RunBlocker, RunRecord } from "@server/core/shared/types";
 import { fromPromise, fromSync, runPromise, runSync } from "@server/core/shared/run";
 import { Console, Data, Effect, Schema } from "effect"
@@ -394,7 +394,7 @@ export const settleStoppedRunEffect = (input: SettleStoppedRunInput) => Effect.g
       ) {
         return yield* stateError(`Run ${original.id} sync handoff is missing its accepted request activation context`);
       }
-      yield* fromSync(() => activateAcquiredSync({
+      yield* activateAcquiredSyncEffect({
         actor: successor.actor,
         causationId: successor.causationId,
         store: input.store,
@@ -404,7 +404,7 @@ export const settleStoppedRunEffect = (input: SettleStoppedRunInput) => Effect.g
         commandId: successor.commandId,
         correlationId: successor.correlationId,
         spanId: successor.spanId,
-      }));
+      });
     }
     if (lease.requested_handoff?.target_kind === "pr") {
       yield* Console.error(

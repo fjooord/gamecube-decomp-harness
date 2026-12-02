@@ -1,7 +1,7 @@
 import { immediateTransactionEffect } from "@server/core/orchestrator-state";
 import { getDispatchStateEffect } from "@server/core/harness-state";
 import { getHarnessStateEffect, transitionHarnessStateEffect, type HarnessState, type TransitionHarnessStateInput } from "@server/core/harness-state/state.js";
-import { getNonTerminalSyncForGame } from "@server/core/harness-runtime/phases/sync/state.js";
+import { getNonTerminalSyncForGameEffect } from "@server/core/harness-runtime/phases/sync/state.js";
 import { activeClaimsForRun, type StateStore } from "@server/core/harness-runtime/run-state";
 import { getRunEffect, transitionRunEffect } from "@server/core/harness-runtime/run-state/runs.js";
 import type { RunRecord } from "@server/core/shared/types";
@@ -83,7 +83,7 @@ export const retireHarnessRunEffect = (input: RetireHarnessRunInput) => Effect.g
     const dispatch = yield* getDispatchStateEffect(store, gameId);
     if (dispatch?.active_workflow) blockers.push(`${dispatch.active_workflow.kind} workflow ${dispatch.active_workflow.workflow_id} holds the dispatch lease`);
     if (dispatch?.queued_dispatch_requests.length) blockers.push("dispatch requests are queued");
-    const openSync = yield* fromSync(() => getNonTerminalSyncForGame(store, gameId));
+    const openSync = yield* getNonTerminalSyncForGameEffect(store, gameId);
     if (openSync) blockers.push(`Sync ${openSync.sync_id} is ${openSync.status}`);
     const claims = yield* fromSync(() => activeClaimsForRun(store, runId));
     if (claims.length) blockers.push(`${claims.length} active claim(s)`);

@@ -1,5 +1,5 @@
 import type { StateStore } from "@server/core/orchestrator-state";
-import { branchSteeringHolds, type SteeringPrHoldReason } from "@server/core/harness-runtime/phases/pr/checkpoint/steering-holds.js";
+import { branchSteeringHoldsEffect, type SteeringPrHoldReason } from "@server/core/harness-runtime/phases/pr/checkpoint/steering-holds.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import { listSteeringRollbacks } from "./steering.js";
 import { canonicalUnit, targetKey } from "./unit-key.js";
@@ -116,7 +116,7 @@ export const unverifiedMatchesEvidenceEffect = (
     rows.set(key(row.unit, row.symbol), { unit: row.unit, symbol: row.symbol, analyzed_rev: row.analyzedRev, base_rev: row.baseRev, reason: "unverified_match" });
   }
   const rollbacks = new Map((yield* fromSync(() => listSteeringRollbacks(store, game.gameId))).map((rollback) => [key(rollback.unit, rollback.symbol), rollback]));
-  for (const hold of yield* fromPromise(() => branchSteeringHolds(store, { gameId: game.gameId, steeringGate: gate }, (rev) => reached(rev)))) {
+  for (const hold of yield* branchSteeringHoldsEffect(store, { gameId: game.gameId, steeringGate: gate }, (rev) => reached(rev))) {
     const holdKey = key(hold.unit, hold.symbol);
     if (rows.has(holdKey)) continue;
     rows.set(holdKey, {

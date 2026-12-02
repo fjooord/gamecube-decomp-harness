@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadKnowledgeBoardSnapshot, resourceGraphDbPath } from "@server/core/knowledge";
 import { createRunEffect } from "@server/core/harness-runtime/run-state/runs.js";
-import { steeringCompletionHolds } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
+import { steeringCompletionHoldsEffect } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
 import { singleChangeUnverifiedKeys } from "@server/core/harness-runtime/run-state/steering-explain.js";
 import { openStateEffect, recordDashboardArtifactEffect } from "@server/core/orchestrator-state";
 import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
@@ -70,7 +70,7 @@ export const initRunEffect = (globals: GlobalArgs, args: Map<string, string | tr
     // rollbacks not certified there), and records that revision so readers never judge it at a later head.
     // A state read failure fails here: init fails closed rather than writing raw credit.
     const gameId = globals.game?.gameId ?? globals.gameId;
-    const holds = yield* fromSync(() => steeringCompletionHolds(store, { gameId: gameId ?? null, steeringGate: globals.game?.matching?.steeringGate ?? null }, repoRoot));
+    const holds = yield* steeringCompletionHoldsEffect(store, { gameId: gameId ?? null, steeringGate: globals.game?.matching?.steeringGate ?? null }, repoRoot);
     const measuredRevision = holds ? checkoutHead(repoRoot) : null;
     const unverified = holds?.at(measuredRevision);
     const unverifiedSingleChange = unverified && unverified.size > 0 && gameId

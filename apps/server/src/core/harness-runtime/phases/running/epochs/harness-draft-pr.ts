@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { recordDashboardArtifactEffect, type StateStore } from "@server/core/orchestrator-state";
 import { packageRoot } from "@server/core/knowledge/paths.js";
-import { branchSteeringHolds, type SteeringPrHold } from "@server/core/harness-runtime/phases/pr/checkpoint/steering-holds.js";
+import { branchSteeringHoldsEffect, type SteeringPrHold } from "@server/core/harness-runtime/phases/pr/checkpoint/steering-holds.js";
 import { gameSteeringGate } from "@server/core/tools/steering-gate.js";
 import {
   hostEditScopeRunner,
@@ -402,11 +402,11 @@ const publishHarnessDraftPrInner = (
   let pull = yield* findOpenPullRequest(runCommand, input.repoRoot, repoSlug, forkOwner, branch);
   // The ancestry callback stays a Promise: branchSteeringHolds (phases/pr) awaits it.
   const steeringGate = input.steeringGate !== undefined ? input.steeringGate : yield* fromSync(() => gameSteeringGate({ gameId }));
-  const holds = yield* fromPromise(() => branchSteeringHolds(
+  const holds = yield* branchSteeringHoldsEffect(
     input.store,
     { gameId, steeringGate },
     async (rev) => (await runCommand(input.repoRoot, ["git", "merge-base", "--is-ancestor", rev, headSha])).exitCode === 0,
-  ));
+  );
   const holdsSection = steeringHoldsBodySection(holds);
   const body = input.body ?? draftPrBody();
   const bodyPath = yield* writeDefaultPrBody(input.stateDir, input.runId, holdsSection ? `${body.trimEnd()}\n\n${holdsSection}` : body);

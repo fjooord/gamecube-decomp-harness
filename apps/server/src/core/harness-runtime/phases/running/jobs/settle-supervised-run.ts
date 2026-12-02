@@ -147,5 +147,5 @@ export const settleRunOnExitEffect = (params: SettleRunOnExitParams) =>
       stopManaged: () => Promise.reject(settleError("A successor sync cannot request another run stop during exit settlement")),
       sourceRoot,
     }));
-    yield* fromPromise(() => syncRuntime.advance(paths, {}, acquiredSyncId));
+    yield* syncRuntime.advanceEffect(paths, {}, acquiredSyncId);
   });

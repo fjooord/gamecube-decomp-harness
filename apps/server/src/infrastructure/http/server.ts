@@ -399,7 +399,7 @@ export function closeKernelRuntimeForTests(): Promise<void> {
 }
 
 export function reconcileSyncStartup(): Promise<void> {
-  return runPromise(fromPromise(() => syncRuntime.reconcileStartup({})).pipe(Effect.asVoid));
+  return runPromise(syncRuntime.reconcileStartupEffect({}).pipe(Effect.asVoid));
 }
 
 const campaignStatus = createCampaignStatusService({
@@ -606,7 +606,7 @@ const checkpointRunEffect = Effect.fn("checkpointRun")(function* (body: JsonObje
     return yield* refuse(`Run checkpoint failed (${result.exitCode}): ${commandRunner.outputTail(result.stderr || result.stdout, 800)}`);
   }
   const checkpoint = yield* fromSync(() => savePoints.parseCliJsonOutput(result.stdout));
-  const savePoint = yield* fromPromise(() => savePoints.boundarySavePoint(paths, "checkpoint", `run ${runId} checkpoint`));
+  const savePoint = yield* savePoints.boundarySavePointEffect(paths, "checkpoint", `run ${runId} checkpoint`);
   return {
     game: paths.game ? gameToSummary(paths.game) : null,
     ...checkpoint,

@@ -21,8 +21,8 @@ import {
 } from "@server/core/validation/ci-parity/index.js";
 import { sectionMeasuresFromReport } from "@server/core/validation/objdiff/section-measures.js";
 import { withholdUnverifiedMeasures } from "@server/core/harness-runtime/phases/running/board/snapshot.js";
-import { steeringCompletionIndex } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
-import { addSavePoint, ensureCampaign, latestSavePointByTrigger, mergeSavePointPayload } from "@server/core/harness-runtime/phases/pr/state";
+import { steeringCompletionIndexEffect } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
+import { addSavePoint, ensureCampaignEffect, latestSavePointByTrigger, mergeSavePointPayload } from "@server/core/harness-runtime/phases/pr/state";
 import { mergedPullRequestNumbers } from "@server/core/harness-runtime/phases/sync/upstream.js";
 import { runBoundarySync as runBoundarySyncDefault, type BoundarySyncResult } from "@server/core/harness-runtime/phases/running/epochs/boundary-sync.js";
 import { recordBoundaryRecovery, reportRecoveryTargets } from "../epochs/boundary-recovery.js";
@@ -210,7 +210,7 @@ export interface EpochBoundaryOutcome {
  */
 const completionMeasuresAt = (store: StateStore, game: GlobalArgs["game"], gameId: string, repoRoot: string, reportRelPath: string) => Effect.gen(function* () {
   const parsed = yield* fromSync(() => JSON.parse(readFileSync(resolve(repoRoot, reportRelPath), "utf8")) as Record<string, unknown>);
-  const index = yield* fromPromise(() => steeringCompletionIndex(store, { gameId, steeringGate: game?.matching?.steeringGate ?? null }, repoRoot));
+  const index = yield* steeringCompletionIndexEffect(store, { gameId, steeringGate: game?.matching?.steeringGate ?? null }, repoRoot);
   return withholdUnverifiedMeasures(parsed, index) as Record<string, unknown>;
 });
 
@@ -362,7 +362,7 @@ const productionBoundarySync = (
   const achieved = new Map((existsSync(reportPath)
     ? reportRecoveryTargets(JSON.parse(readFileSync(reportPath, "utf8"))) : []).map((target) => [target.targetKey, target]));
   const baseRef = params.globals.game?.baseRef;
-  const campaign = yield* fromSync(() => ensureCampaign(params.store, { gameId, ...(baseRef === undefined ? {} : { baseRef }) }));
+  const campaign = yield* ensureCampaignEffect(params.store, { gameId, ...(baseRef === undefined ? {} : { baseRef }) });
   let pendingAnchorSha: string | null = null;
   let sourceManifests: Array<Record<string, unknown>> = [];
   const runBoundarySync = params.dependencies?.productionRunBoundarySync ?? runBoundarySyncDefault;

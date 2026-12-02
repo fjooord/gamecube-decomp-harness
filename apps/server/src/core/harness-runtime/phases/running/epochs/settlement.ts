@@ -11,7 +11,7 @@ import { buildFixerFailureOutput } from "@server/core/validation/failure-output.
 import { forceReportRunEffect, trustedReportFromRegressionReport, type ReportRunResult } from "@server/core/validation/report";
 import { sectionMeasuresFromReport, type SectionMeasure } from "@server/core/validation/objdiff/section-measures.js";
 import { ORCHESTRATOR_SCRATCH_EXCLUDES } from "@server/core/harness-runtime/phases/pr/boundary-commit.js";
-import { addSavePoint, ensureCampaign, type SavePointRecord } from "@server/core/harness-runtime/phases/pr/state";
+import { addSavePointEffect, ensureCampaignEffect, type SavePointRecord } from "@server/core/harness-runtime/phases/pr/state";
 import {
   epochIntegrationCommitMessage,
   preparePendingIntegration,
@@ -22,7 +22,7 @@ import type { BoundarySavePointResult } from "@server/core/harness-runtime/phase
 import { recordDashboardArtifactEffect, type StateStore } from "@server/core/orchestrator-state";
 import type { SteeringGateMode } from "@server/core/game-registry/resolver.js";
 import { withholdUnverifiedRegression, withholdUnverifiedStoredMeasures } from "@server/core/harness-runtime/phases/running/board/unverified-measures.js";
-import { steeringCompletionIndex } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
+import { steeringCompletionIndexEffect } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import { gitRevAncestry } from "@server/core/validation/steering/unverified-certification.js";
 import { judgeRegressionReport } from "./certified-regression.js";
@@ -525,7 +525,7 @@ const progressView = (
   options: EpochSettlementOptions,
 ) =>
   Effect.gen(function* () {
-    const unverified = yield* fromPromise(() => steeringCompletionIndex(store, { gameId: options.gameId ?? null, steeringGate: options.steeringGate ?? null }, options.worktreeDir));
+    const unverified = yield* steeringCompletionIndexEffect(store, { gameId: options.gameId ?? null, steeringGate: options.steeringGate ?? null }, options.worktreeDir);
     return yield* fromSync(() => {
       const withheld = withholdUnverifiedStoredMeasures(measures, reportPath, unverified);
       const matchedCode = Number(withheld.matched_code_percent);
@@ -1981,12 +1981,12 @@ const runEpochSettlementInnerTracked = (
       artifact_dir: artifactDir,
     });
     const branch = yield* gitEffect(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
-    const campaign = yield* fromSync(() => ensureCampaign(store, {
+    const campaign = yield* ensureCampaignEffect(store, {
       gameId: options.gameId ?? null,
       branch: branch.ok ? branch.text : null,
       baseRef: options.baseRef ?? "origin/master",
-    }));
-    const savePoint: SavePointRecord = yield* fromSync(() => addSavePoint(store, {
+    });
+    const savePoint: SavePointRecord = yield* addSavePointEffect(store, {
       ...(options.epochId ? { id: `epoch-save-point-${options.epochId}` } : {}),
       campaignId: campaign.id,
       runId,
@@ -2014,7 +2014,7 @@ const runEpochSettlementInnerTracked = (
         locked_paths_excluded: lockedPaths,
         summary_delta: progressReport.summary,
       },
-    }));
+    });
     const readiness = yield* fromSync(() => readinessBoardFields(store, runId));
     yield* recordDashboardArtifactEffect(store, {
       runId,
