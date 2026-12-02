@@ -58,7 +58,7 @@ import { initRunCommand } from "@server/core/harness-runtime/phases/running/serv
 import { handleDashboardApiRoute } from "@server/api/routes/dashboard";
 import { handleSyncApiRoute } from "@server/api/routes/sync";
 import { createSyncRuntime } from "@server/core/harness-runtime/phases/sync/runtime";
-import { activateRun } from "@server/core/harness-runtime/phases/running/run-control";
+import { activateRunEffect } from "@server/core/harness-runtime/phases/running/run-control";
 import { createValidationRuntime } from "@server/core/validation/runtime";
 import { handleValidationApiRoute } from "@server/api/routes/validation";
 import { handleEvidenceReviewsApiRoute } from "@server/api/routes/evidence-reviews";
@@ -633,15 +633,14 @@ const resumeRunEffect = Effect.fn("resumeRun")(function* (body: JsonObject) {
       const commandId = typeof body.commandId === "string" && body.commandId.trim()
         ? body.commandId.trim()
         : `command-run-resume-${randomUUID()}`;
-      const { run } = yield* fromSync(() =>
-        activateRun({
-          actor: "operator",
-          commandId,
-          gameId,
-          reason: "operator resumed run",
-          runId,
-          store,
-        }));
+      const { run } = yield* activateRunEffect({
+        actor: "operator",
+        commandId,
+        gameId,
+        reason: "operator resumed run",
+        runId,
+        store,
+      });
       uiLog("ui", `run ${runId} resumed`);
       return {
         resumed: true,
@@ -919,7 +918,7 @@ const harnessControlDeps: HarnessControlDeps = {
               return yield* refuse("Run initialization was interrupted; recover its existing run before retrying");
             }));
           if (prepared.runId !== null) return prepared.runId;
-          const init = yield* fromSync(() => initRunCommand(paths, body, serverJobPath, prepared.worktree));
+          const init = initRunCommand(paths, body, serverJobPath, prepared.worktree);
           init.command.push("--command-id", String(body.commandId));
           const result = yield* fromPromise(() => commandRunner.runCli(init.command));
           if (result.exitCode !== 0) return yield* refuse(`Run initialization failed: ${commandRunner.outputTail(result.stderr || result.stdout, 800)}`);
