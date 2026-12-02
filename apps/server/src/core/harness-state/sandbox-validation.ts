@@ -11,7 +11,7 @@ import { provisionSandboxWorkspace } from "../job-queue/provisioning.js";
 import { DaytonaSandboxProvider, type SandboxProvider } from "../job-queue/sandbox.js";
 import { emitSandboxDeletedEvent } from "../job-queue/sandbox-events.js";
 import type { StateStore } from "../orchestrator-state/index.js";
-import { forceReportRun, reportRunOptionsForGame } from "../validation/report/run.js";
+import { forceReportRun, forceReportRunEffect, reportRunOptionsForGame } from "../validation/report/run.js";
 import { runCommand } from "../../infrastructure/shell/index.js";
 import { getHarnessState, getHarnessStateEffect, type HarnessState, type HarnessStateError, transitionHarnessState, transitionHarnessStateEffect } from "./state.js";
 import { getDispatchState, initializeDispatchState, requestDispatch, releaseDispatch, requireLease, requireLeaseEffect, heartbeatDispatch, type DispatchStateError, type StaleLeaseError } from "./lease.js";
@@ -51,19 +51,6 @@ export function sandboxReportProjection(text: string): string {
   return runSync(sandboxReportProjectionEffect(text));
 }
 
-/** The report settings of a resolved game, in the shape reportRunOptionsForGame reads. */
-function reportGameConfig(game: ResolvedGame) {
-  const { reportPath, reportChangesPath, qaTarget } = game.validation;
-  return {
-    kind: game.kind,
-    validation: {
-      ...(reportPath === undefined ? {} : { reportPath }),
-      ...(reportChangesPath === undefined ? {} : { reportChangesPath }),
-      ...(qaTarget === undefined ? {} : { qaTarget }),
-    },
-  };
-}
-
 /** The harness state of a game that the validation already found initialized; rows are never deleted. */
 const currentHarness = (store: StateStore, gameId: string): Effect.Effect<HarnessState, HarnessStateError | Rejected> =>
   getHarnessStateEffect(store.db, gameId).pipe(Effect.map((state) => {
@@ -71,7 +58,7 @@ const currentHarness = (store: StateStore, gameId: string): Effect.Effect<Harnes
     return state;
   }));
 
-type ValidationFailure = SandboxValidationError | HarnessStateError | DispatchStateError | StaleLeaseError | Rejected;
+type ValidationFailure = SandboxValidationError | HarnessStateError | DispatchStateError | StaleLeaseError | Rejected | Effect.Error<ReturnType<typeof forceReportRunEffect>>;
 
 export const validateHarnessSandboxEffect = (input: {
   store: StateStore; game: ResolvedGame; profile?: string;
@@ -134,7 +121,11 @@ export const validateHarnessSandboxEffect = (input: {
   const validate = Effect.gen(function* () {
     yield* persist;
     yield* verifyHost;
-    const host = yield* fromPromise(() => (input.buildHost ?? forceReportRun)(initial.source.worktree, { ...reportRunOptionsForGame(reportGameConfig(game)), generateChanges: false }));
+    const hostOptions = { ...reportRunOptionsForGame(game), generateChanges: false };
+    const buildHost = input.buildHost;
+    const host = yield* (buildHost
+      ? fromPromise(() => buildHost(initial.source.worktree, hostOptions))
+      : forceReportRunEffect(initial.source.worktree, hostOptions));
     const hostText = yield* fromPromise(() => readFile(host.reportPath, "utf8"));
     const projection = yield* sandboxReportProjectionEffect(hostText);
     evidence.host_report_sha256 = digest(hostText);

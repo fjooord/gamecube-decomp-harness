@@ -67,7 +67,7 @@ import { decideEvidenceReview, listEvidenceReviews } from "@server/core/harness-
 import { steeringApprovalsPath } from "@server/core/agent-catalog/agents/running/worker/steering-validation";
 import { createManagedProcessController, type ManagedProcessController } from "@server/infrastructure/process-control/managed-process-controller";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
-import { openState } from "@server/core/orchestrator-state";
+import { openStateEffect, type StateStore } from "@server/core/orchestrator-state";
 import { createUiCommandRunner } from "@server/infrastructure/shell/ui-command-runner";
 import { localFontResponse } from "@server/infrastructure/http/local-fonts";
 import type { GameRuntimeContext, GameSummary, ResolvedGame } from "@server/core/game-registry";
@@ -111,9 +111,9 @@ const refuse = (message: string) => new DashboardRequestError({ message });
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** Open the orchestrator state store (core/orchestrator-state, a later slice), use it, and always close it. */
-const withStore = <A, E>(stateDir: string, use: (store: ReturnType<typeof openState>) => Effect.Effect<A, E>) =>
-  Effect.acquireUseRelease(fromSync(() => openState(stateDir)), use, (store) => Effect.sync(() => store.db.close()));
+/** Open the orchestrator state store, use it, and always close it. */
+const withStore = <A, E>(stateDir: string, use: (store: StateStore) => Effect.Effect<A, E>) =>
+  Effect.acquireUseRelease(openStateEffect(stateDir), use, (store) => Effect.sync(() => store.db.close()));
 
 const hotReloadClients = new Map<ReadableStreamDefaultController<Uint8Array>, ReturnType<typeof setInterval>>();
 const hotReloadEncoder = new TextEncoder();
@@ -898,7 +898,7 @@ const harnessControlDeps: HarnessControlDeps = {
         Effect.gen(function* () {
           const paths = yield* fromSync(() => gameContext.resolveDashboardGame(body, { useDefaultGame: false }));
           if (paths.game?.gameId !== body.gameId) return yield* refuse("The selected game does not match its resolved configuration");
-          return yield* fromSync(() => openState(paths.stateDir));
+          return yield* openStateEffect(paths.stateDir);
         }),
       ),
     processActive: (stateDir) => processController.hasActiveProcess(stateDir).active,

@@ -1,6 +1,6 @@
-import { isGameBuildCommand, remoteBuildsEnabled, runBuildCommand } from "@server/core/validation/build/execution.js";
+import { type BuildTaskFailure, executeBuildTaskEffect, isGameBuildCommand, remoteBuildsEnabledEffect } from "@server/core/validation/build/execution.js";
 import { Effect, Schema } from "effect";
-import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
 
 export const CommandResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.Number),
@@ -9,13 +9,21 @@ export const CommandResult = Schema.Struct({
 });
 export type CommandResult = typeof CommandResult.Type;
 
+/** How runCommandEffect fails: the child could not run (Rejected), or the remote game build failed. */
+export type RunCommandFailure = Rejected | BuildTaskFailure;
+
 export interface RunCommandOptions {
   env?: Record<string, string | undefined> | undefined;
   timeoutMs?: number | undefined;
 }
 
-/** True when the command is a game build that runs remotely (core/validation, a later slice). */
-const remoteGameBuild = (command: string[]) => fromSync(() => remoteBuildsEnabled() && isGameBuildCommand(command));
+/** True when the command is a game build that runs remotely (core/validation owns the remote build). */
+const remoteGameBuild = (command: string[]) =>
+  remoteBuildsEnabledEffect.pipe(Effect.map((remote) => remote && isGameBuildCommand(command)));
+
+/** Run a game build command in a Daytona build sandbox (remote builds are on). */
+const remoteCommand = (repoRoot: string, command: string[], options: RunCommandOptions = {}) =>
+  executeBuildTaskEffect<CommandResult>(repoRoot, { kind: "command", input: { command, options } });
 
 /** Kill the whole process group (ninja's children inherit our pipes), or the child alone when that fails. */
 function killGroup(proc: Bun.Subprocess): void {
@@ -31,7 +39,7 @@ export const runCommandEffect = Effect.fn("runCommand")(function* (
   command: string[],
   options: RunCommandOptions = {},
 ) {
-  if (yield* remoteGameBuild(command)) return yield* fromPromise(() => runBuildCommand(repoRoot, command, options));
+  if (yield* remoteGameBuild(command)) return yield* remoteCommand(repoRoot, command, options);
   let timedOut = false;
   const timeoutArmed = Boolean(options.timeoutMs && options.timeoutMs > 0);
   // Detach only when a timeout can fire: the kill must reach the whole process
@@ -100,7 +108,7 @@ export function runCommandStreaming(
     Effect.gen(function* () {
       if (yield* remoteGameBuild(command)) {
         onOutput("Starting game build in Daytona\n", "stderr");
-        const result = yield* fromPromise(() => runBuildCommand(repoRoot, command));
+        const result = yield* remoteCommand(repoRoot, command);
         if (result.stdout) onOutput(result.stdout, "stdout");
         if (result.stderr) onOutput(result.stderr, "stderr");
         return result;
