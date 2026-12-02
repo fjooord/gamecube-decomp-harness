@@ -50,7 +50,7 @@ const ParsedSnapshotArgs = Schema.Struct({
 type ParsedSnapshotArgs = typeof ParsedSnapshotArgs.Type
 
 /** The backend serving a capture under --backend, or why it cannot. Mirrors api/native_backend.choose_backend. */
-export function chooseMwccAllocBackend(capture: string, requested: string): { backend: "native" | "qemu" } | { reason: string } {
+function chooseMwccAllocBackend(capture: string, requested: string): { backend: "native" | "qemu" } | { reason: string } {
   if (NATIVE_CAPTURES.has(capture)) {
     return requested === "qemu" ? { reason: `capture ${capture} is produced only by the native traced compiler` } : { backend: "native" };
   }

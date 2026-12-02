@@ -97,7 +97,7 @@ export const AttemptSourceIntegration = Schema.Struct({
 export type AttemptSourceIntegration = typeof AttemptSourceIntegration.Type
 
 // WorkerRunIntegrationDetail stays a TypeScript type: it uses the imported type IntegrationDetail.
-export type WorkerRunIntegrationDetail = IntegrationDetail;
+type WorkerRunIntegrationDetail = IntegrationDetail;
 
 // WorkerRunIntegrationDerivation stays a TypeScript type: it uses WorkerRunIntegrationDetail, which stays a TypeScript type.
 export interface WorkerRunIntegrationDerivation {

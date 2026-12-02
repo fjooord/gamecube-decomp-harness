@@ -102,13 +102,13 @@ export function isReadinessBlockedOnly(result: SchedulerEpochEnsureOutcome | nul
 }
 
 /** Whether the next ensure call can admit (no active epoch, or one with nothing admitted) and so needs readiness. */
-export function schedulerAdmissionPending(store: StateStore, runId: string): boolean {
+function schedulerAdmissionPending(store: StateStore, runId: string): boolean {
   const epoch = activeSchedulerEpoch(store, runId);
   return !epoch || schedulerEpochProgress(store, epoch.id).admitted === 0;
 }
 
 /** Scheduler admission was refused: no run, a stale board report, or a harness that is not ready. */
-export class SchedulerAdmissionError extends Data.TaggedError("SchedulerAdmissionError")<{ readonly message: string }> {}
+class SchedulerAdmissionError extends Data.TaggedError("SchedulerAdmissionError")<{ readonly message: string }> {}
 
 const admissionError = (message: string) => new SchedulerAdmissionError({ message });
 
@@ -191,7 +191,7 @@ export function reconcileOrphanedEpochTargets(
   return runSync(reconcileOrphanedEpochTargetsEffect(store, epoch, progress));
 }
 
-export const reconcileOrphanedEpochTargetsEffect = (
+const reconcileOrphanedEpochTargetsEffect = (
   store: StateStore,
   epoch: Pick<SchedulerEpochRecord, "id">,
   progress: Pick<EpochProgressSummary, "ordinal">,
@@ -393,7 +393,7 @@ export async function runSchedulerTick(
   return runPromise(runSchedulerTickEffect(globals, args, options));
 }
 
-export const runSchedulerTickEffect = (
+const runSchedulerTickEffect = (
   globals: GlobalArgs,
   args: Map<string, string | true>,
   options: RunSchedulerTickOptions = {},
@@ -480,7 +480,7 @@ export const runSchedulerTickEffect = (
   }).pipe(Effect.ensuring(Effect.sync(() => held.store.db.close())), Effect.orDie),
 );
 
-export async function tick(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+async function tick(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(tickEffect(globals, args));
 }
 

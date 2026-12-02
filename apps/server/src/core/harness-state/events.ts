@@ -4,8 +4,8 @@ import { type GameEventContractError, validateRegisteredGameEventEffect } from "
 import { Data, Effect, Schema } from "effect"
 import { fromSync, type Rejected, runSync } from "@server/core/shared/run"
 
-export const JsonPrimitive = Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number, Schema.String]))
-export type JsonPrimitive = typeof JsonPrimitive.Type
+const JsonPrimitive = Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number, Schema.String]))
+type JsonPrimitive = typeof JsonPrimitive.Type
 export type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
 export interface JsonObject {
   [key: string]: JsonValue;
@@ -76,7 +76,7 @@ export function newSpanId(): string {
 }
 
 /** Produces a stable UUID-shaped span id without reusing a domain identifier as a span. */
-export function spanIdFromSeed(seed: string): string {
+function spanIdFromSeed(seed: string): string {
   const hex = createHash("sha256").update(seed).digest("hex").slice(0, 32);
   return `span-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

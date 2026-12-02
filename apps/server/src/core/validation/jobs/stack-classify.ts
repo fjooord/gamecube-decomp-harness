@@ -30,7 +30,7 @@ export class StackClassifyError extends Data.TaggedError("StackClassifyError")<{
  * record the stack-only ones, so the board stops re-queueing functions that
  * were already done up to the stack frame before the policy existed.
  */
-export interface StackClassifiedFunction {
+interface StackClassifiedFunction {
   unit: string;
   symbol: string;
   fuzzy: number;
@@ -90,7 +90,7 @@ export function classifyStackOnlyFunctions(params: ClassifyStackOnlyFunctionsPar
   return runPromise(classifyStackOnlyFunctionsEffect(params));
 }
 
-export const classifyStackOnlyFunctionsEffect = Effect.fn("classifyStackOnlyFunctions")(function* (
+const classifyStackOnlyFunctionsEffect = Effect.fn("classifyStackOnlyFunctions")(function* (
   params: ClassifyStackOnlyFunctionsParams,
 ): Effect.fn.Return<StackClassifyResult, Rejected> {
   const objectPaths = objdiffObjectPaths(params.objdiff);
@@ -213,6 +213,6 @@ export const stackClassifyEffect = Effect.fn("stackClassify")(function* (
   }, null, 2));
 });
 
-export function stackClassify(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+function stackClassify(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(stackClassifyEffect(globals, args));
 }

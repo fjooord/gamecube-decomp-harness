@@ -74,7 +74,7 @@ export const querySymbolsTxtInSandboxEffect = (workspaceExec: WorkspaceExec, sym
 });
 
 /** Which of `names` symbols.txt defines (and which as `scope:global`), answered in the sandbox. */
-export function querySymbolsTxtInSandbox(workspaceExec: WorkspaceExec, symbolsTxtPath: string, names: string[]): Promise<SymbolsQueryResult> {
+function querySymbolsTxtInSandbox(workspaceExec: WorkspaceExec, symbolsTxtPath: string, names: string[]): Promise<SymbolsQueryResult> {
   return runPromise(querySymbolsTxtInSandboxEffect(workspaceExec, symbolsTxtPath, names));
 }
 
@@ -125,7 +125,7 @@ export const objdiffUnitNamesInSandboxEffect = (workspaceExec: WorkspaceExec, so
   });
 
 /** Source path → objdiff unit name, resolved in the sandbox; null entries for unmatched sources, null overall when objdiff.json is unusable or the query failed. */
-export function objdiffUnitNamesInSandbox(workspaceExec: WorkspaceExec, sourcePaths: string[]): Promise<Record<string, string | null> | null> {
+function objdiffUnitNamesInSandbox(workspaceExec: WorkspaceExec, sourcePaths: string[]): Promise<Record<string, string | null> | null> {
   return runPromise(objdiffUnitNamesInSandboxEffect(workspaceExec, sourcePaths));
 }
 
@@ -215,7 +215,7 @@ export const configUnitsInSandboxEffect = (workspaceExec: WorkspaceExec, params:
   });
 
 /** Units whose split ranges a metadata edit touches, resolved in the sandbox; null when the query did not answer. */
-export function configUnitsInSandbox(workspaceExec: WorkspaceExec, params: { baseRev: string; metadataPath: string; splitsPath: string }): Promise<string[] | null> {
+function configUnitsInSandbox(workspaceExec: WorkspaceExec, params: { baseRev: string; metadataPath: string; splitsPath: string }): Promise<string[] | null> {
   return runPromise(configUnitsInSandboxEffect(workspaceExec, params));
 }
 
@@ -254,6 +254,6 @@ export const objdiffReportArgsInSandboxEffect = (workspaceExec: WorkspaceExec): 
   });
 
 /** The objdiff `--config` arguments from the sandbox build.ninja; null when the query did not answer. */
-export function objdiffReportArgsInSandbox(workspaceExec: WorkspaceExec): Promise<string[] | null> {
+function objdiffReportArgsInSandbox(workspaceExec: WorkspaceExec): Promise<string[] | null> {
   return runPromise(objdiffReportArgsInSandboxEffect(workspaceExec));
 }

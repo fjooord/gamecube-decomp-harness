@@ -46,7 +46,7 @@ const leaseUnavailable = (blockedBy: { kind: DispatchKind; workflowId: string; l
   new DispatchLeaseUnavailableError({ message: `Dispatch lease is held by ${blockedBy.kind}:${blockedBy.workflowId}`, blockedBy });
 
 /** A dispatch section was refused: no game id, the harness is not ready for a run, or a handoff is not allowed. */
-export class DispatchGuardError extends Data.TaggedError("DispatchGuardError")<{ readonly message: string }> {}
+class DispatchGuardError extends Data.TaggedError("DispatchGuardError")<{ readonly message: string }> {}
 
 const guardError = (message: string) => new DispatchGuardError({ message });
 
@@ -68,7 +68,7 @@ export async function withDispatchLease<T>(
   return runPromise(withDispatchLeaseEffect(context, input, operation));
 }
 
-export const withDispatchLeaseEffect = <T>(
+const withDispatchLeaseEffect = <T>(
   context: DispatchGuardContext,
   input: DispatchGuardInput,
   operation: (leaseId: string, revalidateLease: DispatchLeaseRevalidator) => Promise<T>,

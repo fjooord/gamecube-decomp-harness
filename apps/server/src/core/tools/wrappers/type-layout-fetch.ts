@@ -255,6 +255,6 @@ export const runSandboxTypeLayoutLookupEffect = (input: SandboxTypeLayoutLookupI
   return yield* tryCatch(build, (error) => Effect.succeed(withTool(buildFailure("sandbox_build", errorMessage(error)))));
 });
 
-export function runSandboxTypeLayoutLookup(input: SandboxTypeLayoutLookupInput): Promise<Record<string, unknown>> {
+function runSandboxTypeLayoutLookup(input: SandboxTypeLayoutLookupInput): Promise<Record<string, unknown>> {
   return runPromise(runSandboxTypeLayoutLookupEffect(input));
 }

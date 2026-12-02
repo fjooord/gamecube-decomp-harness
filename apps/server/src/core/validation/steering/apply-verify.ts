@@ -14,13 +14,13 @@ export const SteeringApplyVerify = Schema.Struct({
 })
 export type SteeringApplyVerify = typeof SteeringApplyVerify.Type
 
-export const SteeringApplyCompileFailure = Schema.Struct({
+const SteeringApplyCompileFailure = Schema.Struct({
   unit: Schema.mutableKey(Schema.String),
   object: Schema.mutableKey(Schema.String),
   /** The compile's output, bounded to its last `APPLY_COMPILE_OUTPUT_CHARS` characters. */
   output: Schema.mutableKey(Schema.String)
 })
-export type SteeringApplyCompileFailure = typeof SteeringApplyCompileFailure.Type
+type SteeringApplyCompileFailure = typeof SteeringApplyCompileFailure.Type
 
 /** What the post-apply compile found. `ok` false refuses the apply. */
 export const SteeringApplyCompile = Schema.Struct({
@@ -36,7 +36,7 @@ export const SteeringApplyCompile = Schema.Struct({
 })
 export type SteeringApplyCompile = typeof SteeringApplyCompile.Type
 
-export const APPLY_COMPILE_OUTPUT_CHARS = 2_000;
+const APPLY_COMPILE_OUTPUT_CHARS = 2_000;
 const COMPILED_FILE = /\.(?:c|cc|cp|cpp|cxx|h|hh|hpp|hxx|inc|inl)$/i;
 
 type Run = (command: string[], options?: { timeoutMs?: number }) => Promise<CommandResult>;
@@ -87,7 +87,7 @@ export const verifyApplyCompilesEffect = Effect.fn("verifyApplyCompiles")(functi
   return refused({ changed, objects, failures });
 });
 
-export function verifyApplyCompiles(run: Run, sourceTree: string, verify: SteeringApplyVerify, timeoutMs = 30 * 60_000): Promise<SteeringApplyCompile> {
+function verifyApplyCompiles(run: Run, sourceTree: string, verify: SteeringApplyVerify, timeoutMs = 30 * 60_000): Promise<SteeringApplyCompile> {
   return runPromise(verifyApplyCompilesEffect(run, sourceTree, verify, timeoutMs));
 }
 

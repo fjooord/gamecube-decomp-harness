@@ -20,7 +20,7 @@ export const PrSyncGameContext = Schema.Struct({
 })
 export type PrSyncGameContext = typeof PrSyncGameContext.Type
 
-export interface PrSyncRecordsService {
+interface PrSyncRecordsService {
   deriveReviewSubState: (prev: JsonObject, githubStatus: string, reviewDecision: string, comments: number) => JsonObject;
   normalizePrRecord: (record: JsonObject, context?: PrRecordContext) => JsonObject;
   normalizePrRecordsPayload: (payload: JsonObject, context?: PrRecordContext) => JsonObject;
@@ -72,10 +72,10 @@ function sameStringSet(left: string[], right: string[]): boolean {
 }
 
 /** `quietGit` as an Effect. It never fails: a git error is in the result's exit code and stderr. */
-export const quietGitEffect = (repoRoot: string, args: string[]) => Effect.sync(() => quietGit(repoRoot, args));
+const quietGitEffect = (repoRoot: string, args: string[]) => Effect.sync(() => quietGit(repoRoot, args));
 
 /** PR sync found no run to sync. */
-export class PrSyncError extends Data.TaggedError("PrSyncError")<{ readonly message: string }> {}
+class PrSyncError extends Data.TaggedError("PrSyncError")<{ readonly message: string }> {}
 
 export function quietGit(repoRoot: string, args: string[]): CliResult {
   const result = spawnSync("git", ["-C", repoRoot, ...args], { encoding: "utf8" });
@@ -86,7 +86,7 @@ export function quietGit(repoRoot: string, args: string[]): CliResult {
   };
 }
 
-export function upstreamRepoSlug(repoRoot: string, runGitQuiet: (repoRoot: string, args: string[]) => CliResult = quietGit): string {
+function upstreamRepoSlug(repoRoot: string, runGitQuiet: (repoRoot: string, args: string[]) => CliResult = quietGit): string {
   const result = runGitQuiet(repoRoot, ["remote", "get-url", "origin"]);
   if (result.exitCode !== 0) return "";
   const match = result.stdout.trim().match(/github\.com[:/]([^/]+\/[^/.]+)/);
@@ -94,7 +94,7 @@ export function upstreamRepoSlug(repoRoot: string, runGitQuiet: (repoRoot: strin
 }
 
 /** PR lifecycle status from GitHub fields; `planned` when no PR exists yet. */
-export function prStatusFromGithub(pr: JsonObject): string {
+function prStatusFromGithub(pr: JsonObject): string {
   const state = stringValue(pr.state).toUpperCase();
   if (state === "MERGED") return "merged";
   if (state === "CLOSED") return "closed";
@@ -103,7 +103,7 @@ export function prStatusFromGithub(pr: JsonObject): string {
   return "open";
 }
 
-export function ciVerdict(rollup: unknown): string {
+function ciVerdict(rollup: unknown): string {
   const checks = asArray(rollup).map(asObject);
   if (checks.length === 0) return "";
   const states = checks.map((check) => stringValue(check.conclusion, stringValue(check.state)).toUpperCase());
@@ -112,21 +112,21 @@ export function ciVerdict(rollup: unknown): string {
   return "passing";
 }
 
-export function splitSeriesMatch(branch: string): RegExpMatchArray | null {
+function splitSeriesMatch(branch: string): RegExpMatchArray | null {
   return branch.match(/^codex\/split-(\d{2})-(.+)$/);
 }
 
-export function isLocalBranchPrRecord(record: JsonObject): boolean {
+function isLocalBranchPrRecord(record: JsonObject): boolean {
   const branch = stringValue(record.branch);
   return Boolean(splitSeriesMatch(branch)) || stringValue(asObject(record.sourcePlan).source) === "local_branch_discovery";
 }
 
-export function splitSeriesOrdinal(branch: string): number {
+function splitSeriesOrdinal(branch: string): number {
   const match = splitSeriesMatch(branch);
   return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
 }
 
-export function humanizeBranchSlug(slug: string): string {
+function humanizeBranchSlug(slug: string): string {
   return slug
     .split("-")
     .filter(Boolean)
@@ -134,14 +134,14 @@ export function humanizeBranchSlug(slug: string): string {
     .join(" ");
 }
 
-export function splitSeriesTitle(branch: string, total: number): string {
+function splitSeriesTitle(branch: string, total: number): string {
   const match = splitSeriesMatch(branch);
   if (!match) return branch;
   const ordinal = Number(match[1]);
   return `${ordinal}/${total}: ${humanizeBranchSlug(match[2] ?? "")}`;
 }
 
-export function splitSeriesSort(left: JsonObject, right: JsonObject): number {
+function splitSeriesSort(left: JsonObject, right: JsonObject): number {
   const leftBranch = stringValue(left.branch);
   const rightBranch = stringValue(right.branch);
   const leftOrdinal = splitSeriesOrdinal(leftBranch);
@@ -150,7 +150,7 @@ export function splitSeriesSort(left: JsonObject, right: JsonObject): number {
   return leftBranch.localeCompare(rightBranch);
 }
 
-export function branchWorktreePaths(repoRoot: string, runGitQuiet: (repoRoot: string, args: string[]) => CliResult = quietGit): Map<string, string> {
+function branchWorktreePaths(repoRoot: string, runGitQuiet: (repoRoot: string, args: string[]) => CliResult = quietGit): Map<string, string> {
   const result = runGitQuiet(repoRoot, ["worktree", "list", "--porcelain"]);
   const paths = new Map<string, string>();
   if (result.exitCode !== 0) return paths;
@@ -165,11 +165,11 @@ export function branchWorktreePaths(repoRoot: string, runGitQuiet: (repoRoot: st
   return paths;
 }
 
-export function branchExists(repoRoot: string, branch: string, runGitQuiet: (repoRoot: string, args: string[]) => CliResult = quietGit): boolean {
+function branchExists(repoRoot: string, branch: string, runGitQuiet: (repoRoot: string, args: string[]) => CliResult = quietGit): boolean {
   return Boolean(branch) && runGitQuiet(repoRoot, ["rev-parse", "--verify", branch]).exitCode === 0;
 }
 
-export function localBranchDiffBase(repoRoot: string, baseRef: string, branch: string, runGitQuiet: (repoRoot: string, args: string[]) => CliResult = quietGit): string {
+function localBranchDiffBase(repoRoot: string, baseRef: string, branch: string, runGitQuiet: (repoRoot: string, args: string[]) => CliResult = quietGit): string {
   const mergeBase = runGitQuiet(repoRoot, ["merge-base", baseRef, branch]).stdout.trim();
   return mergeBase || baseRef;
 }

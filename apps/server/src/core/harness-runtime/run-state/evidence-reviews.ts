@@ -38,7 +38,7 @@ import { Data, Effect, Schema } from "effect"
 /** `approving`: an approval claimed the request and is publishing its rows (no other decision can win). */
 export const EvidenceReviewStatus = Schema.Literals(["open", "approving", "approved", "rejected"])
 export type EvidenceReviewStatus = typeof EvidenceReviewStatus.Type
-export const EVIDENCE_REVIEW_STATUSES: readonly EvidenceReviewStatus[] = ["open", "approving", "approved", "rejected"];
+const EVIDENCE_REVIEW_STATUSES: readonly EvidenceReviewStatus[] = ["open", "approving", "approved", "rejected"];
 /**
  * An `approving` claim older than this is a crashed publication (its rows may already be live). Only an
  * approval at its revision may take it over, to finish publishing and finalize; a rejection never can.
@@ -46,13 +46,13 @@ export const EVIDENCE_REVIEW_STATUSES: readonly EvidenceReviewStatus[] = ["open"
 export const APPROVING_CLAIM_STALE_MS = 10 * 60_000;
 
 /** The site and digest the gate run against `base_rev` observed for the construct. */
-export const EvidenceReviewBaseSite = Schema.Struct({
+const EvidenceReviewBaseSite = Schema.Struct({
   base_rev: Schema.mutableKey(Schema.String),
   site_file: Schema.mutableKey(Schema.String),
   site_lines: Schema.mutableKey(Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number]))),
   group_digest: Schema.mutableKey(Schema.String)
 })
-export type EvidenceReviewBaseSite = typeof EvidenceReviewBaseSite.Type
+type EvidenceReviewBaseSite = typeof EvidenceReviewBaseSite.Type
 
 export const EvidenceReviewRequestInput = Schema.Struct({
   gameId: Schema.mutableKey(Schema.String),
@@ -134,7 +134,7 @@ function parseObject(text: unknown): Record<string, unknown> {
 }
 
 /** Stable request id: the dedupe key (canonical unit) hashed, so a lost reply can be retried with the same id. */
-export function evidenceReviewId(gameId: string, unit: string, symbol: string, groupDigest: string): string {
+function evidenceReviewId(gameId: string, unit: string, symbol: string, groupDigest: string): string {
   return `er-${createHash("sha256").update(JSON.stringify([gameId, canonicalUnit(gameId, unit), symbol, groupDigest])).digest("hex").slice(0, 20)}`;
 }
 
@@ -322,9 +322,9 @@ export function approvalsForRequest(request: EvidenceReviewRequest, params: { ap
 }
 
 /** The request names no callee, so no approval row can bind one. */
-export class EvidenceReviewApprovalError extends Data.TaggedError("EvidenceReviewApprovalError")<{ readonly message: string }> {}
+class EvidenceReviewApprovalError extends Data.TaggedError("EvidenceReviewApprovalError")<{ readonly message: string }> {}
 
-export const approvalsForRequestEffect = (
+const approvalsForRequestEffect = (
   request: EvidenceReviewRequest,
   params: { approvedBy: string; note: string; at: string },
 ): Effect.Effect<SiteBoundApproval[], EvidenceReviewApprovalError> => {
@@ -374,7 +374,7 @@ export function requeueReviewedTarget(
   return runSync(requeueReviewedTargetEffect(store, params));
 }
 
-export const requeueReviewedTargetEffect = (
+const requeueReviewedTargetEffect = (
   store: StateStore,
   params: { gameId: string; unit: string; symbol: string; requeueAllowed: boolean },
 ): Effect.Effect<EvidenceReviewRequeue, EpochStateError | JobStateError | Rejected> =>

@@ -4,7 +4,7 @@ import { Data, Effect } from "effect";
 import { runSync } from "@server/core/shared/run";
 
 /** A required kernel context input failed to load. */
-export class KernelContextLoadError extends Data.TaggedError("KernelContextLoadError")<{ readonly message: string }> {}
+class KernelContextLoadError extends Data.TaggedError("KernelContextLoadError")<{ readonly message: string }> {}
 
 export const ROOT_CONTEXT_LOADER_KIND = "melee-session-context";
 
@@ -55,7 +55,7 @@ function loadedInputRef(input: LoadedMap[number]): string {
   return String(ref);
 }
 
-export const renderLoadedKernelContextEffect = (loaded: LoadedMap, _ctx: SpawnContext) => Effect.gen(function* () {
+const renderLoadedKernelContextEffect = (loaded: LoadedMap, _ctx: SpawnContext) => Effect.gen(function* () {
   const errors = loaded
     .filter((input) => input.status === "error")
     .map(

@@ -301,7 +301,7 @@ export function landedCertificates(store: StateStore, gameId: string, target?: {
  * reverted, does not count. Selection judges against this; only the budget
  * ledger uses the stored high-water mark (`certifiedBaseline`).
  */
-export function landedCertifiedScore(store: StateStore, target: CertificationTarget): number | null {
+function landedCertifiedScore(store: StateStore, target: CertificationTarget): number | null {
   if (!target.unit || !target.symbol) return null;
   let best: number | null = null;
   for (const landed of landedCertificates(store, target.gameId, target)) {
@@ -507,7 +507,7 @@ export function latestEnforcedSteeringVerdict(store: StateStore, target: Certifi
  * own source at `integrated_rev` is the version the immutable claim base was
  * gated against (written by the worker integration around the clean apply).
  */
-export const STEERING_CONTENT_FRESHNESS_KEY = "steering_content_freshness";
+const STEERING_CONTENT_FRESHNESS_KEY = "steering_content_freshness";
 
 /** What a landed-content proof must bind: the landing's own records. */
 export const LandedContentExpectation = Schema.Struct({

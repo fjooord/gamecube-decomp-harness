@@ -2,7 +2,7 @@ import type { RunRecord } from "@server/core/shared/types";
 import type { ClaimedTarget } from "@server/core/harness-runtime/run-state";
 import type { WorkerFirstDiff } from "./change-validation.js";
 
-export function enabledCapabilities(packet: Record<string, unknown>): string[] {
+function enabledCapabilities(packet: Record<string, unknown>): string[] {
   const raw = packet.enabled_capabilities;
   if (!Array.isArray(raw)) return [];
   return raw.map((value) => String(value));

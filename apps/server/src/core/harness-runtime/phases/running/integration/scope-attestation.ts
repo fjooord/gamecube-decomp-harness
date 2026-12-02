@@ -62,7 +62,7 @@ type CommandRunner = typeof runCommand;
 const ZERO_BLOB = /^0{40}$/;
 const UNUSED_VERDICTS: readonly string[] = ["dead_unused", "unused_unverified"];
 
-export function sha256Text(text: string): string {
+function sha256Text(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 

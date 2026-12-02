@@ -4,7 +4,7 @@ import { fromSync, runSync } from "@server/core/shared/run";
 import { Data, Effect } from "effect";
 
 /** Sync publication was refused: the harness, run head or save point disagrees with the Sync, or a replay conflicts. */
-export class HarnessSyncPublicationError extends Data.TaggedError("HarnessSyncPublicationError")<{ readonly message: string }> {}
+class HarnessSyncPublicationError extends Data.TaggedError("HarnessSyncPublicationError")<{ readonly message: string }> {}
 
 const publicationError = (message: string) => new HarnessSyncPublicationError({ message });
 
@@ -21,7 +21,7 @@ export function publishHarnessEpochSync(store: StateStore, input: PublishHarness
  * One transaction: BEGIN IMMEDIATE (it writes), or the caller's open
  * transaction, where `db.transaction` opened a deferred one.
  */
-export const publishHarnessEpochSyncEffect = (store: StateStore, input: PublishHarnessEpochSyncInput) =>
+const publishHarnessEpochSyncEffect = (store: StateStore, input: PublishHarnessEpochSyncInput) =>
   immediateTransactionEffect(store.db, Effect.gen(function* () {
     const current = yield* getHarnessStateEffect(store.db, input.gameId);
     if (!current) return yield* publicationError(`Harness missing for ${input.gameId}`);

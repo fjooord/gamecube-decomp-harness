@@ -104,7 +104,7 @@ export const searchChunks = sqliteTable(
   ],
 );
 
-export const workerGraphUpdates = sqliteTable("worker_graph_updates", {
+const workerGraphUpdates = sqliteTable("worker_graph_updates", {
   id: text("id").primaryKey(),
   runId: text("run_id").notNull(),
   claimId: text("claim_id").notNull(),
@@ -118,7 +118,7 @@ export const workerGraphUpdates = sqliteTable("worker_graph_updates", {
   createdAt: text("created_at").notNull(),
 });
 
-export const mergedPrUpdates = sqliteTable("merged_pr_updates", {
+const mergedPrUpdates = sqliteTable("merged_pr_updates", {
   id: text("id").primaryKey(),
   pr: integer("pr").notNull(),
   mergedAt: text("merged_at"),
@@ -140,12 +140,12 @@ export const knowledgeGraphSchema = {
   workerGraphUpdates,
 };
 
-export type KnowledgeSourceRow = typeof knowledgeSources.$inferSelect;
-export type KnowledgeToolRow = typeof knowledgeTools.$inferSelect;
-export type ResourceVersionRow = typeof resourceVersions.$inferSelect;
-export type GraphEntityRow = typeof graphEntities.$inferSelect;
-export type GraphFactRow = typeof graphFacts.$inferSelect;
-export type GraphEdgeRow = typeof graphEdges.$inferSelect;
-export type SearchChunkRow = typeof searchChunks.$inferSelect;
-export type WorkerGraphUpdateRow = typeof workerGraphUpdates.$inferSelect;
-export type MergedPrUpdateRow = typeof mergedPrUpdates.$inferSelect;
+type KnowledgeSourceRow = typeof knowledgeSources.$inferSelect;
+type KnowledgeToolRow = typeof knowledgeTools.$inferSelect;
+type ResourceVersionRow = typeof resourceVersions.$inferSelect;
+type GraphEntityRow = typeof graphEntities.$inferSelect;
+type GraphFactRow = typeof graphFacts.$inferSelect;
+type GraphEdgeRow = typeof graphEdges.$inferSelect;
+type SearchChunkRow = typeof searchChunks.$inferSelect;
+type WorkerGraphUpdateRow = typeof workerGraphUpdates.$inferSelect;
+type MergedPrUpdateRow = typeof mergedPrUpdates.$inferSelect;

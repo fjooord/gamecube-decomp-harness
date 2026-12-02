@@ -50,10 +50,10 @@ function ninjaLock(repoRoot: string): Semaphore.Semaphore {
   return lock;
 }
 
-export const withNinjaLockEffect = <A, E, R>(repoRoot: string, work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+const withNinjaLockEffect = <A, E, R>(repoRoot: string, work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   ninjaLock(repoRoot).withPermits(1)(work);
 
-export function withNinjaLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
+function withNinjaLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
   return runPromise(withNinjaLockEffect(repoRoot, fromPromise(fn)));
 }
 
@@ -162,7 +162,7 @@ export interface ObjdiffUnitPresenceOptions {
   layout?: GameBuildLayout;
 }
 
-export const objdiffUnitPresenceEffect = (opts: ObjdiffUnitPresenceOptions): Effect.Effect<ObjdiffUnitPresence> =>
+const objdiffUnitPresenceEffect = (opts: ObjdiffUnitPresenceOptions): Effect.Effect<ObjdiffUnitPresence> =>
   tryCatch(
     readJsonFile(resolve(opts.repoRoot, "objdiff.json")).pipe(Effect.map((value): ObjdiffUnitPresence => {
       const config = asRecord(value);

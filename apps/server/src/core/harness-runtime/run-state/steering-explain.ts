@@ -27,8 +27,8 @@ import { Schema } from "effect"
  */
 export const SteeringExplainJobStatus = Schema.Literals(["queued", "running", "done", "failed"])
 export type SteeringExplainJobStatus = typeof SteeringExplainJobStatus.Type
-export const SteeringExplainSource = Schema.Literals(["observation", "sweep"])
-export type SteeringExplainSource = typeof SteeringExplainSource.Type
+const SteeringExplainSource = Schema.Literals(["observation", "sweep"])
+type SteeringExplainSource = typeof SteeringExplainSource.Type
 export const SteeringExplainLabel = Schema.Literals(["gate", "ablation"])
 export type SteeringExplainLabel = typeof SteeringExplainLabel.Type
 
@@ -143,7 +143,7 @@ export function queueSteeringExplainJob(store: StateStore, input: SteeringExplai
 }
 
 /** `{unavailable}` a failed gate job leaves on its observation: a stuck job is never an absent delta. */
-export function explainJobFailedDelta(error: string): Record<string, unknown> {
+function explainJobFailedDelta(error: string): Record<string, unknown> {
   return { unavailable: `explain job failed: ${error.slice(0, 300)}` };
 }
 
@@ -368,7 +368,7 @@ export function liveSweepExplainJob(
 }
 
 /** The delta is one measured change: `changes` has exactly one entry and nothing is unavailable. */
-export function isSingleChangeDelta(delta: Record<string, unknown> | null): boolean {
+function isSingleChangeDelta(delta: Record<string, unknown> | null): boolean {
   if (!delta || delta.unavailable !== undefined || !Array.isArray(delta.changes) || delta.changes.length !== 1) return false;
   if (delta.changes_truncated === true) return false;
   // `change_counts` (compare_sources) counts every change, also those the listed `changes` dropped.

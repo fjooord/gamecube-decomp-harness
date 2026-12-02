@@ -7,7 +7,7 @@ import { Data, Effect, Schema } from "effect"
 /** Orchestrator/agent scratch written inside the target checkout; never part of the product branch. */
 export const ORCHESTRATOR_SCRATCH_EXCLUDES = ["active_session", ".pi-sessions"] as const;
 
-export const COMMIT_EXCLUDES = [
+const COMMIT_EXCLUDES = [
   "decomp-orchestrator",
   ".decomp-orchestrator-state",
   ...ORCHESTRATOR_SCRATCH_EXCLUDES,
@@ -45,7 +45,7 @@ export function boundaryCommitExcludes(repoRoot: string, stateDir: string): stri
 }
 
 /** A boundary git step exited nonzero, or HEAD resolved to nothing. */
-export class BoundaryCommitError extends Data.TaggedError("BoundaryCommitError")<{ readonly message: string }> {}
+class BoundaryCommitError extends Data.TaggedError("BoundaryCommitError")<{ readonly message: string }> {}
 
 const checkedGit = (
   runGit: BoundaryGitRunner,
@@ -62,7 +62,7 @@ const checkedGit = (
   return result;
 });
 
-export const boundaryDirtyPathsEffect = (
+const boundaryDirtyPathsEffect = (
   runGit: BoundaryGitRunner,
   repoRoot: string,
   stateDir: string,
@@ -105,7 +105,7 @@ export async function commitBoundaryWorktree(input: CommitBoundaryWorktreeInput)
   return runPromise(commitBoundaryWorktreeEffect(input));
 }
 
-export const commitBoundaryWorktreeEffect = (input: CommitBoundaryWorktreeInput) => Effect.gen(function* () {
+const commitBoundaryWorktreeEffect = (input: CommitBoundaryWorktreeInput) => Effect.gen(function* () {
   const revalidate = fromSync(() => input.revalidateLease?.());
   const dirtyPathsBefore = yield* boundaryDirtyPathsEffect(input.runGit, input.repoRoot, input.stateDir);
   if (dirtyPathsBefore.length > 0) {

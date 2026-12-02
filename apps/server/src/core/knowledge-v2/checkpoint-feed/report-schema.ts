@@ -18,10 +18,10 @@ export const PERCENT_METRICS = [
   "complete_code_percent",
   "complete_data_percent",
 ] as const;
-export type PercentMetric = (typeof PERCENT_METRICS)[number];
+type PercentMetric = (typeof PERCENT_METRICS)[number];
 
-export const BYTE_METRICS = ["matched_code", "matched_data", "size"] as const;
-export type ByteMetric = (typeof BYTE_METRICS)[number];
+const BYTE_METRICS = ["matched_code", "matched_data", "size"] as const;
+type ByteMetric = (typeof BYTE_METRICS)[number];
 
 // ReportMetrics stays a TypeScript type: it uses the generic type `Partial<Record<PercentMetric, number>>`.
 /** One side (`from` or `to`) of a row, with only the fields it carried. */

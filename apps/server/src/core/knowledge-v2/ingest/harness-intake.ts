@@ -29,7 +29,7 @@ import { Data, Effect, Result, Schema } from "effect"
 
 export const KNOWLEDGE_INTAKE_SYNC_LANES = ["reconcile", "prs", "discord", "attempts"] as const;
 
-export type KnowledgeIntakeLane = (typeof KNOWLEDGE_INTAKE_SYNC_LANES)[number];
+type KnowledgeIntakeLane = (typeof KNOWLEDGE_INTAKE_SYNC_LANES)[number];
 
 export interface RunKnowledgeIntakeInput {
   orchestratorDbPath?: string;
@@ -51,7 +51,7 @@ export interface RunKnowledgeIntakeInput {
 }
 
 // KnowledgeIntakeIngestResult stays a TypeScript type: it uses the imported type ReconcileResult.
-export interface KnowledgeIntakeIngestResult {
+interface KnowledgeIntakeIngestResult {
   reconcile?: ReconcileResult;
   reanchor?: ReanchorSummary;
   prs?: ImportPrsResult;
@@ -96,7 +96,7 @@ const ProcessResult = Schema.Struct({
 type ProcessResult = typeof ProcessResult.Type
 
 /** Knowledge intake was refused: bad lanes, a missing report, a stale checkout, or a failed git or fetch step. */
-export class KnowledgeIntakeError extends Data.TaggedError("KnowledgeIntakeError")<{ readonly message: string }> {}
+class KnowledgeIntakeError extends Data.TaggedError("KnowledgeIntakeError")<{ readonly message: string }> {}
 
 const intakeError = (message: string) => new KnowledgeIntakeError({ message });
 
@@ -319,7 +319,7 @@ export function runKnowledgeIntake(
   return runPromise(runKnowledgeIntakeEffect(input, dependencyOverrides));
 }
 
-export const runKnowledgeIntakeEffect = (
+const runKnowledgeIntakeEffect = (
   input: RunKnowledgeIntakeInput,
   dependencyOverrides: Partial<KnowledgeIntakeDependencies> = {},
 ): Effect.Effect<KnowledgeIntakeResult, KnowledgeIntakeError | Rejected> => Effect.gen(function* () {

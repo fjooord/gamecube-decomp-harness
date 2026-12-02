@@ -34,12 +34,12 @@ export const RunningProcessCommandBody = Schema.Struct({
 })
 export type RunningProcessCommandBody = typeof RunningProcessCommandBody.Type
 
-export const RunningProcessGameDefaults = Schema.Struct({
+const RunningProcessGameDefaults = Schema.Struct({
   dashboard: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ agentTimeoutSeconds: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)) }))),
   processName: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
   gameId: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type RunningProcessGameDefaults = typeof RunningProcessGameDefaults.Type
+type RunningProcessGameDefaults = typeof RunningProcessGameDefaults.Type
 
 // RunningProcessCommandInput stays a TypeScript type: it uses the imported type RunInputs.
 export interface RunningProcessCommandInput {
@@ -101,7 +101,7 @@ type RunningProcessPolicyField = keyof typeof POLICY_FIELDS;
  * (processName), and deployment paths (usePathOverrides, repoRoot, stateDir,
  * graphDbPath).
  */
-export const RUNNING_PROCESS_OPERATIONAL_FIELDS = [
+const RUNNING_PROCESS_OPERATIONAL_FIELDS = [
   "commandId",
   "confirmed",
   "graphDbPath",

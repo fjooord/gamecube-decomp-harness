@@ -47,10 +47,10 @@ export function mergedPullRequestNumbers(logText: string): number[] {
 }
 
 /** `parseBaseRef` as an Effect (pure; it never fails). */
-export const parseBaseRefEffect = (baseRef: string) => Effect.sync(() => parseBaseRef(baseRef));
+const parseBaseRefEffect = (baseRef: string) => Effect.sync(() => parseBaseRef(baseRef));
 
 /** `mergedPullRequestNumbers` as an Effect (pure; it never fails). */
-export const mergedPullRequestNumbersEffect = (logText: string) => Effect.sync(() => mergedPullRequestNumbers(logText));
+const mergedPullRequestNumbersEffect = (logText: string) => Effect.sync(() => mergedPullRequestNumbers(logText));
 
 /**
  * Fetches the configured upstream and identifies its complete change set.

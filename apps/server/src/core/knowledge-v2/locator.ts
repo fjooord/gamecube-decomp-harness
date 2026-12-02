@@ -63,14 +63,14 @@ const CODE_PATTERN = new RegExp(
 );
 
 /** A locator string does not parse, or parses to another kind than expected. */
-export class LocatorParseError extends Data.TaggedError("LocatorParseError")<{
+class LocatorParseError extends Data.TaggedError("LocatorParseError")<{
 	readonly message: string;
 	readonly locator: string;
 	readonly expectedKind?: LocatorKind | undefined;
 }> {}
 
 /** A locator value has a field that cannot be written into a locator string. */
-export class LocatorFormatError extends Data.TaggedError("LocatorFormatError")<{ readonly message: string }> {}
+class LocatorFormatError extends Data.TaggedError("LocatorFormatError")<{ readonly message: string }> {}
 
 const locatorParseError = (locator: string, expectedKind?: LocatorKind) =>
 	new LocatorParseError({
@@ -136,7 +136,7 @@ function matchLocator(locator: string): Locator | undefined {
 	return undefined;
 }
 
-export const parseLocatorEffect = (locator: string, expectedKind?: LocatorKind): Effect.Effect<Locator, LocatorParseError> =>
+const parseLocatorEffect = (locator: string, expectedKind?: LocatorKind): Effect.Effect<Locator, LocatorParseError> =>
 	Effect.suspend(() => {
 		const parsed = matchLocator(locator);
 		if (parsed === undefined || (expectedKind !== undefined && parsed.kind !== expectedKind)) {
@@ -149,7 +149,7 @@ export function parseLocator(locator: string, expectedKind?: LocatorKind): Locat
 	return runSync(parseLocatorEffect(locator, expectedKind));
 }
 
-export const formatLocatorEffect = (locator: Locator): Effect.Effect<string, LocatorFormatError> =>
+const formatLocatorEffect = (locator: Locator): Effect.Effect<string, LocatorFormatError> =>
 	Effect.gen(function* () {
 		switch (locator.kind) {
 			case "discord":

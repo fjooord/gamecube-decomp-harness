@@ -21,7 +21,7 @@ import { fromPromise, fromSync, runPromise, tryCatch, type Rejected } from "@ser
 import { Data, Effect, Schema } from "effect"
 
 /** A draft PR publication step failed; the publish records it as a `failed` result. */
-export class HarnessDraftPrError extends Data.TaggedError("HarnessDraftPrError")<{ readonly message: string }> {}
+class HarnessDraftPrError extends Data.TaggedError("HarnessDraftPrError")<{ readonly message: string }> {}
 
 const draftPrError = (message: string) => new HarnessDraftPrError({ message });
 
@@ -90,7 +90,7 @@ export interface HarnessDraftPrPublishDeps {
 
 // HarnessDraftPrScopeCheck stays a TypeScript type: it uses the imported type PrScopeSummary.
 /** The PR scope check bound to the exact SHA it covered (and that was, or would have been, pushed). */
-export interface HarnessDraftPrScopeCheck extends PrScopeSummary {
+interface HarnessDraftPrScopeCheck extends PrScopeSummary {
   mode: OrderingMode;
   headSha: string;
   unusedChecksPath: string | null;
@@ -466,7 +466,7 @@ export async function publishHarnessDraftPr(
 }
 
 /** Publishes the draft PR; any failure is recorded and returned as a `failed` result. */
-export const publishHarnessDraftPrEffect = (
+const publishHarnessDraftPrEffect = (
   input: HarnessDraftPrPublishInput,
   deps: HarnessDraftPrPublishDeps = {},
 ): Effect.Effect<HarnessDraftPrPublishResult, Rejected> => {

@@ -11,19 +11,19 @@ export class PolicyMergeError extends Data.TaggedError("PolicyMergeError")<{ rea
 
 const policyMergeError = (message: string) => new PolicyMergeError({ message });
 
-export const PolicyMergeSide = Schema.Literals(["ours", "upstream"])
-export type PolicyMergeSide = typeof PolicyMergeSide.Type
+const PolicyMergeSide = Schema.Literals(["ours", "upstream"])
+type PolicyMergeSide = typeof PolicyMergeSide.Type
 
-export const PolicyMergeScoreMode = Schema.Literals(["reports", "upstream-diff-fallback"])
-export type PolicyMergeScoreMode = typeof PolicyMergeScoreMode.Type
+const PolicyMergeScoreMode = Schema.Literals(["reports", "upstream-diff-fallback"])
+type PolicyMergeScoreMode = typeof PolicyMergeScoreMode.Type
 
 // FunctionScoreMap stays a TypeScript type: it uses the generic type `Readonly<Record<string, number | null | undefined>>`.
 export type FunctionScoreMap = Readonly<Record<string, number | null | undefined>>;
 
-export const FunctionMergeReason = Schema.Literals(["unchanged", "parents_identical", "upstream_exact", "ours_exact", "upstream_higher_score", "ours_higher_score", "score_tie_upstream", "score_missing", "upstream_report_fallback_upstream_changed", "upstream_report_fallback_keep_ours"])
-export type FunctionMergeReason = typeof FunctionMergeReason.Type
+const FunctionMergeReason = Schema.Literals(["unchanged", "parents_identical", "upstream_exact", "ours_exact", "upstream_higher_score", "ours_higher_score", "score_tie_upstream", "score_missing", "upstream_report_fallback_upstream_changed", "upstream_report_fallback_keep_ours"])
+type FunctionMergeReason = typeof FunctionMergeReason.Type
 
-export const FunctionMergeDecision = Schema.Struct({
+const FunctionMergeDecision = Schema.Struct({
   functionName: Schema.mutableKey(Schema.String),
   /** The side written to the result. A whole-file fallback can override policySide. */
   side: Schema.mutableKey(PolicyMergeSide),
@@ -37,9 +37,9 @@ export const FunctionMergeDecision = Schema.Struct({
   upstreamScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   upstreamReportFallback: Schema.mutableKey(Schema.Boolean)
 })
-export type FunctionMergeDecision = typeof FunctionMergeDecision.Type
+type FunctionMergeDecision = typeof FunctionMergeDecision.Type
 
-export const PolicyMergeFallback = Schema.Struct({
+const PolicyMergeFallback = Schema.Struct({
   side: Schema.mutableKey(PolicyMergeSide),
   reason: Schema.mutableKey(Schema.Literals(["function_alignment", "context_ownership", "c_parse", "missing_scores", "no_functions", "majority_fallback_upstream_protected", "majority_fallback_ours_protected", "majority_fallback_conflicting_protected"])),
   detail: Schema.mutableKey(Schema.String),
@@ -47,7 +47,7 @@ export const PolicyMergeFallback = Schema.Struct({
   unresolvedFunctions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   lostProtectedFunctions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
 })
-export type PolicyMergeFallback = typeof PolicyMergeFallback.Type
+type PolicyMergeFallback = typeof PolicyMergeFallback.Type
 
 // PolicyMergeInput stays a TypeScript type: it uses FunctionScoreMap, which stays a TypeScript type.
 export interface PolicyMergeInput {
@@ -77,12 +77,12 @@ export const PolicyMergeResult = Schema.Struct({
 })
 export type PolicyMergeResult = typeof PolicyMergeResult.Type
 
-export const PolicyMergeGitResult = Schema.Struct({
+const PolicyMergeGitResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   stdout: Schema.mutableKey(Schema.String),
   stderr: Schema.mutableKey(Schema.String)
 })
-export type PolicyMergeGitResult = typeof PolicyMergeGitResult.Type
+type PolicyMergeGitResult = typeof PolicyMergeGitResult.Type
 
 export type PolicyMergeGitRunner = (
   worktreePath: string,
@@ -1128,7 +1128,7 @@ const checkedPolicyGit = (
     return result.stdout.trim();
   });
 
-export async function gitFileText(
+async function gitFileText(
   runGit: PolicyMergeGitRunner,
   worktreePath: string,
   revision: string,
@@ -1144,7 +1144,7 @@ export interface GitFileText {
   error: string | null;
 }
 
-export const gitFileTextEffect = (
+const gitFileTextEffect = (
   runGit: PolicyMergeGitRunner,
   worktreePath: string,
   revision: string,
@@ -1202,7 +1202,7 @@ export function policyMergeFileMessage(entry: Omit<PolicyMergeFileLog, "message"
   return `${entry.path}: ours=[${functions("ours")}] upstream=[${functions("upstream")}] strategy=${entry.result.strategy}${fallback}${fallbackDetail}${lostProtected}${droppedHelpers}${reportFallback}`;
 }
 
-export async function takeUpstreamFileWhole(
+async function takeUpstreamFileWhole(
   runGit: PolicyMergeGitRunner,
   worktreePath: string,
   upstreamRevision: string,
@@ -1244,7 +1244,7 @@ export const takeUpstreamFileWholeEffect = (
  * unmerged for the caller's operator review, and anything else fails so the
  * caller aborts the merge.
  */
-export async function mergeNonCContestedFile(
+async function mergeNonCContestedFile(
   input: ApplyScoreMergePolicyInput,
   path: string,
 ): Promise<{ entry: PolicyMergeFileLog; rewritten: boolean }> {
@@ -1360,7 +1360,7 @@ export async function applyScoreMergePolicy(
 }
 
 /** The worktree's text of a path; a missing file reads as empty. */
-export const worktreeTextEffect = (worktreePath: string, path: string): Effect.Effect<string, Rejected> =>
+const worktreeTextEffect = (worktreePath: string, path: string): Effect.Effect<string, Rejected> =>
   fromPromise(() => readFile(resolve(worktreePath, path), "utf8")).pipe(
     Effect.catch((error) => {
       const cause = error.cause;

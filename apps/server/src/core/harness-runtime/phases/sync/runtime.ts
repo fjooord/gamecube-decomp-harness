@@ -115,7 +115,7 @@ export interface SyncRuntimeDeps {
 }
 
 /** A sync runtime request was refused: bad input, missing game or harness, or a lease it does not own. */
-export class SyncRuntimeError extends Data.TaggedError("SyncRuntimeError")<{ readonly message: string; readonly cause?: unknown }> {}
+class SyncRuntimeError extends Data.TaggedError("SyncRuntimeError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 const runtimeError = (message: string, options?: { cause: unknown }) =>
   new SyncRuntimeError(options ? { message, cause: options.cause } : { message });
@@ -140,7 +140,7 @@ export interface SyncStartDecision {
 }
 
 /** The sync action's projection is disabled; `action.blocked_by` says why. */
-export class SyncActionBlockedError extends Data.TaggedError("SyncActionBlockedError")<{
+class SyncActionBlockedError extends Data.TaggedError("SyncActionBlockedError")<{
   readonly action: SyncActionProjection;
   readonly message: string;
 }> {}
@@ -152,7 +152,7 @@ const syncActionBlocked = (action: SyncActionProjection) =>
   });
 
 /** A sync phase failed and the sync now rests in `sync.status` (normally blocked for recovery). */
-export class SyncWorkflowBlockedError extends Data.TaggedError("SyncWorkflowBlockedError")<{
+class SyncWorkflowBlockedError extends Data.TaggedError("SyncWorkflowBlockedError")<{
   readonly sync: SyncState;
   readonly message: string;
   readonly cause: unknown;

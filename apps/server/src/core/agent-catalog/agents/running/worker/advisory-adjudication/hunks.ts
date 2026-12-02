@@ -6,7 +6,7 @@
 import { normalizeAdvisoryPath } from "@server/core/validation/qa/advisory-fingerprint.js";
 import { Schema } from "effect"
 
-export const DEFAULT_HUNK_CONTEXT = 6;
+const DEFAULT_HUNK_CONTEXT = 6;
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 

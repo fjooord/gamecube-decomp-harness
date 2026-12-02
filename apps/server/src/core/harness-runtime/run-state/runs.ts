@@ -76,10 +76,10 @@ export interface RunTransitionPatch {
   terminalReason?: string | null;
 }
 
-export const RunStatusPreservingEventType = Schema.Literals(["run.configured", "run.desired_workers_changed", "run.configuration_updated"])
-export type RunStatusPreservingEventType = typeof RunStatusPreservingEventType.Type
+const RunStatusPreservingEventType = Schema.Literals(["run.configured", "run.desired_workers_changed", "run.configuration_updated"])
+type RunStatusPreservingEventType = typeof RunStatusPreservingEventType.Type
 
-export const RunDestinationStatusByEvent = Schema.Struct({
+const RunDestinationStatusByEvent = Schema.Struct({
   "run.readied": Schema.mutableKey(Schema.Literal("ready")),
   "run.activated": Schema.mutableKey(Schema.Literal("active")),
   "run.paused": Schema.mutableKey(Schema.Literal("paused")),
@@ -88,17 +88,17 @@ export const RunDestinationStatusByEvent = Schema.Struct({
   "run.cancelled": Schema.mutableKey(Schema.Literal("cancelled")),
   "run.recovered": Schema.mutableKey(Schema.Literal("paused"))
 })
-export type RunDestinationStatusByEvent = typeof RunDestinationStatusByEvent.Type
+type RunDestinationStatusByEvent = typeof RunDestinationStatusByEvent.Type
 
-export const RunRecoveryEventType = Schema.Literal("run.recovered")
-export type RunRecoveryEventType = typeof RunRecoveryEventType.Type
+const RunRecoveryEventType = Schema.Literal("run.recovered")
+type RunRecoveryEventType = typeof RunRecoveryEventType.Type
 // RunStatusTransitionEventType stays a TypeScript type: it uses the generic type `Exclude< keyof RunDestinationStatusByEvent, RunRecoveryEventType >`.
-export type RunStatusTransitionEventType = Exclude<
+type RunStatusTransitionEventType = Exclude<
   keyof RunDestinationStatusByEvent,
   RunRecoveryEventType
 >;
 // RunStateChangingEventType stays a TypeScript type: it uses RunStatusTransitionEventType, which stays a TypeScript type.
-export type RunStateChangingEventType =
+type RunStateChangingEventType =
   | RunStatusTransitionEventType
   | RunRecoveryEventType;
 // RunTransitionEventType stays a TypeScript type: it uses RunStateChangingEventType, which stays a TypeScript type.
@@ -109,7 +109,7 @@ export type RunTransitionEventType =
 export type RunTransitionStatus = Exclude<RunStatus, "draft">;
 
 // RunPausedEventPayload stays a TypeScript type: it uses the imported type RunStatus.
-export type RunPausedEventPayload = {
+type RunPausedEventPayload = {
   from_status: RunStatus;
   to_status: "paused";
   recovery_id?: string;

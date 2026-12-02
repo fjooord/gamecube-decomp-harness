@@ -96,7 +96,7 @@ interface LibrarianBuildOptions extends LibrarianContextOptions {
 }
 
 // LibrarianTouchedSubject stays a TypeScript type: it uses the imported type KnowledgeRecord.
-export type LibrarianTouchedSubject =
+type LibrarianTouchedSubject =
   | {
     order: number;
     kind: "entity";
@@ -140,7 +140,7 @@ export interface LibrarianTaskContext {
 }
 
 // LibrarianSupportingSubject stays a TypeScript type: it uses the imported type BackfillSupportingSubject.
-export type LibrarianSupportingSubject = BackfillSupportingSubject | {
+type LibrarianSupportingSubject = BackfillSupportingSubject | {
   kind: "translation_unit";
   entity_locator: string;
   record: KnowledgeRecord;
@@ -150,8 +150,8 @@ export type LibrarianSupportingSubject = BackfillSupportingSubject | {
 export const LibrarianSlicePayload = Schema.Union([Schema.Struct({ source: Schema.mutableKey(Schema.Literal("discord")), channel_id: Schema.mutableKey(Schema.String), from_id: Schema.mutableKey(Schema.String), to_id: Schema.mutableKey(Schema.String), count: Schema.mutableKey(Schema.Number) }), Schema.Struct({ source: Schema.mutableKey(Schema.Literal("wiki")), pages: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))) })])
 export type LibrarianSlicePayload = typeof LibrarianSlicePayload.Type
 
-export const DISCORD_SLICE_LIMIT = 40;
-export const WIKI_SLICE_LIMIT = 20;
+const DISCORD_SLICE_LIMIT = 40;
+const WIKI_SLICE_LIMIT = 20;
 export const CHECKPOINT_CONFIRMED_SCHEMA = "checkpoint_confirmed_v1";
 /** Struct, field, and global subjects named by a confirmed checkpoint's type facts that join the touched list. */
 export const CHECKPOINT_FACT_SUBJECT_LIMIT = 8;

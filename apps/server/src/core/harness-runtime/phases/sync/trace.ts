@@ -12,8 +12,8 @@ import { Effect, Schema } from "effect"
 
 /** Trace status vocabulary shared with the kernel bridge, restated locally so
  * the sync phase does not import infrastructure. */
-export const SyncTraceStatus = Schema.Literals(["started", "completed", "failed", "skipped"])
-export type SyncTraceStatus = typeof SyncTraceStatus.Type
+const SyncTraceStatus = Schema.Literals(["started", "completed", "failed", "skipped"])
+type SyncTraceStatus = typeof SyncTraceStatus.Type
 
 /**
  * The slice of the dashboard kernel workflow-event input sync needs. Declared
@@ -44,8 +44,8 @@ export type SubmitSyncWorkflowEvent<TPaths> = (
  * event it is derived from: the trace is a projection of the event log, never
  * an independent story, so a milestone with no persisted event is not emitted.
  */
-export const SyncMilestone = Schema.Literals(["activation", "discord_refresh", "ingest", "reconciling", "validated", "publishing", "published", "blocked", "cancelled", "recovered"])
-export type SyncMilestone = typeof SyncMilestone.Type
+const SyncMilestone = Schema.Literals(["activation", "discord_refresh", "ingest", "reconciling", "validated", "publishing", "published", "blocked", "cancelled", "recovered"])
+type SyncMilestone = typeof SyncMilestone.Type
 
 // SyncMilestoneDescriptor stays a TypeScript type: it uses the imported type SyncWorkflowEventType.
 interface SyncMilestoneDescriptor {
@@ -103,11 +103,11 @@ export interface SyncTraceEmitterDeps<TPaths> {
   submitWorkflowEvent?: SubmitSyncWorkflowEvent<TPaths> | undefined;
 }
 
-export const SyncMilestoneOptions = Schema.Struct({
+const SyncMilestoneOptions = Schema.Struct({
   detail: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
 })
-export type SyncMilestoneOptions = typeof SyncMilestoneOptions.Type
+type SyncMilestoneOptions = typeof SyncMilestoneOptions.Type
 
 export type EmitSyncMilestone<TPaths> = (
   paths: TPaths,

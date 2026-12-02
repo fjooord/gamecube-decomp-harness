@@ -15,21 +15,6 @@ export {
   stampSubjectIndexed,
   writeFactWithEvidence,
 } from "./records/index.js";
-export type {
-  DiscordMessageInput,
-  EventInput,
-  EventRefInput,
-  EvidenceInput,
-  FactInput,
-  IndexTaskInput,
-  KnowledgeStoreHandle,
-  PullRequestEntryInput,
-  SubjectRef,
-  SubmissionInput,
-  WikiSectionInput,
-  WorkerRunInput,
-} from "./records/index.js";
-export type { IntegrationDetail } from "./storage/schema.js";
 export * from "./storage/ddl.js";
 export * from "./storage/migrations/index.js";
 export * from "./storage/schema.js";

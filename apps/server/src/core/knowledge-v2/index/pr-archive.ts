@@ -3,11 +3,11 @@ import { resolve } from "node:path";
 import { pastPrsRoot } from "../../knowledge/paths.js";
 import { Schema } from "effect"
 
-export const PrArchiveEntry = Schema.Struct({
+const PrArchiveEntry = Schema.Struct({
   title: Schema.mutableKey(Schema.optional(Schema.String)),
   body: Schema.mutableKey(Schema.optional(Schema.String))
 })
-export type PrArchiveEntry = typeof PrArchiveEntry.Type
+type PrArchiveEntry = typeof PrArchiveEntry.Type
 
 export interface PrArchive {
   getPr(prRef: string): PrArchiveEntry | undefined;

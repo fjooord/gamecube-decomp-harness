@@ -15,22 +15,22 @@ import { fromPromise, reason, type Rejected, runPromise } from "@server/core/sha
  * the normal score rules and only records a warning.
  */
 export const STACK_CHECK_TOOLPACK_PATH = "_impl/gamecube/tools/stack_check.py";
-export const SANDBOX_STACK_CHECK_SCRIPT = `${SANDBOX_TOOLPACK_ROOT}/gamecube-decomp/${STACK_CHECK_TOOLPACK_PATH}`;
-export const STACK_CHECK_TIMEOUT_MS = 120_000;
+const SANDBOX_STACK_CHECK_SCRIPT = `${SANDBOX_TOOLPACK_ROOT}/gamecube-decomp/${STACK_CHECK_TOOLPACK_PATH}`;
+const STACK_CHECK_TIMEOUT_MS = 120_000;
 /** Leave-one-out costs one TU compile per hunk; above this the per-hunk check is skipped. */
 export const STACK_HUNK_CHECK_MAX_HUNKS = 8;
 
 export const StackFunctionClass = Schema.Literals(["identical", "stack_only", "code", "only_a", "only_b"])
 export type StackFunctionClass = typeof StackFunctionClass.Type
 
-export const StackObjectsFunction = Schema.Struct({
+const StackObjectsFunction = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
   class: Schema.mutableKey(StackFunctionClass),
   frame_a: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   frame_b: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   first_diff: Schema.mutableKey(Schema.optional(Schema.NullOr(Schema.Struct({ a: Schema.mutableKey(Schema.optionalKey(Schema.String)), b: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))))
 })
-export type StackObjectsFunction = typeof StackObjectsFunction.Type
+type StackObjectsFunction = typeof StackObjectsFunction.Type
 
 export const StackObjectsReport = Schema.Struct({
   functions: Schema.mutableKey(Schema.mutable(Schema.Array(StackObjectsFunction))),
@@ -91,7 +91,7 @@ function invocationError(result: CommandResult, label: string): string {
   return `stack_check.py ${label} exited ${result.exitCode}${stderr ? `: ${stderr.slice(-400)}` : ""}`;
 }
 
-export function parseStackObjectsReport(stdout: string): StackObjectsReport | null {
+function parseStackObjectsReport(stdout: string): StackObjectsReport | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -130,7 +130,7 @@ export const compareStackObjectsEffect = (
   );
 
 /** `stack_check.py objects A.o B.o --json`. */
-export function compareStackObjects(
+function compareStackObjects(
   runner: StackCheckRunner,
   objectA: string,
   objectB: string,
@@ -204,7 +204,7 @@ export type StackHunkVerdict = typeof StackHunkVerdict.Type
  * leave-one-out over the worktree's diff against the claim base. Each hunk
  * record carries `effect` (`none|stack_only|code|build_break|unaudited`).
  */
-export function stackHunksArgs(params: { baseRevision: string; paths: string[] }): string[] {
+function stackHunksArgs(params: { baseRevision: string; paths: string[] }): string[] {
   // `changed` keeps header hunks to the TUs the attempt touched, inside the
   // validation timeout; the worker's own unit is covered by the objects check.
   return [
@@ -220,7 +220,7 @@ function hunkHeader(row: Record<string, unknown>): string | null {
   return `@@ -${base.start},${base.count} +${head.start},${head.count} @@`;
 }
 
-export function parseStackHunks(stdout: string): StackHunkVerdict[] | null {
+function parseStackHunks(stdout: string): StackHunkVerdict[] | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -256,18 +256,18 @@ export const checkStackHunksEffect = (
     }),
   );
 
-export function checkStackHunks(
+function checkStackHunks(
   runner: StackCheckRunner,
   params: { baseRevision: string; paths: string[] },
 ): Promise<StackCheckOutcome<StackHunkVerdict[]>> {
   return runPromise(checkStackHunksEffect(runner, params));
 }
 
-export function describeHunk(hunk: StackHunkVerdict): string {
+function describeHunk(hunk: StackHunkVerdict): string {
   return [hunk.file || "<unknown file>", hunk.header ?? (hunk.index != null ? `hunk ${hunk.index}` : null)].filter(Boolean).join(" ");
 }
 
-export const STACK_ONLY_PERTURBATION_INSTRUCTION =
+const STACK_ONLY_PERTURBATION_INSTRUCTION =
   "SMS bans edits whose only effect is the stack frame (padding or unused locals, operand swaps like `0 <= x`, alignment tricks, inlines chosen for frame size). Revert this edit. Then fix non-stack mismatches (instructions, registers, branches, relocations, data), or stop: when only the stack frame differs from the target, stop and report frame-only; it is never an exact claim.";
 
 export function stackOnlyPerturbationReason(params: { functions?: string[]; hunks?: StackHunkVerdict[] }): string {

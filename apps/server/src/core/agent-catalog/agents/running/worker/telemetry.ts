@@ -14,8 +14,8 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
-export const WORKER_ACTIVITY_LOG = "activity.jsonl";
-export const WORKER_TOOL_EVENTS_LOG = "tool_events.jsonl";
+const WORKER_ACTIVITY_LOG = "activity.jsonl";
+const WORKER_TOOL_EVENTS_LOG = "tool_events.jsonl";
 
 // WorkerActivityEvent stays a TypeScript type: it mixes an index signature with named keys.
 export interface WorkerActivityEvent {

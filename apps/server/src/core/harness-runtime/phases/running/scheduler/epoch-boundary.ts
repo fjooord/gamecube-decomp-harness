@@ -80,7 +80,7 @@ import { fromPromise, fromSync, reason, runPromise, tryCatch } from "@server/cor
 import { Console, Data, Effect, Schema } from "effect"
 
 /** An epoch boundary step failed: missing harness or source, unsettled work, a bad reconciliation, or a failed git or source step. */
-export class EpochBoundaryError extends Data.TaggedError("EpochBoundaryError")<{ readonly message: string }> {}
+class EpochBoundaryError extends Data.TaggedError("EpochBoundaryError")<{ readonly message: string }> {}
 
 const boundaryError = (message: string) => new EpochBoundaryError({ message });
 
@@ -99,7 +99,7 @@ type RunBoundarySync = (input: { params: EpochBoundaryParams; epochResult: Epoch
 type ProductionRunBoundarySync = typeof runBoundarySyncDefault;
 type CloseSchedulerEpochWithEvidence = typeof closeSchedulerEpochWithEvidence;
 // BoundaryBreakageDeferral stays a TypeScript type: it uses the imported type MasterBreakageGateResult.
-export interface BoundaryBreakageDeferral {
+interface BoundaryBreakageDeferral {
   gameId: string;
   harnessId: string | null;
   gate: MasterBreakageGateResult;
@@ -773,7 +773,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
   return runPromise(runEpochBoundaryEffect(params));
 }
 
-export const runEpochBoundaryEffect = (params: EpochBoundaryParams) => Effect.gen(function* () {
+const runEpochBoundaryEffect = (params: EpochBoundaryParams) => Effect.gen(function* () {
   const {
     store,
     globals,

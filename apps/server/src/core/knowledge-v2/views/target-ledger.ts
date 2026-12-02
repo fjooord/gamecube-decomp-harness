@@ -2,7 +2,7 @@ import type { KnowledgeStoreHandle } from "../records/index.js";
 import type { EventCause, EventKind, EventRefKind, Outcome, WorkerErrorType, Integration, IntegrationDetail } from "../storage/schema.js";
 
 // LedgerWorkerRun stays a TypeScript type: it uses the imported type Outcome.
-export interface LedgerWorkerRun {
+interface LedgerWorkerRun {
   id: string;
   goal: string;
   baseline: Record<string, unknown>;

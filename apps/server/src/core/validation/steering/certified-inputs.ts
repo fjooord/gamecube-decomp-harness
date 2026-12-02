@@ -6,7 +6,7 @@ import { Data, Effect, Schema } from "effect"
 import { fromPromise, fromSync, type Rejected, runPromise, tryCatch } from "@server/core/shared/run";
 
 /** The sandbox generator query failed. */
-export class GeneratorQueryError extends Data.TaggedError("GeneratorQueryError")<{ readonly message: string }> {}
+class GeneratorQueryError extends Data.TaggedError("GeneratorQueryError")<{ readonly message: string }> {}
 
 /**
  * The compile inputs a certificate was measured on, and the landing check
@@ -24,8 +24,8 @@ export class GeneratorQueryError extends Data.TaggedError("GeneratorQueryError")
 export const CERTIFIED_INPUTS_KEY = "certified_inputs";
 
 /** A generated input's generating sources (repo-relative path -> sha256), or why they are unknown. */
-export const GeneratedInput = Schema.Union([Schema.Struct({ generators: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))) }), Schema.Struct({ error: Schema.mutableKey(Schema.String) })])
-export type GeneratedInput = typeof GeneratedInput.Type
+const GeneratedInput = Schema.Union([Schema.Struct({ generators: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))) }), Schema.Struct({ error: Schema.mutableKey(Schema.String) })])
+type GeneratedInput = typeof GeneratedInput.Type
 
 export const CertifiedInputs = Schema.Union([Schema.Struct({
   kind: Schema.mutableKey(Schema.Literal("depfile")),
@@ -53,7 +53,7 @@ function asObject(value: unknown): Record<string, unknown> {
 }
 
 /** The gate's mwcc step output beside its artifact (`<prefix>.json` -> `<prefix>.mwcc.json`). */
-export function steeringMwccPath(artifactPath: string | null | undefined): string | null {
+function steeringMwccPath(artifactPath: string | null | undefined): string | null {
   return artifactPath && artifactPath.endsWith(".json") ? `${artifactPath.slice(0, -".json".length)}.mwcc.json` : null;
 }
 
@@ -87,7 +87,7 @@ export function certifiedInputsFromMwcc(mwcc: unknown, unit: string, game: UnitK
  * (`sandboxGeneratedInputs`); without it they stay unbound (not fresh at
  * integration).
  */
-export const certifiedInputsFromGateEffect = Effect.fn("certifiedInputsFromGate")(function* (
+const certifiedInputsFromGateEffect = Effect.fn("certifiedInputsFromGate")(function* (
   steering: WorkerSteeringResult | null | undefined,
   unit: string,
   game: UnitKeyGame,
@@ -228,7 +228,7 @@ export type CompileInputsFreshness = typeof CompileInputsFreshness.Type
 type CommandRunner = (cwd: string, command: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
 /** Build configuration whose identity decides the compile command (flags, versions, wrappers). */
-export const BUILD_CONFIGURATION_PATHS = ["configure.py", "config", "tools"] as const;
+const BUILD_CONFIGURATION_PATHS = ["configure.py", "config", "tools"] as const;
 
 const HEADER_LIKE = /\.(?:h|hh|hpp|hxx|inc|inl|pch|ipp|tcc)$/i;
 

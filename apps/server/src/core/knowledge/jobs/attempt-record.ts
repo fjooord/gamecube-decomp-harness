@@ -8,7 +8,7 @@ import { runMeleeKernelPiAgent as runPiAgent } from "@server/infrastructure/agen
 import { Data, Effect, Schema } from "effect"
 import { runSync } from "@server/core/shared/run"
 
-export interface AttemptRecordWorkerStateRow extends AttemptWorkerStateRow {
+interface AttemptRecordWorkerStateRow extends AttemptWorkerStateRow {
   run_id: string;
   epoch_id: string;
   epoch_target_id: string;
@@ -41,13 +41,13 @@ const PiSessionTranscriptRow = Schema.Struct({
 })
 type PiSessionTranscriptRow = typeof PiSessionTranscriptRow.Type
 
-export const AttemptRecordTranscript = Schema.Struct({
+const AttemptRecordTranscript = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literal("transcript_span")),
   session_id: Schema.mutableKey(Schema.String),
   path: Schema.mutableKey(Schema.NullOr(Schema.String)),
   exists: Schema.mutableKey(Schema.Boolean)
 })
-export type AttemptRecordTranscript = typeof AttemptRecordTranscript.Type
+type AttemptRecordTranscript = typeof AttemptRecordTranscript.Type
 
 export interface AttemptRecordWorkerCondenseInput {
   worker_state: Record<string, unknown> & AttemptWorkerStateRow;
@@ -73,7 +73,7 @@ function parseSessionIds(value: unknown): string[] {
   }
 }
 
-export function recordAttemptSession(
+function recordAttemptSession(
   store: StateStore,
   globals: GlobalArgs,
   runId: string,
@@ -95,7 +95,7 @@ export function recordAttemptSession(
 }
 
 /** No worker_state row has the requested id. */
-export class WorkerStateNotFound extends Data.TaggedError("WorkerStateNotFound")<{ readonly message: string }> {}
+class WorkerStateNotFound extends Data.TaggedError("WorkerStateNotFound")<{ readonly message: string }> {}
 
 /** The worker state, its checkpoints, its attempt record and its transcript spans, for condensing. */
 const loadWorkerCondenseInputEffect = (

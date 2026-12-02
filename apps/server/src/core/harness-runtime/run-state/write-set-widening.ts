@@ -19,7 +19,7 @@ import { fromPromise, fromSync, type Rejected, runPromise, runSync } from "@serv
 import { Data, Effect, Schema } from "effect"
 
 /** A widening write was refused: its row, decision or claim does not match. */
-export class WriteSetWideningError extends Data.TaggedError("WriteSetWideningError")<{ readonly message: string }> {}
+class WriteSetWideningError extends Data.TaggedError("WriteSetWideningError")<{ readonly message: string }> {}
 
 const wideningError = (message: string) => new WriteSetWideningError({ message });
 
@@ -45,7 +45,7 @@ export type HeaderReadinessResolver = (headerPaths: string[]) => Promise<Map<str
  * `enforce` denies a not-ready/unresolved header; `shadow` approves exactly
  * as before and attaches `wouldDeny` to the decision.
  */
-export interface HeaderReadinessCheck {
+interface HeaderReadinessCheck {
   mode: "shadow" | "enforce";
   verdicts: ReadonlyMap<string, HeaderReadinessVerdict>;
 }
@@ -62,8 +62,8 @@ export interface DecideWideningInput {
   headerDeclaresEvidenceSymbol?: boolean | undefined;
 }
 
-export const WriteSetWideningStatus = Schema.Literals(["requested", "approved", "denied", "routed_cross_module", "validated", "validation_failed", "reverted"])
-export type WriteSetWideningStatus = typeof WriteSetWideningStatus.Type
+const WriteSetWideningStatus = Schema.Literals(["requested", "approved", "denied", "routed_cross_module", "validated", "validation_failed", "reverted"])
+type WriteSetWideningStatus = typeof WriteSetWideningStatus.Type
 
 // WriteSetWideningRecord stays a TypeScript type: it uses WidenableCategory, which stays a TypeScript type.
 export interface WriteSetWideningRecord {
@@ -106,15 +106,15 @@ export const RequestWriteSetWideningInput = Schema.Struct({
 })
 export type RequestWriteSetWideningInput = typeof RequestWriteSetWideningInput.Type
 
-export const RequestWriteSetWideningDeniedPath = Schema.Struct({
+const RequestWriteSetWideningDeniedPath = Schema.Struct({
   path: Schema.mutableKey(Schema.String),
   reason: Schema.mutableKey(Schema.String),
   rung_guidance: Schema.mutableKey(Schema.String)
 })
-export type RequestWriteSetWideningDeniedPath = typeof RequestWriteSetWideningDeniedPath.Type
+type RequestWriteSetWideningDeniedPath = typeof RequestWriteSetWideningDeniedPath.Type
 
 // RequestWriteSetWideningResult stays a TypeScript type: it uses the imported type WriteSetWideningMode.
-export interface RequestWriteSetWideningResult {
+interface RequestWriteSetWideningResult {
   approved_paths: string[];
   denied: RequestWriteSetWideningDeniedPath[];
   write_set_after: string[];
@@ -231,7 +231,7 @@ function hasText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-export function wideningRungGuidance(category: WriteSetCategory, symbol?: string): string {
+function wideningRungGuidance(category: WriteSetCategory, symbol?: string): string {
   if (category === "target-source") {
     return "Rung 1 is the target source and should already be present in the claim write set.";
   }
@@ -560,7 +560,7 @@ export function createWriteSetWidening(store: StateStore, input: CreateWriteSetW
   return runSync(createWriteSetWideningEffect(store, input));
 }
 
-export const createWriteSetWideningEffect = (
+const createWriteSetWideningEffect = (
   store: StateStore,
   input: CreateWriteSetWideningInput,
 ): Effect.Effect<WriteSetWideningRecord, Rejected> =>
@@ -619,7 +619,7 @@ export function recordWriteSetWideningDecision(
   return runSync(recordWriteSetWideningDecisionEffect(store, id, decision));
 }
 
-export const recordWriteSetWideningDecisionEffect = (
+const recordWriteSetWideningDecisionEffect = (
   store: StateStore,
   id: string,
   decision: WideningDecision,
@@ -662,7 +662,7 @@ export function recordWriteSetWideningValidation(
   return runSync(recordWriteSetWideningValidationEffect(store, id, input));
 }
 
-export const recordWriteSetWideningValidationEffect = (
+const recordWriteSetWideningValidationEffect = (
   store: StateStore,
   id: string,
   input: {
@@ -748,7 +748,7 @@ function isReadinessDenial(decision: WideningDecision): boolean {
  * `not_ready` or `unresolved` is denied under `enforce`; under `shadow` the
  * approval stands and carries `wouldDeny`. Anything else is unchanged.
  */
-export function applyHeaderReadiness(
+function applyHeaderReadiness(
   decision: WideningDecision,
   readiness: HeaderReadinessCheck | undefined,
 ): WideningDecision {
@@ -782,7 +782,7 @@ export function executeWriteSetWidening(
   return runSync(executeWriteSetWideningEffect(input));
 }
 
-export const executeWriteSetWideningEffect = (
+const executeWriteSetWideningEffect = (
   input: ExecuteWriteSetWideningRequestInput,
 ): Effect.Effect<ExecuteWriteSetWideningRequestResult, WriteSetWideningError | WorkerStateError | Rejected> =>
   Effect.gen(function* () {
@@ -867,7 +867,7 @@ export const executeWriteSetWideningEffect = (
     return result;
   });
 
-export const executeWriteSetWideningRequest = executeWriteSetWidening;
+const executeWriteSetWideningRequest = executeWriteSetWidening;
 
 export function createRequestWriteSetWideningHandler(
   context: CreateRequestWriteSetWideningHandlerInput,

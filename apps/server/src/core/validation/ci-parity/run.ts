@@ -7,14 +7,14 @@ import { localizeConfigureArgs, parseCiBuildMatrixEffect } from "./workflow.js";
 import { executeBuildTaskEffect, remoteBuildsEnabledEffect } from "../build/execution.js";
 import { Effect, Exit, Schema } from "effect"
 
-export const CiParityStep = Schema.Struct({
+const CiParityStep = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
   command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   exitCode: Schema.mutableKey(Schema.Number),
   durationMs: Schema.mutableKey(Schema.Number),
   outputTail: Schema.mutableKey(Schema.String)
 })
-export type CiParityStep = typeof CiParityStep.Type
+type CiParityStep = typeof CiParityStep.Type
 
 export const CiParityResult = Schema.Struct({
   status: Schema.mutableKey(Schema.Literals(["clean", "failed", "error"])),

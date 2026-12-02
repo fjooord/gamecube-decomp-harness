@@ -2,7 +2,7 @@ import type { JsonObject } from "@server/core/harness-state/events.js";
 import type { StateStore } from "@server/core/orchestrator-state";
 import { Schema } from "effect"
 
-export const JOB_KINDS = [
+const JOB_KINDS = [
   "worker",
   "knowledge_absorption",
   "worker_summary",
@@ -12,7 +12,7 @@ export const JOB_KINDS = [
 ] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
-export const JOB_STATUSES = ["queued", "claimed", "running", "waiting", "succeeded", "failed", "cancelled"] as const;
+const JOB_STATUSES = ["queued", "claimed", "running", "waiting", "succeeded", "failed", "cancelled"] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
 export const JobExecutionClass = Schema.Literals(["local", "sandbox"])
@@ -62,11 +62,11 @@ export interface WorkerExecutor {
   cancel(handle: TaskHandle): Promise<void>;
 }
 
-export interface JobHandlerContext { store: StateStore; token: ClaimToken; }
+interface JobHandlerContext { store: StateStore; token: ClaimToken; }
 export interface JobCompletionContext { store: StateStore; }
-export interface JobPollContext { store: StateStore; }
+interface JobPollContext { store: StateStore; }
 
-export type JobKindExecution =
+type JobKindExecution =
   | { mode: "inline"; handler: (job: JobRecord, ctx: JobHandlerContext) => Promise<JobResult> }
   | { mode: "dispatched"; buildTask: (job: JobRecord, ctx: JobHandlerContext) => TaskSpec | Promise<TaskSpec>; executor: WorkerExecutor };
 

@@ -25,7 +25,7 @@ export interface LibrarianLaneOptions {
 }
 
 /** What the lane loop and its stop function share. */
-export interface LibrarianLaneControl {
+interface LibrarianLaneControl {
   /** True once stop was requested; the loop ends after its current step. */
   readonly stopped: () => boolean;
   readonly signal: AbortSignal;
@@ -34,7 +34,7 @@ export interface LibrarianLaneControl {
 }
 
 /** A lane control that `stop` ends: it aborts the signal and wakes a sleeping loop. */
-export function librarianLaneControl(): LibrarianLaneControl & { stop: () => void } {
+function librarianLaneControl(): LibrarianLaneControl & { stop: () => void } {
   const controller = new AbortController();
   let stopped = false;
   let wakeSleep: (() => void) | null = null;
@@ -67,7 +67,7 @@ export function librarianLaneControl(): LibrarianLaneControl & { stop: () => voi
  * stopped. A failed drain is logged and retried after a long backoff; it never
  * ends the loop.
  */
-export const runLibrarianConsumerLaneEffect = (
+const runLibrarianConsumerLaneEffect = (
   store: KnowledgeStore,
   gameId: string,
   options: LibrarianLaneOptions,
@@ -124,7 +124,7 @@ export const runLibrarianConsumerLaneEffect = (
  * Wait up to `maxWaitMs` for the lane loop to end; close the store when it did,
  * else leave the in-flight pass running and warn.
  */
-export const stopLibrarianConsumerLaneEffect = (
+const stopLibrarianConsumerLaneEffect = (
   store: KnowledgeStore,
   loop: Promise<void>,
   maxWaitMs: number,

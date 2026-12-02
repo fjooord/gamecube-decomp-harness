@@ -8,7 +8,7 @@ import { fromSync, runPromise } from "@server/core/shared/run";
 import { Console, Data, Effect } from "effect";
 
 /** The save-point command was refused: a bad --trigger, no harness, or no report paths. */
-export class SavePointCommandError extends Data.TaggedError("SavePointCommandError")<{ readonly message: string }> {}
+class SavePointCommandError extends Data.TaggedError("SavePointCommandError")<{ readonly message: string }> {}
 
 const SAVE_POINT_TRIGGERS: SavePointTrigger[] = ["manual", "init", "pause", "checkpoint", "qa", "ship", "sync", "fresh", "epoch", "baseline", "epoch_finish", "pr_sync"];
 const parseTrigger = (value: string) =>
@@ -20,7 +20,7 @@ export async function savePoint(globals: GlobalArgs, args: Map<string, string | 
   return runPromise(savePointEffect(globals, args));
 }
 
-export const savePointEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.acquireUseRelease(
+const savePointEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.acquireUseRelease(
   fromSync(() => openState(globals.stateDir)),
   (store) => Effect.gen(function* () {
     if (booleanArg(args, "--list")) {

@@ -20,8 +20,8 @@ export function remoteBuildsEnabled(): boolean {
 }
 
 /** `steering`: one `steering_check.py` call (backfill, sandbox placement) behind the IR-oracle clang probe; see `daytona.ts`. */
-export const BuildTaskKind = Schema.Literals(["report", "ci", "precommit", "autofix", "object", "unit-snapshot", "qa", "command", "report-changes", "format-check", "format-apply", "symbol-check", "steering"])
-export type BuildTaskKind = typeof BuildTaskKind.Type
+const BuildTaskKind = Schema.Literals(["report", "ci", "precommit", "autofix", "object", "unit-snapshot", "qa", "command", "report-changes", "format-check", "format-apply", "symbol-check", "steering"])
+type BuildTaskKind = typeof BuildTaskKind.Type
 export const BuildTask = Schema.Struct({
   kind: Schema.mutableKey(BuildTaskKind),
   input: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))

@@ -31,7 +31,7 @@ export interface EffectiveMode {
  * the config cap (itself never above 0.10). The level alone is not trusted, so
  * a hand-edited config cannot switch enforce on.
  */
-export function enforcementDisqualification(
+function enforcementDisqualification(
   config: AdvisoryAdjudicationConfig,
   model: string = config.model,
 ): ModeDowngradeReason | null {

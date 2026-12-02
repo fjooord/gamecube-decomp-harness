@@ -72,7 +72,7 @@ export const KnowledgeMaintenanceProgressEvent = Schema.Struct({
 })
 export type KnowledgeMaintenanceProgressEvent = typeof KnowledgeMaintenanceProgressEvent.Type
 
-export type KnowledgeMaintenanceProgress = (event: KnowledgeMaintenanceProgressEvent) => void | Promise<void>;
+type KnowledgeMaintenanceProgress = (event: KnowledgeMaintenanceProgressEvent) => void | Promise<void>;
 
 export interface KnowledgeMaintenanceOptions {
   progress?: KnowledgeMaintenanceProgress;
@@ -83,13 +83,13 @@ export interface KnowledgeMaintenanceOptions {
 }
 
 /** A knowledge job's subprocess (graph rebuild, tool runner, tool index build, PR postmortem index) failed or timed out. */
-export class KnowledgeCommandFailed extends Data.TaggedError("KnowledgeCommandFailed")<{ readonly message: string }> {}
+class KnowledgeCommandFailed extends Data.TaggedError("KnowledgeCommandFailed")<{ readonly message: string }> {}
 
 /** A knowledge CLI job was called without an argument it needs. */
-export class KnowledgeArgumentMissing extends Data.TaggedError("KnowledgeArgumentMissing")<{ readonly message: string }> {}
+class KnowledgeArgumentMissing extends Data.TaggedError("KnowledgeArgumentMissing")<{ readonly message: string }> {}
 
 /** `kg-smoke --strict` found a source or tool that is not ready. */
-export class KnowledgeSmokeFailed extends Data.TaggedError("KnowledgeSmokeFailed")<{ readonly message: string }> {}
+class KnowledgeSmokeFailed extends Data.TaggedError("KnowledgeSmokeFailed")<{ readonly message: string }> {}
 
 type CliArgs = Map<string, string | true>;
 
@@ -783,7 +783,7 @@ const toolStatus = (tool: { id: string; commands?: Record<string, string> }, con
  * published. `game` matches the refs' short steering units to the report's
  * module-prefixed ones.
  */
-export function graphVerificationInputs(globals: GlobalArgs, stateStore?: StateStore): { unverifiedMatches?: UnverifiedFunctionRef[]; game?: UnitKeyGame } {
+function graphVerificationInputs(globals: GlobalArgs, stateStore?: StateStore): { unverifiedMatches?: UnverifiedFunctionRef[]; game?: UnitKeyGame } {
   const game = globals.game;
   const steeringGate = game?.matching?.steeringGate;
   if (!game || !steeringGate || !steeringGateActive(steeringGate)) return {};

@@ -8,10 +8,10 @@ import { MAX_CONSECUTIVE_TARGET_INFRA_FAILURES } from "./infrastructure-failure.
 import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
 import { Data, Effect, Result, Schema } from "effect"
 
-export const EpochTargetStatus = Schema.Literals(["admitted", "claimed", "finished"])
-export type EpochTargetStatus = typeof EpochTargetStatus.Type
-export const TargetClaimStatus = Schema.Literals(["active", "closed"])
-export type TargetClaimStatus = typeof TargetClaimStatus.Type
+const EpochTargetStatus = Schema.Literals(["admitted", "claimed", "finished"])
+type EpochTargetStatus = typeof EpochTargetStatus.Type
+const TargetClaimStatus = Schema.Literals(["active", "closed"])
+type TargetClaimStatus = typeof TargetClaimStatus.Type
 export const WorkerLifecycleStatus = Schema.Literals(["running", "exact", "timeout", "error", "cancelled", "finished"])
 export type WorkerLifecycleStatus = typeof WorkerLifecycleStatus.Type
 // WorkerWriteAuthority stays a TypeScript type: it uses the imported type ClaimToken.
@@ -380,7 +380,7 @@ export function claimNextEpochTarget(params: ClaimNextEpochTargetParams): Claime
   return runSync(claimNextEpochTargetEffect(params));
 }
 
-export const claimNextEpochTargetEffect = (params: ClaimNextEpochTargetParams): Effect.Effect<ClaimedTarget | null, WorkerStateError | Rejected> =>
+const claimNextEpochTargetEffect = (params: ClaimNextEpochTargetParams): Effect.Effect<ClaimedTarget | null, WorkerStateError | Rejected> =>
   Effect.gen(function* () {
   if (!Number.isFinite(params.ttlSeconds) || params.ttlSeconds <= 0) {
     return yield* workerStateError("claimNextEpochTarget requires a positive ttlSeconds value");
@@ -710,7 +710,7 @@ export function setClaimWorktreePath(
   runSync(setClaimWorktreePathEffect(store, claimId, workerStateId, worktreePath, authority));
 }
 
-export const setClaimWorktreePathEffect = (
+const setClaimWorktreePathEffect = (
   store: StateStore,
   claimId: string,
   workerStateId: string,
@@ -741,7 +741,7 @@ export function extendClaimTtl(
   return runSync(extendClaimTtlEffect(store, claimId, workerStateId, ttl, authority));
 }
 
-export const extendClaimTtlEffect = (
+const extendClaimTtlEffect = (
   store: StateStore,
   claimId: string,
   workerStateId: string,
@@ -771,7 +771,7 @@ export function appendWorkerSessionId(
   runSync(appendWorkerSessionIdEffect(store, workerStateId, sessionId, authority));
 }
 
-export const appendWorkerSessionIdEffect = (
+const appendWorkerSessionIdEffect = (
   store: StateStore,
   workerStateId: string,
   sessionId: string,
@@ -796,7 +796,7 @@ export function updateWorkerStateBaselineScore(
   runSync(updateWorkerStateBaselineScoreEffect(store, workerStateId, score, authority));
 }
 
-export const updateWorkerStateBaselineScoreEffect = (
+const updateWorkerStateBaselineScoreEffect = (
   store: StateStore,
   workerStateId: string,
   score: number | null,
@@ -942,7 +942,7 @@ export function recordWorkerCheckpoint(store: StateStore, input: WorkerCheckpoin
   return runSync(recordWorkerCheckpointEffect(store, input));
 }
 
-export const recordWorkerCheckpointEffect = (
+const recordWorkerCheckpointEffect = (
   store: StateStore,
   input: WorkerCheckpointInput,
 ): Effect.Effect<WorkerCheckpointRecord, WorkerStateError | Rejected> =>

@@ -84,7 +84,7 @@ const BLOCKING_OUTCOMES = ["conflict", "failed", "needs_rework", "blocked", "res
  * is deselected and the target is re-admitted by the next epoch's admission.
  * `rejected_out_of_scope` is the integration order-and-scope gate's rejection.
  */
-export const WORKER_OUTPUT_REJECTED_DISPOSITIONS = ["operator_rejected", "rejected_out_of_scope"] as const;
+const WORKER_OUTPUT_REJECTED_DISPOSITIONS = ["operator_rejected", "rejected_out_of_scope"] as const;
 export type WorkerOutputRejectedDisposition = typeof WORKER_OUTPUT_REJECTED_DISPOSITIONS[number];
 export const REJECTED_OUT_OF_SCOPE_DISPOSITION: WorkerOutputRejectedDisposition = "rejected_out_of_scope";
 

@@ -34,7 +34,7 @@ export const withBusyRetryEffect = <A, E, R>(operation: Effect.Effect<A, E, R>):
   return attempt(0);
 };
 
-export function withBusyRetry<T>(operation: () => T): T {
+function withBusyRetry<T>(operation: () => T): T {
   return runSync(withBusyRetryEffect(fromSync(operation)));
 }
 

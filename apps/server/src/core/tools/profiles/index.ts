@@ -29,16 +29,8 @@ import {
 import { Schema } from "effect"
 
 export {
-  codeGraphWorkerToolProfile,
-  gatedWorkerToolIds,
-  workerToolIds,
-  type WorkerToolProfileFacts,
   defaultLibrarianToolProfile,
-  defaultPrSplitterToolProfile,
-  defaultQaRepairToolProfile,
-  defaultReconcileToolProfile,
   defaultWorkerToolProfile,
-  steeringGateWorkerToolProfile,
 } from "./defaults.js";
 
 const agentToolPromptMetadata: Record<string, AgentToolPromptMetadata> = {
@@ -47,7 +39,7 @@ const agentToolPromptMetadata: Record<string, AgentToolPromptMetadata> = {
   ...capabilityToolPromptMetadata,
 };
 
-export const defaultAgentToolProfiles: Record<RuntimeAgentRole, string[]> = {
+const defaultAgentToolProfiles: Record<RuntimeAgentRole, string[]> = {
   worker: [...defaultWorkerToolProfile],
   "pr-reviewer": [],
   "pr-splitter": [...defaultPrSplitterToolProfile],

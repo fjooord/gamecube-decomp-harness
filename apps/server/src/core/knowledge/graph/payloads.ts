@@ -6,27 +6,27 @@ export type JsonObject = typeof JsonObject.Type
 export const GraphStatus = Schema.Union([Schema.Literal("accepted"), Schema.Literal("proposal"), Schema.Literal("rejected"), Schema.Literal("stale"), Schema.String])
 export type GraphStatus = typeof GraphStatus.Type
 
-export const KnownGraphEntityType = Schema.Literals(["address_reference", "decomp_standard", "function", "historical_tool_issue", "legacy_function", "mismatch_pattern", "mismatch_pattern_evidence", "object_unit", "pull_request", "source_file"])
-export type KnownGraphEntityType = typeof KnownGraphEntityType.Type
+const KnownGraphEntityType = Schema.Literals(["address_reference", "decomp_standard", "function", "historical_tool_issue", "legacy_function", "mismatch_pattern", "mismatch_pattern_evidence", "object_unit", "pull_request", "source_file"])
+type KnownGraphEntityType = typeof KnownGraphEntityType.Type
 
 export type GraphEntityType = KnownGraphEntityType | `curated_${string}` | (string & {});
 
-export const KnownGraphFactType = Schema.Literals(["call_graph_profile", "decomp_standard", "editability", "file_match_status", "function_status", "ghidra_xref_profile", "historical_function_hint", "historical_tool_issue", "mismatch_pattern", "mismatch_pattern_evidence", "opseq_analog_profile", "past_pr_file_rollup", "past_pr_key_file", "sibling_profile"])
-export type KnownGraphFactType = typeof KnownGraphFactType.Type
+const KnownGraphFactType = Schema.Literals(["call_graph_profile", "decomp_standard", "editability", "file_match_status", "function_status", "ghidra_xref_profile", "historical_function_hint", "historical_tool_issue", "mismatch_pattern", "mismatch_pattern_evidence", "opseq_analog_profile", "past_pr_file_rollup", "past_pr_key_file", "sibling_profile"])
+type KnownGraphFactType = typeof KnownGraphFactType.Type
 
 export type GraphFactType = KnownGraphFactType | `curated_${string}` | (string & {});
 
-export const KnownGraphEdgeType = Schema.Literals(["ANALOGOUS_TO", "CALLS", "COMPILES_TO", "CONTAINS", "EVIDENCED_BY_PR", "FUNCTION_HAS_MISMATCH_PATTERN", "HAS_CURATED_KNOWLEDGE", "HAS_CURATED_PR_LESSON", "HAS_CURATED_WORKER_LESSON", "HAS_DECOMP_STANDARD", "HAS_HISTORICAL_FUNCTION_HINT", "HAS_HISTORICAL_TOOL_LESSON", "HAS_MISMATCH_PATTERN", "HAS_MISMATCH_PATTERN_EVIDENCE", "HAS_RESOURCE_EVIDENCE", "HAS_SOURCE_UPDATE_PROPOSAL", "MENTIONED_IN_HISTORICAL_TOOL_ISSUE", "REFERENCES_DATA", "SIBLING_OF", "TOUCHED_BY_PR"])
-export type KnownGraphEdgeType = typeof KnownGraphEdgeType.Type
+const KnownGraphEdgeType = Schema.Literals(["ANALOGOUS_TO", "CALLS", "COMPILES_TO", "CONTAINS", "EVIDENCED_BY_PR", "FUNCTION_HAS_MISMATCH_PATTERN", "HAS_CURATED_KNOWLEDGE", "HAS_CURATED_PR_LESSON", "HAS_CURATED_WORKER_LESSON", "HAS_DECOMP_STANDARD", "HAS_HISTORICAL_FUNCTION_HINT", "HAS_HISTORICAL_TOOL_LESSON", "HAS_MISMATCH_PATTERN", "HAS_MISMATCH_PATTERN_EVIDENCE", "HAS_RESOURCE_EVIDENCE", "HAS_SOURCE_UPDATE_PROPOSAL", "MENTIONED_IN_HISTORICAL_TOOL_ISSUE", "REFERENCES_DATA", "SIBLING_OF", "TOUCHED_BY_PR"])
+type KnownGraphEdgeType = typeof KnownGraphEdgeType.Type
 
 export type GraphEdgeType = KnownGraphEdgeType | (string & {});
 
-export interface EditabilityPayload extends JsonObject {
+interface EditabilityPayload extends JsonObject {
   mode?: "editable" | "read_only_complete" | "locked" | "blocked" | "unknown";
   reason?: string;
 }
 
-export interface FunctionStatusPayload extends JsonObject {
+interface FunctionStatusPayload extends JsonObject {
   unit?: string;
   sourcePath?: string;
   source_path?: string;
@@ -36,7 +36,7 @@ export interface FunctionStatusPayload extends JsonObject {
   address?: string;
 }
 
-export interface FileMatchStatusPayload extends JsonObject {
+interface FileMatchStatusPayload extends JsonObject {
   source_path?: string;
   units?: string[];
   function_count?: number;
@@ -47,7 +47,7 @@ export interface FileMatchStatusPayload extends JsonObject {
   unmatched_functions?: JsonObject[];
 }
 
-export interface PastPrFileRollupPayload extends JsonObject {
+interface PastPrFileRollupPayload extends JsonObject {
   source_path?: string;
   touching_pr_count?: number;
   touching_prs?: JsonObject[];
@@ -55,7 +55,7 @@ export interface PastPrFileRollupPayload extends JsonObject {
   tactics?: unknown[];
 }
 
-export interface SourceFilePayload extends JsonObject {
+interface SourceFilePayload extends JsonObject {
   source_path?: string;
   units?: string[];
   function_count?: number;
@@ -64,14 +64,14 @@ export interface SourceFilePayload extends JsonObject {
   editability?: EditabilityPayload;
 }
 
-export interface FunctionEntityPayload extends FunctionStatusPayload {}
+interface FunctionEntityPayload extends FunctionStatusPayload {}
 
-export interface ObjectUnitPayload extends JsonObject {
+interface ObjectUnitPayload extends JsonObject {
   unit?: string;
   source_path?: string;
 }
 
-export interface PullRequestPayload extends JsonObject {
+interface PullRequestPayload extends JsonObject {
   pr?: number;
   title?: string;
   state?: string;
@@ -82,7 +82,7 @@ export interface PullRequestPayload extends JsonObject {
   source_version_id?: string;
 }
 
-export interface MismatchPatternPayload extends JsonObject {
+interface MismatchPatternPayload extends JsonObject {
   id?: string;
   title?: string;
   category?: string;
@@ -92,7 +92,7 @@ export interface MismatchPatternPayload extends JsonObject {
   evidence_refs?: string[];
 }
 
-export interface MismatchPatternEvidencePayload extends JsonObject {
+interface MismatchPatternEvidencePayload extends JsonObject {
   pattern_id?: string;
   evidence_id?: string;
   kind?: string;
@@ -105,7 +105,7 @@ export interface MismatchPatternEvidencePayload extends JsonObject {
   text?: string;
 }
 
-export interface OpseqAnalogProfilePayload extends JsonObject {
+interface OpseqAnalogProfilePayload extends JsonObject {
   source?: JsonObject;
   analog_count?: number;
   best_score?: number;
@@ -114,7 +114,7 @@ export interface OpseqAnalogProfilePayload extends JsonObject {
   top_analogs?: JsonObject[];
 }
 
-export interface GhidraXrefProfilePayload extends JsonObject {
+interface GhidraXrefProfilePayload extends JsonObject {
   source?: JsonObject;
   xref_count?: number;
   call_count?: number;
@@ -126,7 +126,7 @@ export interface GhidraXrefProfilePayload extends JsonObject {
   top_other_refs?: JsonObject[];
 }
 
-export type GraphEntityPayloadByType = {
+type GraphEntityPayloadByType = {
   function: FunctionEntityPayload;
   mismatch_pattern: MismatchPatternPayload;
   mismatch_pattern_evidence: MismatchPatternEvidencePayload;
@@ -135,7 +135,7 @@ export type GraphEntityPayloadByType = {
   source_file: SourceFilePayload;
 };
 
-export type GraphFactPayloadByType = {
+type GraphFactPayloadByType = {
   editability: EditabilityPayload;
   file_match_status: FileMatchStatusPayload;
   function_status: FunctionStatusPayload;
@@ -166,7 +166,7 @@ export function graphPayload(value: unknown): JsonObject {
   }
 }
 
-export function graphEntityPayload<TType extends string>(entityType: TType, value: unknown): GraphEntityPayload<TType> {
+function graphEntityPayload<TType extends string>(entityType: TType, value: unknown): GraphEntityPayload<TType> {
   void entityType;
   return graphPayload(value) as GraphEntityPayload<TType>;
 }

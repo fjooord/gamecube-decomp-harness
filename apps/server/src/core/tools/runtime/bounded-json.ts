@@ -18,13 +18,13 @@ export const boundedToolPayloadCharacters = maxToolOutputCharacters - 4000;
 /** Strings longer than this are shortened before any list is cut. */
 const MAX_STRING_CHARACTERS = 600;
 
-export const ListTruncation = Schema.Struct({
+const ListTruncation = Schema.Struct({
   /** Items kept, summed over every list at this path. */
   shown: Schema.mutableKey(Schema.Number),
   /** Items the tool returned, summed over the same lists. */
   total: Schema.mutableKey(Schema.Number)
 })
-export type ListTruncation = typeof ListTruncation.Type
+type ListTruncation = typeof ListTruncation.Type
 
 export const PayloadTruncation = Schema.Struct({
   /** Truncated lists by path; `[]` stands for every item of the enclosing list. */

@@ -6,7 +6,7 @@ import { ensureParentDir } from "../util.js";
 import { ensureKnowledgeGraphSqlSchema } from "./ddl.js";
 import { knowledgeGraphSchema } from "./schema.js";
 
-export type KnowledgeGraphOrm = ReturnType<typeof createKnowledgeGraphOrm>;
+type KnowledgeGraphOrm = ReturnType<typeof createKnowledgeGraphOrm>;
 
 export interface KnowledgeGraphStore {
   path: string;
@@ -37,13 +37,13 @@ export function graphDbExists(path = resourceGraphDbPath()): boolean {
   return existsSync(path);
 }
 
-export function configureKnowledgeGraphConnection(db: Database): void {
+function configureKnowledgeGraphConnection(db: Database): void {
   db.run("PRAGMA busy_timeout = 30000");
   db.run("PRAGMA journal_mode = WAL");
   db.run("PRAGMA synchronous = NORMAL");
   db.run("PRAGMA foreign_keys = ON");
 }
 
-export function ensureKnowledgeGraphSchema(store: KnowledgeGraphStore): void {
+function ensureKnowledgeGraphSchema(store: KnowledgeGraphStore): void {
   store.hasFts = ensureKnowledgeGraphSqlSchema(store.db);
 }

@@ -46,7 +46,7 @@ import { fromPromise, fromSync, Rejected, runPromise, runSync, tryCatch } from "
 import { Data, Effect, Schema } from "effect"
 import { underTestRunner } from "../summarizer-job/under-test-runner.js";
 
-export const EXTRACTION_FUNCTION = "ExtractConfirmedCheckpointKnowledge" as const;
+const EXTRACTION_FUNCTION = "ExtractConfirmedCheckpointKnowledge" as const;
 /**
  * Operation deadline of the extraction. Out of band, so longer than the node
  * kernel's 60 s default, which bounds the worker's inline enforce path: a live
@@ -55,14 +55,14 @@ export const EXTRACTION_FUNCTION = "ExtractConfirmedCheckpointKnowledge" as cons
  */
 export const CHECKPOINT_KNOWLEDGE_CALL_TIMEOUT_MS = 180_000;
 /** Where every outcome is recorded on the checkpoint. */
-export const CHECKPOINT_KNOWLEDGE_RESULT_KEY = "checkpoint_knowledge";
+const CHECKPOINT_KNOWLEDGE_RESULT_KEY = "checkpoint_knowledge";
 /**
  * Where the first extraction attempt binds its evidence: the digests and the
  * input it was invoked with, and its kernel run. A retry replays that call by
  * request id, and the kernel replays without comparing arguments, so a retry
  * whose evidence no longer matches the binding is `evidence-changed`.
  */
-export const CHECKPOINT_KNOWLEDGE_BINDING_KEY = "checkpoint_knowledge_extraction";
+const CHECKPOINT_KNOWLEDGE_BINDING_KEY = "checkpoint_knowledge_extraction";
 
 // ExtractionBinding stays a TypeScript type: it uses the imported type SourceDigests.
 export interface ExtractionBinding {
@@ -74,7 +74,7 @@ export interface ExtractionBinding {
 }
 
 /** Kernel request id of the extraction, so a retried job replays a finished call instead of re-paying. */
-export function checkpointConfirmedRequestId(checkpointId: string): string {
+function checkpointConfirmedRequestId(checkpointId: string): string {
   return `checkpoint_confirmed:${checkpointId}`;
 }
 
@@ -89,7 +89,7 @@ export class SubmissionNotYetIngested extends Data.TaggedError("SubmissionNotYet
 }
 
 /** Infrastructure the handler needs is missing (kernel, container, binding), or the lane stopped: the job retries. */
-export class CheckpointKnowledgeError extends Data.TaggedError("CheckpointKnowledgeError")<{ readonly message: string }> {}
+class CheckpointKnowledgeError extends Data.TaggedError("CheckpointKnowledgeError")<{ readonly message: string }> {}
 
 const handlerError = (message: string) => new CheckpointKnowledgeError({ message });
 
@@ -330,7 +330,7 @@ export function createCheckpointKnowledgeHandler(
 }
 
 /** The handler of createCheckpointKnowledgeHandler for one job, as an Effect. */
-export const checkpointKnowledgeJobEffect = (
+const checkpointKnowledgeJobEffect = (
   globals: GlobalArgs,
   deps: CheckpointKnowledgeHandlerDeps,
   job: JobRecord,

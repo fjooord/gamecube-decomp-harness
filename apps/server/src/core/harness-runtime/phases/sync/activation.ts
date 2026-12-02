@@ -7,7 +7,7 @@ import { getSyncStateEffect, transitionSyncEffect } from "./state.js";
 import type { SyncState } from "./types.js";
 
 /** The acquired lease or the sync does not match the start being activated. */
-export class SyncActivationError extends Data.TaggedError("SyncActivationError")<{ readonly message: string }> {}
+class SyncActivationError extends Data.TaggedError("SyncActivationError")<{ readonly message: string }> {}
 
 const activationError = (message: string) => new SyncActivationError({ message });
 

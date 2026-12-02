@@ -26,7 +26,7 @@ import { Data, Effect, Schema } from "effect";
 import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 
 /** Kernel request ids derive from it, so a retried job replays finished nodes instead of re-paying (§6.5). */
-export function adjudicationRequestIdPrefix(checkpointId: string): string {
+function adjudicationRequestIdPrefix(checkpointId: string): string {
   return `checkpoint:${checkpointId}`;
 }
 
@@ -120,7 +120,7 @@ function summary(result: AdvisoryAdjudication, written: boolean): JsonObject {
  * engine result). It fails the job, not its record: the queue backs off and
  * retries, and the kernel replays the nodes that finished.
  */
-export class AdjudicationRetryableError extends Data.TaggedError("AdjudicationRetryableError")<{ readonly message: string }> {}
+class AdjudicationRetryableError extends Data.TaggedError("AdjudicationRetryableError")<{ readonly message: string }> {}
 
 const failIfAborted = (signal: AbortSignal, checkpointId: string) =>
   signal.aborted

@@ -10,7 +10,7 @@ import { Data, Effect, Schema } from "effect"
 import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
 
 /** `git rev-list base..head` failed: the PR range cannot be read. */
-export class PrUnusedChecksError extends Data.TaggedError("PrUnusedChecksError")<{ readonly message: string }> {}
+class PrUnusedChecksError extends Data.TaggedError("PrUnusedChecksError")<{ readonly message: string }> {}
 
 /**
  * UNUSED evidence for the publication gate (`edit_scope.py pr --unused-checks`).
@@ -27,12 +27,12 @@ export class PrUnusedChecksError extends Data.TaggedError("PrUnusedChecksError")
  * Every certificate is then re-validated by unit content at `head`
  * (`git show head:path`): stale ones are dropped and reported, never passed.
  */
-export const PrUnusedCheckSource = Schema.Struct({
+const PrUnusedCheckSource = Schema.Struct({
   worker_checkpoint_id: Schema.mutableKey(Schema.String),
   run_id: Schema.mutableKey(Schema.String),
   integrated_rev: Schema.mutableKey(Schema.String)
 })
-export type PrUnusedCheckSource = typeof PrUnusedCheckSource.Type
+type PrUnusedCheckSource = typeof PrUnusedCheckSource.Type
 
 export interface PrUnusedChecks {
   base: string;
@@ -42,7 +42,7 @@ export interface PrUnusedChecks {
   sources: PrUnusedCheckSource[];
 }
 
-export type PrUnusedGitRunner = (repoRoot: string, args: string[]) => Promise<{ exitCode: number | null; stdout: string; stderr: string }>;
+type PrUnusedGitRunner = (repoRoot: string, args: string[]) => Promise<{ exitCode: number | null; stdout: string; stderr: string }>;
 
 type GitResult = { exitCode: number | null; stdout: string; stderr: string };
 
@@ -72,7 +72,7 @@ export interface CollectPrUnusedChecksParams {
   git?: PrUnusedGitRunner;
 }
 
-export const collectPrUnusedChecksEffect = (params: CollectPrUnusedChecksParams) => Effect.gen(function* () {
+const collectPrUnusedChecksEffect = (params: CollectPrUnusedChecksParams) => Effect.gen(function* () {
   const custom = params.git;
   const git = custom ? (repoRoot: string, args: string[]) => fromPromise(() => custom(repoRoot, args)) : defaultGit;
   const range = yield* git(params.repoRoot, ["rev-list", `${params.base}..${params.head}`]);
@@ -107,7 +107,7 @@ export function collectPrUnusedChecks(params: CollectPrUnusedChecksParams): Prom
 }
 
 /** Writes the `--unused-checks` file (`{"unused_checks": [...]}` plus provenance); returns its absolute path. */
-export const writePrUnusedChecksEffect = (path: string, collected: PrUnusedChecks): Effect.Effect<string, Rejected> => Effect.gen(function* () {
+const writePrUnusedChecksEffect = (path: string, collected: PrUnusedChecks): Effect.Effect<string, Rejected> => Effect.gen(function* () {
   const absolute = resolve(path);
   yield* fromPromise(() => mkdir(dirname(absolute), { recursive: true }));
   yield* fromPromise(() => writeFile(absolute, `${JSON.stringify({
@@ -121,7 +121,7 @@ export const writePrUnusedChecksEffect = (path: string, collected: PrUnusedCheck
 });
 
 /** Writes the `--unused-checks` file (`{"unused_checks": [...]}` plus provenance); returns its absolute path. */
-export function writePrUnusedChecks(path: string, collected: PrUnusedChecks): Promise<string> {
+function writePrUnusedChecks(path: string, collected: PrUnusedChecks): Promise<string> {
   return runPromise(writePrUnusedChecksEffect(path, collected));
 }
 

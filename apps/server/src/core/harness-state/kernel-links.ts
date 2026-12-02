@@ -20,13 +20,13 @@ export const GameEventTraceLinkage = Schema.Struct({
 })
 export type GameEventTraceLinkage = typeof GameEventTraceLinkage.Type
 
-export const KernelTraceDeepLinkDto = Schema.Struct({
+const KernelTraceDeepLinkDto = Schema.Struct({
   app_session_id: Schema.mutableKey(Schema.String),
   container_id: Schema.mutableKey(Schema.String),
   kernel_event_id: Schema.mutableKey(Schema.String),
   href: Schema.mutableKey(Schema.String)
 })
-export type KernelTraceDeepLinkDto = typeof KernelTraceDeepLinkDto.Type
+type KernelTraceDeepLinkDto = typeof KernelTraceDeepLinkDto.Type
 
 export const GameEventKernelTraceProjection = Schema.Struct({
   ...KernelTraceDeepLinkDto.fields,
@@ -195,7 +195,7 @@ export function buildGameKernelTraceQuery(
 }
 
 /** Keeps optional telemetry optional, but makes configured reader failures explicit. */
-export const readKernelTraceLinkagesFromConfiguredReaderEffect = <TReader>(
+const readKernelTraceLinkagesFromConfiguredReaderEffect = <TReader>(
   databaseUrl: string | null,
   appSessionIds: readonly string[],
   gameEventIds: readonly string[],
@@ -337,7 +337,7 @@ export function kernelTraceLinkagesFromObservations(
   return runSync(kernelTraceLinkagesFromObservationsEffect(observations, gameId, gameEventIds));
 }
 
-export const kernelTraceLinkagesFromObservationsEffect = (
+const kernelTraceLinkagesFromObservationsEffect = (
   observations: readonly KernelTraceEventObservation[],
   gameId: string,
   gameEventIds: readonly string[],
@@ -427,7 +427,7 @@ export function enrichGameEventReconstruction<
 }
 
 /** Reads optional telemetry through an injected port, then applies the E2 projection. */
-export const enrichGameEventReconstructionFromKernelReaderEffect = <
+const enrichGameEventReconstructionFromKernelReaderEffect = <
   TReconstruction extends { events: readonly { event_id: string }[] },
 >(
   reconstruction: TReconstruction,

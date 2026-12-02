@@ -40,7 +40,7 @@ import { fromPromise, fromSync, reason, runPromise, tryCatch } from "@server/cor
 import { Data, Effect, Schema } from "effect"
 
 /** Boundary sync stopped: a git step failed, a check refused the head, or its recovery evidence does not match. */
-export class BoundarySyncError extends Data.TaggedError("BoundarySyncError")<{ readonly message: string }> {}
+class BoundarySyncError extends Data.TaggedError("BoundarySyncError")<{ readonly message: string }> {}
 
 const syncError = (message: string) => new BoundarySyncError({ message });
 
@@ -107,12 +107,12 @@ export interface BoundarySyncPlan {
   upstreamDrift?: UpstreamDrift;
 }
 
-export const BoundaryGitResult = Schema.Struct({
+const BoundaryGitResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.Number),
   stdout: Schema.mutableKey(Schema.String),
   stderr: Schema.mutableKey(Schema.String)
 })
-export type BoundaryGitResult = typeof BoundaryGitResult.Type
+type BoundaryGitResult = typeof BoundaryGitResult.Type
 
 export type BoundaryGitRunner = (repoRoot: string, args: string[]) => Promise<BoundaryGitResult>;
 
@@ -187,23 +187,23 @@ export interface BoundarySyncInput {
 }
 
 // BoundarySymbolCheckEventDetail stays a TypeScript type: it uses the imported type SymbolCheckResult.
-export interface BoundarySymbolCheckEventDetail {
+interface BoundarySymbolCheckEventDetail {
   files: string[];
   baselineRevision: string;
   result?: SymbolCheckResult;
   reasons?: string[];
 }
 
-export const BoundaryFormatEventDetail = Schema.Struct({
+const BoundaryFormatEventDetail = Schema.Struct({
   files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   version: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   changedFiles: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
   commitSha: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type BoundaryFormatEventDetail = typeof BoundaryFormatEventDetail.Type
+type BoundaryFormatEventDetail = typeof BoundaryFormatEventDetail.Type
 
 // BoundaryPolicyFileLog stays a TypeScript type: it uses the imported type PolicyMergeFileLog.
-export type BoundaryPolicyFileLog = PolicyMergeFileLog;
+type BoundaryPolicyFileLog = PolicyMergeFileLog;
 
 function boundaryBuildFixerPrompt(failure: unknown, anchorBefore: string, anchorAfter: string): string {
   const errors = buildFixerFailureOutput(failure);
@@ -475,7 +475,7 @@ function certifiedAdjustedPlan(plan: BoundarySyncPlan, decisions: CertifiedFunct
  * higher but went to upstream is an open target. Marks a displacement the
  * report already found, and adds the ones it did not (no recovery journal).
  */
-export function withCertifiedDisplacements(
+function withCertifiedDisplacements(
   displacements: BoundaryDisplacement[],
   decisions: CertifiedFunctionDecision[],
   heads: { priorHeadSha: string; resultingHeadSha: string; upstreamHeadSha: string },
@@ -579,7 +579,7 @@ function normalizePath(path: string): string {
 const WORKER_INTEGRATION_SUBJECT = /^worker-integration\(job-[^)]+\):\s+(.+?)\s+\[checkpoint\s+([^\]]+)\](?:\s+\(conflict resolved\))?$/;
 
 /** Shared parser for the branch-scoped worker-integration history. */
-export function parseWorkerIntegrationSubject(subject: string): { targetKey: string; checkpointPrefix: string } | null {
+function parseWorkerIntegrationSubject(subject: string): { targetKey: string; checkpointPrefix: string } | null {
   const match = WORKER_INTEGRATION_SUBJECT.exec(subject);
   return match?.[1] && match[2]
     ? { targetKey: match[1], checkpointPrefix: match[2] }
@@ -768,7 +768,7 @@ const writeRecoveryJournal = (pendingPath: string, journal: BoundaryRecoveryJour
     yield* fromPromise(() => rename(`${pendingPath}.tmp`, pendingPath));
   });
 
-export const runBoundarySyncEffect = (input: BoundarySyncInput) =>
+const runBoundarySyncEffect = (input: BoundarySyncInput) =>
   Effect.gen(function* () {
   const runGit = input.runGit ?? defaultGit;
   // Keep the pre-merge report across process exits and post-merge failures. A

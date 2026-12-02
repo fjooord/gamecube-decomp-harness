@@ -3,8 +3,8 @@ import { addEvent } from "@server/core/harness-runtime/run-state/events.js";
 import { integrationClearedBy, restoreUnverifiedMatchesClearedBy } from "@server/core/harness-runtime/run-state/unverified-matches.js";
 import { Schema } from "effect"
 
-export const ValidationState = Schema.Literals(["tentative", "confirmed", "regressed"])
-export type ValidationState = typeof ValidationState.Type
+const ValidationState = Schema.Literals(["tentative", "confirmed", "regressed"])
+type ValidationState = typeof ValidationState.Type
 
 export const ConfirmationCandidate = Schema.Struct({
   integrationId: Schema.mutableKey(Schema.String),
@@ -126,7 +126,7 @@ function loadTentativeWindow(store: StateStore, runId: string): ConfirmationCand
   });
 }
 
-export function rankConfirmationCandidates(candidates: ConfirmationCandidate[], regressionPaths: string[]): ConfirmationCandidate[] {
+function rankConfirmationCandidates(candidates: ConfirmationCandidate[], regressionPaths: string[]): ConfirmationCandidate[] {
   const regressed = new Set(regressionPaths);
   return [...candidates].sort((left, right) => {
     const leftOverlap = left.writeSet.reduce((count, path) => count + Number(regressed.has(path)), 0);
@@ -142,7 +142,7 @@ export function rankConfirmationCandidates(candidates: ConfirmationCandidate[], 
  * order; the supplied global probe is always the decider. The final singleton
  * is independently verified so unrelated regressions fail closed.
  */
-export async function attributeRegressionByRevertBisect(
+async function attributeRegressionByRevertBisect(
   candidates: ConfirmationCandidate[],
   probeWithout: ConfirmationPassDeps["probeWithout"],
 ): Promise<{ guilty: ConfirmationCandidate | null; probes: string[][] }> {

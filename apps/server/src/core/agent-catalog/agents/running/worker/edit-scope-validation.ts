@@ -59,7 +59,7 @@ export const UNUSED_UNVERIFIED_INSTRUCTION =
   "An UNUSED body may only be reconstructed with a bound `inlined` stub-test certificate: the steering gate must show that emptying the body makes a same-unit caller worse. Without that certificate, restore the upstream stub (keep the signature, empty body).";
 
 /** Reason prefix of an enforced post-steering UNUSED rejection. */
-export const EDIT_SCOPE_UNUSED_PREFIX = "edit_scope (UNUSED):";
+const EDIT_SCOPE_UNUSED_PREFIX = "edit_scope (UNUSED):";
 
 function hunkText(hunk: EditScopeHunk): string {
   const where = `${hunk.file}${hunk.line != null ? `:${hunk.line}` : ""}`;
@@ -73,14 +73,14 @@ function hunksText(hunks: readonly EditScopeHunk[]): string {
 }
 
 /** The UNUSED instruction(s) matching a set of UNUSED hunks. */
-export function editScopeUnusedInstruction(hunks: readonly EditScopeHunk[]): string {
+function editScopeUnusedInstruction(hunks: readonly EditScopeHunk[]): string {
   const dead = hunks.some((hunk) => hunk.verdict === "dead_unused");
   const unverified = hunks.some((hunk) => hunk.verdict === "unused_unverified") || hunks.length === 0;
   return [dead ? UNUSED_BODY_INSTRUCTION : null, unverified ? UNUSED_UNVERIFIED_INSTRUCTION : null].filter(Boolean).join(" ");
 }
 
 /** The gate runs when the game's ordering is active and the attempt changed source. */
-export function editScopeGateApplies(params: {
+function editScopeGateApplies(params: {
   policy: EditScopeOrderingPolicy | null | undefined;
   postAttemptDiffText?: string | undefined;
 }): boolean {
@@ -89,7 +89,7 @@ export function editScopeGateApplies(params: {
 }
 
 /** `edit_scope.py check` arguments for the worker gate (without `--policy-json` / `--json`). */
-export function workerEditScopeArgs(params: { baseRev: string; targetUnit?: string | null | undefined; unusedChecksPath?: string | null | undefined }): string[] {
+function workerEditScopeArgs(params: { baseRev: string; targetUnit?: string | null | undefined; unusedChecksPath?: string | null | undefined }): string[] {
   return [
     "check",
     "--repo",
@@ -107,7 +107,7 @@ export function workerEditScopeArgs(params: { baseRev: string; targetUnit?: stri
  * enforce rejects an otherwise-passing attempt. `unused_unverified` hunks are
  * deferred to the post-steering re-check (recorded, never a rejection here).
  */
-export function applyEditScopeToValidation<T extends WorkerRunnerValidation>(validation: T, result: EditScopeResult): T {
+function applyEditScopeToValidation<T extends WorkerRunnerValidation>(validation: T, result: EditScopeResult): T {
   const deferred = (result.report?.hunks ?? []).filter((hunk) => hunk.verdict === "unused_unverified");
   const recorded = { ...validation, editScope: result, ...(deferred.length > 0 ? { editScopeDeferredUnused: deferred } : {}) };
   if (validation.status !== "passed" || !orderingEnforced(result.mode)) return recorded;
@@ -139,7 +139,7 @@ export interface WorkerEditScopeGateParams<T extends WorkerRunnerValidation> {
 }
 
 /** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
-export function evaluateWorkerEditScopeGate<T extends WorkerRunnerValidation>(params: WorkerEditScopeGateParams<T>): Promise<T> {
+function evaluateWorkerEditScopeGate<T extends WorkerRunnerValidation>(params: WorkerEditScopeGateParams<T>): Promise<T> {
   return runPromise(evaluateWorkerEditScopeGateEffect(params));
 }
 
@@ -231,7 +231,7 @@ export interface WorkerEditScopeUnusedParams<T extends WorkerRunnerValidation> {
 }
 
 /** The post-steering UNUSED re-check (see evaluateWorkerEditScopeUnusedEffect). */
-export function evaluateWorkerEditScopeUnused<T extends WorkerRunnerValidation>(params: WorkerEditScopeUnusedParams<T>): Promise<T> {
+function evaluateWorkerEditScopeUnused<T extends WorkerRunnerValidation>(params: WorkerEditScopeUnusedParams<T>): Promise<T> {
   return runPromise(evaluateWorkerEditScopeUnusedEffect(params));
 }
 

@@ -24,7 +24,7 @@ import type { NodeCalls } from "@server/infrastructure/kernel/nodes/node-kernel.
 import type { AdvisoryAdjudicationConfig } from "../config.js";
 import type { LlmReviewCandidate } from "../types.js";
 
-export const FLAGGED_FILE = "src/melee/gm/gmtoulib.c";
+const FLAGGED_FILE = "src/melee/gm/gmtoulib.c";
 
 export const ATTEMPT_PATCH = [
   "diff --git a/src/melee/gm/gmtoulib.h b/src/melee/gm/gmtoulib.h",

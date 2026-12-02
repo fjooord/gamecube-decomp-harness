@@ -59,10 +59,10 @@ import { fromPromise, fromSync, reason, runPromise, type Rejected } from "@serve
 import { Config, Data, Effect, Option, Schema } from "effect"
 
 /** An epoch settlement step failed: a git step, the configure, a probe restore or the build fixer. */
-export class EpochSettlementError extends Data.TaggedError("EpochSettlementError")<{ readonly message: string }> {}
+class EpochSettlementError extends Data.TaggedError("EpochSettlementError")<{ readonly message: string }> {}
 
 /** The build fixer's diff could not be propagated; the retained patch is the evidence. */
-export class BoundaryBuildFixerPropagationError extends Data.TaggedError("BoundaryBuildFixerPropagationError")<{
+class BoundaryBuildFixerPropagationError extends Data.TaggedError("BoundaryBuildFixerPropagationError")<{
   readonly message: string;
   readonly artifactDir: string;
   readonly logPaths: string[];
@@ -90,7 +90,7 @@ const checkLease = (revalidateLease: () => void) => fromSync(revalidateLease);
 /** Paths never staged by an epoch commit: the nested orchestrator repo and generated state. */
 const EPOCH_COMMIT_EXCLUDES = ["decomp-orchestrator", ".decomp-orchestrator-state", ...ORCHESTRATOR_SCRATCH_EXCLUDES];
 const BUILD_FIXER_PATHSPEC = [".", ":(exclude)build", ":(exclude,glob)**/build/**"];
-export const REPORT_BUILD_TIMEOUT_MS = 60 * 60_000;
+const REPORT_BUILD_TIMEOUT_MS = 60 * 60_000;
 
 /** `ORCH_REPORT_BUILD_TIMEOUT_MS`, else the default (an unset, empty, zero or non-numeric value). */
 const reportBuildTimeoutMs = Effect.map(
@@ -181,14 +181,14 @@ export const BoundaryDeferredFinding = Schema.Struct({
 })
 export type BoundaryDeferredFinding = typeof BoundaryDeferredFinding.Type
 
-export const BoundaryAdvisoryAdjudication = Schema.Struct({
+const BoundaryAdvisoryAdjudication = Schema.Struct({
   ruleId: Schema.mutableKey(Schema.String),
   file: Schema.mutableKey(Schema.String),
   /** af2 fingerprint of the complete flagged line. */
   fingerprint: Schema.mutableKey(Schema.String),
   checkpointIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
 })
-export type BoundaryAdvisoryAdjudication = typeof BoundaryAdvisoryAdjudication.Type
+type BoundaryAdvisoryAdjudication = typeof BoundaryAdvisoryAdjudication.Type
 
 // EpochQaGateSummary stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface EpochQaGateSummary {
@@ -205,22 +205,22 @@ export interface EpochQaGateSummary {
   adjudicated?: AcceptedAdvisoryResolution["exempt"];
 }
 
-export const EpochRegressionSummary = Schema.Struct({
+const EpochRegressionSummary = Schema.Struct({
   brokenMatches: Schema.mutableKey(Schema.Number),
   fuzzyRegressions: Schema.mutableKey(Schema.Number),
   metricRegressions: Schema.mutableKey(Schema.Number),
   regressedFunctions: Schema.mutableKey(Schema.Number),
   regressedSections: Schema.mutableKey(Schema.Number)
 })
-export type EpochRegressionSummary = typeof EpochRegressionSummary.Type
+type EpochRegressionSummary = typeof EpochRegressionSummary.Type
 
-export const EpochRepairResult = Schema.Struct({
+const EpochRepairResult = Schema.Struct({
   paused: Schema.mutableKey(Schema.Boolean),
   planned: Schema.mutableKey(Schema.Number),
   reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   requeued: Schema.mutableKey(Schema.Number)
 })
-export type EpochRepairResult = typeof EpochRepairResult.Type
+type EpochRepairResult = typeof EpochRepairResult.Type
 
 // EpochSettlementResult stays a TypeScript type: it uses the imported type ConfirmationPassResult.
 export interface EpochSettlementResult {
@@ -312,7 +312,7 @@ export interface EpochSnapshot {
   warning: string | null;
 }
 
-export const commitEpochSnapshotEffect = (params: CommitEpochSnapshotParams) =>
+const commitEpochSnapshotEffect = (params: CommitEpochSnapshotParams) =>
   Effect.map(Effect.gen(function* () {
     const candidateExcludes = [...EPOCH_COMMIT_EXCLUDES, ...(params.stateDirRelative ? [params.stateDirRelative] : []), ...params.excludePaths];
     // Gitignored paths can never be staged by `add -A`, and naming one in a
@@ -759,7 +759,7 @@ export async function epochQaGateSummary(params: EpochQaGateSummaryParams): Prom
   return runPromise(epochQaGateSummaryEffect(params));
 }
 
-export const epochQaGateSummaryEffect = (params: EpochQaGateSummaryParams): Effect.Effect<EpochQaGateSummary> =>
+const epochQaGateSummaryEffect = (params: EpochQaGateSummaryParams): Effect.Effect<EpochQaGateSummary> =>
   Effect.gen(function* () {
     const { invocation } = params;
     const summary: EpochQaGateSummary = {
@@ -874,7 +874,7 @@ function compactSteps(result: ReportRunResult): EpochSettlementResult["buildStep
 }
 
 // runCodexBoundaryBuildFixer stays a Promise function: it is the default runBoundaryBuildFixer callback.
-export async function runCodexBoundaryBuildFixer(input: BoundaryBuildFixerInput): Promise<BoundaryBuildFixerResult> {
+async function runCodexBoundaryBuildFixer(input: BoundaryBuildFixerInput): Promise<BoundaryBuildFixerResult> {
   const prompt = [
     "Fix only the mechanical build break described below in this epoch worktree.",
     "Limit edits to the named failing translation units and symbols. Typical allowed fixes are naming conflicts, signature drift, and residual shims.",
@@ -890,7 +890,7 @@ export async function prepareBoundaryBuildFixer(worktreeDir: string): Promise<Bo
   return runPromise(prepareBoundaryBuildFixerEffect(worktreeDir));
 }
 
-export const prepareBoundaryBuildFixerEffect = (worktreeDir: string) =>
+const prepareBoundaryBuildFixerEffect = (worktreeDir: string) =>
   Effect.gen(function* () {
     const status = yield* gitEffect(worktreeDir, ["status", "--porcelain", "--untracked-files=all", "--", ...BUILD_FIXER_PATHSPEC]);
     if (!status.ok) return yield* settlementError(`boundary build-fixer baseline check failed: ${status.text}`);
@@ -902,7 +902,7 @@ export const prepareBoundaryBuildFixerEffect = (worktreeDir: string) =>
   });
 
 /** The steps of a report build with one fixer attempt, as Effects. */
-export interface ReportBuildWithFixerSteps<T, E, EF> {
+interface ReportBuildWithFixerSteps<T, E, EF> {
   enabled: boolean;
   runReport: Effect.Effect<T, E>;
   runFixer: (failure: unknown) => Effect.Effect<BoundaryBuildFixerResult, EF>;
@@ -935,7 +935,7 @@ export async function runReportBuildWithFixer<T>(input: {
  * report once more. A failed attempt calls `onFixerRetryFailed` and fails with
  * the report's own failure (or the fixer's, or the retry's).
  */
-export const runReportBuildWithFixerEffect = <T, E, EF>(input: ReportBuildWithFixerSteps<T, E, EF>): Effect.Effect<T, E | EF> =>
+const runReportBuildWithFixerEffect = <T, E, EF>(input: ReportBuildWithFixerSteps<T, E, EF>): Effect.Effect<T, E | EF> =>
   input.runReport.pipe(Effect.catchCause((reportFailure) => Effect.gen(function* () {
     if (!input.enabled) return yield* Effect.failCause(reportFailure);
     const retryFailed = (result?: BoundaryBuildFixerResult) => input.onFixerRetryFailed?.(result) ?? Effect.void;
@@ -1010,7 +1010,7 @@ const readPublishedCompleteUnits = (path: string) =>
     return yield* fromSync(() => completeUnitNames(JSON.parse(text) as unknown));
   });
 
-export const runLinkCompleteUnitsStepEffect = (input: LinkCompleteUnitsStepInput) =>
+const runLinkCompleteUnitsStepEffect = (input: LinkCompleteUnitsStepInput) =>
   Effect.gen(function* () {
     const progress = input.progress ?? ((params) => epochProgress(input.store, input.runId, params));
     const publishedReportPath = resolve(input.repoRoot, input.reportRelPath);
@@ -1083,7 +1083,7 @@ export async function propagateBoundaryBuildFixer(input: PropagateBoundaryBuildF
   return runPromise(propagateBoundaryBuildFixerEffect(input));
 }
 
-export const propagateBoundaryBuildFixerEffect = (input: PropagateBoundaryBuildFixerInput) =>
+const propagateBoundaryBuildFixerEffect = (input: PropagateBoundaryBuildFixerInput) =>
   Effect.gen(function* () {
     const progress = input.progress ?? ((params) => epochProgress(input.store, input.runId, params));
     const lease = checkLease(input.revalidateLease);
@@ -1165,7 +1165,7 @@ export async function discardBoundaryBuildFixer(
   return runPromise(discardBoundaryBuildFixerEffect(worktreeDir, revalidateLease, baseline));
 }
 
-export const discardBoundaryBuildFixerEffect = (
+const discardBoundaryBuildFixerEffect = (
   worktreeDir: string,
   revalidateLease: () => void,
   baseline?: BoundaryBuildFixerBaseline,
@@ -1202,7 +1202,7 @@ export async function runPreCommitAutofixStep(input: PreCommitAutofixStepInput):
   return runPromise(runPreCommitAutofixStepEffect(input));
 }
 
-export const runPreCommitAutofixStepEffect = (input: PreCommitAutofixStepInput) =>
+const runPreCommitAutofixStepEffect = (input: PreCommitAutofixStepInput) =>
   Effect.gen(function* () {
     const progress = input.progress ?? ((params) => epochProgress(input.store, input.runId, params));
     if (!input.enabled) {
@@ -1273,7 +1273,7 @@ export async function runEpochSettlement(store: StateStore, runId: string, repoR
   return runPromise(runEpochSettlementEffect(store, runId, repoRoot, stateDir, options));
 }
 
-export const runEpochSettlementEffect = (store: StateStore, runId: string, repoRoot: string, stateDir: string, options: EpochSettlementOptions) =>
+const runEpochSettlementEffect = (store: StateStore, runId: string, repoRoot: string, stateDir: string, options: EpochSettlementOptions) =>
   Effect.gen(function* () {
     // Bracket the cycle with events so observers (the dashboard) can tell an
     // in-flight checkpoint build apart from one that is merely due.

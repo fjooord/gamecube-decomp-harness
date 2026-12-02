@@ -3,7 +3,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { EventType } from "@server/core/shared/types/index.js";
 import { events, immediateTransaction, now, type StateStore } from "@server/core/orchestrator-state";
 
-export function insertEvent(store: StateStore, runId: string, eventType: EventType, producer: string, payload: unknown): string {
+function insertEvent(store: StateStore, runId: string, eventType: EventType, producer: string, payload: unknown): string {
   const id = randomUUID();
   store.orm
     .insert(events)

@@ -217,7 +217,7 @@ export const addSavePointEffect = (store: StateStore, input: SavePointInput) => 
   return record;
 });
 
-export function latestSavePoint(store: StateStore): SavePointRecord | null {
+function latestSavePoint(store: StateStore): SavePointRecord | null {
   const row = store.orm.select().from(savePoints).orderBy(desc(savePoints.createdAt)).limit(1).get();
   return row ? savePointFromRow(row) : null;
 }
@@ -226,7 +226,7 @@ export function mergeSavePointPayload(store: StateStore, savePointId: string, pa
   runSync(mergeSavePointPayloadEffect(store, savePointId, patch));
 }
 
-export const mergeSavePointPayloadEffect = (store: StateStore, savePointId: string, patch: Record<string, unknown>) =>
+const mergeSavePointPayloadEffect = (store: StateStore, savePointId: string, patch: Record<string, unknown>) =>
   fromSync(() => mergeSavePointPayloadSync(store, savePointId, patch));
 
 function mergeSavePointPayloadSync(store: StateStore, savePointId: string, patch: Record<string, unknown>): void {
@@ -243,7 +243,7 @@ export function latestSavePointByTrigger(store: StateStore, triggerKind: SavePoi
   return runSync(latestSavePointByTriggerEffect(store, triggerKind));
 }
 
-export const latestSavePointByTriggerEffect = (store: StateStore, triggerKind: SavePointTrigger) =>
+const latestSavePointByTriggerEffect = (store: StateStore, triggerKind: SavePointTrigger) =>
   fromSync(() => latestSavePointByTriggerSync(store, triggerKind));
 
 function latestSavePointByTriggerSync(store: StateStore, triggerKind: SavePointTrigger): SavePointRecord | null {

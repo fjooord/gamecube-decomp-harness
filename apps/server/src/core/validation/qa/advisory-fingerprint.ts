@@ -9,7 +9,7 @@ import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/s
  * 240 characters, so the fingerprint hashes the complete flagged line, read
  * from the attempt patch (L1, shadow lane) or the scanned tree (L2, epoch).
  */
-export const ADVISORY_FINGERPRINT_VERSION = "af2";
+const ADVISORY_FINGERPRINT_VERSION = "af2";
 
 const StableDetailValue = Schema.NullOr(Schema.Union([Schema.String, Schema.Number, Schema.Boolean]))
 type StableDetailValue = typeof StableDetailValue.Type
@@ -60,7 +60,7 @@ export function advisoryFingerprint(f: QaScanFinding, fullLine: string): string 
 }
 
 /** The full line must start with the finding's excerpt, both trimmed; otherwise the evidence is unreadable. */
-export function flaggedLineMatchesExcerpt(fullLine: string, excerpt: string): boolean {
+function flaggedLineMatchesExcerpt(fullLine: string, excerpt: string): boolean {
   return fullLine.trim().startsWith(excerpt.trim());
 }
 
@@ -118,7 +118,7 @@ export function fullFlaggedLineFromPatch(
 }
 
 /** Line `line` (1-based) of a file's text, or null when out of range. With `excerpt`, a mismatch is null. */
-export function fullFlaggedLineFromText(fileText: string, line: number, excerpt?: string): string | null {
+function fullFlaggedLineFromText(fileText: string, line: number, excerpt?: string): string | null {
   if (!Number.isInteger(line) || line < 1) return null;
   const lines = fileText.split(/\r\n|\n|\r/);
   return withExcerptCheck(line <= lines.length ? lines[line - 1]! : null, excerpt);

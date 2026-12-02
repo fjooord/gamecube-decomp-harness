@@ -27,8 +27,8 @@ export class EpochStateError extends Data.TaggedError("EpochStateError")<{ reado
 
 const epochError = (message: string) => new EpochStateError({ message });
 
-export const EpochStatus = Schema.Literals(["active", "completed", "error", "paused"])
-export type EpochStatus = typeof EpochStatus.Type
+const EpochStatus = Schema.Literals(["active", "completed", "error", "paused"])
+type EpochStatus = typeof EpochStatus.Type
 
 export const SchedulerEpochConfig = Schema.Struct({
   workerPoolSize: Schema.mutableKey(Schema.Number),
@@ -398,7 +398,7 @@ export function closeSchedulerEpochWithEvidence(
   return runSync(closeSchedulerEpochWithEvidenceEffect(store, epochId, params));
 }
 
-export const closeSchedulerEpochWithEvidenceEffect = (
+const closeSchedulerEpochWithEvidenceEffect = (
   store: StateStore,
   epochId: string,
   params: CloseSchedulerEpochWithEvidenceParams,

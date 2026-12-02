@@ -3,8 +3,8 @@ import { Schema } from "effect"
 
 export const DispatchKind = Schema.Literals(["run", "pr", "sync"])
 export type DispatchKind = typeof DispatchKind.Type
-export const DispatchLeaseStatus = Schema.Literals(["acquiring", "active", "blocked", "releasing"])
-export type DispatchLeaseStatus = typeof DispatchLeaseStatus.Type
+const DispatchLeaseStatus = Schema.Literals(["acquiring", "active", "blocked", "releasing"])
+type DispatchLeaseStatus = typeof DispatchLeaseStatus.Type
 
 export const Blocker = Schema.Struct({
   code: Schema.mutableKey(Schema.String),
@@ -108,14 +108,14 @@ export interface RecoverDispatchInput extends TransitionContext {
   cancelledSubjectIds: string[];
 }
 
-export interface DispatchAcquiredDecision {
+interface DispatchAcquiredDecision {
   queued: false;
   leaseId: string;
   acquiredEventId: string;
   state: DispatchState;
 }
 
-export interface DispatchQueuedDecision {
+interface DispatchQueuedDecision {
   queued: true;
   blockedBy: DispatchLease;
   state: DispatchState;
@@ -123,7 +123,7 @@ export interface DispatchQueuedDecision {
 
 export type RequestDispatchDecision = DispatchAcquiredDecision | DispatchQueuedDecision;
 
-export interface DispatchSuccessorActivationContext {
+interface DispatchSuccessorActivationContext {
   actor: EventActor;
   commandId: string;
   correlationId: string;

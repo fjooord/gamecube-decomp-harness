@@ -103,11 +103,11 @@ function isBinding(node: SyntaxNode): boolean {
 }
 
 /** Query canonical identities too, so missing guesses and duplicate symbols cannot silently resolve. */
-export function loadSourceNames(source: string, gameId = "melee"): { names: SourceName[]; status: string } {
+function loadSourceNames(source: string, gameId = "melee"): { names: SourceName[]; status: string } {
   return runSync(loadSourceNamesEffect(source, gameId));
 }
 
-export const loadSourceNamesEffect = (
+const loadSourceNamesEffect = (
   source: string,
   gameId = "melee",
 ): Effect.Effect<{ names: SourceName[]; status: string }, Config.ConfigError | Rejected> => Effect.gen(function* () {

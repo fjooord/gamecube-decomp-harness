@@ -7,11 +7,11 @@ export type SourceKind = typeof SourceKind.Type
 export const TrustTier = Schema.Literals(["canonical", "local", "reference", "historical", "external_hint", "tool_evidence"])
 export type TrustTier = typeof TrustTier.Type
 
-export const SourceSection = Schema.Literals(["injectable", "rag_search", "code_context"])
-export type SourceSection = typeof SourceSection.Type
+const SourceSection = Schema.Literals(["injectable", "rag_search", "code_context"])
+type SourceSection = typeof SourceSection.Type
 
-export const SourceAccessMode = Schema.Literals(["address_lookup", "editability", "file_card", "file_edges", "global_injection", "graph_search", "instruction_lookup", "offset_lookup", "path_scoped_injection", "proposal_listing", "refreshable_corpus", "resolve_for_path", "review_risks", "source_search", "symbol_lookup", "topic_lookup", "worker_bootstrap"])
-export type SourceAccessMode = typeof SourceAccessMode.Type
+const SourceAccessMode = Schema.Literals(["address_lookup", "editability", "file_card", "file_edges", "global_injection", "graph_search", "instruction_lookup", "offset_lookup", "path_scoped_injection", "proposal_listing", "refreshable_corpus", "resolve_for_path", "review_risks", "source_search", "symbol_lookup", "topic_lookup", "worker_bootstrap"])
+type SourceAccessMode = typeof SourceAccessMode.Type
 
 export const SourceDescriptor = Schema.Struct({
   id: Schema.mutableKey(Schema.String),

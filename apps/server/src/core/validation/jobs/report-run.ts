@@ -43,6 +43,6 @@ export const reportRunEffect = Effect.fn("reportRun")(function* (globals: Global
   );
 });
 
-export function reportRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+function reportRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(reportRunEffect(globals, args));
 }

@@ -312,7 +312,7 @@ function parseInteger(value: string | undefined): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
-export function validateTargetRow(row: ReconcileTargetRow): string | null {
+function validateTargetRow(row: ReconcileTargetRow): string | null {
   if (row.symbol == null) return `${row.kind} target is missing symbol`;
   if (row.address == null) return `${row.kind} target is missing address`;
   if (row.unitEntityId == null) return `${row.kind} target is missing translation unit entity`;

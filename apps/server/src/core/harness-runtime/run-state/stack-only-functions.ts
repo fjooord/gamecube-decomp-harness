@@ -13,8 +13,8 @@ import { Schema } from "effect"
  * prefix) and read under either spelling, so a report or target unit and a
  * steering unit name the same record.
  */
-export const StackOnlyRecordSource = Schema.Literals(["claim", "attempt", "backfill"])
-export type StackOnlyRecordSource = typeof StackOnlyRecordSource.Type
+const StackOnlyRecordSource = Schema.Literals(["claim", "attempt", "backfill"])
+type StackOnlyRecordSource = typeof StackOnlyRecordSource.Type
 
 export const StackOnlyFunctionRecord = Schema.Struct({
   gameId: Schema.mutableKey(Schema.String),
@@ -39,7 +39,7 @@ export type StackOnlyFunctionInput = Omit<StackOnlyFunctionRecord, "recordedAt" 
 };
 
 /** Two scores this close are the same report value (objdiff prints a handful of decimals). */
-export const STACK_ONLY_SCORE_TOLERANCE = 0.001;
+const STACK_ONLY_SCORE_TOLERANCE = 0.001;
 
 function finiteOrNull(value: unknown): number | null {
   const parsed = typeof value === "number" ? value : value == null ? NaN : Number(value);
@@ -50,7 +50,7 @@ function tableExists(store: StateStore): boolean {
   return Boolean(store.db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'stack_only_functions'").get());
 }
 
-export function stackOnlyTargetKey(unit: string, symbol: string): string {
+function stackOnlyTargetKey(unit: string, symbol: string): string {
   return `${unit}::${symbol}`;
 }
 
@@ -134,7 +134,7 @@ export function listStackOnlyFunctions(store: StateStore, gameId: string): Stack
 }
 
 /** Canonical `unit::symbol` -> recorded score, the board's exclusion index; report-unit lookups canonicalise (`withUnitKeys`). */
-export function stackOnlyFunctionIndex(store: StateStore, gameId: string): Map<string, number | null> {
+function stackOnlyFunctionIndex(store: StateStore, gameId: string): Map<string, number | null> {
   return withUnitKeys(new Map(listStackOnlyFunctions(store, gameId).map((record) => [targetKey(gameId, record.unit, record.symbol), record.fuzzy])), gameId);
 }
 

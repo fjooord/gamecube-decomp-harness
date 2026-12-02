@@ -16,8 +16,8 @@ import { Schema } from "effect"
  * (`canonicalUnit`: no module prefix); lookups by unit also match rows
  * written with a prefixed spelling (`unitVariants`).
  */
-export const SteeringObservationMode = Schema.Literals(["shadow", "enforce"])
-export type SteeringObservationMode = typeof SteeringObservationMode.Type
+const SteeringObservationMode = Schema.Literals(["shadow", "enforce"])
+type SteeringObservationMode = typeof SteeringObservationMode.Type
 
 // SteeringObservationInput stays a TypeScript type: it uses the imported type SteeringProbe.
 export interface SteeringObservationInput {

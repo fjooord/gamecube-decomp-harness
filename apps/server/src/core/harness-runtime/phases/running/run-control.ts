@@ -56,7 +56,7 @@ export const ProcessLiveness = Schema.Literals(["live", "not_live", "unknown"])
 export type ProcessLiveness = typeof ProcessLiveness.Type
 export const RunDispatchLeaseStaleness = Schema.Literals(["stale", "not_stale", "process_liveness_unknown"])
 export type RunDispatchLeaseStaleness = typeof RunDispatchLeaseStaleness.Type
-export const FORCE_RELEASE_HEARTBEAT_FRESH_MS = 10_000;
+const FORCE_RELEASE_HEARTBEAT_FRESH_MS = 10_000;
 
 // HardStopRunInput stays a TypeScript type: it uses SettlingRunControlInput, which stays a TypeScript type.
 export type HardStopRunInput = SettlingRunControlInput;
@@ -79,7 +79,7 @@ export interface ActivateRunInput extends RunActionInput {
 }
 
 // SettledRunControlResult stays a TypeScript type: it uses the imported type RunRecord.
-export interface SettledRunControlResult {
+interface SettledRunControlResult {
   cancelledClaimIds: string[];
   cancelledOperationIds: [];
   run: RunRecord;
@@ -131,7 +131,7 @@ export const runControlConfirmationRequired = (action: string) =>
   new RunControlConfirmationRequiredError({ message: `${action} requires operator confirmation`, action });
 
 /** A run control action is blocked by the run, its lease or its process; `blockerCodes` name each reason. */
-export class RunControlBlockedError extends Data.TaggedError("RunControlBlockedError")<{
+class RunControlBlockedError extends Data.TaggedError("RunControlBlockedError")<{
   readonly message: string;
   readonly blockerCodes: string[];
 }> {}
@@ -220,11 +220,11 @@ interface ReconcileHardStoppedHarnessStateInput {
   store: StateStore;
 }
 
-export function reconcileHardStoppedHarnessState(input: ReconcileHardStoppedHarnessStateInput): void {
+function reconcileHardStoppedHarnessState(input: ReconcileHardStoppedHarnessStateInput): void {
   runSync(reconcileHardStoppedHarnessStateEffect(input));
 }
 
-export const reconcileHardStoppedHarnessStateEffect = (input: ReconcileHardStoppedHarnessStateInput) => Effect.gen(function* () {
+const reconcileHardStoppedHarnessStateEffect = (input: ReconcileHardStoppedHarnessStateInput) => Effect.gen(function* () {
   const run = yield* requireRun(input.store, input.runId);
   const gameId = yield* requireGameId(run);
   const harness = yield* getHarnessStateEffect(input.store.db, gameId);

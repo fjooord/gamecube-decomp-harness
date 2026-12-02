@@ -22,6 +22,6 @@ export const assertSchedulableRunEffect = (
         }),
       );
 
-export function assertSchedulableRun(run: { id: string; status: string }, command: string): void {
+function assertSchedulableRun(run: { id: string; status: string }, command: string): void {
   runSync(assertSchedulableRunEffect(run, command));
 }

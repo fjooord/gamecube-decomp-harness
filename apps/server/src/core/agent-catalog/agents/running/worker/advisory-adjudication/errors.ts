@@ -12,7 +12,7 @@ import type { AdvisoryAbstainReason, LlmReviewIneligibleReason } from "./types.j
 export const UNEXPECTED_ERROR = "unexpected-error";
 
 /** `KernelNodeError.code` values. */
-export const KERNEL_NODE_ERROR_CODES = [
+const KERNEL_NODE_ERROR_CODES = [
   "no-db",
   "no-container",
   "unknown-parent-run",
@@ -24,7 +24,7 @@ export const KERNEL_NODE_ERROR_CODES = [
 ] as const;
 
 /** `CallFailure.kind` values. */
-export const CALL_FAILURE_KINDS = ["parse", "http", "timeout", "aborted", "finish_reason", "route", "other"] as const;
+const CALL_FAILURE_KINDS = ["parse", "http", "timeout", "aborted", "finish_reason", "route", "other"] as const;
 
 const ABSTAIN_REASONS: readonly AdvisoryAbstainReason[] = [
   "low-confidence",
@@ -114,7 +114,7 @@ interface NodeErrorLike {
   gateResult?: GateResult;
 }
 
-export function isNodeError(error: unknown): error is NodeErrorLike {
+function isNodeError(error: unknown): error is NodeErrorLike {
   return error instanceof Error && error.name === "KernelNodeError" && typeof (error as { code?: unknown }).code === "string";
 }
 

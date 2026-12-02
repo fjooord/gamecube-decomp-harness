@@ -5,7 +5,7 @@ import { type StorageMigration, syncMigration } from "./types.js";
  * checkpoint) and the first-enabled time of each model-node lane kind, which
  * bounds lane catch-up so enabling a kind never backfills history.
  */
-export const ACCEPTED_ADVISORY_DDL = `
+const ACCEPTED_ADVISORY_DDL = `
 CREATE TABLE IF NOT EXISTS accepted_advisory (
   fingerprint     TEXT NOT NULL,
   checkpoint_id   TEXT NOT NULL,

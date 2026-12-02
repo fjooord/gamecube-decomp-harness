@@ -96,7 +96,7 @@ function ownRows(result: WorkerSteeringResult, target: UnverifiedTargetRef) {
  * touching it. A same-symbol row from another unit never stands in, and an
  * untouched target (unchanged, unrelated-only diff) is no candidate.
  */
-export function attemptEditsUnverifiedTarget(result: WorkerSteeringResult | null | undefined, target: UnverifiedTargetRef): boolean {
+function attemptEditsUnverifiedTarget(result: WorkerSteeringResult | null | undefined, target: UnverifiedTargetRef): boolean {
   if (!result || result.mode !== "enforce" || result.error || !result.decision) return false;
   if (steeringRejectionReason(result) !== null) return false;
   const own = ownRows(result, target);
@@ -188,7 +188,7 @@ const unverifiedBaselineEvidence = (params: {
  * target (exact, or done up to the stack frame) without certification into
  * `steering_located`.
  */
-export function requireCertifiedUnverifiedTarget<T extends WorkerRunnerValidation>(
+function requireCertifiedUnverifiedTarget<T extends WorkerRunnerValidation>(
   validation: T,
   options: WorkerSteeringGateOptions | null | undefined,
   claimBase: WorkerSteeringResult | null,
@@ -323,7 +323,7 @@ export function steeringCacheDir(stateDir: string): string {
  * side also considers every changed function in the touched units, so this is
  * a hint, not the full set.
  */
-export function workerSteeringFunctions(symbol: string, validation: WorkerRunnerValidation): string[] {
+function workerSteeringFunctions(symbol: string, validation: WorkerRunnerValidation): string[] {
   const names = [
     symbol,
     ...(validation.stackPolicy?.perturbation?.changedFunctions ?? []),
@@ -334,7 +334,7 @@ export function workerSteeringFunctions(symbol: string, validation: WorkerRunner
 }
 
 /** The gate runs on an attempt that otherwise passed and changed source, when the game's gate is active. */
-export function steeringGateApplies(params: {
+function steeringGateApplies(params: {
   mode: SteeringGateMode | null | undefined;
   validation: Pick<WorkerRunnerValidation, "status">;
   postAttemptDiffText?: string | undefined;
@@ -365,7 +365,7 @@ const readMwccFunctions = (outputDir: string, attemptIndex: number): Effect.Effe
  * function is complete, semantically `steering`, and S* differs from the
  * candidate only in the stack frame. Null otherwise.
  */
-export const steeringStackOnlyFunctionsEffect = (result: WorkerSteeringResult, outputDir: string, attemptIndex: number): Effect.Effect<string[] | null> => Effect.gen(function* () {
+const steeringStackOnlyFunctionsEffect = (result: WorkerSteeringResult, outputDir: string, attemptIndex: number): Effect.Effect<string[] | null> => Effect.gen(function* () {
   const decision = result.decision;
   if (result.error || !decision || decision.attempt !== "steering_located") return null;
   // A rule violation or an incomplete stub test is never excused as frame-only.
@@ -384,24 +384,24 @@ export const steeringStackOnlyFunctionsEffect = (result: WorkerSteeringResult, o
  * the removable (steering) edits bought is the stack frame (see
  * steeringStackOnlyFunctionsEffect). Null otherwise.
  */
-export function steeringStackOnlyFunctions(result: WorkerSteeringResult, outputDir: string, attemptIndex: number): Promise<string[] | null> {
+function steeringStackOnlyFunctions(result: WorkerSteeringResult, outputDir: string, attemptIndex: number): Promise<string[] | null> {
   return runPromise(steeringStackOnlyFunctionsEffect(result, outputDir, attemptIndex));
 }
 
 /** Where the steering artifacts are and the game's stack frame policy. */
-export interface ApplySteeringParams {
+interface ApplySteeringParams {
   outputDir: string;
   attemptIndex: number;
   stackFramePolicy?: StackFramePolicy | null | undefined;
 }
 
 /** Folds the gate's result into the validation: shadow records only; enforce may reject. */
-export function applySteeringToValidation<T extends WorkerRunnerValidation>(validation: T, result: WorkerSteeringResult, params: ApplySteeringParams): Promise<T> {
+function applySteeringToValidation<T extends WorkerRunnerValidation>(validation: T, result: WorkerSteeringResult, params: ApplySteeringParams): Promise<T> {
   return runPromise(applySteeringToValidationEffect(validation, result, params));
 }
 
 /** Folds the gate's result into the validation: shadow records only; enforce may reject. */
-export const applySteeringToValidationEffect = <T extends WorkerRunnerValidation>(
+const applySteeringToValidationEffect = <T extends WorkerRunnerValidation>(
   validation: T,
   result: WorkerSteeringResult,
   params: ApplySteeringParams,
@@ -434,7 +434,7 @@ export interface WorkerSteeringGateParams<T extends WorkerRunnerValidation> {
 }
 
 /** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
-export function evaluateWorkerSteeringGate<T extends WorkerRunnerValidation>(params: WorkerSteeringGateParams<T>): Promise<T> {
+function evaluateWorkerSteeringGate<T extends WorkerRunnerValidation>(params: WorkerSteeringGateParams<T>): Promise<T> {
   return runPromise(evaluateWorkerSteeringGateEffect(params));
 }
 
@@ -732,7 +732,7 @@ export function evidenceReviewRequestInputs(params: {
 }
 
 /** Persists the attempt's evidence-review requests (deduplicated); a store behind migration 017 ignores them. */
-export function recordWorkerEvidenceReviews(
+function recordWorkerEvidenceReviews(
   store: StateStore,
   params: Parameters<typeof evidenceReviewRequestInputs>[0],
 ): Array<{ id: string; outcome: EvidenceReviewRecordOutcome }> {

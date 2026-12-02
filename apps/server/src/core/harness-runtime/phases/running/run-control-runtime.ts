@@ -21,7 +21,7 @@ const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown
 type JsonObject = typeof JsonObject.Type
 
 // RunControlGameContext stays a TypeScript type: it uses the imported type ResolvedGame.
-export interface RunControlGameContext {
+interface RunControlGameContext {
   graphDbPath: string;
   game: ResolvedGame | null;
   repoRoot: string;
@@ -39,7 +39,7 @@ export interface RunControlRuntimeDeps {
 }
 
 /** A run control request is malformed: a missing game id, a mismatched game or correlation id, or an unknown run. */
-export class RunControlRequestError extends Data.TaggedError("RunControlRequestError")<{ readonly message: string }> {}
+class RunControlRequestError extends Data.TaggedError("RunControlRequestError")<{ readonly message: string }> {}
 
 const requestError = (message: string) => new RunControlRequestError({ message });
 
@@ -98,7 +98,7 @@ const commandIdOf = (body: JsonObject): { commandId?: string } => {
   return commandId ? { commandId } : {};
 };
 
-export const forceReleaseLeaseEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
+const forceReleaseLeaseEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
   yield* requireConfirmed(body, "run.force_release_lease");
   const gameId = stringValue(body.gameId);
   if (!gameId) return yield* requestError("run.force_release_lease requires gameId");
@@ -118,7 +118,7 @@ export const forceReleaseLeaseEffect = (deps: RunControlRuntimeDeps, body: JsonO
   return released;
 });
 
-export const cancelEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
+const cancelEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
   const paths = yield* fromSync(() => deps.resolveDashboardGame(body, { useDefaultGame: true }));
   const runId = yield* runIdFromBody(body, paths.stateDir);
   yield* assertWorkflowCorrelation(body, runId);
@@ -133,7 +133,7 @@ export const cancelEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => E
   return cancelled;
 });
 
-export const hardStopEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
+const hardStopEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
   yield* requireConfirmed(body, "run.hard_stop");
   const paths = yield* fromSync(() => deps.resolveDashboardGame(body, { useDefaultGame: true }));
   const runId = yield* runIdFromBody(body, paths.stateDir);
@@ -153,7 +153,7 @@ export const hardStopEffect = (deps: RunControlRuntimeDeps, body: JsonObject) =>
   return stopped;
 });
 
-export const recoverEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
+const recoverEffect = (deps: RunControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
   yield* requireConfirmed(body, "run.recover");
   const paths = yield* fromSync(() => deps.resolveDashboardGame(body, { useDefaultGame: true }));
   const runId = yield* runIdFromBody(body, paths.stateDir);

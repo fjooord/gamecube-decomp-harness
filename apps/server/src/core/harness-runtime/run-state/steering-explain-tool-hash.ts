@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
  * imports it, and must not pull the job runner's module graph into the
  * worker path.
  */
-export const STEERING_EXPLAIN_TOOL_FILES = [
+const STEERING_EXPLAIN_TOOL_FILES = [
   "_impl/gamecube/tools/*.py (not test_*.py)",
   "compiler/mwcc_alloc/api/**/*.py (not tests/, __pycache__/, test_*.py)",
   "compiler/mwcc_alloc/vendor/**/*.py (not tests/, __pycache__/, test_*.py)",
@@ -26,7 +26,7 @@ const PINNED_FILES = ["compiler/mwcc_alloc/native/CAPABILITIES.json"];
 const SKIPPED_DIRS = new Set(["tests", "__pycache__"]);
 
 /** `toolpacks/gamecube-decomp` of this checkout (the repo root is six levels above this file). */
-export function defaultSteeringToolpackRoot(): string {
+function defaultSteeringToolpackRoot(): string {
   return resolve(fileURLToPath(new URL("../../../../../..", import.meta.url)), "toolpacks/gamecube-decomp");
 }
 

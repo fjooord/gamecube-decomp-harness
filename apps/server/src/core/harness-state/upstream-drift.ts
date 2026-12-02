@@ -9,13 +9,13 @@ import { getHarnessState, transitionHarnessState, type HarnessNotice, type Harne
 import { Effect, Schema } from "effect"
 import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run"
 
-export const UPSTREAM_DRIFT_NOTICE_CODE = "upstream_drift";
+const UPSTREAM_DRIFT_NOTICE_CODE = "upstream_drift";
 
-export const UpstreamDriftCommit = Schema.Struct({
+const UpstreamDriftCommit = Schema.Struct({
   sha: Schema.mutableKey(Schema.String),
   subject: Schema.mutableKey(Schema.String)
 })
-export type UpstreamDriftCommit = typeof UpstreamDriftCommit.Type
+type UpstreamDriftCommit = typeof UpstreamDriftCommit.Type
 
 export const UpstreamDrift = Schema.Struct({
   upstream_ref: Schema.mutableKey(Schema.String),

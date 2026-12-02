@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { Data, Effect, Schema } from "effect";
 import { fromSync, runSync } from "@server/core/shared/run";
 
-export const DEFAULT_STATE_DIR_NAME = "runtime/state";
+const DEFAULT_STATE_DIR_NAME = "runtime/state";
 
 export const OrchestratorConfig = Schema.Struct({
   schemaVersion: Schema.Literal(1),
@@ -13,7 +13,7 @@ export const OrchestratorConfig = Schema.Struct({
 export type OrchestratorConfig = typeof OrchestratorConfig.Type;
 
 /** config/orchestrator.json is missing a required shape, or names an unknown field. */
-export class OrchestratorConfigError extends Data.TaggedError("OrchestratorConfigError")<{
+class OrchestratorConfigError extends Data.TaggedError("OrchestratorConfigError")<{
   readonly message: string;
   readonly cause?: unknown;
 }> {}

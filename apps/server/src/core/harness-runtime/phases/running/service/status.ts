@@ -5,7 +5,7 @@ import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { fromSync, runPromise } from "@server/core/shared/run";
 import { Console, Effect } from "effect";
 
-export async function status(globals: GlobalArgs): Promise<void> {
+async function status(globals: GlobalArgs): Promise<void> {
   return runPromise(statusEffect(globals));
 }
 

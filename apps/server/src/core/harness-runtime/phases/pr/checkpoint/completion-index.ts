@@ -81,7 +81,7 @@ export function revisionIsAncestor(repoRoot: string, ancestor: string, descendan
 }
 
 /** `revisionIsAncestor` as an Effect. It never fails: git errors answer false. */
-export const revisionIsAncestorEffect = (repoRoot: string, ancestor: string, descendant: string) =>
+const revisionIsAncestorEffect = (repoRoot: string, ancestor: string, descendant: string) =>
   Effect.sync(() => revIsAncestor(repoRoot, ancestor, descendant));
 
 function revIsAncestor(repoRoot: string, ancestor: string, descendant: string): boolean {
@@ -170,7 +170,7 @@ export function unknownCompletionHolds(): SteeringCompletionHolds {
   return { unknown: true, active: new Map(), at: () => UNKNOWN_COMPLETION_INDEX, reasonAt: () => "unknown" };
 }
 
-export const unknownCompletionHoldsEffect = Effect.sync(unknownCompletionHolds);
+const unknownCompletionHoldsEffect = Effect.sync(unknownCompletionHolds);
 
 /** The checkout's HEAD commit, or null when git cannot read it (`at(null)` clears nothing). */
 export function checkoutHeadRevision(repoRoot: string | null | undefined): string | null {
@@ -184,7 +184,7 @@ export function checkoutHeadRevision(repoRoot: string | null | undefined): strin
 }
 
 /** `checkoutHeadRevision` as an Effect. It never fails: git errors answer null. */
-export const checkoutHeadRevisionEffect = (repoRoot: string | null | undefined) => Effect.sync(() => checkoutHeadRevision(repoRoot));
+const checkoutHeadRevisionEffect = (repoRoot: string | null | undefined) => Effect.sync(() => checkoutHeadRevision(repoRoot));
 
 /** A completion index as `{ unit, symbol }` refs (graph and file-card labels). */
 export function completionHoldRefs(index: UnverifiedIndex | undefined): Array<{ unit: string; symbol: string }> {
@@ -195,4 +195,4 @@ export function completionHoldRefs(index: UnverifiedIndex | undefined): Array<{ 
   });
 }
 
-export const completionHoldRefsEffect = (index: UnverifiedIndex | undefined) => Effect.sync(() => completionHoldRefs(index));
+const completionHoldRefsEffect = (index: UnverifiedIndex | undefined) => Effect.sync(() => completionHoldRefs(index));

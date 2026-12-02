@@ -25,7 +25,7 @@ export type HarnessSavePointOptions = typeof HarnessSavePointOptions.Type
 function hash(text: string | Buffer): string { return createHash("sha256").update(text).digest("hex"); }
 function identity(input: Pick<HarnessSavePointInput, "gameId" | "commandId">): string { return `save-point-${hash(`${input.gameId}:${input.commandId}`)}`; }
 /** A save-point capture was refused: no harness, a reused command, a moved checkout or a failed git step. */
-export class HarnessSavePointError extends Data.TaggedError("HarnessSavePointError")<{ readonly message: string }> {}
+class HarnessSavePointError extends Data.TaggedError("HarnessSavePointError")<{ readonly message: string }> {}
 
 const savePointError = (message: string) => new HarnessSavePointError({ message });
 

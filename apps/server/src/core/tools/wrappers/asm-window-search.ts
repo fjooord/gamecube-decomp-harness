@@ -13,7 +13,7 @@ export const ASM_WINDOW_INDEX_FILES = [
   "indexes/manifest.json",
 ] as const;
 /** Sandbox data root (ORCH_TOOL_SHARED_DATA_ROOT under `runWorkspaceToolApi`); provisioning syncs the index here. */
-export const SANDBOX_ASM_WINDOW_DATA_ROOT = `/opt/tool-data/${ASM_WINDOW_SEARCH_TOOL_ID}`;
+const SANDBOX_ASM_WINDOW_DATA_ROOT = `/opt/tool-data/${ASM_WINDOW_SEARCH_TOOL_ID}`;
 
 /** The input of an asm_window_search sandbox run. */
 export interface SandboxAsmWindowSearchParams {
@@ -49,6 +49,6 @@ export const runSandboxAsmWindowSearchEffect = (params: SandboxAsmWindowSearchPa
   });
 });
 
-export function runSandboxAsmWindowSearch(params: SandboxAsmWindowSearchParams): Promise<Record<string, unknown>> {
+function runSandboxAsmWindowSearch(params: SandboxAsmWindowSearchParams): Promise<Record<string, unknown>> {
   return runPromise(runSandboxAsmWindowSearchEffect(params));
 }

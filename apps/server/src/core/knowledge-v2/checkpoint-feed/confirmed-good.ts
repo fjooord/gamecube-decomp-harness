@@ -25,23 +25,23 @@ import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/s
 export const ConfirmationSource = Schema.Literals(["bisect", "epoch-settled"])
 export type ConfirmationSource = typeof ConfirmationSource.Type
 /** Rules 1–5 of §6.8; 6: the target is not held by the steering gate at the checkpoint's revision. */
-export const ConfirmedGoodRule = Schema.Literals([1, 2, 3, 4, 5, 6])
-export type ConfirmedGoodRule = typeof ConfirmedGoodRule.Type
+const ConfirmedGoodRule = Schema.Literals([1, 2, 3, 4, 5, 6])
+type ConfirmedGoodRule = typeof ConfirmedGoodRule.Type
 
 /** Why rule 6 refused a checkpoint (recorded as the verdict's reason). */
 export const HELD_UNVERIFIED_MATCH = "held: unverified match";
 export const HELD_STEERING_ROLLBACK = "held: steering rollback";
-export const HELD_STEERING_UNKNOWN = "held: steering state unreadable";
+const HELD_STEERING_UNKNOWN = "held: steering state unreadable";
 export const HELD_UNCERTIFIED_RESTORATION = "held: uncertified restoration";
 
-export const CheckpointTarget = Schema.Struct({
+const CheckpointTarget = Schema.Struct({
   /** `unit::function`, as the epoch target names it. */
   key: Schema.mutableKey(Schema.String),
   unit: Schema.mutableKey(Schema.String),
   function: Schema.mutableKey(Schema.String),
   sourcePath: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type CheckpointTarget = typeof CheckpointTarget.Type
+type CheckpointTarget = typeof CheckpointTarget.Type
 
 export const ConfirmedCheckpoint = Schema.Struct({
   checkpointId: Schema.mutableKey(Schema.String),
@@ -87,7 +87,7 @@ export interface ConfirmedGoodDeps {
 // ── rule 4: the frozen report ─────────────────────────────────────────────────
 
 // RegressionEvidence stays a TypeScript type: it uses the imported type ValidatedReportChanges.
-export type RegressionEvidence =
+type RegressionEvidence =
   | { status: "ok"; path: string; sha256: string; report: ValidatedReportChanges }
   | { status: "evidence-missing"; path: string | null; error: string }
   | { status: "evidence-invalid"; path: string; sha256: string; issues: string[] };
@@ -97,11 +97,11 @@ export function sha256Hex(bytes: Uint8Array | string): string {
 }
 
 /** Reads, hashes and validates the frozen `report_changes.json` of one epoch. */
-export function readRegressionEvidence(path: string | null): Promise<RegressionEvidence> {
+function readRegressionEvidence(path: string | null): Promise<RegressionEvidence> {
   return runPromise(readRegressionEvidenceEffect(path));
 }
 
-export const readRegressionEvidenceEffect = (path: string | null): Effect.Effect<RegressionEvidence> =>
+const readRegressionEvidenceEffect = (path: string | null): Effect.Effect<RegressionEvidence> =>
   Effect.gen(function* () {
     if (!path) return { status: "evidence-missing", path: null, error: "the save point records no report_changes_path" };
     const read = yield* fromPromise(() => readFile(path)).pipe(
@@ -124,7 +124,7 @@ export const readRegressionEvidenceEffect = (path: string | null): Effect.Effect
       : { status: "evidence-invalid", path, sha256, issues: validation.issues };
   });
 
-export const MetricDecrease = Schema.Struct({
+const MetricDecrease = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literals(["unit", "section", "function"])),
   row: Schema.mutableKey(Schema.String),
   /** A quality metric, or "row" when a row present in `from` is missing from `to`. */
@@ -133,10 +133,10 @@ export const MetricDecrease = Schema.Struct({
   /** Null when the metric (or the whole row) is absent from `to`. */
   to: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type MetricDecrease = typeof MetricDecrease.Type
+type MetricDecrease = typeof MetricDecrease.Type
 
-export const TargetClassification = Schema.Union([Schema.Struct({ status: Schema.mutableKey(Schema.Literal("no-decrease")) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("decrease")), decreases: Schema.mutableKey(Schema.mutable(Schema.Array(MetricDecrease))) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("unit-missing")) })])
-export type TargetClassification = typeof TargetClassification.Type
+const TargetClassification = Schema.Union([Schema.Struct({ status: Schema.mutableKey(Schema.Literal("no-decrease")) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("decrease")), decreases: Schema.mutableKey(Schema.mutable(Schema.Array(MetricDecrease))) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("unit-missing")) })])
+type TargetClassification = typeof TargetClassification.Type
 
 /** Quality byte counts; `size` is not a quality metric and is never compared. */
 const QUALITY_BYTES = ["matched_code", "matched_data"] as const;
@@ -167,7 +167,7 @@ function rowDecreases(row: ReportRow, kind: MetricDecrease["kind"]): MetricDecre
 }
 
 /** `unit::function` split at the first `::`; null when either side is empty. */
-export function splitTargetKey(key: string): { unit: string; function: string } | null {
+function splitTargetKey(key: string): { unit: string; function: string } | null {
   const at = key.indexOf("::");
   if (at <= 0 || at + 2 >= key.length) return null;
   return { unit: key.slice(0, at), function: key.slice(at + 2) };
@@ -180,7 +180,7 @@ export function splitTargetKey(key: string): { unit: string; function: string } 
  * in `from`, absent from `to`, or a row missing from `to` is a decrease. A
  * function row the report does not list did not change.
  */
-export function classifyTarget(report: ValidatedReportChanges, target: { unit: string; function: string }): TargetClassification {
+function classifyTarget(report: ValidatedReportChanges, target: { unit: string; function: string }): TargetClassification {
   const units = report.units.filter((unit) => unit.name === target.unit);
   if (units.length === 0) return { status: "unit-missing" };
   const decreases: MetricDecrease[] = [];
@@ -199,11 +199,11 @@ export function classifyTarget(report: ValidatedReportChanges, target: { unit: s
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 
 /** `git merge-base --is-ancestor`: true on exit 0, false on exit 1, null otherwise (unknown commit, no repo). */
-export function gitIsAncestor(repoRoot: string, ancestor: string, descendant: string): Promise<boolean | null> {
+function gitIsAncestor(repoRoot: string, ancestor: string, descendant: string): Promise<boolean | null> {
   return runPromise(gitIsAncestorEffect(repoRoot, ancestor, descendant));
 }
 
-export const gitIsAncestorEffect = (repoRoot: string, ancestor: string, descendant: string): Effect.Effect<boolean | null> => {
+const gitIsAncestorEffect = (repoRoot: string, ancestor: string, descendant: string): Effect.Effect<boolean | null> => {
   if (!COMMIT_SHA.test(ancestor) || !COMMIT_SHA.test(descendant)) return Effect.succeed(null);
   return fromPromise(() => Bun.spawn(["git", "-C", repoRoot, "merge-base", "--is-ancestor", ancestor, descendant], {
     stdout: "ignore",
@@ -275,8 +275,8 @@ function confirmationState(metadata: Record<string, unknown>): string | null {
 }
 
 /** "not-run" covers both a disabled pass and one that only waited for a rolling baseline. */
-export const ConfirmationPassStatus = Schema.Literals(["ran", "not-run", "unknown"])
-export type ConfirmationPassStatus = typeof ConfirmationPassStatus.Type
+const ConfirmationPassStatus = Schema.Literals(["ran", "not-run", "unknown"])
+type ConfirmationPassStatus = typeof ConfirmationPassStatus.Type
 
 export const ConfirmationPassRecord = Schema.Struct({
   status: Schema.mutableKey(ConfirmationPassStatus),

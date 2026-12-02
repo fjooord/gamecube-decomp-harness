@@ -45,8 +45,8 @@ export const CheckpointKnowledgeBackfillOptions = Schema.Struct({
 })
 export type CheckpointKnowledgeBackfillOptions = typeof CheckpointKnowledgeBackfillOptions.Type
 
-export const EpochBackfillStatus = Schema.Literals(["settled", "not-settled", "unknown"])
-export type EpochBackfillStatus = typeof EpochBackfillStatus.Type
+const EpochBackfillStatus = Schema.Literals(["settled", "not-settled", "unknown"])
+type EpochBackfillStatus = typeof EpochBackfillStatus.Type
 
 export const CheckpointKnowledgeBackfillReport = Schema.Struct({
   schema: Schema.mutableKey(Schema.Literal("checkpoint_knowledge_backfill_v1")),
@@ -72,7 +72,7 @@ export const BackfillRunOptions = Schema.Struct({
 })
 export type BackfillRunOptions = typeof BackfillRunOptions.Type
 
-export const BACKFILL_RUN_DEFAULTS = Object.freeze({
+const BACKFILL_RUN_DEFAULTS = Object.freeze({
   leaseMs: MODEL_NODE_LANE_DEFAULTS.leaseMs,
   intervalMs: 250,
   maxAttempts: MODEL_NODE_LANE_DEFAULTS.maxAttempts,
@@ -98,7 +98,7 @@ export function parseBackfillOptions(args: Map<string, string | true>): Checkpoi
   return runSync(parseBackfillOptionsEffect(args));
 }
 
-export const parseBackfillOptionsEffect = (
+const parseBackfillOptionsEffect = (
   args: Map<string, string | true>,
 ): Effect.Effect<CheckpointKnowledgeBackfillOptions, CheckpointKnowledgeCliError | Rejected> =>
   Effect.gen(function* () {
@@ -255,7 +255,7 @@ export function backfillCheckpointKnowledge(
   return runPromise(backfillCheckpointKnowledgeEffect(store, options, handler, signal, run));
 }
 
-export const backfillCheckpointKnowledgeEffect = (
+const backfillCheckpointKnowledgeEffect = (
   store: StateStore,
   options: CheckpointKnowledgeBackfillOptions,
   handler: ModelNodeJobHandler,

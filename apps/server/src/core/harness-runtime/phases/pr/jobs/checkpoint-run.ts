@@ -31,13 +31,13 @@ function compactItem(item: {
 }
 
 /** The checkpoint command found no run to checkpoint. */
-export class CheckpointRunError extends Data.TaggedError("CheckpointRunError")<{ readonly message: string }> {}
+class CheckpointRunError extends Data.TaggedError("CheckpointRunError")<{ readonly message: string }> {}
 
 export async function checkpointRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(checkpointRunEffect(globals, args));
 }
 
-export const checkpointRunEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.acquireUseRelease(
+const checkpointRunEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.acquireUseRelease(
   fromSync(() => openState(globals.stateDir)),
   (store) => Effect.gen(function* () {
     const latest = yield* fromSync(() => getLatestRun(store));

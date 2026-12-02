@@ -19,7 +19,7 @@ export const CapturedBuildFixerPatch = Schema.Struct({
 export type CapturedBuildFixerPatch = typeof CapturedBuildFixerPatch.Type
 
 /** The build-fixer patch could not be captured, or it does not reverse-apply in the epoch worktree. */
-export class BuildFixerPatchError extends Data.TaggedError("BuildFixerPatchError")<{ readonly message: string }> {}
+class BuildFixerPatchError extends Data.TaggedError("BuildFixerPatchError")<{ readonly message: string }> {}
 
 /** Captures Git's patch bytes without passing them through a text-normalizing command helper. */
 export async function captureBuildFixerPatch(input: {
@@ -29,7 +29,7 @@ export async function captureBuildFixerPatch(input: {
   return runPromise(captureBuildFixerPatchEffect(input));
 }
 
-export const captureBuildFixerPatchEffect = (input: {
+const captureBuildFixerPatchEffect = (input: {
   worktreeDir: string;
   patchPath: string;
 }): Effect.Effect<CapturedBuildFixerPatch, BuildFixerPatchError | Rejected> =>

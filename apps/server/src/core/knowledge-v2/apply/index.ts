@@ -61,12 +61,12 @@ export interface ApplyOptions {
   now?: () => string;
 }
 
-export const ApplyItemKind = Schema.Literals(["fact", "link", "entity", "merge", "follow_up"])
-export type ApplyItemKind = typeof ApplyItemKind.Type
-export const ApplyAction = Schema.Literals(["applied", "rejected", "skipped"])
-export type ApplyAction = typeof ApplyAction.Type
+const ApplyItemKind = Schema.Literals(["fact", "link", "entity", "merge", "follow_up"])
+type ApplyItemKind = typeof ApplyItemKind.Type
+const ApplyAction = Schema.Literals(["applied", "rejected", "skipped"])
+type ApplyAction = typeof ApplyAction.Type
 
-export const APPLY_REJECT_REASONS = [
+const APPLY_REJECT_REASONS = [
   "ambiguous_entity_locator", "ambiguous_target", "code_revision_unresolvable",
   "code_span_out_of_range", "follow_up_cap", "follow_up_in_scope", "internal_error",
   "invalid_confidence", "invalid_entity_kind", "invalid_fact_type", "invalid_kind", "invalid_op",
@@ -947,7 +947,7 @@ function envelopeItems(proposal: Record<string, unknown>): {
 }
 
 /** The librarian pass envelope is not an object, or one of its item lists is not an array. */
-export class ApplyEnvelopeError extends Data.TaggedError("ApplyEnvelopeError")<{ readonly message: string }> {}
+class ApplyEnvelopeError extends Data.TaggedError("ApplyEnvelopeError")<{ readonly message: string }> {}
 
 export function applyLibrarianPass(
   store: KnowledgeStoreHandle,
@@ -957,7 +957,7 @@ export function applyLibrarianPass(
   return runPromise(applyLibrarianPassEffect(store, proposal, options));
 }
 
-export const applyLibrarianPassEffect = (
+const applyLibrarianPassEffect = (
   store: KnowledgeStoreHandle,
   proposal: unknown,
   options: ApplyOptions,

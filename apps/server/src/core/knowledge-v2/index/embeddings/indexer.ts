@@ -143,7 +143,7 @@ export function embedQuery(provider: EmbeddingProvider, text: string): Promise<F
   return runPromise(embedQueryEffect(provider, text));
 }
 
-export const embedQueryEffect = (
+const embedQueryEffect = (
   provider: EmbeddingProvider,
   text: string,
 ): Effect.Effect<Float32Array, EmbeddingIndexError | Rejected> => Effect.gen(function* () {

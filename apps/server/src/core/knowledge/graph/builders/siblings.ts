@@ -6,7 +6,7 @@ import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, short
 import { functionEntityId } from "./code-graph.js";
 import { Schema } from "effect"
 
-export const SIBLINGS_SOURCE_ID = "siblings";
+const SIBLINGS_SOURCE_ID = "siblings";
 
 const DEFAULT_MAX_GROUP_SIZE = 12;
 const MAX_SIBLINGS_IN_PAYLOAD = 12;

@@ -28,7 +28,7 @@ export function packageRoot(): string {
   return fileURLToPath(new URL("../../../../..", import.meta.url));
 }
 
-export function knowledgeRoot(): string {
+function knowledgeRoot(): string {
   return gameKnowledgeRoot();
 }
 
@@ -42,15 +42,15 @@ const globalKnowledgeRootEffect: Effect.Effect<string, Config.ConfigError> = Eff
   return override ? overridePath(override) : resolve(packageRoot(), "knowledge/global");
 });
 
-export function globalKnowledgeRoot(): string {
+function globalKnowledgeRoot(): string {
   return runSync(globalKnowledgeRootEffect);
 }
 
-export function globalKnowledgeSourcesRoot(): string {
+function globalKnowledgeSourcesRoot(): string {
   return resolve(globalKnowledgeRoot(), "sources");
 }
 
-export function globalKnowledgeSourceRegistryPath(): string {
+function globalKnowledgeSourceRegistryPath(): string {
   return resolve(globalKnowledgeSourcesRoot(), "registry.json");
 }
 
@@ -113,7 +113,7 @@ export function knowledgeToolRegistryPath(): string {
   return toolpackToolRegistryPath();
 }
 
-export function toolpacksRoot(): string {
+function toolpacksRoot(): string {
   return resolve(packageRoot(), "toolpacks");
 }
 
@@ -137,11 +137,11 @@ export function toolpackRoot(toolpackId = defaultToolpackId()): string {
   return runSync(toolpackRootEffect(toolpackId));
 }
 
-export function toolpackRegistryPath(toolpackId = defaultToolpackId()): string {
+function toolpackRegistryPath(toolpackId = defaultToolpackId()): string {
   return resolve(toolpackRoot(toolpackId), "toolpack.json");
 }
 
-export function toolpackToolRegistryPath(toolpackId = defaultToolpackId()): string {
+function toolpackToolRegistryPath(toolpackId = defaultToolpackId()): string {
   return resolve(toolpackRoot(toolpackId), "registry.json");
 }
 
@@ -149,7 +149,7 @@ export function gameRoot(gameId = "melee"): string {
   return resolve(packageRoot(), "games", gameId);
 }
 
-export function gameToolBindingRoot(gameId = "melee"): string {
+function gameToolBindingRoot(gameId = "melee"): string {
   return configuredToolPath(gameId, "bindingsRoot") ?? gameLayoutPath(gameRoot(gameId), "config/tools");
 }
 
@@ -157,11 +157,11 @@ export function gameSharedToolDataRoot(gameId = "melee"): string {
   return configuredToolPath(gameId, "sharedDataRoot") ?? gameLayoutPath(gameRoot(gameId), "runtime/tool-data");
 }
 
-export function gameWorktreeRoot(gameId = "melee", worktreeId = "main"): string {
+function gameWorktreeRoot(gameId = "melee", worktreeId = "main"): string {
   return gameLayoutPath(gameRoot(gameId), `workspace/staging/${worktreeId}`);
 }
 
-export function gameWorktreeToolCacheRoot(gameId = "melee", worktreeId = "main"): string {
+function gameWorktreeToolCacheRoot(gameId = "melee", worktreeId = "main"): string {
   return configuredToolPath(gameId, "worktreeCacheRoot", worktreeId)
     ?? gameLayoutPath(gameRoot(gameId), `runtime/tool-data/claims/${worktreeId}`);
 }
@@ -181,7 +181,7 @@ export function resourceGraphRoot(): string {
   return resolve(knowledgeRoot(), "resource_graph");
 }
 
-export function resourceGraphEnrichmentsRoot(): string {
+function resourceGraphEnrichmentsRoot(): string {
   return resolve(resourceGraphRoot(), "enrichments");
 }
 

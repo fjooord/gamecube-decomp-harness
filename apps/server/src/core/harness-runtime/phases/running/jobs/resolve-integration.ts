@@ -13,12 +13,12 @@ import { fromSync, runPromise, runSync } from "@server/core/shared/run";
 import { Console, Data, Effect, Schema } from "effect"
 
 /** An operator integration resolution was refused: bad arguments, an unknown run or outcome, or a live lease. */
-export class ResolveIntegrationError extends Data.TaggedError("ResolveIntegrationError")<{ readonly message: string }> {}
+class ResolveIntegrationError extends Data.TaggedError("ResolveIntegrationError")<{ readonly message: string }> {}
 
 const resolveError = (message: string) => new ResolveIntegrationError({ message });
 
-export const IntegrationResolutionChoice = Schema.Literal("reject")
-export type IntegrationResolutionChoice = typeof IntegrationResolutionChoice.Type
+const IntegrationResolutionChoice = Schema.Literal("reject")
+type IntegrationResolutionChoice = typeof IntegrationResolutionChoice.Type
 
 export interface ResolveWorkerOutputIntegrationInput {
   choice: IntegrationResolutionChoice;
@@ -66,7 +66,7 @@ export function resolveWorkerOutputIntegration(input: ResolveWorkerOutputIntegra
   return runSync(resolveWorkerOutputIntegrationEffect(input));
 }
 
-export const resolveWorkerOutputIntegrationEffect = (input: ResolveWorkerOutputIntegrationInput) =>
+const resolveWorkerOutputIntegrationEffect = (input: ResolveWorkerOutputIntegrationInput) =>
   Effect.gen(function* () {
     if (input.choice !== "reject") return yield* resolveError(`Unsupported integration resolution choice: ${input.choice}`);
     const reason = input.reason.trim();
@@ -122,7 +122,7 @@ export const resolveWorkerOutputIntegrationEffect = (input: ResolveWorkerOutputI
     }));
   });
 
-export async function resolveIntegration(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+async function resolveIntegration(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(resolveIntegrationEffect(globals, args));
 }
 

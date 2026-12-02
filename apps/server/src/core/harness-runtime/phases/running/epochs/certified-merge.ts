@@ -51,12 +51,12 @@ const certifiedMergeError = (message: string) => new CertifiedMergeError({ messa
 export const SyncCertificationStatus = Schema.Literals(["certified", "unverified", "rollback_held", "uncertified", "never_gated"])
 export type SyncCertificationStatus = typeof SyncCertificationStatus.Type
 
-export const SyncCertification = Schema.Struct({
+const SyncCertification = Schema.Struct({
   status: Schema.mutableKey(SyncCertificationStatus),
   /** The latest steering verdict when one exists (`pass`, `unresolved`, `gate_pass`, ...). */
   verdict: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type SyncCertification = typeof SyncCertification.Type
+type SyncCertification = typeof SyncCertification.Type
 
 /**
  * Certification of one report function (report unit, mangled symbol) at our
@@ -70,14 +70,14 @@ export const NO_SYNC_CERTIFICATION: SyncCertificationLookup = () => ({ status: "
 
 export const UNCERTIFIED_DISPLACED_REASON = "uncertified ours displaced by upstream";
 
-export const CertifiedDecisionCategory = Schema.Literals(["ours_only_change", "upstream_only_change", "both_changed", "header_hunks"])
-export type CertifiedDecisionCategory = typeof CertifiedDecisionCategory.Type
+const CertifiedDecisionCategory = Schema.Literals(["ours_only_change", "upstream_only_change", "both_changed", "header_hunks"])
+type CertifiedDecisionCategory = typeof CertifiedDecisionCategory.Type
 
-export const CertifiedDecisionResult = Schema.Literals(["ours", "upstream", "merged", "dropped"])
-export type CertifiedDecisionResult = typeof CertifiedDecisionResult.Type
+const CertifiedDecisionResult = Schema.Literals(["ours", "upstream", "merged", "dropped"])
+type CertifiedDecisionResult = typeof CertifiedDecisionResult.Type
 
-export const CertifiedDecisionReason = Schema.Literals(["certified_ours_higher", "uncertified_ours_displaced", "upstream_not_lower", "ours_fabricated_stub", "score_missing", "ours_only_change", "ours_only_change_upstream_higher", "upstream_only_change", "parents_identical", "upstream_only", "ours_only_addition", "upstream_removed", "outside_conflict", "header_hunk_upstream"])
-export type CertifiedDecisionReason = typeof CertifiedDecisionReason.Type
+const CertifiedDecisionReason = Schema.Literals(["certified_ours_higher", "uncertified_ours_displaced", "upstream_not_lower", "ours_fabricated_stub", "score_missing", "ours_only_change", "ours_only_change_upstream_higher", "upstream_only_change", "parents_identical", "upstream_only", "ours_only_addition", "upstream_removed", "outside_conflict", "header_hunk_upstream"])
+type CertifiedDecisionReason = typeof CertifiedDecisionReason.Type
 
 export const CertifiedSymbolEvidence = Schema.Struct({
   unit: Schema.mutableKey(Schema.String),
@@ -243,7 +243,7 @@ function compactType(text: string): string {
 }
 
 /** A parameter's type: default value and parameter name removed, spacing normalised (`JKRHeap* param_1` -> `JKRHeap*`). */
-export function parameterType(param: string): string {
+function parameterType(param: string): string {
   let text = param.replace(/\s+/g, " ").trim();
   let depth = 0;
   for (let index = 0; index < text.length; index += 1) {
@@ -319,7 +319,7 @@ function innerCodeBearing(lines: string[], start: number, end: number): boolean 
 }
 
 /** Top-level function blocks keyed by signature (`#n` for repeats), the other blocks, and unbalanced-brace errors. */
-export function topLevelFunctionBlocks(lines: string[]): { blocks: SourceBlock[]; unmapped: UnmappedBlock[]; errors: string[] } {
+function topLevelFunctionBlocks(lines: string[]): { blocks: SourceBlock[]; unmapped: UnmappedBlock[]; errors: string[] } {
   const state = { blockComment: false };
   const raw: Array<Omit<SourceBlock, "key">> = [];
   // Open namespaces / extern "C" (part of a block's scope).
@@ -475,7 +475,7 @@ function executableText(lines: string[], header: string): string {
  * functions have no report evidence) where a conflict changed ours' version.
  * The rule never resolves those silently: the file goes to the operator.
  */
-export function unmappedCodeConflicts(input: {
+function unmappedCodeConflicts(input: {
   merged: string[];
   ranges: Array<[number, number]>;
   ours: string[];
@@ -561,7 +561,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 /** The report's function rows of the unit compiled from `sourcePath` (metadata wins; else `src/<unit minus main/>`). */
-export function reportFunctionRows(report: unknown, sourcePath: string): ReportFunctionRow[] {
+function reportFunctionRows(report: unknown, sourcePath: string): ReportFunctionRow[] {
   const wanted = normalizeSourcePath(sourcePath);
   const units = Array.isArray(asRecord(report).units) ? asRecord(report).units as unknown[] : [];
   const unit = units.map(asRecord).find((candidate) => {
@@ -641,7 +641,7 @@ export function isFabricatedStub(functionText: string): boolean {
 }
 
 /** Rule 1-4 for a function both sides changed. */
-export function decideBothChanged(oursText: string, evidence: CertifiedSymbolEvidence[]): SideDecision {
+function decideBothChanged(oursText: string, evidence: CertifiedSymbolEvidence[]): SideDecision {
   if (isFabricatedStub(oursText)) return { side: "upstream", reason: "ours_fabricated_stub", displaced: false };
   if (evidence.length === 0) return { side: "upstream", reason: "score_missing", displaced: false };
   const higher = (item: CertifiedSymbolEvidence) => item.oursScore !== null && item.upstreamScore !== null && item.oursScore > item.upstreamScore;
@@ -683,7 +683,7 @@ function joined(lines: string[], block: SourceBlock | undefined): string | null 
 }
 
 /** A key without its repeat (`#n`) and preprocessor scope (`@[...]`) suffixes. */
-export function unscopedKey(key: string): string {
+function unscopedKey(key: string): string {
   const bare = key.replace(/#\d+$/, "");
   const scope = bare.indexOf("@[");
   return scope >= 0 && bare.endsWith("]") ? bare.slice(0, scope) : bare;
@@ -931,7 +931,7 @@ function certificationSummary(input: ApplyCertifiedMergePolicyInput, path: strin
 }
 
 /** The rule (not git's merge) decided the function's text. */
-export function certifiedRuleDecided(decision: CertifiedFunctionDecision): boolean {
+function certifiedRuleDecided(decision: CertifiedFunctionDecision): boolean {
   return decision.reason !== "outside_conflict";
 }
 
@@ -946,7 +946,7 @@ function certifiedFileMessage(path: string, hunks: number, decisions: CertifiedF
 }
 
 /** Applies the certified rule to every path both sides changed, during a `--no-commit` merge. */
-export async function applyCertifiedMergePolicy(input: ApplyCertifiedMergePolicyInput): Promise<ApplyCertifiedMergePolicyResult> {
+async function applyCertifiedMergePolicy(input: ApplyCertifiedMergePolicyInput): Promise<ApplyCertifiedMergePolicyResult> {
   return runPromise(applyCertifiedMergePolicyEffect(input));
 }
 
@@ -1070,7 +1070,7 @@ export const applyCertifiedMergePolicyEffect = (
 // ---------------------------------------------------------------------------
 // The decision record persisted with the sync.
 
-export const DECISION_RECORD_COLUMNS = ["file", "function", "category", "result", "reason", "ours", "upstream", "merged", "gate", "symbol", "in_conflict", "note"] as const;
+const DECISION_RECORD_COLUMNS = ["file", "function", "category", "result", "reason", "ours", "upstream", "merged", "gate", "symbol", "in_conflict", "note"] as const;
 
 /** `function-decisions.tsv`: one row per (function, report symbol); `merged` from the recomputed report when given. */
 export function certifiedDecisionsTsv(decisions: CertifiedFunctionDecision[], mergedReport?: unknown): string {

@@ -75,31 +75,31 @@ export type * from "./types.js";
 /** The node-kernel surface adjudication uses (`getNodeKernel` returns it). */
 export type AdjudicationKernel = WorkerNodeKernel;
 
-export const EXTRACTION_FUNCTION = "ExtractCheckpointKnowledge";
-export const JUDGE_FUNCTION = "JudgeAdvisoryWithRationale";
+const EXTRACTION_FUNCTION = "ExtractCheckpointKnowledge";
+const JUDGE_FUNCTION = "JudgeAdvisoryWithRationale";
 export const ADVISORY_GATE_NAME = "llm-review-advisories";
 /** The acknowledged gate that records the fold; its one step check is FOLD_STEP_NAME. */
 export const ADVISORY_VERDICT_GATE_NAME = "advisory-verdict";
-export const FOLD_STEP_NAME = "fold-advisory-verdicts";
-export const DEFAULT_ABORT_GRACE_MS = 2_000;
+const FOLD_STEP_NAME = "fold-advisory-verdicts";
+const DEFAULT_ABORT_GRACE_MS = 2_000;
 /** Longer notes keep their head and tail (kept_advisories sits near the end). */
-export const MAX_EXTRACTION_NOTE_CHARS = 60_000;
+const MAX_EXTRACTION_NOTE_CHARS = 60_000;
 const NOTE_HEAD_CHARS = 12_000;
 const MAX_FINDING_MESSAGE_CHARS = 1_000;
 const MAX_EVIDENCE_ITEMS = 20;
 const MAX_EVIDENCE_CHARS = 500;
 const MAX_RATIONALE_CHARS = 2_000;
 
-export function justificationCheckName(advisoryId: string): string {
+function justificationCheckName(advisoryId: string): string {
   return `justification:${advisoryId}`;
 }
 
-export function judgeDecisionName(advisoryId: string): string {
+function judgeDecisionName(advisoryId: string): string {
   return `JudgeAdvisory:${advisoryId}`;
 }
 
 /** Request ids of the nodes one adjudication writes, for replay and tests. */
-export const adjudicationRequestIds = {
+const adjudicationRequestIds = {
   extract: (prefix: string) => `${prefix}:extract`,
   gate: (prefix: string) => `${prefix}:gate`,
   decision: (prefix: string, advisoryId: string) => `${prefix}:judge:${advisoryId}`,

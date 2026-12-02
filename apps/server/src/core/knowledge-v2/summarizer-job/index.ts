@@ -103,7 +103,7 @@ export interface WorkerSummaryProcessorOptions {
 }
 
 /** A worker summary could not be produced: a missing worker state, a model failure or timeout, or an invalid narrative. */
-export class WorkerSummaryError extends Data.TaggedError("WorkerSummaryError")<{ readonly message: string }> {}
+class WorkerSummaryError extends Data.TaggedError("WorkerSummaryError")<{ readonly message: string }> {}
 
 /** The worker summarizer returned a narrative that does not fit the narrative schema or the run's submissions. */
 export class NarrativeShapeError extends Data.TaggedError("NarrativeShapeError")<{ readonly message: string }> {}
@@ -115,7 +115,7 @@ export function enqueueWorkerSummaryForWorker(store: StateStore, workerStateId: 
   return runSync(enqueueWorkerSummaryForWorkerEffect(store, workerStateId));
 }
 
-export const enqueueWorkerSummaryForWorkerEffect = (
+const enqueueWorkerSummaryForWorkerEffect = (
   store: StateStore,
   workerStateId: string,
 ): Effect.Effect<JobRecord, WorkerSummaryError | Rejected> =>
@@ -144,7 +144,7 @@ export function catchUpWorkerSummaries(store: StateStore, gameId?: string): numb
   return runSync(catchUpWorkerSummariesEffect(store, gameId));
 }
 
-export const catchUpWorkerSummariesEffect = (
+const catchUpWorkerSummariesEffect = (
   store: StateStore,
   gameId?: string,
 ): Effect.Effect<number, WorkerSummaryError | Rejected> =>
@@ -202,7 +202,7 @@ export const validateNarrativeEffect = (value: Record<string, unknown> | null): 
     return value as unknown as WorkerSummaryNarrative;
   });
 
-export function narrativeSubmissionsById(
+function narrativeSubmissionsById(
   submissionIds: readonly string[],
   narrative: WorkerSummaryNarrative,
 ): Map<string, NarrativeSubmission> {
@@ -286,7 +286,7 @@ export function handleWorkerSummaryJob(
   return runPromise(handleWorkerSummaryJobEffect(orchestratorStore, job, deps));
 }
 
-export const handleWorkerSummaryJobEffect = (
+const handleWorkerSummaryJobEffect = (
   orchestratorStore: StateStore,
   job: JobRecord,
   deps: WorkerSummaryHandlerDeps,
@@ -465,7 +465,7 @@ const summarizeWorker = (
     return jobResult({ resultRef: mechanical.run.id, detail: { proposal_path: proposalPath } });
   });
 
-export function createWorkerSummaryHandler(store: StateStore, deps: WorkerSummaryHandlerDeps) {
+function createWorkerSummaryHandler(store: StateStore, deps: WorkerSummaryHandlerDeps) {
   return (job: JobRecord): Promise<JobResult> => handleWorkerSummaryJob(store, job, deps);
 }
 
@@ -494,7 +494,7 @@ export function startWorkerSummaryProcessor(
   return runSync(startWorkerSummaryProcessorEffect(store, handlerDeps, options));
 }
 
-export const startWorkerSummaryProcessorEffect = (
+const startWorkerSummaryProcessorEffect = (
   store: StateStore,
   handlerDeps: WorkerSummaryHandlerDeps,
   options: WorkerSummaryProcessorOptions = {},

@@ -1,9 +1,9 @@
 import { Schema } from "effect"
 
-export const AttemptKind = Schema.Literals(["worker_run", "qa_repair"])
-export type AttemptKind = typeof AttemptKind.Type
-export const AttemptOutcome = Schema.Literals(["failed", "partial", "success"])
-export type AttemptOutcome = typeof AttemptOutcome.Type
+const AttemptKind = Schema.Literals(["worker_run", "qa_repair"])
+type AttemptKind = typeof AttemptKind.Type
+const AttemptOutcome = Schema.Literals(["failed", "partial", "success"])
+type AttemptOutcome = typeof AttemptOutcome.Type
 
 export const AttemptWorkerStateRow = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
@@ -29,7 +29,7 @@ export const AttemptCheckpointRow = Schema.Struct({
 })
 export type AttemptCheckpointRow = typeof AttemptCheckpointRow.Type
 
-export const AttemptCheckpointOutcome = Schema.Struct({
+const AttemptCheckpointOutcome = Schema.Struct({
   checkpoint_id: Schema.mutableKey(Schema.String),
   attempt_index: Schema.mutableKey(Schema.Number),
   outcome: Schema.mutableKey(AttemptOutcome),
@@ -38,7 +38,7 @@ export const AttemptCheckpointOutcome = Schema.Struct({
   new_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   delta: Schema.mutableKey(Schema.NullOr(Schema.Number))
 })
-export type AttemptCheckpointOutcome = typeof AttemptCheckpointOutcome.Type
+type AttemptCheckpointOutcome = typeof AttemptCheckpointOutcome.Type
 
 export const AttemptRecord = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
@@ -60,7 +60,7 @@ export const AttemptRecordOptions = Schema.Struct({
 })
 export type AttemptRecordOptions = typeof AttemptRecordOptions.Type
 
-export type AttemptCheckpointsByWorkerId =
+type AttemptCheckpointsByWorkerId =
   | ReadonlyMap<string, readonly AttemptCheckpointRow[]>
   | Readonly<Record<string, readonly AttemptCheckpointRow[]>>;
 

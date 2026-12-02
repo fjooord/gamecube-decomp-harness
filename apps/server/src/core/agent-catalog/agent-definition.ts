@@ -9,7 +9,7 @@ import type { PromptDocument } from "@codecaine-ai/prompt-kit";
 import { Data, Effect } from "effect";
 import { fromSync, runSync } from "@server/core/shared/run";
 
-export interface HarnessAgentSidecars<TRuntime = unknown> {
+interface HarnessAgentSidecars<TRuntime = unknown> {
   prompt: PromptDocument | string;
   context: AgentContextResolver | null;
   tools: AgentPrivateTools<TRuntime> | null;
@@ -23,13 +23,13 @@ export type HarnessAgentConfig<TRuntime = unknown> =
   AgentManifest & HarnessAgentSidecars<TRuntime>;
 
 /** A harness catalog agent definition breaks a catalog rule. */
-export class HarnessAgentDefinitionError extends Data.TaggedError("HarnessAgentDefinitionError")<{ readonly message: string }> {}
+class HarnessAgentDefinitionError extends Data.TaggedError("HarnessAgentDefinitionError")<{ readonly message: string }> {}
 
 /**
  * Validate the live kernel's pure manifest, then retain the harness-owned
  * prompt/context/tools sidecars used by the in-process catalog conversion.
  */
-export const defineHarnessAgentEffect = <TRuntime = unknown>(config: HarnessAgentConfig<TRuntime>) =>
+const defineHarnessAgentEffect = <TRuntime = unknown>(config: HarnessAgentConfig<TRuntime>) =>
   Effect.gen(function* () {
     const { prompt, context, tools, canSpawnSubagent, ...manifest } = config;
     if (canSpawnSubagent !== false) {

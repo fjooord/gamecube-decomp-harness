@@ -62,8 +62,8 @@ export const TargetCandidate = Schema.Struct({
 export type TargetCandidate = typeof TargetCandidate.Type
 
 /** Why a candidate is held out: its classes are not ready, readiness could not be loaded, or the loaded index does not list it. */
-export const BlockedCandidateReason = Schema.Literals(["not_ready", "readiness_unavailable", "not_in_index"])
-export type BlockedCandidateReason = typeof BlockedCandidateReason.Type
+const BlockedCandidateReason = Schema.Literals(["not_ready", "readiness_unavailable", "not_in_index"])
+type BlockedCandidateReason = typeof BlockedCandidateReason.Type
 
 export const BlockedCandidate = Schema.Struct({
   key: Schema.mutableKey(Schema.String),

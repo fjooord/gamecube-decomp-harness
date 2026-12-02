@@ -31,7 +31,7 @@ const SUMMARY_SCHEMA = "worker-unit-report-summary-v2";
 const UNIT_REPORT_TIMEOUT_MS = 30 * 60_000;
 
 /** Must equal change-validation.ts FIRST_DIFF_ROW_LIMIT. */
-export const SANDBOX_FIRST_DIFF_ROW_LIMIT = 40;
+const SANDBOX_FIRST_DIFF_ROW_LIMIT = 40;
 
 /**
  * argv: mode (`rows` | `first_diff`), report path, JSON objdiff command
@@ -164,7 +164,7 @@ export const unitReportPlacementEffect = (env?: Record<string, string | undefine
   return env === undefined ? read : read.pipe(withEnv(env));
 };
 
-export function unitReportPlacement(env?: Record<string, string | undefined>): "sandbox" | "host" {
+function unitReportPlacement(env?: Record<string, string | undefined>): "sandbox" | "host" {
   return runSync(unitReportPlacementEffect(env));
 }
 
@@ -273,7 +273,7 @@ export const summarizeUnitReportInSandboxEffect = (
 });
 
 /** Run a unit diff in the sandbox and return the rows summary (the full report stays at `reportPath`). */
-export function summarizeUnitReportInSandbox(
+function summarizeUnitReportInSandbox(
   workspaceExec: WorkspaceExec,
   params: { command: string[]; reportPath: string },
 ): Promise<SandboxUnitReportSummary | SandboxReportJobFailure> {
@@ -292,7 +292,7 @@ export const firstDiffInSandboxEffect = (
 });
 
 /** Run a symbol diff in the sandbox and return its bounded first-diff reduction. */
-export function firstDiffInSandbox(
+function firstDiffInSandbox(
   workspaceExec: WorkspaceExec,
   params: { command: string[]; reportPath: string; symbol: string },
 ): Promise<SandboxFirstDiffResult | SandboxReportJobFailure> {

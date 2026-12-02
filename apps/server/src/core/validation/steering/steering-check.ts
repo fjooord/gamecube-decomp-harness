@@ -28,9 +28,9 @@ const envValue = (name: string): Effect.Effect<string | undefined> =>
     Effect.orElseSucceed(() => undefined),
   );
 
-export type { SteeringApplyCompile, SteeringApplyCompileFailure, SteeringApplyVerify } from "./apply-verify.js";
+export type { SteeringApplyCompile, SteeringApplyVerify } from "./apply-verify.js";
 
-export { evaluateSandboxProbe, STEERING_CLANG_PROBE_PY, STEERING_NO_CLANG_REASON, STEERING_SANDBOX_CLANG_MAJOR, type SteeringSandboxProbe } from "./clang-probe.js";
+export { evaluateSandboxProbe, STEERING_SANDBOX_CLANG_MAJOR, type SteeringSandboxProbe } from "./clang-probe.js";
 
 /**
  * Runner side of the SMS steering gate. The checker
@@ -56,11 +56,11 @@ export const SANDBOX_STEERING_CHECK_SCRIPT = `${SANDBOX_TOOLPACK_ROOT}/gamecube-
 /** The compiler-delta explainer (plan 3.4.1): `prepare` on the host, `run` in a build sandbox. */
 export const STEERING_EXPLAIN_TOOLPACK_PATH = "_impl/gamecube/tools/steering_explain.py";
 export const SANDBOX_STEERING_EXPLAIN_SCRIPT = `${SANDBOX_TOOLPACK_ROOT}/gamecube-decomp/${STEERING_EXPLAIN_TOOLPACK_PATH}`;
-export const STEERING_GATE_BUDGET_MS = 240_000;
+const STEERING_GATE_BUDGET_MS = 240_000;
 /** The host runner's default per-call ceiling; the worker gate passes its remaining budget instead. */
-export const STEERING_STEP_TIMEOUT_MS = STEERING_GATE_BUDGET_MS;
+const STEERING_STEP_TIMEOUT_MS = STEERING_GATE_BUDGET_MS;
 /** Upper bound handed to `reduce --budget-seconds`. */
-export const STEERING_REDUCE_BUDGET_SECONDS = 120;
+const STEERING_REDUCE_BUDGET_SECONDS = 120;
 /** Most MWCC compiles `mwcc --jobs` runs at once. */
 const STEERING_MWCC_MAX_JOBS = 3;
 /** Headroom `mwcc --mwcc-budget-seconds` leaves for the gate to read its output. */
@@ -72,13 +72,13 @@ export function steeringGateBudgetMs(scale = toolTimeoutScale()): number {
 }
 
 /** `mwcc --jobs` for the sandbox: one compile per CPU, at most 3 (3 when the CPU count is unknown). */
-export function steeringMwccJobs(cpus = sandboxCpuCount()): number {
+function steeringMwccJobs(cpus = sandboxCpuCount()): number {
   return Math.max(1, Math.min(STEERING_MWCC_MAX_JOBS, cpus ?? STEERING_MWCC_MAX_JOBS));
 }
 
 /** `rule_violation`: the attempt would pass but breaks a matching rule (today: a dead UNUSED body). */
-export const SteeringDecisionKind = Schema.Literals(["pass", "steering_located", "unresolved", "rule_violation"])
-export type SteeringDecisionKind = typeof SteeringDecisionKind.Type
+const SteeringDecisionKind = Schema.Literals(["pass", "steering_located", "unresolved", "rule_violation"])
+type SteeringDecisionKind = typeof SteeringDecisionKind.Type
 
 export const SteeringFunctionDecision = Schema.Struct({
   unit: Schema.mutableKey(Schema.String),
@@ -108,14 +108,14 @@ export interface SteeringProbe {
 }
 
 /** `dead_unused_body`: a body given to a map-UNUSED function the original never inlined. */
-export const SteeringDeadUnusedViolation = Schema.Struct({
+const SteeringDeadUnusedViolation = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literal("dead_unused_body")),
   unit: Schema.mutableKey(Schema.String),
   file: Schema.mutableKey(Schema.String),
   function: Schema.mutableKey(Schema.String),
   line: Schema.mutableKey(Schema.optionalKey(Schema.Number))
 })
-export type SteeringDeadUnusedViolation = typeof SteeringDeadUnusedViolation.Type
+type SteeringDeadUnusedViolation = typeof SteeringDeadUnusedViolation.Type
 
 /**
  * `out_of_order`: an added line in an order-gated file (MarNameRefGen-style
@@ -124,7 +124,7 @@ export type SteeringDeadUnusedViolation = typeof SteeringDeadUnusedViolation.Typ
  * whose groups touch `file` when exactly one unit does, else leaves it absent
  * (callers filtering by unit treat it as in every scoped unit: fail closed).
  */
-export const SteeringOutOfOrderViolation = Schema.Struct({
+const SteeringOutOfOrderViolation = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literal("out_of_order")),
   file: Schema.mutableKey(Schema.String),
   line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
@@ -135,27 +135,27 @@ export const SteeringOutOfOrderViolation = Schema.Struct({
   unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   function: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type SteeringOutOfOrderViolation = typeof SteeringOutOfOrderViolation.Type
+type SteeringOutOfOrderViolation = typeof SteeringOutOfOrderViolation.Type
 
 /** Any other rule `decide` lists; unknown kinds still reject (generic problem). */
-export const SteeringOtherViolation = Schema.Struct({
+const SteeringOtherViolation = Schema.Struct({
   kind: Schema.mutableKey(Schema.String),
   file: Schema.mutableKey(Schema.String),
   unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   function: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   line: Schema.mutableKey(Schema.optionalKey(Schema.Number))
 })
-export type SteeringOtherViolation = typeof SteeringOtherViolation.Type
+type SteeringOtherViolation = typeof SteeringOtherViolation.Type
 
 /** A rule `decide` found broken. */
 export const SteeringViolation = Schema.Union([SteeringDeadUnusedViolation, SteeringOutOfOrderViolation, SteeringOtherViolation])
 export type SteeringViolation = typeof SteeringViolation.Type
 
-export function isDeadUnusedViolation(violation: SteeringViolation): violation is SteeringDeadUnusedViolation {
+function isDeadUnusedViolation(violation: SteeringViolation): violation is SteeringDeadUnusedViolation {
   return violation.kind === "dead_unused_body";
 }
 
-export function isOutOfOrderViolation(violation: SteeringViolation): violation is SteeringOutOfOrderViolation {
+function isOutOfOrderViolation(violation: SteeringViolation): violation is SteeringOutOfOrderViolation {
   return violation.kind === "out_of_order";
 }
 
@@ -179,12 +179,12 @@ export const SteeringOrderCheck = Schema.Struct({
 export type SteeringOrderCheck = typeof SteeringOrderCheck.Type
 
 /** One function's status/match before and after the stub test emptied the UNUSED body. */
-export const SteeringUnusedCheckChange = Schema.Struct({
+const SteeringUnusedCheckChange = Schema.Struct({
   function: Schema.mutableKey(Schema.String),
   before: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
   after: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
 })
-export type SteeringUnusedCheckChange = typeof SteeringUnusedCheckChange.Type
+type SteeringUnusedCheckChange = typeof SteeringUnusedCheckChange.Type
 
 /**
  * `decide`'s stub test for a map-UNUSED function the attempt gave a body:
@@ -285,7 +285,7 @@ export const SteeringEvidenceReview = Schema.Struct({
 export type SteeringEvidenceReview = typeof SteeringEvidenceReview.Type
 
 /** `decide`'s `evidence_reviews`, keeping only well-formed rows (the list feeds review requests, never certification). */
-export function parseEvidenceReviews(value: unknown): SteeringEvidenceReview[] {
+function parseEvidenceReviews(value: unknown): SteeringEvidenceReview[] {
   if (!Array.isArray(value)) return [];
   const rows: SteeringEvidenceReview[] = [];
   for (const row of value) {
@@ -385,7 +385,7 @@ export type SteeringGatePlacement = typeof SteeringGatePlacement.Type
  * the default (unset, `auto`, anything unknown) is `sandbox`; `host` is only
  * ever an explicit opt-in.
  */
-export const steeringGatePlacementEffect = (env?: Record<string, string | undefined>): Effect.Effect<SteeringGatePlacement> => {
+const steeringGatePlacementEffect = (env?: Record<string, string | undefined>): Effect.Effect<SteeringGatePlacement> => {
   const read = envValue(STEERING_GATE_PLACEMENT_ENV).pipe(
     Effect.map((raw): SteeringGatePlacement => (raw?.trim().toLowerCase() === "host" ? "host" : "sandbox")),
   );
@@ -432,13 +432,13 @@ export function sandboxInputsDir(attemptIndex: number): string {
 }
 
 /** Runs the probe in the sandbox; never fails. */
-export const probeSandboxSteeringEffect = (exec: WorkspaceExec, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Effect.Effect<SteeringSandboxProbe> =>
+const probeSandboxSteeringEffect = (exec: WorkspaceExec, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Effect.Effect<SteeringSandboxProbe> =>
   tryCatch(
     fromPromise(() => exec.exec(["python3", "-c", STEERING_CLANG_PROBE_PY], { timeoutMs })),
     (error) => Effect.succeed(failedResult(error)),
   ).pipe(Effect.map((result) => evaluateSandboxProbe(result)));
 
-export function probeSandboxSteering(exec: WorkspaceExec, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Promise<SteeringSandboxProbe> {
+function probeSandboxSteering(exec: WorkspaceExec, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Promise<SteeringSandboxProbe> {
   return runPromise(probeSandboxSteeringEffect(exec, timeoutMs));
 }
 
@@ -473,7 +473,7 @@ function probeClang(found: SteeringSandboxProbe): Pick<SteeringPlacement, "clang
  *   probe; else unavailable.
  * Unavailable (`where: null`) fails the gate; enforce then rejects the attempt.
  */
-export const resolveSteeringPlacementEffect = Effect.fn("resolveSteeringPlacement")(function* (
+const resolveSteeringPlacementEffect = Effect.fn("resolveSteeringPlacement")(function* (
   requested: SteeringGatePlacement,
   sandboxProbe: () => Promise<SteeringSandboxProbe>,
   hostProbe: () => Promise<SteeringSandboxProbe>,
@@ -489,7 +489,7 @@ export const resolveSteeringPlacementEffect = Effect.fn("resolveSteeringPlacemen
   return { requested, where: null, reason: `${STEERING_NO_CLANG_REASON} (${sandbox.reason})`, ...probeClang(sandbox) };
 });
 
-export function resolveSteeringPlacement(
+function resolveSteeringPlacement(
   requested: SteeringGatePlacement,
   sandboxProbe: () => Promise<SteeringSandboxProbe>,
   hostProbe: () => Promise<SteeringSandboxProbe>,
@@ -559,7 +559,7 @@ const SANDBOX_WRITE_FILES_PY = [
  * reports each sha256 when they fit one argv string, else one
  * `uploadThroughExec` per file. Deadline semantics as `uploadThroughExec`.
  */
-export const uploadFilesThroughExecEffect = Effect.fn("uploadFilesThroughExec")(function* (
+const uploadFilesThroughExecEffect = Effect.fn("uploadFilesThroughExec")(function* (
   exec: WorkspaceExec,
   files: Record<string, string>,
   timeoutMs = 60_000,
@@ -953,7 +953,7 @@ function functionLabel(fn: SteeringFunctionDecision): string {
 }
 
 /** `reduce` facts the certificate needs: its analysis and the ids of unresolved groups. */
-export function reduceCertificateFacts(reduce: unknown): Pick<SteeringCertificateContext, "reduceAnalysis" | "unresolvedGroups"> {
+function reduceCertificateFacts(reduce: unknown): Pick<SteeringCertificateContext, "reduceAnalysis" | "unresolvedGroups"> {
   const record = isRecord(reduce) ? reduce : {};
   const groups = Array.isArray(record.groups) ? record.groups : [];
   return {
@@ -979,7 +979,7 @@ export function steeringCertificateContext(params: { decision: SteeringDecision 
 }
 
 /** True when an `edits` report carries at least one file whose text or existence differs from the base. */
-export function editsChangeSource(edits: unknown): boolean {
+function editsChangeSource(edits: unknown): boolean {
   const files = isRecord(edits) && Array.isArray(edits.files) ? edits.files : [];
   return files.some((file) => isRecord(file) && (
     // `check` omits texts unless `--full`: a listed file without texts is a changed file.
@@ -1066,7 +1066,7 @@ function invocationError(result: CommandResult, step: string): string {
 }
 
 /** Edit ids of every group `reduce` marked removable: what `mwcc` reverts to build S*. */
-export function removableEditIds(reduce: unknown): string[] {
+function removableEditIds(reduce: unknown): string[] {
   const groups = isRecord(reduce) && Array.isArray(reduce.groups) ? reduce.groups : [];
   const ids: string[] = [];
   for (const group of groups) {

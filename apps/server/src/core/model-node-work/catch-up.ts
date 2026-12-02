@@ -8,10 +8,10 @@ import { immediateTransaction, now, type StateStore } from "@server/core/orchest
 import { Config, Data, Effect, Option, Schema } from "effect";
 import { runSync } from "@server/core/shared/run";
 
-export const MODEL_NODE_JOB_KINDS = ["checkpoint_adjudication", "checkpoint_knowledge"] as const;
+const MODEL_NODE_JOB_KINDS = ["checkpoint_adjudication", "checkpoint_knowledge"] as const;
 export type ModelNodeJobKind = (typeof MODEL_NODE_JOB_KINDS)[number];
 
-export const CATCH_UP_BATCH_SIZE = 50;
+const CATCH_UP_BATCH_SIZE = 50;
 /** Enqueue is SQL only; one scan stops starting new batches after this budget. */
 export const DEFAULT_CATCH_UP_BUDGET_MS = 1_000;
 
@@ -187,10 +187,10 @@ const STRANDED_CANDIDATE = `kind = 'checkpoint_knowledge' AND status = 'failed' 
         AND error_json LIKE '%${SUBMISSION_NOT_FOUND}%'
         AND (?1 IS NULL OR json_extract(payload_json, '$.epochId') IN (SELECT value FROM json_each(?1)))`;
 
-export type IngestedSubmissions = (gameId: string, checkpointIds: readonly string[]) => ReadonlySet<string>;
+type IngestedSubmissions = (gameId: string, checkpointIds: readonly string[]) => ReadonlySet<string>;
 
 /** knowledgeStoreSubmissions was called without an injected reader under a test runner. */
-export class DefaultKnowledgeStoreUnderTestError extends Data.TaggedError("DefaultKnowledgeStoreUnderTestError")<{
+class DefaultKnowledgeStoreUnderTestError extends Data.TaggedError("DefaultKnowledgeStoreUnderTestError")<{
   readonly message: string;
 }> {}
 
@@ -201,7 +201,7 @@ const isUnderTestRunner = Effect.gen(function* () {
 });
 
 /** Checkpoint ids among `checkpointIds` that a submission of the game's knowledge store records (`runtime_ref`). */
-export function knowledgeStoreSubmissions(gameId: string, checkpointIds: readonly string[]): ReadonlySet<string> {
+function knowledgeStoreSubmissions(gameId: string, checkpointIds: readonly string[]): ReadonlySet<string> {
   return runSync(
     Effect.gen(function* () {
       if (yield* isUnderTestRunner) {

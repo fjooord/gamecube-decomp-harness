@@ -6,8 +6,8 @@ import { Data, Effect, Schema } from "effect"
 import { fromPromise, runPromise } from "@server/core/shared/run";
 import { attempt } from "@server/core/agent-catalog/attempt";
 
-export const ConsumerMapSource = Schema.Literals(["ninja-deps", "grep-includes"])
-export type ConsumerMapSource = typeof ConsumerMapSource.Type
+const ConsumerMapSource = Schema.Literals(["ninja-deps", "grep-includes"])
+type ConsumerMapSource = typeof ConsumerMapSource.Type
 
 export const HeaderConsumerResolution = Schema.Struct({
   /** Repo-relative source translation units whose dependency list contains the header. */
@@ -90,7 +90,7 @@ function hasExtension(path: string, extensions: readonly string[]): boolean {
 }
 
 /** A compilable translation unit under `src/` or a configure.py library root `libs/<lib>/src/`. */
-export function isTranslationUnitSource(path: string): boolean {
+function isTranslationUnitSource(path: string): boolean {
   return (path.startsWith("src/") || /^libs\/[^/]+\/src\//.test(path)) && hasExtension(path, SOURCE_EXTENSIONS);
 }
 

@@ -474,7 +474,7 @@ export function insertEntitiesIfMissing(store: KnowledgeStoreHandle, rows: reado
   });
 }
 
-export function updatePullRequestNarrative(
+function updatePullRequestNarrative(
   store: KnowledgeStoreHandle,
   id: string,
   summary: string,
@@ -623,7 +623,7 @@ const MergeEntitiesResult = Schema.Struct({
 type MergeEntitiesResult = typeof MergeEntitiesResult.Type
 
 /** An entity merge was refused: same, missing, mechanical or already-merged entities. */
-export class EntityMergeError extends Data.TaggedError("EntityMergeError")<{ readonly message: string }> {}
+class EntityMergeError extends Data.TaggedError("EntityMergeError")<{ readonly message: string }> {}
 
 const mergeError = (message: string) => new EntityMergeError({ message });
 
@@ -636,7 +636,7 @@ export function mergeEntities(
 }
 
 /** One BEGIN IMMEDIATE transaction: the checks, then every fold, repoint and the loser's merge mark. */
-export const mergeEntitiesEffect = (
+const mergeEntitiesEffect = (
   store: KnowledgeStoreHandle,
   loserEntityId: string,
   winnerEntityId: string,

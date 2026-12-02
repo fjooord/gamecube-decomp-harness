@@ -304,7 +304,7 @@ export interface WorkspaceProverParams {
 }
 
 /** The default prover's work for one request (see workspaceBaseIdentityProver). */
-export const proveWorkspaceBaseIdentity = (
+const proveWorkspaceBaseIdentity = (
   params: WorkspaceProverParams,
   { trustedBaseRev, claimBaseRev, sourcePath, objectTarget, changedPaths }: Parameters<BaseIdentityProver>[0],
 ): Effect.Effect<BaseIdentityProof | string, Rejected> => Effect.gen(function* () {

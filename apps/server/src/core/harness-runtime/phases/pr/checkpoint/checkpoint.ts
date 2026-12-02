@@ -10,13 +10,13 @@ import { Data, Effect, Schema } from "effect"
 export const CheckpointDisposition = Schema.Literals(["pr_candidate", "improvement_candidate", "deferred_patch", "stalled", "needs_rework", "tool_error", "review_required", "steering_hold"])
 export type CheckpointDisposition = typeof CheckpointDisposition.Type
 
-export const ImprovementPromotionPolicy = Schema.Struct({
+const ImprovementPromotionPolicy = Schema.Struct({
   minGainPoints: Schema.mutableKey(Schema.Number),
   minMatchedBytes: Schema.mutableKey(Schema.Number)
 })
-export type ImprovementPromotionPolicy = typeof ImprovementPromotionPolicy.Type
+type ImprovementPromotionPolicy = typeof ImprovementPromotionPolicy.Type
 
-export const defaultImprovementPromotion: ImprovementPromotionPolicy = {
+const defaultImprovementPromotion: ImprovementPromotionPolicy = {
   minGainPoints: 2,
   minMatchedBytes: 64,
 };
@@ -28,7 +28,7 @@ export function shipsInPr(disposition: CheckpointDisposition | string): boolean 
   return disposition === "pr_candidate";
 }
 
-export const RunCheckpointItem = Schema.Struct({
+const RunCheckpointItem = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   checkpointId: Schema.mutableKey(Schema.String),
   runId: Schema.mutableKey(Schema.String),
@@ -54,7 +54,7 @@ export const RunCheckpointItem = Schema.Struct({
   evidence: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
   createdAt: Schema.mutableKey(Schema.String)
 })
-export type RunCheckpointItem = typeof RunCheckpointItem.Type
+type RunCheckpointItem = typeof RunCheckpointItem.Type
 
 export const RunCheckpointResult = Schema.Struct({
   checkpoint: Schema.mutableKey(Schema.Struct({ id: Schema.mutableKey(Schema.String), runId: Schema.mutableKey(Schema.String), checkpointType: Schema.mutableKey(Schema.String), status: Schema.mutableKey(Schema.String), artifactDir: Schema.mutableKey(Schema.String), summaryPath: Schema.mutableKey(Schema.String), prCandidatesPath: Schema.mutableKey(Schema.String), carryForwardPath: Schema.mutableKey(Schema.String), createdAt: Schema.mutableKey(Schema.String) })),
@@ -237,7 +237,7 @@ function ownRunnerValidation(checkpoint: Pick<WorkerCheckpointEvidence, "artifac
   return checkpointOwnRunnerValidation(checkpoint.artifactPath, checkpoint.metadata);
 }
 
-export const ImprovementPromotionEvaluation = Schema.Struct({
+const ImprovementPromotionEvaluation = Schema.Struct({
   promoted: Schema.mutableKey(Schema.Boolean),
   gain_points: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   target_before: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -248,7 +248,7 @@ export const ImprovementPromotionEvaluation = Schema.Struct({
   min_matched_bytes: Schema.mutableKey(Schema.Number),
   reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
 })
-export type ImprovementPromotionEvaluation = typeof ImprovementPromotionEvaluation.Type
+type ImprovementPromotionEvaluation = typeof ImprovementPromotionEvaluation.Type
 
 function baselineFunctionSize(runnerValidation: Record<string, unknown>, symbol: string): number | null {
   const snapshot = readJsonObject(stringValue(runnerValidation.baselinePath, stringValue(runnerValidation.baseline_path)));
@@ -811,13 +811,13 @@ function runSteeringGame(
 }
 
 /** The run still has active claims: a checkpoint now would miss their work. */
-export class RunCheckpointError extends Data.TaggedError("RunCheckpointError")<{ readonly message: string }> {}
+class RunCheckpointError extends Data.TaggedError("RunCheckpointError")<{ readonly message: string }> {}
 
 export function createRunCheckpoint(store: StateStore, runId: string, options: CreateRunCheckpointOptions = {}): RunCheckpointResult {
   return runSync(createRunCheckpointEffect(store, runId, options));
 }
 
-export const createRunCheckpointEffect = (store: StateStore, runId: string, options: CreateRunCheckpointOptions = {}) => Effect.gen(function* () {
+const createRunCheckpointEffect = (store: StateStore, runId: string, options: CreateRunCheckpointOptions = {}) => Effect.gen(function* () {
   const activeClaims = yield* fromSync(() => activeClaimCount(store, runId));
   if (activeClaims > 0 && !options.allowActiveClaims) {
     return yield* new RunCheckpointError({

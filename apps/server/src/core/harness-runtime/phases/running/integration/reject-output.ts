@@ -46,7 +46,7 @@ export interface RejectWorkerOutputIntegrationResult {
  * their own guards (the operator wrapper's live-lease check; the queue's
  * serial claim).
  */
-export function rejectWorkerOutputIntegrationRecord(
+function rejectWorkerOutputIntegrationRecord(
   store: StateStore,
   input: RejectWorkerOutputIntegrationInput,
 ): RejectWorkerOutputIntegrationResult {

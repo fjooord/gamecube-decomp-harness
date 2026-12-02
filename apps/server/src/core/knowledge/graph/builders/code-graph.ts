@@ -143,7 +143,7 @@ export const buildCodeGraphRecordsEffect = (
   return Effect.sync(() => buildCodeGraphRecordsFromIndexes(filesIndex, functionsIndex, unverified));
 });
 
-export function buildCodeGraphRecords(repoRoot: string, options: CodeGraphOptions = {}): GraphRecords {
+function buildCodeGraphRecords(repoRoot: string, options: CodeGraphOptions = {}): GraphRecords {
   return runSync(buildCodeGraphRecordsEffect(repoRoot, options));
 }
 

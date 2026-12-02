@@ -16,10 +16,10 @@ import type { GameSummary, ResolvedGame } from "@server/core/game-registry";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import { Schema } from "effect"
 
-export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
-export type JsonObject = typeof JsonObject.Type
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
-export interface StandardsFileRecord {
+interface StandardsFileRecord {
   schema_version: string;
   id: string;
   kind: string;
@@ -44,12 +44,12 @@ export interface StandardsFileRecord {
 }
 
 /** A standards record plus the root scope (game or composed global) it was read from. */
-export interface ScopedStandardsFileRecord {
+interface ScopedStandardsFileRecord {
   record: StandardsFileRecord;
   scope: StandardsScope;
 }
 
-export interface StandardExampleFileRecord {
+interface StandardExampleFileRecord {
   schema_version: string;
   id: string;
   standard_id: string;
@@ -63,7 +63,7 @@ export interface StandardExampleFileRecord {
   [key: string]: unknown;
 }
 
-export const StandardEdit = Schema.Struct({
+const StandardEdit = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   title: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
   summary: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
@@ -81,7 +81,7 @@ export const StandardEdit = Schema.Struct({
   doNot: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
   evidenceRefs: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
 })
-export type StandardEdit = typeof StandardEdit.Type
+type StandardEdit = typeof StandardEdit.Type
 
 export interface StandardsService {
   applyStandardEdit: (edit: unknown, game?: ResolvedGame | null) => JsonObject;
@@ -458,4 +458,4 @@ export function createStandardsService(deps: StandardsServiceDeps): StandardsSer
   };
 }
 
-export const createKnowledgeStandardsService = createStandardsService;
+const createKnowledgeStandardsService = createStandardsService;

@@ -80,7 +80,7 @@ export const ACCEPTED_ADVISORY_SOURCE = UPSTREAM_ADVISORY_SOURCE.replace(
   `${ADVISORY_PREPARE_LINE}\n${LONG_CAST_LINE}\n`,
 );
 
-export const ADVISORY_JUSTIFICATION = "MWCC emits lbz r0 only through the u8 cast; objdiff 98.1% -> 100%.";
+const ADVISORY_JUSTIFICATION = "MWCC emits lbz r0 only through the u8 cast; objdiff 98.1% -> 100%.";
 
 /** The worker's final note keeps the cast; the fake extraction maps it to finding A1. */
 export const KEPT_ADVISORY_NOTE = JSON.stringify({
@@ -89,7 +89,7 @@ export const KEPT_ADVISORY_NOTE = JSON.stringify({
   kept_advisories: [{ rule_id: "type_erasing_cast", file: ADVISORY_FILE, line: 10, justification: ADVISORY_JUSTIFICATION }],
 });
 
-export interface L1Acceptance {
+interface L1Acceptance {
   /** The id recordWorkerCheckpoint gave the attempt's checkpoint. */
   checkpointId: string;
   patchText: string;

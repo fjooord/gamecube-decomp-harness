@@ -7,7 +7,7 @@ import { functionEntityId, UNVERIFIED_MATCH_VERIFICATION, unverifiedKeySet, veri
 import type { UnitKeyGame } from "../../../harness-runtime/run-state/unit-key.js";
 import { Schema } from "effect"
 
-export const OPSEQ_SIMILARITY_SOURCE_ID = "opseq_similarity";
+const OPSEQ_SIMILARITY_SOURCE_ID = "opseq_similarity";
 
 const PROFILE_INDEX_FILES = ["opcode_sequences.jsonl", "opcode_fingerprints.jsonl", "function_shapes.jsonl", "functions.jsonl", "fingerprints.jsonl"] as const;
 const NEIGHBOR_INDEX_FILES = ["opcode_neighbors.jsonl", "neighbors.jsonl"] as const;

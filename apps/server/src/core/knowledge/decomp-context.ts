@@ -26,7 +26,7 @@ function globalSourceScriptCommand(sourceId: string, ...parts: string[]): string
   return `python3 ${packageRelativePath(resolve(globalSourceRoot(sourceId), ...parts))}`;
 }
 
-export interface StandardExampleSelector {
+interface StandardExampleSelector {
   standardIds?: Iterable<string>;
   qaRuleIds?: Iterable<string>;
   limit?: number;
@@ -64,7 +64,7 @@ function selectedStandardsRoot(selection: StandardsSelection = {}): string {
  * it differs. Every game composes the same way; Melee's own root is an empty
  * shell so it yields the global set. No selection yields the global root alone.
  */
-export function standardsRoots(selection: StandardsSelection = {}): StandardsRoot[] {
+function standardsRoots(selection: StandardsSelection = {}): StandardsRoot[] {
   return composeStandardsRoots(standardsSlicesRoot(selectedStandardsRoot(selection)));
 }
 
@@ -134,7 +134,7 @@ export function loadStandardExamples(selection: StandardsSelection = {}): JsonRe
   ).map((item) => item.record);
 }
 
-export function standardExamplesPromptXml(
+function standardExamplesPromptXml(
   selector: StandardExampleSelector = {},
 ): string {
   const standardIds = new Set(

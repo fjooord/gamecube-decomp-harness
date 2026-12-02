@@ -31,7 +31,7 @@ const defaultGit: AsyncGitRunner = (repoRoot, command) => runCommand(repoRoot, c
  * and the hold ledger's rollbacks with their certifying revisions. Store
  * reads only; any hold change yields a new version.
  */
-export function unverifiedEvidenceHoldVersion(store: StateStore, game: EvidenceGame): string {
+function unverifiedEvidenceHoldVersion(store: StateStore, game: EvidenceGame): string {
   const gate = game.matching?.steeringGate ?? "off";
   if (!steeringGateActive(gate)) return `gate:${gate}`;
   const rows = listUnverifiedMatches(store, game.gameId, { includeCleared: true })
@@ -42,7 +42,7 @@ export function unverifiedEvidenceHoldVersion(store: StateStore, game: EvidenceG
 }
 
 /** `RevAncestry` over async git that checks each (ancestor, descendant) pair once. */
-export function dedupedRevAncestry(repoRoot: string, git: AsyncGitRunner = defaultGit): RevAncestry {
+function dedupedRevAncestry(repoRoot: string, git: AsyncGitRunner = defaultGit): RevAncestry {
   const ancestry = gitRevAncestry(repoRoot, git);
   const answers = new Map<string, Promise<boolean>>();
   return (ancestor, descendant) => {

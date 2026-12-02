@@ -58,7 +58,7 @@ export function completionIndexAt(source: CompletionIndexSource | null | undefin
   return isRevisionCompletionIndex(source) ? source.at(rev) : source;
 }
 
-export const UnverifiedMeasures = Schema.Struct({
+const UnverifiedMeasures = Schema.Struct({
   /** Exact unverified functions withheld from the matched counts: the "100% but unverified" count. */
   unverified_functions: Schema.mutableKey(Schema.Number),
   /** Their bytes. */
@@ -72,7 +72,7 @@ export const UnverifiedMeasures = Schema.Struct({
   /** Complete units withheld because they hold an active unverified function (any score). */
   unverified_complete_units: Schema.mutableKey(Schema.Number)
 })
-export type UnverifiedMeasures = typeof UnverifiedMeasures.Type
+type UnverifiedMeasures = typeof UnverifiedMeasures.Type
 
 // WithheldMeasures stays a TypeScript type: it intersects `BoardMeasures`, which is not a struct of this file.
 export type WithheldMeasures = BoardMeasures & JsonObject;
@@ -230,7 +230,7 @@ export function withholdUnverifiedMeasures(report: JsonObject, unverified: Unver
 }
 
 /** Completion metrics a stored figure cannot bound without its report: shown as unknown, never as raw done. */
-export const UNVERIFIED_UNBOUNDED_KEYS = [
+const UNVERIFIED_UNBOUNDED_KEYS = [
   "fuzzy_match_percent",
   "matched_code",
   "matched_code_percent",
@@ -306,7 +306,7 @@ function readReport(reportPath: string | null | undefined): JsonObject | null {
 
 // UnverifiedReportEntry stays a TypeScript type: it intersects `ReportEntry`, which is not a struct of this file.
 /** A function the regression report's progress view withheld: still `unverified_match`. */
-export type UnverifiedReportEntry = ReportEntry & { verification: "unverified_match" };
+type UnverifiedReportEntry = ReportEntry & { verification: "unverified_match" };
 
 /**
  * A regression report (report_changes) as progress, while `unverified_match`

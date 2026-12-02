@@ -8,7 +8,6 @@ export type {
 } from "./run.js";
 export type {
   BlockedCandidate,
-  BlockedCandidateReason,
   BoardMeasures,
   BoardReadinessSummary,
   BoardSnapshot,
@@ -17,6 +16,6 @@ export type {
   TargetCandidate,
   TargetReadiness,
 } from "./board.js";
-export type { AgentRole, PiPromptBundle, RuntimeAgentRole } from "./agents.js";
+export type { PiPromptBundle, RuntimeAgentRole } from "./agents.js";
 export type { PiRunResult, PiSessionStatus } from "./pi.js";
 export type { EventType } from "./state.js";
