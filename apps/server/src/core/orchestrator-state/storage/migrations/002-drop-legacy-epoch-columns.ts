@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 const LEGACY_EPOCH_COLUMNS = [
   "size_mode",
@@ -15,7 +15,7 @@ function columnExists(db: Database, table: string, column: string): boolean {
   );
 }
 
-export const dropLegacyEpochColumnsMigration: StorageMigration = {
+export const dropLegacyEpochColumnsMigration: StorageMigration = syncMigration({
   version: 2,
   name: "drop_legacy_epoch_columns",
   up(db) {
@@ -25,4 +25,4 @@ export const dropLegacyEpochColumnsMigration: StorageMigration = {
       }
     }
   },
-};
+});

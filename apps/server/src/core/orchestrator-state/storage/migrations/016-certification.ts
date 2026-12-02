@@ -1,4 +1,4 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 /**
  * Certification lane state (plan §3.1, decision D1): what the enforced
@@ -77,10 +77,10 @@ CREATE INDEX IF NOT EXISTS certification_restorations_target
   ON certification_restorations (game_id, unit, symbol);
 `;
 
-export const certificationMigration: StorageMigration = {
+export const certificationMigration: StorageMigration = syncMigration({
   version: 16,
   name: "certification",
   up(db) {
     db.exec(CERTIFICATION_DDL);
   },
-};
+});

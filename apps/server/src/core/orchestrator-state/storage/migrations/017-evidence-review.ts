@@ -1,4 +1,4 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 /**
  * Evidence-review requests (worker-compiler-loop plan 3.1). When the enforced
@@ -64,10 +64,10 @@ CREATE INDEX IF NOT EXISTS steering_evidence_reviews_status
   ON steering_evidence_reviews (game_id, status, unit, symbol);
 `;
 
-export const evidenceReviewMigration: StorageMigration = {
+export const evidenceReviewMigration: StorageMigration = syncMigration({
   version: 17,
   name: "evidence_review",
   up(db) {
     db.exec(EVIDENCE_REVIEW_DDL);
   },
-};
+});

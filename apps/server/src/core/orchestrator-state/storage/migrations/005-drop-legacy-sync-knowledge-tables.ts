@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 const LEGACY_TABLES = [
   "sync_publication_intents",
@@ -12,7 +12,7 @@ function tableExists(db: Database, table: string): boolean {
   return Boolean(db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table));
 }
 
-export const dropLegacySyncKnowledgeTablesMigration: StorageMigration = {
+export const dropLegacySyncKnowledgeTablesMigration: StorageMigration = syncMigration({
   version: 5,
   name: "drop_legacy_sync_knowledge_tables",
   up(db) {
@@ -24,4 +24,4 @@ export const dropLegacySyncKnowledgeTablesMigration: StorageMigration = {
       db.exec(`DROP TABLE "${table}"`);
     }
   },
-};
+});

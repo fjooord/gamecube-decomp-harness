@@ -1,4 +1,4 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 /**
  * Append-only steering rollback history. `steering_backfill` holds the current
@@ -38,10 +38,10 @@ CREATE INDEX IF NOT EXISTS steering_rollbacks_target
   ON steering_rollbacks (game_id, unit, symbol, id);
 `;
 
-export const steeringRollbacksMigration: StorageMigration = {
+export const steeringRollbacksMigration: StorageMigration = syncMigration({
   version: 14,
   name: "steering_rollbacks",
   up(db) {
     db.exec(STEERING_ROLLBACKS_DDL);
   },
-};
+});

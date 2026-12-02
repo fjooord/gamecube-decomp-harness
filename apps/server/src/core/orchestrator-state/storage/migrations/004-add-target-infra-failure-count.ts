@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 function columnExists(db: Database, table: string, column: string): boolean {
   return (db.query(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).some(
@@ -7,7 +7,7 @@ function columnExists(db: Database, table: string, column: string): boolean {
   );
 }
 
-export const addTargetInfraFailureCountMigration: StorageMigration = {
+export const addTargetInfraFailureCountMigration: StorageMigration = syncMigration({
   version: 4,
   name: "add_target_infra_failure_count",
   up(db) {
@@ -15,4 +15,4 @@ export const addTargetInfraFailureCountMigration: StorageMigration = {
       db.exec("ALTER TABLE epoch_targets ADD COLUMN infra_failure_count INTEGER NOT NULL DEFAULT 0");
     }
   },
-};
+});

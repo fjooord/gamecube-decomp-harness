@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 function columnExists(db: Database, table: string, column: string): boolean {
   return (db.query(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).some(
@@ -7,7 +7,7 @@ function columnExists(db: Database, table: string, column: string): boolean {
   );
 }
 
-export const addEpochBoundaryRetryMigration: StorageMigration = {
+export const addEpochBoundaryRetryMigration: StorageMigration = syncMigration({
   version: 3,
   name: "add_epoch_boundary_retry",
   up(db) {
@@ -18,4 +18,4 @@ export const addEpochBoundaryRetryMigration: StorageMigration = {
       db.exec("ALTER TABLE epochs ADD COLUMN boundary_next_attempt_at TEXT");
     }
   },
-};
+});

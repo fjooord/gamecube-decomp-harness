@@ -1,4 +1,4 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 /**
  * Functions whose only remaining difference from the target is the stack
@@ -23,10 +23,10 @@ CREATE TABLE IF NOT EXISTS stack_only_functions (
 );
 `;
 
-export const stackOnlyFunctionsMigration: StorageMigration = {
+export const stackOnlyFunctionsMigration: StorageMigration = syncMigration({
   version: 12,
   name: "stack_only_functions",
   up(db) {
     db.exec(STACK_ONLY_FUNCTIONS_DDL);
   },
-};
+});

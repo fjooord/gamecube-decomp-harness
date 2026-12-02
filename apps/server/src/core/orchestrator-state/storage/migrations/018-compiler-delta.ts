@@ -1,4 +1,4 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 /**
  * Compiler-delta explain jobs (worker-compiler-loop plan 3.4.1, D2: off the
@@ -53,10 +53,10 @@ CREATE INDEX IF NOT EXISTS steering_explain_jobs_target
   ON steering_explain_jobs (game_id, unit, symbol);
 `;
 
-export const compilerDeltaMigration: StorageMigration = {
+export const compilerDeltaMigration: StorageMigration = syncMigration({
   version: 18,
   name: "compiler_delta",
   up(db) {
     db.exec(COMPILER_DELTA_DDL);
   },
-};
+});
