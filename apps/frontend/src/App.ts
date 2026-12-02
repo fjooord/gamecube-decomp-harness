@@ -236,6 +236,16 @@ class ReloadPage extends Command.Service<ReloadPage>()("app/ReloadPage", { args:
   }));
 }
 
+/**
+ * Start loading the Overview page's chunk once the app is up: "Open Game"
+ * lands there, so the click then mounts it at once (the React build had it in
+ * its one bundle). preload never rejects.
+ */
+export const PreloadOverviewPage = Command.make("PreloadOverviewPage", { args: {} }, () =>
+  Effect.sync(() => {
+    void OverviewPage.preload();
+  }).pipe(Effect.as(Component.noop)));
+
 export const SaveRunSettings = Command.make("SaveRunSettings", { args: { form: FormState }, mode: "switch" }, ({ form }) =>
   Effect.sync(() => saveRunSettings(form)).pipe(Effect.as(Component.noop)));
 
@@ -399,7 +409,7 @@ export const AppNoDeps = AppDef.make({
       grainSettings: $.props.initialGrainSettings,
       pendingConfirm: null,
       appliedConfigSignature: "",
-    }).run(LoadConfig.make(gameIdArgs($.props.initialRoute))),
+    }).run(LoadConfig.make(gameIdArgs($.props.initialRoute))).run(PreloadOverviewPage.make({})),
   update: {
     LoadedConfig: ($, { config }) => withForm($, formAfterConfig($.model.form, config), { config }),
     FailedLoadConfig: ($, { reason }) => $.evolve({ errorMessage: reason }),
