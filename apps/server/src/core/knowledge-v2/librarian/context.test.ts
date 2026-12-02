@@ -886,7 +886,7 @@ describe("buildTaskContext", () => {
       (id, channel, author, posted_at, content, thread_id, ingested_at)
       VALUES (?, 'fixture', 'author', ?, ?, NULL, '2026-01-22T00:00:00.000Z')`);
     insertMessage.run("1", "2026-01-01T00:00:00.000Z", names.join(" "));
-    insertMessage.run("2", "2026-01-02T00:00:00.000Z", names[25]);
+    insertMessage.run("2", "2026-01-02T00:00:00.000Z", names[25] ?? "");
 
     const context = buildTaskContext(
       store,

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import {
   insertEvent,
   insertWorkerRun,
@@ -346,48 +347,45 @@ describe("knowledge-v2 target cards", () => {
   });
 
   test("loadV2TargetCard applies the game's stack-frame policy", () => {
-    const previous = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
     const store = fixture();
     store.db.query(`INSERT INTO pull_request
       (id, target_id, pr_ref, summary, outcome, merged_at)
       VALUES ('pr-pad', 'target', '#1', 'PAD_STACK(0x10) matched it.', 'match', '2026-02-01')`).run();
+    const restore = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: resolve(store.path, "../..") });
     try {
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = resolve(store.path, "../..");
       const sms = loadV2TargetCard({ gameId: "sms", unit: "GALE01:test", symbol: "test_symbol", budget: "full" })!;
       const melee = loadV2TargetCard({ gameId: "melee", unit: "GALE01:test", symbol: "test_symbol", budget: "full" })!;
       expect(sms.accepted_prs).toEqual([]);
       expect(sms.stack_policy_note).toBeDefined();
       expect(melee.accepted_prs.map((pr) => pr.summary)).toEqual(["PAD_STACK(0x10) matched it."]);
     } finally {
-      if (previous === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previous;
+      restore();
     }
   });
 
   test("loads existing databases without creating missing files and absorbs corrupt databases", () => {
-    const previous = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
     const emptyRoot = mkdtempSync(join(tmpdir(), "knowledge-v2-card-empty-"));
     tempDirs.push(emptyRoot);
+    const restore = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: emptyRoot });
     try {
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = emptyRoot;
       const missingPath = resolve(emptyRoot, "store/knowledge.sqlite");
       expect(loadV2TargetCard({ unit: "GALE01:test", symbol: "test_symbol", budget: "full" })).toBeNull();
       expect(existsSync(missingPath)).toBe(false);
 
       const store = fixture();
       addFact(store);
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = resolve(store.path, "../..");
+      applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: resolve(store.path, "../..") });
       expect(loadV2TargetCard({ unit: "GALE01:test", symbol: "test_symbol", budget: "full" })?.stable_key).toBe("GALE01:test:test_symbol");
 
       const corruptRoot = mkdtempSync(join(tmpdir(), "knowledge-v2-card-corrupt-"));
       tempDirs.push(corruptRoot);
       writeFileSync(resolve(corruptRoot, "knowledge.sqlite"), "not sqlite");
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = corruptRoot;
+      applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: corruptRoot });
       expect(() => loadV2TargetCard({ unit: "GALE01:test", budget: "full" })).not.toThrow();
       expect(loadV2TargetCard({ unit: "GALE01:test", budget: "full" })).toBeNull();
     } finally {
-      if (previous === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previous;
+      // The first patch saved the value from before the test.
+      restore();
     }
   });
 });

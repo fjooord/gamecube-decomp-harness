@@ -33,6 +33,9 @@ import { startModelNodeLanes, type ModelNodeLanes } from "@server/core/model-nod
 import { createAdvisoryRepo, type AdvisoryRepo } from "@server/core/validation/qa/__fixtures__/advisory-repo.js";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 import { runMeleeKernelPiAgent } from "@server/infrastructure/agent-runtime/kernel-pi-runner";
+import { applyProcessEnvPatch, processEnvNamesWithPrefix } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { runSync } from "@server/core/shared/run";
+import { Config, Effect, Option } from "effect";
 import { loadCodecaineEnv } from "@server/infrastructure/env/codecaine-env";
 import { closeDefaultMeleeKernelRuntime, getDefaultMeleeKernelRuntime } from "@server/infrastructure/kernel/bridge/runtime.js";
 import { NODE_CALL_MANIFESTS, NODE_CALL_MODEL } from "@server/infrastructure/kernel/nodes/functions.js";
@@ -50,15 +53,19 @@ import { sha256Hex } from "./confirmed-good.js";
 import { CHECKPOINT_KNOWLEDGE_CALL_TIMEOUT_MS, createCheckpointKnowledgeHandler } from "./handler.js";
 import type { CheckpointConfirmedPayload } from "./payload.js";
 
-const LIVE = process.env.MODEL_NODES_LIVE === "1";
+/** A variable of the process environment as it is now, read through Config. */
+const envValue = (name: string): string | undefined =>
+  runSync(Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined)));
+
+const LIVE = envValue("MODEL_NODES_LIVE") === "1";
 const CODEX_LB = { hostname: "127.0.0.1", port: 2455 };
 /**
  * Diagnostic only: MODEL_NODES_LIVE_CALL_TIMEOUT_MS gives the extraction a
  * per-call timeout other than the extraction's production default
  * (CHECKPOINT_KNOWLEDGE_CALL_TIMEOUT_MS). Unset, the handler runs on the production config.
  */
-const CALL_TIMEOUT_OVERRIDE_MS = Number(process.env.MODEL_NODES_LIVE_CALL_TIMEOUT_MS) > 0
-  ? Number(process.env.MODEL_NODES_LIVE_CALL_TIMEOUT_MS)
+const CALL_TIMEOUT_OVERRIDE_MS = Number(envValue("MODEL_NODES_LIVE_CALL_TIMEOUT_MS")) > 0
+  ? Number(envValue("MODEL_NODES_LIVE_CALL_TIMEOUT_MS"))
   : null;
 const EXTRACTION_WAIT_MS = 2 * (CALL_TIMEOUT_OVERRIDE_MS ?? CHECKPOINT_KNOWLEDGE_CALL_TIMEOUT_MS) + 60_000;
 /** Plan M11-C step 4: claimed and finished, or five minutes pass. */
@@ -75,7 +82,7 @@ const EPOCH_ID = "epoch-1";
 const SUBMISSION_SEQ = 2;
 
 function piAgentDir(): string {
-  const configured = process.env.PI_CODING_AGENT_DIR;
+  const configured = envValue("PI_CODING_AGENT_DIR");
   if (!configured) return join(homedir(), ".pi", "agent");
   return configured.startsWith("~/") ? join(homedir(), configured.slice(2)) : configured;
 }
@@ -96,7 +103,7 @@ function credentialValues(): string[] {
     };
     visit(JSON.parse(readFileSync(path, "utf8")));
   }
-  for (const name of ["TYPESAFE_API_KEY", "CODEX_LB_API_KEY", "OPENAI_API_KEY"]) add(process.env[name]);
+  for (const name of ["TYPESAFE_API_KEY", "CODEX_LB_API_KEY", "OPENAI_API_KEY"]) add(envValue(name));
   return [...values];
 }
 
@@ -168,10 +175,7 @@ async function piCredentialMissing(agentDir: string, refs: readonly string[]): P
 const savedEnv = new Map<string, string | undefined>();
 
 function restoreEnv(): void {
-  for (const [name, value] of savedEnv) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
+  applyProcessEnvPatch(Object.fromEntries(savedEnv));
   savedEnv.clear();
 }
 
@@ -180,9 +184,9 @@ async function liveSkipReason(): Promise<string | null> {
   if (!LIVE) return "MODEL_NODES_LIVE is not 1";
   if (!(await codexLbReachable())) return `codex-lb is not reachable at ${CODEX_LB.hostname}:${CODEX_LB.port}`;
   // Only the Codecaine env file (TYPESAFE_API_KEY and friends), in-process; never printed.
-  const before = new Set(Object.keys(process.env));
+  const before = new Set(processEnvNamesWithPrefix(""));
   loadCodecaineEnv();
-  for (const name of Object.keys(process.env)) if (!before.has(name)) savedEnv.set(name, undefined);
+  for (const name of processEnvNamesWithPrefix("")) if (!before.has(name)) savedEnv.set(name, undefined);
   return piCredentialMissing(piAgentDir(), LIVE_MODEL_REFS);
 }
 
@@ -432,12 +436,13 @@ let stopLibrarian: ((options?: { maxWaitMs?: number }) => Promise<void>) | null 
 beforeAll(() => {
   if (skipReason !== null) return;
   // Isolated stores: the kernel DB follows the temp state dir, the knowledge root is the temp one.
-  for (const name of [...DB_ENV, ...KNOWLEDGE_ROOT_ENV]) {
-    if (!savedEnv.has(name)) savedEnv.set(name, process.env[name]);
-    delete process.env[name];
+  const isolated = [...DB_ENV, ...KNOWLEDGE_ROOT_ENV];
+  for (const name of isolated) {
+    if (!savedEnv.has(name)) savedEnv.set(name, envValue(name));
   }
+  applyProcessEnvPatch(Object.fromEntries(isolated.map((name) => [name, undefined])));
   repo = createAdvisoryRepo();
-  process.env.ORCH_GAME_KNOWLEDGE_ROOT = join(repo.root, "knowledge");
+  applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: join(repo.root, "knowledge") });
 });
 
 afterAll(async () => {
@@ -480,10 +485,10 @@ describe("live smoke preflight", () => {
       expect(reason).toBe(`Pi cannot resolve the codex-lb credential for codex-lb/gpt-5.6-sol: ${variable} is unset`);
       expect(await piCredentialMissing(agentDir, ["codex-lb/gpt-5.5"])).toBe(`Pi has no model codex-lb/gpt-5.5 in ${join(agentDir, "models.json")}`);
 
-      process.env[variable] = value;
+      applyProcessEnvPatch({ [variable]: value });
       expect(await piCredentialMissing(agentDir, ["codex-lb/gpt-5.6-sol"])).toBeNull();
     } finally {
-      delete process.env[variable];
+      applyProcessEnvPatch({ [variable]: undefined });
       rmSync(agentDir, { recursive: true, force: true });
       restoreNetwork();
     }

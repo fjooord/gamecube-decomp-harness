@@ -28,6 +28,7 @@
     "apps/server/src/core/harness-runtime/run-state",
     "apps/server/src/core/harness-runtime/phases/running",
     "apps/server/src/core/harness-runtime/dispatch-guard.ts",
-    "apps/server/src/core/harness-runtime/dispatch-guard.test.ts"
+    "apps/server/src/core/harness-runtime/dispatch-guard.test.ts",
+    "apps/server/src/core/knowledge-v2"
   ]
 }

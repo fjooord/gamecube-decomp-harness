@@ -124,14 +124,12 @@ describe("buildTranscriptPacket", () => {
   });
 
   test("keeps packet row shape and returns null for unavailable transcripts", async () => {
-    const rows = [
-      { kind: "transcript_span", session_id: "present", path: "/present", exists: true },
-      { kind: "transcript_span", session_id: "missing", path: null, exists: false },
-    ];
-    const packet = await buildTranscriptPacket(rows, async () => "unchanged");
+    const present = { kind: "transcript_span", session_id: "present", path: "/present", exists: true };
+    const missing = { kind: "transcript_span", session_id: "missing", path: null, exists: false };
+    const packet = await buildTranscriptPacket([present, missing], async () => "unchanged");
     expect(packet).toEqual([
-      { ...rows[0], content: "unchanged" },
-      { ...rows[1], content: null },
+      { ...present, content: "unchanged" },
+      { ...missing, content: null },
     ]);
   });
 

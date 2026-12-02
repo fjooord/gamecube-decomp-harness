@@ -1,35 +1,50 @@
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { gameKnowledgeRoot } from "../../knowledge/paths.js";
-import { configuredSourcePath, loadGameSources } from "../ingest/source-config.js";
-import { openKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
+import { gameKnowledgeRootEffect } from "../../knowledge/paths.js";
+import { configuredSourcePathEffect, loadGameSourcesEffect } from "../ingest/source-config.js";
+import { openKnowledgeStoreEffect, type KnowledgeStore } from "../storage/store.js";
 import {
-  openKnowledgeIndexDb,
+  openKnowledgeIndexDbEffect,
   type FtsSource,
   type KnowledgeIndexDb,
 } from "./db.js";
-import {
-  buildAttemptFts,
-  buildDiscordFts,
-  buildPrFts,
-  buildWikiFts,
-} from "./fts.js";
-import { buildEmbeddingIndex } from "./embeddings/indexer.js";
-import { createOpenAiEmbeddingProvider } from "./embeddings/provider.js";
+import { buildEmbeddingIndexEffect } from "./embeddings/indexer.js";
+import { createOpenAiEmbeddingProviderEffect, type EmbeddingProvider } from "./embeddings/provider.js";
 import { createEmptyPrArchive, createPastPrsArchive, type PrArchive } from "./pr-archive.js";
 import {
-  rebuildSearchIndexes,
+  buildFtsSources,
+  rebuildSearchIndexesEffect,
   type RebuildSearchIndexesResult,
 } from "./rebuild.js";
+import { runPromise } from "@server/core/shared/run";
+import { Config, Console, Data, Effect, Option } from "effect";
 
 const FTS_SOURCES = ["discord", "wiki", "pr", "attempt"] as const;
 
-export async function kg2Index(
+/** A kg2-index argument is invalid, or the run would touch the default knowledge root under a test runner. */
+export class KnowledgeIndexJobError extends Data.TaggedError("KnowledgeIndexJobError")<{ readonly message: string }> {}
+
+const jobError = (message: string) => new KnowledgeIndexJobError({ message });
+
+const isUnderTestRunner = Effect.gen(function* () {
+  const nodeEnv = yield* Config.option(Config.String("NODE_ENV"));
+  const bunTest = yield* Config.option(Config.String("BUN_TEST"));
+  return Option.contains(nodeEnv, "test") || Option.isSome(bunTest);
+});
+
+export function kg2Index(
   globals: GlobalArgs,
   args: Map<string, string | true>,
 ): Promise<void> {
-  const source = sourceArg(args);
+  return runPromise(kg2IndexEffect(globals, args));
+}
+
+export const kg2IndexEffect = (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+) => Effect.gen(function* () {
+  const source = yield* sourceArg(args);
   const sources: FtsSource[] | undefined = source === undefined ? undefined : [source];
   const explicitFts = args.get("--fts") === true;
   const explicitEmbeddings = args.get("--embeddings") === true;
@@ -38,117 +53,70 @@ export async function kg2Index(
   const embeddings = (all || explicitEmbeddings) && args.get("--no-embeddings") !== true;
   const allWikiRevisions = args.get("--all-wiki-revisions") === true;
   const rebuild = args.get("--rebuild") === true;
-  const knowledgeRoot = optionalStringArg(args, "--knowledge-root");
-  const embeddingModel = optionalStringArg(args, "--embedding-model");
+  const knowledgeRoot = yield* optionalStringArg(args, "--knowledge-root");
+  const embeddingModel = yield* optionalStringArg(args, "--embedding-model");
   const gameId = globals.gameId ?? "melee";
-  const gameRoot = dirname(resolve(knowledgeRoot ?? gameKnowledgeRoot(gameId)));
+  const gameRoot = dirname(resolve(knowledgeRoot ?? (yield* gameKnowledgeRootEffect(gameId))));
   const prSource = existsSync(resolve(gameRoot, "game.json"))
-    ? loadGameSources(gameRoot, gameId).find(source => source.identity.kind === "pr" && source.configuration.enabled)
+    ? (yield* loadGameSourcesEffect(gameRoot, gameId)).find(source => source.identity.kind === "pr" && source.configuration.enabled)
     : undefined;
   const prArchive = prSource
-    ? createPastPrsArchive(configuredSourcePath(gameRoot, prSource, "capture_root"), prSource.identity.upstream)
+    ? createPastPrsArchive(yield* configuredSourcePathEffect(gameRoot, prSource, "capture_root"), prSource.identity.upstream)
     : createEmptyPrArchive();
 
-  if (
-    knowledgeRoot === undefined
-    && (
-      process.env.NODE_ENV === "test"
-      || process.env.BUN_TEST !== undefined
-      || (typeof Bun !== "undefined" && Bun.env.NODE_ENV === "test")
-    )
-  ) {
-    throw new Error("kg2-index refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>");
+  if (knowledgeRoot === undefined && (yield* isUnderTestRunner)) {
+    return yield* jobError("kg2-index refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>");
   }
 
-  let store: KnowledgeStore | undefined;
-  let indexDb: KnowledgeIndexDb | undefined;
-  try {
-    store = knowledgeRoot === undefined
-      ? openKnowledgeStore({ gameId })
-      : openKnowledgeStore({ knowledgeRoot });
-    indexDb = knowledgeRoot === undefined
-      ? openKnowledgeIndexDb({ gameId })
-      : openKnowledgeIndexDb({ knowledgeRoot });
+  const store = yield* (knowledgeRoot === undefined
+    ? openKnowledgeStoreEffect({ gameId })
+    : openKnowledgeStoreEffect({ knowledgeRoot }));
+  yield* Effect.gen(function* () {
+    const indexDb = yield* (knowledgeRoot === undefined
+      ? openKnowledgeIndexDbEffect({ gameId })
+      : openKnowledgeIndexDbEffect({ knowledgeRoot }));
+    yield* Effect.gen(function* () {
+      const provider = embeddings
+        ? yield* createOpenAiEmbeddingProviderEffect(embeddingModel === undefined ? {} : { model: embeddingModel })
+        : undefined;
+      const options = { fts, embeddings, sources, allWikiRevisions, provider, prArchive, gameId };
+      const result: RebuildSearchIndexesResult = rebuild
+        ? yield* rebuildSearchIndexesEffect(store, indexDb, options)
+        : yield* buildIndexesIncrementally(store, indexDb, options);
+      yield* Console.log(JSON.stringify(result));
+    }).pipe(Effect.ensuring(Effect.sync(() => indexDb.close())));
+  }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
+});
 
-    const provider = embeddings
-      ? createOpenAiEmbeddingProvider({ model: embeddingModel })
-      : undefined;
-    let result: RebuildSearchIndexesResult;
-    if (rebuild) {
-      result = await rebuildSearchIndexes(store, indexDb, {
-        fts,
-        embeddings,
-        sources,
-        allWikiRevisions,
-        provider,
-        prArchive,
-        gameId,
-      });
-    } else {
-      result = await buildIndexesIncrementally(store, indexDb, {
-        fts,
-        embeddings,
-        sources,
-        allWikiRevisions,
-        provider,
-        prArchive,
-        gameId,
-      });
-    }
-    console.log(JSON.stringify(result));
-  } finally {
-    indexDb?.close();
-    store?.close();
-  }
-}
-
+// BuildIndexesOptions stays a TypeScript type: it uses the imported type PrArchive.
 interface BuildIndexesOptions {
   prArchive: PrArchive;
   fts: boolean;
   embeddings: boolean;
-  sources?: FtsSource[];
+  sources?: FtsSource[] | undefined;
   allWikiRevisions: boolean;
-  provider?: ReturnType<typeof createOpenAiEmbeddingProvider>;
-  gameId?: string;
+  provider?: EmbeddingProvider | undefined;
+  gameId?: string | undefined;
 }
 
-async function buildIndexesIncrementally(
+const buildIndexesIncrementally = (
   store: KnowledgeStore,
   indexDb: KnowledgeIndexDb,
   options: BuildIndexesOptions,
-): Promise<RebuildSearchIndexesResult> {
+) => Effect.gen(function* () {
   const sources = options.sources ?? [...FTS_SOURCES];
   const prArchive = options.prArchive;
   const result: RebuildSearchIndexesResult = {};
 
   if (options.fts) {
-    const counts: Partial<Record<FtsSource, number>> = {};
-    for (const source of sources) {
-      switch (source) {
-        case "discord":
-          counts.discord = buildDiscordFts(store, indexDb);
-          break;
-        case "wiki":
-          counts.wiki = buildWikiFts(store, indexDb, {
-            allWikiRevisions: options.allWikiRevisions,
-          });
-          break;
-        case "pr":
-          counts.pr = buildPrFts(store, indexDb, { prArchive, gameId: options.gameId });
-          break;
-        case "attempt":
-          counts.attempt = buildAttemptFts(store, indexDb, { gameId: options.gameId });
-          break;
-      }
-    }
-    result.fts = counts;
+    result.fts = yield* buildFtsSources(store, indexDb, sources, { allWikiRevisions: options.allWikiRevisions, prArchive, gameId: options.gameId });
   }
 
   if (options.embeddings) {
     if (options.provider === undefined) {
-      throw new Error("An embedding provider is required to build embedding indexes");
+      return yield* jobError("An embedding provider is required to build embedding indexes");
     }
-    result.embeddings = await buildEmbeddingIndex(store, indexDb, options.provider, {
+    result.embeddings = yield* buildEmbeddingIndexEffect(store, indexDb, options.provider, {
       kinds: sources.filter((source) => source !== "attempt"),
       allWikiRevisions: options.allWikiRevisions,
       prArchive,
@@ -156,22 +124,25 @@ async function buildIndexesIncrementally(
   }
 
   return result;
-}
+});
 
-function sourceArg(args: Map<string, string | true>): FtsSource | undefined {
-  const source = optionalStringArg(args, "--source");
+const isFtsSource = (value: string): value is FtsSource => (FTS_SOURCES as readonly string[]).includes(value);
+
+const sourceArg = (args: Map<string, string | true>) => Effect.gen(function* () {
+  const source = yield* optionalStringArg(args, "--source");
   if (source === undefined) return undefined;
-  if (!FTS_SOURCES.includes(source as FtsSource)) {
-    throw new Error(`--source must be one of: ${FTS_SOURCES.join("|")}`);
+  if (!isFtsSource(source)) {
+    return yield* jobError(`--source must be one of: ${FTS_SOURCES.join("|")}`);
   }
-  return source as FtsSource;
-}
+  return source;
+});
 
-function optionalStringArg(args: Map<string, string | true>, name: string): string | undefined {
+const optionalStringArg = (args: Map<string, string | true>, name: string): Effect.Effect<string | undefined, KnowledgeIndexJobError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
+  if (value === undefined) return Effect.succeed(undefined);
   if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`${name} requires a value`);
+    return Effect.fail(jobError(`${name} requires a value`));
   }
-  return value;
-}
+  return Effect.succeed(value);
+};
+

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { type Cause, Effect } from "effect";
+import { type Cause, Effect, Scheduler } from "effect";
 import { fromSync, reason, type Rejected, runSync } from "@server/core/shared/run";
 
 const SQLITE_BUSY_RETRY_ATTEMPTS = 8;
@@ -39,6 +39,15 @@ export function withBusyRetry<T>(operation: () => T): T {
 }
 
 /**
+ * Run a transaction without a scheduler yield. Under runPromise a fiber yields
+ * to the event loop after a set number of operations; inside BEGIN..COMMIT that
+ * would let other work run statements on the same connection mid-transaction.
+ * The sync bodies before the port could not be interrupted that way.
+ */
+export const withoutYield = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.provideService(effect, Scheduler.PreventSchedulerYield, true);
+
+/**
  * Runs `operation` in a BEGIN IMMEDIATE transaction. A failure or defect of the
  * operation rolls the transaction back; success commits it. SQLite errors of
  * BEGIN and COMMIT fail with Rejected.
@@ -52,7 +61,7 @@ export const immediateTransactionEffect = <A, E, R>(
     // command already owns BEGIN IMMEDIATE, participate in that transaction so
     // the combined lease + workflow transition commits or rolls back together.
     if (db.inTransaction) return operation;
-    return withBusyRetryEffect(
+    return withoutYield(withBusyRetryEffect(
       fromSync(() => db.exec("BEGIN IMMEDIATE")).pipe(
         Effect.andThen(
           operation.pipe(
@@ -62,7 +71,7 @@ export const immediateTransactionEffect = <A, E, R>(
           ),
         ),
       ),
-    );
+    ));
   });
 
 export function immediateTransaction<T>(db: Database, operation: () => T): T {

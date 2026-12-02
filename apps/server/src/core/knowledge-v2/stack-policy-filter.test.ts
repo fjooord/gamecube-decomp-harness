@@ -29,7 +29,7 @@ describe("banned stack tactic detector", () => {
       "utf8",
     );
     const block = /AGENT_COMMENT_TERMS = \(([\s\S]*?)\n\)/.exec(python)?.[1] ?? "";
-    const terms = [...block.matchAll(/r"((?:[^"\\]|\\.)*)"/g)].map((match) => match[1]);
+    const terms = [...block.matchAll(/r"((?:[^"\\]|\\.)*)"/g)].map((match) => match[1] ?? "");
     expect(terms.length).toBeGreaterThan(10);
     expect([...AGENT_COMMENT_TERMS]).toEqual(terms);
   });

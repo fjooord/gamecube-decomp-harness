@@ -10,9 +10,12 @@ import {
   type CodeFileCache,
 } from "../apply/resolver.js";
 import { resolveKnowledgeCheckout } from "../checkout.js";
+import { Schema } from "effect"
 
-export type DriftEvidenceStatus = "unchanged" | "drifted" | "unresolvable";
+export const DriftEvidenceStatus = Schema.Literals(["unchanged", "drifted", "unresolvable"])
+export type DriftEvidenceStatus = typeof DriftEvidenceStatus.Type
 
+// DriftEvidenceEntry stays a TypeScript type: it uses the imported type FactType.
 export interface DriftEvidenceEntry {
   fact_id: string;
   fact_type: FactType;
@@ -23,6 +26,7 @@ export interface DriftEvidenceEntry {
   head_locator?: string;
 }
 
+// DriftReport stays a TypeScript type: it uses the imported type SubjectRef.
 export interface DriftReport {
   subject: SubjectRef;
   head_revision: string;
@@ -31,15 +35,17 @@ export interface DriftReport {
   unresolvable_count: number;
 }
 
+// FlagCodeDriftOptions stays a TypeScript type: it uses the imported type SubjectRef.
 export interface FlagCodeDriftOptions {
   subject: SubjectRef;
   checkoutRoot?: string;
   gameId?: string;
   stateDir?: string;
-  headRevision?: string;
+  headRevision?: string | undefined;
   codeFileCache?: CodeFileCache;
 }
 
+// CodeEvidenceRow stays a TypeScript type: it uses the imported type FactType.
 interface CodeEvidenceRow {
   fact_id: string;
   fact_type: FactType;
@@ -90,7 +96,7 @@ export function flagCodeDrift(
   options: FlagCodeDriftOptions,
 ): DriftReport {
   const resolvedCheckout = options.checkoutRoot === undefined
-    ? resolveKnowledgeCheckout({ gameId: options.gameId ?? "melee", stateDir: options.stateDir })
+    ? resolveKnowledgeCheckout({ gameId: options.gameId ?? "melee", ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }) })
     : undefined;
   const checkoutRoot = options.checkoutRoot ?? resolvedCheckout!.checkoutRoot;
   const headRevision = options.headRevision?.trim()

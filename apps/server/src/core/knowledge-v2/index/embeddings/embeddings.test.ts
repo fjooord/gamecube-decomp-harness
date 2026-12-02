@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { invariant } from "@server/core/shared/invariant";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +64,7 @@ describe("embedding providers", () => {
   test("fake embeddings are deterministic and accept empty input", async () => {
     const provider = createFakeEmbeddingProvider();
     const [first, second, unrelated] = await provider.embed(["same text", "same text", "different text"]);
+    invariant(first && second && unrelated, "the fake provider returns one vector per text");
 
     expect(Array.from(first)).toEqual(Array.from(second));
     expect(Array.from(first)).not.toEqual(Array.from(unrelated));
@@ -180,8 +182,8 @@ describe("embedding index", () => {
     const row = indexDb.db.query("SELECT count(*) AS count FROM embedding_chunk").get() as { count: number };
 
     expect(result).toMatchObject({ embedded: 0, skipped: 0, skippedEmpty: 2 });
-    expect(result.byKind.discord.skippedEmpty).toBe(1);
-    expect(result.byKind.wiki.skippedEmpty).toBe(1);
+    expect(result.byKind.discord?.skippedEmpty).toBe(1);
+    expect(result.byKind.wiki?.skippedEmpty).toBe(1);
     expect(received).toEqual([]);
     expect(row.count).toBe(0);
   });
@@ -272,7 +274,7 @@ describe("embedding index", () => {
     const hits = await searchVector(indexDb, "discord", "blue ocean", 2, provider);
 
     expect(hits).toHaveLength(2);
-    expect(hits[0].locator).toBe("discord://message/beta");
+    expect(hits[0]?.locator).toBe("discord://message/beta");
   });
 
   test("rebuild clears and re-derives rows without duplicates", async () => {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { openKnowledgeStore } from "../storage/store.js";
 import { kv2PrSearch } from "../tools.js";
 import { openKnowledgeIndexDb } from "./db.js";
@@ -9,11 +10,10 @@ import { buildPrFts } from "./fts.js";
 import { createGamePastPrsArchive } from "./game-pr-archive.js";
 
 const roots: string[] = [];
-let previousRoot: string | undefined;
+const restores: Array<() => void> = [];
 
 afterEach(() => {
-  if (previousRoot === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previousRoot;
+  for (const restore of restores.splice(0).reverse()) restore();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -41,8 +41,7 @@ function smsGame(): string {
   writeFileSync(join(data, "prs/pr-212/raw/pr.json"), JSON.stringify({ title: "Decompile Feetinv", body: "SMS feetinv body" }));
   mkdirSync(join(data, "aggregate"), { recursive: true });
   writeFileSync(join(data, "aggregate/text_corpus.jsonl"), `${JSON.stringify({ pr: 212, body: "SMS reviewer: feetinv vtable order is right" })}\n`);
-  previousRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  process.env.ORCH_GAME_KNOWLEDGE_ROOT = join(gameRoot, "knowledge");
+  restores.push(applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: join(gameRoot, "knowledge") }));
   return gameRoot;
 }
 
@@ -59,8 +58,7 @@ describe("game-scoped past PR archive", () => {
   test("a game without a readable descriptor gets an empty archive", () => {
     const empty = mkdtempSync(join(tmpdir(), "game-pr-archive-empty-"));
     roots.push(empty);
-    previousRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-    process.env.ORCH_GAME_KNOWLEDGE_ROOT = join(empty, "knowledge");
+    restores.push(applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: join(empty, "knowledge") }));
     expect(createGamePastPrsArchive("sms").getDiscussionBodies("doldecomp/sms#212")).toEqual([]);
   });
 

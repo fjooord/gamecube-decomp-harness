@@ -11,6 +11,7 @@ import { ensureModelNodeLaneState } from "@server/core/model-node-work/catch-up.
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
 import { openKnowledgeStore, type KnowledgeStore } from "../../storage/store.js";
+import { Schema } from "effect"
 
 export const REAL_REPORT_PATH = join(
   import.meta.dir,
@@ -114,24 +115,25 @@ export function writeJson(dir: string, name: string, value: unknown): string {
   return path;
 }
 
-export interface EpochSeed {
-  id: string;
-  runId: string;
-  closedAt?: string | null;
-  status?: string;
+export const EpochSeed = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  closedAt: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  status: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Default true. */
-  savePoint?: boolean;
-  commitSha?: string | null;
+  savePoint: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  commitSha: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Default: a report with no decrease for the default target, written under the fixture. */
-  reportChangesPath?: string | null;
+  reportChangesPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /**
    * What the settlement recorded about the confirmation pass. Default
    * "not-run": the settled-evidence record of a boundary whose pass is off
    * (production today), whose result has no `confirmation`. "ran" records a
    * pass result; "none" records nothing (status unknown).
    */
-  confirmationPass?: "not-run" | "ran" | "none";
-}
+  confirmationPass: Schema.mutableKey(Schema.optionalKey(Schema.Literals(["not-run", "ran", "none"])))
+})
+export type EpochSeed = typeof EpochSeed.Type
 
 /** Objdiff metric values with string byte counts, like real output. */
 export function metrics(fuzzy: number, matchedCode: number, size = 400): Record<string, unknown> {
@@ -190,6 +192,7 @@ export function seedSettledEpoch(f: FeedFixture, seed: EpochSeed): { reportChang
   return { reportChangesPath, ordinal };
 }
 
+// CheckpointSeed stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface CheckpointSeed {
   id: string;
   epochId: string;
@@ -212,14 +215,15 @@ export interface CheckpointSeed {
   runnerSummaryPath?: string | null;
 }
 
-export interface SeededCheckpoint {
-  id: string;
-  integrationId: string;
-  workerStateId: string;
-  notePath: string | null;
-  patchPath: string | null;
-  runnerSummaryPath: string | null;
-}
+export const SeededCheckpoint = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  integrationId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  notePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patchPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  runnerSummaryPath: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SeededCheckpoint = typeof SeededCheckpoint.Type
 
 /** An integrated checkpoint with its epoch target, worker state, integration and evidence files. */
 export function seedCheckpoint(f: FeedFixture, seed: CheckpointSeed): SeededCheckpoint {
@@ -329,4 +333,5 @@ export function seedKnowledgeSubmission(
   return { workerRunId, submissionId, targetId };
 }
 
+// Kept a Promise function: it stands in for ConfirmedGoodDeps.isAncestor, which callers await.
 export const alwaysAncestor = async (): Promise<boolean> => true;

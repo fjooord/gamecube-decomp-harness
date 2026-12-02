@@ -10,64 +10,76 @@ import {
   type TargetRowInput,
   type TargetStatusInput,
 } from "../records/index.js";
-import { immediateTransaction, withBusyRetry } from "../storage/transaction.js";
+import { immediateTransaction, withBusyRetryEffect, withoutYield } from "../storage/transaction.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Effect, Exit } from "effect";
 import { formatAddress, shortHash } from "./common.js";
 import type { LaneOptions, ReconcileResult } from "./types.js";
+import { Schema } from "effect"
 
+// ReconcileOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface ReconcileOptions extends LaneOptions {
   reportPath: string;
   headRevision: string;
 }
 
-interface ReportFunction {
-  name: string;
-  size?: string;
-  fuzzy_match_percent?: number;
-  metadata?: { virtual_address?: string };
-}
+const ReportFunction = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  size: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  fuzzy_match_percent: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ virtual_address: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))
+})
+type ReportFunction = typeof ReportFunction.Type
 
-interface ReportSection {
-  name: string;
-  size?: string;
-  fuzzy_match_percent?: number;
-  metadata?: { virtual_address?: string };
-}
+const ReportSection = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  size: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  fuzzy_match_percent: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ virtual_address: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))
+})
+type ReportSection = typeof ReportSection.Type
 
-interface ReportUnit {
-  name: string;
-  measures?: { fuzzy_match_percent?: number; total_code?: string };
-  functions?: ReportFunction[];
-  sections?: ReportSection[];
-  metadata?: { complete?: boolean; source_path?: string };
-}
+const ReportUnit = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  measures: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ fuzzy_match_percent: Schema.mutableKey(Schema.optionalKey(Schema.Number)), total_code: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))),
+  functions: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(ReportFunction)))),
+  sections: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(ReportSection)))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ complete: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)), source_path: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))
+})
+type ReportUnit = typeof ReportUnit.Type
 
-interface ObjdiffReport {
-  units?: ReportUnit[];
-}
+const ObjdiffReport = Schema.Struct({
+  units: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(ReportUnit))))
+})
+type ObjdiffReport = typeof ObjdiffReport.Type
 
-interface StoredTarget {
-  id: string;
-  kind: "data" | "function";
-  stable_key: string;
-  unit: string;
-  address: string;
-  unit_entity_id: string;
-  identity_status: "current" | "moved" | "unresolved" | "retired";
-}
+const StoredTarget = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["data", "function"])),
+  stable_key: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String),
+  unit_entity_id: Schema.mutableKey(Schema.String),
+  identity_status: Schema.mutableKey(Schema.Literals(["current", "moved", "unresolved", "retired"]))
+})
+type StoredTarget = typeof StoredTarget.Type
 
-interface RenameCandidate {
-  id: string;
-  kind: "data" | "function";
-  unit: string;
-  stableKey: string;
-  address: string;
-}
+const RenameCandidate = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["data", "function"])),
+  unit: Schema.mutableKey(Schema.String),
+  stableKey: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String)
+})
+type RenameCandidate = typeof RenameCandidate.Type
 
+// RenamePair stays a TypeScript type: it intersects `ReconcileResult["renames"]["pairs"][number]`, which is not a struct of this file.
 type RenamePair = ReconcileResult["renames"]["pairs"][number] & {
   fromId: string;
   toId: string;
 };
 
+// MovedUnit stays a TypeScript type: it intersects `ReconcileResult["renames"]["moved_units"][number]`, which is not a struct of this file.
 type MovedUnit = ReconcileResult["renames"]["moved_units"][number] & {
   fromEntityId: string;
   toEntityId: string;
@@ -287,6 +299,7 @@ function applyUnitMove(store: KnowledgeStoreHandle, move: MovedUnit): void {
     .run(move.toEntityId, move.fromEntityId);
 }
 
+// ReconcileTargetRow stays a TypeScript type: it intersects `Omit<TargetRowInput, "unitEntityId" | "symbol" | "address">`, which is not a struct of this file.
 type ReconcileTargetRow = Omit<TargetRowInput, "unitEntityId" | "symbol" | "address"> & {
   unitEntityId: string | null;
   symbol: string | null;
@@ -313,6 +326,19 @@ export function translationUnitEntity(sourcePath: string): EntityRowInput {
     locator: sourcePath,
   };
 }
+
+/**
+ * A dry run: BEGIN IMMEDIATE, the mutations, then always ROLLBACK, with the busy
+ * retry around the whole. A mutation failure wins over a rollback failure.
+ */
+const rolledBackTransactionEffect = (db: KnowledgeStoreHandle["db"], mutate: () => void): Effect.Effect<void, Rejected> =>
+  withoutYield(withBusyRetryEffect(Effect.gen(function* () {
+    yield* fromSync(() => db.exec("BEGIN IMMEDIATE"));
+    const mutation = yield* Effect.exit(fromSync(mutate));
+    const rollback = yield* Effect.exit(fromSync(() => db.exec("ROLLBACK")));
+    if (Exit.isFailure(mutation)) return yield* Effect.failCause(mutation.cause);
+    if (Exit.isFailure(rollback)) return yield* Effect.failCause(rollback.cause);
+  })));
 
 export function reconcileReport(store: KnowledgeStoreHandle, options: ReconcileOptions): ReconcileResult {
   const rawReport = readFileSync(options.reportPath, "utf8");
@@ -493,25 +519,11 @@ export function reconcileReport(store: KnowledgeStoreHandle, options: ReconcileO
   };
 
   if (options.dryRun) {
-    withBusyRetry(() => {
-      store.db.exec("BEGIN IMMEDIATE");
-      let mutationFailed = false;
-      let mutationError: unknown;
-      try {
-        applyMutations();
-        for (const pair of renames.pairs) applyRename(store, pair, reportRevision);
-        for (const move of movedUnits) applyUnitMove(store, move);
-      } catch (error) {
-        mutationFailed = true;
-        mutationError = error;
-      }
-      try {
-        store.db.exec("ROLLBACK");
-      } catch (rollbackError) {
-        if (!mutationFailed) throw rollbackError;
-      }
-      if (mutationFailed) throw mutationError;
-    });
+    runSync(rolledBackTransactionEffect(store.db, () => {
+      applyMutations();
+      for (const pair of renames.pairs) applyRename(store, pair, reportRevision);
+      for (const move of movedUnits) applyUnitMove(store, move);
+    }));
   } else {
     immediateTransaction(store.db, applyMutations);
     for (const pair of renames.pairs) immediateTransaction(store.db, () => applyRename(store, pair, reportRevision));

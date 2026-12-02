@@ -1,16 +1,20 @@
 /** Bounded file reading views shared by both librarian prompt builders. */
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
-import { resolveKnowledgeCheckout } from "./checkout.js";
+import { resolveKnowledgeCheckoutEffect } from "./checkout.js";
 import { parseLocator } from "./locator.js";
-import { formatSourceView, renderSourceView, sourceViewForText, sourceViewStartLine, SOURCE_VIEW_MAX_BYTES, type SourceName } from "./source-view.js";
+import { formatSourceView, renderSourceView, sourceViewForTextEffect, sourceViewStartLine, SOURCE_VIEW_MAX_BYTES, type SourceName } from "./source-view.js";
+import { fromSync, runSync } from "@server/core/shared/run";
+import { Data, Effect, Option, Schema } from "effect"
 
-export interface SourceContextFile {
-  path: string;
-  source: string;
-  symbol?: string;
-}
+export const SourceContextFile = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  source: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SourceContextFile = typeof SourceContextFile.Type
 
+// LibrarianSourceContextOptions stays a TypeScript type: it uses the imported type SourceName.
 export interface LibrarianSourceContextOptions {
   game?: { gameId?: string };
   stateDir?: string;
@@ -62,40 +66,58 @@ export function librarianSourcePaths(subjects: unknown): Array<{ path: string; s
   return [...paths.values()];
 }
 
+/** A file cannot be shown: it is outside the checkout or too large. */
+class SourceFileRefused extends Data.TaggedError("SourceFileRefused")<{ readonly message: string }> {}
+
 /** Keep canonical source spans in the subject records; this separate block is a reading aid. */
 export function librarianSourceContext(subjects: unknown, options: LibrarianSourceContextOptions): string {
+  return runSync(librarianSourceContextEffect(subjects, options));
+}
+
+/** One file's reading view. Any failure (missing file, outside the checkout, too large) is the caller's fallback. */
+const renderFile = (
+  file: SourceContextFile | { path: string; symbol?: string },
+  checkoutRoot: string | undefined,
+  options: LibrarianSourceContextOptions,
+) => Effect.gen(function* () {
+  let source: string;
+  if ("source" in file) source = file.source;
+  else {
+    if (checkoutRoot === undefined) return yield* new SourceFileRefused({ message: "checkout_unavailable" });
+    const absolute = yield* fromSync(() => realpathSync(resolve(checkoutRoot, file.path)));
+    const rel = relative(checkoutRoot, absolute);
+    if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) return yield* new SourceFileRefused({ message: "path_outside_checkout" });
+    if ((yield* fromSync(() => statSync(absolute).size)) > SOURCE_VIEW_MAX_BYTES) return yield* new SourceFileRefused({ message: "file_too_large" });
+    source = yield* fromSync(() => readFileSync(absolute, "utf8"));
+  }
+  if (Buffer.byteLength(source) > SOURCE_VIEW_MAX_BYTES) return yield* new SourceFileRefused({ message: "file_too_large" });
+  const viewOptions = { maxChars: 8000, maxLines: 240, startLine: sourceViewStartLine(source, file.symbol ?? "", 8000) };
+  const view = options.sourceNames === undefined
+    ? yield* sourceViewForTextEffect(file.path, source, { ...viewOptions, gameId: options.game?.gameId })
+    : yield* fromSync(() => renderSourceView({ ...viewOptions, path: file.path, source, names: options.sourceNames ?? [] }));
+  return formatSourceView(view);
+});
+
+export const librarianSourceContextEffect = (subjects: unknown, options: LibrarianSourceContextOptions): Effect.Effect<string> => Effect.gen(function* () {
   const files = options.sourceFiles ?? librarianSourcePaths(subjects);
   const unique = [...new Map(files.map((file) => [file.path, file])).values()];
   if (!unique.length) return "No source files identified in these subjects. Use knowledge_render_file when a source/header path is found.";
   let checkoutRoot: string | undefined;
   if (options.sourceFiles === undefined) {
-    try {
-      checkoutRoot = options.checkoutRoot ?? resolveKnowledgeCheckout({ gameId: options.game?.gameId ?? "melee", stateDir: options.stateDir }).checkoutRoot;
-      checkoutRoot = realpathSync(checkoutRoot);
-    } catch { return "File reading views unavailable: checkout unavailable. Resolve canonical evidence and use knowledge_render_file when available."; }
+    const resolved = yield* Effect.gen(function* () {
+      const root = options.checkoutRoot
+        ?? (yield* resolveKnowledgeCheckoutEffect({ gameId: options.game?.gameId ?? "melee", stateDir: options.stateDir })).checkoutRoot;
+      return yield* fromSync(() => realpathSync(root));
+    }).pipe(Effect.map(Option.some), Effect.catchCause(() => Effect.succeed(Option.none<string>())));
+    if (Option.isNone(resolved)) return "File reading views unavailable: checkout unavailable. Resolve canonical evidence and use knowledge_render_file when available.";
+    checkoutRoot = resolved.value;
   }
   const rendered: string[] = [];
   for (const file of unique.slice(0, 4)) {
-    try {
-      let source: string;
-      if ("source" in file) source = file.source;
-      else {
-        const absolute = realpathSync(resolve(checkoutRoot!, file.path));
-        const rel = relative(checkoutRoot!, absolute);
-        if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) throw new Error("path_outside_checkout");
-        if (statSync(absolute).size > SOURCE_VIEW_MAX_BYTES) throw new Error("file_too_large");
-        source = readFileSync(absolute, "utf8");
-      }
-      if (Buffer.byteLength(source) > SOURCE_VIEW_MAX_BYTES) throw new Error("file_too_large");
-      const viewOptions = { maxChars: 8000, maxLines: 240, startLine: sourceViewStartLine(source, file.symbol ?? "", 8000) };
-      const view = options.sourceNames === undefined
-        ? sourceViewForText(file.path, source, { ...viewOptions, gameId: options.game?.gameId })
-        : renderSourceView({ ...viewOptions, path: file.path, source, names: options.sourceNames });
-      rendered.push(formatSourceView(view));
-    } catch {
-      rendered.push(`File reading view unavailable for ${JSON.stringify(file.path)}. Use knowledge_render_file or resolve canonical evidence.`);
-    }
+    rendered.push(yield* renderFile(file, checkoutRoot, options).pipe(
+      Effect.catchCause(() => Effect.succeed(`File reading view unavailable for ${JSON.stringify(file.path)}. Use knowledge_render_file or resolve canonical evidence.`)),
+    ));
   }
   if (unique.length > 4) rendered.push(`${unique.length - 4} additional files omitted. Use knowledge_render_file for other subject files.`);
   return rendered.join("\n\n");
-}
+});

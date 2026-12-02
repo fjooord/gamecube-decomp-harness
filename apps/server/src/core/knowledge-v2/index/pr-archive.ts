@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pastPrsRoot } from "../../knowledge/paths.js";
+import { Schema } from "effect"
 
-export interface PrArchiveEntry {
-  title?: string;
-  body?: string;
-}
+export const PrArchiveEntry = Schema.Struct({
+  title: Schema.mutableKey(Schema.optional(Schema.String)),
+  body: Schema.mutableKey(Schema.optional(Schema.String))
+})
+export type PrArchiveEntry = typeof PrArchiveEntry.Type
 
 export interface PrArchive {
   getPr(prRef: string): PrArchiveEntry | undefined;

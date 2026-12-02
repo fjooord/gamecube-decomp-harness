@@ -1,18 +1,23 @@
 import type { Database } from "bun:sqlite";
-import { immediateTransaction } from "../storage/transaction.js";
+import { immediateTransaction, immediateTransactionEffect } from "../storage/transaction.js";
 import type { IntegrationDetail } from "../storage/schema.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
+// KnowledgeStoreHandle stays a TypeScript type: it uses the imported type Database.
 export interface KnowledgeStoreHandle {
   db: Database;
 }
 
-export type SubjectRef =
-  | { targetId: string; entityId?: never }
-  | { targetId?: never; entityId: string };
+export const SubjectRef = Schema.Union([Schema.Struct({ targetId: Schema.mutableKey(Schema.String), entityId: Schema.mutableKey(Schema.optionalKey(Schema.Never)) }), Schema.Struct({ targetId: Schema.mutableKey(Schema.optionalKey(Schema.Never)), entityId: Schema.mutableKey(Schema.String) })])
+export type SubjectRef = typeof SubjectRef.Type
 
-export type FactType = "purpose" | "inferred_name" | "inferred_type" | "data_flow" | "state_behavior" | "game_mapping";
-export type SourceKind = "pr" | "discord" | "attempt" | "wiki" | "code";
+export const FactType = Schema.Literals(["purpose", "inferred_name", "inferred_type", "data_flow", "state_behavior", "game_mapping"])
+export type FactType = typeof FactType.Type
+export const SourceKind = Schema.Literals(["pr", "discord", "attempt", "wiki", "code"])
+export type SourceKind = typeof SourceKind.Type
 
+// FactInput stays a TypeScript type: it intersects `SubjectRef`, which is not a struct of this file.
 export type FactInput = SubjectRef & {
   id: string;
   type: FactType;
@@ -22,15 +27,17 @@ export type FactInput = SubjectRef & {
   updatedAt?: string;
 };
 
-export interface EvidenceInput {
-  id: string;
-  kind: SourceKind;
-  locator: string;
-  digest?: string | null;
-  why: string;
-  capturedAt?: string;
-}
+export const EvidenceInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(SourceKind),
+  locator: Schema.mutableKey(Schema.String),
+  digest: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  why: Schema.mutableKey(Schema.String),
+  capturedAt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type EvidenceInput = typeof EvidenceInput.Type
 
+// WorkerRunInput stays a TypeScript type: it uses the imported type IntegrationDetail.
 export interface WorkerRunInput {
   id: string;
   targetId: string;
@@ -47,67 +54,75 @@ export interface WorkerRunInput {
   closedAt: string;
 }
 
-export interface SubmissionInput {
-  id: string;
-  seq: number;
-  description: string;
-  hypothesis?: string | null;
-  score: number;
-  submittedAt: string;
-  runtimeRef?: string | null;
-}
+export const SubmissionInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  seq: Schema.mutableKey(Schema.Number),
+  description: Schema.mutableKey(Schema.String),
+  hypothesis: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  score: Schema.mutableKey(Schema.Number),
+  submittedAt: Schema.mutableKey(Schema.String),
+  runtimeRef: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type SubmissionInput = typeof SubmissionInput.Type
 
-export interface RunNarrativeInput {
-  workerRunId: string;
-  summary: string;
-  notableObservations: readonly unknown[];
-  narrative: unknown;
-  producedBy: "live" | "backfill";
-  createdAt?: string;
-}
+export const RunNarrativeInput = Schema.Struct({
+  workerRunId: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  notableObservations: Schema.mutableKey(Schema.Array(Schema.Unknown)),
+  narrative: Schema.mutableKey(Schema.Unknown),
+  producedBy: Schema.mutableKey(Schema.Literals(["live", "backfill"])),
+  createdAt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type RunNarrativeInput = typeof RunNarrativeInput.Type
 
-export interface RunNarrativeRow {
-  workerRunId: string;
-  summary: string;
-  notableObservations: unknown[];
-  narrative: unknown;
-  producedBy: "live" | "backfill";
-  createdAt: string;
-}
+export const RunNarrativeRow = Schema.Struct({
+  workerRunId: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  notableObservations: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown))),
+  narrative: Schema.mutableKey(Schema.Unknown),
+  producedBy: Schema.mutableKey(Schema.Literals(["live", "backfill"])),
+  createdAt: Schema.mutableKey(Schema.String)
+})
+export type RunNarrativeRow = typeof RunNarrativeRow.Type
 
-export interface EventInput {
-  id: string;
-  targetId: string;
-  kind: "regression" | "note";
-  cause?: "merge_conflict" | "upstream_change" | null;
-  summary: string;
-  createdAt?: string;
-}
+export const EventInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  targetId: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["regression", "note"])),
+  cause: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Literals(["merge_conflict", "upstream_change"])))),
+  summary: Schema.mutableKey(Schema.String),
+  createdAt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type EventInput = typeof EventInput.Type
 
-export interface EventRefInput {
-  refKind: "worker_run" | "epoch" | "pr" | "commit";
-  refId: string;
-}
+export const EventRefInput = Schema.Struct({
+  refKind: Schema.mutableKey(Schema.Literals(["worker_run", "epoch", "pr", "commit"])),
+  refId: Schema.mutableKey(Schema.String)
+})
+export type EventRefInput = typeof EventRefInput.Type
 
-export interface DiscordMessageInput {
-  id: string;
-  channel: string;
-  author: string;
-  postedAt: string;
-  content: string;
-  threadId?: string | null;
-  ingestedAt?: string;
-}
+export const DiscordMessageInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  channel: Schema.mutableKey(Schema.String),
+  author: Schema.mutableKey(Schema.String),
+  postedAt: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String),
+  threadId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  ingestedAt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type DiscordMessageInput = typeof DiscordMessageInput.Type
 
-export interface WikiSectionInput {
-  id: string;
-  page: string;
-  section: string;
-  mirrorRevision: string;
-  content: string;
-  ingestedAt?: string;
-}
+export const WikiSectionInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  page: Schema.mutableKey(Schema.String),
+  section: Schema.mutableKey(Schema.String),
+  mirrorRevision: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String),
+  ingestedAt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type WikiSectionInput = typeof WikiSectionInput.Type
 
+// PullRequestEntryInput stays a TypeScript type: it intersects `SubjectRef`, which is not a struct of this file.
 export type PullRequestEntryInput = SubjectRef & {
   id: string;
   prRef: string;
@@ -116,12 +131,13 @@ export type PullRequestEntryInput = SubjectRef & {
   mergedAt: string;
 };
 
-export interface IndexTaskInput {
-  id: string;
-  pathway: "run_closed" | "pr_imported" | "regression" | "archival_ingest" | "drift_recheck" | "checkpoint_confirmed";
-  payload: string;
-  enqueuedAt?: string;
-}
+export const IndexTaskInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  pathway: Schema.mutableKey(Schema.Literals(["run_closed", "pr_imported", "regression", "archival_ingest", "drift_recheck", "checkpoint_confirmed"])),
+  payload: Schema.mutableKey(Schema.String),
+  enqueuedAt: Schema.mutableKey(Schema.optional(Schema.String))
+})
+export type IndexTaskInput = typeof IndexTaskInput.Type
 
 function now(): string {
   return new Date().toISOString();
@@ -342,17 +358,18 @@ export function getWatermark(
   ).get(source)?.position ?? null;
 }
 
-export interface TargetRowInput {
-  id: string;
-  kind: "function" | "data";
-  unit: string;
-  unitEntityId: string;
-  symbol: string;
-  stableKey: string;
-  address: string;
-  identityStatus: "current" | "moved" | "unresolved" | "retired";
-  reportRevision: string;
-}
+export const TargetRowInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["function", "data"])),
+  unit: Schema.mutableKey(Schema.String),
+  unitEntityId: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  stableKey: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String),
+  identityStatus: Schema.mutableKey(Schema.Literals(["current", "moved", "unresolved", "retired"])),
+  reportRevision: Schema.mutableKey(Schema.String)
+})
+export type TargetRowInput = typeof TargetRowInput.Type
 
 export function insertTargets(store: KnowledgeStoreHandle, rows: readonly TargetRowInput[]): void {
   immediateTransaction(store.db, () => {
@@ -398,15 +415,16 @@ export function markTargetIdentity(
   );
 }
 
-export interface TargetStatusInput {
-  targetId: string;
-  matchPct: number;
-  linked: boolean;
-  size?: number | null;
-  contentHash?: string | null;
-  reportRevision: string;
-  updatedAt?: string;
-}
+export const TargetStatusInput = Schema.Struct({
+  targetId: Schema.mutableKey(Schema.String),
+  matchPct: Schema.mutableKey(Schema.Number),
+  linked: Schema.mutableKey(Schema.Boolean),
+  size: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number))),
+  contentHash: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  reportRevision: Schema.mutableKey(Schema.String),
+  updatedAt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type TargetStatusInput = typeof TargetStatusInput.Type
 
 export function upsertTargetStatuses(store: KnowledgeStoreHandle, rows: readonly TargetStatusInput[]): void {
   immediateTransaction(store.db, () => {
@@ -434,12 +452,13 @@ export function upsertTargetStatuses(store: KnowledgeStoreHandle, rows: readonly
   });
 }
 
-export interface EntityRowInput {
-  id: string;
-  kind: "translation_unit" | "struct" | "struct_field" | "parameter" | "game_concept" | "pattern";
-  locator: string;
-  parentEntityId?: string | null;
-}
+export const EntityRowInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["translation_unit", "struct", "struct_field", "parameter", "game_concept", "pattern"])),
+  locator: Schema.mutableKey(Schema.String),
+  parentEntityId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type EntityRowInput = typeof EntityRowInput.Type
 
 export function insertEntitiesIfMissing(store: KnowledgeStoreHandle, rows: readonly EntityRowInput[]): number {
   return immediateTransaction(store.db, () => {
@@ -470,16 +489,17 @@ export function updatePullRequestNarrative(
   ).changes > 0;
 }
 
-interface LinkInput {
-  id: string;
-  from: SubjectRef;
-  to: SubjectRef;
-  role: string;
-  why: string;
-  kind: SourceKind;
-  locator: string;
-  digest?: string | null;
-}
+const LinkInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  from: Schema.mutableKey(SubjectRef),
+  to: Schema.mutableKey(SubjectRef),
+  role: Schema.mutableKey(Schema.String),
+  why: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(SourceKind),
+  locator: Schema.mutableKey(Schema.String),
+  digest: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+type LinkInput = typeof LinkInput.Type
 
 export function insertLink(store: KnowledgeStoreHandle, link: LinkInput): boolean {
   return immediateTransaction(store.db, () => {
@@ -512,18 +532,21 @@ export function insertLink(store: KnowledgeStoreHandle, link: LinkInput): boolea
   });
 }
 
-type CuratedEntityKind = "game_concept" | "pattern";
+const CuratedEntityKind = Schema.Literals(["game_concept", "pattern"])
+type CuratedEntityKind = typeof CuratedEntityKind.Type
 
-interface CuratedEntityInput {
-  kind: CuratedEntityKind;
-  locator: string;
-  parentEntityId?: string | null;
-}
+const CuratedEntityInput = Schema.Struct({
+  kind: Schema.mutableKey(CuratedEntityKind),
+  locator: Schema.mutableKey(Schema.String),
+  parentEntityId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+type CuratedEntityInput = typeof CuratedEntityInput.Type
 
-interface CuratedEntityResult {
-  id: string;
-  admitted: boolean;
-}
+const CuratedEntityResult = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  admitted: Schema.mutableKey(Schema.Boolean)
+})
+type CuratedEntityResult = typeof CuratedEntityResult.Type
 
 export function admitCuratedEntity(store: KnowledgeStoreHandle, entity: CuratedEntityInput): CuratedEntityResult {
   return immediateTransaction(store.db, () => {
@@ -549,16 +572,17 @@ export function admitCuratedEntity(store: KnowledgeStoreHandle, entity: CuratedE
   });
 }
 
-interface LiveFactRow {
-  id: string;
-  targetId: string | null;
-  entityId: string | null;
-  type: FactType;
-  value: string;
-  rationale: string;
-  confidence: number;
-  updatedAt: string;
-}
+const LiveFactRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  targetId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  entityId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  type: Schema.mutableKey(FactType),
+  value: Schema.mutableKey(Schema.String),
+  rationale: Schema.mutableKey(Schema.String),
+  confidence: Schema.mutableKey(Schema.Number),
+  updatedAt: Schema.mutableKey(Schema.String)
+})
+type LiveFactRow = typeof LiveFactRow.Type
 
 export function getLiveFact(
   store: KnowledgeStoreHandle,
@@ -591,19 +615,34 @@ export function getLiveFact(
   return row ?? null;
 }
 
-interface MergeEntitiesResult {
-  factsFolded: number;
-  linksRepointed: number;
-  linksDeduplicated: number;
-}
+const MergeEntitiesResult = Schema.Struct({
+  factsFolded: Schema.mutableKey(Schema.Number),
+  linksRepointed: Schema.mutableKey(Schema.Number),
+  linksDeduplicated: Schema.mutableKey(Schema.Number)
+})
+type MergeEntitiesResult = typeof MergeEntitiesResult.Type
+
+/** An entity merge was refused: same, missing, mechanical or already-merged entities. */
+export class EntityMergeError extends Data.TaggedError("EntityMergeError")<{ readonly message: string }> {}
+
+const mergeError = (message: string) => new EntityMergeError({ message });
 
 export function mergeEntities(
   store: KnowledgeStoreHandle,
   loserEntityId: string,
   winnerEntityId: string,
 ): MergeEntitiesResult {
-  return immediateTransaction(store.db, () => {
-    if (loserEntityId === winnerEntityId) throw new Error("Cannot merge an entity into itself");
+  return runSync(mergeEntitiesEffect(store, loserEntityId, winnerEntityId));
+}
+
+/** One BEGIN IMMEDIATE transaction: the checks, then every fold, repoint and the loser's merge mark. */
+export const mergeEntitiesEffect = (
+  store: KnowledgeStoreHandle,
+  loserEntityId: string,
+  winnerEntityId: string,
+): Effect.Effect<MergeEntitiesResult, EntityMergeError | Rejected> =>
+  immediateTransactionEffect(store.db, Effect.gen(function* () {
+    if (loserEntityId === winnerEntityId) return yield* mergeError("Cannot merge an entity into itself");
 
     type MergeEntityRow = {
       id: string;
@@ -611,122 +650,123 @@ export function mergeEntities(
       identityStatus: "active" | "merged" | "retired";
       mergedIntoId: string | null;
     };
-    const selectEntity = store.db.query<MergeEntityRow, [string]>(`SELECT
+    const selectEntity = yield* fromSync(() => store.db.query<MergeEntityRow, [string]>(`SELECT
       id,
       kind,
       identity_status AS identityStatus,
       merged_into_id AS mergedIntoId
       FROM entity
-      WHERE id = ?`);
-    const loser = selectEntity.get(loserEntityId);
-    const winner = selectEntity.get(winnerEntityId);
-    if (!loser || !winner) throw new Error("Cannot merge missing entities");
+      WHERE id = ?`));
+    const loser = yield* fromSync(() => selectEntity.get(loserEntityId));
+    const winner = yield* fromSync(() => selectEntity.get(winnerEntityId));
+    if (!loser || !winner) return yield* mergeError("Cannot merge missing entities");
     if (!(["game_concept", "pattern"] as string[]).includes(loser.kind)
       || !(["game_concept", "pattern"] as string[]).includes(winner.kind)) {
-      throw new Error("Cannot merge mechanical entities");
+      return yield* mergeError("Cannot merge mechanical entities");
     }
-    if (winner.identityStatus === "merged") throw new Error("Merge winner must resolve to an active or retired entity");
+    if (winner.identityStatus === "merged") return yield* mergeError("Merge winner must resolve to an active or retired entity");
     if (loser.identityStatus === "merged") {
       if (loser.mergedIntoId === winnerEntityId) {
         return { factsFolded: 0, linksRepointed: 0, linksDeduplicated: 0 };
       }
-      throw new Error("Merge loser already points to another entity");
+      return yield* mergeError("Merge loser already points to another entity");
     }
-    if (winner.identityStatus === "retired") {
+    return yield* fromSync((): MergeEntitiesResult => {
+      if (winner.identityStatus === "retired") {
+        store.db.query(`UPDATE entity
+          SET identity_status = 'active', merged_into_id = NULL
+          WHERE id = ?`).run(winnerEntityId);
+      }
+
+      const loserFacts = store.db.query<LiveFactRow, [string]>(`SELECT
+        id,
+        target_id AS targetId,
+        entity_id AS entityId,
+        type,
+        value,
+        rationale,
+        confidence,
+        updated_at AS updatedAt
+        FROM fact
+        WHERE entity_id = ?`).all(loserEntityId);
+      for (const loserFact of loserFacts) {
+        const winnerFact = store.db.query<{ id: string }, [string, FactType]>(
+          "SELECT id FROM fact WHERE entity_id = ? AND type = ?",
+        ).get(winnerEntityId, loserFact.type);
+        if (!winnerFact) {
+          store.db.query("UPDATE fact SET entity_id = ? WHERE id = ?").run(winnerEntityId, loserFact.id);
+          continue;
+        }
+
+        store.db.query("DELETE FROM evidence WHERE fact_id = ?").run(winnerFact.id);
+        store.db.query(`UPDATE fact
+          SET value = ?, rationale = ?, confidence = ?, updated_at = ?
+          WHERE id = ?`).run(
+          loserFact.value,
+          loserFact.rationale,
+          loserFact.confidence,
+          loserFact.updatedAt,
+          winnerFact.id,
+        );
+        store.db.query("UPDATE evidence SET fact_id = ? WHERE fact_id = ?").run(winnerFact.id, loserFact.id);
+        store.db.query("DELETE FROM fact WHERE id = ?").run(loserFact.id);
+      }
+
+      type MergeLinkRow = {
+        id: string;
+        fromTargetId: string | null;
+        fromEntityId: string | null;
+        toTargetId: string | null;
+        toEntityId: string | null;
+        role: string;
+        locator: string;
+      };
+      const loserLinks = store.db.query<MergeLinkRow, [string, string]>(`SELECT
+        id,
+        from_target_id AS fromTargetId,
+        from_entity_id AS fromEntityId,
+        to_target_id AS toTargetId,
+        to_entity_id AS toEntityId,
+        role,
+        locator
+        FROM link
+        WHERE from_entity_id = ? OR to_entity_id = ?`).all(loserEntityId, loserEntityId);
+      let linksRepointed = 0;
+      let linksDeduplicated = 0;
+      for (const link of loserLinks) {
+        const fromEntityId = link.fromEntityId === loserEntityId ? winnerEntityId : link.fromEntityId;
+        const toEntityId = link.toEntityId === loserEntityId ? winnerEntityId : link.toEntityId;
+        const duplicate = store.db.query<{ id: string }, [string, string | null, string | null, string | null, string | null, string, string]>(`SELECT id FROM link
+          WHERE id <> ?
+            AND from_target_id IS ? AND from_entity_id IS ?
+            AND to_target_id IS ? AND to_entity_id IS ?
+            AND role = ? AND locator = ?
+          LIMIT 1`).get(
+          link.id,
+          link.fromTargetId,
+          fromEntityId,
+          link.toTargetId,
+          toEntityId,
+          link.role,
+          link.locator,
+        );
+        if (duplicate) {
+          store.db.query("DELETE FROM link WHERE id = ?").run(link.id);
+          linksDeduplicated += 1;
+          continue;
+        }
+
+        store.db.query("UPDATE link SET from_entity_id = ?, to_entity_id = ? WHERE id = ?").run(
+          fromEntityId,
+          toEntityId,
+          link.id,
+        );
+        linksRepointed += 1;
+      }
+
       store.db.query(`UPDATE entity
-        SET identity_status = 'active', merged_into_id = NULL
-        WHERE id = ?`).run(winnerEntityId);
-    }
-
-    const loserFacts = store.db.query<LiveFactRow, [string]>(`SELECT
-      id,
-      target_id AS targetId,
-      entity_id AS entityId,
-      type,
-      value,
-      rationale,
-      confidence,
-      updated_at AS updatedAt
-      FROM fact
-      WHERE entity_id = ?`).all(loserEntityId);
-    for (const loserFact of loserFacts) {
-      const winnerFact = store.db.query<{ id: string }, [string, FactType]>(
-        "SELECT id FROM fact WHERE entity_id = ? AND type = ?",
-      ).get(winnerEntityId, loserFact.type);
-      if (!winnerFact) {
-        store.db.query("UPDATE fact SET entity_id = ? WHERE id = ?").run(winnerEntityId, loserFact.id);
-        continue;
-      }
-
-      store.db.query("DELETE FROM evidence WHERE fact_id = ?").run(winnerFact.id);
-      store.db.query(`UPDATE fact
-        SET value = ?, rationale = ?, confidence = ?, updated_at = ?
-        WHERE id = ?`).run(
-        loserFact.value,
-        loserFact.rationale,
-        loserFact.confidence,
-        loserFact.updatedAt,
-        winnerFact.id,
-      );
-      store.db.query("UPDATE evidence SET fact_id = ? WHERE fact_id = ?").run(winnerFact.id, loserFact.id);
-      store.db.query("DELETE FROM fact WHERE id = ?").run(loserFact.id);
-    }
-
-    type MergeLinkRow = {
-      id: string;
-      fromTargetId: string | null;
-      fromEntityId: string | null;
-      toTargetId: string | null;
-      toEntityId: string | null;
-      role: string;
-      locator: string;
-    };
-    const loserLinks = store.db.query<MergeLinkRow, [string, string]>(`SELECT
-      id,
-      from_target_id AS fromTargetId,
-      from_entity_id AS fromEntityId,
-      to_target_id AS toTargetId,
-      to_entity_id AS toEntityId,
-      role,
-      locator
-      FROM link
-      WHERE from_entity_id = ? OR to_entity_id = ?`).all(loserEntityId, loserEntityId);
-    let linksRepointed = 0;
-    let linksDeduplicated = 0;
-    for (const link of loserLinks) {
-      const fromEntityId = link.fromEntityId === loserEntityId ? winnerEntityId : link.fromEntityId;
-      const toEntityId = link.toEntityId === loserEntityId ? winnerEntityId : link.toEntityId;
-      const duplicate = store.db.query<{ id: string }, [string, string | null, string | null, string | null, string | null, string, string]>(`SELECT id FROM link
-        WHERE id <> ?
-          AND from_target_id IS ? AND from_entity_id IS ?
-          AND to_target_id IS ? AND to_entity_id IS ?
-          AND role = ? AND locator = ?
-        LIMIT 1`).get(
-        link.id,
-        link.fromTargetId,
-        fromEntityId,
-        link.toTargetId,
-        toEntityId,
-        link.role,
-        link.locator,
-      );
-      if (duplicate) {
-        store.db.query("DELETE FROM link WHERE id = ?").run(link.id);
-        linksDeduplicated += 1;
-        continue;
-      }
-
-      store.db.query("UPDATE link SET from_entity_id = ?, to_entity_id = ? WHERE id = ?").run(
-        fromEntityId,
-        toEntityId,
-        link.id,
-      );
-      linksRepointed += 1;
-    }
-
-    store.db.query(`UPDATE entity
-      SET identity_status = 'merged', merged_into_id = ?
-      WHERE id = ?`).run(winnerEntityId, loserEntityId);
-    return { factsFolded: loserFacts.length, linksRepointed, linksDeduplicated };
-  });
-}
+        SET identity_status = 'merged', merged_into_id = ?
+        WHERE id = ?`).run(winnerEntityId, loserEntityId);
+      return { factsFolded: loserFacts.length, linksRepointed, linksDeduplicated };
+    });
+  }));

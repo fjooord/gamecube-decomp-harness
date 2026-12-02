@@ -2,10 +2,13 @@ import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
-import { gameKnowledgeRoot, knowledgeIndexPath } from "../../knowledge/paths.js";
+import { gameKnowledgeRootEffect, knowledgeIndexPath } from "../../knowledge/paths.js";
+import { fromSync, runPromise } from "@server/core/shared/run";
 import { openKnowledgeIndexDb, type KnowledgeIndexDb } from "../index/db.js";
 import type { KnowledgeStoreHandle } from "../records/index.js";
 import { openKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
+import { underTestRunner } from "../summarizer-job/under-test-runner.js";
+import { Console, Data, Effect, Schema } from "effect"
 
 /**
  * Weights are tunable and audited here rather than buried in the query. Discord and PR discussion are
@@ -50,32 +53,60 @@ export function isNamedSymbol(symbol: string | null): boolean {
     && !/_[0-9A-Fa-f]{8}(_|$)/.test(symbol);
 }
 
-export interface PrioritizedTargetRow {
-  target_id: string; stable_key: string; kind: "function" | "data";
-  unit: string; symbol: string | null; match_pct: number | null;
-  fully_matched: boolean; linked: boolean; named_symbol: boolean;
-  unit_named_ratio: number; unit_randomized_count: number;
-  attempts_runs: number; attempts_submissions: number; prs: number; unit_prs: number;
-  discord: number; unit_discord: number; wiki: number; events: number;
-  direct_score: number; inherited_score: number; score: number;
-  indexed_at: string | null; never_indexed: boolean;
-}
+export const PrioritizedTargetRow = Schema.Struct({
+  target_id: Schema.mutableKey(Schema.String),
+  stable_key: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["function", "data"])),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  match_pct: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  fully_matched: Schema.mutableKey(Schema.Boolean),
+  linked: Schema.mutableKey(Schema.Boolean),
+  named_symbol: Schema.mutableKey(Schema.Boolean),
+  unit_named_ratio: Schema.mutableKey(Schema.Number),
+  unit_randomized_count: Schema.mutableKey(Schema.Number),
+  attempts_runs: Schema.mutableKey(Schema.Number),
+  attempts_submissions: Schema.mutableKey(Schema.Number),
+  prs: Schema.mutableKey(Schema.Number),
+  unit_prs: Schema.mutableKey(Schema.Number),
+  discord: Schema.mutableKey(Schema.Number),
+  unit_discord: Schema.mutableKey(Schema.Number),
+  wiki: Schema.mutableKey(Schema.Number),
+  events: Schema.mutableKey(Schema.Number),
+  direct_score: Schema.mutableKey(Schema.Number),
+  inherited_score: Schema.mutableKey(Schema.Number),
+  score: Schema.mutableKey(Schema.Number),
+  indexed_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  never_indexed: Schema.mutableKey(Schema.Boolean)
+})
+export type PrioritizedTargetRow = typeof PrioritizedTargetRow.Type
 
-export interface PrioritizeSummary {
-  total_targets: number; targets_with_direct_material: number; targets_with_inherited_only: number; never_indexed: number;
-  material_histogram: Record<string, number>;
-  inherited_histogram: Record<string, number>;
-  source_coverage: {
-    attempts: number; prs: number; unit_prs: number; discord: number; unit_discord: number; wiki: number; events: number;
-  };
-  match_pct: { at_100: number; below_100: number; unknown: number };
-  tier_breakdown: Record<string, number>;
-  unit_named_ratio_histogram: Record<string, number>;
-}
+export const PrioritizeSummary = Schema.Struct({
+  total_targets: Schema.mutableKey(Schema.Number),
+  targets_with_direct_material: Schema.mutableKey(Schema.Number),
+  targets_with_inherited_only: Schema.mutableKey(Schema.Number),
+  never_indexed: Schema.mutableKey(Schema.Number),
+  material_histogram: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  inherited_histogram: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  source_coverage: Schema.mutableKey(Schema.Struct({ attempts: Schema.mutableKey(Schema.Number), prs: Schema.mutableKey(Schema.Number), unit_prs: Schema.mutableKey(Schema.Number), discord: Schema.mutableKey(Schema.Number), unit_discord: Schema.mutableKey(Schema.Number), wiki: Schema.mutableKey(Schema.Number), events: Schema.mutableKey(Schema.Number) })),
+  match_pct: Schema.mutableKey(Schema.Struct({ at_100: Schema.mutableKey(Schema.Number), below_100: Schema.mutableKey(Schema.Number), unknown: Schema.mutableKey(Schema.Number) })),
+  tier_breakdown: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  unit_named_ratio_histogram: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number)))
+})
+export type PrioritizeSummary = typeof PrioritizeSummary.Type
 
-export interface PrioritizeResult { rows: PrioritizedTargetRow[]; summary: PrioritizeSummary }
-export interface PrioritizeOptions { limit?: number; includeZeroMaterial?: boolean }
+export const PrioritizeResult = Schema.Struct({
+  rows: Schema.mutableKey(Schema.mutable(Schema.Array(PrioritizedTargetRow))),
+  summary: Schema.mutableKey(PrioritizeSummary)
+})
+export type PrioritizeResult = typeof PrioritizeResult.Type
+export const PrioritizeOptions = Schema.Struct({
+  limit: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  includeZeroMaterial: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type PrioritizeOptions = typeof PrioritizeOptions.Type
 
+// TargetQueryRow stays a TypeScript type: it uses `PrioritizedTargetRow["kind"]`, which has no exact Schema.
 interface TargetQueryRow {
   target_id: string;
   stable_key: string;
@@ -88,12 +119,34 @@ interface TargetQueryRow {
   linked: number | null;
 }
 
-interface AttemptRow { target_id: string; runs: number; submissions: number }
-interface CountRow { target_id: string; c: number }
-interface IndexStateRow { target_id: string; indexed_at: string }
-interface ContentRow { id: string; content: string }
+const AttemptRow = Schema.Struct({
+  target_id: Schema.mutableKey(Schema.String),
+  runs: Schema.mutableKey(Schema.Number),
+  submissions: Schema.mutableKey(Schema.Number)
+})
+type AttemptRow = typeof AttemptRow.Type
+const CountRow = Schema.Struct({
+  target_id: Schema.mutableKey(Schema.String),
+  c: Schema.mutableKey(Schema.Number)
+})
+type CountRow = typeof CountRow.Type
+const IndexStateRow = Schema.Struct({
+  target_id: Schema.mutableKey(Schema.String),
+  indexed_at: Schema.mutableKey(Schema.String)
+})
+type IndexStateRow = typeof IndexStateRow.Type
+const ContentRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+type ContentRow = typeof ContentRow.Type
+// DiscordCounts stays a TypeScript type: it uses the generic type `Map<string, number>`.
 interface DiscordCounts { direct: Map<string, number>; inherited: Map<string, number> }
-interface TargetTokenClasses { symbolTokens: string[]; unitTokens: string[] }
+const TargetTokenClasses = Schema.Struct({
+  symbolTokens: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  unitTokens: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type TargetTokenClasses = typeof TargetTokenClasses.Type
 
 const HISTOGRAM_KEYS = ["0", "1", "2-5", "6-10", "11-25", "26-100", "100+"] as const;
 const UNIT_NAMED_RATIO_HISTOGRAM_KEYS = ["0", "<0.25", "<0.5", "<0.75", "<1", "1"] as const;
@@ -330,6 +383,11 @@ function tierKey(row: PrioritizedTargetRow): string {
   return `matched=${Number(row.fully_matched)}|linked=${Number(row.linked)}|named=${Number(row.named_symbol)}`;
 }
 
+/** Add one to a counter of a histogram, starting a missing bucket at 0. */
+function bump(counts: Record<string, number>, key: string): void {
+  counts[key] = (counts[key] ?? 0) + 1;
+}
+
 function summarize(rows: PrioritizedTargetRow[]): PrioritizeSummary {
   const material_histogram: Record<string, number> = Object.fromEntries(HISTOGRAM_KEYS.map((key) => [key, 0]));
   const inherited_histogram: Record<string, number> = Object.fromEntries(HISTOGRAM_KEYS.map((key) => [key, 0]));
@@ -350,12 +408,12 @@ function summarize(rows: PrioritizedTargetRow[]): PrioritizeSummary {
   for (const row of rows) {
     const directTotal = directMaterialCount(row);
     const inheritedTotal = inheritedMaterialCount(row);
-    material_histogram[histogramBucket(directTotal)] += 1;
-    inherited_histogram[histogramBucket(inheritedTotal)] += 1;
+    bump(material_histogram, histogramBucket(directTotal));
+    bump(inherited_histogram, histogramBucket(inheritedTotal));
     if (directTotal > 0) {
       targetsWithDirectMaterial += 1;
-      tier_breakdown[tierKey(row)] += 1;
-      unit_named_ratio_histogram[unitNamedRatioBucket(row.unit_named_ratio)] += 1;
+      bump(tier_breakdown, tierKey(row));
+      bump(unit_named_ratio_histogram, unitNamedRatioBucket(row.unit_named_ratio));
       if (row.match_pct === null) match_pct.unknown += 1;
       else if (row.match_pct === 100) match_pct.at_100 += 1;
       else match_pct.below_100 += 1;
@@ -412,55 +470,55 @@ function unitNamedRatioBucket(ratio: number): typeof UNIT_NAMED_RATIO_HISTOGRAM_
   return "1";
 }
 
-export async function kg2Prioritize(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const limit = integerArg(args, "--limit", 30);
-  const explicitRoot = optionalStringArg(args, "--knowledge-root");
-  if (
-    explicitRoot === undefined
-    && (
-      process.env.NODE_ENV === "test"
-      || process.env.BUN_TEST !== undefined
-      || (typeof Bun !== "undefined" && Bun.env.NODE_ENV === "test")
-    )
-  ) {
-    throw new Error("kg2-prioritize refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>");
-  }
-  const gameId = globals.gameId ?? "melee";
-  const knowledgeRoot = explicitRoot ?? gameKnowledgeRoot(gameId);
-  let store: KnowledgeStore | undefined;
-  let indexDb: KnowledgeIndexDb | undefined;
-  try {
-    store = explicitRoot === undefined ? openKnowledgeStore({ gameId }) : openKnowledgeStore({ knowledgeRoot });
-    if (existsSync(knowledgeIndexPath(knowledgeRoot))) {
-      indexDb = openKnowledgeIndexDb({ knowledgeRoot });
+/** A kg2-prioritize argument is invalid, or the command would touch the default knowledge root under a test runner. */
+export class PrioritizeCliError extends Data.TaggedError("PrioritizeCliError")<{ readonly message: string }> {}
+
+const cliError = (message: string) => new PrioritizeCliError({ message });
+
+export function kg2Prioritize(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(kg2PrioritizeEffect(globals, args));
+}
+
+export const kg2PrioritizeEffect = (globals: GlobalArgs, args: Map<string, string | true>) =>
+  Effect.gen(function* () {
+    const limit = yield* integerArg(args, "--limit", 30);
+    const explicitRoot = yield* optionalStringArg(args, "--knowledge-root");
+    if (explicitRoot === undefined && (yield* underTestRunner)) {
+      return yield* cliError("kg2-prioritize refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>");
     }
-    const result = prioritizeTargets(store, indexDb, {
-      limit,
-      includeZeroMaterial: args.get("--include-zero") === true,
-    });
-    if (args.get("--json") === true) console.log(JSON.stringify(result));
-    else printTable(result);
-  } finally {
-    indexDb?.close();
-    store?.close();
-  }
-}
+    const gameId = globals.gameId ?? "melee";
+    const knowledgeRoot = explicitRoot ?? (yield* gameKnowledgeRootEffect(gameId));
+    const store = yield* fromSync(() => explicitRoot === undefined ? openKnowledgeStore({ gameId }) : openKnowledgeStore({ knowledgeRoot }));
+    yield* Effect.gen(function* () {
+      const indexDb = existsSync(knowledgeIndexPath(knowledgeRoot))
+        ? yield* fromSync(() => openKnowledgeIndexDb({ knowledgeRoot }))
+        : undefined;
+      yield* Effect.gen(function* () {
+        const result = yield* fromSync(() => prioritizeTargets(store, indexDb, {
+          limit,
+          includeZeroMaterial: args.get("--include-zero") === true,
+        }));
+        if (args.get("--json") === true) yield* Console.log(JSON.stringify(result));
+        else yield* printTable(result);
+      }).pipe(Effect.ensuring(Effect.sync(() => indexDb?.close())));
+    }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
+  });
 
-function optionalStringArg(args: Map<string, string | true>, name: string): string | undefined {
+const optionalStringArg = (args: Map<string, string | true>, name: string): Effect.Effect<string | undefined, PrioritizeCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${name} requires a value`);
-  return value;
-}
+  if (value === undefined) return Effect.succeed(undefined);
+  if (typeof value !== "string" || value.length === 0) return Effect.fail(cliError(`${name} requires a value`));
+  return Effect.succeed(value);
+};
 
-function integerArg(args: Map<string, string | true>, name: string, fallback: number): number {
+const integerArg = (args: Map<string, string | true>, name: string, fallback: number): Effect.Effect<number, PrioritizeCliError> => {
   const value = args.get(name);
-  if (value === undefined) return fallback;
-  if (typeof value !== "string" || !/^\d+$/.test(value)) throw new Error(`${name} requires a non-negative integer`);
-  return Number(value);
-}
+  if (value === undefined) return Effect.succeed(fallback);
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return Effect.fail(cliError(`${name} requires a non-negative integer`));
+  return Effect.succeed(Number(value));
+};
 
-function printTable(result: PrioritizeResult): void {
+const printTable = (result: PrioritizeResult): Effect.Effect<void> => Effect.gen(function* () {
   const headers = ["rank", "stable_key", "kind", "match_pct", "matched", "linked", "named", "unit_named_ratio", "unit_randomized_count", "runs", "subs", "prs", "unit_prs", "discord", "unit_discord", "wiki", "events", "direct", "inherited", "score", "never_indexed"];
   const data = result.rows.map((row, index) => [
     index + 1, row.stable_key, row.kind, row.match_pct ?? "-", row.fully_matched, row.linked, row.named_symbol,
@@ -469,7 +527,8 @@ function printTable(result: PrioritizeResult): void {
     row.direct_score, row.inherited_score, row.score, row.never_indexed,
   ].map(String));
   const widths = headers.map((header, column) => Math.max(header.length, ...data.map((row) => row[column]?.length ?? 0)));
-  console.log(headers.map((value, index) => value.padEnd(widths[index]!)).join("  "));
-  for (const row of data) console.log(row.map((value, index) => value.padEnd(widths[index]!)).join("  "));
-  console.log(JSON.stringify(result.summary));
-}
+  const line = (values: string[]) => values.map((value, index) => value.padEnd(widths[index] ?? 0)).join("  ");
+  yield* Console.log(line(headers));
+  for (const row of data) yield* Console.log(line(row));
+  yield* Console.log(JSON.stringify(result.summary));
+});

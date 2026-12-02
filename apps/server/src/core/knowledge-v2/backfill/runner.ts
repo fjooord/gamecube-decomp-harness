@@ -28,7 +28,10 @@ import {
   stampSubjectIndexed,
   type KnowledgeStoreHandle,
 } from "../records/index.js";
-import { buildPassContext, type BackfillPassContext } from "./context.js";
+import { type BackfillContextError, buildPassContextEffect, type BackfillPassContext } from "./context.js";
+import { fromPromise, fromSync, reason, type Rejected, runPromise } from "@server/core/shared/run";
+import { awaitWithDeadline } from "../summarizer-job/deadline.js";
+import { Console, Data, Effect, Exit, Option, Schema } from "effect"
 
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_MS = 900_000;
@@ -49,22 +52,25 @@ export function librarianStandardsView(context: Record<string, unknown>): unknow
   };
 }
 
-export interface LibrarianPassEnvelope {
-  facts: unknown[];
-  links: unknown[];
-  entities: unknown[];
-  merges: unknown[];
-}
+export const LibrarianPassEnvelope = Schema.Struct({
+  facts: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown))),
+  links: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown))),
+  entities: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown))),
+  merges: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown)))
+})
+export type LibrarianPassEnvelope = typeof LibrarianPassEnvelope.Type
 
-export interface BackfillPassTimings {
-  startedAt: string;
-  endedAt: string;
-  contextMs: number;
-  modelMs: number;
-  applyMs: number;
-  wallMs: number;
-}
+export const BackfillPassTimings = Schema.Struct({
+  startedAt: Schema.mutableKey(Schema.String),
+  endedAt: Schema.mutableKey(Schema.String),
+  contextMs: Schema.mutableKey(Schema.Number),
+  modelMs: Schema.mutableKey(Schema.Number),
+  applyMs: Schema.mutableKey(Schema.Number),
+  wallMs: Schema.mutableKey(Schema.Number)
+})
+export type BackfillPassTimings = typeof BackfillPassTimings.Type
 
+// BackfillPassArtifact stays a TypeScript type: it uses `BackfillPassContext["target"]`, which has no exact Schema.
 export interface BackfillPassArtifact {
   run_id: string;
   target: BackfillPassContext["target"];
@@ -76,6 +82,7 @@ export interface BackfillPassArtifact {
   dry_run: boolean;
 }
 
+// BackfillPassResult stays a TypeScript type: it uses the imported type PrioritizedTargetRow.
 export interface BackfillPassResult {
   target: PrioritizedTargetRow;
   context: BackfillPassContext;
@@ -93,60 +100,71 @@ export interface BackfillPassDeps {
   runId: string;
   globals: GlobalArgs;
   sharedWriteGate: SharedGate;
-  dryRun?: boolean;
-  checkoutRoot?: string;
-  headRevision?: string;
-  prsRoot?: string;
-  timeoutMs?: number;
-  runPiAgent?: typeof runPiAgent;
+  dryRun?: boolean | undefined;
+  checkoutRoot?: string | undefined;
+  headRevision?: string | undefined;
+  prsRoot?: string | undefined;
+  timeoutMs?: number | undefined;
+  runPiAgent?: typeof runPiAgent | undefined;
   runLog?: BackfillRunLog;
-  now?: () => string;
-  clockMs?: () => number;
+  now?: (() => string) | undefined;
+  clockMs?: (() => number) | undefined;
 }
 
 export interface BackfillRunOptions {
   runId: string;
   globals: GlobalArgs;
-  indexDb?: Pick<KnowledgeIndexDb, "db">;
-  limit?: number;
-  shard?: { index: number; count: number };
+  indexDb?: Pick<KnowledgeIndexDb, "db"> | undefined;
+  limit?: number | undefined;
+  shard?: { index: number; count: number } | undefined;
   concurrency?: number;
   maxConsecutiveFailures?: number;
-  minDirectScore?: number;
-  dryRun?: boolean;
-  stopFile?: string;
-  checkoutRoot?: string;
-  headRevision?: string;
-  prsRoot?: string;
-  timeoutMs?: number;
-  runPiAgent?: typeof runPiAgent;
-  now?: () => string;
-  clockMs?: () => number;
+  minDirectScore?: number | undefined;
+  dryRun?: boolean | undefined;
+  stopFile?: string | undefined;
+  checkoutRoot?: string | undefined;
+  headRevision?: string | undefined;
+  prsRoot?: string | undefined;
+  timeoutMs?: number | undefined;
+  runPiAgent?: typeof runPiAgent | undefined;
+  now?: (() => string) | undefined;
+  clockMs?: (() => number) | undefined;
 }
 
-export interface BackfillDurationSummary {
-  min: number;
-  max: number;
-  mean: number;
-  p50: number;
-}
+export const BackfillDurationSummary = Schema.Struct({
+  min: Schema.mutableKey(Schema.Number),
+  max: Schema.mutableKey(Schema.Number),
+  mean: Schema.mutableKey(Schema.Number),
+  p50: Schema.mutableKey(Schema.Number)
+})
+export type BackfillDurationSummary = typeof BackfillDurationSummary.Type
 
-export interface BackfillSummary {
-  runId: string;
-  dryRun: boolean;
-  shard: { index: number; count: number } | null;
-  passesRun: number;
-  passesApplied: number;
-  itemsApplied: number;
-  itemsRejected: number;
-  itemsSkipped: number;
-  passesFailed: number;
-  targetsSkipped: number;
-  aborted: boolean;
-  stopped: boolean;
-  wallMs: number;
-  perPassMs: BackfillDurationSummary;
-}
+export const BackfillSummary = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  dryRun: Schema.mutableKey(Schema.Boolean),
+  shard: Schema.mutableKey(Schema.NullOr(Schema.Struct({ index: Schema.mutableKey(Schema.Number), count: Schema.mutableKey(Schema.Number) }))),
+  passesRun: Schema.mutableKey(Schema.Number),
+  passesApplied: Schema.mutableKey(Schema.Number),
+  itemsApplied: Schema.mutableKey(Schema.Number),
+  itemsRejected: Schema.mutableKey(Schema.Number),
+  itemsSkipped: Schema.mutableKey(Schema.Number),
+  passesFailed: Schema.mutableKey(Schema.Number),
+  targetsSkipped: Schema.mutableKey(Schema.Number),
+  aborted: Schema.mutableKey(Schema.Boolean),
+  stopped: Schema.mutableKey(Schema.Boolean),
+  wallMs: Schema.mutableKey(Schema.Number),
+  perPassMs: Schema.mutableKey(BackfillDurationSummary)
+})
+export type BackfillSummary = typeof BackfillSummary.Type
+
+/** A backfill pass produced no usable proposal: a model failure or timeout, invalid JSON, or a malformed envelope. */
+export class BackfillPassError extends Data.TaggedError("BackfillPassError")<{ readonly message: string }> {}
+
+/** The backfill run options are invalid. */
+export class BackfillOptionsError extends Data.TaggedError("BackfillOptionsError")<{ readonly message: string }> {}
+
+const passError = (message: string) => new BackfillPassError({ message });
+const optionsError = (message: string) => new BackfillOptionsError({ message });
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -163,15 +181,19 @@ function runDirectory(stateDir: string, runId: string): string {
   return resolve(stateDir, "knowledge_v2", "backfill", runId);
 }
 
+const appendLogLine = (path: string, line: string): Effect.Effect<void, Rejected> =>
+  Effect.gen(function* () {
+    yield* fromPromise(() => mkdir(resolve(path, ".."), { recursive: true }));
+    yield* fromPromise(() => appendFile(path, line, "utf8"));
+  });
+
+/** Appends run-log entries one after another: each append starts once the one before it settled. */
 export function createBackfillRunLog(path: string): BackfillRunLog {
   let tail: Promise<void> = Promise.resolve();
   return {
     append(entry): Promise<void> {
       const line = `${JSON.stringify(entry)}\n`;
-      const result = tail.then(async () => {
-        await mkdir(resolve(path, ".."), { recursive: true });
-        await appendFile(path, line, "utf8");
-      });
+      const result = tail.then(() => runPromise(appendLogLine(path, line)));
       tail = result.catch(() => undefined);
       return result;
     },
@@ -204,28 +226,33 @@ function truncateArtifactStrings<T>(value: T): T {
   return value;
 }
 
-function validateEnvelope(value: Record<string, unknown>): LibrarianPassEnvelope {
+const validateEnvelope = (value: Record<string, unknown>): Effect.Effect<LibrarianPassEnvelope, BackfillPassError> => {
   if (!Array.isArray(value.facts)
     || !Array.isArray(value.links)
     || !Array.isArray(value.entities)
     || !Array.isArray(value.merges)) {
-    throw new Error("backfill librarian returned a malformed librarian_pass_v1 envelope");
+    return Effect.fail(passError("backfill librarian returned a malformed librarian_pass_v1 envelope"));
   }
-  return value as unknown as LibrarianPassEnvelope;
-}
+  return Effect.succeed(value as unknown as LibrarianPassEnvelope);
+};
 
-async function modelProposal(
+const modelProposal = (
   target: PrioritizedTargetRow,
   context: BackfillPassContext,
   deps: BackfillPassDeps,
   outputDir: string,
   correction?: { previous_output: string; parse_error: string },
-): Promise<LibrarianPassEnvelope> {
+): Effect.Effect<LibrarianPassEnvelope, BackfillPassError | Rejected> => Effect.gen(function* () {
   const startedAt = Date.now();
   const timeoutMs = deps.timeoutMs
     ?? (deps.globals.agentTimeoutSeconds || DEFAULT_TIMEOUT_MS / 1_000) * 1_000;
-  await mkdir(outputDir, { recursive: true });
-  const modelRun = (deps.runPiAgent ?? runPiAgent)({
+  yield* fromPromise(() => mkdir(outputDir, { recursive: true }));
+  const game = deps.globals.game;
+  const gameId = deps.globals.game?.gameId ?? deps.globals.gameId;
+  const headRevision = deps.headRevision;
+  const checkoutRoot = deps.checkoutRoot;
+  const standardsGameId = deps.globals.gameId;
+  const raced = yield* awaitWithDeadline(() => (deps.runPiAgent ?? runPiAgent)({
     role: "librarian",
     catalogAgentId: "backfill-librarian",
     // The backfill pass reads and proposes; it never edits code and must cite only V2 locators.
@@ -235,7 +262,7 @@ async function modelProposal(
       task: {
         run_id: deps.runId,
         game_id: deps.globals.gameId ?? "melee",
-        head_revision: deps.headRevision,
+        ...(headRevision === undefined ? {} : { head_revision: headRevision }),
         target_stable_key: target.stable_key,
         ...(correction ? { output_correction: correction } : {}),
         instruction: correction
@@ -244,11 +271,11 @@ async function modelProposal(
       },
       fillOutSubjects: context.fillOut,
       supportingSubjects: context.supporting,
-      decompStandards: librarianStandardsView(globalStandardsContext({ gameId: deps.globals.gameId })),
-      checkoutRoot: deps.checkoutRoot,
+      decompStandards: librarianStandardsView(globalStandardsContext(standardsGameId === undefined ? {} : { gameId: standardsGameId })),
+      ...(checkoutRoot === undefined ? {} : { checkoutRoot }),
       repoRoot: deps.globals.repoRoot,
       stateDir: deps.globals.stateDir,
-      game: deps.globals.game,
+      ...(game === undefined ? {} : { game }),
     }),
     outputDir,
     dryRun: deps.globals.dryRunAgents,
@@ -257,14 +284,14 @@ async function modelProposal(
     thinkingLevel: deps.globals.thinkingLevel,
     timeoutMs,
     toolContext: {
-      knowledgeCheckoutRoot: deps.checkoutRoot,
+      ...(checkoutRoot === undefined ? {} : { knowledgeCheckoutRoot: checkoutRoot }),
       repoRoot: deps.globals.repoRoot,
       stateDir: deps.globals.stateDir,
-      game: deps.globals.game,
+      ...(game === undefined ? {} : { game }),
     },
     kernelContext: createMeleeKernelSpawnContext({
       kind: "knowledge-curation",
-      gameId: deps.globals.game?.gameId ?? deps.globals.gameId,
+      ...(gameId === undefined ? {} : { gameId }),
       sessionId: deps.runId,
       runId: deps.runId,
       jobId: `kg2-backfill:${deps.runId}:${target.target_id}`,
@@ -275,46 +302,34 @@ async function modelProposal(
       workingDir: deps.globals.repoRoot,
       metadata: { targetStableKey: target.stable_key },
     }),
-  });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = Symbol("kg2-backfill-timeout");
-  const result = await Promise.race([
-    modelRun,
-    new Promise<typeof deadline>((resolveDeadline) => {
-      timer = setTimeout(() => resolveDeadline(deadline), timeoutMs);
-    }),
-  ]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer);
-  });
-  if (result === deadline) {
-    void modelRun.catch(() => undefined);
-    throw new Error(`backfill librarian timed out after ${timeoutMs}ms`);
-  }
+  }), timeoutMs);
+  if (Option.isNone(raced)) return yield* passError(`backfill librarian timed out after ${timeoutMs}ms`);
+  const result = raced.value;
   if (result.failed || result.providerError || result.dryRun) {
-    throw new Error(result.error ?? result.providerError ?? "backfill librarian did not produce proposal output");
+    return yield* passError(result.error ?? result.providerError ?? "backfill librarian did not produce proposal output");
   }
-  const parsed = parseJsonObject(result.rawText);
+  const parsed = yield* fromSync(() => parseJsonObject(result.rawText));
   if (parsed.object === null) {
     let parseError = parsed.error ?? "backfill librarian output was not JSON";
-    try {
-      JSON.parse(result.rawText);
-    } catch (error) {
+    const strict = yield* Effect.exit(fromSync((): unknown => JSON.parse(result.rawText)));
+    if (Exit.isFailure(strict)) {
+      const error = reason(strict.cause);
       parseError += `: ${error instanceof Error ? error.message : String(error)}`;
     }
     // One correction call shares the original deadline and slot. Invalid output
     // never reaches applyLibrarianPass; the corrected proposal uses all its gates.
     const remainingMs = timeoutMs - (Date.now() - startedAt);
     if (!correction && remainingMs > 0) {
-      return modelProposal(target, context, { ...deps, timeoutMs: remainingMs },
+      return yield* modelProposal(target, context, { ...deps, timeoutMs: remainingMs },
         resolve(outputDir, "json-correction"), {
           previous_output: result.rawText,
           parse_error: parseError,
         });
     }
-    throw new Error(parseError);
+    return yield* passError(parseError);
   }
-  return validateEnvelope(parsed.object);
-}
+  return yield* validateEnvelope(parsed.object);
+});
 
 function entityLocatorsFromAppliedItems(items: ApplyItemResult[]): Set<string> {
   const locators = new Set<string>();
@@ -347,11 +362,19 @@ function stampAppliedSubjects(
   }
 }
 
-export async function runPass(
+export function runPass(
   store: KnowledgeStoreHandle,
   target: PrioritizedTargetRow,
   deps: BackfillPassDeps,
 ): Promise<BackfillPassResult> {
+  return runPromise(runPassEffect(store, target, deps));
+}
+
+export const runPassEffect = (
+  store: KnowledgeStoreHandle,
+  target: PrioritizedTargetRow,
+  deps: BackfillPassDeps,
+): Effect.Effect<BackfillPassResult, BackfillPassError | BackfillContextError | Rejected> => Effect.gen(function* () {
   const clockMs = deps.clockMs ?? Date.now;
   const now = deps.now ?? (() => new Date().toISOString());
   const startedMs = clockMs();
@@ -363,16 +386,17 @@ export async function runPass(
   let contextMs = 0;
   let modelMs = 0;
   let applyMs = 0;
-  try {
-    const checkout = resolveKnowledgeCheckout({
+  return yield* Effect.gen(function* () {
+    const explicitCheckoutRoot = deps.checkoutRoot;
+    const checkout = yield* fromSync(() => resolveKnowledgeCheckout({
       gameId: deps.globals.gameId ?? "melee",
       stateDir: deps.globals.stateDir,
-      explicitCheckoutRoot: deps.checkoutRoot,
-    });
+      ...(explicitCheckoutRoot === undefined ? {} : { explicitCheckoutRoot }),
+    }));
     const checkoutRoot = checkout.checkoutRoot;
     const headRevision = deps.headRevision ?? checkout.headRevision;
     const contextStarted = clockMs();
-    const context = buildPassContext(store, target, {
+    const context = yield* buildPassContextEffect(store, target, {
       checkoutRoot,
       checkoutRev: headRevision,
       graphDbPath: deps.globals.graphDbPath,
@@ -380,7 +404,7 @@ export async function runPass(
     contextMs = clockMs() - contextStarted;
 
     const modelStarted = clockMs();
-    const proposal = await modelProposal(
+    const proposal = yield* modelProposal(
       target,
       context,
       { ...deps, checkoutRoot, headRevision },
@@ -390,16 +414,18 @@ export async function runPass(
 
     const applyStarted = clockMs();
     const indexedAt = now();
-    const applyReport = await applyLibrarianPass(store, proposal, {
+    const prsRoot = deps.prsRoot;
+    const dryRun = deps.dryRun;
+    const applyReport = yield* fromPromise(() => applyLibrarianPass(store, proposal, {
       scope: context.scope,
       sharedWriteGate: deps.sharedWriteGate,
       checkoutRoot,
       headRevision,
-      prsRoot: deps.prsRoot,
-      dryRun: deps.dryRun,
+      ...(prsRoot === undefined ? {} : { prsRoot }),
+      ...(dryRun === undefined ? {} : { dryRun }),
       now: () => indexedAt,
-    });
-    if (deps.dryRun !== true) stampAppliedSubjects(store, context, applyReport, indexedAt);
+    }));
+    if (deps.dryRun !== true) yield* fromSync(() => stampAppliedSubjects(store, context, applyReport, indexedAt));
     applyMs = clockMs() - applyStarted;
 
     const endedAt = now();
@@ -421,9 +447,9 @@ export async function runPass(
       model: deps.globals.model,
       dry_run: deps.dryRun === true,
     };
-    await mkdir(directory, { recursive: true });
-    await writeFile(artifactPath, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
-    await runLog.append({
+    yield* fromPromise(() => mkdir(directory, { recursive: true }));
+    yield* fromPromise(() => writeFile(artifactPath, `${JSON.stringify(artifact, null, 2)}\n`, "utf8"));
+    yield* fromPromise(() => runLog.append({
       run_id: deps.runId,
       target_id: target.target_id,
       target_stable_key: target.stable_key,
@@ -432,16 +458,17 @@ export async function runPass(
       apply_report: applyReport,
       timings,
       artifact_path: artifactPath,
-    });
+    }));
     return { target, context, proposal, applyReport, timings, artifactPath };
-  } catch (error) {
-    await runLog.append({
+  }).pipe(
+    // A failed pass is logged, then fails with its own error (a failed log write replaces it, as a rejected append did).
+    Effect.catchCause((cause) => fromPromise(() => runLog.append({
       run_id: deps.runId,
       target_id: target.target_id,
       target_stable_key: target.stable_key,
       status: "failed",
       dry_run: deps.dryRun === true,
-      error: errorMessage(error),
+      error: errorMessage(reason(cause)),
       timings: {
         startedAt,
         endedAt: now(),
@@ -450,73 +477,78 @@ export async function runPass(
         applyMs,
         wallMs: clockMs() - startedMs,
       },
-    });
-    throw error;
-  }
-}
+    })).pipe(Effect.andThen(Effect.failCause(cause)))),
+  );
+});
 
-function validateRunOptions(options: BackfillRunOptions): void {
-  if (options.runId.trim().length === 0) throw new Error("runId is required");
+const validateRunOptions = (options: BackfillRunOptions): Effect.Effect<void, BackfillOptionsError> => Effect.gen(function* () {
+  if (options.runId.trim().length === 0) return yield* optionsError("runId is required");
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
-    throw new Error("concurrency must be a positive integer");
+    return yield* optionsError("concurrency must be a positive integer");
   }
   if (options.maxConsecutiveFailures !== undefined
     && (!Number.isSafeInteger(options.maxConsecutiveFailures) || options.maxConsecutiveFailures < 1)) {
-    throw new Error("maxConsecutiveFailures must be a positive integer");
+    return yield* optionsError("maxConsecutiveFailures must be a positive integer");
   }
   if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 0)) {
-    throw new Error("limit must be a non-negative integer");
+    return yield* optionsError("limit must be a non-negative integer");
   }
   if (options.minDirectScore !== undefined
     && (!Number.isFinite(options.minDirectScore) || options.minDirectScore < 0)) {
-    throw new Error("minDirectScore must be a non-negative number");
+    return yield* optionsError("minDirectScore must be a non-negative number");
   }
   if (options.shard !== undefined) {
     if (!Number.isSafeInteger(options.shard.index) || options.shard.index < 0) {
-      throw new Error("shard index must be a non-negative integer");
+      return yield* optionsError("shard index must be a non-negative integer");
     }
     if (!Number.isSafeInteger(options.shard.count) || options.shard.count < 1) {
-      throw new Error("shard count must be a positive integer");
+      return yield* optionsError("shard count must be a positive integer");
     }
     if (options.shard.index >= options.shard.count) {
-      throw new Error("shard index must be less than shard count");
+      return yield* optionsError("shard index must be less than shard count");
     }
   }
-}
+});
 
 function durationSummary(values: number[]): BackfillDurationSummary {
-  if (values.length === 0) return { min: 0, max: 0, mean: 0, p50: 0 };
   const sorted = [...values].sort((a, b) => a - b);
   const total = sorted.reduce((sum, value) => sum + value, 0);
   return {
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-    mean: total / sorted.length,
-    p50: sorted[Math.floor((sorted.length - 1) / 2)]!,
+    min: sorted[0] ?? 0,
+    max: sorted.at(-1) ?? 0,
+    mean: sorted.length === 0 ? 0 : total / sorted.length,
+    p50: sorted[Math.floor((sorted.length - 1) / 2)] ?? 0,
   };
 }
 
-export async function runBackfill(
+export function runBackfill(
   store: KnowledgeStoreHandle,
   options: BackfillRunOptions,
 ): Promise<BackfillSummary> {
-  validateRunOptions(options);
+  return runPromise(runBackfillEffect(store, options));
+}
+
+export const runBackfillEffect = (
+  store: KnowledgeStoreHandle,
+  options: BackfillRunOptions,
+): Effect.Effect<BackfillSummary, BackfillOptionsError | Rejected> => Effect.gen(function* () {
+  yield* validateRunOptions(options);
   const clockMs = options.clockMs ?? Date.now;
   const startedMs = clockMs();
-  const checkout = resolveKnowledgeCheckout({
+  const explicitCheckoutRoot = options.checkoutRoot;
+  const checkout = yield* fromSync(() => resolveKnowledgeCheckout({
     gameId: options.globals.gameId ?? "melee",
     stateDir: options.globals.stateDir,
-    explicitCheckoutRoot: options.checkoutRoot,
-  });
+    ...(explicitCheckoutRoot === undefined ? {} : { explicitCheckoutRoot }),
+  }));
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   const maxConsecutiveFailures = options.maxConsecutiveFailures ?? 5;
   const stopFile = options.stopFile
     ?? resolve(options.globals.stateDir, "knowledge_v2", "backfill", `${options.runId}.stop`);
-  const allTargets = prioritizeTargets(store, options.indexDb, {
-    limit: undefined,
+  const allTargets = (yield* fromSync(() => prioritizeTargets(store, options.indexDb, {
     includeZeroMaterial: true,
-  }).rows;
+  }))).rows;
   const eligibleTargets = allTargets.filter((target) => target.indexed_at === null
     && (options.minDirectScore === undefined || target.direct_score >= options.minDirectScore));
   const limitedTargets = options.limit === undefined
@@ -554,44 +586,43 @@ export async function runBackfill(
     return target;
   };
 
-  const lane = async (): Promise<void> => {
+  const lane: Effect.Effect<void> = Effect.gen(function* () {
     for (;;) {
       const target = claim();
       if (target === undefined) return;
       const passStarted = clockMs();
       passesRun += 1;
-      try {
-        const result = await runPass(store, target, {
-          runId: options.runId,
-          globals: options.globals,
-          sharedWriteGate,
-          dryRun: options.dryRun,
-          checkoutRoot: checkout.checkoutRoot,
-          headRevision: options.headRevision ?? checkout.headRevision,
-          prsRoot: options.prsRoot,
-          timeoutMs: options.timeoutMs,
-          runPiAgent: options.runPiAgent,
-          runLog,
-          now: options.now,
-          clockMs: options.clockMs,
-        });
+      const pass = yield* Effect.exit(runPassEffect(store, target, {
+        runId: options.runId,
+        globals: options.globals,
+        sharedWriteGate,
+        dryRun: options.dryRun,
+        checkoutRoot: checkout.checkoutRoot,
+        headRevision: options.headRevision ?? checkout.headRevision,
+        prsRoot: options.prsRoot,
+        timeoutMs: options.timeoutMs,
+        runPiAgent: options.runPiAgent,
+        runLog,
+        now: options.now,
+        clockMs: options.clockMs,
+      }));
+      if (Exit.isSuccess(pass)) {
         consecutiveFailures = 0;
-        const counts = result.applyReport.counts;
+        const counts = pass.value.applyReport.counts;
         passesApplied += 1;
         itemsApplied += counts.applied;
         itemsRejected += counts.rejected;
         itemsSkipped += counts.skipped;
-      } catch {
+      } else {
         passesFailed += 1;
         consecutiveFailures += 1;
         if (consecutiveFailures > maxConsecutiveFailures) aborted = true;
-      } finally {
-        passDurations.push(clockMs() - passStarted);
       }
+      passDurations.push(clockMs() - passStarted);
     }
-  };
+  });
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, targets.length)) }, () => lane()));
+  yield* Effect.all(Array.from({ length: Math.min(concurrency, Math.max(1, targets.length)) }, () => lane), { concurrency: "unbounded", discard: true });
   const summary: BackfillSummary = {
     runId: options.runId,
     dryRun: options.dryRun === true,
@@ -608,6 +639,6 @@ export async function runBackfill(
     wallMs: clockMs() - startedMs,
     perPassMs: durationSummary(passDurations),
   };
-  console.log(JSON.stringify(summary));
+  yield* Console.log(JSON.stringify(summary));
   return summary;
-}
+});

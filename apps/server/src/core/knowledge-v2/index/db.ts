@@ -1,8 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { Database } from "bun:sqlite";
-import { gameKnowledgeRoot, knowledgeIndexPath } from "../../knowledge/paths.js";
+import { gameKnowledgeRootEffect, knowledgeIndexPath } from "../../knowledge/paths.js";
 import { configureConnection } from "../storage/ddl.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { type Config, Effect, Schema } from "effect"
 
 export const KNOWLEDGE_INDEX_DB_FILENAME = "knowledge-index.sqlite";
 
@@ -12,11 +14,11 @@ export interface KnowledgeIndexDb {
   close(): void;
 }
 
-export type OpenKnowledgeIndexDbOptions =
-  | { knowledgeRoot: string; gameId?: never }
-  | { gameId: string; knowledgeRoot?: never };
+export const OpenKnowledgeIndexDbOptions = Schema.Union([Schema.Struct({ knowledgeRoot: Schema.mutableKey(Schema.String), gameId: Schema.mutableKey(Schema.optionalKey(Schema.Never)) }), Schema.Struct({ gameId: Schema.mutableKey(Schema.String), knowledgeRoot: Schema.mutableKey(Schema.optionalKey(Schema.Never)) })])
+export type OpenKnowledgeIndexDbOptions = typeof OpenKnowledgeIndexDbOptions.Type
 
-export type FtsSource = "discord" | "wiki" | "pr" | "attempt";
+export const FtsSource = Schema.Literals(["discord", "wiki", "pr", "attempt"])
+export type FtsSource = typeof FtsSource.Type
 
 export const FTS_TABLE_BY_SOURCE: Record<FtsSource, string> = {
   discord: "discord_fts",
@@ -26,27 +28,34 @@ export const FTS_TABLE_BY_SOURCE: Record<FtsSource, string> = {
 };
 
 export function openKnowledgeIndexDb(options: OpenKnowledgeIndexDbOptions): KnowledgeIndexDb {
-  const root = "knowledgeRoot" in options && options.knowledgeRoot !== undefined
-    ? options.knowledgeRoot
-    : gameKnowledgeRoot(options.gameId);
-  const dbPath = knowledgeIndexPath(root);
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const db = new Database(dbPath);
-  try {
-    configureConnection(db);
-    ensureKnowledgeIndexSchema(db);
-    return {
-      db,
-      path: dbPath,
-      close() {
-        db.close();
-      },
-    };
-  } catch (error) {
-    db.close();
-    throw error;
-  }
+  return runSync(openKnowledgeIndexDbEffect(options));
 }
+
+/** Opens (and creates) the index database and its tables. A failure closes the connection. */
+export const openKnowledgeIndexDbEffect = (
+  options: OpenKnowledgeIndexDbOptions,
+): Effect.Effect<KnowledgeIndexDb, Config.ConfigError | Rejected> =>
+  Effect.gen(function* () {
+    const root = "knowledgeRoot" in options && options.knowledgeRoot !== undefined
+      ? options.knowledgeRoot
+      : yield* gameKnowledgeRootEffect(options.gameId);
+    const dbPath = knowledgeIndexPath(root);
+    const db = yield* fromSync(() => {
+      mkdirSync(dirname(dbPath), { recursive: true });
+      return new Database(dbPath);
+    });
+    return yield* fromSync((): KnowledgeIndexDb => {
+      configureConnection(db);
+      ensureKnowledgeIndexSchema(db);
+      return {
+        db,
+        path: dbPath,
+        close() {
+          db.close();
+        },
+      };
+    }).pipe(Effect.onError(() => Effect.sync(() => db.close())));
+  });
 
 export function ensureKnowledgeIndexSchema(db: Database): void {
   db.run("CREATE VIRTUAL TABLE IF NOT EXISTS discord_fts USING fts5(id UNINDEXED, content)");

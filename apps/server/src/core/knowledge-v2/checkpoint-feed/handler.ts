@@ -34,14 +34,17 @@ import { getNodeKernel, type WorkerNodeKernel } from "@server/infrastructure/ker
 import { enqueueIndexTask } from "../records/index.js";
 import { openKnowledgeStore as realOpenKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
 import { immediateTransaction } from "../storage/transaction.js";
-import { evaluateConfirmedGood, sha256Hex, type ConfirmedCheckpoint, type ConfirmedGoodDeps } from "./confirmed-good.js";
+import { evaluateConfirmedGoodEffect, sha256Hex, type ConfirmedCheckpoint, type ConfirmedGoodDeps } from "./confirmed-good.js";
 import {
   CHECKPOINT_CONFIRMED_PATHWAY,
   checkpointConfirmedPayload,
   checkpointConfirmedTaskId,
   extractionInput,
 } from "./payload.js";
-import { assembleSources, canonicalJson, changedSources, currentDigests, type SourceDigests } from "./sources.js";
+import { assembleSourcesEffect, canonicalJson, changedSources, currentDigestsEffect, type SourceDigests } from "./sources.js";
+import { fromPromise, fromSync, Rejected, runPromise, runSync, tryCatch } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
+import { underTestRunner } from "../summarizer-job/under-test-runner.js";
 
 export const EXTRACTION_FUNCTION = "ExtractConfirmedCheckpointKnowledge" as const;
 /**
@@ -61,6 +64,7 @@ export const CHECKPOINT_KNOWLEDGE_RESULT_KEY = "checkpoint_knowledge";
  */
 export const CHECKPOINT_KNOWLEDGE_BINDING_KEY = "checkpoint_knowledge_extraction";
 
+// ExtractionBinding stays a TypeScript type: it uses the imported type SourceDigests.
 export interface ExtractionBinding {
   request_id: string;
   input_sha256: string;
@@ -75,15 +79,19 @@ export function checkpointConfirmedRequestId(checkpointId: string): string {
 }
 
 /** No knowledge submission records the checkpoint yet; ingestion runs at the epoch boundary, so the job retries. */
-export class SubmissionNotYetIngested extends Error {
+export class SubmissionNotYetIngested extends Data.TaggedError("SubmissionNotYetIngested")<{
   readonly checkpointId: string;
-
+  readonly message: string;
+}> {
   constructor(checkpointId: string) {
-    super(`${SUBMISSION_NOT_FOUND}: no knowledge submission records checkpoint ${checkpointId} yet`);
-    this.name = "SubmissionNotYetIngested";
-    this.checkpointId = checkpointId;
+    super({ checkpointId, message: `${SUBMISSION_NOT_FOUND}: no knowledge submission records checkpoint ${checkpointId} yet` });
   }
 }
+
+/** Infrastructure the handler needs is missing (kernel, container, binding), or the lane stopped: the job retries. */
+export class CheckpointKnowledgeError extends Data.TaggedError("CheckpointKnowledgeError")<{ readonly message: string }> {}
+
+const handlerError = (message: string) => new CheckpointKnowledgeError({ message });
 
 /**
  * Waiting for ingestion: exponential from one minute to 30 minutes between
@@ -130,17 +138,12 @@ export interface CheckpointKnowledgeHandlerDeps {
   now?: () => string;
 }
 
-interface SubmissionRow {
-  worker_run_id: string;
-  seq: number;
-  id: string;
-}
-
-function isUnderTestRunner(): boolean {
-  return process.env.NODE_ENV === "test"
-    || process.env.BUN_TEST !== undefined
-    || (typeof Bun !== "undefined" && Bun.env.NODE_ENV === "test");
-}
+const SubmissionRow = Schema.Struct({
+  worker_run_id: Schema.mutableKey(Schema.String),
+  seq: Schema.mutableKey(Schema.Number),
+  id: Schema.mutableKey(Schema.String)
+})
+type SubmissionRow = typeof SubmissionRow.Type
 
 /**
  * Rule 6's holds for a steering-gated game, read from the run store; none
@@ -148,7 +151,8 @@ function isUnderTestRunner(): boolean {
  * checkpoint (`unknownCompletionHolds`): the feed fails closed.
  */
 function steeringHoldsDep(store: StateStore, gameId: string, globals: GlobalArgs): Pick<ConfirmedGoodDeps, "holds"> {
-  const steeringGate = gameSteeringGate({ gameId, descriptorPath: globals.game?.gameId === gameId ? globals.game.descriptorPath : undefined });
+  const descriptorPath = globals.game?.gameId === gameId ? globals.game.descriptorPath : undefined;
+  const steeringGate = gameSteeringGate({ gameId, ...(descriptorPath === undefined ? {} : { descriptorPath }) });
   if (!steeringGateActive(steeringGate)) return {};
   try {
     const holds = steeringCompletionHolds(store, { gameId, steeringGate }, globals.repoRoot);
@@ -158,19 +162,25 @@ function steeringHoldsDep(store: StateStore, gameId: string, globals: GlobalArgs
   }
 }
 
-function defaultKnowledgeStore(gameId: string): KnowledgeStore {
-  if (isUnderTestRunner()) {
-    throw new Error("checkpoint knowledge handler refuses to touch the default knowledge root under a test runner; inject a temporary knowledge store");
-  }
-  return realOpenKnowledgeStore({ gameId });
-}
+const defaultKnowledgeStore = (gameId: string): Effect.Effect<KnowledgeStore, CheckpointKnowledgeError | Rejected> =>
+  Effect.gen(function* () {
+    if (yield* underTestRunner) {
+      return yield* handlerError("checkpoint knowledge handler refuses to touch the default knowledge root under a test runner; inject a temporary knowledge store");
+    }
+    return yield* fromSync(() => realOpenKnowledgeStore({ gameId }));
+  });
 
-function defaultCallContainer(globals: GlobalArgs, store: StateStore) {
-  return async (job: JobRecord, checkpoint: ConfirmedCheckpoint): Promise<string> => {
-    const runtime = await getDefaultMeleeKernelRuntime({ database: { stateDir: globals.stateDir } });
-    if (!runtime) throw new Error("checkpoint_knowledge: kernel runtime unavailable");
+const defaultCallContainer = (
+  globals: GlobalArgs,
+  store: StateStore,
+  job: JobRecord,
+  checkpoint: ConfirmedCheckpoint,
+): Effect.Effect<string, CheckpointKnowledgeError | Rejected> =>
+  Effect.gen(function* () {
+    const runtime = yield* fromPromise(() => getDefaultMeleeKernelRuntime({ database: { stateDir: globals.stateDir } }));
+    if (!runtime) return yield* handlerError("checkpoint_knowledge: kernel runtime unavailable");
     const runId = job.runId ?? checkpoint.runId;
-    const context = createMeleeKernelSpawnContext({
+    const context = yield* fromSync(() => createMeleeKernelSpawnContext({
       kind: "knowledge-curation",
       gameId: job.gameId,
       sessionId: knowledgeHarnessSessionId({ globals, gameId: job.gameId, db: store.db, fallback: runId }),
@@ -180,12 +190,11 @@ function defaultCallContainer(globals: GlobalArgs, store: StateStore) {
       jobKind: "CheckpointKnowledge",
       workingDir: globals.repoRoot,
       metadata: { checkpointId: checkpoint.checkpointId },
-    });
-    await runtime.upsertSpawnContainers(context);
-    if (!context.containerId) throw new Error("checkpoint_knowledge: no knowledge-curation container");
+    }));
+    yield* fromPromise(() => runtime.upsertSpawnContainers(context));
+    if (!context.containerId) return yield* handlerError("checkpoint_knowledge: no knowledge-curation container");
     return context.containerId;
-  };
-}
+  });
 
 /** The worker's kernel run, when the checkpoint recorded one (adjudication shadow or enforce). */
 function workerKernelRunId(metadata: Record<string, unknown>): string | null {
@@ -270,17 +279,27 @@ function bindExtraction(store: StateStore, checkpointId: string, binding: Extrac
  * recorded is never paid for, so a replay never cites an earlier run.
  */
 function bindKernelRun(store: StateStore, checkpointId: string, binding: ExtractionBinding, runId: string): void {
-  const written = store.db.query(`
-    UPDATE worker_checkpoints
-    SET metadata_json = json_set(metadata_json, '$.${CHECKPOINT_KNOWLEDGE_BINDING_KEY}.kernel_run_id', ?)
-    WHERE id = ? AND json_valid(metadata_json)
-      AND json_extract(metadata_json, '$.${CHECKPOINT_KNOWLEDGE_BINDING_KEY}.request_id') = ?
-      AND json_extract(metadata_json, '$.${CHECKPOINT_KNOWLEDGE_BINDING_KEY}.input_sha256') = ?`)
-    .run(runId, checkpointId, binding.request_id, binding.input_sha256);
-  if (written.changes !== 1) {
-    throw new Error(`checkpoint_knowledge ${checkpointId}: extraction binding did not record kernel run ${runId}`);
-  }
+  return runSync(bindKernelRunEffect(store, checkpointId, binding, runId));
 }
+
+const bindKernelRunEffect = (
+  store: StateStore,
+  checkpointId: string,
+  binding: ExtractionBinding,
+  runId: string,
+): Effect.Effect<void, CheckpointKnowledgeError | Rejected> =>
+  Effect.gen(function* () {
+    const written = yield* fromSync(() => store.db.query(`
+      UPDATE worker_checkpoints
+      SET metadata_json = json_set(metadata_json, '$.${CHECKPOINT_KNOWLEDGE_BINDING_KEY}.kernel_run_id', ?)
+      WHERE id = ? AND json_valid(metadata_json)
+        AND json_extract(metadata_json, '$.${CHECKPOINT_KNOWLEDGE_BINDING_KEY}.request_id') = ?
+        AND json_extract(metadata_json, '$.${CHECKPOINT_KNOWLEDGE_BINDING_KEY}.input_sha256') = ?`)
+      .run(runId, checkpointId, binding.request_id, binding.input_sha256));
+    if (written.changes !== 1) {
+      return yield* handlerError(`checkpoint_knowledge ${checkpointId}: extraction binding did not record kernel run ${runId}`);
+    }
+  });
 
 /** One atomic json_set (§6.3); `onlyIfUnset` keeps an outcome a replay must not overwrite. */
 function recordOutcome(store: StateStore, checkpointId: string, outcome: JsonObject, onlyIfUnset = false): void {
@@ -292,10 +311,11 @@ function recordOutcome(store: StateStore, checkpointId: string, outcome: JsonObj
     .run(JSON.stringify(outcome), checkpointId);
 }
 
-function throwIfAborted(signal: AbortSignal, checkpointId: string): void {
-  // Thrown, not recorded: the job retries after the lease, and the kernel replays a finished extraction.
-  if (signal.aborted) throw new Error(`checkpoint_knowledge ${checkpointId}: lane stopped before the outcome was recorded`);
-}
+const failIfAborted = (signal: AbortSignal, checkpointId: string): Effect.Effect<void, CheckpointKnowledgeError> =>
+  // Failed, not recorded: the job retries after the lease, and the kernel replays a finished extraction.
+  signal.aborted
+    ? Effect.fail(handlerError(`checkpoint_knowledge ${checkpointId}: lane stopped before the outcome was recorded`))
+    : Effect.void;
 
 /**
  * Factory for the `checkpoint_knowledge` lane (§6.3, §6.8). Idempotent per
@@ -306,89 +326,107 @@ export function createCheckpointKnowledgeHandler(
   globals: GlobalArgs,
   deps: CheckpointKnowledgeHandlerDeps = {},
 ): ModelNodeJobHandler {
-  const nodeKernel = deps.nodeKernel ?? (() => getNodeKernel({ stateDir: globals.stateDir }));
-  const openKnowledge = deps.openKnowledgeStore ?? defaultKnowledgeStore;
-  const now = deps.now ?? (() => new Date().toISOString());
-  const requestedModel = NODE_CALL_MANIFESTS[EXTRACTION_FUNCTION].model ?? NODE_CALL_MODEL;
+  return (job, ctx) => runPromise(checkpointKnowledgeJobEffect(globals, deps, job, ctx));
+}
 
-  return async (job: JobRecord, ctx: ModelNodeHandlerContext): Promise<JobResult> => {
+/** The handler of createCheckpointKnowledgeHandler for one job, as an Effect. */
+export const checkpointKnowledgeJobEffect = (
+  globals: GlobalArgs,
+  deps: CheckpointKnowledgeHandlerDeps,
+  job: JobRecord,
+  ctx: ModelNodeHandlerContext,
+): Effect.Effect<JobResult, SubmissionNotYetIngested | CheckpointKnowledgeError | Rejected> =>
+  Effect.gen(function* () {
+    const nodeKernel = deps.nodeKernel ?? (() => getNodeKernel({ stateDir: globals.stateDir }));
+    const openKnowledge = deps.openKnowledgeStore;
+    const now = deps.now ?? (() => new Date().toISOString());
+    const requestedModel = NODE_CALL_MANIFESTS[EXTRACTION_FUNCTION].model ?? NODE_CALL_MODEL;
+
     const checkpointId = typeof job.payload.checkpointId === "string" ? job.payload.checkpointId : "";
-    if (!checkpointId) return { resultRef: null, detail: { status: "skipped", reason: "invalid-payload" } };
+    if (!checkpointId) return jobResult({ resultRef: null, detail: { status: "skipped", reason: "invalid-payload" } });
     // Dry-run agents make no model calls; the checkpoint is left without a task.
-    if (globals.dryRunAgents) return { resultRef: checkpointId, detail: { status: "skipped", reason: "dry-run-agents" } };
+    if (globals.dryRunAgents) return jobResult({ resultRef: checkpointId, detail: { status: "skipped", reason: "dry-run-agents" } });
 
-    const done = (outcome: JsonObject, resultRef: string | null = checkpointId): JobResult => {
-      ctx.ensureClaim();
-      recordOutcome(ctx.store, checkpointId, { ...outcome, recorded_at: now() });
-      return { resultRef, detail: outcome };
-    };
+    const done = (outcome: JsonObject, resultRef: string | null = checkpointId): Effect.Effect<JobResult, Rejected> =>
+      fromSync(() => {
+        ctx.ensureClaim();
+        recordOutcome(ctx.store, checkpointId, { ...outcome, recorded_at: now() });
+        return { resultRef, detail: outcome };
+      });
     const taskId = checkpointConfirmedTaskId(checkpointId);
-    const knowledge = openKnowledge(job.gameId);
-    try {
+    const knowledge = openKnowledge === undefined
+      ? yield* defaultKnowledgeStore(job.gameId)
+      : yield* fromSync(() => openKnowledge(job.gameId));
+    return yield* Effect.gen(function* () {
       const taskExists = () => knowledge.db.query("SELECT 1 FROM index_task WHERE id = ?").get(taskId) !== null;
-      if (taskExists()) {
+      if (yield* fromSync(taskExists)) {
         // A crash after step 6 committed: the task stands; record it unless an outcome already is.
         const outcome: JsonObject = { status: "enqueued", task_id: taskId, reused: true };
-        ctx.ensureClaim();
-        recordOutcome(ctx.store, checkpointId, { ...outcome, recorded_at: now() }, true);
-        return { resultRef: taskId, detail: outcome };
+        yield* fromSync(() => {
+          ctx.ensureClaim();
+          recordOutcome(ctx.store, checkpointId, { ...outcome, recorded_at: now() }, true);
+        });
+        return jobResult({ resultRef: taskId, detail: outcome });
       }
 
       // 1. Rules 1–5.
-      const verdict = await evaluateConfirmedGood(ctx.store, checkpointId, {
+      const holds = yield* fromSync(() => steeringHoldsDep(ctx.store, job.gameId, globals));
+      const verdict = yield* evaluateConfirmedGoodEffect(ctx.store, checkpointId, {
         repoRoot: globals.repoRoot,
         ...(deps.isAncestor ? { isAncestor: deps.isAncestor } : {}),
-        ...steeringHoldsDep(ctx.store, job.gameId, globals),
+        ...holds,
         gameId: job.gameId,
       });
       if (!verdict.confirmed) {
-        return done({ status: "not-confirmed", rule: verdict.rule, reason: verdict.reason, ...(verdict.detail ? { detail: verdict.detail } : {}) });
+        return yield* done({ status: "not-confirmed", rule: verdict.rule, reason: verdict.reason, ...(verdict.detail ? { detail: verdict.detail } : {}) });
       }
       const checkpoint = verdict.checkpoint;
 
       // 2. Sources and their digests.
-      const assembled = await assembleSources(checkpoint, globals.repoRoot);
-      if (assembled.status === "evidence-missing") return done({ status: "skipped", reason: "evidence-missing", missing: assembled.missing });
-      if (assembled.status === "evidence-invalid") return done({ status: "skipped", reason: "evidence-invalid", detail: assembled.reason });
+      const assembled = yield* assembleSourcesEffect(checkpoint, globals.repoRoot);
+      if (assembled.status === "evidence-missing") return yield* done({ status: "skipped", reason: "evidence-missing", missing: assembled.missing });
+      if (assembled.status === "evidence-invalid") return yield* done({ status: "skipped", reason: "evidence-invalid", detail: assembled.reason });
       const sources = assembled.sources;
       if (sources.digests.report_changes_sha256 !== checkpoint.reportChangesSha256) {
-        return done({ status: "skipped", reason: "evidence-changed", changed: ["report_changes_sha256"] });
+        return yield* done({ status: "skipped", reason: "evidence-changed", changed: ["report_changes_sha256"] });
       }
 
       // 3. The submission, through runtime_ref (indexed by knowledge migration 007).
-      const submission = knowledge.db.query<SubmissionRow, [string]>(
+      const submission = yield* fromSync(() => knowledge.db.query<SubmissionRow, [string]>(
         "SELECT worker_run_id, seq, id FROM submission WHERE runtime_ref = ? ORDER BY worker_run_id, seq LIMIT 1",
-      ).get(checkpointId);
-      if (!submission) throw new SubmissionNotYetIngested(checkpointId);
+      ).get(checkpointId));
+      if (!submission) return yield* new SubmissionNotYetIngested(checkpointId);
 
       // 4. Extraction.
-      throwIfAborted(ctx.signal, checkpointId);
-      const kernel = await nodeKernel();
-      if (!kernel) throw new Error(`checkpoint_knowledge ${checkpointId}: node kernel unavailable`);
-      const knowledgePolicy = knowledgePolicyForGame(job.gameId);
+      yield* failIfAborted(ctx.signal, checkpointId);
+      const kernel = yield* fromPromise(nodeKernel);
+      if (!kernel) return yield* handlerError(`checkpoint_knowledge ${checkpointId}: node kernel unavailable`);
+      const knowledgePolicy = yield* fromSync(() => knowledgePolicyForGame(job.gameId));
       const extraction = extractionInput(checkpoint, sources, knowledgePolicy);
       const requestId = checkpointConfirmedRequestId(checkpointId);
       const inputSha256 = sha256Hex(canonicalJson(extraction.input));
 
       // The request id replays the first attempt's call whatever its arguments: bind them before
       // the first call, and refuse a retry whose evidence or input moved since.
-      ctx.ensureClaim();
-      bindExtraction(ctx.store, checkpointId, {
-        request_id: requestId,
-        input_sha256: inputSha256,
-        sources: sources.digests,
-        kernel_run_id: null,
-        bound_at: now(),
+      const binding = yield* fromSync(() => {
+        ctx.ensureClaim();
+        bindExtraction(ctx.store, checkpointId, {
+          request_id: requestId,
+          input_sha256: inputSha256,
+          sources: sources.digests,
+          kernel_run_id: null,
+          bound_at: now(),
+        });
+        return extractionBinding(ctx.store, checkpointId);
       });
-      const binding = extractionBinding(ctx.store, checkpointId);
-      if (!binding) throw new Error(`checkpoint_knowledge ${checkpointId}: extraction binding was not recorded`);
+      if (!binding) return yield* handlerError(`checkpoint_knowledge ${checkpointId}: extraction binding was not recorded`);
       const unbound = [
         ...changedSources(binding.sources, sources.digests),
         ...(binding.input_sha256 !== inputSha256 ? ["input_sha256"] : []),
         ...(binding.request_id !== requestId ? ["request_id"] : []),
       ];
       if (unbound.length > 0) {
-        return done({ status: "skipped", reason: "evidence-changed", changed: unbound, bound_at: binding.bound_at });
+        return yield* done({ status: "skipped", reason: "evidence-changed", changed: unbound, bound_at: binding.bound_at });
       }
 
       let kernelRunId: string | null = null;
@@ -404,39 +442,50 @@ export function createCheckpointKnowledgeHandler(
           kernelRunId = ids.runId;
         },
       };
-      const container = () => (deps.callContainer ?? defaultCallContainer(globals, ctx.store))(job, checkpoint);
+      const callContainer = deps.callContainer;
+      const container = callContainer === undefined
+        ? defaultCallContainer(globals, ctx.store, job, checkpoint)
+        : fromPromise(() => callContainer(job, checkpoint));
+      const onContainer = () => container.pipe(Effect.flatMap((containerId) =>
+        fromPromise(() => kernel.call(EXTRACTION_FUNCTION, [extraction.input], { ...callOptions, containerId }))));
       const parentRunId = workerKernelRunId(checkpoint.metadata);
-      let knowledgeOut: ConfirmedCheckpointKnowledge;
-      try {
-        try {
-          knowledgeOut = parentRunId
-            ? await kernel.call(EXTRACTION_FUNCTION, [extraction.input], { ...callOptions, parentRunId })
-            : await kernel.call(EXTRACTION_FUNCTION, [extraction.input], { ...callOptions, containerId: await container() });
-        } catch (error) {
-          // A worker run this kernel database does not hold: nothing was written, so hang the call on the container.
-          if (!parentRunId || nodeErrorCode(error) !== "unknown-parent-run") throw error;
-          knowledgeOut = await kernel.call(EXTRACTION_FUNCTION, [extraction.input], { ...callOptions, containerId: await container() });
-        }
-      } catch (error) {
-        const failure = callFailure(error);
-        if (!failure || ctx.signal.aborted) throw error;
-        return done({
+      // A rethrow keeps the error as it was thrown (Rejected carries it unchanged).
+      const rethrow = (error: unknown) => Effect.fail(new Rejected({ cause: error }));
+      const called = yield* tryCatch(
+        (parentRunId
+          ? tryCatch(
+            fromPromise(() => kernel.call(EXTRACTION_FUNCTION, [extraction.input], { ...callOptions, parentRunId })),
+            // A worker run this kernel database does not hold: nothing was written, so hang the call on the container.
+            (error) => nodeErrorCode(error) !== "unknown-parent-run" ? rethrow(error) : onContainer(),
+          )
+          : onContainer()
+        ).pipe(Effect.map((knowledgeOut: ConfirmedCheckpointKnowledge) => ({ ok: true as const, knowledgeOut }))),
+        (error) => {
+          const failure = callFailure(error);
+          if (!failure || ctx.signal.aborted) return rethrow(error);
+          return Effect.succeed({ ok: false as const, failure });
+        },
+      );
+      if (!called.ok) {
+        return yield* done({
           status: "extraction-error",
-          error_kind: failure.kind,
-          kernel_run_id: kernelRunId ?? failure.runId,
+          error_kind: called.failure.kind,
+          kernel_run_id: kernelRunId ?? called.failure.runId,
         });
       }
+      const knowledgeOut = called.knowledgeOut;
       // A replay starts no node: the run is the bound attempt's.
       const extractionRunId = kernelRunId ?? binding.kernel_run_id;
 
       // 5. Every source unchanged since step 2.
-      const after = await currentDigests(checkpoint, currentMetadata(ctx.store, checkpointId), globals.repoRoot);
-      if (after === null) return done({ status: "skipped", reason: "evidence-changed", changed: ["unreadable"] });
+      const metadataNow = yield* fromSync(() => currentMetadata(ctx.store, checkpointId));
+      const after = yield* currentDigestsEffect(checkpoint, metadataNow, globals.repoRoot);
+      if (after === null) return yield* done({ status: "skipped", reason: "evidence-changed", changed: ["unreadable"] });
       const changed = changedSources(sources.digests, after);
-      if (changed.length > 0) return done({ status: "skipped", reason: "evidence-changed", changed });
+      if (changed.length > 0) return yield* done({ status: "skipped", reason: "evidence-changed", changed });
 
       // 6. One knowledge transaction: an existing task is never rewritten.
-      const { payload, droppedFacts } = checkpointConfirmedPayload({
+      const { payload, droppedFacts } = yield* fromSync(() => checkpointConfirmedPayload({
         checkpoint,
         submission: { id: submission.id, workerRunId: submission.worker_run_id, seq: Number(submission.seq) },
         knowledge: knowledgeOut,
@@ -444,21 +493,24 @@ export function createCheckpointKnowledgeHandler(
         digests: sources.digests,
         extraction: { kernelRunId: extractionRunId, requestedModel },
         ...knowledgePolicy,
-      });
-      ctx.ensureClaim();
-      const inserted = immediateTransaction(knowledge.db, () => {
-        if (taskExists()) return false;
-        enqueueIndexTask(knowledge, {
-          id: taskId,
-          pathway: CHECKPOINT_CONFIRMED_PATHWAY,
-          payload: JSON.stringify(payload),
-          enqueuedAt: now(),
+      }));
+      // Kept sync: the existence check and the enqueue share one BEGIN IMMEDIATE, run in one synchronous step.
+      const inserted = yield* fromSync(() => {
+        ctx.ensureClaim();
+        return immediateTransaction(knowledge.db, () => {
+          if (taskExists()) return false;
+          enqueueIndexTask(knowledge, {
+            id: taskId,
+            pathway: CHECKPOINT_CONFIRMED_PATHWAY,
+            payload: JSON.stringify(payload),
+            enqueuedAt: now(),
+          });
+          return true;
         });
-        return true;
       });
 
       // 7. Complete with the task id and digests.
-      return done({
+      return yield* done({
         status: "enqueued",
         task_id: taskId,
         ...(inserted ? {} : { reused: true }),
@@ -472,8 +524,7 @@ export function createCheckpointKnowledgeHandler(
         kernel_run_id: extractionRunId,
         sources: { ...sources.digests },
       }, taskId);
-    } finally {
-      knowledge.close();
-    }
-  };
-}
+    }).pipe(Effect.ensuring(Effect.sync(() => knowledge.close())));
+  });
+
+const jobResult = (result: JobResult): JobResult => result;

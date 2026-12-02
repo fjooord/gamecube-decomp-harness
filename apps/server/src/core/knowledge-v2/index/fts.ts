@@ -8,50 +8,63 @@ import {
 } from "./db.js";
 import { createPastPrsArchive, type PrArchive } from "./pr-archive.js";
 import { knowledgePolicyText, stackPolicyQuarantined, steeringGateForGame } from "../stack-policy-filter.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
+/** A full-text search query has no terms. */
+export class FtsQueryError extends Data.TaggedError("FtsQueryError")<{ readonly message: string }> {}
+
+// BuildFtsOptions stays a TypeScript type: it uses the imported type PrArchive.
 export interface BuildFtsOptions {
-  allWikiRevisions?: boolean;
-  prArchive?: PrArchive;
+  allWikiRevisions?: boolean | undefined;
+  prArchive?: PrArchive | undefined;
   /** Game whose steering gate decides the relabel; defaults to the `games/<id>/knowledge` store path. */
-  gameId?: string;
+  gameId?: string | undefined;
 }
 
-interface DiscordRow {
-  id: string;
-  content: string;
-}
+const DiscordRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+type DiscordRow = typeof DiscordRow.Type
 
-interface WikiRow {
-  id: string;
-  content: string;
-}
+const WikiRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+type WikiRow = typeof WikiRow.Type
 
-interface PullRequestRow {
-  id: string;
-  pr_ref: string;
-  summary: string;
-}
+const PullRequestRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  pr_ref: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String)
+})
+type PullRequestRow = typeof PullRequestRow.Type
 
-interface WorkerRunRow {
-  id: string;
-}
+const WorkerRunRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String)
+})
+type WorkerRunRow = typeof WorkerRunRow.Type
 
-interface SubmissionRow {
-  worker_run_id: string;
-  hypothesis: string | null;
-  description: string;
-}
+const SubmissionRow = Schema.Struct({
+  worker_run_id: Schema.mutableKey(Schema.String),
+  hypothesis: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  description: Schema.mutableKey(Schema.String)
+})
+type SubmissionRow = typeof SubmissionRow.Type
 
-interface RunNarrativeRow {
-  worker_run_id: string;
-  summary: string;
-  notable_observations: string;
-}
+const RunNarrativeRow = Schema.Struct({
+  worker_run_id: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  notable_observations: Schema.mutableKey(Schema.String)
+})
+type RunNarrativeRow = typeof RunNarrativeRow.Type
 
-interface NotableObservation {
-  observation: string;
-  reusable_when: string;
-}
+const NotableObservation = Schema.Struct({
+  observation: Schema.mutableKey(Schema.String),
+  reusable_when: Schema.mutableKey(Schema.String)
+})
+type NotableObservation = typeof NotableObservation.Type
 
 function narrativeSearchText(row: RunNarrativeRow): string {
   let observations: unknown;
@@ -215,17 +228,19 @@ export function buildAllFts(
   };
 }
 
-export interface FtsHit {
-  locator: string;
-  snippet: string;
-  rank: number;
-}
+export const FtsHit = Schema.Struct({
+  locator: Schema.mutableKey(Schema.String),
+  snippet: Schema.mutableKey(Schema.String),
+  rank: Schema.mutableKey(Schema.Number)
+})
+export type FtsHit = typeof FtsHit.Type
 
-interface FtsHitRow {
-  locator: string;
-  snippet: string;
-  rank: number;
-}
+const FtsHitRow = Schema.Struct({
+  locator: Schema.mutableKey(Schema.String),
+  snippet: Schema.mutableKey(Schema.String),
+  rank: Schema.mutableKey(Schema.Number)
+})
+type FtsHitRow = typeof FtsHitRow.Type
 
 export function searchFts(
   indexDb: KnowledgeIndexDb,
@@ -233,15 +248,25 @@ export function searchFts(
   query: string,
   filters: { limit?: number } = {},
 ): FtsHit[] {
-  const terms = query.split(/\s+/u).filter(Boolean);
-  if (terms.length === 0) throw new Error("empty FTS search query");
-  const match = terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" ");
-  const table = FTS_TABLE_BY_SOURCE[source];
-  return indexDb.db.query<FtsHitRow, [string, number]>(
-    `SELECT id AS locator, snippet(${table}, -1, '[', ']', '…', 12) AS snippet, rank
+  return runSync(searchFtsEffect(indexDb, source, query, filters));
+}
+
+export const searchFtsEffect = (
+  indexDb: KnowledgeIndexDb,
+  source: FtsSource,
+  query: string,
+  filters: { limit?: number } = {},
+): Effect.Effect<FtsHit[], FtsQueryError | Rejected> =>
+  Effect.suspend((): Effect.Effect<FtsHit[], FtsQueryError | Rejected> => {
+    const terms = query.split(/\s+/u).filter(Boolean);
+    if (terms.length === 0) return Effect.fail(new FtsQueryError({ message: "empty FTS search query" }));
+    const match = terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" ");
+    const table = FTS_TABLE_BY_SOURCE[source];
+    return fromSync(() => indexDb.db.query<FtsHitRow, [string, number]>(
+      `SELECT id AS locator, snippet(${table}, -1, '[', ']', '…', 12) AS snippet, rank
      FROM ${table}
      WHERE ${table} MATCH ?
      ORDER BY rank
      LIMIT ?`,
-  ).all(match, filters.limit ?? 20);
-}
+    ).all(match, filters.limit ?? 20));
+  });

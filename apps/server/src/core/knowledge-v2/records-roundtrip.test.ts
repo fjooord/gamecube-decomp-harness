@@ -67,17 +67,15 @@ describe("knowledge locators", () => {
       expect(parseLocator(formatted, locator.kind)).toEqual(locator);
     }
 
-    expect(parseLocator("pr://42")).toEqual({ kind: "pr", pullRequestId: "42", commentNumber: undefined });
+    // toEqual treats an undefined property as absent.
+    expect(parseLocator("pr://42")).toEqual({ kind: "pr", pullRequestId: "42" });
     expect(parseLocator("attempt://run/run-9")).toEqual({
       kind: "attempt",
       runId: "run-9",
-      submissionSequence: undefined,
-      transcriptSpan: undefined,
     });
     expect(parseLocator("attempt://run/run-9/transcript/120-180")).toEqual({
       kind: "attempt",
       runId: "run-9",
-      submissionSequence: undefined,
       transcriptSpan: "120-180",
     });
   });

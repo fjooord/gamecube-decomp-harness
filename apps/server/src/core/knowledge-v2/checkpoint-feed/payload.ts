@@ -22,6 +22,7 @@ import {
   knowledgePolicyText,
   type KnowledgePolicy,
 } from "../stack-policy-filter.js";
+import { Schema } from "effect"
 
 export const CHECKPOINT_CONFIRMED_PATHWAY = "checkpoint_confirmed" as const;
 
@@ -35,6 +36,7 @@ export function checkpointConfirmedTaskId(checkpointId: string): string {
   return `task:${CHECKPOINT_CONFIRMED_PATHWAY}:${checkpointId}`;
 }
 
+// AdvisoryRef stays a TypeScript type: it uses the imported type AdvisoryFindingRef.
 /** One `llm_review` finding as handed to the extraction, with its stable identity. */
 export interface AdvisoryRef {
   ref: AdvisoryFindingRef;
@@ -115,6 +117,7 @@ export function compactPriorAdjudication(adjudication: Record<string, unknown> |
   });
 }
 
+// ExtractionInput stays a TypeScript type: it uses the imported type ConfirmedCheckpointInput.
 export interface ExtractionInput {
   input: ConfirmedCheckpointInput;
   refs: AdvisoryRef[];
@@ -122,6 +125,7 @@ export interface ExtractionInput {
   hunksTruncated: boolean;
 }
 
+// CheckpointPolicyOptions stays a TypeScript type: it uses the generic type `Partial<KnowledgePolicy>`.
 /**
  * Knowledge policies for a checkpoint of a game: `stop_at_frame` keeps banned
  * stack tactics out of extraction and facts; a steering gate other than `off`
@@ -162,17 +166,19 @@ export function extractionInput(
 
 // ── facts ─────────────────────────────────────────────────────────────────────
 
-export type CheckpointFactKind = "tactic" | "codegen_quirk" | "type_fact" | "idiom";
+export const CheckpointFactKind = Schema.Literals(["tactic", "codegen_quirk", "type_fact", "idiom"])
+export type CheckpointFactKind = typeof CheckpointFactKind.Type
 
-export interface CheckpointFact {
-  key: string;
-  kind: CheckpointFactKind;
-  subject: string;
-  statement: string;
-  applies_when?: string;
-  produced_match?: boolean;
-  evidence: string[];
-}
+export const CheckpointFact = Schema.Struct({
+  key: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(CheckpointFactKind),
+  subject: Schema.mutableKey(Schema.String),
+  statement: Schema.mutableKey(Schema.String),
+  applies_when: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  produced_match: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  evidence: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type CheckpointFact = typeof CheckpointFact.Type
 
 function clean(value: unknown, max = MAX_TEXT_CHARS): string {
   if (typeof value !== "string") return "";
@@ -211,7 +217,7 @@ export function checkpointFacts(
   options: CheckpointPolicyOptions = {},
 ): { facts: CheckpointFact[]; dropped: number } {
   const banned = filtersStackTactics(options.stackFramePolicy);
-  const label = knowledgePolicyText({ steeringGate: options.steeringGate });
+  const label = knowledgePolicyText(options.steeringGate === undefined ? {} : { steeringGate: options.steeringGate });
   const candidates: Array<Omit<CheckpointFact, "key">> = [
     ...(knowledge.tactics ?? []).map((tactic) => ({
       kind: "tactic" as const,
@@ -268,21 +274,22 @@ export function checkpointFacts(
 
 // ── kept advisories ───────────────────────────────────────────────────────────
 
-export interface PayloadKeptAdvisory {
-  fingerprint: string | null;
-  rule_id: string;
-  severity: "warning" | "info";
-  file: string;
-  line: number;
-  justification: string | null;
-  evidence: string[];
+export const PayloadKeptAdvisory = Schema.Struct({
+  fingerprint: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  rule_id: Schema.mutableKey(Schema.String),
+  severity: Schema.mutableKey(Schema.Literals(["warning", "info"])),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.Number),
+  justification: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  evidence: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** From the attempt-time adjudication, when one was recorded; null otherwise. */
-  verdict: string | null;
-  probability: number | null;
-  confidence_source: string | null;
-  engine: string | null;
-  model: string | null;
-}
+  verdict: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  probability: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  confidence_source: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  engine: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  model: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type PayloadKeptAdvisory = typeof PayloadKeptAdvisory.Type
 
 function priorDecision(prior: Record<string, unknown> | null): Record<string, unknown> {
   return isRecord(prior?.decision) ? prior.decision : {};
@@ -323,6 +330,7 @@ export function keptAdvisories(knowledge: ConfirmedCheckpointKnowledge, refs: re
 
 // ── the payload ───────────────────────────────────────────────────────────────
 
+// CheckpointConfirmedPayload stays a TypeScript type: it uses `typeof CHECKPOINT_CONFIRMED_SCHEMA`, which has no exact Schema.
 export interface CheckpointConfirmedPayload {
   schema: typeof CHECKPOINT_CONFIRMED_SCHEMA;
   checkpoint_id: string;
@@ -347,6 +355,7 @@ export interface CheckpointConfirmedPayload {
   };
 }
 
+// PayloadInput stays a TypeScript type: it uses the imported type ConfirmedCheckpoint.
 export interface PayloadInput {
   checkpoint: ConfirmedCheckpoint;
   submission: { id: string; workerRunId: string; seq: number };

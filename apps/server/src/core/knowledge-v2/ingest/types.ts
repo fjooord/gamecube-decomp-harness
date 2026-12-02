@@ -1,101 +1,74 @@
+import { Schema } from "effect"
+
 export interface LaneOptions {
   dryRun?: boolean;
   now?: () => string;
 }
 
-export interface LaneCounts {
-  inserted: number;
-  skipped: number;
-  tasksEnqueued: number;
-}
+export const LaneCounts = Schema.Struct({
+  inserted: Schema.mutableKey(Schema.Number),
+  skipped: Schema.mutableKey(Schema.Number),
+  tasksEnqueued: Schema.mutableKey(Schema.Number)
+})
+export type LaneCounts = typeof LaneCounts.Type
 
-export interface DiscordImportResult extends LaneCounts {
-  channels: number;
-  watermark: string | null;
-}
+export const DiscordImportResult = Schema.Struct({
+  ...LaneCounts.fields,
+  channels: Schema.mutableKey(Schema.Number),
+  watermark: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type DiscordImportResult = typeof DiscordImportResult.Type
 
-export interface WikiImportResult extends LaneCounts {
-  pagesChanged: number;
-  watermark: string | null;
-}
+export const WikiImportResult = Schema.Struct({
+  ...LaneCounts.fields,
+  pagesChanged: Schema.mutableKey(Schema.Number),
+  watermark: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type WikiImportResult = typeof WikiImportResult.Type
 
-export interface PrImportResult extends LaneCounts {
-  prsImported: number;
-  prsArchiveSkipped: number;
-  prsWithBotReport: number;
-  targetRowsInserted: number;
-  targetRowsSkippedUnresolved: number;
-  targetRowsSkippedUnresolvedSample: Array<{ unit: string; symbol: string }>;
-  watermark: string | null;
-}
+export const PrImportResult = Schema.Struct({
+  ...LaneCounts.fields,
+  prsImported: Schema.mutableKey(Schema.Number),
+  prsArchiveSkipped: Schema.mutableKey(Schema.Number),
+  prsWithBotReport: Schema.mutableKey(Schema.Number),
+  targetRowsInserted: Schema.mutableKey(Schema.Number),
+  targetRowsSkippedUnresolved: Schema.mutableKey(Schema.Number),
+  targetRowsSkippedUnresolvedSample: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ unit: Schema.mutableKey(Schema.String), symbol: Schema.mutableKey(Schema.String) })))),
+  watermark: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type PrImportResult = typeof PrImportResult.Type
 
-export interface AttemptsImportResult extends LaneCounts {
-  runs: number;
-  submissions: number;
-  skippedNoTarget: number;
-  skippedNoSignal: number;
-  watermark: string | null;
-}
+export const AttemptsImportResult = Schema.Struct({
+  ...LaneCounts.fields,
+  runs: Schema.mutableKey(Schema.Number),
+  submissions: Schema.mutableKey(Schema.Number),
+  skippedNoTarget: Schema.mutableKey(Schema.Number),
+  skippedNoSignal: Schema.mutableKey(Schema.Number),
+  watermark: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type AttemptsImportResult = typeof AttemptsImportResult.Type
 
-export interface ReconcileResult {
-  reportRevision: string;
-  report_digest: string;
-  unitsInserted: number;
-  functionsInserted: number;
-  dataInserted: number;
-  refreshed: number;
-  unresolved: number;
-  statusesUpserted: number;
-  skippedMalformed: number;
-  skippedMalformedSample: Array<{ unit: string; symbol: string | null; reason: string }>;
-  renames: {
-    applied: number;
-    ambiguous: Array<{
-      unit: string;
-      address: string;
-      unresolved: string[];
-      inserted: string[];
-      cross_unit?: true;
-    }>;
-    pairs: Array<{
-      from_stable_key: string;
-      to_stable_key: string;
-      from_unit: string;
-      to_unit: string;
-      address: string;
-      moved_rows: {
-        fact: number;
-        link: number;
-        worker_run: number;
-        pull_request: number;
-        event: number;
-        subject_index_state: number;
-      };
-      fact_collisions: number;
-    }>;
-    moved_units: Array<{
-      from_unit: string;
-      to_unit: string;
-      targets: number;
-      entity_merged: boolean;
-      moved_rows: {
-        target: number;
-        entity: number;
-        fact: number;
-        link: number;
-        pull_request: number;
-        subject_index_state: number;
-      };
-      fact_collisions: number;
-    }>;
-  };
-}
+export const ReconcileResult = Schema.Struct({
+  reportRevision: Schema.mutableKey(Schema.String),
+  report_digest: Schema.mutableKey(Schema.String),
+  unitsInserted: Schema.mutableKey(Schema.Number),
+  functionsInserted: Schema.mutableKey(Schema.Number),
+  dataInserted: Schema.mutableKey(Schema.Number),
+  refreshed: Schema.mutableKey(Schema.Number),
+  unresolved: Schema.mutableKey(Schema.Number),
+  statusesUpserted: Schema.mutableKey(Schema.Number),
+  skippedMalformed: Schema.mutableKey(Schema.Number),
+  skippedMalformedSample: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ unit: Schema.mutableKey(Schema.String), symbol: Schema.mutableKey(Schema.NullOr(Schema.String)), reason: Schema.mutableKey(Schema.String) })))),
+  renames: Schema.mutableKey(Schema.Struct({ applied: Schema.mutableKey(Schema.Number), ambiguous: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ unit: Schema.mutableKey(Schema.String), address: Schema.mutableKey(Schema.String), unresolved: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), inserted: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), cross_unit: Schema.mutableKey(Schema.optionalKey(Schema.Literal(true))) })))), pairs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ from_stable_key: Schema.mutableKey(Schema.String), to_stable_key: Schema.mutableKey(Schema.String), from_unit: Schema.mutableKey(Schema.String), to_unit: Schema.mutableKey(Schema.String), address: Schema.mutableKey(Schema.String), moved_rows: Schema.mutableKey(Schema.Struct({ fact: Schema.mutableKey(Schema.Number), link: Schema.mutableKey(Schema.Number), worker_run: Schema.mutableKey(Schema.Number), pull_request: Schema.mutableKey(Schema.Number), event: Schema.mutableKey(Schema.Number), subject_index_state: Schema.mutableKey(Schema.Number) })), fact_collisions: Schema.mutableKey(Schema.Number) })))), moved_units: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ from_unit: Schema.mutableKey(Schema.String), to_unit: Schema.mutableKey(Schema.String), targets: Schema.mutableKey(Schema.Number), entity_merged: Schema.mutableKey(Schema.Boolean), moved_rows: Schema.mutableKey(Schema.Struct({ target: Schema.mutableKey(Schema.Number), entity: Schema.mutableKey(Schema.Number), fact: Schema.mutableKey(Schema.Number), link: Schema.mutableKey(Schema.Number), pull_request: Schema.mutableKey(Schema.Number), subject_index_state: Schema.mutableKey(Schema.Number) })), fact_collisions: Schema.mutableKey(Schema.Number) })))) }))
+})
+export type ReconcileResult = typeof ReconcileResult.Type
 
-export interface EntityExtractResult {
-  structs: number;
-  fields: number;
-  parameters: number;
-  skippedParameters: number;
-  skippedConstructs: number;
-  inserted: number;
-}
+export const EntityExtractResult = Schema.Struct({
+  structs: Schema.mutableKey(Schema.Number),
+  fields: Schema.mutableKey(Schema.Number),
+  parameters: Schema.mutableKey(Schema.Number),
+  skippedParameters: Schema.mutableKey(Schema.Number),
+  skippedConstructs: Schema.mutableKey(Schema.Number),
+  inserted: Schema.mutableKey(Schema.Number)
+})
+export type EntityExtractResult = typeof EntityExtractResult.Type

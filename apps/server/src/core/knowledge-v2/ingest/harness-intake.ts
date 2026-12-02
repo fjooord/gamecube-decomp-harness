@@ -24,6 +24,8 @@ import type {
   PrImportResult,
   ReconcileResult,
 } from "./types.js";
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
+import { Data, Effect, Result, Schema } from "effect"
 
 export const KNOWLEDGE_INTAKE_SYNC_LANES = ["reconcile", "prs", "discord", "attempts"] as const;
 
@@ -48,6 +50,7 @@ export interface RunKnowledgeIntakeInput {
   log: (message: string) => void;
 }
 
+// KnowledgeIntakeIngestResult stays a TypeScript type: it uses the imported type ReconcileResult.
 export interface KnowledgeIntakeIngestResult {
   reconcile?: ReconcileResult;
   reanchor?: ReanchorSummary;
@@ -56,6 +59,7 @@ export interface KnowledgeIntakeIngestResult {
   attempts?: AttemptsImportResult;
 }
 
+// KnowledgeIntakeResult stays a TypeScript type: it uses KnowledgeIntakeIngestResult, which stays a TypeScript type.
 export interface KnowledgeIntakeResult {
   fetched_prs: number[];
   skipped_prs: number[];
@@ -84,13 +88,19 @@ function defaultOrchestratorDbPath(knowledgeRoot: string): string {
   return runtimePath;
 }
 
-interface ProcessResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
+const ProcessResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+type ProcessResult = typeof ProcessResult.Type
 
-async function runProcess(command: readonly string[]): Promise<ProcessResult> {
+/** Knowledge intake was refused: bad lanes, a missing report, a stale checkout, or a failed git or fetch step. */
+export class KnowledgeIntakeError extends Data.TaggedError("KnowledgeIntakeError")<{ readonly message: string }> {}
+
+const intakeError = (message: string) => new KnowledgeIntakeError({ message });
+
+const runProcess = (command: readonly string[]): Effect.Effect<ProcessResult, Rejected> => fromPromise(async () => {
   const process = Bun.spawn([...command], { stdout: "pipe", stderr: "pipe" });
   const [exitCode, stdout, stderr] = await Promise.all([
     process.exited,
@@ -98,30 +108,31 @@ async function runProcess(command: readonly string[]): Promise<ProcessResult> {
     new Response(process.stderr).text(),
   ]);
   return { exitCode, stdout, stderr };
-}
+});
 
-async function checkoutHead(checkoutRoot: string): Promise<string> {
-  const result = await runProcess(["git", "-C", checkoutRoot, "rev-parse", "--short", "HEAD"]);
+const checkoutHeadEffect = (checkoutRoot: string): Effect.Effect<string, KnowledgeIntakeError | Rejected> => Effect.gen(function* () {
+  const result = yield* runProcess(["git", "-C", checkoutRoot, "rev-parse", "--short", "HEAD"]);
   if (result.exitCode !== 0) {
-    throw new Error(
+    return yield* intakeError(
       `Knowledge intake could not read checkout HEAD for ${checkoutRoot}: ${result.stderr.trim() || `git exited ${result.exitCode}`}`,
     );
   }
   return result.stdout.trim();
-}
+});
 
-async function runFetch(command: readonly string[]): Promise<void> {
-  const result = await runProcess(command);
+const runFetchEffect = (command: readonly string[]): Effect.Effect<void, KnowledgeIntakeError | Rejected> => Effect.gen(function* () {
+  const result = yield* runProcess(command);
   if (result.exitCode !== 0) {
-    throw new Error(
+    return yield* intakeError(
       `Knowledge intake PR fetch failed with exit ${result.exitCode}: ${result.stderr.trim() || command.join(" ")}`,
     );
   }
-}
+});
 
+// The dependency API is Promise-shaped so callers can inject fakes; the defaults run the Effect forms.
 const defaultDependencies: KnowledgeIntakeDependencies = {
-  checkoutHead,
-  runFetch,
+  checkoutHead: (checkoutRoot) => runPromise(checkoutHeadEffect(checkoutRoot)),
+  runFetch: (command) => runPromise(runFetchEffect(command)),
   prWatermark: (store) => getWatermark(store, "pr"),
   openStore: (options) => openKnowledgeStore(options),
   reconcile: (store, options) => reconcileReport(store, options),
@@ -131,20 +142,22 @@ const defaultDependencies: KnowledgeIntakeDependencies = {
   attempts: (store, options) => importAttempts(store, options),
 };
 
-interface RepairPrMetadata {
-  number?: unknown;
-  title?: unknown;
-  merge_commit_sha?: unknown;
-}
+const RepairPrMetadata = Schema.Struct({
+  number: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  title: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  merge_commit_sha: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+type RepairPrMetadata = typeof RepairPrMetadata.Type
 
-interface RepairedChangedFile {
-  pr: number;
-  title: string;
-  file: string;
-  added: number;
-  deleted: number;
-  hunks: number;
-}
+const RepairedChangedFile = Schema.Struct({
+  pr: Schema.mutableKey(Schema.Number),
+  title: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  added: Schema.mutableKey(Schema.Number),
+  deleted: Schema.mutableKey(Schema.Number),
+  hunks: Schema.mutableKey(Schema.Number)
+})
+type RepairedChangedFile = typeof RepairedChangedFile.Type
 
 function archivedPrNumbersAboveWatermark(prsRoot: string, watermark: string | null): number[] {
   if (!existsSync(prsRoot)) return [];
@@ -164,7 +177,7 @@ function countDiffHunksByFile(diff: string): number[] {
       counts.push(0);
       currentIndex += 1;
     } else if (currentIndex >= 0 && line.startsWith("@@ ")) {
-      counts[currentIndex] += 1;
+      counts[currentIndex] = (counts[currentIndex] ?? 0) + 1;
     }
   }
   return counts;
@@ -201,12 +214,12 @@ function parseNumstat(
   return files;
 }
 
-async function repairPrArchives(options: {
+const repairPrArchives = (options: {
   prsRoot: string;
   checkoutRoot: string;
   prNumbers: readonly number[];
   log: (message: string) => void;
-}): Promise<number[]> {
+}): Effect.Effect<number[], Rejected> => Effect.gen(function* () {
   const repaired: number[] = [];
   for (const prNumber of options.prNumbers) {
     const prRoot = resolve(options.prsRoot, `pr-${prNumber}`);
@@ -215,25 +228,25 @@ async function repairPrArchives(options: {
 
     const diffPath = resolve(prRoot, "raw/diff.diff");
     const changedFilesPath = resolve(prRoot, "extracted/changed_files.jsonl");
-    const needsDiff = !existsSync(diffPath) || statSync(diffPath).size === 0;
+    const needsDiff = !existsSync(diffPath) || (yield* fromSync(() => statSync(diffPath).size)) === 0;
     const needsChangedFiles = !existsSync(changedFilesPath);
     if (!needsDiff && !needsChangedFiles) continue;
 
-    let metadata: RepairPrMetadata;
-    try {
-      metadata = JSON.parse(readFileSync(metadataPath, "utf8")) as RepairPrMetadata;
-    } catch (error) {
+    const parsed = yield* Effect.result(fromSync(() => JSON.parse(readFileSync(metadataPath, "utf8")) as RepairPrMetadata));
+    if (Result.isFailure(parsed)) {
+      const error = parsed.failure.cause;
       const detail = error instanceof Error ? error.message : String(error);
       options.log(`[knowledge-intake] PR #${prNumber} repair skipped: ${detail}`);
       continue;
     }
+    const metadata = parsed.success;
     const sha = typeof metadata.merge_commit_sha === "string" ? metadata.merge_commit_sha.trim() : "";
     if (sha === "") continue;
 
-    let commit = await runProcess(["git", "-C", options.checkoutRoot, "cat-file", "-e", `${sha}^{commit}`]);
+    let commit = yield* runProcess(["git", "-C", options.checkoutRoot, "cat-file", "-e", `${sha}^{commit}`]);
     if (commit.exitCode !== 0) {
-      await runProcess(["git", "-C", options.checkoutRoot, "fetch", "origin", sha]);
-      commit = await runProcess(["git", "-C", options.checkoutRoot, "cat-file", "-e", `${sha}^{commit}`]);
+      yield* runProcess(["git", "-C", options.checkoutRoot, "fetch", "origin", sha]);
+      commit = yield* runProcess(["git", "-C", options.checkoutRoot, "cat-file", "-e", `${sha}^{commit}`]);
     }
     if (commit.exitCode !== 0) {
       options.log(
@@ -242,10 +255,10 @@ async function repairPrArchives(options: {
       continue;
     }
 
-    const [diff, numstat] = await Promise.all([
+    const [diff, numstat] = yield* Effect.all([
       runProcess(["git", "-C", options.checkoutRoot, "show", "--format=", "--no-color", sha]),
       runProcess(["git", "-C", options.checkoutRoot, "show", "--format=", "--numstat", "-M", sha]),
-    ]);
+    ], { concurrency: 2 });
     if (diff.exitCode !== 0 || numstat.exitCode !== 0) {
       const detail = diff.stderr.trim() || numstat.stderr.trim() || `git show exited ${diff.exitCode || numstat.exitCode}`;
       options.log(`[knowledge-intake] PR #${prNumber} repair skipped: ${detail}`);
@@ -255,28 +268,31 @@ async function repairPrArchives(options: {
     const number = typeof metadata.number === "number" ? metadata.number : prNumber;
     const title = typeof metadata.title === "string" ? metadata.title : "";
     const changedFiles = parseNumstat(number, title, numstat.stdout, countDiffHunksByFile(diff.stdout));
-    mkdirSync(resolve(prRoot, "raw"), { recursive: true });
-    mkdirSync(resolve(prRoot, "extracted"), { recursive: true });
-    writeFileSync(diffPath, diff.stdout);
-    const jsonLines = changedFiles.map((file) => JSON.stringify(file)).join("\n");
-    writeFileSync(changedFilesPath, jsonLines + (jsonLines === "" ? "" : "\n"));
+    yield* fromSync(() => {
+      mkdirSync(resolve(prRoot, "raw"), { recursive: true });
+      mkdirSync(resolve(prRoot, "extracted"), { recursive: true });
+      writeFileSync(diffPath, diff.stdout);
+      const jsonLines = changedFiles.map((file) => JSON.stringify(file)).join("\n");
+      writeFileSync(changedFilesPath, jsonLines + (jsonLines === "" ? "" : "\n"));
+    });
     repaired.push(prNumber);
   }
   return repaired;
-}
+});
 
-function validateLanes(lanes: readonly KnowledgeIntakeLane[]): void {
+const validateLanes = (lanes: readonly KnowledgeIntakeLane[]): Effect.Effect<void, KnowledgeIntakeError> => Effect.suspend(() => {
   let previousIndex = -1;
   for (const lane of lanes) {
     const index = KNOWLEDGE_INTAKE_SYNC_LANES.indexOf(lane);
     if (index <= previousIndex) {
-      throw new Error(
+      return Effect.fail(intakeError(
         `Knowledge intake lanes must be a unique ordered subset of ${KNOWLEDGE_INTAKE_SYNC_LANES.join(", ")}`,
-      );
+      ));
     }
     previousIndex = index;
   }
-}
+  return Effect.void;
+});
 
 function isArchivedPr(prsRoot: string, prNumber: number): boolean {
   const path = resolve(prsRoot, `pr-${prNumber}`);
@@ -296,23 +312,30 @@ function laneLog(lane: KnowledgeIntakeLane, result: ReconcileResult | PrImportRe
  * Fetches missing merged PR archives, then imports the requested V2 sync lanes.
  * `expectedHead` identifies the checkout revision that produced `reportPath`.
  */
-export async function runKnowledgeIntake(
+export function runKnowledgeIntake(
   input: RunKnowledgeIntakeInput,
   dependencyOverrides: Partial<KnowledgeIntakeDependencies> = {},
 ): Promise<KnowledgeIntakeResult> {
+  return runPromise(runKnowledgeIntakeEffect(input, dependencyOverrides));
+}
+
+export const runKnowledgeIntakeEffect = (
+  input: RunKnowledgeIntakeInput,
+  dependencyOverrides: Partial<KnowledgeIntakeDependencies> = {},
+): Effect.Effect<KnowledgeIntakeResult, KnowledgeIntakeError | Rejected> => Effect.gen(function* () {
   const dependencies: KnowledgeIntakeDependencies = { ...defaultDependencies, ...dependencyOverrides };
-  validateLanes(input.lanes);
+  yield* validateLanes(input.lanes);
   const knowledgeRoot = resolve(input.knowledgeRoot);
   const checkoutRoot = resolve(input.checkoutRoot);
   const reportPath = resolve(input.reportPath);
   const sourceRoot = resolve(input.sourceRoot);
 
   if (!existsSync(reportPath)) {
-    throw new Error(`Knowledge intake report is missing: ${reportPath}. Rebuild the report for checkout ${checkoutRoot} first.`);
+    return yield* intakeError(`Knowledge intake report is missing: ${reportPath}. Rebuild the report for checkout ${checkoutRoot} first.`);
   }
-  const actualHead = await dependencies.checkoutHead(checkoutRoot);
+  const actualHead = yield* fromPromise(() => dependencies.checkoutHead(checkoutRoot));
   if (actualHead !== input.expectedHead) {
-    throw new Error(
+    return yield* intakeError(
       `Knowledge intake report ${reportPath} was built for ${input.expectedHead}, but checkout ${checkoutRoot} is at ${actualHead}. Rebuild the report first.`,
     );
   }
@@ -337,24 +360,25 @@ export async function runKnowledgeIntake(
       ...missingPrs.flatMap((prNumber) => ["--pr", String(prNumber)]),
       ...(input.dryRun ? ["--dry-run"] : []),
     ];
-    await dependencies.runFetch(command);
+    yield* fromPromise(() => dependencies.runFetch(command));
   }
 
-  let temporaryStoreRoot: string | undefined;
-  const storeRoot = input.dryRun && !existsSync(knowledgeStorePath(knowledgeRoot))
-    ? (temporaryStoreRoot = mkdtempSync(resolve(tmpdir(), "knowledge-intake-")))
-    : knowledgeRoot;
-  const store = dependencies.openStore({ knowledgeRoot: storeRoot });
+  const temporaryStoreRoot = input.dryRun && !existsSync(knowledgeStorePath(knowledgeRoot))
+    ? yield* fromSync(() => mkdtempSync(resolve(tmpdir(), "knowledge-intake-")))
+    : undefined;
+  const storeRoot = temporaryStoreRoot ?? knowledgeRoot;
+  const store = yield* fromSync(() => dependencies.openStore({ knowledgeRoot: storeRoot }));
   const ingest: KnowledgeIntakeIngestResult = {};
   let repairedPrs: number[] = [];
 
-  try {
+  yield* Effect.gen(function* () {
     if (!input.dryRun && input.lanes.includes("prs")) {
       const repairNumbers = new Set(prNumbers);
-      for (const prNumber of archivedPrNumbersAboveWatermark(prsRoot, dependencies.prWatermark(store))) {
+      const watermark = yield* fromSync(() => dependencies.prWatermark(store));
+      for (const prNumber of yield* fromSync(() => archivedPrNumbersAboveWatermark(prsRoot, watermark))) {
         repairNumbers.add(prNumber);
       }
-      repairedPrs = await repairPrArchives({
+      repairedPrs = yield* repairPrArchives({
         prsRoot,
         checkoutRoot,
         prNumbers: [...repairNumbers].sort((left, right) => left - right),
@@ -363,28 +387,29 @@ export async function runKnowledgeIntake(
     }
     for (const lane of input.lanes) {
       if (lane === "reconcile") {
-        const result = dependencies.reconcile(store, {
+        const result = yield* fromSync(() => dependencies.reconcile(store, {
           reportPath,
           headRevision: input.expectedHead,
           dryRun: input.dryRun,
-        });
+        }));
         ingest.reconcile = result;
         input.log(laneLog(lane, result));
-        ingest.reanchor = dependencies.reanchor(store, {
+        // reanchor is drift code (the other port group): reached through its sync API.
+        ingest.reanchor = yield* fromSync(() => dependencies.reanchor(store, {
           checkoutRoot,
           headRevision: input.expectedHead,
           dryRun: input.dryRun,
-        });
+        }));
       } else if (lane === "prs") {
-        const result = dependencies.prs(store, { prsRoot, dryRun: input.dryRun });
+        const result = yield* fromSync(() => dependencies.prs(store, { prsRoot, dryRun: input.dryRun }));
         ingest.prs = result;
         input.log(laneLog(lane, result));
       } else if (lane === "discord") {
-        const result = dependencies.discord(store, {
+        const result = yield* fromSync(() => dependencies.discord(store, {
           rawRoot: resolve(knowledgeRoot, "sources/rag_search/discord_raw/data/raw"),
           channelsConfigPath: resolve(knowledgeRoot, "sources/rag_search/discord_raw/config/channels.json"),
           dryRun: input.dryRun,
-        });
+        }));
         ingest.discord = result;
         input.log(laneLog(lane, result));
       } else {
@@ -395,19 +420,19 @@ export async function runKnowledgeIntake(
           input.log(`[knowledge-intake] skipping attempts: input not found: ${orchestratorDbPath}`);
           continue;
         }
-        const result = dependencies.attempts(store, {
+        const result = yield* fromSync(() => dependencies.attempts(store, {
           orchestratorDbPath,
           repoRoot: input.checkoutRoot,
           dryRun: input.dryRun,
-        });
+        }));
         ingest.attempts = result;
         input.log(laneLog(lane, result));
       }
     }
-  } finally {
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     store.close();
     if (temporaryStoreRoot) rmSync(temporaryStoreRoot, { recursive: true, force: true });
-  }
+  })));
 
   return { fetched_prs: fetchedPrs, skipped_prs: skippedPrs, repaired_prs: repairedPrs, ingest };
-}
+});

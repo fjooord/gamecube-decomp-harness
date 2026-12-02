@@ -53,34 +53,49 @@ import {
   targetLedger,
   type KnowledgeRecord,
 } from "../views/index.js";
+import { Data, Effect, Schema } from "effect"
+import { fromSync, type Rejected, runSync, tryCatch } from "@server/core/shared/run";
 
-export type LibrarianPathway =
-  | "run_closed"
-  | "pr_imported"
-  | "regression"
-  | "archival_ingest"
-  | "drift_recheck"
-  | "checkpoint_confirmed";
+/** A librarian task's payload or the store rows it names cannot build a task context. */
+export class LibrarianContextError extends Data.TaggedError("LibrarianContextError")<{ readonly message: string }> {}
 
-export interface LibrarianTaskRow {
-  id: string;
-  pathway: LibrarianPathway;
-  payload: string;
-  enqueued_at: string;
-  started_at: string | null;
-  done_at: string | null;
+const contextError = (message: string) => new LibrarianContextError({ message });
+
+/** JSON.parse that reports a parse failure as a value. */
+function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false };
+  }
 }
 
+export const LibrarianPathway = Schema.Literals(["run_closed", "pr_imported", "regression", "archival_ingest", "drift_recheck", "checkpoint_confirmed"])
+export type LibrarianPathway = typeof LibrarianPathway.Type
+
+export const LibrarianTaskRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  pathway: Schema.mutableKey(LibrarianPathway),
+  payload: Schema.mutableKey(Schema.String),
+  enqueued_at: Schema.mutableKey(Schema.String),
+  started_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  done_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type LibrarianTaskRow = typeof LibrarianTaskRow.Type
+
+// LibrarianContextOptions stays a TypeScript type: it uses the imported type BackfillContextOptions.
 export interface LibrarianContextOptions extends BackfillContextOptions {
   prsRoot?: string;
   messageSliceLimit?: number;
   sectionSliceLimit?: number;
 }
 
+// LibrarianBuildOptions stays a TypeScript type: it uses LibrarianContextOptions, which stays a TypeScript type.
 interface LibrarianBuildOptions extends LibrarianContextOptions {
   codeFileCache: CodeFileCache;
 }
 
+// LibrarianTouchedSubject stays a TypeScript type: it uses the imported type KnowledgeRecord.
 export type LibrarianTouchedSubject =
   | {
     order: number;
@@ -103,6 +118,7 @@ export type LibrarianTouchedSubject =
     material?: BackfillTargetMaterial;
   };
 
+// LibrarianTaskContext stays a TypeScript type: it uses LibrarianTouchedSubject, which stays a TypeScript type.
 export interface LibrarianTaskContext {
   head_revision: string;
   drift_gate: boolean;
@@ -123,6 +139,7 @@ export interface LibrarianTaskContext {
   };
 }
 
+// LibrarianSupportingSubject stays a TypeScript type: it uses the imported type BackfillSupportingSubject.
 export type LibrarianSupportingSubject = BackfillSupportingSubject | {
   kind: "translation_unit";
   entity_locator: string;
@@ -130,15 +147,8 @@ export type LibrarianSupportingSubject = BackfillSupportingSubject | {
   material: BackfillUnitContext;
 };
 
-export type LibrarianSlicePayload =
-  | {
-    source: "discord";
-    channel_id: string;
-    from_id: string;
-    to_id: string;
-    count: number;
-  }
-  | { source: "wiki"; pages: string[] };
+export const LibrarianSlicePayload = Schema.Union([Schema.Struct({ source: Schema.mutableKey(Schema.Literal("discord")), channel_id: Schema.mutableKey(Schema.String), from_id: Schema.mutableKey(Schema.String), to_id: Schema.mutableKey(Schema.String), count: Schema.mutableKey(Schema.Number) }), Schema.Struct({ source: Schema.mutableKey(Schema.Literal("wiki")), pages: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))) })])
+export type LibrarianSlicePayload = typeof LibrarianSlicePayload.Type
 
 export const DISCORD_SLICE_LIMIT = 40;
 export const WIKI_SLICE_LIMIT = 20;
@@ -146,6 +156,7 @@ export const CHECKPOINT_CONFIRMED_SCHEMA = "checkpoint_confirmed_v1";
 /** Struct, field, and global subjects named by a confirmed checkpoint's type facts that join the touched list. */
 export const CHECKPOINT_FACT_SUBJECT_LIMIT = 8;
 
+// WorkerRunRow stays a TypeScript type: it uses the imported type Outcome.
 interface WorkerRunRow {
   id: string;
   target_id: string;
@@ -160,34 +171,40 @@ interface WorkerRunRow {
   closed_at: string;
 }
 
-interface SubmissionRow {
-  seq: number;
-  score: number;
-  description: string;
-  hypothesis: string | null;
-  submitted_at: string;
-}
+const SubmissionRow = Schema.Struct({
+  seq: Schema.mutableKey(Schema.Number),
+  score: Schema.mutableKey(Schema.Number),
+  description: Schema.mutableKey(Schema.String),
+  hypothesis: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  submitted_at: Schema.mutableKey(Schema.String)
+})
+type SubmissionRow = typeof SubmissionRow.Type
 
-interface CheckpointSubmissionRow extends SubmissionRow {
-  id: string;
-  runtime_ref: string | null;
-}
+const CheckpointSubmissionRow = Schema.Struct({
+  ...SubmissionRow.fields,
+  id: Schema.mutableKey(Schema.String),
+  runtime_ref: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type CheckpointSubmissionRow = typeof CheckpointSubmissionRow.Type
 
-interface CheckpointConfirmedPayload {
-  checkpointId: string;
-  workerRunId: string;
-  submissionId: string | null;
-  submissionSeq: number;
-  facts: Record<string, unknown>[];
-  keptAdvisories: Record<string, unknown>[];
-  raw: Record<string, unknown>;
-}
+const CheckpointConfirmedPayload = Schema.Struct({
+  checkpointId: Schema.mutableKey(Schema.String),
+  workerRunId: Schema.mutableKey(Schema.String),
+  submissionId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  submissionSeq: Schema.mutableKey(Schema.Number),
+  facts: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  keptAdvisories: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  raw: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+type CheckpointConfirmedPayload = typeof CheckpointConfirmedPayload.Type
 
+// CheckpointFactSubject stays a TypeScript type: it uses the imported type EntityKind.
 type CheckpointFactSubject =
   | { subject: string; entity_locator: string; entity_kind: EntityKind }
   | { subject: string; target_stable_key: string }
   | { subject: string; unresolved: "not_found" | "ambiguous" | "not_an_identifier" | "subject_cap" };
 
+// PullRequestRow stays a TypeScript type: it uses the imported type Outcome.
 interface PullRequestRow {
   id: string;
   target_id: string | null;
@@ -198,12 +215,14 @@ interface PullRequestRow {
   merged_at: string;
 }
 
+// EntityRow stays a TypeScript type: it uses the imported type EntityKind.
 interface EntityRow {
   id: string;
   kind: EntityKind;
   locator: string;
 }
 
+// EventRow stays a TypeScript type: it uses the imported type EventKind.
 interface EventRow {
   id: string;
   target_id: string;
@@ -213,55 +232,62 @@ interface EventRow {
   created_at: string;
 }
 
+// EventRefRow stays a TypeScript type: it uses the imported type EventRefKind.
 interface EventRefRow {
   ref_kind: EventRefKind;
   ref_id: string;
 }
 
-interface DiscordRow {
-  id: string;
-  author: string;
-  posted_at: string;
-  content: string;
-}
+const DiscordRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  author: Schema.mutableKey(Schema.String),
+  posted_at: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+type DiscordRow = typeof DiscordRow.Type
 
-interface WikiRow {
-  id: string;
-  page: string;
-  section: string;
-  content: string;
-}
+const WikiRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  page: Schema.mutableKey(Schema.String),
+  section: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+type WikiRow = typeof WikiRow.Type
 
+// MentionTargetRow stays a TypeScript type: it uses the imported type TargetRow.
 interface MentionTargetRow extends TargetRow {
   unit_locator: string;
 }
 
-interface MentionDescriptor {
-  subject: "target" | "entity";
-  token: string;
-  token_class: "symbol" | "address" | "basename";
-  rule: "full_symbol" | "full_entity" | "qualified_field" | "hex_address";
-  target_id?: string;
-  stable_key?: string;
-  entity_id?: string;
-  entity_locator?: string;
-}
+const MentionDescriptor = Schema.Struct({
+  subject: Schema.mutableKey(Schema.Literals(["target", "entity"])),
+  token: Schema.mutableKey(Schema.String),
+  token_class: Schema.mutableKey(Schema.Literals(["symbol", "address", "basename"])),
+  rule: Schema.mutableKey(Schema.Literals(["full_symbol", "full_entity", "qualified_field", "hex_address"])),
+  target_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stable_key: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  entity_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  entity_locator: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type MentionDescriptor = typeof MentionDescriptor.Type
 
-interface MentionEntry {
-  subject: "target" | "entity";
-  stable_key?: string;
-  entity_locator?: string;
-  token: string;
-  token_class: "symbol" | "address" | "basename";
-  rule: "full_symbol" | "full_entity" | "qualified_field" | "hex_address";
-}
+const MentionEntry = Schema.Struct({
+  subject: Schema.mutableKey(Schema.Literals(["target", "entity"])),
+  stable_key: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  entity_locator: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  token: Schema.mutableKey(Schema.String),
+  token_class: Schema.mutableKey(Schema.Literals(["symbol", "address", "basename"])),
+  rule: Schema.mutableKey(Schema.Literals(["full_symbol", "full_entity", "qualified_field", "hex_address"]))
+})
+type MentionEntry = typeof MentionEntry.Type
 
+// BuiltPathwayContext stays a TypeScript type: it uses LibrarianTouchedSubject, which stays a TypeScript type.
 interface BuiltPathwayContext {
   object: unknown;
   touched: LibrarianTouchedSubject[];
   supporting: LibrarianSupportingSubject[];
   scope: BackfillApplyScope;
-  omitted?: LibrarianTaskContext["omitted"];
+  omitted?: NonNullable<LibrarianTaskContext["omitted"]>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -299,7 +325,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function instructionFor(pathway: LibrarianPathway): string {
+const instructionFor = (pathway: LibrarianPathway): Effect.Effect<string, LibrarianContextError> => Effect.gen(function* () {
   switch (pathway) {
     case "run_closed":
       return "Work the closed run subjects in order — linked entities first, the target last — researching the submissions and stored narrative across every resource before devising facts.";
@@ -314,9 +340,9 @@ function instructionFor(pathway: LibrarianPathway): string {
     case "checkpoint_confirmed":
       return "Work the confirmed checkpoint's subjects in order — linked entities and the structs, fields, and globals its type facts name first, the target last — merging each extracted fact into the existing entity for its subject and citing the checkpoint's submission (`submission.locator`); the run narrative belongs to the closed run's pass and is never restated here.";
     default:
-      throw new TypeError(`Unknown librarian pathway: ${String(pathway)}`);
+      return yield* contextError(`Unknown librarian pathway: ${String(pathway)}`);
   }
-}
+});
 
 function noOpContext(reason: string): BuiltPathwayContext {
   return {
@@ -404,15 +430,15 @@ function compactDrift(report: DriftReport): DriftReport {
   };
 }
 
-function fullTargetPathwaySubjects(
+const fullTargetPathwaySubjects = (
   store: KnowledgeStoreHandle,
   target: TargetRow,
   options: LibrarianBuildOptions,
   includeDrift = false,
-): LibrarianTouchedSubject[] {
+): Effect.Effect<LibrarianTouchedSubject[], LibrarianContextError> => Effect.gen(function* () {
   const entities = linkedMechanicalEntities(store, target);
   if (!entities.some((entity) => entity.id === target.unit_entity_id)) {
-    throw new Error(`Translation unit not found for target: ${target.id}`);
+    return yield* contextError(`Translation unit not found for target: ${target.id}`);
   }
   return [
     ...entities.map((entity) => ({
@@ -428,7 +454,7 @@ function fullTargetPathwaySubjects(
         : {}),
     },
   ];
-}
+});
 
 function deduplicateSupporting(
   groups: BackfillSupportingSubject[][],
@@ -470,46 +496,43 @@ function readWorkerRun(store: KnowledgeStoreHandle, runId: string): WorkerRunRow
   `).get(runId);
 }
 
-function runIdFromPayload(payload: string): string {
+const runIdFromPayload = (payload: string): Effect.Effect<string, LibrarianContextError> => Effect.gen(function* () {
   const trimmed = payload.trim();
-  if (!trimmed) throw new Error("run_closed payload is empty");
+  if (!trimmed) return yield* contextError("run_closed payload is empty");
   if (trimmed.startsWith("attempt://")) {
     const locator = parseLocator(trimmed, "attempt");
     if (locator.kind !== "attempt"
       || locator.submissionSequence !== undefined
       || locator.transcriptSpan !== undefined) {
-      throw new Error("run_closed payload must name a worker run");
+      return yield* contextError("run_closed payload must name a worker run");
     }
     return locator.runId;
   }
   if (trimmed.startsWith("{") || trimmed.startsWith("\"")) {
-    let value: unknown;
-    try {
-      value = JSON.parse(trimmed) as unknown;
-    } catch {
-      throw new Error("run_closed payload is malformed");
-    }
+    const json = parseJson(trimmed);
+    if (!json.ok) return yield* contextError("run_closed payload is malformed");
+    const value = json.value;
     if (typeof value === "string" && value.trim()) return value.trim();
     if (isRecord(value)
       && typeof value.worker_run_id === "string"
       && value.worker_run_id.trim()) {
       return value.worker_run_id.trim();
     }
-    throw new Error("run_closed payload does not name a worker run");
+    return yield* contextError("run_closed payload does not name a worker run");
   }
   return trimmed;
-}
+});
 
-function buildRunClosedContext(
+const buildRunClosedContext = (
   store: KnowledgeStoreHandle,
   payload: string,
   options: LibrarianBuildOptions,
-): BuiltPathwayContext {
-  const runId = runIdFromPayload(payload);
+): Effect.Effect<BuiltPathwayContext, LibrarianContextError> => Effect.gen(function* () {
+  const runId = yield* runIdFromPayload(payload);
   const run = readWorkerRun(store, runId);
-  if (!run) throw new Error(`Worker run not found: ${runId}`);
+  if (!run) return yield* contextError(`Worker run not found: ${runId}`);
   const target = loadTargetRow(store, run.target_id);
-  if (!target) throw new Error(`Target not found for worker run: ${runId}`);
+  if (!target) return yield* contextError(`Target not found for worker run: ${runId}`);
 
   const submissions = store.db.query<SubmissionRow, [string]>(`
     SELECT seq, score, description, hypothesis, submitted_at
@@ -540,44 +563,41 @@ function buildRunClosedContext(
     integration: run.integration,
   };
   return finalizeSubjects(
-    fullTargetPathwaySubjects(store, target, options, true),
+    yield* fullTargetPathwaySubjects(store, target, options, true),
     supportingSubjects(store, target.id),
     object,
   );
-}
+});
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function checkpointConfirmedPayload(payload: string): CheckpointConfirmedPayload {
-  let value: unknown;
-  try {
-    value = JSON.parse(payload) as unknown;
-  } catch {
-    throw new Error("checkpoint_confirmed payload is malformed");
-  }
+const checkpointConfirmedPayload = (payload: string): Effect.Effect<CheckpointConfirmedPayload, LibrarianContextError> => Effect.gen(function* () {
+  const json = parseJson(payload);
+  if (!json.ok) return yield* contextError("checkpoint_confirmed payload is malformed");
+  const value = json.value;
   if (!isRecord(value) || value.schema !== CHECKPOINT_CONFIRMED_SCHEMA) {
-    throw new Error(`checkpoint_confirmed payload is not ${CHECKPOINT_CONFIRMED_SCHEMA}`);
+    return yield* contextError(`checkpoint_confirmed payload is not ${CHECKPOINT_CONFIRMED_SCHEMA}`);
   }
   const checkpointId = nonEmptyString(value.checkpoint_id);
   const workerRunId = nonEmptyString(value.worker_run_id);
   if (checkpointId === null || workerRunId === null) {
-    throw new Error("checkpoint_confirmed payload must name a checkpoint and a worker run");
+    return yield* contextError("checkpoint_confirmed payload must name a checkpoint and a worker run");
   }
   const submissionSeq = value.submission_seq;
   if (typeof submissionSeq !== "number" || !Number.isSafeInteger(submissionSeq) || submissionSeq < 0) {
-    throw new Error("checkpoint_confirmed payload must name a submission_seq");
+    return yield* contextError("checkpoint_confirmed payload must name a submission_seq");
   }
   if (value.submission_id !== undefined && nonEmptyString(value.submission_id) === null) {
-    throw new Error("checkpoint_confirmed submission_id is malformed");
+    return yield* contextError("checkpoint_confirmed submission_id is malformed");
   }
   const keptAdvisories = value.kept_advisories ?? [];
   if (!Array.isArray(value.facts) || value.facts.some((fact) => !isRecord(fact))) {
-    throw new Error("checkpoint_confirmed facts must be an array of objects");
+    return yield* contextError("checkpoint_confirmed facts must be an array of objects");
   }
   if (!Array.isArray(keptAdvisories) || keptAdvisories.some((advisory) => !isRecord(advisory))) {
-    throw new Error("checkpoint_confirmed kept_advisories must be an array of objects");
+    return yield* contextError("checkpoint_confirmed kept_advisories must be an array of objects");
   }
   return {
     checkpointId,
@@ -588,7 +608,7 @@ function checkpointConfirmedPayload(payload: string): CheckpointConfirmedPayload
     keptAdvisories: keptAdvisories as Record<string, unknown>[],
     raw: value,
   };
-}
+});
 
 const TYPE_FACT_SUBJECT = /^([A-Za-z_][A-Za-z0-9_]*)(?:(?:::|->|\.|#)([A-Za-z_][A-Za-z0-9_]*))?$/;
 
@@ -661,14 +681,14 @@ function checkpointFactSubjects(
   return { entities, targets, subjects };
 }
 
-function buildCheckpointConfirmedContext(
+const buildCheckpointConfirmedContext = (
   store: KnowledgeStoreHandle,
   rawPayload: string,
   options: LibrarianBuildOptions,
-): BuiltPathwayContext {
-  const payload = checkpointConfirmedPayload(rawPayload);
+): Effect.Effect<BuiltPathwayContext, LibrarianContextError> => Effect.gen(function* () {
+  const payload = yield* checkpointConfirmedPayload(rawPayload);
   const run = readWorkerRun(store, payload.workerRunId);
-  if (!run) throw new Error(`Worker run not found: ${payload.workerRunId}`);
+  if (!run) return yield* contextError(`Worker run not found: ${payload.workerRunId}`);
   const locator = formatLocator({
     kind: "attempt",
     runId: run.id,
@@ -679,17 +699,17 @@ function buildCheckpointConfirmedContext(
     FROM submission
     WHERE worker_run_id = ? AND seq = ?
   `).get(run.id, payload.submissionSeq);
-  if (!submission) throw new Error(`Submission not found: ${locator}`);
+  if (!submission) return yield* contextError(`Submission not found: ${locator}`);
   if (payload.submissionId !== null && submission.id !== payload.submissionId) {
-    throw new Error(`checkpoint_confirmed submission ${payload.submissionId} does not match ${locator}`);
+    return yield* contextError(`checkpoint_confirmed submission ${payload.submissionId} does not match ${locator}`);
   }
   if (submission.runtime_ref !== payload.checkpointId) {
-    throw new Error(`Submission ${locator} does not record checkpoint ${payload.checkpointId}`);
+    return yield* contextError(`Submission ${locator} does not record checkpoint ${payload.checkpointId}`);
   }
   const target = loadTargetRow(store, run.target_id);
-  if (!target) throw new Error(`Target not found for worker run: ${run.id}`);
+  if (!target) return yield* contextError(`Target not found for worker run: ${run.id}`);
 
-  const pathwaySubjects = fullTargetPathwaySubjects(store, target, options, true);
+  const pathwaySubjects = yield* fullTargetPathwaySubjects(store, target, options, true);
   const targetSubjectEntry = pathwaySubjects.at(-1)!;
   const linkedEntities = pathwaySubjects.slice(0, -1);
   const known = {
@@ -738,50 +758,49 @@ function buildCheckpointConfirmedContext(
     extraction: raw.extraction ?? null,
   };
   return finalizeSubjects(subjects, supportingSubjects(store, target.id), object);
-}
+});
 
-function pullRequestRows(store: KnowledgeStoreHandle, payload: string): PullRequestRow[] {
-  let value: unknown;
-  try {
-    value = JSON.parse(payload) as unknown;
-  } catch {
-    throw new Error("pr_imported payload is not valid JSON");
-  }
+const pullRequestRows = (store: KnowledgeStoreHandle, payload: string): Effect.Effect<PullRequestRow[], LibrarianContextError> => Effect.gen(function* () {
+  const json = parseJson(payload);
+  if (!json.ok) return yield* contextError("pr_imported payload is not valid JSON");
+  const value = json.value;
   if (!Array.isArray(value) || value.length === 0
     || value.some((id) => typeof id !== "string" || id.trim() === "")) {
-    throw new Error("pr_imported payload must be a non-empty array of pull request ids");
+    return yield* contextError("pr_imported payload must be a non-empty array of pull request ids");
   }
   const select = store.db.query<PullRequestRow, [string]>(`
     SELECT id, target_id, entity_id, pr_ref, summary, outcome, merged_at
     FROM pull_request
     WHERE id = ?
   `);
-  return value.map((id) => {
+  const rows: PullRequestRow[] = [];
+  for (const id of value) {
     const row = select.get(id as string);
-    if (!row) throw new Error(`Pull request row not found: ${String(id)}`);
-    return row;
-  });
-}
+    if (!row) return yield* contextError(`Pull request row not found: ${String(id)}`);
+    rows.push(row);
+  }
+  return rows;
+});
 
-function prNumberForRows(rows: PullRequestRow[]): number {
+const prNumberForRows = (rows: PullRequestRow[]): Effect.Effect<number, LibrarianContextError> => Effect.gen(function* () {
   const refs = new Set(rows.map((row) => row.pr_ref));
-  if (refs.size !== 1) throw new Error("pr_imported rows do not share one pr_ref");
+  if (refs.size !== 1) return yield* contextError("pr_imported rows do not share one pr_ref");
   const prRef = rows[0]!.pr_ref;
   const fromRef = /#(\d+)/.exec(prRef);
   if (fromRef) {
     const parsed = Number(fromRef[1]);
-    if (!Number.isSafeInteger(parsed)) throw new Error(`Invalid PR number in: ${prRef}`);
+    if (!Number.isSafeInteger(parsed)) return yield* contextError(`Invalid PR number in: ${prRef}`);
     return parsed;
   }
   const numbers = new Set(rows.flatMap((row) => {
     const match = /(?:^|\b)pr-(\d+)(?:--|\b)/.exec(row.id);
     return match ? [Number(match[1])] : [];
   }));
-  if (numbers.size !== 1) throw new Error(`Unable to derive PR number from: ${prRef}`);
+  if (numbers.size !== 1) return yield* contextError(`Unable to derive PR number from: ${prRef}`);
   const parsed = [...numbers][0]!;
-  if (!Number.isSafeInteger(parsed)) throw new Error(`Invalid PR number in: ${prRef}`);
+  if (!Number.isSafeInteger(parsed)) return yield* contextError(`Invalid PR number in: ${prRef}`);
   return parsed;
-}
+});
 
 function ciSummaryMetrics(summary: string): {
   before_pct: number | null;
@@ -859,14 +878,14 @@ function cappedDiscussion(comments: ResolvedPrComment[]): {
   };
 }
 
-function buildPrImportedContext(
+const buildPrImportedContext = (
   store: KnowledgeStoreHandle,
   payload: string,
   options: LibrarianBuildOptions,
-): BuiltPathwayContext {
-  const rows = pullRequestRows(store, payload);
+): Effect.Effect<BuiltPathwayContext, LibrarianContextError> => Effect.gen(function* () {
+  const rows = yield* pullRequestRows(store, payload);
   const prRef = rows[0]!.pr_ref;
-  const prNumber = prNumberForRows(rows);
+  const prNumber = yield* prNumberForRows(rows);
   const comments = listPrComments(
     options.prsRoot ?? resolve(pastPrsRoot(), "prs"),
     prNumber,
@@ -884,11 +903,11 @@ function buildPrImportedContext(
   const ciRows: Array<Record<string, unknown>> = [];
   const unitRows: Array<Record<string, unknown>> = [];
 
-  rows.forEach((row, index) => {
+  for (const [index, row] of rows.entries()) {
     const locator = formatLocator({ kind: "pr", pullRequestId: row.id });
     if (row.target_id !== null) {
       const target = loadTargetRow(store, row.target_id);
-      if (!target) throw new Error(`Target not found for pull request row: ${row.id}`);
+      if (!target) return yield* contextError(`Target not found for pull request row: ${row.id}`);
       const metrics = ciSummaryMetrics(row.summary);
       ciRows.push({
         locator,
@@ -906,13 +925,13 @@ function buildPrImportedContext(
       if (!existing || compareTargetRank(candidate, existing) < 0) {
         targetCandidates.set(target.id, candidate);
       }
-      return;
+      continue;
     }
-    if (row.entity_id === null) throw new Error(`Pull request row has no subject: ${row.id}`);
+    if (row.entity_id === null) return yield* contextError(`Pull request row has no subject: ${row.id}`);
     const entity = store.db.query<EntityRow, [string]>(`
       SELECT id, kind, locator FROM entity WHERE id = ?
     `).get(row.entity_id);
-    if (!entity) throw new Error(`Entity not found for pull request row: ${row.id}`);
+    if (!entity) return yield* contextError(`Entity not found for pull request row: ${row.id}`);
     unitRows.push({
       locator,
       entity_locator: entity.locator,
@@ -920,7 +939,7 @@ function buildPrImportedContext(
       outcome: row.outcome,
     });
     if (!entityCandidates.has(entity.id)) entityCandidates.set(entity.id, entity);
-  });
+  }
 
   const targetsInPayloadOrder = [...targetCandidates.values()]
     .sort((left, right) => left.first_index - right.first_index);
@@ -966,7 +985,7 @@ function buildPrImportedContext(
       }
       : undefined,
   );
-}
+});
 
 function compareTargetRank(
   left: { target: TargetRow; delta_pct: number | null; bytes: number | null },
@@ -1053,11 +1072,8 @@ export function splitSlicePayload(
   return children;
 }
 
-function archivalRows(
-  store: KnowledgeStoreHandle,
-  payload: LibrarianSlicePayload,
-  options: LibrarianBuildOptions,
-): {
+/** The records of one archival slice, and whether the slice limit cut it. */
+interface ArchivalRows {
   records: Array<{
     locator: string;
     content: string;
@@ -1067,10 +1083,16 @@ function archivalRows(
     section?: string;
   }>;
   truncated: boolean;
-} {
+}
+
+const archivalRows = (
+  store: KnowledgeStoreHandle,
+  payload: LibrarianSlicePayload,
+  options: LibrarianBuildOptions,
+): Effect.Effect<ArchivalRows, LibrarianContextError> => Effect.gen(function* () {
   if (payload.source === "discord") {
     const limit = options.messageSliceLimit ?? DISCORD_SLICE_LIMIT;
-    if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid message slice limit");
+    if (!Number.isSafeInteger(limit) || limit <= 0) return yield* contextError("Invalid message slice limit");
     const rows = store.db.query<DiscordRow, [string, string, number]>(`
       SELECT id, author, posted_at, content
       FROM discord_message
@@ -1090,7 +1112,7 @@ function archivalRows(
   }
 
   const limit = options.sectionSliceLimit ?? WIKI_SLICE_LIMIT;
-  if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid wiki section slice limit");
+  if (!Number.isSafeInteger(limit) || limit <= 0) return yield* contextError("Invalid wiki section slice limit");
   if (payload.pages.length === 0) return { records: [], truncated: false };
   const placeholders = payload.pages.map(() => "?").join(", ");
   const rows = store.db.query<WikiRow, Array<string | number>>(`
@@ -1113,7 +1135,7 @@ function archivalRows(
     })),
     truncated: rows.length > limit,
   };
-}
+});
 
 function addTokenDescriptor(
   index: Map<string, MentionDescriptor[]>,
@@ -1287,15 +1309,15 @@ function buildMentionMap(
   return { mentionMap, targets, entities };
 }
 
-function buildArchivalIngestContext(
+const buildArchivalIngestContext = (
   store: KnowledgeStoreHandle,
   rawPayload: string,
   options: LibrarianBuildOptions,
-): BuiltPathwayContext {
+): Effect.Effect<BuiltPathwayContext, LibrarianContextError> => Effect.gen(function* () {
   const payload = parseSlicePayload(rawPayload);
-  if (!payload) throw new Error("archival_ingest payload is malformed");
-  const loaded = archivalRows(store, payload, options);
-  if (loaded.records.length === 0) throw new Error("Archival slice contains no records");
+  if (!payload) return yield* contextError("archival_ingest payload is malformed");
+  const loaded = yield* archivalRows(store, payload, options);
+  if (loaded.records.length === 0) return yield* contextError("Archival slice contains no records");
   const mentions = buildMentionMap(store, loaded.records);
   const rankedSubjects = [
     ...[...mentions.entities.values()].map((value) => ({ kind: "entity" as const, value })),
@@ -1348,20 +1370,16 @@ function buildArchivalIngestContext(
         })(),
       },
   );
-}
+});
 
-function regressionPayload(payload: string):
-  | { targetId: string; eventId?: never }
-  | { targetId?: never; eventId: string } {
+const regressionPayload = (payload: string): Effect.Effect<| { targetId: string; eventId?: never }
+  | { targetId?: never; eventId: string }, LibrarianContextError> => Effect.gen(function* () {
   const trimmed = payload.trim();
-  if (!trimmed) throw new Error("regression payload is empty");
+  if (!trimmed) return yield* contextError("regression payload is empty");
   if (trimmed.startsWith("{") || trimmed.startsWith("\"")) {
-    let value: unknown;
-    try {
-      value = JSON.parse(trimmed) as unknown;
-    } catch {
-      throw new Error("regression payload is malformed");
-    }
+    const json = parseJson(trimmed);
+    if (!json.ok) return yield* contextError("regression payload is malformed");
+    const value = json.value;
     if (typeof value === "string" && value.trim()) return { targetId: value.trim() };
     if (isRecord(value)
       && typeof value.target_id === "string"
@@ -1373,10 +1391,10 @@ function regressionPayload(payload: string):
       && value.event_id.trim()) {
       return { eventId: value.event_id.trim() };
     }
-    throw new Error("regression payload does not name a target or event");
+    return yield* contextError("regression payload does not name a target or event");
   }
   return { targetId: trimmed };
-}
+});
 
 function resolvedEventRef(
   store: KnowledgeStoreHandle,
@@ -1422,12 +1440,12 @@ function resolvedEventRef(
   };
 }
 
-function buildRegressionContext(
+const buildRegressionContext = (
   store: KnowledgeStoreHandle,
   rawPayload: string,
   options: LibrarianBuildOptions,
-): BuiltPathwayContext {
-  const payload = regressionPayload(rawPayload);
+): Effect.Effect<BuiltPathwayContext, LibrarianContextError> => Effect.gen(function* () {
+  const payload = yield* regressionPayload(rawPayload);
   const event = payload.eventId === undefined
     ? store.db.query<EventRow, [string]>(`
       SELECT id, target_id, kind, cause, summary, created_at
@@ -1441,9 +1459,9 @@ function buildRegressionContext(
       FROM event
       WHERE id = ? AND kind = 'regression'
     `).get(payload.eventId);
-  if (!event) throw new Error("Regression event not found");
+  if (!event) return yield* contextError("Regression event not found");
   const target = loadTargetRow(store, event.target_id);
-  if (!target) throw new Error(`Target not found for regression event: ${event.id}`);
+  if (!target) return yield* contextError(`Target not found for regression event: ${event.id}`);
   const refs = store.db.query<EventRefRow, [string]>(`
     SELECT ref_kind, ref_id
     FROM event_ref
@@ -1451,29 +1469,26 @@ function buildRegressionContext(
     ORDER BY ref_kind, ref_id
   `).all(event.id).map((ref) => resolvedEventRef(store, ref, event.target_id));
   return finalizeSubjects(
-    fullTargetPathwaySubjects(store, target, options),
+    yield* fullTargetPathwaySubjects(store, target, options),
     supportingSubjects(store, target.id),
     { event, refs },
   );
-}
+});
 
-function driftSubject(
+const driftSubject = (
   store: KnowledgeStoreHandle,
   payload: string,
-): { target: TargetRow; entity?: never } | { target?: never; entity: EntityRow } {
+): Effect.Effect<{ target: TargetRow; entity?: never } | { target?: never; entity: EntityRow }, LibrarianContextError> => Effect.gen(function* () {
   const trimmed = payload.trim();
-  if (!trimmed) throw new Error("drift_recheck payload is empty");
+  if (!trimmed) return yield* contextError("drift_recheck payload is empty");
   if (trimmed.startsWith("{") || trimmed.startsWith("\"")) {
-    let value: unknown;
-    try {
-      value = JSON.parse(trimmed) as unknown;
-    } catch {
-      throw new Error("drift_recheck payload is malformed");
-    }
+    const json = parseJson(trimmed);
+    if (!json.ok) return yield* contextError("drift_recheck payload is malformed");
+    const value = json.value;
     if (typeof value === "string" && value.trim()) {
-      return driftSubject(store, value.trim());
+      return yield* driftSubject(store, value.trim());
     }
-    if (!isRecord(value)) throw new Error("drift_recheck payload does not name a subject");
+    if (!isRecord(value)) return yield* contextError("drift_recheck payload does not name a subject");
     const targetId = typeof value.target_id === "string" && value.target_id.trim()
       ? value.target_id.trim()
       : null;
@@ -1481,17 +1496,17 @@ function driftSubject(
       ? value.entity_id.trim()
       : null;
     if ((targetId === null) === (entityId === null)) {
-      throw new Error("drift_recheck payload must name exactly one subject");
+      return yield* contextError("drift_recheck payload must name exactly one subject");
     }
     if (targetId !== null) {
       const target = loadTargetRow(store, targetId);
-      if (!target) throw new Error(`Target not found: ${targetId}`);
+      if (!target) return yield* contextError(`Target not found: ${targetId}`);
       return { target };
     }
-    const entity = store.db.query<EntityRow, [string]>(`
+    const entity = entityId === null ? null : store.db.query<EntityRow, [string]>(`
       SELECT id, kind, locator FROM entity WHERE id = ?
-    `).get(entityId!);
-    if (!entity) throw new Error(`Entity not found: ${entityId}`);
+    `).get(entityId);
+    if (!entity) return yield* contextError(`Entity not found: ${entityId}`);
     return { entity };
   }
 
@@ -1503,16 +1518,16 @@ function driftSubject(
     WHERE locator = ?
     ORDER BY id
   `).all(trimmed);
-  if (entities.length === 0) throw new Error(`Subject not found: ${trimmed}`);
-  if (entities.length > 1) throw new Error(`Entity locator is ambiguous: ${trimmed}`);
+  if (entities.length === 0) return yield* contextError(`Subject not found: ${trimmed}`);
+  if (entities.length > 1) return yield* contextError(`Entity locator is ambiguous: ${trimmed}`);
   return { entity: entities[0]! };
-}
+});
 
-function buildDriftRecheckContext(
+const buildDriftRecheckContext = (
   store: KnowledgeStoreHandle,
   rawPayload: string,
   options: LibrarianBuildOptions,
-): BuiltPathwayContext {
+): Effect.Effect<BuiltPathwayContext, LibrarianContextError> => Effect.gen(function* () {
   const parsedPayload = parsedPayloadForTask(rawPayload);
   if (isRecord(parsedPayload) && Array.isArray(parsedPayload.subjects)) {
     const unit = typeof parsedPayload.unit === "string" && parsedPayload.unit.trim()
@@ -1523,18 +1538,19 @@ function buildDriftRecheckContext(
       ? parsedPayload.unit_entity_id.trim()
       : null;
     if (unit === null || unitEntityId === null || parsedPayload.subjects.length === 0) {
-      throw new Error("batched drift_recheck payload must name a unit and subjects");
+      return yield* contextError("batched drift_recheck payload must name a unit and subjects");
     }
     const unitEntity = store.db.query<EntityRow, [string]>(`
       SELECT id, kind, locator FROM entity WHERE id = ?
     `).get(unitEntityId);
     if (!unitEntity || unitEntity.kind !== "translation_unit") {
-      throw new Error(`Translation unit not found: ${unitEntityId}`);
+      return yield* contextError(`Translation unit not found: ${unitEntityId}`);
     }
-    const entries = parsedPayload.subjects.map((value) => {
-      if (!isRecord(value)) throw new Error("batched drift_recheck subject is malformed");
-      return buildDriftSubjectContext(store, driftSubject(store, JSON.stringify(value)), options);
-    });
+    const entries: Array<{ touched: LibrarianTouchedSubject; object: Record<string, unknown> }> = [];
+    for (const value of parsedPayload.subjects) {
+      if (!isRecord(value)) return yield* contextError("batched drift_recheck subject is malformed");
+      entries.push(yield* buildDriftSubjectContext(store, yield* driftSubject(store, JSON.stringify(value)), options));
+    }
     const touched = entries
       .map(({ touched }) => touched)
       .sort((left, right) => left.kind === right.kind ? 0 : left.kind === "entity" ? -1 : 1);
@@ -1560,7 +1576,7 @@ function buildDriftRecheckContext(
     });
   }
 
-  const subject = driftSubject(store, rawPayload);
+  const subject = yield* driftSubject(store, rawPayload);
   const rename = isRecord(parsedPayload)
     ? {
       ...(typeof parsedPayload.renamed_from === "string"
@@ -1571,7 +1587,7 @@ function buildDriftRecheckContext(
         : {}),
     }
     : {};
-  const built = buildDriftSubjectContext(store, subject, options);
+  const built = yield* buildDriftSubjectContext(store, subject, options);
   const supporting = subject.target === undefined
     ? []
     : supportingSubjects(store, subject.target.id);
@@ -1579,17 +1595,17 @@ function buildDriftRecheckContext(
     ...built.object,
     ...rename,
   });
-}
+});
 
-function buildDriftSubjectContext(
+const buildDriftSubjectContext = (
   store: KnowledgeStoreHandle,
   subject: { target: TargetRow; entity?: never } | { target?: never; entity: EntityRow },
   options: LibrarianBuildOptions,
-): { touched: LibrarianTouchedSubject; object: Record<string, unknown> } {
+): Effect.Effect<{ touched: LibrarianTouchedSubject; object: Record<string, unknown> }, LibrarianContextError> => Effect.gen(function* () {
   const record = subject.target === undefined
     ? knowledgeRecord(store, { entityId: subject.entity.id })
     : knowledgeRecord(store, { targetId: subject.target.id });
-  if (record.subject === null) throw new Error("Drift subject not found");
+  if (record.subject === null) return yield* contextError("Drift subject not found");
   const drift = subjectDrift(
     store,
     subject.target === undefined
@@ -1650,55 +1666,66 @@ function buildDriftSubjectContext(
       flagged_facts: flaggedFacts,
     },
   };
-}
+});
 
 export function buildTaskContext(
   store: KnowledgeStoreHandle,
   task: LibrarianTaskRow,
   options: LibrarianContextOptions = {},
 ): LibrarianTaskContext {
-  const resolvedCheckout = options.checkoutRoot === undefined
-    ? resolveKnowledgeCheckout({ gameId: "melee" })
-    : undefined;
-  const checkoutRoot = resolve(options.checkoutRoot ?? resolvedCheckout!.checkoutRoot);
-  const headRevision = options.checkoutRev?.trim()
-    || resolvedCheckout?.headRevision
-    || checkoutRevision(checkoutRoot);
+  return runSync(buildTaskContextEffect(store, task, options));
+}
+
+const pathwayContext = (
+  store: KnowledgeStoreHandle,
+  pathway: LibrarianPathway,
+  payload: string,
+  buildOptions: LibrarianBuildOptions,
+): Effect.Effect<BuiltPathwayContext, LibrarianContextError> => {
+  switch (pathway) {
+    case "run_closed":
+      return buildRunClosedContext(store, payload, buildOptions);
+    case "pr_imported":
+      return buildPrImportedContext(store, payload, buildOptions);
+    case "regression":
+      return buildRegressionContext(store, payload, buildOptions);
+    case "archival_ingest":
+      return buildArchivalIngestContext(store, payload, buildOptions);
+    case "drift_recheck":
+      return buildDriftRecheckContext(store, payload, buildOptions);
+    case "checkpoint_confirmed":
+      return buildCheckpointConfirmedContext(store, payload, buildOptions);
+  }
+};
+
+export const buildTaskContextEffect = (
+  store: KnowledgeStoreHandle,
+  task: LibrarianTaskRow,
+  options: LibrarianContextOptions = {},
+): Effect.Effect<LibrarianTaskContext, LibrarianContextError | Rejected> => Effect.gen(function* () {
+  const { checkoutRoot, headRevision, codeFileCache } = yield* fromSync(() => {
+    const resolvedCheckout = options.checkoutRoot === undefined
+      ? resolveKnowledgeCheckout({ gameId: "melee" })
+      : undefined;
+    const checkoutRoot = resolve(options.checkoutRoot ?? resolvedCheckout?.checkoutRoot ?? "");
+    const headRevision = options.checkoutRev?.trim()
+      || resolvedCheckout?.headRevision
+      || checkoutRevision(checkoutRoot);
+    return { checkoutRoot, headRevision, codeFileCache: createCodeFileCache(checkoutRoot) };
+  });
   const buildOptions: LibrarianBuildOptions = {
     ...options,
     checkoutRoot,
     checkoutRev: headRevision,
-    codeFileCache: createCodeFileCache(checkoutRoot),
+    codeFileCache,
   };
-  const instruction = instructionFor(task.pathway);
+  const instruction = yield* instructionFor(task.pathway);
   const payload = unwrapTaskPayload(task.payload);
-  let built: BuiltPathwayContext;
-  try {
-    switch (task.pathway) {
-      case "run_closed":
-        built = buildRunClosedContext(store, payload, buildOptions);
-        break;
-      case "pr_imported":
-        built = buildPrImportedContext(store, payload, buildOptions);
-        break;
-      case "regression":
-        built = buildRegressionContext(store, payload, buildOptions);
-        break;
-      case "archival_ingest":
-        built = buildArchivalIngestContext(store, payload, buildOptions);
-        break;
-      case "drift_recheck":
-        built = buildDriftRecheckContext(store, payload, buildOptions);
-        break;
-      case "checkpoint_confirmed":
-        built = buildCheckpointConfirmedContext(store, payload, buildOptions);
-        break;
-      default:
-        throw new TypeError(`Unknown librarian pathway: ${String(task.pathway)}`);
-    }
-  } catch (error) {
-    built = noOpContext(errorMessage(error));
-  }
+  // Every failure of a pathway (a typed one, or a throw of the code it calls) becomes a no-op context.
+  const built = yield* tryCatch(
+    pathwayContext(store, task.pathway, payload, buildOptions),
+    (error) => Effect.succeed(noOpContext(errorMessage(error))),
+  );
   return {
     head_revision: headRevision,
     drift_gate: task.pathway === "run_closed"
@@ -1713,4 +1740,4 @@ export function buildTaskContext(
     },
     ...built,
   };
-}
+});

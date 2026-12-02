@@ -2,12 +2,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolveLocalEnvPath } from "../../../config/orchestrator.js";
 
 import { packageRoot } from "../../../knowledge/paths.js";
+import { fromPromise, fromSync, type Rejected, runPromise, runSync } from "@server/core/shared/run";
+import { Config, Data, Effect, Option } from "effect";
 
 export interface EmbeddingProvider {
   readonly model: string;
   embed(texts: readonly string[]): Promise<Float32Array[]>;
 }
 
+// OpenAiEmbeddingProviderOptions stays a TypeScript type: it uses `typeof fetch`, which has no exact Schema.
 export interface OpenAiEmbeddingProviderOptions {
   model?: string;
   apiKey?: string;
@@ -21,14 +24,23 @@ export interface OpenAiEmbeddingProviderOptions {
 const DEFAULT_MODEL = "text-embedding-3-small";
 const DEFAULT_ENDPOINT = "https://api.openai.com/v1/embeddings";
 
-export function resolveOpenAiApiKey(): string | undefined {
-  const environmentKey = process.env.OPENAI_API_KEY?.trim();
+/** An embedding request or its options failed. */
+export class EmbeddingProviderError extends Data.TaggedError("EmbeddingProviderError")<{ readonly message: string }> {}
+
+/** An embedding provider option is out of range. */
+export class EmbeddingOptionError extends Data.TaggedError("EmbeddingOptionError")<{ readonly message: string }> {}
+
+const providerError = (message: string) => new EmbeddingProviderError({ message });
+
+/** OPENAI_API_KEY from the environment, else from `config/local.env`. A blank value counts as unset. */
+export const resolveOpenAiApiKeyEffect: Effect.Effect<string | undefined, Config.ConfigError | Rejected> = Effect.gen(function* () {
+  const environmentKey = Option.getOrUndefined(yield* Config.option(Config.String("OPENAI_API_KEY")))?.trim();
   if (environmentKey) return environmentKey;
 
   const localEnvPath = resolveLocalEnvPath(packageRoot());
   if (!existsSync(localEnvPath)) return undefined;
 
-  const contents = readFileSync(localEnvPath, "utf8");
+  const contents = yield* fromSync(() => readFileSync(localEnvPath, "utf8"));
   for (const line of contents.split(/\r?\n/u)) {
     const match = line.match(/^\s*(?:export\s+)?OPENAI_API_KEY\s*=\s*(.*?)\s*$/u);
     if (!match) continue;
@@ -45,30 +57,80 @@ export function resolveOpenAiApiKey(): string | undefined {
     return value || undefined;
   }
   return undefined;
+});
+
+export function resolveOpenAiApiKey(): string | undefined {
+  return runSync(resolveOpenAiApiKeyEffect);
 }
 
 export function createOpenAiEmbeddingProvider(
   options: OpenAiEmbeddingProviderOptions = {},
 ): EmbeddingProvider {
+  return runSync(createOpenAiEmbeddingProviderEffect(options));
+}
+
+export const createOpenAiEmbeddingProviderEffect = (
+  options: OpenAiEmbeddingProviderOptions = {},
+): Effect.Effect<EmbeddingProvider, EmbeddingOptionError> => Effect.gen(function* () {
   const model = options.model ?? DEFAULT_MODEL;
   const endpoint = options.endpoint ?? DEFAULT_ENDPOINT;
-  const maxBatchSize = positiveInteger(options.maxBatchSize ?? 64, "maxBatchSize");
-  const maxConcurrentRequests = positiveInteger(
+  const maxBatchSize = yield* positiveInteger(options.maxBatchSize ?? 64, "maxBatchSize");
+  const maxConcurrentRequests = yield* positiveInteger(
     options.maxConcurrentRequests ?? 8,
     "maxConcurrentRequests",
   );
-  const maxRetries = nonNegativeInteger(options.maxRetries ?? 5, "maxRetries");
+  const maxRetries = yield* nonNegativeInteger(options.maxRetries ?? 5, "maxRetries");
   const fetchImpl = options.fetchImpl ?? fetch;
 
-  return {
-    model,
-    async embed(texts: readonly string[]): Promise<Float32Array[]> {
+  const requestBatch = (batch: readonly string[], key: string): Effect.Effect<Float32Array[], EmbeddingProviderError | Rejected> => {
+    const attempt = (count: number): Effect.Effect<Float32Array[], EmbeddingProviderError | Rejected> => Effect.gen(function* () {
+      const response = yield* fromPromise(() => fetchImpl(endpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ model, input: batch, encoding_format: "float" }),
+      }));
+
+      if (response.ok) {
+        const payload = (yield* fromPromise(() => response.json())) as {
+          data?: Array<{ embedding?: number[] }>;
+        };
+        if (!Array.isArray(payload.data)) {
+          return yield* providerError("OpenAI embeddings response did not contain a data array");
+        }
+        const vectors: Float32Array[] = [];
+        for (const entry of payload.data) {
+          if (!Array.isArray(entry.embedding)) {
+            return yield* providerError("OpenAI embeddings response contained an invalid embedding");
+          }
+          vectors.push(new Float32Array(entry.embedding));
+        }
+        return vectors;
+      }
+
+      const bodySnippet = (yield* fromPromise(() => response.text())).slice(0, 500).split(key).join("[REDACTED]");
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable || count >= maxRetries) {
+        return yield* providerError(
+          `OpenAI embeddings request failed with status ${response.status}: ${bodySnippet}`,
+        );
+      }
+      yield* Effect.sleep(retryDelayMs(count));
+      return yield* attempt(count + 1);
+    });
+    return attempt(0);
+  };
+
+  const embedEffect = (texts: readonly string[]): Effect.Effect<Float32Array[], EmbeddingProviderError | Config.ConfigError | Rejected> =>
+    Effect.gen(function* () {
       if (texts.length === 0) return [];
 
       const apiKey = options.apiKey === undefined
-        ? resolveOpenAiApiKey()
+        ? yield* resolveOpenAiApiKeyEffect
         : options.apiKey.trim() || undefined;
-      if (!apiKey) throw new Error("OPENAI_API_KEY not configured");
+      if (!apiKey) return yield* providerError("OPENAI_API_KEY not configured");
       const configuredApiKey = apiKey;
 
       const batches: Array<{ start: number; texts: readonly string[] }> = [];
@@ -77,79 +139,38 @@ export function createOpenAiEmbeddingProvider(
       }
 
       const output = new Array<Float32Array>(texts.length);
-      let nextBatch = 0;
-      async function worker(): Promise<void> {
-        while (nextBatch < batches.length) {
-          const batch = batches[nextBatch++];
-          if (!batch) return;
-          const vectors = await requestBatch(batch.texts, configuredApiKey);
-          if (vectors.length !== batch.texts.length) {
-            throw new Error(
-              `OpenAI embeddings response count mismatch: expected ${batch.texts.length}, received ${vectors.length}`,
-            );
-          }
-          for (let index = 0; index < vectors.length; index += 1) {
-            output[batch.start + index] = vectors[index]!;
-          }
+      // Up to maxConcurrentRequests batches in flight, taken in order, as the worker pool did.
+      yield* Effect.forEach(batches, (batch) => Effect.gen(function* () {
+        const vectors = yield* requestBatch(batch.texts, configuredApiKey);
+        if (vectors.length !== batch.texts.length) {
+          return yield* providerError(
+            `OpenAI embeddings response count mismatch: expected ${batch.texts.length}, received ${vectors.length}`,
+          );
         }
-      }
-
-      async function requestBatch(batch: readonly string[], key: string): Promise<Float32Array[]> {
-        for (let attempt = 0; ; attempt += 1) {
-          const response = await fetchImpl(endpoint, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${key}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ model, input: batch, encoding_format: "float" }),
-          });
-
-          if (response.ok) {
-            const payload = await response.json() as {
-              data?: Array<{ embedding?: number[] }>;
-            };
-            if (!Array.isArray(payload.data)) {
-              throw new Error("OpenAI embeddings response did not contain a data array");
-            }
-            return payload.data.map((entry) => {
-              if (!Array.isArray(entry.embedding)) {
-                throw new Error("OpenAI embeddings response contained an invalid embedding");
-              }
-              return new Float32Array(entry.embedding);
-            });
-          }
-
-          const bodySnippet = (await response.text()).slice(0, 500).split(key).join("[REDACTED]");
-          const retryable = response.status === 429 || response.status >= 500;
-          if (!retryable || attempt >= maxRetries) {
-            throw new Error(
-              `OpenAI embeddings request failed with status ${response.status}: ${bodySnippet}`,
-            );
-          }
-          await delay(retryDelayMs(attempt));
-        }
-      }
-
-      const workerCount = Math.min(maxConcurrentRequests, batches.length);
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        vectors.forEach((vector, index) => {
+          output[batch.start + index] = vector;
+        });
+      }), { concurrency: Math.min(maxConcurrentRequests, batches.length), discard: true });
       return output;
-    },
+    });
+
+  return {
+    model,
+    embed: (texts: readonly string[]): Promise<Float32Array[]> => runPromise(embedEffect(texts)),
   };
-}
+});
 
 export function createFakeEmbeddingProvider(
   dim = 32,
   model = "fake-embedding",
 ): EmbeddingProvider {
-  positiveInteger(dim, "dim");
+  runSync(positiveInteger(dim, "dim"));
   const encoder = new TextEncoder();
 
   return {
     model,
-    async embed(texts: readonly string[]): Promise<Float32Array[]> {
-      return texts.map((text) => fakeVector(encoder.encode(text), dim));
-    },
+    embed: (texts: readonly string[]): Promise<Float32Array[]> =>
+      Promise.resolve(texts.map((text) => fakeVector(encoder.encode(text), dim))),
   };
 }
 
@@ -186,20 +207,12 @@ function retryDelayMs(attempt: number): number {
   return base * (0.75 + Math.random() * 0.5);
 }
 
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, milliseconds));
-}
+const positiveInteger = (value: number, name: string): Effect.Effect<number, EmbeddingOptionError> =>
+  !Number.isInteger(value) || value <= 0
+    ? Effect.fail(new EmbeddingOptionError({ message: `${name} must be a positive integer` }))
+    : Effect.succeed(value);
 
-function positiveInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new RangeError(`${name} must be a positive integer`);
-  }
-  return value;
-}
-
-function nonNegativeInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value < 0) {
-    throw new RangeError(`${name} must be a non-negative integer`);
-  }
-  return value;
-}
+const nonNegativeInteger = (value: number, name: string): Effect.Effect<number, EmbeddingOptionError> =>
+  !Number.isInteger(value) || value < 0
+    ? Effect.fail(new EmbeddingOptionError({ message: `${name} must be a non-negative integer` }))
+    : Effect.succeed(value);

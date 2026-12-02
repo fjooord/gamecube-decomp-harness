@@ -1,6 +1,7 @@
 import type { KnowledgeStoreHandle } from "../records/index.js";
 import type { EventCause, EventKind, EventRefKind, Outcome, WorkerErrorType, Integration, IntegrationDetail } from "../storage/schema.js";
 
+// LedgerWorkerRun stays a TypeScript type: it uses the imported type Outcome.
 export interface LedgerWorkerRun {
   id: string;
   goal: string;
@@ -17,11 +18,13 @@ export interface LedgerWorkerRun {
   closedAt: string;
 }
 
+// TargetLedgerEntry stays a TypeScript type: it uses LedgerWorkerRun, which stays a TypeScript type.
 export type TargetLedgerEntry =
   | { type: "submission"; timestamp: string; id: string; seq: number; description: string; hypothesis: string | null; score: number; runtimeRef: string | null; workerRun: LedgerWorkerRun; isRegression: false }
   | { type: "pull_request"; timestamp: string; id: string; prRef: string; summary: string; outcome: Outcome; attribution: "target" | "unit"; isRegression: false }
   | { type: "event"; timestamp: string; id: string; kind: EventKind; cause: EventCause | null; summary: string; refs: Array<{ refKind: EventRefKind; refId: string }>; isRegression: boolean };
 
+// SubmissionRow stays a TypeScript type: it uses the imported type Outcome.
 interface SubmissionRow {
   submission_id: string; seq: number; description: string; hypothesis: string | null; score: number;
   submitted_at: string; runtime_ref: string | null; worker_run_id: string; goal: string; baseline: string;
@@ -31,6 +34,7 @@ interface SubmissionRow {
   narrative_summary: string | null;
 }
 
+// PullRequestRow stays a TypeScript type: it uses the imported type Outcome.
 interface PullRequestRow {
   id: string;
   pr_ref: string;

@@ -719,9 +719,10 @@ describe("runBackfill failure handling", () => {
       },
     });
     expect(calls).toHaveLength(2);
-    expect(calls[1].outputDir).toBe(join(calls[0].outputDir, "json-correction"));
-    expect(calls[1].timeoutMs).toBeLessThanOrEqual(calls[0].timeoutMs!);
-    const prompt = JSON.stringify(calls[1].prompt);
+    const [first, correction] = calls;
+    expect(correction?.outputDir).toBe(join(first?.outputDir ?? "", "json-correction"));
+    expect(correction?.timeoutMs).toBeLessThanOrEqual(first?.timeoutMs ?? 0);
+    const prompt = JSON.stringify(correction?.prompt);
     expect(prompt).toContain("output_correction");
     expect(prompt).toContain("parse_error");
     expect(prompt).toContain("previous_output");

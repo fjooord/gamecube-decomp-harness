@@ -33,13 +33,26 @@ import {
 } from "../records/index.js";
 import { immediateTransaction } from "../storage/transaction.js";
 import {
-  buildTaskContext,
+  buildTaskContextEffect,
   parseSlicePayload,
   splitSlicePayload,
   type LibrarianPathway,
   type LibrarianTaskContext,
+  type LibrarianContextError,
   type LibrarianTaskRow,
 } from "./context.js";
+import { awaitWithDeadline } from "../summarizer-job/deadline.js";
+import { fromPromise, fromSync, reason, type Rejected, runPromise } from "@server/core/shared/run";
+import { Console, Data, Effect, Exit, Option, Schema } from "effect"
+
+/** A librarian pass produced no usable proposal, or its task context cannot drive one. */
+export class LibrarianPassError extends Data.TaggedError("LibrarianPassError")<{ readonly message: string }> {}
+
+/** The librarian run options are invalid. */
+export class LibrarianOptionsError extends Data.TaggedError("LibrarianOptionsError")<{ readonly message: string }> {}
+
+const passError = (message: string) => new LibrarianPassError({ message });
+const optionsError = (message: string) => new LibrarianOptionsError({ message });
 
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_MS = 900_000;
@@ -70,15 +83,17 @@ const PATHWAY_RANK: Record<LibrarianPathway, number> = {
   drift_recheck: 3,
 };
 
-export interface LibrarianPassTimings {
-  startedAt: string;
-  endedAt: string;
-  contextMs: number;
-  modelMs: number;
-  applyMs: number;
-  wallMs: number;
-}
+export const LibrarianPassTimings = Schema.Struct({
+  startedAt: Schema.mutableKey(Schema.String),
+  endedAt: Schema.mutableKey(Schema.String),
+  contextMs: Schema.mutableKey(Schema.Number),
+  modelMs: Schema.mutableKey(Schema.Number),
+  applyMs: Schema.mutableKey(Schema.Number),
+  wallMs: Schema.mutableKey(Schema.Number)
+})
+export type LibrarianPassTimings = typeof LibrarianPassTimings.Type
 
+// LibrarianPassArtifact stays a TypeScript type: it uses the imported type LibrarianTaskRow.
 export interface LibrarianPassArtifact {
   run_id: string;
   task: LibrarianTaskRow;
@@ -99,13 +114,17 @@ export interface LibrarianPassArtifact {
   warning?: string;
 }
 
-export type LibrarianDriftGateResult = "skipped" | "clean" | "released" | "warned";
-export type LibrarianValidationGateResult = "clean" | "retried" | "warned";
+export const LibrarianDriftGateResult = Schema.Literals(["skipped", "clean", "released", "warned"])
+export type LibrarianDriftGateResult = typeof LibrarianDriftGateResult.Type
+export const LibrarianValidationGateResult = Schema.Literals(["clean", "retried", "warned"])
+export type LibrarianValidationGateResult = typeof LibrarianValidationGateResult.Type
 
+// LibrarianValidationRejection stays a TypeScript type: it uses the generic type `Pick<Extract<ApplyItemResult, { action: "rejected" }>, "index" | "itemKind" | "item" | "reason" | "message">`.
 export type LibrarianValidationRejection =
   | Pick<Extract<ApplyItemResult, { action: "rejected" }>, "index" | "itemKind" | "item" | "reason" | "message">
   | ApplyReport["envelope_rejections"][number];
 
+// LibrarianRemainingDrift stays a TypeScript type: it intersects `| { target_id: string } | { entity_id: string }`, which is not a struct of this file.
 export type LibrarianRemainingDrift = (
   | { target_id: string }
   | { entity_id: string }
@@ -114,6 +133,7 @@ export type LibrarianRemainingDrift = (
   unresolvable: number;
 };
 
+// LibrarianPassResult stays a TypeScript type: it uses the imported type LibrarianTaskRow.
 export interface LibrarianPassResult {
   task: LibrarianTaskRow;
   context: LibrarianTaskContext;
@@ -136,34 +156,34 @@ export interface LibrarianPassDeps {
   globals: GlobalArgs;
   sharedWriteGate: SharedGate;
   dryRun?: boolean;
-  checkoutRoot?: string;
-  prsRoot?: string;
-  timeoutMs?: number;
-  runPiAgent?: typeof runPiAgent;
-  flagCodeDrift?: (
+  checkoutRoot?: string | undefined;
+  prsRoot?: string | undefined;
+  timeoutMs?: number | undefined;
+  runPiAgent?: typeof runPiAgent | undefined;
+  flagCodeDrift?: ((
     store: KnowledgeStoreHandle,
     options: FlagCodeDriftOptions,
-  ) => DriftReport;
+  ) => DriftReport) | undefined;
   runLog?: LibrarianRunLog;
-  now?: () => string;
-  clockMs?: () => number;
+  now?: (() => string) | undefined;
+  clockMs?: (() => number) | undefined;
 }
 
 export interface LibrarianRunOptions {
   runId: string;
   globals: GlobalArgs;
-  limit?: number;
+  limit?: number | undefined;
   concurrency?: number;
-  pathway?: LibrarianPathway;
-  taskId?: string;
+  pathway?: LibrarianPathway | undefined;
+  taskId?: string | undefined;
   exclude?: Iterable<string>;
   signal?: AbortSignal;
-  shouldClaim?: () => boolean;
+  shouldClaim?: (() => boolean) | undefined;
   quiet?: boolean;
   dryRun?: boolean;
   stopFile?: string;
-  checkoutRoot?: string;
-  prsRoot?: string;
+  checkoutRoot?: string | undefined;
+  prsRoot?: string | undefined;
   timeoutMs?: number;
   runPiAgent?: typeof runPiAgent;
   flagCodeDrift?: LibrarianPassDeps["flagCodeDrift"];
@@ -171,13 +191,15 @@ export interface LibrarianRunOptions {
   clockMs?: () => number;
 }
 
-export interface LibrarianDurationSummary {
-  min: number;
-  max: number;
-  mean: number;
-  p50: number;
-}
+export const LibrarianDurationSummary = Schema.Struct({
+  min: Schema.mutableKey(Schema.Number),
+  max: Schema.mutableKey(Schema.Number),
+  mean: Schema.mutableKey(Schema.Number),
+  p50: Schema.mutableKey(Schema.Number)
+})
+export type LibrarianDurationSummary = typeof LibrarianDurationSummary.Type
 
+// LibrarianSummary stays a TypeScript type: it uses the imported type LibrarianPathway.
 export interface LibrarianSummary {
   runId: string;
   dryRun: boolean;
@@ -219,15 +241,19 @@ export function librarianStopFile(stateDir: string, runId: string): string {
   return resolve(stateDir, "knowledge_v2", "librarian", `${runId}.stop`);
 }
 
+const appendLogLine = (path: string, line: string): Effect.Effect<void, Rejected> =>
+  Effect.gen(function* () {
+    yield* fromPromise(() => mkdir(resolve(path, ".."), { recursive: true }));
+    yield* fromPromise(() => appendFile(path, line, "utf8"));
+  });
+
+/** Appends run-log entries one after another: each append starts once the one before it settled. */
 export function createLibrarianRunLog(path: string): LibrarianRunLog {
   let tail: Promise<void> = Promise.resolve();
   return {
     append(entry): Promise<void> {
       const line = `${JSON.stringify(entry)}\n`;
-      const result = tail.then(async () => {
-        await mkdir(resolve(path, ".."), { recursive: true });
-        await appendFile(path, line, "utf8");
-      });
+      const result = tail.then(() => runPromise(appendLogLine(path, line)));
       tail = result.catch(() => undefined);
       return result;
     },
@@ -260,15 +286,15 @@ function truncateArtifactStrings<T>(value: T): T {
   return value;
 }
 
-function validateEnvelope(value: Record<string, unknown>): LibrarianPassEnvelope {
+const validateEnvelope = (value: Record<string, unknown>): Effect.Effect<LibrarianPassEnvelope, LibrarianPassError> => {
   if (!Array.isArray(value.facts)
     || !Array.isArray(value.links)
     || !Array.isArray(value.entities)
     || !Array.isArray(value.merges)) {
-    throw new Error("librarian-v2 returned a malformed librarian_pass_v1 envelope");
+    return Effect.fail(passError("librarian-v2 returned a malformed librarian_pass_v1 envelope"));
   }
-  return value as unknown as LibrarianPassEnvelope;
-}
+  return Effect.succeed(value as unknown as LibrarianPassEnvelope);
+};
 
 function contextFailure(context: LibrarianTaskContext): string | null {
   if (context.touched.length > 0) return null;
@@ -276,17 +302,21 @@ function contextFailure(context: LibrarianTaskContext): string | null {
   return null;
 }
 
-async function modelProposal(
+const modelProposal = (
   task: LibrarianTaskRow,
   context: LibrarianTaskContext,
   deps: LibrarianPassDeps,
   outputDir: string,
   retry?: { previous_proposal: LibrarianPassEnvelope; rejections: LibrarianValidationRejection[] },
-): Promise<LibrarianPassEnvelope> {
+): Effect.Effect<LibrarianPassEnvelope, LibrarianPassError | Rejected> => Effect.gen(function* () {
   const timeoutMs = deps.timeoutMs
     ?? (deps.globals.agentTimeoutSeconds || DEFAULT_TIMEOUT_MS / 1_000) * 1_000;
-  await mkdir(outputDir, { recursive: true });
-  const modelRun = (deps.runPiAgent ?? runPiAgent)({
+  yield* fromPromise(() => mkdir(outputDir, { recursive: true }));
+  const game = deps.globals.game;
+  const gameId = deps.globals.game?.gameId ?? deps.globals.gameId;
+  const standardsGameId = deps.globals.gameId;
+  const headRevision = context.head_revision;
+  const raced = yield* awaitWithDeadline(() => (deps.runPiAgent ?? runPiAgent)({
     role: "librarian",
     catalogAgentId: "librarian-v2",
     // The consumer pass reads and proposes; it never edits code and must cite only V2 locators.
@@ -301,13 +331,13 @@ async function modelProposal(
       object: context.object,
       touchedSubjects: context.touched,
       supportingSubjects: context.supporting,
-      decompStandards: librarianStandardsView(globalStandardsContext({ gameId: deps.globals.gameId })),
+      decompStandards: librarianStandardsView(globalStandardsContext(standardsGameId === undefined ? {} : { gameId: standardsGameId })),
       checkoutRoot: deps.checkoutRoot ?? deps.globals.repoRoot,
-      headRevision: context.head_revision,
+      ...(headRevision === undefined ? {} : { headRevision }),
       ...(retry === undefined ? {} : { retry }),
       repoRoot: deps.globals.repoRoot,
       stateDir: deps.globals.stateDir,
-      game: deps.globals.game,
+      ...(game === undefined ? {} : { game }),
     }),
     outputDir,
     dryRun: deps.globals.dryRunAgents,
@@ -319,11 +349,11 @@ async function modelProposal(
       knowledgeCheckoutRoot: deps.checkoutRoot ?? deps.globals.repoRoot,
       repoRoot: deps.globals.repoRoot,
       stateDir: deps.globals.stateDir,
-      game: deps.globals.game,
+      ...(game === undefined ? {} : { game }),
     },
     kernelContext: createMeleeKernelSpawnContext({
       kind: "knowledge-curation",
-      gameId: deps.globals.game?.gameId ?? deps.globals.gameId,
+      ...(gameId === undefined ? {} : { gameId }),
       sessionId: deps.runId,
       runId: deps.runId,
       jobId: `kg2-librarian:${deps.runId}:${task.id}`,
@@ -333,30 +363,18 @@ async function modelProposal(
       workingDir: deps.globals.repoRoot,
       metadata: { taskId: task.id, pathway: task.pathway },
     }),
-  });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = Symbol("kg2-librarian-timeout");
-  const result = await Promise.race([
-    modelRun,
-    new Promise<typeof deadline>((resolveDeadline) => {
-      timer = setTimeout(() => resolveDeadline(deadline), timeoutMs);
-    }),
-  ]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer);
-  });
-  if (result === deadline) {
-    void modelRun.catch(() => undefined);
-    throw new Error(`librarian-v2 timed out after ${timeoutMs}ms`);
-  }
+  }), timeoutMs);
+  if (Option.isNone(raced)) return yield* passError(`librarian-v2 timed out after ${timeoutMs}ms`);
+  const result = raced.value;
   if (result.failed || result.providerError || result.dryRun) {
-    throw new Error(result.error ?? result.providerError ?? "librarian-v2 did not produce proposal output");
+    return yield* passError(result.error ?? result.providerError ?? "librarian-v2 did not produce proposal output");
   }
-  const parsed = parseJsonObject(result.rawText);
+  const parsed = yield* fromSync(() => parseJsonObject(result.rawText));
   if (parsed.object === null) {
-    throw new Error(parsed.error ?? "librarian-v2 output was not JSON");
+    return yield* passError(parsed.error ?? "librarian-v2 output was not JSON");
   }
-  return validateEnvelope(parsed.object);
-}
+  return yield* validateEnvelope(parsed.object);
+});
 
 function validationRejections(report: ApplyReport): LibrarianValidationRejection[] {
   const rejectedItems: LibrarianValidationRejection[] = [
@@ -501,41 +519,50 @@ function stampTouchedSubjects(
   return { targetIds, entityIds };
 }
 
-function touchedSubjectRef(subject: LibrarianTaskContext["touched"][number]): SubjectRef {
+/** The subject of a touched record, or the message why an entity record has no identity. */
+function touchedSubjectRef(subject: LibrarianTaskContext["touched"][number]): SubjectRef | { missing: string } {
   if (subject.kind === "target") return { targetId: subject.detail.id };
   const identity = subject.record.subject;
   if (identity?.subjectKind !== "entity") {
-    throw new Error(`Touched entity record is missing its identity: ${subject.entity_locator}`);
+    return { missing: `Touched entity record is missing its identity: ${subject.entity_locator}` };
   }
   return { entityId: identity.id };
 }
 
+/**
+ * The drift each touched subject still has, in order; it stops at the first
+ * entity record without an identity and returns that message instead.
+ */
 function remainingDriftAfterPass(
   store: KnowledgeStoreHandle,
   context: LibrarianTaskContext,
   checkoutRoot: string,
   driftFlagger: NonNullable<LibrarianPassDeps["flagCodeDrift"]>,
-): LibrarianRemainingDrift[] {
-  return context.touched.flatMap((subject) => {
+): { remaining: LibrarianRemainingDrift[] } | { missing: string } {
+  const remaining: LibrarianRemainingDrift[] = [];
+  for (const subject of context.touched) {
     const subjectRef = touchedSubjectRef(subject);
+    if ("missing" in subjectRef) return subjectRef;
     const report = driftFlagger(store, { subject: subjectRef, checkoutRoot });
-    if (report.drifted_count + report.unresolvable_count === 0) return [];
-    return [{
+    if (report.drifted_count + report.unresolvable_count === 0) continue;
+    remaining.push({
       ...(subjectRef.targetId !== undefined
         ? { target_id: subjectRef.targetId }
         : { entity_id: subjectRef.entityId }),
       drifted: report.drifted_count,
       unresolvable: report.unresolvable_count,
-    }];
-  });
+    });
+  }
+  return { remaining };
 }
 
-interface RetryPayloadState {
-  taskPayload: unknown;
-  driftAttempts: number;
-  failureCount: number;
-  lastError?: string;
-}
+const RetryPayloadState = Schema.Struct({
+  taskPayload: Schema.mutableKey(Schema.Unknown),
+  driftAttempts: Schema.mutableKey(Schema.Number),
+  failureCount: Schema.mutableKey(Schema.Number),
+  lastError: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type RetryPayloadState = typeof RetryPayloadState.Type
 
 function retryPayloadState(payload: string): RetryPayloadState {
   let parsed: unknown;
@@ -627,11 +654,19 @@ function persistTaskFailure(
   return failureCount;
 }
 
-export async function runLibrarianPass(
+export function runLibrarianPass(
   store: KnowledgeStoreHandle,
   task: LibrarianTaskRow,
   deps: LibrarianPassDeps,
 ): Promise<LibrarianPassResult> {
+  return runPromise(runLibrarianPassEffect(store, task, deps));
+}
+
+export const runLibrarianPassEffect = (
+  store: KnowledgeStoreHandle,
+  task: LibrarianTaskRow,
+  deps: LibrarianPassDeps,
+): Effect.Effect<LibrarianPassResult, LibrarianPassError | LibrarianContextError | Rejected> => Effect.gen(function* () {
   const clockMs = deps.clockMs ?? Date.now;
   const now = deps.now ?? (() => new Date().toISOString());
   const startedMs = clockMs();
@@ -644,28 +679,28 @@ export async function runLibrarianPass(
   let contextMs = 0;
   let modelMs = 0;
   let applyMs = 0;
-  try {
+  return yield* Effect.gen(function* () {
     const contextStarted = clockMs();
-    const context = buildTaskContext(store, task, {
+    const context = yield* buildTaskContextEffect(store, task, {
       checkoutRoot: deps.checkoutRoot ?? deps.globals.repoRoot,
       graphDbPath: deps.globals.graphDbPath,
       ...(deps.prsRoot === undefined ? {} : { prsRoot: deps.prsRoot }),
     });
     contextMs = clockMs() - contextStarted;
     const failure = contextFailure(context);
-    if (failure !== null) throw new Error(`context assembly failed: ${failure}`);
+    if (failure !== null) return yield* passError(`context assembly failed: ${failure}`);
     let requiredCitation: { kind: "pr"; prNumber: string } | undefined;
     if (task.pathway === "pr_imported") {
       if (!record(context.object)
         || typeof context.object.pr_number !== "number"
         || !Number.isSafeInteger(context.object.pr_number)) {
-        throw new Error("pr_imported context is missing a valid pr_number");
+        return yield* passError("pr_imported context is missing a valid pr_number");
       }
       requiredCitation = { kind: "pr", prNumber: String(context.object.pr_number) };
     }
 
     const modelStarted = clockMs();
-    const firstProposal = await modelProposal(
+    const firstProposal = yield* modelProposal(
       task,
       context,
       deps,
@@ -674,29 +709,31 @@ export async function runLibrarianPass(
     modelMs = clockMs() - modelStarted;
 
     const indexedAt = now();
+    const prsRoot = deps.prsRoot;
+    const headRevision = context.head_revision;
     const baseApplyOptions = {
       scope: context.scope,
       sharedWriteGate: deps.sharedWriteGate,
       checkoutRoot: deps.checkoutRoot ?? deps.globals.repoRoot,
-      prsRoot: deps.prsRoot,
-      headRevision: context.head_revision,
+      ...(prsRoot === undefined ? {} : { prsRoot }),
+      ...(headRevision === undefined ? {} : { headRevision }),
       renamedSubjects: renamedSubjects(context),
       driftedFacts: driftedFacts(context),
       now: () => indexedAt,
       ...(requiredCitation === undefined ? {} : { requiredCitation }),
     };
-    let validationStarted = clockMs();
-    const validationReport = await applyLibrarianPass(store, firstProposal, {
+    const validationStarted = clockMs();
+    const validationReport = yield* fromPromise(() => applyLibrarianPass(store, firstProposal, {
       ...baseApplyOptions,
       dryRun: true,
-    });
+    }));
     applyMs += clockMs() - validationStarted;
     const firstRejections = validationRejections(validationReport);
     let proposal = firstProposal;
     let retryProposal: LibrarianPassEnvelope | undefined;
     if (firstRejections.length > 0) {
       const retryStarted = clockMs();
-      retryProposal = await modelProposal(
+      retryProposal = yield* modelProposal(
         task,
         context,
         deps,
@@ -708,63 +745,73 @@ export async function runLibrarianPass(
     }
 
     const applyStarted = clockMs();
-    const applyReport = await applyLibrarianPass(store, proposal, {
+    const applied = proposal;
+    const applyReport = yield* fromPromise(() => applyLibrarianPass(store, applied, {
       ...baseApplyOptions,
       dryRun,
-    });
+    }));
     applyMs += clockMs() - applyStarted;
     const remainingValidationRejections = validationRejections(applyReport);
     const validationGate: LibrarianValidationGateResult = firstRejections.length === 0
       ? "clean"
       : remainingValidationRejections.length === 0 ? "retried" : "warned";
     if (validationGate === "warned") {
-      console.warn(
+      yield* Console.warn(
         `kg2-librarian: task ${task.id} still has validation rejections after retry: ${remainingValidationRejections.map(({ reason }) => reason).join(", ")}`,
       );
     }
-    const followUpTaskIds = enqueueFollowUps(store, task, applyReport, indexedAt, dryRun);
-    let stamped = { targetIds: [] as string[], entityIds: [] as string[] };
-    let remainingDrift: LibrarianRemainingDrift[] | undefined;
-    let driftAttempts: number | undefined;
-    let warning: string | undefined;
-    let driftGate: LibrarianDriftGateResult = "skipped";
-    let claim: "released" | "completed";
-    if (dryRun) {
-      releaseIndexTask(store, task.id);
-      claim = "released";
-    } else if (!context.drift_gate) {
-      stamped = stampTouchedSubjects(store, context, applyReport, indexedAt);
-      persistFinalDriftGate(store, task, "skipped");
-      completeIndexTask(store, task.id, indexedAt);
-      claim = "completed";
-    } else {
-      remainingDrift = remainingDriftAfterPass(
-        store,
-        context,
-        deps.checkoutRoot ?? deps.globals.repoRoot,
-        deps.flagCodeDrift ?? flagCodeDrift,
-      );
-      if (remainingDrift.length > 0) {
-        driftAttempts = persistDriftAttempt(store, task);
-      }
-      if (remainingDrift.length > 0 && driftAttempts === 1) {
+    // One synchronous step: the follow-up enqueues, the stamps, the payload updates and the
+    // claim release or completion run back to back, in this order, as before the port.
+    const settled = yield* fromSync(() => {
+      const followUpTaskIds = enqueueFollowUps(store, task, applyReport, indexedAt, dryRun);
+      let stamped = { targetIds: [] as string[], entityIds: [] as string[] };
+      let remainingDrift: LibrarianRemainingDrift[] | undefined;
+      let driftAttempts: number | undefined;
+      let warning: string | undefined;
+      let driftGate: LibrarianDriftGateResult = "skipped";
+      let claim: "released" | "completed";
+      if (dryRun) {
         releaseIndexTask(store, task.id);
         claim = "released";
-        driftGate = "released";
-      } else {
+      } else if (!context.drift_gate) {
         stamped = stampTouchedSubjects(store, context, applyReport, indexedAt);
-        claim = "completed";
-        if (remainingDrift.length > 0) {
-          warning = "drift left unresolved after retry";
-          driftGate = "warned";
-          console.warn(warning);
-        } else {
-          driftGate = "clean";
-        }
-        persistFinalDriftGate(store, task, driftGate);
+        persistFinalDriftGate(store, task, "skipped");
         completeIndexTask(store, task.id, indexedAt);
+        claim = "completed";
+      } else {
+        const drift = remainingDriftAfterPass(
+          store,
+          context,
+          deps.checkoutRoot ?? deps.globals.repoRoot,
+          deps.flagCodeDrift ?? flagCodeDrift,
+        );
+        if ("missing" in drift) return { ok: false as const, message: drift.missing };
+        remainingDrift = drift.remaining;
+        if (remainingDrift.length > 0) {
+          driftAttempts = persistDriftAttempt(store, task);
+        }
+        if (remainingDrift.length > 0 && driftAttempts === 1) {
+          releaseIndexTask(store, task.id);
+          claim = "released";
+          driftGate = "released";
+        } else {
+          stamped = stampTouchedSubjects(store, context, applyReport, indexedAt);
+          claim = "completed";
+          if (remainingDrift.length > 0) {
+            warning = "drift left unresolved after retry";
+            driftGate = "warned";
+          } else {
+            driftGate = "clean";
+          }
+          persistFinalDriftGate(store, task, driftGate);
+          completeIndexTask(store, task.id, indexedAt);
+        }
       }
-    }
+      return { ok: true as const, followUpTaskIds, stamped, remainingDrift, driftAttempts, warning, driftGate, claim };
+    });
+    if (!settled.ok) return yield* passError(settled.message);
+    const { followUpTaskIds, stamped, remainingDrift, driftAttempts, warning, driftGate, claim } = settled;
+    if (warning !== undefined) yield* Console.warn(warning);
     const endedAt = now();
     const timings: LibrarianPassTimings = {
       startedAt,
@@ -796,9 +843,9 @@ export async function runLibrarianPass(
       ...(driftAttempts === undefined ? {} : { drift_attempts: driftAttempts }),
       ...(warning === undefined ? {} : { warning }),
     };
-    await mkdir(directory, { recursive: true });
-    await writeFile(artifactPath, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
-    await runLog.append({
+    yield* fromPromise(() => mkdir(directory, { recursive: true }));
+    yield* fromPromise(() => writeFile(artifactPath, `${JSON.stringify(artifact, null, 2)}\n`, "utf8"));
+    yield* fromPromise(() => runLog.append({
       run_id: deps.runId,
       task_id: task.id,
       pathway: task.pathway,
@@ -823,8 +870,8 @@ export async function runLibrarianPass(
       ...(warning === undefined ? {} : { warning }),
       timings,
       artifact_path: artifactPath,
-    });
-    return {
+    }));
+    const passResult: LibrarianPassResult = {
       task,
       context,
       proposal,
@@ -836,32 +883,40 @@ export async function runLibrarianPass(
       validationGate,
       followUpsEnqueued: dryRun ? [] : followUpTaskIds,
     };
-  } catch (error) {
-    const message = errorMessage(error);
-    const failureCount = dryRun ? retryPayloadState(task.payload).failureCount : persistTaskFailure(store, task, message);
-    await runLog.append({
-      run_id: deps.runId,
-      task_id: task.id,
-      pathway: task.pathway,
-      status: "failed",
-      dry_run: dryRun,
-      claim: "released",
-      error: message,
-      failure_count: failureCount,
-      timings: {
-        startedAt,
-        endedAt: now(),
-        contextMs,
-        modelMs,
-        applyMs,
-        wallMs: clockMs() - startedMs,
-      },
-    });
-    releaseIndexTask(store, task.id);
-    throw error;
-  }
-}
+    return passResult;
+  }).pipe(
+    // A failed pass records the failure, logs it and releases its claim, then fails with its own error
+    // (a failed step of that cleanup replaces it, as a throw in the catch block did).
+    Effect.catchCause((cause) => Effect.gen(function* () {
+      const message = errorMessage(reason(cause));
+      const failureCount = dryRun
+        ? retryPayloadState(task.payload).failureCount
+        : yield* fromSync(() => persistTaskFailure(store, task, message));
+      yield* fromPromise(() => runLog.append({
+        run_id: deps.runId,
+        task_id: task.id,
+        pathway: task.pathway,
+        status: "failed",
+        dry_run: dryRun,
+        claim: "released",
+        error: message,
+        failure_count: failureCount,
+        timings: {
+          startedAt,
+          endedAt: now(),
+          contextMs,
+          modelMs,
+          applyMs,
+          wallMs: clockMs() - startedMs,
+        },
+      }));
+      yield* fromSync(() => releaseIndexTask(store, task.id));
+      return yield* Effect.failCause(cause);
+    })),
+  );
+});
 
+// ClaimResult stays a TypeScript type: it uses the imported type LibrarianTaskRow.
 interface ClaimResult {
   task: LibrarianTaskRow;
   split?: {
@@ -933,7 +988,7 @@ function finishTaskSplit(
   childPayloads: string[],
   doneAt: string,
   dryRun: boolean,
-): ClaimResult["split"] {
+): NonNullable<ClaimResult["split"]> {
   const width = String(childPayloads.length).length;
   const childIds = childPayloads.map((_, index) =>
     `${task.id}/${String(index + 1).padStart(width, "0")}`);
@@ -1066,7 +1121,7 @@ function splitAfterFailures(
   task: LibrarianTaskRow,
   doneAt: string,
   dryRun: boolean,
-): ClaimResult["split"] | null {
+): NonNullable<ClaimResult["split"]> | null {
   const state = retryPayloadState(task.payload);
   if (state.failureCount < 2) return null;
   let halves: unknown[] | null = null;
@@ -1098,7 +1153,6 @@ function splitAfterFailures(
     split_total: halves.length,
   }));
   const split = finishTaskSplit(store, task, childPayloads, doneAt, dryRun);
-  if (split === undefined) throw new Error("failed to split librarian task after failures");
   return {
     ...split,
     reason: "split_after_failures",
@@ -1111,7 +1165,7 @@ function splitOversizedTask(
   task: LibrarianTaskRow,
   doneAt: string,
   dryRun: boolean,
-): ClaimResult["split"] | null {
+): NonNullable<ClaimResult["split"]> | null {
   if (task.pathway === "archival_ingest") {
     const slice = parseSlicePayload(JSON.stringify(retryPayloadState(task.payload).taskPayload));
     if (slice === null) return null;
@@ -1161,8 +1215,8 @@ function splitOversizedTask(
 export function claimNextLibrarianTask(
   store: KnowledgeStoreHandle,
   options: {
-    pathway?: LibrarianPathway;
-    taskId?: string;
+    pathway?: LibrarianPathway | undefined;
+    taskId?: string | undefined;
     exclude?: ReadonlySet<string>;
     dryRun?: boolean;
     now?: () => string;
@@ -1203,37 +1257,43 @@ export function claimNextLibrarianTask(
   }
 }
 
-function validateRunOptions(options: LibrarianRunOptions): void {
-  if (options.runId.trim().length === 0) throw new Error("runId is required");
+const validateRunOptions = (options: LibrarianRunOptions): Effect.Effect<void, LibrarianOptionsError> => Effect.gen(function* () {
+  if (options.runId.trim().length === 0) return yield* optionsError("runId is required");
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
-    throw new Error("concurrency must be a positive integer");
+    return yield* optionsError("concurrency must be a positive integer");
   }
   if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 0)) {
-    throw new Error("limit must be a non-negative integer");
+    return yield* optionsError("limit must be a non-negative integer");
   }
   if (options.pathway !== undefined && !LIBRARIAN_PATHWAYS.includes(options.pathway)) {
-    throw new Error(`unknown pathway: ${String(options.pathway)}`);
+    return yield* optionsError(`unknown pathway: ${String(options.pathway)}`);
   }
-}
+});
 
 function durationSummary(values: number[]): LibrarianDurationSummary {
-  if (values.length === 0) return { min: 0, max: 0, mean: 0, p50: 0 };
   const sorted = [...values].sort((a, b) => a - b);
   const total = sorted.reduce((sum, value) => sum + value, 0);
   return {
-    min: sorted[0]!,
-    max: sorted.at(-1)!,
-    mean: total / sorted.length,
-    p50: sorted[Math.floor((sorted.length - 1) / 2)]!,
+    min: sorted[0] ?? 0,
+    max: sorted.at(-1) ?? 0,
+    mean: sorted.length === 0 ? 0 : total / sorted.length,
+    p50: sorted[Math.floor((sorted.length - 1) / 2)] ?? 0,
   };
 }
 
-export async function runLibrarianConsumer(
+export function runLibrarianConsumer(
   store: KnowledgeStoreHandle,
   options: LibrarianRunOptions,
 ): Promise<LibrarianSummary> {
-  validateRunOptions(options);
+  return runPromise(runLibrarianConsumerEffect(store, options));
+}
+
+export const runLibrarianConsumerEffect = (
+  store: KnowledgeStoreHandle,
+  options: LibrarianRunOptions,
+): Effect.Effect<LibrarianSummary, LibrarianOptionsError | Rejected> => Effect.gen(function* () {
+  yield* validateRunOptions(options);
   const clockMs = options.clockMs ?? Date.now;
   const now = options.now ?? (() => new Date().toISOString());
   const startedMs = clockMs();
@@ -1278,7 +1338,7 @@ export async function runLibrarianConsumer(
   let followUpsEnqueued = 0;
   const passDurations: number[] = [];
 
-  const claim = async (): Promise<LibrarianTaskRow | undefined> => {
+  const claim: Effect.Effect<LibrarianTaskRow | undefined, Rejected> = Effect.gen(function* () {
     for (;;) {
       if (aborted || stopped) return undefined;
       if (options.limit !== undefined && claimedPasses >= options.limit) return undefined;
@@ -1294,13 +1354,13 @@ export async function runLibrarianConsumer(
         paused = true;
         return undefined;
       }
-      const claimed = claimNextLibrarianTask(store, {
+      const claimed = yield* fromSync(() => claimNextLibrarianTask(store, {
         pathway: options.pathway,
         taskId: options.taskId,
         exclude: seen,
         dryRun,
         now,
-      });
+      }));
       if (claimed === undefined) {
         if (options.taskId !== undefined
           && !seen.has(options.taskId)
@@ -1308,7 +1368,7 @@ export async function runLibrarianConsumer(
           && !selectorNotePrinted
           && !options.quiet) {
           selectorNotePrinted = true;
-          console.error(`kg2-librarian: task ${options.taskId} is not queued (missing, claimed, or done)`);
+          yield* Console.error(`kg2-librarian: task ${options.taskId} is not queued (missing, claimed, or done)`);
         }
         return undefined;
       }
@@ -1329,26 +1389,28 @@ export async function runLibrarianConsumer(
           last_error: claimed.abandoned.lastError,
           warning: claimed.abandoned.warning,
         };
-        await mkdir(resolve(artifactPath, ".."), { recursive: true });
-        await writeFile(artifactPath, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
-        await runLog.append({
+        yield* fromPromise(() => mkdir(resolve(artifactPath, ".."), { recursive: true }));
+        yield* fromPromise(() => writeFile(artifactPath, `${JSON.stringify(artifact, null, 2)}\n`, "utf8"));
+        const abandoned = claimed.abandoned;
+        yield* fromPromise(() => runLog.append({
           run_id: options.runId,
           task_id: claimed.task.id,
           pathway: claimed.task.pathway,
           status: "abandoned",
           dry_run: dryRun,
           claim: dryRun ? "released" : "completed",
-          failure_count: claimed.abandoned.failureCount,
-          last_error: claimed.abandoned.lastError,
-          warning: claimed.abandoned.warning,
+          failure_count: abandoned.failureCount,
+          last_error: abandoned.lastError,
+          warning: abandoned.warning,
           artifact_path: artifactPath,
-        });
+        }));
         continue;
       }
       if (claimed.split !== undefined) {
         tasksSplit += 1;
         if (claimed.split.enqueued) childrenEnqueued += claimed.split.children.length;
-        const childCounts = claimed.split.childPayloads.map((payload) => {
+        const split = claimed.split;
+        const childCounts = yield* fromSync(() => split.childPayloads.map((payload) => {
           const parsed: unknown = JSON.parse(payload);
           if (!record(parsed)) return 0;
           if (Array.isArray(parsed.task_payload)) return parsed.task_payload.length;
@@ -1356,45 +1418,45 @@ export async function runLibrarianConsumer(
           if (parsed.source === "discord" && typeof parsed.count === "number") return parsed.count;
           if (parsed.source === "wiki" && Array.isArray(parsed.pages)) return parsed.pages.length;
           return 0;
-        });
-        await runLog.append({
+        }));
+        const task = claimed.task;
+        yield* fromPromise(() => runLog.append({
           run_id: options.runId,
-          task_id: claimed.task.id,
-          pathway: claimed.task.pathway,
+          task_id: task.id,
+          pathway: task.pathway,
           status: "split",
           dry_run: dryRun,
-          claim: claimed.split.enqueued ? "completed" : "released",
-          note: claimed.split.reason === "split_after_failures"
+          claim: split.enqueued ? "completed" : "released",
+          note: split.reason === "split_after_failures"
             ? "split_after_failures"
-            : claimed.task.pathway === "pr_imported"
-            ? claimed.split.enqueued
-              ? `oversized imported PR task split into ${claimed.split.children.length} child tasks; parent completed without a model pass`
-              : `dry run: oversized imported PR task would split into ${claimed.split.children.length} child tasks; nothing enqueued, parent released`
-            : claimed.task.pathway === "drift_recheck"
-              ? claimed.split.enqueued
-                ? `oversized batched drift task split into ${claimed.split.children.length} child tasks; parent completed without a model pass`
-                : `dry run: oversized batched drift task would split into ${claimed.split.children.length} child tasks; nothing enqueued, parent released`
-            : claimed.split.enqueued
-              ? `oversized archival slice re-chunked into ${claimed.split.children.length} child tasks; parent completed without a model pass`
-              : `dry run: oversized archival slice would be re-chunked into ${claimed.split.children.length} child tasks; nothing enqueued, parent released`,
-          children: claimed.split.children,
+            : task.pathway === "pr_imported"
+            ? split.enqueued
+              ? `oversized imported PR task split into ${split.children.length} child tasks; parent completed without a model pass`
+              : `dry run: oversized imported PR task would split into ${split.children.length} child tasks; nothing enqueued, parent released`
+            : task.pathway === "drift_recheck"
+              ? split.enqueued
+                ? `oversized batched drift task split into ${split.children.length} child tasks; parent completed without a model pass`
+                : `dry run: oversized batched drift task would split into ${split.children.length} child tasks; nothing enqueued, parent released`
+            : split.enqueued
+              ? `oversized archival slice re-chunked into ${split.children.length} child tasks; parent completed without a model pass`
+              : `dry run: oversized archival slice would be re-chunked into ${split.children.length} child tasks; nothing enqueued, parent released`,
+          children: split.children,
           child_counts: childCounts,
-        });
+        }));
         continue;
       }
       claimedPasses += 1;
       return claimed.task;
     }
-  };
+  });
 
-  const lane = async (): Promise<void> => {
+  const lane: Effect.Effect<void, Rejected> = Effect.gen(function* () {
     for (;;) {
-      const task = await claim();
+      const task = yield* claim;
       if (task === undefined) return;
       const passStarted = clockMs();
       passesRun += 1;
-      try {
-        const result = await runLibrarianPass(store, task, {
+      const pass = yield* Effect.exit(runLibrarianPassEffect(store, task, {
           runId: options.runId,
           globals: options.globals,
           sharedWriteGate,
@@ -1407,7 +1469,9 @@ export async function runLibrarianConsumer(
           runLog,
           now: options.now,
           clockMs: options.clockMs,
-        });
+        }));
+      if (Exit.isSuccess(pass)) {
+        const result = pass.value;
         consecutiveFailures = 0;
         const counts = result.applyReport.counts;
         passesApplied += 1;
@@ -1417,18 +1481,17 @@ export async function runLibrarianConsumer(
         driftGates[result.driftGate] += 1;
         validationGates[result.validationGate] += 1;
         followUpsEnqueued += result.followUpsEnqueued.length;
-      } catch {
+      } else {
         passesFailed += 1;
         failedTaskIds.push(task.id);
         consecutiveFailures += 1;
         if (consecutiveFailures > MAX_CONSECUTIVE_FAILURES) aborted = true;
-      } finally {
-        passDurations.push(clockMs() - passStarted);
       }
+      passDurations.push(clockMs() - passStarted);
     }
-  };
+  });
 
-  await Promise.all(Array.from({ length: concurrency }, () => lane()));
+  yield* Effect.all(Array.from({ length: concurrency }, () => lane), { concurrency: "unbounded", discard: true });
   const summary: LibrarianSummary = {
     runId: options.runId,
     dryRun,
@@ -1446,13 +1509,13 @@ export async function runLibrarianConsumer(
     driftGates,
     validationGates,
     followUpsEnqueued,
-    tasksRemaining: countQueuedTasks(store, options.pathway),
+    tasksRemaining: yield* fromSync(() => countQueuedTasks(store, options.pathway)),
     aborted,
     stopped,
     paused,
     wallMs: clockMs() - startedMs,
     perPassMs: durationSummary(passDurations),
   };
-  if (!options.quiet) console.log(JSON.stringify(summary));
+  if (!options.quiet) yield* Console.log(JSON.stringify(summary));
   return summary;
-}
+});

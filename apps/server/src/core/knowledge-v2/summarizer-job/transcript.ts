@@ -1,4 +1,6 @@
 import { readFile as defaultReadFile } from "node:fs/promises";
+import { Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run";
 
 const DEFAULT_MAX_BYTES = 400_000;
 const TOOL_RESULT_TEXT_LIMIT = 300;
@@ -6,26 +8,29 @@ const USER_TEXT_LIMIT = 2_000;
 const CUSTOM_MESSAGE_LIMIT = 2_000;
 const UNPARSEABLE_LINE_LIMIT = 500;
 
-export interface TranscriptCondenseOptions {
-  maxBytes?: number;
-  toolResultTextLimit?: number;
-  userTextLimit?: number;
-  customMessageLimit?: number;
-  unparseableLineLimit?: number;
-}
+export const TranscriptCondenseOptions = Schema.Struct({
+  maxBytes: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  toolResultTextLimit: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  userTextLimit: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  customMessageLimit: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  unparseableLineLimit: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type TranscriptCondenseOptions = typeof TranscriptCondenseOptions.Type
 
-export interface TranscriptPacketRow {
-  kind: string;
-  session_id: string;
-  path: string | null;
-  exists: boolean;
-}
+export const TranscriptPacketRow = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  session_id: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  exists: Schema.mutableKey(Schema.Boolean)
+})
+export type TranscriptPacketRow = typeof TranscriptPacketRow.Type
 
 type ReadTranscriptFile = (path: string, encoding: "utf8") => Promise<string>;
 
-interface CondensedLine {
-  text: string;
-}
+const CondensedLine = Schema.Struct({
+  text: Schema.mutableKey(Schema.String)
+})
+type CondensedLine = typeof CondensedLine.Type
 
 function byteLength(value: string): number {
   return Buffer.byteLength(value, "utf8");
@@ -140,20 +145,21 @@ function elideTranscriptToBudget(content: string, maxBytes: number): string {
   if (lines.length < 3) return content;
 
   const sideBudget = Math.floor(maxBytes * 0.45);
+  const lineBytes = (index: number): number => byteLength(lines[index]?.text ?? "");
   let headCount = 1;
-  let headBytes = byteLength(lines[0].text) + 1;
+  let headBytes = lineBytes(0) + 1;
   while (headCount < lines.length - 1) {
-    const nextBytes = byteLength(lines[headCount].text) + 1;
+    const nextBytes = lineBytes(headCount) + 1;
     if (headBytes + nextBytes > sideBudget) break;
     headBytes += nextBytes;
     headCount += 1;
   }
 
   let tailCount = 1;
-  let tailBytes = byteLength(lines.at(-1)!.text) + (trailingNewline ? 1 : 0);
+  let tailBytes = lineBytes(lines.length - 1) + (trailingNewline ? 1 : 0);
   while (tailCount < lines.length - headCount) {
     const nextIndex = lines.length - tailCount - 1;
-    const nextBytes = byteLength(lines[nextIndex].text) + 1;
+    const nextBytes = lineBytes(nextIndex) + 1;
     if (tailBytes + nextBytes > sideBudget) break;
     tailBytes += nextBytes;
     tailCount += 1;
@@ -181,30 +187,37 @@ function distributeBudgets(sizes: number[], maxBytes: number): number[] {
     .sort((left, right) => right.fraction - left.fraction || left.index - right.index);
   for (const item of order) {
     if (remaining <= 0) break;
-    budgets[item.index] += 1;
+    budgets[item.index] = (budgets[item.index] ?? 0) + 1;
     remaining -= 1;
   }
   return budgets;
 }
 
-export async function buildTranscriptPacket<T extends TranscriptPacketRow>(
+export function buildTranscriptPacket<T extends TranscriptPacketRow>(
   transcripts: readonly T[],
   readFileOrOptions: ReadTranscriptFile | TranscriptCondenseOptions = defaultReadFile,
   options: TranscriptCondenseOptions = {},
 ): Promise<Array<T & { content: string | null }>> {
-  const readFile = typeof readFileOrOptions === "function" ? readFileOrOptions : defaultReadFile;
-  const resolvedOptions = typeof readFileOrOptions === "function" ? options : readFileOrOptions;
-  const contents = await Promise.all(transcripts.map(async (row) => {
-    if (!row.exists || !row.path) return null;
-    const raw = await readFile(row.path, "utf8");
-    return condenseLines(raw, resolvedOptions);
-  }));
-  const sizes = contents.map((content) => content === null ? 0 : byteLength(content));
-  const budgets = distributeBudgets(sizes, resolvedOptions.maxBytes ?? DEFAULT_MAX_BYTES);
-  return transcripts.map((row, index) => ({
-    ...row,
-    content: contents[index] === null
-      ? null
-      : elideTranscriptToBudget(contents[index], budgets[index]),
-  }));
+  return runPromise(buildTranscriptPacketEffect(transcripts, readFileOrOptions, options));
 }
+
+export const buildTranscriptPacketEffect = <T extends TranscriptPacketRow>(
+  transcripts: readonly T[],
+  readFileOrOptions: ReadTranscriptFile | TranscriptCondenseOptions = defaultReadFile,
+  options: TranscriptCondenseOptions = {},
+): Effect.Effect<Array<T & { content: string | null }>, Rejected> =>
+  Effect.gen(function* () {
+    const readFile = typeof readFileOrOptions === "function" ? readFileOrOptions : defaultReadFile;
+    const resolvedOptions = typeof readFileOrOptions === "function" ? options : readFileOrOptions;
+    const contents = yield* Effect.forEach(transcripts, (row) => {
+      const path = row.path;
+      if (!row.exists || !path) return Effect.succeed(null);
+      return fromPromise(() => readFile(path, "utf8")).pipe(Effect.map((raw) => condenseLines(raw, resolvedOptions)));
+    }, { concurrency: "unbounded" });
+    const sizes = contents.map((content) => content === null ? 0 : byteLength(content));
+    const budgets = distributeBudgets(sizes, resolvedOptions.maxBytes ?? DEFAULT_MAX_BYTES);
+    return transcripts.map((row, index) => {
+      const content = contents[index] ?? null;
+      return { ...row, content: content === null ? null : elideTranscriptToBudget(content, budgets[index] ?? 0) };
+    });
+  });

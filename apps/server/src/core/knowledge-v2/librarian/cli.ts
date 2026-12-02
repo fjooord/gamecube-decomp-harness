@@ -1,31 +1,42 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
-import { gameKnowledgeRoot } from "@server/core/knowledge/paths.js";
+import { gameKnowledgeRootEffect } from "@server/core/knowledge/paths.js";
+import { fromSync, runPromise, runSync } from "@server/core/shared/run";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { resolveKnowledgeCheckout } from "../checkout.js";
 import { openKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
 import {
   LIBRARIAN_PATHWAYS,
   librarianRunDirectory,
   librarianStopFile,
-  runLibrarianConsumer,
+  runLibrarianConsumerEffect,
 } from "./consumer.js";
 import type { LibrarianPathway } from "./context.js";
+import { underTestRunner } from "../summarizer-job/under-test-runner.js";
+import { Console, Data, Effect, Schema } from "effect"
 
+/** A kg2-librarian argument is invalid, or the run would touch the default knowledge root under a test runner. */
+export class LibrarianCliError extends Data.TaggedError("LibrarianCliError")<{ readonly message: string }> {}
+
+const cliError = (message: string) => new LibrarianCliError({ message });
+
+// LibrarianCliArgs stays a TypeScript type: it uses the imported type LibrarianPathway.
 export interface LibrarianCliArgs {
   runId: string;
   stop: boolean;
   status: boolean;
   json: boolean;
   dryRun: boolean;
-  limit?: number;
+  limit?: number | undefined;
   concurrency: number;
-  pathway?: LibrarianPathway;
-  taskId?: string;
-  knowledgeRoot?: string;
-  checkoutRoot?: string;
+  pathway?: LibrarianPathway | undefined;
+  taskId?: string | undefined;
+  knowledgeRoot?: string | undefined;
+  checkoutRoot?: string | undefined;
 }
 
+// LibrarianStatus stays a TypeScript type: it uses the imported type LibrarianPathway.
 export interface LibrarianStatus {
   runId: string;
   logPath: string;
@@ -42,6 +53,7 @@ export interface LibrarianStatus {
   indexedEntities: number;
 }
 
+// QueueCountRow stays a TypeScript type: it uses the imported type LibrarianPathway.
 interface QueueCountRow {
   pathway: LibrarianPathway;
   queued: number;
@@ -49,111 +61,110 @@ interface QueueCountRow {
   done: number;
 }
 
-interface SubjectIndexCounts {
-  targets: number;
-  entities: number;
-}
+const SubjectIndexCounts = Schema.Struct({
+  targets: Schema.mutableKey(Schema.Number),
+  entities: Schema.mutableKey(Schema.Number)
+})
+type SubjectIndexCounts = typeof SubjectIndexCounts.Type
 
 export function parseLibrarianArgs(args: Map<string, string | true>): LibrarianCliArgs {
-  const runId = requiredStringArg(args, "--run-id");
-  const pathwayArg = optionalStringArg(args, "--pathway");
-  let pathway: LibrarianPathway | undefined;
-  if (pathwayArg !== undefined) {
-    if (!(LIBRARIAN_PATHWAYS as readonly string[]).includes(pathwayArg)) {
-      throw new Error(`--pathway must be one of: ${LIBRARIAN_PATHWAYS.join(", ")}`);
-    }
-    pathway = pathwayArg as LibrarianPathway;
-  }
-  return {
-    runId,
-    stop: args.get("--stop") === true,
-    status: args.get("--status") === true,
-    json: args.get("--json") === true,
-    dryRun: args.get("--dry-run") === true,
-    limit: optionalNonNegativeIntegerArg(args, "--limit"),
-    concurrency: positiveIntegerArg(args, "--concurrency", 4),
-    pathway,
-    taskId: optionalStringArg(args, "--task"),
-    knowledgeRoot: optionalStringArg(args, "--knowledge-root"),
-    checkoutRoot: optionalStringArg(args, "--checkout-root"),
-  };
+  return runSync(parseLibrarianArgsEffect(args));
 }
 
-export async function kg2Librarian(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const parsed = parseLibrarianArgs(args);
+export const parseLibrarianArgsEffect = (args: Map<string, string | true>): Effect.Effect<LibrarianCliArgs, LibrarianCliError> =>
+  Effect.gen(function* () {
+    const runId = yield* requiredStringArg(args, "--run-id");
+    const pathwayArg = yield* optionalStringArg(args, "--pathway");
+    let pathway: LibrarianPathway | undefined;
+    if (pathwayArg !== undefined) {
+      if (!(LIBRARIAN_PATHWAYS as readonly string[]).includes(pathwayArg)) {
+        return yield* cliError(`--pathway must be one of: ${LIBRARIAN_PATHWAYS.join(", ")}`);
+      }
+      pathway = pathwayArg as LibrarianPathway;
+    }
+    return {
+      runId,
+      stop: args.get("--stop") === true,
+      status: args.get("--status") === true,
+      json: args.get("--json") === true,
+      dryRun: args.get("--dry-run") === true,
+      limit: yield* optionalNonNegativeIntegerArg(args, "--limit"),
+      concurrency: yield* positiveIntegerArg(args, "--concurrency", 4),
+      pathway,
+      taskId: yield* optionalStringArg(args, "--task"),
+      knowledgeRoot: yield* optionalStringArg(args, "--knowledge-root"),
+      checkoutRoot: yield* optionalStringArg(args, "--checkout-root"),
+    };
+  });
+
+export function kg2Librarian(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(kg2LibrarianEffect(globals, args));
+}
+
+export const kg2LibrarianEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.gen(function* () {
+  const parsed = yield* parseLibrarianArgsEffect(args);
   const stopFile = librarianStopFile(globals.stateDir, parsed.runId);
 
   if (parsed.stop) {
-    mkdirSync(dirname(stopFile), { recursive: true });
-    closeSync(openSync(stopFile, "a"));
-    console.log(`Stop requested for kg2-librarian run ${parsed.runId}: ${stopFile}`);
+    yield* fromSync(() => {
+      mkdirSync(dirname(stopFile), { recursive: true });
+      closeSync(openSync(stopFile, "a"));
+    });
+    yield* Console.log(`Stop requested for kg2-librarian run ${parsed.runId}: ${stopFile}`);
     return;
   }
 
-  if (
-    !parsed.status
-    && parsed.knowledgeRoot === undefined
-    && (
-      process.env.NODE_ENV === "test"
-      || process.env.BUN_TEST !== undefined
-      || (typeof Bun !== "undefined" && Bun.env.NODE_ENV === "test")
-    )
-  ) {
-    throw new Error("kg2-librarian refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>");
+  if (!parsed.status && parsed.knowledgeRoot === undefined && (yield* underTestRunner)) {
+    return yield* cliError("kg2-librarian refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>");
   }
 
   const gameId = globals.game?.gameId ?? globals.gameId ?? "melee";
   const knowledgeRoot = parsed.knowledgeRoot === undefined
-    ? gameKnowledgeRoot(gameId)
+    ? yield* gameKnowledgeRootEffect(gameId)
     : resolve(parsed.knowledgeRoot);
-  const open = (): KnowledgeStore => parsed.knowledgeRoot === undefined
+  const open = fromSync((): KnowledgeStore => parsed.knowledgeRoot === undefined
     ? openKnowledgeStore({ gameId })
-    : openKnowledgeStore({ knowledgeRoot });
+    : openKnowledgeStore({ knowledgeRoot }));
 
   if (parsed.status) {
-    const store = open();
-    try {
-      const status = readStatus(store, globals.stateDir, parsed.runId);
-      if (parsed.json) console.log(JSON.stringify(status));
-      else printStatus(status);
-    } finally {
-      store.close();
-    }
+    const store = yield* open;
+    yield* Effect.gen(function* () {
+      const status = yield* fromSync(() => readStatus(store, globals.stateDir, parsed.runId));
+      if (parsed.json) yield* Console.log(JSON.stringify(status));
+      else yield* printStatus(status);
+    }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
     return;
   }
 
-  const checkout = resolveKnowledgeCheckout({
+  const explicitCheckoutRoot = parsed.checkoutRoot;
+  const checkout = yield* fromSync(() => resolveKnowledgeCheckout({
     gameId,
     stateDir: globals.stateDir,
-    explicitCheckoutRoot: parsed.checkoutRoot,
-  });
-  console.log(`[kg2-librarian] checkout ${checkout.checkoutRoot} @ ${checkout.headRevision} (${checkout.source})`);
+    ...(explicitCheckoutRoot === undefined ? {} : { explicitCheckoutRoot }),
+  }));
+  yield* Console.log(`[kg2-librarian] checkout ${checkout.checkoutRoot} @ ${checkout.headRevision} (${checkout.source})`);
 
-  let store: KnowledgeStore | undefined;
-  const previousKnowledgeRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  try {
-    store = open();
-    if (parsed.knowledgeRoot !== undefined) process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
-    await runLibrarianConsumer(store, {
-      runId: parsed.runId,
-      limit: parsed.limit,
-      concurrency: parsed.concurrency,
-      pathway: parsed.pathway,
-      taskId: parsed.taskId,
-      dryRun: parsed.dryRun,
-      stopFile,
-      globals,
-      checkoutRoot: checkout.checkoutRoot,
-      prsRoot: resolve(knowledgeRoot, "sources/code_context/past_prs/data/prs"),
-    });
-  } finally {
-    if (parsed.knowledgeRoot !== undefined) {
-      if (previousKnowledgeRoot === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previousKnowledgeRoot;
-    }
-    store?.close();
-  }
-}
+  const store = yield* open;
+  // An explicit root is the game knowledge root for the run's tools, restored after it.
+  const restoreKnowledgeRoot = parsed.knowledgeRoot === undefined
+    ? () => {}
+    : applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
+  yield* runLibrarianConsumerEffect(store, {
+    runId: parsed.runId,
+    limit: parsed.limit,
+    concurrency: parsed.concurrency,
+    pathway: parsed.pathway,
+    taskId: parsed.taskId,
+    dryRun: parsed.dryRun,
+    stopFile,
+    globals,
+    checkoutRoot: checkout.checkoutRoot,
+    prsRoot: resolve(knowledgeRoot, "sources/code_context/past_prs/data/prs"),
+  }).pipe(Effect.ensuring(Effect.sync(() => {
+    restoreKnowledgeRoot();
+    store.close();
+  })));
+});
 
 export function readStatus(store: KnowledgeStore, stateDir: string, runId: string): LibrarianStatus {
   const logPath = resolve(librarianRunDirectory(stateDir, runId), "run-log.jsonl");
@@ -240,14 +251,14 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function printStatus(status: LibrarianStatus): void {
+const printStatus = (status: LibrarianStatus): Effect.Effect<void> => {
   const queue = LIBRARIAN_PATHWAYS
     .map((pathway) => {
       const counts = status.queue[pathway];
       return `${pathway} ${counts.queued} queued/${counts.claimed} claimed/${counts.done} done`;
     })
     .join(", ");
-  console.log(
+  return Console.log(
     `kg2-librarian ${status.runId}: ${status.passesCompleted} completed, ${status.passesFailed} failed, `
       + `${status.tasksSplit} split, ${status.indexedTargets} targets indexed, `
       + `${status.indexedEntities} entities indexed, ${status.malformedLogLines} malformed log lines; `
@@ -256,31 +267,31 @@ function printStatus(status: LibrarianStatus): void {
       + `${status.followUpsEnqueued} follow-ups enqueued; `
       + `queue: ${queue}`,
   );
-}
+};
 
-function requiredStringArg(args: Map<string, string | true>, name: string): string {
+const requiredStringArg = (args: Map<string, string | true>, name: string): Effect.Effect<string, LibrarianCliError> => {
   const value = args.get(name);
-  if (typeof value !== "string" || value.trim().length === 0) throw new Error(`${name} requires a value`);
-  return value;
-}
+  if (typeof value !== "string" || value.trim().length === 0) return Effect.fail(cliError(`${name} requires a value`));
+  return Effect.succeed(value);
+};
 
-function optionalStringArg(args: Map<string, string | true>, name: string): string | undefined {
+const optionalStringArg = (args: Map<string, string | true>, name: string): Effect.Effect<string | undefined, LibrarianCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.trim().length === 0) throw new Error(`${name} requires a value`);
-  return value;
-}
+  if (value === undefined) return Effect.succeed(undefined);
+  if (typeof value !== "string" || value.trim().length === 0) return Effect.fail(cliError(`${name} requires a value`));
+  return Effect.succeed(value);
+};
 
-function optionalNonNegativeIntegerArg(args: Map<string, string | true>, name: string): number | undefined {
+const optionalNonNegativeIntegerArg = (args: Map<string, string | true>, name: string): Effect.Effect<number | undefined, LibrarianCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || !/^\d+$/.test(value)) throw new Error(`${name} requires a non-negative integer`);
-  return Number(value);
-}
+  if (value === undefined) return Effect.succeed(undefined);
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return Effect.fail(cliError(`${name} requires a non-negative integer`));
+  return Effect.succeed(Number(value));
+};
 
-function positiveIntegerArg(args: Map<string, string | true>, name: string, fallback: number): number {
+const positiveIntegerArg = (args: Map<string, string | true>, name: string, fallback: number): Effect.Effect<number, LibrarianCliError> => {
   const value = args.get(name);
-  if (value === undefined) return fallback;
-  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) throw new Error(`${name} requires a positive integer`);
-  return Number(value);
-}
+  if (value === undefined) return Effect.succeed(fallback);
+  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) return Effect.fail(cliError(`${name} requires a positive integer`));
+  return Effect.succeed(Number(value));
+};

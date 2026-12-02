@@ -9,7 +9,9 @@ import type { KnowledgeStoreHandle } from "../records/index.js";
 import { advanceWatermark, getWatermark, insertWorkerRun, updateWorkerRunIntegration } from "../records/index.js";
 import type { IntegrationDetail } from "../storage/schema.js";
 import type { AttemptsImportResult, LaneOptions } from "./types.js";
+import { Schema } from "effect"
 
+// AttemptsImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface AttemptsImportOptions extends LaneOptions {
   orchestratorDbPath: string;
   /**
@@ -26,39 +28,41 @@ export interface AttemptsImportOptions extends LaneOptions {
   repoRoot?: string | null;
 }
 
-export interface AttemptSourceWorkerState {
-  id: string;
-  run_id: string | null;
-  epoch_id: string | null;
-  target_claim_id: string | null;
-  worker_id: string | null;
-  target_key: string;
-  lifecycle_status: string;
-  started_at: string;
-  ended_at: string | null;
-  baseline_score: number | null;
-  timeout_summary: string | null;
-  error_summary: string | null;
-}
+export const AttemptSourceWorkerState = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  epoch_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  target_claim_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  worker_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  target_key: Schema.mutableKey(Schema.String),
+  lifecycle_status: Schema.mutableKey(Schema.String),
+  started_at: Schema.mutableKey(Schema.String),
+  ended_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  baseline_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  timeout_summary: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  error_summary: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type AttemptSourceWorkerState = typeof AttemptSourceWorkerState.Type
 
-export interface AttemptSourceCheckpoint {
-  id: string;
-  attempt_index: number;
-  validation_time: string;
-  new_score: number;
-  exact_match: number;
-  metadata_json: string | null;
+export const AttemptSourceCheckpoint = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  attempt_index: Schema.mutableKey(Schema.Number),
+  validation_time: Schema.mutableKey(Schema.String),
+  new_score: Schema.mutableKey(Schema.Number),
+  exact_match: Schema.mutableKey(Schema.Number),
+  metadata_json: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /**
    * 0 = the attempt was rejected (a hard gate, the enforced steering gate, an
    * uncertified `unverified_match` target, ...). Absent only on source stores
    * from before the column existed, whose checkpoints were all accepted.
    */
-  hard_gates_passed?: number | null;
+  hard_gates_passed: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number))),
   /** `regressed` = the epoch confirmation pass reverted this checkpoint's code. */
-  validation_state?: string | null;
+  validation_state: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** The checkpoint's own runner validation artifact (its steering gate result), when recorded. */
-  artifact_path?: string | null;
-}
+  artifact_path: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type AttemptSourceCheckpoint = typeof AttemptSourceCheckpoint.Type
 
 /**
  * The target's active `unverified_match` rows (one per game) at import time:
@@ -66,31 +70,36 @@ export interface AttemptSourceCheckpoint {
  * enforced gate pass against its recorded trusted base, applied by
  * integration) ends that.
  */
-export interface AttemptUnverifiedMatchRow {
-  game_id: string;
-  unit: string;
-  symbol: string;
-  base_rev: string | null;
-}
+export const AttemptUnverifiedMatchRow = Schema.Struct({
+  game_id: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  base_rev: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type AttemptUnverifiedMatchRow = typeof AttemptUnverifiedMatchRow.Type
 
-export interface AttemptSourceCheckpointItem {
-  disposition: string | null;
-  item_status: string | null;
-}
+export const AttemptSourceCheckpointItem = Schema.Struct({
+  disposition: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  item_status: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type AttemptSourceCheckpointItem = typeof AttemptSourceCheckpointItem.Type
 
-export interface AttemptSourceIntegration {
-  id: string;
-  status: string;
-  disposition: string | null;
-  conflict_paths_json: string | null;
-  failure_reasons_json: string | null;
-  created_at: string;
-  updated_at: string;
-  resolved_at: string | null;
-}
+export const AttemptSourceIntegration = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String),
+  disposition: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  conflict_paths_json: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  failure_reasons_json: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  created_at: Schema.mutableKey(Schema.String),
+  updated_at: Schema.mutableKey(Schema.String),
+  resolved_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type AttemptSourceIntegration = typeof AttemptSourceIntegration.Type
 
+// WorkerRunIntegrationDetail stays a TypeScript type: it uses the imported type IntegrationDetail.
 export type WorkerRunIntegrationDetail = IntegrationDetail;
 
+// WorkerRunIntegrationDerivation stays a TypeScript type: it uses WorkerRunIntegrationDetail, which stays a TypeScript type.
 export interface WorkerRunIntegrationDerivation {
   integration: "integrated" | "conflicted" | null;
   detail: WorkerRunIntegrationDetail | null;
@@ -193,7 +202,7 @@ export function loadAttemptMatchHold(
   db: Database,
   targetKey: string,
   game?: UnitKeyGame,
-  options: { repoRoot?: string | null } = {},
+  options: { repoRoot?: string | null | undefined } = {},
 ): AttemptMatchHold | undefined {
   const target = splitTargetKey(targetKey);
   if (!target) return undefined;
@@ -233,7 +242,7 @@ export function loadRestorationCertification(
   db: Database,
   targetKey: string,
   gameId: string | null | undefined,
-  options: { repoRoot?: string | null } = {},
+  options: { repoRoot?: string | null | undefined } = {},
 ): AttemptRestorationCertified {
   const target = splitTargetKey(targetKey);
   if (!target || !gameId) return () => false;
@@ -407,7 +416,7 @@ export function buildAttemptMechanicalRows(
      */
     unverifiedMatches?: readonly AttemptUnverifiedMatchRow[];
     /** `loadAttemptMatchHold` for the target; omitted = no steering hold. A held checkpoint is never the match. */
-    matchHold?: AttemptMatchHold;
+    matchHold?: AttemptMatchHold | undefined;
     /**
      * `loadRestorationCertification` for the target. A restoration's 100 (gated
      * or by the raw-score rule) is the match only once a later gate-pass

@@ -3,28 +3,33 @@ import { join } from "node:path";
 import type { KnowledgeStoreHandle } from "../records/index.js";
 import { insertEntitiesIfMissing, type EntityRowInput } from "../records/index.js";
 import type { EntityExtractResult, LaneOptions } from "./types.js";
+import { Schema } from "effect"
 
+// EntityExtractOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface EntityExtractOptions extends LaneOptions {
   reportPath: string;
   checkoutRoot: string;
 }
 
-interface ParsedStruct {
-  name: string;
-  fields: string[];
-}
+const ParsedStruct = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  fields: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type ParsedStruct = typeof ParsedStruct.Type
 
-interface ReportUnit {
-  name?: string;
-  metadata?: { source_path?: string };
-  functions?: Array<{ name?: string }>;
-}
+const ReportUnit = Schema.Struct({
+  name: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ source_path: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))),
+  functions: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))))
+})
+type ReportUnit = typeof ReportUnit.Type
 
-interface ParsedParameter {
-  name: string;
-  declaredType: string;
-  abiSlot: string;
-}
+const ParsedParameter = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  declaredType: Schema.mutableKey(Schema.String),
+  abiSlot: Schema.mutableKey(Schema.String)
+})
+type ParsedParameter = typeof ParsedParameter.Type
 
 function headerPaths(root: string): string[] {
   const paths: string[] = [];
@@ -107,13 +112,14 @@ function parseParameters(source: string): { parameters: ParsedParameter[]; skipp
     const withoutArrays = declaration.replace(/(?:\s*\[[^\]]*\]\s*)+$/, "").trim();
     const nameMatch = /([A-Za-z_]\w*)$/.exec(withoutArrays);
     const declaredType = nameMatch === null ? "" : withoutArrays.slice(0, nameMatch.index).trim();
-    if (nameMatch === null || !declaredType || /[()]/.test(declaredType)) {
+    const parameterName = nameMatch?.[1];
+    if (parameterName === undefined || !declaredType || /[()]/.test(declaredType)) {
       skipped += 1;
       gpr += 1;
       continue;
     }
 
-    parameters.push({ name: nameMatch[1], declaredType, abiSlot: `r${gpr}` });
+    parameters.push({ name: parameterName, declaredType, abiSlot: `r${gpr}` });
     gpr += 1;
   }
   return { parameters, skipped };
@@ -177,14 +183,15 @@ function parseHeader(source: string): { structs: ParsedStruct[]; skipped: number
       }
       const field = /(?:^|[\s*])([A-Za-z_]\w*)\s*(?:\[\s*\d+\s*\])?$/.exec(line);
       const type = field ? line.slice(0, field.index + 1).trim() : "";
-      if (!field || !type || !/^[A-Za-z_][\w\s*]*$/.test(type)) {
+      const fieldName = field?.[1];
+      if (fieldName === undefined || !type || !/^[A-Za-z_][\w\s*]*$/.test(type)) {
         uncertain = true;
         break;
       }
-      fields.push(field[1]);
+      fields.push(fieldName);
     }
 
-    if (uncertain) skipped += 1;
+    if (uncertain || !name) skipped += 1;
     else structs.push({ name, fields });
 
     startPattern.lastIndex = closing + 1;

@@ -24,7 +24,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { resolveGame } from "../../game-registry/resolver.js";
+import { resolveGameEffect } from "../../game-registry/resolver.js";
 import {
   admitCuratedEntity,
   getLiveFact,
@@ -33,6 +33,14 @@ import {
   type KnowledgeStoreHandle,
 } from "../records/index.js";
 import { openKnowledgeStore } from "../storage/store.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
+import { underTestRunner } from "../summarizer-job/under-test-runner.js";
+
+/** A lessons or rulings file is missing or invalid, or the seed would touch the default knowledge root under a test runner. */
+export class SteeringSeedError extends Data.TaggedError("SteeringSeedError")<{ readonly message: string }> {}
+
+const seedError = (message: string) => new SteeringSeedError({ message });
 
 export const STEERING_LESSONS_RELATIVE_PATH = "knowledge/sources/injectable/steering_lessons/lessons.jsonl";
 export const STEERING_LESSON_LOCATOR_PREFIX = "steering-lesson:";
@@ -43,6 +51,7 @@ export const REVIEW_RULING_LOCATOR_PREFIX = "review-ruling:";
 const OUTCOMES = ["real", "mixed", "loop_confirmed"] as const;
 export type SteeringLessonOutcome = (typeof OUTCOMES)[number];
 
+// SteeringLesson stays a TypeScript type: it uses SteeringLessonOutcome, which stays a TypeScript type.
 export interface SteeringLesson {
   id: string;
   function: string;
@@ -75,10 +84,15 @@ export function parseSteeringLesson(value: unknown): SteeringLesson | string {
 
 /** Read and validate a lessons file; any bad line fails the whole read. */
 export function readSteeringLessons(path: string): SteeringLesson[] {
+  return runSync(readSteeringLessonsEffect(path));
+}
+
+export const readSteeringLessonsEffect = (path: string): Effect.Effect<SteeringLesson[], SteeringSeedError | Rejected> => Effect.gen(function* () {
+  const text = yield* fromSync(() => readFileSync(path, "utf8"));
   const lessons: SteeringLesson[] = [];
   const problems: string[] = [];
   const seen = new Set<string>();
-  readFileSync(path, "utf8").split(/\r?\n/).forEach((line, index) => {
+  text.split(/\r?\n/).forEach((line, index) => {
     if (line.trim() === "") return;
     let parsed: unknown;
     try {
@@ -97,9 +111,9 @@ export function readSteeringLessons(path: string): SteeringLesson[] {
       lessons.push(lesson);
     }
   });
-  if (problems.length > 0) throw new Error(`Invalid steering lessons in ${path}:\n${problems.join("\n")}`);
+  if (problems.length > 0) return yield* seedError(`Invalid steering lessons in ${path}:\n${problems.join("\n")}`);
   return lessons;
-}
+});
 
 /** The searchable lesson text: the steering part is named a probe, the real cause is the fix. */
 export function steeringLessonText(lesson: SteeringLesson): string {
@@ -123,19 +137,22 @@ function citationLocator(lesson: SteeringLesson): string {
   return `pr://sms-pr189-split-${lesson.pr.replace(/[^\w.-]/g, "_")}`;
 }
 
-export type SteeringLessonAction = "admit" | "update" | "unchanged";
+export const SteeringLessonAction = Schema.Literals(["admit", "update", "unchanged"])
+export type SteeringLessonAction = typeof SteeringLessonAction.Type
 
-export interface SteeringLessonSeedRow {
-  id: string;
-  locator: string;
-  action: SteeringLessonAction;
-  linkedTargets: string[];
-}
+export const SteeringLessonSeedRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  locator: Schema.mutableKey(Schema.String),
+  action: Schema.mutableKey(SteeringLessonAction),
+  linkedTargets: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type SteeringLessonSeedRow = typeof SteeringLessonSeedRow.Type
 
-export interface SteeringLessonSeedResult {
-  applied: boolean;
-  rows: SteeringLessonSeedRow[];
-}
+export const SteeringLessonSeedResult = Schema.Struct({
+  applied: Schema.mutableKey(Schema.Boolean),
+  rows: Schema.mutableKey(Schema.mutable(Schema.Array(SteeringLessonSeedRow)))
+})
+export type SteeringLessonSeedResult = typeof SteeringLessonSeedResult.Type
 
 const FACT_RATIONALE = "Curated steering lesson: the steering edits are diagnostic probes that show what codegen the original needs; only the real cause is a fix.";
 
@@ -204,11 +221,13 @@ export function seedSteeringLessons(
   return { applied: options.apply, rows };
 }
 
+// ReviewRulingExample stays a TypeScript type: it mixes an index signature with named keys.
 export interface ReviewRulingExample {
   file?: string;
   [key: string]: unknown;
 }
 
+// ReviewRuling stays a TypeScript type: it uses ReviewRulingExample, which stays a TypeScript type.
 export interface ReviewRuling {
   id: string;
   date: string;
@@ -251,10 +270,15 @@ function prNumbers(pr: string): string[] {
 
 /** Read and validate a rulings file; any bad line fails the whole read. */
 export function readReviewRulings(path: string): ReviewRuling[] {
+  return runSync(readReviewRulingsEffect(path));
+}
+
+export const readReviewRulingsEffect = (path: string): Effect.Effect<ReviewRuling[], SteeringSeedError | Rejected> => Effect.gen(function* () {
+  const text = yield* fromSync(() => readFileSync(path, "utf8"));
   const rulings: ReviewRuling[] = [];
   const problems: string[] = [];
   const seen = new Set<string>();
-  readFileSync(path, "utf8").split(/\r?\n/).forEach((line, index) => {
+  text.split(/\r?\n/).forEach((line, index) => {
     if (line.trim() === "") return;
     let parsed: unknown;
     try {
@@ -273,9 +297,9 @@ export function readReviewRulings(path: string): ReviewRuling[] {
       rulings.push(ruling);
     }
   });
-  if (problems.length > 0) throw new Error(`Invalid review rulings in ${path}:\n${problems.join("\n")}`);
+  if (problems.length > 0) return yield* seedError(`Invalid review rulings in ${path}:\n${problems.join("\n")}`);
   return rulings;
-}
+});
 
 export function reviewRulingLocator(ruling: Pick<ReviewRuling, "id">): string {
   return `${REVIEW_RULING_LOCATOR_PREFIX}${ruling.id}`;
@@ -352,8 +376,8 @@ export function renderSeedReport(gameId: string, lessonsPath: string, result: St
 function args(argv: string[]): Map<string, string | true> {
   const out = new Map<string, string | true>();
   for (let index = 0; index < argv.length; index += 1) {
-    const key = argv[index]!;
-    if (!key.startsWith("--")) continue;
+    const key = argv[index];
+    if (key === undefined || !key.startsWith("--")) continue;
     const next = argv[index + 1];
     if (next !== undefined && !next.startsWith("--")) {
       out.set(key, next);
@@ -371,31 +395,32 @@ const stringArg = (parsed: Map<string, string | true>, key: string): string | un
 };
 
 export function runSeedCli(argv: string[]): string {
+  return runSync(runSeedCliEffect(argv));
+}
+
+export const runSeedCliEffect = (argv: string[]) => Effect.gen(function* () {
   const parsed = args(argv);
   const gameId = stringArg(parsed, "--game") ?? "sms";
   const lessonsArg = stringArg(parsed, "--lessons");
-  const lessonsPath = lessonsArg ? resolve(lessonsArg) : resolve(resolveGame({ gameId }).gameDir, STEERING_LESSONS_RELATIVE_PATH);
-  if (!existsSync(lessonsPath)) throw new Error(`No steering lessons for ${gameId}: ${lessonsPath}`);
+  const lessonsPath = lessonsArg ? resolve(lessonsArg) : resolve((yield* resolveGameEffect({ gameId })).gameDir, STEERING_LESSONS_RELATIVE_PATH);
+  if (!existsSync(lessonsPath)) return yield* seedError(`No steering lessons for ${gameId}: ${lessonsPath}`);
   const knowledgeRoot = stringArg(parsed, "--knowledge-root");
-  const underTest = process.env.NODE_ENV === "test" || process.env.BUN_TEST !== undefined;
-  if (knowledgeRoot === undefined && underTest) {
-    throw new Error("steering-lessons seed refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>");
+  if (knowledgeRoot === undefined && (yield* underTestRunner)) {
+    return yield* seedError("steering-lessons seed refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>");
   }
-  const lessons = readSteeringLessons(lessonsPath);
+  const lessons = yield* readSteeringLessonsEffect(lessonsPath);
   const rulingsArg = stringArg(parsed, "--rulings");
-  const rulingsPath = rulingsArg ? resolve(rulingsArg) : resolve(resolveGame({ gameId }).gameDir, REVIEW_RULINGS_RELATIVE_PATH);
-  if (rulingsArg && !existsSync(rulingsPath)) throw new Error(`No review rulings at ${rulingsPath}`);
-  const rulings = existsSync(rulingsPath) ? readReviewRulings(rulingsPath) : null;
+  const rulingsPath = rulingsArg ? resolve(rulingsArg) : resolve((yield* resolveGameEffect({ gameId })).gameDir, REVIEW_RULINGS_RELATIVE_PATH);
+  if (rulingsArg && !existsSync(rulingsPath)) return yield* seedError(`No review rulings at ${rulingsPath}`);
+  const rulings = existsSync(rulingsPath) ? yield* readReviewRulingsEffect(rulingsPath) : null;
   const apply = parsed.get("--apply") === true;
-  const store = knowledgeRoot === undefined ? openKnowledgeStore({ gameId }) : openKnowledgeStore({ knowledgeRoot: resolve(knowledgeRoot) });
-  try {
+  const store = yield* fromSync(() => knowledgeRoot === undefined ? openKnowledgeStore({ gameId }) : openKnowledgeStore({ knowledgeRoot: resolve(knowledgeRoot) }));
+  return yield* fromSync(() => {
     const reports = [renderSeedReport(gameId, lessonsPath, seedSteeringLessons(store, lessons, { apply }))];
     if (rulings) reports.push(renderSeedReport(gameId, rulingsPath, seedReviewRulings(store, rulings, { apply }), "review rulings"));
     return reports.join("\n");
-  } finally {
-    store.close();
-  }
-}
+  }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
+});
 
 if (import.meta.main) {
   try {

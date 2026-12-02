@@ -5,54 +5,60 @@ import { resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { parser } from "@lezer/cpp";
 import type { SyntaxNode } from "@lezer/common";
-import { gameKnowledgeRoot, knowledgeStorePath } from "../knowledge/paths.js";
+import { gameKnowledgeRootEffect, knowledgeStorePath } from "../knowledge/paths.js";
 import { inferredNameProblem } from "./naming.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { type Config, Effect, Schema } from "effect"
 
-export interface SourceName {
-  symbol: string;
-  stable_key: string;
-  source_path: string;
-  value: string | null;
-  confidence: number | null;
-  fact_id: string | null;
-  updated_at: string | null;
-}
+export const SourceName = Schema.Struct({
+  symbol: Schema.mutableKey(Schema.String),
+  stable_key: Schema.mutableKey(Schema.String),
+  source_path: Schema.mutableKey(Schema.String),
+  value: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  confidence: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  fact_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  updated_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SourceName = typeof SourceName.Type
 
-export interface SourceViewOptions {
-  path: string;
-  source: string;
-  names: readonly SourceName[];
-  startLine?: number;
-  maxLines?: number;
-  maxChars?: number;
-  knowledgeStatus?: string;
-}
+export const SourceViewOptions = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  source: Schema.mutableKey(Schema.String),
+  names: Schema.mutableKey(Schema.Array(SourceName)),
+  startLine: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  maxLines: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  maxChars: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  knowledgeStatus: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SourceViewOptions = typeof SourceViewOptions.Type
 
-export interface SourceViewSymbol {
-  canonical: string;
-  proposed: string | null;
-  confidence: number | null;
-  subject: string | null;
-  fact_id: string | null;
-  fact_updated_at: string | null;
-  status: string;
-}
+export const SourceViewSymbol = Schema.Struct({
+  canonical: Schema.mutableKey(Schema.String),
+  proposed: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  confidence: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  subject: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  fact_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  fact_updated_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  status: Schema.mutableKey(Schema.String)
+})
+export type SourceViewSymbol = typeof SourceViewSymbol.Type
 
-export interface SourceView {
-  status: "ok" | "line_out_of_range" | "line_too_long" | "file_too_large";
-  path: string;
-  source_sha256: string;
-  start_line: number;
-  end_line: number;
-  total_lines: number;
-  next_line: number | null;
-  content: string;
-  substitutions: number;
-  symbols: SourceViewSymbol[];
-  symbols_omitted: number;
-  parse_errors: number;
-  knowledge_status: string;
-}
+export const SourceView = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["ok", "line_out_of_range", "line_too_long", "file_too_large"])),
+  path: Schema.mutableKey(Schema.String),
+  source_sha256: Schema.mutableKey(Schema.String),
+  start_line: Schema.mutableKey(Schema.Number),
+  end_line: Schema.mutableKey(Schema.Number),
+  total_lines: Schema.mutableKey(Schema.Number),
+  next_line: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  content: Schema.mutableKey(Schema.String),
+  substitutions: Schema.mutableKey(Schema.Number),
+  symbols: Schema.mutableKey(Schema.mutable(Schema.Array(SourceViewSymbol))),
+  symbols_omitted: Schema.mutableKey(Schema.Number),
+  parse_errors: Schema.mutableKey(Schema.Number),
+  knowledge_status: Schema.mutableKey(Schema.String)
+})
+export type SourceView = typeof SourceView.Type
 
 export const SOURCE_VIEW_MAX_BYTES = 2_000_000;
 const DEFAULT_CHARS = 32_000;
@@ -98,8 +104,20 @@ function isBinding(node: SyntaxNode): boolean {
 
 /** Query canonical identities too, so missing guesses and duplicate symbols cannot silently resolve. */
 export function loadSourceNames(source: string, gameId = "melee"): { names: SourceName[]; status: string } {
-  const path = knowledgeStorePath(gameKnowledgeRoot(gameId));
+  return runSync(loadSourceNamesEffect(source, gameId));
+}
+
+export const loadSourceNamesEffect = (
+  source: string,
+  gameId = "melee",
+): Effect.Effect<{ names: SourceName[]; status: string }, Config.ConfigError | Rejected> => Effect.gen(function* () {
+  const path = knowledgeStorePath(yield* gameKnowledgeRootEffect(gameId));
   if (!existsSync(path)) return { names: [], status: "knowledge_unavailable" };
+  return yield* fromSync(() => readSourceNames(path, source));
+});
+
+// Kept sync: the deferred BEGIN, the batched reads and the close (which ends the read transaction) run as one block.
+function readSourceNames(path: string, source: string): { names: SourceName[]; status: string } {
   const identifiers = [...new Set(source.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [])];
   const db = new Database(path, { readonly: true });
   try {
@@ -148,7 +166,8 @@ export function renderSourceView(options: SourceViewOptions): SourceView {
     }
     if (node.name === "PreprocDirective") {
       const match = /^\s*#\s*(?:define|undef)\s+([A-Za-z_]\w*)/.exec(source.slice(node.from, node.to));
-      if (match) macros.add(match[1]);
+      const macro = match?.[1];
+      if (macro) macros.add(macro);
     }
     if (node.name === "Identifier") identifiers.push(node);
   } });
@@ -194,7 +213,7 @@ export function renderSourceView(options: SourceViewOptions): SourceView {
   const occurrences = new Map<number, Array<{ from: number; to: number; decision: SourceViewSymbol }>>();
   let lineIndex = 0;
   for (const node of identifiers) {
-    while (lineIndex + 1 < lineStarts.length && lineStarts[lineIndex + 1] <= node.from) lineIndex++;
+    while (lineIndex + 1 < lineStarts.length && (lineStarts[lineIndex + 1] ?? Number.POSITIVE_INFINITY) <= node.from) lineIndex++;
     const ancestors = parents(node);
     if (ancestors.some((parent) => parent.name.startsWith("Preproc"))) continue;
     if (ancestors.some((parent) => ["LabeledStatement", "GotoStatement", "ScopedIdentifier", "NamespaceDefinition", "ClassSpecifier", "StructSpecifier", "UnionSpecifier"].includes(parent.name))) continue;
@@ -205,7 +224,8 @@ export function renderSourceView(options: SourceViewOptions): SourceView {
     let decision: SourceViewSymbol = known ?? { canonical, proposed: null, confidence: null, subject: null, fact_id: null, fact_updated_at: null, status: "no_kb_identity" };
     if (errors.some((error) => node.from >= error.from && node.to <= error.to)) decision = { ...decision, status: "parse_uncertain" };
     const list = occurrences.get(lineIndex) ?? [];
-    list.push({ from: node.from - lineStarts[lineIndex], to: node.to - lineStarts[lineIndex], decision });
+    const lineStart = lineStarts[lineIndex] ?? 0;
+    list.push({ from: node.from - lineStart, to: node.to - lineStart, decision });
     occurrences.set(lineIndex, list);
   }
 
@@ -215,7 +235,7 @@ export function renderSourceView(options: SourceViewOptions): SourceView {
   for (let index = start - 1; index < Math.min(lines.length, start - 1 + maxLines); index++) {
     const edits = occurrences.get(index) ?? [];
     const nextSymbols = new Map(seen);
-    let line = lines[index];
+    let line = lines[index] ?? "";
     let substitutions = 0;
     for (const edit of [...edits].reverse()) {
       nextSymbols.set(`${edit.decision.canonical}:${edit.decision.status}`, edit.decision);
@@ -268,12 +288,19 @@ export function formatSourceView(view: SourceView): string {
   ].join("\n");
 }
 
-export function sourceViewForText(path: string, source: string, options: Omit<SourceViewOptions, "path" | "source" | "names"> & { gameId?: string } = {}): SourceView {
-  try {
-    if (Buffer.byteLength(source) > SOURCE_VIEW_MAX_BYTES) return renderSourceView({ ...options, path, source, names: [] });
-    const knowledge = loadSourceNames(source, options.gameId);
-    return renderSourceView({ ...options, path, source, names: knowledge.names, knowledgeStatus: knowledge.status });
-  } catch {
-    return renderSourceView({ ...options, path, source, names: [], knowledgeStatus: "knowledge_unavailable" });
-  }
+export type SourceViewForTextOptions = Omit<SourceViewOptions, "path" | "source" | "names"> & { gameId?: string | undefined };
+
+export function sourceViewForText(path: string, source: string, options: SourceViewForTextOptions = {}): SourceView {
+  return runSync(sourceViewForTextEffect(path, source, options));
 }
+
+/** Renders the view with the game's names; when the names cannot be read, it renders without them. */
+export const sourceViewForTextEffect = (path: string, source: string, options: SourceViewForTextOptions = {}): Effect.Effect<SourceView> => {
+  const { gameId, ...viewOptions } = options;
+  const fallback = () => renderSourceView({ ...viewOptions, path, source, names: [], knowledgeStatus: "knowledge_unavailable" });
+  return Effect.gen(function* () {
+    if (Buffer.byteLength(source) > SOURCE_VIEW_MAX_BYTES) return yield* fromSync(() => renderSourceView({ ...viewOptions, path, source, names: [] }));
+    const knowledge = yield* loadSourceNamesEffect(source, gameId);
+    return yield* fromSync(() => renderSourceView({ ...viewOptions, path, source, names: knowledge.names, knowledgeStatus: knowledge.status }));
+  }).pipe(Effect.catchCause(() => Effect.sync(fallback)));
+};

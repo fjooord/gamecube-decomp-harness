@@ -17,7 +17,10 @@ import {
   type StackTacticFinding,
   type StackTacticRule,
 } from "../stack-policy-filter.js";
+import { fromPromise, fromSync, type Rejected, runPromise, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
+// StackPruneItem stays a TypeScript type: it uses the imported type StackTacticRule.
 export interface StackPruneItem {
   store: string;
   table: string;
@@ -29,6 +32,7 @@ export interface StackPruneItem {
   note?: string;
 }
 
+// StackPruneStoreReport stays a TypeScript type: it uses the generic type `Partial<Record<StackTacticRule, number>>`.
 export interface StackPruneStoreReport {
   store: string;
   path: string;
@@ -43,16 +47,17 @@ export interface StackPruneStoreReport {
   items: StackPruneItem[];
 }
 
-export interface StackPruneOptions {
+export const StackPruneOptions = Schema.Struct({
   /** `games/<id>` root holding `knowledge/` and `runtime/`. */
-  gameRoot: string;
+  gameRoot: Schema.mutableKey(Schema.String),
   /** Override `<gameRoot>/runtime/state`. */
-  stateDir?: string;
+  stateDir: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Skip the ~1 GB raw diff-line archive. */
-  skipDiffLines?: boolean;
+  skipDiffLines: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   /** Keep at most this many items per store in memory (counts stay exact). */
-  maxItemsPerStore?: number;
-}
+  maxItemsPerStore: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type StackPruneOptions = typeof StackPruneOptions.Type
 
 const DEFAULT_MAX_ITEMS = 5_000;
 
@@ -134,11 +139,12 @@ function scanKnowledgeStore(path: string, maxItems: number): StackPruneStoreRepo
   return scan.report;
 }
 
-interface PrIndexRow {
-  number: number;
-  state?: string;
-  mergedAt?: string | null;
-}
+const PrIndexRow = Schema.Struct({
+  number: Schema.mutableKey(Schema.Number),
+  state: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  mergedAt: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+type PrIndexRow = typeof PrIndexRow.Type
 
 function prStates(pastPrsData: string): Map<number, "merged" | "closed" | "open"> {
   const states = new Map<number, "merged" | "closed" | "open">();
@@ -173,6 +179,7 @@ function scanPrTextCorpus(pastPrsData: string, states: Map<number, string>, maxI
   return scan.report;
 }
 
+// Kept async: it reads Bun's file stream with `for await`; scanStackPolicyStoresEffect reaches it through fromPromise.
 async function scanDiffLines(pastPrsData: string, states: Map<number, string>, maxItems: number): Promise<StackPruneStoreReport> {
   const path = resolve(pastPrsData, "aggregate/diff_lines.jsonl");
   const scan = new StoreScan("past_prs added diff lines", path, "raw archive; feeds graph past_prs chunks and corpus stats, not read by agents directly", maxItems);
@@ -298,55 +305,77 @@ function scanIndex(path: string, maxItems: number): StackPruneStoreReport {
   return scan.report;
 }
 
-export async function scanStackPolicyStores(options: StackPruneOptions): Promise<StackPruneStoreReport[]> {
+export function scanStackPolicyStores(options: StackPruneOptions): Promise<StackPruneStoreReport[]> {
+  return runPromise(scanStackPolicyStoresEffect(options));
+}
+
+export const scanStackPolicyStoresEffect = (options: StackPruneOptions): Effect.Effect<StackPruneStoreReport[], Rejected> => Effect.gen(function* () {
   const knowledge = resolve(options.gameRoot, "knowledge");
   const stateDir = options.stateDir ?? resolve(options.gameRoot, "runtime/state");
   const pastPrsData = resolve(knowledge, "sources/code_context/past_prs/data");
   const maxItems = options.maxItemsPerStore ?? DEFAULT_MAX_ITEMS;
-  const states = prStates(pastPrsData);
-  const reports = [
+  const states = yield* fromSync(() => prStates(pastPrsData));
+  const reports = yield* fromSync(() => [
     scanKnowledgeStore(resolve(knowledge, "store/knowledge.sqlite"), maxItems),
     scanIndex(resolve(knowledge, "indexes/knowledge-index.sqlite"), maxItems),
     scanPrTextCorpus(pastPrsData, states, maxItems),
     scanGraph(resolve(knowledge, "graph/graph.sqlite"), maxItems),
     scanOrchestratorState(resolve(stateDir, "orchestrator.sqlite"), maxItems),
-  ];
-  if (!options.skipDiffLines) reports.push(await scanDiffLines(pastPrsData, states, maxItems));
+  ]);
+  if (!options.skipDiffLines) reports.push(yield* fromPromise(() => scanDiffLines(pastPrsData, states, maxItems)));
   return reports;
-}
+});
 
 /** Stores whose flagged items `apply` marks; derived indexes and the raw diff archive are rebuilt or left alone. */
 const MARKED_STORES = new Set(["knowledge-v2 store", "past_prs text corpus", "legacy knowledge graph", "worker checkpoint notes"]);
 
-export interface StackPruneApplyResult {
-  ledgerPath: string;
-  marked: number;
-  alreadyMarked: number;
-}
+export const StackPruneApplyResult = Schema.Struct({
+  ledgerPath: Schema.mutableKey(Schema.String),
+  marked: Schema.mutableKey(Schema.Number),
+  alreadyMarked: Schema.mutableKey(Schema.Number)
+})
+export type StackPruneApplyResult = typeof StackPruneApplyResult.Type
 
 /** Append a superseded mark per flagged item to the game's quarantine ledger; idempotent. */
 export function applyStackPolicyMarks(gameRoot: string, reports: StackPruneStoreReport[], now = new Date()): StackPruneApplyResult {
-  const ledgerPath = stackPolicyQuarantinePath(resolve(gameRoot, "knowledge/store/knowledge.sqlite"));
+  return runSync(applyStackPolicyMarksEffect(gameRoot, reports, now));
+}
+
+/** The store/table/id keys the ledger already marks. */
+function markedKeys(ledger: string): Set<string> {
   const existing = new Set<string>();
-  if (existsSync(ledgerPath)) {
-    for (const line of readFileSync(ledgerPath, "utf8").split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const row = JSON.parse(line) as { store: string; table: string; id: string };
-        existing.add(`${row.store}\u0000${row.table}\u0000${row.id}`);
-      } catch {
-        // A torn line is ignored; its item is re-marked.
-      }
+  for (const line of ledger.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const row = JSON.parse(line) as { store: string; table: string; id: string };
+      existing.add(`${row.store}\u0000${row.table}\u0000${row.id}`);
+    } catch {
+      // A torn line is ignored; its item is re-marked.
     }
   }
-  mkdirSync(dirname(ledgerPath), { recursive: true });
+  return existing;
+}
+
+/** A store's report kept fewer items than it flagged, so applying would miss marks. */
+export class StackPruneError extends Data.TaggedError("StackPruneError")<{ readonly message: string }> {}
+
+export const applyStackPolicyMarksEffect = (
+  gameRoot: string,
+  reports: StackPruneStoreReport[],
+  now = new Date(),
+): Effect.Effect<StackPruneApplyResult, StackPruneError | Rejected> => Effect.gen(function* () {
+  const ledgerPath = stackPolicyQuarantinePath(resolve(gameRoot, "knowledge/store/knowledge.sqlite"));
+  const existing = existsSync(ledgerPath)
+    ? markedKeys(yield* fromSync(() => readFileSync(ledgerPath, "utf8")))
+    : new Set<string>();
+  yield* fromSync(() => mkdirSync(dirname(ledgerPath), { recursive: true }));
   let marked = 0;
   let alreadyMarked = 0;
   const lines: string[] = [];
   for (const report of reports) {
     if (!MARKED_STORES.has(report.store)) continue;
     if (report.items.length < report.flagged) {
-      throw new Error(`${report.store}: ${report.flagged} flagged but only ${report.items.length} kept; rerun with a larger maxItemsPerStore before applying`);
+      return yield* new StackPruneError({ message: `${report.store}: ${report.flagged} flagged but only ${report.items.length} kept; rerun with a larger maxItemsPerStore before applying` });
     }
     for (const item of report.items) {
       const key = `${item.store}\u0000${item.table}\u0000${item.id}`;
@@ -359,9 +388,10 @@ export function applyStackPolicyMarks(gameRoot: string, reports: StackPruneStore
       marked += 1;
     }
   }
-  if (lines.length > 0) appendFileSync(ledgerPath, `${lines.join("\n")}\n`);
-  return { ledgerPath, marked, alreadyMarked };
-}
+  if (lines.length > 0) yield* fromSync(() => appendFileSync(ledgerPath, `${lines.join("\n")}\n`));
+  const result: StackPruneApplyResult = { ledgerPath, marked, alreadyMarked };
+  return result;
+});
 
 function ruleList(byRule: Partial<Record<StackTacticRule, number>>): string {
   const entries = Object.entries(byRule).sort((a, b) => b[1] - a[1]);

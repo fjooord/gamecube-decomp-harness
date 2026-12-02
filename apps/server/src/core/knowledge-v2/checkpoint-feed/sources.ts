@@ -11,6 +11,8 @@ import { isAdvisoryFinding, normalizeAdvisoryPath } from "@server/core/validatio
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
 import { sha256Hex, type ConfirmedCheckpoint } from "./confirmed-good.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 
 /** The raw note handed to the extraction (§6.8 `ConfirmedCheckpointInput.note`). */
 export const NOTE_CHAR_LIMIT = 12_000;
@@ -21,17 +23,19 @@ export const HUNKS_BYTE_LIMIT = 16 * 1024;
 /** A hunk that does not fit the remaining budget is cut to fit only when at least this much remains. */
 const MIN_PARTIAL_HUNK_BYTES = 1_024;
 
-export interface SourceDigests {
-  note_sha256: string;
+export const SourceDigests = Schema.Struct({
+  note_sha256: Schema.mutableKey(Schema.String),
   /** Canonical JSON of `metadata.agent_note`; null when the note did not parse. */
-  agent_note_sha256: string | null;
-  patch_sha256: string;
-  runner_summary_sha256: string;
-  report_changes_sha256: string;
+  agent_note_sha256: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patch_sha256: Schema.mutableKey(Schema.String),
+  runner_summary_sha256: Schema.mutableKey(Schema.String),
+  report_changes_sha256: Schema.mutableKey(Schema.String),
   /** Canonical JSON of `metadata.llm_review_adjudication`; null when none was recorded. */
-  adjudication_sha256: string | null;
-}
+  adjudication_sha256: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SourceDigests = typeof SourceDigests.Type
 
+// CheckpointSources stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface CheckpointSources {
   noteText: string;
   patchText: string;
@@ -41,6 +45,7 @@ export interface CheckpointSources {
   digests: SourceDigests;
 }
 
+// SourceAssembly stays a TypeScript type: it uses CheckpointSources, which stays a TypeScript type.
 export type SourceAssembly =
   | { status: "ok"; sources: CheckpointSources }
   | { status: "evidence-missing"; missing: string[] }
@@ -71,10 +76,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-interface FileSource {
-  name: "note" | "patch" | "runner_summary" | "report_changes";
-  path: string | null;
-}
+const FileSource = Schema.Struct({
+  name: Schema.mutableKey(Schema.Literals(["note", "patch", "runner_summary", "report_changes"])),
+  path: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type FileSource = typeof FileSource.Type
 
 function fileSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): FileSource[] {
   const at = (path: string | null) => (path ? resolve(repoRoot, path) : null);
@@ -86,24 +92,27 @@ function fileSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): FileSou
   ];
 }
 
+// ReadFiles stays a TypeScript type: it uses `FileSource["name"]`, which has no exact Schema.
 type ReadFiles = { ok: true; bytes: Record<FileSource["name"], Buffer> } | { ok: false; missing: string[] };
 
-async function readFiles(sources: FileSource[]): Promise<ReadFiles> {
+const readFiles = (sources: FileSource[]): Effect.Effect<ReadFiles> => Effect.gen(function* () {
   const missing: string[] = [];
   const bytes: Partial<Record<FileSource["name"], Buffer>> = {};
-  await Promise.all(sources.map(async (source) => {
-    if (!source.path) {
+  yield* Effect.forEach(sources, (source) => {
+    const path = source.path;
+    if (!path) {
       missing.push(source.name);
-      return;
+      return Effect.void;
     }
-    try {
-      bytes[source.name] = await readFile(source.path);
-    } catch {
-      missing.push(source.name);
-    }
-  }));
+    return fromPromise(() => readFile(path)).pipe(
+      Effect.match({
+        onFailure: () => { missing.push(source.name); },
+        onSuccess: (read) => { bytes[source.name] = read; },
+      }),
+    );
+  }, { concurrency: "unbounded", discard: true });
   return missing.length > 0 ? { ok: false, missing: missing.sort() } : { ok: true, bytes: bytes as Record<FileSource["name"], Buffer> };
-}
+});
 
 function digestsOf(bytes: Record<FileSource["name"], Buffer>, metadata: Record<string, unknown>): SourceDigests {
   return {
@@ -146,43 +155,54 @@ export function runnerSummaryAdvisories(summary: unknown): QaScanFinding[] | nul
  * unreadable file is `evidence-missing`; a runner summary that is not JSON or
  * whose QA findings are malformed is `evidence-invalid`.
  */
-export async function assembleSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): Promise<SourceAssembly> {
-  const read = await readFiles(fileSources(checkpoint, repoRoot));
-  if (!read.ok) return { status: "evidence-missing", missing: read.missing };
-  let summary: unknown;
-  try {
-    summary = JSON.parse(read.bytes.runner_summary.toString("utf8"));
-  } catch {
-    return { status: "evidence-invalid", reason: "runner summary is not valid JSON" };
-  }
-  const advisories = runnerSummaryAdvisories(summary);
-  if (advisories === null) return { status: "evidence-invalid", reason: "runner summary QA findings are malformed" };
-  const adjudication = checkpoint.metadata.llm_review_adjudication;
-  return {
-    status: "ok",
-    sources: {
-      noteText: read.bytes.note.toString("utf8"),
-      patchText: read.bytes.patch.toString("utf8"),
-      advisories,
-      adjudication: isRecord(adjudication) ? adjudication : null,
-      digests: digestsOf(read.bytes, checkpoint.metadata),
-    },
-  };
+export function assembleSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): Promise<SourceAssembly> {
+  return runPromise(assembleSourcesEffect(checkpoint, repoRoot));
 }
+
+export const assembleSourcesEffect = (checkpoint: ConfirmedCheckpoint, repoRoot: string): Effect.Effect<SourceAssembly> =>
+  Effect.gen(function* () {
+    const read = yield* readFiles(fileSources(checkpoint, repoRoot));
+    if (!read.ok) return { status: "evidence-missing", missing: read.missing };
+    const bytes = read.bytes;
+    const parsed = yield* fromSync((): unknown => JSON.parse(bytes.runner_summary.toString("utf8"))).pipe(
+      Effect.map((summary) => ({ ok: true as const, summary })),
+      Effect.orElseSucceed(() => ({ ok: false as const })),
+    );
+    if (!parsed.ok) return { status: "evidence-invalid", reason: "runner summary is not valid JSON" };
+    const advisories = runnerSummaryAdvisories(parsed.summary);
+    if (advisories === null) return { status: "evidence-invalid", reason: "runner summary QA findings are malformed" };
+    const adjudication = checkpoint.metadata.llm_review_adjudication;
+    return {
+      status: "ok",
+      sources: {
+        noteText: bytes.note.toString("utf8"),
+        patchText: bytes.patch.toString("utf8"),
+        advisories,
+        adjudication: isRecord(adjudication) ? adjudication : null,
+        digests: digestsOf(bytes, checkpoint.metadata),
+      },
+    };
+  });
 
 /**
  * Digests the same sources again: the files from disk and the note and
  * adjudication from the checkpoint's current metadata. Null when a file can
  * no longer be read.
  */
-export async function currentDigests(
+export function currentDigests(
   checkpoint: ConfirmedCheckpoint,
   currentMetadata: Record<string, unknown>,
   repoRoot: string,
 ): Promise<SourceDigests | null> {
-  const read = await readFiles(fileSources(checkpoint, repoRoot));
-  return read.ok ? digestsOf(read.bytes, currentMetadata) : null;
+  return runPromise(currentDigestsEffect(checkpoint, currentMetadata, repoRoot));
 }
+
+export const currentDigestsEffect = (
+  checkpoint: ConfirmedCheckpoint,
+  currentMetadata: Record<string, unknown>,
+  repoRoot: string,
+): Effect.Effect<SourceDigests | null> =>
+  readFiles(fileSources(checkpoint, repoRoot)).pipe(Effect.map((read) => read.ok ? digestsOf(read.bytes, currentMetadata) : null));
 
 /** Names of the digests that differ; empty when every source is unchanged. */
 export function changedSources(before: SourceDigests, after: SourceDigests): string[] {
@@ -199,10 +219,11 @@ export function boundedNote(text: string): string {
   return `${text.slice(0, NOTE_HEAD_CHARS)}${marker(omitted)}${text.slice(text.length - tailChars)}`;
 }
 
-interface PatchHunk {
-  file: string;
-  lines: string[];
-}
+const PatchHunk = Schema.Struct({
+  file: Schema.mutableKey(Schema.String),
+  lines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type PatchHunk = typeof PatchHunk.Type
 
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
