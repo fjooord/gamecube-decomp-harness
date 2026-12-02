@@ -56,7 +56,7 @@ export function behaviourDecisionName(hunkId: string): string {
 }
 
 /** Deterministic, so a rerun into the same kernel database replays instead of re-paying. */
-export function behaviourRequestId(parts: { parentRunId: string; model: string; hunkId: string; state: BehaviourState; questions: SteeringBehaviourQuestions }): string {
+function behaviourRequestId(parts: { parentRunId: string; model: string; hunkId: string; state: BehaviourState; questions: SteeringBehaviourQuestions }): string {
   const digest = createHash("sha256")
     .update(JSON.stringify({ parent: parts.parentRunId, state: parts.state, questions: parts.questions }))
     .digest("hex")

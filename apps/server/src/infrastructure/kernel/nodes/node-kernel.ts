@@ -28,12 +28,12 @@ export type WorkerNodeKernel = Pick<KernelInstance<unknown, NodeCalls>, "call" |
 
 /** Pinned Jev release for decisions (owner D4/O8). */
 export const NODE_DECIDE_MODEL = "typesafe/jev-1.13.0";
-export const NODE_CALL_TIMEOUT_MS = 60_000;
+const NODE_CALL_TIMEOUT_MS = 60_000;
 /** Declared in baml_src/clients.baml. */
 export const NODE_CALL_RETRY_POLICY = "KernelCallRetry";
 
 /** Classifier list prices; codex-lb calls run on a subscription and stay unpriced. */
-export const NODE_MODEL_PRICES: ModelPriceTable = {
+const NODE_MODEL_PRICES: ModelPriceTable = {
   "typesafe/jev-1.13.0": { inputPerMTok: 0.042, outputPerMTok: 0 },
   "typesafe/jev-latest": { inputPerMTok: 0.042, outputPerMTok: 0 },
   "openai/gpt-6-luna": { inputPerMTok: 0.1 },

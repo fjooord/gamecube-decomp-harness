@@ -11,17 +11,17 @@ import { Console, Data, Effect, Schema } from "effect"
 
 const USAGE = "Usage: advisory-shadow-report [--run <id>] [--since <iso>] [--thresholds <file>]";
 /** `p` histogram bin width. */
-export const SHADOW_REPORT_BIN_WIDTH = 0.05;
+const SHADOW_REPORT_BIN_WIDTH = 0.05;
 const BIN_COUNT = Math.round(1 / SHADOW_REPORT_BIN_WIDTH);
 /** The reason `runPostReturnCheck` records when no post-return command is configured (worker-cycle.ts). */
 const POST_RETURN_NOT_CONFIGURED = "no --post-return-check-command configured";
 
-export const ShadowReportFilters = Schema.Struct({
+const ShadowReportFilters = Schema.Struct({
   runId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** ISO timestamp; checkpoints validated at or after it. */
   since: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type ShadowReportFilters = typeof ShadowReportFilters.Type
+type ShadowReportFilters = typeof ShadowReportFilters.Type
 
 /**
  * An alternative threshold pair. With `model` it applies only to decisions
@@ -35,7 +35,7 @@ export const ShadowReportThresholds = Schema.Struct({
 })
 export type ShadowReportThresholds = typeof ShadowReportThresholds.Type
 
-export const ShadowWouldAccept = Schema.Struct({
+const ShadowWouldAccept = Schema.Struct({
   label: Schema.mutableKey(Schema.String),
   /** "recorded": each adjudication's own thresholds (the configuration the lane ran with). */
   source: Schema.mutableKey(Schema.Literals(["recorded", "alternative"])),
@@ -54,7 +54,7 @@ export const ShadowWouldAccept = Schema.Struct({
   /** Not counted: a decision was served by a model these thresholds were not calibrated for. */
   served_model_mismatch: Schema.mutableKey(Schema.Number)
 })
-export type ShadowWouldAccept = typeof ShadowWouldAccept.Type
+type ShadowWouldAccept = typeof ShadowWouldAccept.Type
 
 export const AdvisoryShadowReport = Schema.Struct({
   schema: Schema.mutableKey(Schema.Literal("advisory_shadow_report_v1")),
@@ -270,7 +270,7 @@ function wouldAcceptFor(
 }
 
 /** Builds the report from an open orchestrator database. Read-only: SELECTs only. */
-export function buildAdvisoryShadowReport(
+function buildAdvisoryShadowReport(
   db: Database,
   filters: ShadowReportFilters = {},
   alternatives: ShadowReportThresholds[] = [],
@@ -405,7 +405,7 @@ export function parseShadowReportThresholds(raw: unknown, source = "--thresholds
   return runSync(parseShadowReportThresholdsEffect(raw, source));
 }
 
-export const parseShadowReportThresholdsEffect = (raw: unknown, source = "--thresholds"): Effect.Effect<ShadowReportThresholds[], AdvisoryShadowReportError> => Effect.gen(function* () {
+const parseShadowReportThresholdsEffect = (raw: unknown, source = "--thresholds"): Effect.Effect<ShadowReportThresholds[], AdvisoryShadowReportError> => Effect.gen(function* () {
   if (Array.isArray(raw)) {
     if (raw.length === 0) return yield* reportError(`${source} lists no thresholds`);
     return yield* Effect.forEach(raw, (entry, index) => thresholdPair(entry, `${source}[${index}]`).pipe(Effect.map((pair) => ({

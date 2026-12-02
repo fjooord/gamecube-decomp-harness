@@ -47,14 +47,14 @@ export interface DashboardKernelWorkflowEventInput {
   causedByEventId?: string | null | undefined;
 }
 
-export const DashboardKernelWorkerTraceInput = Schema.Struct({
+const DashboardKernelWorkerTraceInput = Schema.Struct({
   claimId: Schema.mutableKey(Schema.String),
   epochId: Schema.mutableKey(Schema.String),
   gameId: Schema.mutableKey(Schema.String),
   runId: Schema.mutableKey(Schema.String),
   sessionId: Schema.mutableKey(Schema.String)
 })
-export type DashboardKernelWorkerTraceInput = typeof DashboardKernelWorkerTraceInput.Type
+type DashboardKernelWorkerTraceInput = typeof DashboardKernelWorkerTraceInput.Type
 
 export interface DashboardKernelRuntimeService {
   closeForTests: () => Promise<void>;
@@ -109,12 +109,12 @@ export class KernelTraceCursorPersistenceError extends Data.TaggedError("KernelT
 }> {}
 
 /** A workflow trace event does not match the game events it claims to follow. */
-export class KernelTraceLinkageError extends Data.TaggedError("KernelTraceLinkageError")<{
+class KernelTraceLinkageError extends Data.TaggedError("KernelTraceLinkageError")<{
   readonly message: string;
 }> {}
 
 /** The kernel runtime is required and is not available. */
-export class KernelRuntimeUnavailableError extends Data.TaggedError("KernelRuntimeUnavailableError")<{
+class KernelRuntimeUnavailableError extends Data.TaggedError("KernelRuntimeUnavailableError")<{
   readonly message: string;
 }> {}
 
@@ -209,7 +209,7 @@ const withStateDb = <A, E>(stateDir: string, use: (db: Database) => Effect.Effec
     (store) => fromSync(() => store.db.close()).pipe(Effect.orDie),
   );
 
-export const resolveWorkflowTraceLinkageEffect = (
+const resolveWorkflowTraceLinkageEffect = (
   stateDir: string,
   gameId: string,
   input: DashboardKernelWorkflowEventInput,
@@ -223,7 +223,7 @@ export function resolveWorkflowTraceLinkage(
   return runSync(resolveWorkflowTraceLinkageEffect(stateDir, gameId, input));
 }
 
-export const persistHarnessKernelTraceLinkageEffect = (
+const persistHarnessKernelTraceLinkageEffect = (
   stateDir: string,
   gameId: string,
   harnessId: string,

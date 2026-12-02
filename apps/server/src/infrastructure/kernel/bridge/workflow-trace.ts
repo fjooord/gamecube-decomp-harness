@@ -21,7 +21,7 @@ import { fromPromise, runPromise } from "@server/core/shared/run";
 export const MeleeWorkflowTraceStatus = Schema.Literals(["started", "completed", "failed", "skipped"])
 export type MeleeWorkflowTraceStatus = typeof MeleeWorkflowTraceStatus.Type
 
-export interface MeleeWorkflowTraceRuntime {
+interface MeleeWorkflowTraceRuntime {
   upsertSpawnContainers: MeleeKernelRuntime["upsertSpawnContainers"];
   traceWriter: Pick<MeleeKernelRuntime["traceWriter"], "createAppEvent" | "submit">;
 }

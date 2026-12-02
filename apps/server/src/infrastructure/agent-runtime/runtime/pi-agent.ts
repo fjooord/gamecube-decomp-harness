@@ -14,7 +14,7 @@ import { Data, Effect, Schema } from "effect"
 import { fromPromise, fromSync, runPromise, tryCatch } from "@server/core/shared/run";
 
 /** The Pi SDK has no model or session manager for a run. */
-export class PiAgentError extends Data.TaggedError("PiAgentError")<{
+class PiAgentError extends Data.TaggedError("PiAgentError")<{
   readonly message: string;
 }> {}
 
@@ -52,11 +52,11 @@ export interface PiRunOptions {
   piLifecycleCustomType?: string;
 }
 
-export const PiCustomSessionEntry = Schema.Struct({
+const PiCustomSessionEntry = Schema.Struct({
   customType: Schema.mutableKey(Schema.String),
   data: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
 })
-export type PiCustomSessionEntry = typeof PiCustomSessionEntry.Type
+type PiCustomSessionEntry = typeof PiCustomSessionEntry.Type
 
 export const PiToolRegistration = Schema.Struct({
   customTools: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String) })))),
@@ -67,17 +67,17 @@ export type PiToolRegistration = typeof PiToolRegistration.Type
 export const DEFAULT_PI_PROVIDER = "codex-lb";
 export const DEFAULT_PI_MODEL = "gpt-5.6-sol";
 export const DEFAULT_PI_THINKING_LEVEL = "medium";
-export const DEFAULT_PI_SESSION_DIR_NAME = ".pi-sessions";
+const DEFAULT_PI_SESSION_DIR_NAME = ".pi-sessions";
 
 function packageRoot(): string {
   return fileURLToPath(new URL("../../../../../..", import.meta.url));
 }
 
-export function defaultPiSessionRoot(): string {
+function defaultPiSessionRoot(): string {
   return resolve(packageRoot(), DEFAULT_PI_SESSION_DIR_NAME);
 }
 
-export function defaultPiSessionDir(role: RuntimeAgentRole): string {
+function defaultPiSessionDir(role: RuntimeAgentRole): string {
   return resolve(defaultPiSessionRoot(), role);
 }
 

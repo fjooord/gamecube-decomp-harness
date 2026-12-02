@@ -110,7 +110,7 @@ export interface ActionProjection {
   confirmation_required: boolean;
 }
 
-export const DashboardRunRecoveryPoint = Schema.Struct({
+const DashboardRunRecoveryPoint = Schema.Struct({
   event_id: Schema.mutableKey(Schema.String),
   sequence: Schema.mutableKey(Schema.Number),
   occurred_at: Schema.mutableKey(Schema.String),
@@ -119,9 +119,9 @@ export const DashboardRunRecoveryPoint = Schema.Struct({
   cancelled_operation_ids: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   resulting_status: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type DashboardRunRecoveryPoint = typeof DashboardRunRecoveryPoint.Type
+type DashboardRunRecoveryPoint = typeof DashboardRunRecoveryPoint.Type
 
-export const DashboardProviderCircuit = Schema.Struct({
+const DashboardProviderCircuit = Schema.Struct({
   state: Schema.mutableKey(Schema.Literals(["open", "closed"])),
   status: Schema.mutableKey(Schema.Literals(["waiting_for_provider", "available"])),
   opened_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
@@ -132,10 +132,10 @@ export const DashboardProviderCircuit = Schema.Struct({
   model: Schema.mutableKey(Schema.NullOr(Schema.String)),
   last_probe: Schema.mutableKey(Schema.NullOr(Schema.Struct({ at: Schema.mutableKey(Schema.String), success: Schema.mutableKey(Schema.NullOr(Schema.Boolean)), error: Schema.mutableKey(Schema.NullOr(Schema.String)) })))
 })
-export type DashboardProviderCircuit = typeof DashboardProviderCircuit.Type
+type DashboardProviderCircuit = typeof DashboardProviderCircuit.Type
 
 // DashboardRunSummary stays a TypeScript type: it uses the imported type RunStatus.
-export interface DashboardRunSummary {
+interface DashboardRunSummary {
   workflow_id: string;
   status: RunStatus;
   scheduler_condition: RunSchedulerCondition | null;
@@ -176,7 +176,7 @@ export interface GameRunActionStateOptions {
 }
 
 // DashboardSyncSummary stays a TypeScript type: it uses the imported type SyncStatus.
-export interface DashboardSyncSummary {
+interface DashboardSyncSummary {
   workflow_id: string;
   status: SyncStatus;
   blockers: Blocker[];
@@ -240,22 +240,22 @@ const DashboardKnowledgeJobCounts = Schema.Struct({
 })
 type DashboardKnowledgeJobCounts = typeof DashboardKnowledgeJobCounts.Type
 
-export const DashboardKnowledgeIntakeSummary = Schema.Struct({
+const DashboardKnowledgeIntakeSummary = Schema.Struct({
   fetched_prs: Schema.mutableKey(Schema.Number),
   skipped_prs: Schema.mutableKey(Schema.Number),
   renames_applied: Schema.mutableKey(Schema.Number),
   tasks_enqueued: Schema.mutableKey(Schema.Number),
   lanes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
 })
-export type DashboardKnowledgeIntakeSummary = typeof DashboardKnowledgeIntakeSummary.Type
+type DashboardKnowledgeIntakeSummary = typeof DashboardKnowledgeIntakeSummary.Type
 
-export const DashboardSyncPublication = Schema.Struct({
+const DashboardSyncPublication = Schema.Struct({
   remote_application_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   prior_head: Schema.mutableKey(Schema.String),
   new_head: Schema.mutableKey(Schema.String),
   knowledge_intake: Schema.mutableKey(Schema.NullOr(DashboardKnowledgeIntakeSummary))
 })
-export type DashboardSyncPublication = typeof DashboardSyncPublication.Type
+type DashboardSyncPublication = typeof DashboardSyncPublication.Type
 
 /**
  * Standing repo-sync posture for the harness.  Unlike
@@ -275,7 +275,7 @@ export const DashboardRepoSyncState = Schema.Struct({
 export type DashboardRepoSyncState = typeof DashboardRepoSyncState.Type
 
 // GameSyncActionState stays a TypeScript type: it uses ActionProjection, which stays a TypeScript type.
-export interface GameSyncActionState {
+interface GameSyncActionState {
   availableActions: ActionProjection[];
   sync: DashboardSyncSummary | null;
 }
@@ -368,7 +368,7 @@ function syncKnowledgeIntakeSummary(value: unknown): DashboardKnowledgeIntakeSum
 }
 
 /** runDashboard ran before createDashboardReadModel configured its dependencies. */
-export class DashboardDependenciesMissing extends Data.TaggedError("DashboardDependenciesMissing")<{ readonly message: string }> {}
+class DashboardDependenciesMissing extends Data.TaggedError("DashboardDependenciesMissing")<{ readonly message: string }> {}
 
 const dashboardDeps: Effect.Effect<DashboardReadModelDependencies, DashboardDependenciesMissing> = Effect.suspend(() =>
   readModelDependencies
@@ -1161,7 +1161,7 @@ function syncSummaryProjection(
   };
 }
 
-export function gameSyncActionState(
+function gameSyncActionState(
   store: ReturnType<typeof openState>,
   gameId: string,
   options: Pick<GameRunActionStateOptions, "hasActiveProcess" | "now"> = {},
@@ -1436,7 +1436,7 @@ export function dashboardStableSignature(dashboard: JsonObject): string {
   return JSON.stringify(dashboard, (key, value) => (key === "elapsedMs" || key === "lastWorkerStateAgeMs" ? 0 : value));
 }
 
-export function dashboardTick(dashboard: JsonObject): JsonObject {
+function dashboardTick(dashboard: JsonObject): JsonObject {
   const summary = asObject(dashboard.runSummary);
   return {
     elapsedMs: numberValue(summary.elapsedMs),
@@ -1521,7 +1521,7 @@ function summaryHasValue(summary: JsonObject): boolean {
   return Object.values(summary).some((value) => value !== null && value !== undefined && Number.isFinite(Number(value)));
 }
 
-export function dashboardAuthorityRepoRoot(
+function dashboardAuthorityRepoRoot(
   paths: Pick<DashboardGameContext, "repoRoot" | "usePathOverrides">,
   canonicalState: HarnessState | null,
 ): string {

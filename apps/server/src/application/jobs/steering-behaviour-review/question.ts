@@ -21,8 +21,8 @@ export const STEERING_BEHAVIOUR_QUESTION: Readonly<BoolQuestion> = Object.freeze
   }),
 });
 
-export const BehaviourQualification = Schema.Literals(["exploratory", "enforcement-qualified"])
-export type BehaviourQualification = typeof BehaviourQualification.Type
+const BehaviourQualification = Schema.Literals(["exploratory", "enforcement-qualified"])
+type BehaviourQualification = typeof BehaviourQualification.Type
 
 export const BehaviourThresholds = Schema.Struct({
   /** p(behaviour differs) at or above this: the hunk is "real". */

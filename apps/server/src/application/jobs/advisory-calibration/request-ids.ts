@@ -17,8 +17,8 @@ import type { CalibrationEngine } from "./types.js";
 import { Schema } from "effect"
 
 /** Reasoning passed explicitly on calibration calls, so the digest names what the kernel receives. */
-export const CallReasoning = Schema.Literals(["low", "medium", "high"])
-export type CallReasoning = typeof CallReasoning.Type
+const CallReasoning = Schema.Literals(["low", "medium", "high"])
+type CallReasoning = typeof CallReasoning.Type
 
 /** Sources that configure clients and code generation, not prompts (as the kernel's bamlPromptHash). */
 const NON_PROMPT_SOURCES: ReadonlySet<string> = new Set(["clients.baml", "generators.baml"]);

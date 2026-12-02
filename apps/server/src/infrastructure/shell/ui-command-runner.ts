@@ -22,13 +22,13 @@ export const UiCommandRunnerDeps = Schema.Struct({
 })
 export type UiCommandRunnerDeps = typeof UiCommandRunnerDeps.Type
 
-export function outputTail(textValue: string, maxLength = 2000): string {
+function outputTail(textValue: string, maxLength = 2000): string {
   if (textValue.length <= maxLength) return textValue;
   return `...${textValue.slice(textValue.length - maxLength)}`;
 }
 
 /** A checked git command exited non-zero. */
-export class GitCommandError extends Data.TaggedError("GitCommandError")<{ readonly message: string; readonly result: CliResult }> {}
+class GitCommandError extends Data.TaggedError("GitCommandError")<{ readonly message: string; readonly result: CliResult }> {}
 
 /** Run a child, streaming its output to the UI log, and resolve when it closes. */
 const spawnCli = (command: string[], cwd: string) =>

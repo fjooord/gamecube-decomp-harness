@@ -10,7 +10,7 @@ export interface ValidationApiRouteDeps {
   runReportNow: (body: JsonObject) => Promise<unknown>;
 }
 
-export function handleValidationApiRoute(req: Request, url: URL, deps: ValidationApiRouteDeps): Promise<Response | null> {
+function handleValidationApiRoute(req: Request, url: URL, deps: ValidationApiRouteDeps): Promise<Response | null> {
   return runPromise(handleValidationApiRouteEffect(req, url, deps));
 }
 

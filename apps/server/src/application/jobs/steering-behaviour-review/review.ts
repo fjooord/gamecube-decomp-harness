@@ -18,7 +18,7 @@ import { Effect, Result } from "effect";
 
 // PredictedLabel stays a TypeScript type: it uses the imported type BehaviourLabel.
 export type PredictedLabel = BehaviourLabel | "abstain";
-export const PREDICTED_LABELS: readonly PredictedLabel[] = [...BEHAVIOUR_LABELS, "abstain"];
+const PREDICTED_LABELS: readonly PredictedLabel[] = [...BEHAVIOUR_LABELS, "abstain"];
 
 export const RESULTS_FILE = "results.jsonl";
 export const SUMMARY_FILE = "summary.json";
@@ -53,7 +53,7 @@ export interface BehaviourResult {
 
 // ConfusionMatrix stays a TypeScript type: it uses the imported type BehaviourLabel.
 /** Rows: the reference label; columns: the predicted label. */
-export type ConfusionMatrix = Record<BehaviourLabel, Record<PredictedLabel, number>>;
+type ConfusionMatrix = Record<BehaviourLabel, Record<PredictedLabel, number>>;
 
 // Agreement stays a TypeScript type: it uses ConfusionMatrix, which stays a TypeScript type.
 export interface Agreement {

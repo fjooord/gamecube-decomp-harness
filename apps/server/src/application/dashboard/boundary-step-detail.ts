@@ -34,13 +34,13 @@ export const BoundaryStepDetailNotFound = Schema.Struct({
 })
 export type BoundaryStepDetailNotFound = typeof BoundaryStepDetailNotFound.Type
 
-export const BoundaryDetailFsEntry = Schema.Struct({
+const BoundaryDetailFsEntry = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
   sizeBytes: Schema.mutableKey(Schema.Number),
   isDirectory: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   isSymbolicLink: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
 })
-export type BoundaryDetailFsEntry = typeof BoundaryDetailFsEntry.Type
+type BoundaryDetailFsEntry = typeof BoundaryDetailFsEntry.Type
 
 export interface BoundaryDetailFs {
   readBytes(path: string, offset: number, length: number): Buffer | null;

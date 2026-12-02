@@ -11,7 +11,7 @@ import { Data, Effect, Schema } from "effect"
 const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 type JsonObject = typeof JsonObject.Type
 /** The run the harness points at is not the one initialization returned, or not this game's. */
-export class HarnessRunMismatchError extends Data.TaggedError("HarnessRunMismatchError")<{ readonly message: string }> {}
+class HarnessRunMismatchError extends Data.TaggedError("HarnessRunMismatchError")<{ readonly message: string }> {}
 
 export interface HarnessControlDeps {
   openStore: (body: JsonObject) => StateStore;

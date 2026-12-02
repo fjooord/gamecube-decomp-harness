@@ -46,7 +46,7 @@ function snapshotKernelRegistration(
   });
 }
 
-export function buildMeleeKernelRegistration(
+function buildMeleeKernelRegistration(
   config: MeleeKernelBridgeConfig = createMeleeKernelBridgeConfig(),
 ): NewKernelRegistration {
   return {

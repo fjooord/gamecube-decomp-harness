@@ -6,8 +6,8 @@ type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
 /** The statuses `GET /api/evidence-reviews?status=` accepts (`all` = every status). */
-export const EvidenceReviewStatusFilter = Schema.Literals(["open", "approving", "approved", "rejected", "all"])
-export type EvidenceReviewStatusFilter = typeof EvidenceReviewStatusFilter.Type
+const EvidenceReviewStatusFilter = Schema.Literals(["open", "approving", "approved", "rejected", "all"])
+type EvidenceReviewStatusFilter = typeof EvidenceReviewStatusFilter.Type
 
 /**
  * Evidence-review requests (worker-compiler-loop plan 3.1):

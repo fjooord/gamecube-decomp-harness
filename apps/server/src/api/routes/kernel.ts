@@ -3,14 +3,14 @@ import { Effect, Schema } from "effect"
 
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
-export const KernelWorkerTraceRequest = Schema.Struct({
+const KernelWorkerTraceRequest = Schema.Struct({
   claimId: Schema.mutableKey(Schema.String),
   epochId: Schema.mutableKey(Schema.String),
   gameId: Schema.mutableKey(Schema.String),
   runId: Schema.mutableKey(Schema.String),
   sessionId: Schema.mutableKey(Schema.String)
 })
-export type KernelWorkerTraceRequest = typeof KernelWorkerTraceRequest.Type
+type KernelWorkerTraceRequest = typeof KernelWorkerTraceRequest.Type
 
 export interface KernelApiRouteDeps {
   json: JsonResponder;
@@ -47,7 +47,7 @@ export const handleKernelApiRouteEffect = (url: URL, deps: KernelApiRouteDeps): 
   return yield* fromSync(() => traceJson ? traceJson(payload) : deps.json(payload));
 });
 
-export function handleKernelReadRoute(req: Request, url: URL, deps: Pick<KernelApiRouteDeps, "kernelReadApiResponse">): Promise<Response | null> {
+function handleKernelReadRoute(req: Request, url: URL, deps: Pick<KernelApiRouteDeps, "kernelReadApiResponse">): Promise<Response | null> {
   return runPromise(handleKernelReadRouteEffect(req, url, deps));
 }
 

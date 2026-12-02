@@ -2,8 +2,8 @@ import { resolve } from "node:path";
 import { Schema } from "effect"
 
 export const MELEE_KERNEL_ID = "melee-decomp-orchestrator";
-export const MELEE_KERNEL_DISPLAY_NAME = "Melee Decomp Orchestrator";
-export const MELEE_DASHBOARD_PROCESS_NAME = "melee-live";
+const MELEE_KERNEL_DISPLAY_NAME = "Melee Decomp Orchestrator";
+const MELEE_DASHBOARD_PROCESS_NAME = "melee-live";
 
 export const MeleeKernelMarkerConfig = Schema.Struct({
   sessionBinding: Schema.mutableKey(Schema.String),
@@ -18,7 +18,7 @@ export const MELEE_KERNEL_MARKER_CONFIG = Object.freeze({
   subagentLink: "agent-kernel:subagent-link",
 } satisfies MeleeKernelMarkerConfig);
 
-export const DEFAULT_PI_SESSIONS_DIR_NAME = ".pi-sessions";
+const DEFAULT_PI_SESSIONS_DIR_NAME = ".pi-sessions";
 
 export const MeleeKernelBridgeConfig = Schema.Struct({
   kernelId: Schema.mutableKey(Schema.String),

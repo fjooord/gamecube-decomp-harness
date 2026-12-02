@@ -40,7 +40,7 @@ export type KernelTraceIdentityResolver = (
   id: string,
 ) => string | Promise<string>;
 
-export type KernelTraceRowsReadPort = (
+type KernelTraceRowsReadPort = (
   db: unknown,
   containerId: string,
   options: KernelTraceReadOptions,
@@ -107,11 +107,11 @@ export function createDbKernelTraceRowsReader({
   return (containerId, options) => readRows(db, containerId, options);
 }
 
-export function defaultKernelTraceIdentityResolver(id: string): string {
+function defaultKernelTraceIdentityResolver(id: string): string {
   return id;
 }
 
-export function toKernelContainerSummary(container: KernelContainer): KernelContainerSummary {
+function toKernelContainerSummary(container: KernelContainer): KernelContainerSummary {
   return {
     id: container.id,
     kind: container.kind,
@@ -133,7 +133,7 @@ export function toKernelContainerSummary(container: KernelContainer): KernelCont
   };
 }
 
-export function toPiSessionWithCount(session: PiAgentSessionWithEventCount): PiSessionWithCount {
+function toPiSessionWithCount(session: PiAgentSessionWithEventCount): PiSessionWithCount {
   return {
     id: session.id,
     containerId: session.containerId,
@@ -153,7 +153,7 @@ export function toPiSessionWithCount(session: PiAgentSessionWithEventCount): PiS
   };
 }
 
-export function toAgentRun(run: KernelAgentRun): AgentRun {
+function toAgentRun(run: KernelAgentRun): AgentRun {
   return {
     id: run.id,
     piSessionId: run.piSessionId,
@@ -177,7 +177,7 @@ export function toAgentRun(run: KernelAgentRun): AgentRun {
   };
 }
 
-export function toTraceEventRow(row: KernelTraceEventRow): TraceEventRow {
+function toTraceEventRow(row: KernelTraceEventRow): TraceEventRow {
   return {
     eventId: row.eventId,
     containerId: row.containerId,
@@ -195,7 +195,7 @@ export function toTraceEventRow(row: KernelTraceEventRow): TraceEventRow {
   };
 }
 
-export function toTraceSessionMeta(rows: KernelTraceReadRows): TraceSessionMeta {
+function toTraceSessionMeta(rows: KernelTraceReadRows): TraceSessionMeta {
   const root = rows.rootContainer;
   const metadata = asJsonObject(root.metadata);
   return {
@@ -223,7 +223,7 @@ export function toKernelTraceSessionDetail(
   };
 }
 
-export function toKernelTraceSessionSummary(
+function toKernelTraceSessionSummary(
   rows: KernelTraceReadRows,
 ): KernelTraceSessionSummary {
   const session = toTraceSessionMeta(rows);

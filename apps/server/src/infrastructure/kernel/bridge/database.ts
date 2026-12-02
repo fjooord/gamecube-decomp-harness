@@ -28,7 +28,7 @@ export const DEFAULT_AGENT_KERNEL_DB_PATH = resolve(
 );
 
 /** Retained for callers that display the configured database as a URL. */
-export const DEFAULT_AGENT_KERNEL_DATABASE_URL = pathToFileURL(
+const DEFAULT_AGENT_KERNEL_DATABASE_URL = pathToFileURL(
   DEFAULT_AGENT_KERNEL_DB_PATH,
 ).href;
 
@@ -63,7 +63,7 @@ function resolveDatabasePath(path: string): string {
 }
 
 /** A Postgres or other non-file Agent Kernel database URL. */
-export class MeleeKernelDatabaseError extends Data.TaggedError("MeleeKernelDatabaseError")<{
+class MeleeKernelDatabaseError extends Data.TaggedError("MeleeKernelDatabaseError")<{
   readonly message: string;
 }> {}
 
@@ -76,7 +76,7 @@ const optionalEnv = (name: string) => Config.option(Config.String(name)).pipe(Co
 const fromEnvSource = (env: EnvRecord | undefined) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => (env ? effect.pipe(withEnv(env)) : effect);
 
-export const meleeKernelDatabasePathFromEnvEffect = Effect.gen(function* () {
+const meleeKernelDatabasePathFromEnvEffect = Effect.gen(function* () {
   const configured = (yield* optionalEnv("ORCH_AGENT_KERNEL_DB_PATH")) ?? (yield* optionalEnv("AGENT_KERNEL_DB_PATH"));
   return configured?.trim() ? resolveDatabasePath(configured) : null;
 });
@@ -86,7 +86,7 @@ export function meleeKernelDatabasePathFromEnv(env?: EnvRecord): string | null {
 }
 
 /** Legacy environment reader retained for source compatibility only. */
-export function meleeKernelDatabaseUrlFromEnv(env?: EnvRecord): string | null {
+function meleeKernelDatabaseUrlFromEnv(env?: EnvRecord): string | null {
   return runSync(
     Effect.gen(function* () {
       return (yield* optionalEnv("ORCH_AGENT_KERNEL_DATABASE_URL")) ?? (yield* optionalEnv("AGENT_KERNEL_DATABASE_URL")) ?? null;
@@ -140,7 +140,7 @@ export function ensureKernelObservabilitySchema(db: unknown): Promise<void> {
   return runPromise(ensureKernelObservabilitySchemaEffect(db));
 }
 
-export const upsertMeleeContainerEffect = (db: unknown, input: NewContainer): Effect.Effect<Container, Rejected> => {
+const upsertMeleeContainerEffect = (db: unknown, input: NewContainer): Effect.Effect<Container, Rejected> => {
   const database = meleeDb(db) as any;
   const query = () => database
     .insert(sqliteSchema.containers)
@@ -180,7 +180,7 @@ export function upsertMeleeContainer(
   return runPromise(upsertMeleeContainerEffect(db, input));
 }
 
-export const insertMeleeTraceEventsBatchEffect = (db: unknown, events: TraceEvent[]): Effect.Effect<number, Rejected> => {
+const insertMeleeTraceEventsBatchEffect = (db: unknown, events: TraceEvent[]): Effect.Effect<number, Rejected> => {
   if (events.length === 0) return Effect.succeed(0);
   const database = meleeDb(db) as any;
   const query = () => database
@@ -212,7 +212,7 @@ export function insertMeleeTraceEventsBatch(
   return runPromise(insertMeleeTraceEventsBatchEffect(db, events));
 }
 
-export const upsertMeleePiAgentSessionEffect = (db: unknown, data: NewPiAgentSession): Effect.Effect<PiAgentSession, Rejected> => {
+const upsertMeleePiAgentSessionEffect = (db: unknown, data: NewPiAgentSession): Effect.Effect<PiAgentSession, Rejected> => {
   const database = meleeDb(db) as any;
   const query = () => database
     .insert(sqliteSchema.piAgentSessions)
@@ -237,14 +237,14 @@ export const upsertMeleePiAgentSessionEffect = (db: unknown, data: NewPiAgentSes
   return fromPromise(query).pipe(Effect.map(([row]: unknown[]) => row as PiAgentSession));
 };
 
-export function upsertMeleePiAgentSession(
+function upsertMeleePiAgentSession(
   db: unknown,
   data: NewPiAgentSession,
 ): Promise<PiAgentSession> {
   return runPromise(upsertMeleePiAgentSessionEffect(db, data));
 }
 
-export const upsertMeleeAgentRunEffect = (db: unknown, data: NewAgentRun): Effect.Effect<AgentRun, Rejected> => {
+const upsertMeleeAgentRunEffect = (db: unknown, data: NewAgentRun): Effect.Effect<AgentRun, Rejected> => {
   const database = meleeDb(db) as any;
   const query = () => database
     .insert(sqliteSchema.agentRuns)
@@ -276,7 +276,7 @@ export const upsertMeleeAgentRunEffect = (db: unknown, data: NewAgentRun): Effec
   return fromPromise(query).pipe(Effect.map(([row]: unknown[]) => row as AgentRun));
 };
 
-export function upsertMeleeAgentRun(
+function upsertMeleeAgentRun(
   db: unknown,
   data: NewAgentRun,
 ): Promise<AgentRun> {

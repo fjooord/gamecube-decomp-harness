@@ -38,7 +38,7 @@ import { invariant } from "@server/core/shared/invariant";
 import { fromPromise, fromSync, runPromise, runSync } from "@server/core/shared/run";
 
 /** The migration was given a bad sync id or found nothing to migrate. */
-export class SyncTraceMigrationError extends Data.TaggedError("SyncTraceMigrationError")<{
+class SyncTraceMigrationError extends Data.TaggedError("SyncTraceMigrationError")<{
   readonly message: string;
 }> {}
 
@@ -78,7 +78,7 @@ export const SyncTraceScopedEventMove = Schema.Struct({
 })
 export type SyncTraceScopedEventMove = typeof SyncTraceScopedEventMove.Type
 
-export interface SyncTraceMigrationPlan {
+interface SyncTraceMigrationPlan {
   syncId: string;
   refs: MeleeCycleRef[];
   parents: SyncTraceMigrationContainerRow[];
@@ -248,7 +248,7 @@ function copiedRow(
   };
 }
 
-export interface PlanSyncTraceHierarchyMigrationInput {
+interface PlanSyncTraceHierarchyMigrationInput {
   syncId: string;
   refs: MeleeCycleRef[];
   containers: SyncTraceMigrationContainerRow[];
@@ -257,7 +257,7 @@ export interface PlanSyncTraceHierarchyMigrationInput {
 }
 
 /** Pure rewrite planner. It never reads from or writes to the database. */
-export function planSyncTraceHierarchyMigration(input: PlanSyncTraceHierarchyMigrationInput): SyncTraceMigrationPlan {
+function planSyncTraceHierarchyMigration(input: PlanSyncTraceHierarchyMigrationInput): SyncTraceMigrationPlan {
   return runSync(planSyncTraceHierarchyMigrationEffect(input));
 }
 
@@ -705,7 +705,7 @@ const parseSyncTraceMigrationArgsEffect = Effect.fn("parseSyncTraceMigrationArgs
   return args;
 });
 
-export function parseSyncTraceMigrationArgs(argv: string[]): CliArgs {
+function parseSyncTraceMigrationArgs(argv: string[]): CliArgs {
   return runSync(parseSyncTraceMigrationArgsEffect(argv));
 }
 

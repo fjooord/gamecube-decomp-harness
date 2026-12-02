@@ -6,9 +6,9 @@ import { fromSync, runPromise } from "@server/core/shared/run";
 import { Console, Data, Effect } from "effect";
 
 /** validate-sandbox was called without a game. */
-export class ValidateSandboxUsageError extends Data.TaggedError("ValidateSandboxUsageError")<{ readonly message: string }> {}
+class ValidateSandboxUsageError extends Data.TaggedError("ValidateSandboxUsageError")<{ readonly message: string }> {}
 
-export function validateSandbox(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+function validateSandbox(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(validateSandboxEffect(globals, args));
 }
 

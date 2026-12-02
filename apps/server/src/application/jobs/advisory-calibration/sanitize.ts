@@ -26,14 +26,14 @@ import { runSync } from "@server/core/shared/run";
 import { Data, Effect, Schema } from "effect"
 
 /** `sk-…` keys and bearer credentials (plan §6.9), in any case (HTTP auth schemes are case-insensitive). */
-export const TOKEN_LIKE = /sk-[A-Za-z0-9-]{8,}|Bearer\s+\S+/gi;
-export const SECRET_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|AUTH/i;
+const TOKEN_LIKE = /sk-[A-Za-z0-9-]{8,}|Bearer\s+\S+/gi;
+const SECRET_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|AUTH/i;
 /**
  * Variables whose names match SECRET_ENV_NAME but hold no credential: the ssh
  * agent and X11 authority paths, and git's author identity (AUTHOR contains
  * AUTH). Allowlisted by name only; no value is ever judged harmless.
  */
-export const NOT_CREDENTIALS: ReadonlySet<string> = new Set(["SSH_AUTH_SOCK", "XAUTHORITY", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"]);
+const NOT_CREDENTIALS: ReadonlySet<string> = new Set(["SSH_AUTH_SOCK", "XAUTHORITY", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"]);
 /** Whitespace-free runs (found in one linear pass); only those holding a %XX escape are decoded. */
 const WHITESPACE_FREE_RUN = /\S+/g;
 const HAS_PERCENT_ESCAPE = /%[0-9A-Fa-f]{2}/;
@@ -233,7 +233,7 @@ function redactSecrets(text: string, secrets: ReadonlyArray<[string, string]>, d
 }
 
 /** A secret as written, URL-encoded, and in standard and URL-safe base64 (padded and unpadded). */
-export function encodedForms(value: string): string[] {
+function encodedForms(value: string): string[] {
   const base64 = Buffer.from(value, "utf8").toString("base64");
   const base64Url = Buffer.from(value, "utf8").toString("base64url");
   return [...new Set([value, encodeURIComponent(value), base64, base64.replace(/=+$/, ""), base64Url, base64Url.replace(/=+$/, "")])];
