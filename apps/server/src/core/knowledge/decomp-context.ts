@@ -9,8 +9,10 @@ import {
   type StandardsRoot,
   type StandardsScope,
 } from "./standards-files.js";
+import { Schema } from "effect"
 
-type JsonRecord = Record<string, unknown>;
+const JsonRecord = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonRecord = typeof JsonRecord.Type
 
 const FINAL_AUTHORITY =
   "Current source, headers, symbols, splits, assembly, objdiff, and regression output outrank global standards.";
@@ -30,10 +32,11 @@ export interface StandardExampleSelector {
   limit?: number;
 }
 
-export interface StandardsSelection {
-  gameId?: string;
-  knowledgeRoot?: string;
-}
+export const StandardsSelection = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  knowledgeRoot: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type StandardsSelection = typeof StandardsSelection.Type
 
 export interface StandardsPromptOptions {
   /** Shadow and enforce point kept advisories at the `kept_advisories` note field; omitted renders `off`, today's text. */

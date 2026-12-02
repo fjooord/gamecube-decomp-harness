@@ -10,6 +10,7 @@ import type { RunGameMetadata, RuntimeAgentRole } from "@server/core/shared/type
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
 import type { RequestWriteSetWideningHandler } from "@server/core/harness-runtime/run-state/write-set-widening.js";
 import type { ToolPlatform } from "./platform.js";
+import { Schema } from "effect"
 
 export interface AgentToolRuntimeContext {
   role: RuntimeAgentRole;
@@ -40,15 +41,17 @@ export interface AgentToolRuntimeContext {
   requestWriteSetWidening?: RequestWriteSetWideningHandler;
 }
 
-export interface PiToolTextContent {
-  type: "text";
-  text: string;
-}
+export const PiToolTextContent = Schema.Struct({
+  type: Schema.mutableKey(Schema.Literal("text")),
+  text: Schema.mutableKey(Schema.String)
+})
+export type PiToolTextContent = typeof PiToolTextContent.Type
 
-export interface PiToolResult {
-  content: PiToolTextContent[];
-  details?: unknown;
-}
+export const PiToolResult = Schema.Struct({
+  content: Schema.mutableKey(Schema.mutable(Schema.Array(PiToolTextContent))),
+  details: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+export type PiToolResult = typeof PiToolResult.Type
 
 export interface PiToolDefinition {
   name: string;
@@ -75,14 +78,16 @@ export interface AgentToolRegistration {
   create(context: AgentToolRuntimeContext): PiToolDefinition;
 }
 
-export interface AgentToolProfileInput {
-  replace?: string[];
-  enable?: string[];
-  disable?: string[];
-}
+export const AgentToolProfileInput = Schema.Struct({
+  replace: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  enable: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  disable: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))))
+})
+export type AgentToolProfileInput = typeof AgentToolProfileInput.Type
 
-export interface AgentToolPromptMetadata {
-  provider: string;
-  type: string;
-  useWhen: string;
-}
+export const AgentToolPromptMetadata = Schema.Struct({
+  provider: Schema.mutableKey(Schema.String),
+  type: Schema.mutableKey(Schema.String),
+  useWhen: Schema.mutableKey(Schema.String)
+})
+export type AgentToolPromptMetadata = typeof AgentToolPromptMetadata.Type

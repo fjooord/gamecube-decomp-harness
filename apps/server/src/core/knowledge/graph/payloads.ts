@@ -1,60 +1,23 @@
-export type JsonObject = Record<string, unknown>;
+import { Schema } from "effect"
 
-export type GraphStatus = "accepted" | "proposal" | "rejected" | "stale" | string;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
-export type KnownGraphEntityType =
-  | "address_reference"
-  | "decomp_standard"
-  | "function"
-  | "historical_tool_issue"
-  | "legacy_function"
-  | "mismatch_pattern"
-  | "mismatch_pattern_evidence"
-  | "object_unit"
-  | "pull_request"
-  | "source_file";
+export const GraphStatus = Schema.Union([Schema.Literal("accepted"), Schema.Literal("proposal"), Schema.Literal("rejected"), Schema.Literal("stale"), Schema.String])
+export type GraphStatus = typeof GraphStatus.Type
+
+export const KnownGraphEntityType = Schema.Literals(["address_reference", "decomp_standard", "function", "historical_tool_issue", "legacy_function", "mismatch_pattern", "mismatch_pattern_evidence", "object_unit", "pull_request", "source_file"])
+export type KnownGraphEntityType = typeof KnownGraphEntityType.Type
 
 export type GraphEntityType = KnownGraphEntityType | `curated_${string}` | (string & {});
 
-export type KnownGraphFactType =
-  | "call_graph_profile"
-  | "decomp_standard"
-  | "editability"
-  | "file_match_status"
-  | "function_status"
-  | "ghidra_xref_profile"
-  | "historical_function_hint"
-  | "historical_tool_issue"
-  | "mismatch_pattern"
-  | "mismatch_pattern_evidence"
-  | "opseq_analog_profile"
-  | "past_pr_file_rollup"
-  | "past_pr_key_file"
-  | "sibling_profile";
+export const KnownGraphFactType = Schema.Literals(["call_graph_profile", "decomp_standard", "editability", "file_match_status", "function_status", "ghidra_xref_profile", "historical_function_hint", "historical_tool_issue", "mismatch_pattern", "mismatch_pattern_evidence", "opseq_analog_profile", "past_pr_file_rollup", "past_pr_key_file", "sibling_profile"])
+export type KnownGraphFactType = typeof KnownGraphFactType.Type
 
 export type GraphFactType = KnownGraphFactType | `curated_${string}` | (string & {});
 
-export type KnownGraphEdgeType =
-  | "ANALOGOUS_TO"
-  | "CALLS"
-  | "COMPILES_TO"
-  | "CONTAINS"
-  | "EVIDENCED_BY_PR"
-  | "FUNCTION_HAS_MISMATCH_PATTERN"
-  | "HAS_CURATED_KNOWLEDGE"
-  | "HAS_CURATED_PR_LESSON"
-  | "HAS_CURATED_WORKER_LESSON"
-  | "HAS_DECOMP_STANDARD"
-  | "HAS_HISTORICAL_FUNCTION_HINT"
-  | "HAS_HISTORICAL_TOOL_LESSON"
-  | "HAS_MISMATCH_PATTERN"
-  | "HAS_MISMATCH_PATTERN_EVIDENCE"
-  | "HAS_RESOURCE_EVIDENCE"
-  | "HAS_SOURCE_UPDATE_PROPOSAL"
-  | "MENTIONED_IN_HISTORICAL_TOOL_ISSUE"
-  | "REFERENCES_DATA"
-  | "SIBLING_OF"
-  | "TOUCHED_BY_PR";
+export const KnownGraphEdgeType = Schema.Literals(["ANALOGOUS_TO", "CALLS", "COMPILES_TO", "CONTAINS", "EVIDENCED_BY_PR", "FUNCTION_HAS_MISMATCH_PATTERN", "HAS_CURATED_KNOWLEDGE", "HAS_CURATED_PR_LESSON", "HAS_CURATED_WORKER_LESSON", "HAS_DECOMP_STANDARD", "HAS_HISTORICAL_FUNCTION_HINT", "HAS_HISTORICAL_TOOL_LESSON", "HAS_MISMATCH_PATTERN", "HAS_MISMATCH_PATTERN_EVIDENCE", "HAS_RESOURCE_EVIDENCE", "HAS_SOURCE_UPDATE_PROPOSAL", "MENTIONED_IN_HISTORICAL_TOOL_ISSUE", "REFERENCES_DATA", "SIBLING_OF", "TOUCHED_BY_PR"])
+export type KnownGraphEdgeType = typeof KnownGraphEdgeType.Type
 
 export type GraphEdgeType = KnownGraphEdgeType | (string & {});
 
@@ -189,7 +152,8 @@ export type GraphEntityPayload<TType extends string = string> = TType extends ke
 
 export type GraphFactPayload<TType extends string = string> = TType extends keyof GraphFactPayloadByType ? GraphFactPayloadByType[TType] : JsonObject;
 
-export type KnowledgeGraphPayload = JsonObject;
+export const KnowledgeGraphPayload = JsonObject
+export type KnowledgeGraphPayload = typeof KnowledgeGraphPayload.Type
 
 export function graphPayload(value: unknown): JsonObject {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as JsonObject;

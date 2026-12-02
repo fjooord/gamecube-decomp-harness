@@ -17,7 +17,6 @@ import {
   fileGraphCard,
   graphDbExists,
   graphStats,
-  importAgentSharedStateLessons,
   openKnowledgeGraph,
   readSourceRegistry,
   readSourceRegistryEntries,
@@ -26,7 +25,9 @@ import {
   rebuildKnowledgeGraph,
   searchKnowledgeGraph,
 } from "@server/core/knowledge";
-import { resolveRegisteredTool, type ToolRuntimeContext } from "@server/core/tools/resolver";
+import { importAgentSharedStateLessonsEffect } from "@server/core/knowledge/graph/builders/agent-shared-state.js";
+import { rebuildKnowledgeGraphEffect, type RebuildKnowledgeGraphOptions } from "@server/core/knowledge/graph/builders/rebuild.js";
+import { resolveRegisteredToolEffect, type ToolRuntimeContext } from "@server/core/tools/resolver";
 import { STATE_MIGRATION_MODE_ENV } from "@server/core/orchestrator-state/storage/store.js";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { createOrchestratorStateOrm, type StateStore } from "@server/core/orchestrator-state";
@@ -34,36 +35,42 @@ import { completionHoldRefs, steeringCompletionHolds } from "@server/core/harnes
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import type { UnverifiedFunctionRef } from "@server/core/knowledge/graph/builders/code-graph.js";
 import type { UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
+import type { ResolvedGame } from "@server/core/game-registry/resolver.js";
 import { booleanArg, numberArg, stringArg } from "@server/core/game-registry/runtime-options.js";
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { fromPromise, fromSync, reason, runPromise } from "@server/core/shared/run";
+import { Config, Console, Data, Effect, Option, Schema } from "effect"
 
-export interface SpawnSummary {
-  tool?: string;
-  command: string[];
-  exit_code: number;
-  stdout: string;
-  stderr: string;
-  skipped?: boolean;
-  failed?: boolean;
-  reason?: string;
-  error?: string;
-  repo_root?: string;
-  fallback_reason?: string;
-  duration_ms?: number;
-}
+export const SpawnSummary = Schema.Struct({
+  tool: Schema.mutableKey(Schema.optional(Schema.String)),
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  exit_code: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String),
+  skipped: Schema.mutableKey(Schema.optional(Schema.Boolean)),
+  failed: Schema.mutableKey(Schema.optional(Schema.Boolean)),
+  reason: Schema.mutableKey(Schema.optional(Schema.String)),
+  error: Schema.mutableKey(Schema.optional(Schema.String)),
+  repo_root: Schema.mutableKey(Schema.optional(Schema.String)),
+  fallback_reason: Schema.mutableKey(Schema.optional(Schema.String)),
+  duration_ms: Schema.mutableKey(Schema.optional(Schema.Number))
+})
+export type SpawnSummary = typeof SpawnSummary.Type
 
-export interface KnowledgeMaintenanceProgressEvent {
-  stage: string;
-  status: "started" | "finished" | "skipped" | "error";
-  tool?: string;
-  command?: string[];
-  repo_root?: string;
-  reason?: string;
-  exit_code?: number;
-  duration_ms?: number;
-  summary?: Record<string, unknown>;
-  error?: string;
-  created_at: string;
-}
+export const KnowledgeMaintenanceProgressEvent = Schema.Struct({
+  stage: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.Literals(["started", "finished", "skipped", "error"])),
+  tool: Schema.mutableKey(Schema.optional(Schema.String)),
+  command: Schema.mutableKey(Schema.optional(Schema.mutable(Schema.Array(Schema.String)))),
+  repo_root: Schema.mutableKey(Schema.optional(Schema.String)),
+  reason: Schema.mutableKey(Schema.optional(Schema.String)),
+  exit_code: Schema.mutableKey(Schema.optional(Schema.Number)),
+  duration_ms: Schema.mutableKey(Schema.optional(Schema.Number)),
+  summary: Schema.mutableKey(Schema.optional(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  error: Schema.mutableKey(Schema.optional(Schema.String)),
+  created_at: Schema.mutableKey(Schema.String)
+})
+export type KnowledgeMaintenanceProgressEvent = typeof KnowledgeMaintenanceProgressEvent.Type
 
 export type KnowledgeMaintenanceProgress = (event: KnowledgeMaintenanceProgressEvent) => void | Promise<void>;
 
@@ -74,6 +81,33 @@ export interface KnowledgeMaintenanceOptions {
   rebuildSpawn?: typeof Bun.spawn;
   rebuildGraph?: typeof rebuildKnowledgeGraph;
 }
+
+/** A knowledge job's subprocess (graph rebuild, tool runner, tool index build, PR postmortem index) failed or timed out. */
+export class KnowledgeCommandFailed extends Data.TaggedError("KnowledgeCommandFailed")<{ readonly message: string }> {}
+
+/** A knowledge CLI job was called without an argument it needs. */
+export class KnowledgeArgumentMissing extends Data.TaggedError("KnowledgeArgumentMissing")<{ readonly message: string }> {}
+
+/** `kg-smoke --strict` found a source or tool that is not ready. */
+export class KnowledgeSmokeFailed extends Data.TaggedError("KnowledgeSmokeFailed")<{ readonly message: string }> {}
+
+type CliArgs = Map<string, string | true>;
+
+const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** A spawned process's stdout and stderr text and its exit code, once it exits. */
+const processOutput = (proc: { stdout: ReadableStream<Uint8Array>; stderr: ReadableStream<Uint8Array>; exited: Promise<number> }) =>
+  fromPromise(() => Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]));
+
+const printJson = (value: unknown) => Console.log(JSON.stringify(value, null, 2));
+
+/** Open the graph database for `use`, and close it after. */
+const withKnowledgeGraph = <A, E>(dbPath: string, use: (store: ReturnType<typeof openKnowledgeGraph>) => Effect.Effect<A, E>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => openKnowledgeGraph(dbPath)),
+    use,
+    (store) => Effect.sync(() => store.db.close()),
+  );
 
 function summarizeProgressResult(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -96,63 +130,63 @@ function summarizeProgressResult(value: unknown): Record<string, unknown> | unde
   return Object.keys(summary).length > 0 ? summary : undefined;
 }
 
-async function reportKnowledgeProgress(options: KnowledgeMaintenanceOptions | undefined, event: Omit<KnowledgeMaintenanceProgressEvent, "created_at">): Promise<void> {
+const reportKnowledgeProgress = (
+  options: KnowledgeMaintenanceOptions | undefined,
+  event: Omit<KnowledgeMaintenanceProgressEvent, "created_at">,
+) => Effect.gen(function* () {
   const payload = { ...event, created_at: new Date().toISOString() };
   const detail = [payload.tool ? `tool=${payload.tool}` : "", payload.reason ? `reason=${payload.reason}` : "", payload.exit_code !== undefined ? `exit=${payload.exit_code}` : ""]
     .filter(Boolean)
     .join(" ");
-  console.error(`[kg] ${payload.stage} ${payload.status}${detail ? ` (${detail})` : ""}`);
-  await options?.progress?.(payload);
-}
+  yield* Console.error(`[kg] ${payload.stage} ${payload.status}${detail ? ` (${detail})` : ""}`);
+  const progress = options?.progress;
+  if (progress) yield* fromPromise(() => progress(payload));
+});
 
-async function runKnowledgeStep<T>(
+/** Run one maintenance step between a started and a finished (or skipped, or error) progress report. */
+const runKnowledgeStep = <T, E>(
   options: KnowledgeMaintenanceOptions | undefined,
   stage: string,
   detail: Omit<KnowledgeMaintenanceProgressEvent, "stage" | "status" | "created_at">,
-  work: () => Promise<T> | T,
-): Promise<T> {
+  work: Effect.Effect<T, E>,
+) => Effect.gen(function* () {
   const startedAt = Date.now();
-  await reportKnowledgeProgress(options, { stage, status: "started", ...detail });
-  try {
-    const result = await work();
-    const status = result && typeof result === "object" && (result as Record<string, unknown>).skipped ? "skipped" : "finished";
-    await reportKnowledgeProgress(options, {
+  yield* reportKnowledgeProgress(options, { stage, status: "started", ...detail });
+  const step = Effect.gen(function* () {
+    const result = yield* work;
+    const record = result && typeof result === "object" ? (result as Record<string, unknown>) : undefined;
+    const status = record?.skipped ? "skipped" : "finished";
+    yield* reportKnowledgeProgress(options, {
       stage,
       status,
       ...detail,
       duration_ms: Date.now() - startedAt,
       summary: summarizeProgressResult(result),
-      reason: status === "skipped" ? String((result as Record<string, unknown>).reason ?? detail.reason ?? "") : detail.reason,
-      exit_code: typeof (result as Record<string, unknown>)?.exit_code === "number" ? Number((result as Record<string, unknown>).exit_code) : detail.exit_code,
+      reason: status === "skipped" ? String(record?.reason ?? detail.reason ?? "") : detail.reason,
+      exit_code: typeof record?.exit_code === "number" ? Number(record.exit_code) : detail.exit_code,
     });
     return result;
-  } catch (error) {
-    await reportKnowledgeProgress(options, {
-      stage,
-      status: "error",
-      ...detail,
-      duration_ms: Date.now() - startedAt,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    throw error;
-  }
+  });
+  return yield* step.pipe(Effect.tapCause((cause) => reportKnowledgeProgress(options, {
+    stage,
+    status: "error",
+    ...detail,
+    duration_ms: Date.now() - startedAt,
+    error: errorMessage(reason(cause)),
+  })));
+});
+
+const kgSourcesEffect = Effect.suspend(() => printJson({
+  sources: readSourceRegistry(),
+  source_registry: readSourceRegistryEntries(),
+  tools: readToolRegistry(),
+}));
+
+export function kgSources(): Promise<void> {
+  return runPromise(kgSourcesEffect);
 }
 
-export async function kgSources(): Promise<void> {
-  console.log(
-    JSON.stringify(
-      {
-        sources: readSourceRegistry(),
-        source_registry: readSourceRegistryEntries(),
-        tools: readToolRegistry(),
-      },
-      null,
-      2,
-    ),
-  );
-}
-
-export async function kgStatus(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+const kgStatusEffect = (globals: GlobalArgs, args: CliArgs) => Effect.gen(function* () {
   const dbPath = stringArg(args, "--graph-db", globals.graphDbPath ?? resourceGraphDbPath());
   const exists = graphDbExists(dbPath);
   const payload: Record<string, unknown> = {
@@ -176,21 +210,17 @@ export async function kgStatus(globals: GlobalArgs, args: Map<string, string | t
     })),
     tools: readToolRegistry().map((tool) => ({ id: tool.id, title: tool.title, category: tool.category, path: tool.path })),
   };
-  if (exists) {
-    const store = openKnowledgeGraph(dbPath);
-    try {
-      payload.stats = graphStats(store);
-    } finally {
-      store.db.close();
-    }
-  }
-  console.log(JSON.stringify(payload, null, 2));
+  if (exists) payload.stats = yield* withKnowledgeGraph(dbPath, (store) => Effect.sync(() => graphStats(store)));
+  yield* printJson(payload);
+});
+
+export function kgStatus(globals: GlobalArgs, args: CliArgs): Promise<void> {
+  return runPromise(kgStatusEffect(globals, args));
 }
 
-export async function kgSmoke(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const dbPath = await ensureGraphReady(globals, args);
-  const store = openKnowledgeGraph(dbPath);
-  const sources = readSourceRegistry().map((source) => {
+const kgSmokeEffect = (globals: GlobalArgs, args: CliArgs) => Effect.gen(function* () {
+  const dbPath = yield* ensureGraphReady(globals, args);
+  const sources = yield* withKnowledgeGraph(dbPath, (store) => Effect.sync(() => readSourceRegistry().map((source) => {
     const versionCount = countRows(store, "SELECT COUNT(*) AS count FROM resource_versions WHERE source_id = ?", source.id);
     const chunkCount = countRows(store, "SELECT COUNT(*) AS count FROM search_chunks WHERE source_id = ?", source.id);
     return {
@@ -202,10 +232,10 @@ export async function kgSmoke(globals: GlobalArgs, args: Map<string, string | tr
       search_chunks: chunkCount,
       ready: versionCount > 0 && chunkCount > 0,
     };
-  });
-  store.db.close();
+  })));
   const toolContext = knowledgeToolContext(globals);
-  const tools = (await Promise.all(readToolRegistry().map((tool) => toolStatus(tool, toolContext)))).map((tool) => ({ ...tool, ready: toolLiveReady(tool) }));
+  const statuses = yield* Effect.forEach(readToolRegistry(), (tool) => toolStatus(tool, toolContext), { concurrency: "unbounded" });
+  const tools = statuses.map((tool) => ({ ...tool, ready: toolLiveReady(tool) }));
   const payload = {
     graph_db: dbPath,
     generated_at: new Date().toISOString(),
@@ -214,9 +244,13 @@ export async function kgSmoke(globals: GlobalArgs, args: Map<string, string | tr
     ready: sources.every((source) => source.ready) && tools.every((tool) => tool.ready),
   };
   if (booleanArg(args, "--strict") && !payload.ready) {
-    throw new Error(`Knowledge smoke failed:\n${JSON.stringify(payload, null, 2)}`);
+    return yield* new KnowledgeSmokeFailed({ message: `Knowledge smoke failed:\n${JSON.stringify(payload, null, 2)}` });
   }
-  console.log(JSON.stringify(payload, null, 2));
+  yield* printJson(payload);
+});
+
+export function kgSmoke(globals: GlobalArgs, args: CliArgs): Promise<void> {
+  return runPromise(kgSmokeEffect(globals, args));
 }
 
 function toolLiveReady(tool: Record<string, unknown>): boolean {
@@ -245,13 +279,13 @@ function pathStatusListReady(value: unknown): boolean {
   return value.every((item) => Boolean((item as Record<string, unknown>).exists));
 }
 
-export async function kgRebuildGraph(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+const kgRebuildGraphEffect = (globals: GlobalArgs, args: CliArgs) => Effect.gen(function* () {
   const dbPath = stringArg(args, "--graph-db", globals.graphDbPath ?? resourceGraphDbPath());
   const sources = sourceListArg(args);
   const enrichmentPath = stringArg(args, "--agent-state-enrichment", agentSharedStateEnrichmentPath());
   const curatorPath = stringArg(args, "--knowledge-curator-enrichment", knowledgeCuratorEnrichmentPath());
   const repoRoot = knowledgeRepoRoot(globals);
-  const payload = rebuildKnowledgeGraph({
+  const payload = yield* rebuildKnowledgeGraphEffect({
     repoRoot,
     ...gameGraphInputs(globals),
     ...graphVerificationInputs(globals),
@@ -260,21 +294,25 @@ export async function kgRebuildGraph(globals: GlobalArgs, args: Map<string, stri
     agentStateEnrichmentPath: enrichmentPath,
     knowledgeCuratorEnrichmentPath: curatorPath,
   });
-  console.log(JSON.stringify(payload, null, 2));
+  yield* printJson(payload);
+});
+
+export function kgRebuildGraph(globals: GlobalArgs, args: CliArgs): Promise<void> {
+  return runPromise(kgRebuildGraphEffect(globals, args));
 }
 
-export async function runKnowledgeGraphRebuild(
+const runKnowledgeGraphRebuildEffect = (
   globals: GlobalArgs,
-  args: Map<string, string | true>,
+  args: CliArgs,
   options: KnowledgeMaintenanceOptions = {},
-): Promise<Record<string, unknown>> {
+) => Effect.gen(function* () {
   const repoRoot = knowledgeRepoRoot(globals);
   const dbPath = stringArg(args, "--graph-db", globals.graphDbPath ?? resourceGraphDbPath());
   const sources = sourceListArg(args);
   const agentStateEnrichmentPath = stringArg(args, "--agent-state-enrichment", agentSharedStateEnrichmentPath());
   const curatorEnrichmentPath = stringArg(args, "--knowledge-curator-enrichment", knowledgeCuratorEnrichmentPath());
   if (options.rebuildInProcess || booleanArg(args, "--rebuild-in-process")) {
-    return (options.rebuildGraph ?? rebuildKnowledgeGraph)({
+    const input: RebuildKnowledgeGraphOptions = {
       repoRoot,
       ...gameGraphInputs(globals),
       ...graphVerificationInputs(globals, options.stateStore),
@@ -282,7 +320,9 @@ export async function runKnowledgeGraphRebuild(
       sources,
       agentStateEnrichmentPath,
       knowledgeCuratorEnrichmentPath: curatorEnrichmentPath,
-    }) as unknown as Record<string, unknown>;
+    };
+    const rebuildGraph = options.rebuildGraph;
+    return yield* (rebuildGraph ? fromSync(() => rebuildGraph(input)) : rebuildKnowledgeGraphEffect(input));
   }
 
   const command = [
@@ -304,100 +344,105 @@ export async function runKnowledgeGraphRebuild(
   const gameId = globals.game?.gameId ?? globals.gameId;
   // The child reads the active verification state from this run's state dir, not the game's default one.
   if (gameId) command.splice(3, 0, "--game", gameId, "--state-dir", globals.stateDir);
-  const proc = (options.rebuildSpawn ?? Bun.spawn)(command, {
+  const spawn = options.rebuildSpawn ?? Bun.spawn;
+  const proc = yield* fromSync(() => spawn(command, {
     cwd: packageRoot(),
-    env: {
-      ...Object.fromEntries(Object.entries(Bun.env).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
-      [STATE_MIGRATION_MODE_ENV]: "verify",
-    },
+    env: processEnvWith({ [STATE_MIGRATION_MODE_ENV]: "verify" }),
     stdout: "pipe",
     stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (stdout.trim()) console.error(`[kg] rebuild_graph stdout\n${stdout.trimEnd()}`);
-  if (stderr.trim()) console.error(`[kg] rebuild_graph stderr\n${stderr.trimEnd()}`);
+  }));
+  const [stdout, stderr, exitCode] = yield* processOutput(proc);
+  if (stdout.trim()) yield* Console.error(`[kg] rebuild_graph stdout\n${stdout.trimEnd()}`);
+  if (stderr.trim()) yield* Console.error(`[kg] rebuild_graph stderr\n${stderr.trimEnd()}`);
   if (exitCode !== 0) {
-    throw new Error(`Knowledge graph rebuild failed (${exitCode}): ${command.join(" ")}\n${stderr || stdout}`);
+    return yield* new KnowledgeCommandFailed({ message: `Knowledge graph rebuild failed (${exitCode}): ${command.join(" ")}\n${stderr || stdout}` });
   }
-  try {
-    return JSON.parse(stdout) as Record<string, unknown>;
-  } catch {
-    return { command, exit_code: exitCode, stdout, stderr };
-  }
+  return yield* fromSync((): Record<string, unknown> => JSON.parse(stdout)).pipe(
+    Effect.orElseSucceed((): Record<string, unknown> => ({ command, exit_code: exitCode, stdout, stderr })),
+  );
+});
+
+export function runKnowledgeGraphRebuild(
+  globals: GlobalArgs,
+  args: CliArgs,
+  options: KnowledgeMaintenanceOptions = {},
+): Promise<Record<string, unknown>> {
+  return runPromise(runKnowledgeGraphRebuildEffect(globals, args, options));
 }
 
-export async function kgImportAgentState(args: Map<string, string | true>): Promise<void> {
+const kgImportAgentStateEffect = (args: CliArgs) => Effect.gen(function* () {
   const inputPath = stringArg(args, "--input", "agent_state-shared.db");
   const outputPath = stringArg(args, "--output", agentSharedStateEnrichmentPath());
-  const payload = importAgentSharedStateLessons({ inputPath, outputPath });
-  console.log(JSON.stringify(payload, null, 2));
+  yield* printJson(yield* importAgentSharedStateLessonsEffect({ inputPath, outputPath }));
+});
+
+export function kgImportAgentState(args: CliArgs): Promise<void> {
+  return runPromise(kgImportAgentStateEffect(args));
 }
 
-export async function runKnowledgeMaintenance(globals: GlobalArgs, args: Map<string, string | true>, options: KnowledgeMaintenanceOptions = {}): Promise<Record<string, unknown>> {
+const runKnowledgeMaintenanceEffect = (globals: GlobalArgs, args: CliArgs, options: KnowledgeMaintenanceOptions = {}) => Effect.gen(function* () {
   const repoRoot = knowledgeRepoRoot(globals);
-  await reportKnowledgeProgress(options, { stage: "knowledge_maintenance", status: "started", repo_root: repoRoot });
+  yield* reportKnowledgeProgress(options, { stage: "knowledge_maintenance", status: "started", repo_root: repoRoot });
   const startedAt = Date.now();
-  try {
-  const prIndex = await runKnowledgeStep(options, "pr_index", { repo_root: repoRoot }, () =>
-    booleanArg(args, "--no-pr-index") ? skipSummary("pr_index", "--no-pr-index") : runPrPostmortemIndex(globals, args),
-  );
-  const toolContext = knowledgeToolContext(globals);
-  const toolRunners = await runKnowledgeStep(options, "tool_runners", { repo_root: toolContext.repoRoot }, () =>
-    booleanArg(args, "--no-tool-runners") ? [skipSummary("tool_runners", "--no-tool-runners")] : runToolRunners(toolContext, options),
-  );
-  const toolIndexes = await runKnowledgeStep(options, "tool_indexes", { repo_root: toolContext.repoRoot }, () =>
-    booleanArg(args, "--no-tool-index") ? skipSummary("tool_indexes", "--no-tool-index") : runToolIndexes(toolContext, options),
-  );
-  const curator = await runKnowledgeStep(options, "curator_enrichment", { repo_root: repoRoot }, () =>
-    curateKnowledgeEnrichments({
-      repoRoot,
-      stateDir: globals.stateDir,
-      stateStore: options.stateStore,
-      outputPath: stringArg(args, "--knowledge-curator-enrichment", knowledgeCuratorEnrichmentPath()),
-      runId: stringArg(args, "--run-id", ""),
-      workerLimit: numberArg(args, "--worker-limit", 250),
-      prLimit: positiveLimitArg(args, "--pr-limit", 500),
-      includeStalled: !booleanArg(args, "--progress-only"),
-    }),
-  );
-  const rebuild = await runKnowledgeStep(options, "rebuild_graph", { repo_root: repoRoot, command: ["rebuildKnowledgeGraph"] }, () =>
-    booleanArg(args, "--no-rebuild")
-      ? { skipped: true, reason: "--no-rebuild" }
-      : runKnowledgeGraphRebuild(globals, args, options),
-  );
-  const result = {
-    generated_at: new Date().toISOString(),
-    pr_index: prIndex,
-    tool_runners: toolRunners,
-    tool_indexes: toolIndexes,
-    curator,
-    rebuild,
-  };
-  await reportKnowledgeProgress(options, {
-    stage: "knowledge_maintenance",
-    status: "finished",
-    repo_root: repoRoot,
-    duration_ms: Date.now() - startedAt,
-    summary: summarizeProgressResult(rebuild),
-  });
-  return result;
-  } catch (error) {
-    await reportKnowledgeProgress(options, {
+  const maintain = Effect.gen(function* () {
+    const prIndex = yield* runKnowledgeStep(options, "pr_index", { repo_root: repoRoot },
+      booleanArg(args, "--no-pr-index") ? Effect.succeed(skipSummary("pr_index", "--no-pr-index")) : runPrPostmortemIndex(globals, args),
+    );
+    const toolContext = knowledgeToolContext(globals);
+    const toolRunners = yield* runKnowledgeStep(options, "tool_runners", { repo_root: toolContext.repoRoot },
+      booleanArg(args, "--no-tool-runners") ? Effect.succeed([skipSummary("tool_runners", "--no-tool-runners")]) : runToolRunners(toolContext, options),
+    );
+    const toolIndexes = yield* runKnowledgeStep(options, "tool_indexes", { repo_root: toolContext.repoRoot },
+      booleanArg(args, "--no-tool-index") ? Effect.succeed(skipSummary("tool_indexes", "--no-tool-index")) : runToolIndexes(toolContext, options),
+    );
+    const curator = yield* runKnowledgeStep(options, "curator_enrichment", { repo_root: repoRoot }, Effect.sync(() =>
+      curateKnowledgeEnrichments({
+        repoRoot,
+        stateDir: globals.stateDir,
+        stateStore: options.stateStore,
+        outputPath: stringArg(args, "--knowledge-curator-enrichment", knowledgeCuratorEnrichmentPath()),
+        runId: stringArg(args, "--run-id", ""),
+        workerLimit: numberArg(args, "--worker-limit", 250),
+        prLimit: positiveLimitArg(args, "--pr-limit", 500),
+        includeStalled: !booleanArg(args, "--progress-only"),
+      })),
+    );
+    const rebuild = yield* runKnowledgeStep(options, "rebuild_graph", { repo_root: repoRoot, command: ["rebuildKnowledgeGraph"] },
+      booleanArg(args, "--no-rebuild")
+        ? Effect.succeed<Record<string, unknown>>({ skipped: true, reason: "--no-rebuild" })
+        : runKnowledgeGraphRebuildEffect(globals, args, options),
+    );
+    const result = {
+      generated_at: new Date().toISOString(),
+      pr_index: prIndex,
+      tool_runners: toolRunners,
+      tool_indexes: toolIndexes,
+      curator,
+      rebuild,
+    };
+    yield* reportKnowledgeProgress(options, {
       stage: "knowledge_maintenance",
-      status: "error",
+      status: "finished",
       repo_root: repoRoot,
       duration_ms: Date.now() - startedAt,
-      error: error instanceof Error ? error.message : String(error),
+      summary: summarizeProgressResult(rebuild),
     });
-    throw error;
-  }
+    return result;
+  });
+  return yield* maintain.pipe(Effect.tapCause((cause) => reportKnowledgeProgress(options, {
+    stage: "knowledge_maintenance",
+    status: "error",
+    repo_root: repoRoot,
+    duration_ms: Date.now() - startedAt,
+    error: errorMessage(reason(cause)),
+  })));
+});
+
+export function runKnowledgeMaintenance(globals: GlobalArgs, args: CliArgs, options: KnowledgeMaintenanceOptions = {}): Promise<Record<string, unknown>> {
+  return runPromise(runKnowledgeMaintenanceEffect(globals, args, options));
 }
 
-export function knowledgeRunnerPlan(): Array<{ toolId: string; script: string; timeoutMs?: number }> {
+export function knowledgeRunnerPlan(): Array<{ toolId: string; script: string; timeoutMs?: number | undefined }> {
   const registryEntries = readToolRegistryEntries();
   return readToolRegistry().flatMap((tool, index) => {
     const entry = registryEntries[index] as ({ knowledge_runner?: unknown; knowledge_runner_timeout_ms?: unknown } & Record<string, unknown>) | undefined;
@@ -410,67 +455,69 @@ export function knowledgeRunnerPlan(): Array<{ toolId: string; script: string; t
   });
 }
 
-export async function executeToolRunner(params: {
+export interface ToolRunnerParams {
   toolId: string;
   command: string[];
   cwd: string;
-  env: Record<string, string>;
+  env: Record<string, string | undefined>;
   repoRoot: string;
-  fallbackReason?: string;
-  timeoutMs?: number;
+  fallbackReason?: string | undefined;
+  timeoutMs?: number | undefined;
   blocksOnFailure: boolean;
   spawn?: typeof Bun.spawn;
-}): Promise<SpawnSummary> {
+}
+
+const executeToolRunnerEffect = (params: ToolRunnerParams) => Effect.gen(function* () {
   const startedAt = Date.now();
-  const proc = (params.spawn ?? Bun.spawn)(params.command, {
+  const spawn = params.spawn ?? Bun.spawn;
+  const proc = yield* fromSync(() => spawn(params.command, {
     cwd: params.cwd,
     env: params.env,
     stdout: "pipe",
     stderr: "pipe",
-  });
-  const stdoutPromise = new Response(proc.stdout).text();
-  const stderrPromise = new Response(proc.stderr).text();
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  }));
+  const output = processOutput(proc);
+  const timeoutMs = params.timeoutMs;
   let timedOut = false;
-  try {
-    if (typeof params.timeoutMs === "number" && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0) {
-      const timeout = new Promise<"timeout">((resolveTimeout) => {
-        timer = setTimeout(() => resolveTimeout("timeout"), params.timeoutMs);
-      });
-      timedOut = await Promise.race([proc.exited.then(() => false), timeout]) === "timeout";
-      if (timedOut) proc.kill();
-    }
-    const [stdout, stderr, exitCode] = await Promise.all([stdoutPromise, stderrPromise, proc.exited]);
-    const summary: SpawnSummary = {
-      tool: params.toolId,
-      command: params.command,
-      exit_code: exitCode,
-      stdout,
-      stderr,
-      repo_root: params.repoRoot,
-      fallback_reason: params.fallbackReason,
-      duration_ms: Date.now() - startedAt,
-    };
-    if (timedOut) {
-      const error = `timed out after ${params.timeoutMs}ms`;
-      if (params.blocksOnFailure) throw new Error(`Tool runner timed out for ${params.toolId}: ${error}`);
-      return { ...summary, failed: true, reason: "tool_runner_timeout", error };
-    }
-    if (exitCode !== 0) {
-      const error = stderr || stdout || `command exited ${exitCode}`;
-      if (params.blocksOnFailure) throw new Error(`Tool runner failed for ${params.toolId} (${exitCode}): ${params.command.join(" ")}\n${error}`);
-      return { ...summary, failed: true, reason: "non_blocking_tool_runner_failed", error };
-    }
-    return summary;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
+  if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    const exited = yield* fromPromise(() => proc.exited).pipe(Effect.timeoutOption(timeoutMs));
+    timedOut = Option.isNone(exited);
+    if (timedOut) proc.kill();
   }
+  const [stdout, stderr, exitCode] = yield* output;
+  const summary: SpawnSummary = {
+    tool: params.toolId,
+    command: params.command,
+    exit_code: exitCode,
+    stdout,
+    stderr,
+    repo_root: params.repoRoot,
+    fallback_reason: params.fallbackReason,
+    duration_ms: Date.now() - startedAt,
+  };
+  if (timedOut) {
+    const error = `timed out after ${params.timeoutMs}ms`;
+    if (params.blocksOnFailure) return yield* new KnowledgeCommandFailed({ message: `Tool runner timed out for ${params.toolId}: ${error}` });
+    return { ...summary, failed: true, reason: "tool_runner_timeout", error };
+  }
+  if (exitCode !== 0) {
+    const error = stderr || stdout || `command exited ${exitCode}`;
+    if (params.blocksOnFailure) {
+      return yield* new KnowledgeCommandFailed({ message: `Tool runner failed for ${params.toolId} (${exitCode}): ${params.command.join(" ")}\n${error}` });
+    }
+    return { ...summary, failed: true, reason: "non_blocking_tool_runner_failed", error };
+  }
+  return summary;
+});
+
+export function executeToolRunner(params: ToolRunnerParams): Promise<SpawnSummary> {
+  return runPromise(executeToolRunnerEffect(params));
 }
 
-async function runToolRunners(context: ToolRuntimeContext, options: KnowledgeMaintenanceOptions = {}): Promise<SpawnSummary[]> {
+const runToolRunners = (context: ToolRuntimeContext, options: KnowledgeMaintenanceOptions = {}) => Effect.suspend(() => {
   const configuredRunners = knowledgeRunnerPlan();
   const runnerListFallbackReason = configuredRunners.length === 0 ? "tool_registry_has_no_knowledge_runners" : undefined;
-  const runners = configuredRunners.length > 0
+  const runners: Array<{ toolId: string; script: string; timeoutMs?: number | undefined }> = configuredRunners.length > 0
     ? configuredRunners
     : [
         { toolId: "ghidra", script: "export_xrefs.py" },
@@ -478,31 +525,28 @@ async function runToolRunners(context: ToolRuntimeContext, options: KnowledgeMai
         { toolId: "mismatch_db", script: "analyze_objdiff_mismatches.py" },
         // No mwcc_debug probe: it runs mwcceppc.exe under Wine, and the host never runs the compiler.
       ];
-  return Promise.all(
-    runners.map(async ({ toolId, script: scriptName, timeoutMs }) => {
-      const resolved = resolveRegisteredTool(context, toolId);
-      const repo = toolRunnerRepoRoot(context, toolId);
-      const repoRoot = repo.repoRoot;
-      const fallbackReason = [repo.fallbackReason, runnerListFallbackReason].filter(Boolean).join("; ") || undefined;
-      const command = ["python3", resolve(resolved.toolRoot, "runners", scriptName), "--repo-root", repoRoot];
-      return runKnowledgeStep(options, "tool_runner", { tool: toolId, command, repo_root: repoRoot, reason: fallbackReason }, async () => {
-        if (resolved.enabled === false) {
-          return { tool: toolId, command, exit_code: 0, stdout: "", stderr: "", skipped: true, reason: "tool_binding_disabled", repo_root: repoRoot };
-        }
-        return executeToolRunner({
-          toolId,
-          command,
-          cwd: packageRoot(),
-          env: { ...Bun.env, ...resolved.env } as Record<string, string>,
-          repoRoot,
-          fallbackReason,
-          timeoutMs,
-          blocksOnFailure: toolBlocksOnFailure(toolId),
-        });
-      });
-    }),
-  );
-}
+  return Effect.forEach(runners, ({ toolId, script: scriptName, timeoutMs }) => Effect.gen(function* () {
+    const resolved = yield* resolveRegisteredToolEffect(context, toolId);
+    const repo = toolRunnerRepoRoot(context, toolId);
+    const repoRoot = repo.repoRoot;
+    const fallbackReason = [repo.fallbackReason, runnerListFallbackReason].filter(Boolean).join("; ") || undefined;
+    const command = ["python3", resolve(resolved.toolRoot, "runners", scriptName), "--repo-root", repoRoot];
+    return yield* runKnowledgeStep(options, "tool_runner", { tool: toolId, command, repo_root: repoRoot, reason: fallbackReason },
+      resolved.enabled === false
+        ? Effect.succeed<SpawnSummary>({ tool: toolId, command, exit_code: 0, stdout: "", stderr: "", skipped: true, reason: "tool_binding_disabled", repo_root: repoRoot })
+        : executeToolRunnerEffect({
+            toolId,
+            command,
+            cwd: packageRoot(),
+            env: processEnvWith(resolved.env),
+            repoRoot,
+            fallbackReason,
+            timeoutMs,
+            blocksOnFailure: toolBlocksOnFailure(toolId),
+          }),
+    );
+  }), { concurrency: "unbounded" });
+});
 
 function toolRunnerRepoRoot(context: ToolRuntimeContext, toolId: string): { repoRoot: string; fallbackReason?: string } {
   const requested = context.repoRoot ?? context.game?.repoRoot ?? "";
@@ -527,66 +571,72 @@ function toolBlocksOnFailure(toolId: string): boolean {
   return tool?.blocks_on_failure === true || tool?.blocksOnFailure === true;
 }
 
-async function runToolIndexes(context: ToolRuntimeContext, options: KnowledgeMaintenanceOptions = {}): Promise<SpawnSummary> {
+const runToolIndexes = (context: ToolRuntimeContext, options: KnowledgeMaintenanceOptions = {}) => Effect.gen(function* () {
   const repoRoot = context.repoRoot ?? "";
-  const resolved = resolveRegisteredTool(context, "ghidra");
+  const resolved = yield* resolveRegisteredToolEffect(context, "ghidra");
   const script = resolve(toolsRoot(), "build_tool_indexes.py");
   const command = ["python3", script, "--repo-root", repoRoot];
-  return runKnowledgeStep(options, "tool_index_build", { command, repo_root: repoRoot }, async () => {
-  const proc = Bun.spawn(command, {
-    cwd: packageRoot(),
-    env: { ...Bun.env, ...resolved.env },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (exitCode !== 0) throw new Error(`Tool index build failed (${exitCode}): ${command.join(" ")}\n${stderr || stdout}`);
-  return { command, exit_code: exitCode, stdout, stderr };
-  });
+  return yield* runKnowledgeStep(options, "tool_index_build", { command, repo_root: repoRoot }, Effect.gen(function* () {
+    const proc = yield* fromSync(() => Bun.spawn(command, {
+      cwd: packageRoot(),
+      env: processEnvWith(resolved.env),
+      stdout: "pipe",
+      stderr: "pipe",
+    }));
+    const [stdout, stderr, exitCode] = yield* processOutput(proc);
+    if (exitCode !== 0) {
+      return yield* new KnowledgeCommandFailed({ message: `Tool index build failed (${exitCode}): ${command.join(" ")}\n${stderr || stdout}` });
+    }
+    return { command, exit_code: exitCode, stdout, stderr } satisfies SpawnSummary;
+  }));
+});
+
+const kgMaintainEffect = (globals: GlobalArgs, args: CliArgs) => Effect.gen(function* () {
+  yield* printJson(yield* runKnowledgeMaintenanceEffect(globals, args));
+});
+
+export function kgMaintain(globals: GlobalArgs, args: CliArgs): Promise<void> {
+  return runPromise(kgMaintainEffect(globals, args));
 }
 
-export async function kgMaintain(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  console.log(JSON.stringify(await runKnowledgeMaintenance(globals, args), null, 2));
-}
-
-export async function kgSearch(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const dbPath = await ensureGraphReady(globals, args);
+const kgSearchEffect = (globals: GlobalArgs, args: CliArgs) => Effect.gen(function* () {
+  const dbPath = yield* ensureGraphReady(globals, args);
   const query = stringArg(args, "--query", "");
-  if (!query) throw new Error("kg-search requires --query");
+  if (!query) return yield* new KnowledgeArgumentMissing({ message: "kg-search requires --query" });
   const sourceId = stringArg(args, "--source", stringArg(args, "--resource", ""));
   const limit = numberArg(args, "--limit", 10);
-  const store = openKnowledgeGraph(dbPath);
-  try {
+  yield* withKnowledgeGraph(dbPath, (store) => Effect.gen(function* () {
     const results = searchKnowledgeGraph(store, {
       query,
       sourceId: sourceId || undefined,
       limit,
     });
-    console.log(JSON.stringify({ graph_db: dbPath, query, source: sourceId || null, results }, null, 2));
-  } finally {
-    store.db.close();
-  }
+    yield* printJson({ graph_db: dbPath, query, source: sourceId || null, results });
+  }));
+});
+
+export function kgSearch(globals: GlobalArgs, args: CliArgs): Promise<void> {
+  return runPromise(kgSearchEffect(globals, args));
 }
 
-export async function kgFileCard(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const dbPath = await ensureGraphReady(globals, args);
+const kgFileCardEffect = (globals: GlobalArgs, args: CliArgs) => Effect.gen(function* () {
+  const dbPath = yield* ensureGraphReady(globals, args);
   const sourcePath = stringArg(args, "--source", "");
-  if (!sourcePath) throw new Error("kg-file-card requires --source <source_path>");
-  const store = openKnowledgeGraph(dbPath);
-  try {
-    console.log(JSON.stringify(fileGraphCard(store, sourcePath, graphVerificationInputs(globals)), null, 2));
-  } finally {
-    store.db.close();
-  }
+  if (!sourcePath) return yield* new KnowledgeArgumentMissing({ message: "kg-file-card requires --source <source_path>" });
+  yield* withKnowledgeGraph(dbPath, (store) => printJson(fileGraphCard(store, sourcePath, graphVerificationInputs(globals))));
+});
+
+export function kgFileCard(globals: GlobalArgs, args: CliArgs): Promise<void> {
+  return runPromise(kgFileCardEffect(globals, args));
 }
 
-async function ensureGraphReady(globals: GlobalArgs, args: Map<string, string | true>): Promise<string> {
+const ensureGraphReady = (globals: GlobalArgs, args: CliArgs) => Effect.gen(function* () {
   const dbPath = stringArg(args, "--graph-db", globals.graphDbPath ?? resourceGraphDbPath());
   const shouldRebuild = booleanArg(args, "--rebuild") || !graphDbExists(dbPath);
   const enrichmentPath = stringArg(args, "--agent-state-enrichment", agentSharedStateEnrichmentPath());
   const curatorPath = stringArg(args, "--knowledge-curator-enrichment", knowledgeCuratorEnrichmentPath());
   if (shouldRebuild) {
-    rebuildKnowledgeGraph({
+    yield* rebuildKnowledgeGraphEffect({
       repoRoot: knowledgeRepoRoot(globals),
       ...graphVerificationInputs(globals),
       dbPath,
@@ -596,7 +646,7 @@ async function ensureGraphReady(globals: GlobalArgs, args: Map<string, string | 
     });
   }
   return dbPath;
-}
+});
 
 function knowledgeRepoRoot(globals: GlobalArgs): string {
   return globals.repoRoot;
@@ -604,13 +654,19 @@ function knowledgeRepoRoot(globals: GlobalArgs): string {
 
 function knowledgeToolContext(globals: GlobalArgs): ToolRuntimeContext {
   return {
-    game: globals.game,
+    ...(globals.game === undefined ? {} : { game: globals.game }),
     repoRoot: globals.repoRoot,
     stateDir: globals.stateDir,
   };
 }
 
-async function runPrPostmortemIndex(globals: GlobalArgs, args: Map<string, string | true>): Promise<SpawnSummary> {
+/** The kernel database the PR postmortem index records its agent runs in, when one is configured. */
+const kernelDatabasePathEnv = Effect.gen(function* () {
+  const primary = Option.getOrUndefined(yield* Config.option(Config.String("ORCH_AGENT_KERNEL_DB_PATH")));
+  return primary ?? Option.getOrUndefined(yield* Config.option(Config.String("AGENT_KERNEL_DB_PATH")));
+});
+
+const runPrPostmortemIndex = (globals: GlobalArgs, args: CliArgs) => Effect.gen(function* () {
   const script = resolve(sourceRoot("past_prs"), "commands/build_pr_postmortems.py");
   const dumpRoot = stringArg(args, "--dump-root", sourceDataRoot("past_prs"));
   const libraryRoot = stringArg(args, "--library-root", resolve(sourceDataRoot("past_prs"), "library"));
@@ -622,7 +678,7 @@ async function runPrPostmortemIndex(globals: GlobalArgs, args: Map<string, strin
       stderr: "",
       skipped: true,
       reason: `missing PR dump index at ${resolve(dumpRoot, "prs.json")}`,
-    };
+    } satisfies SpawnSummary;
   }
   const command = [
     "python3",
@@ -648,7 +704,7 @@ async function runPrPostmortemIndex(globals: GlobalArgs, args: Map<string, strin
   if (runId) command.push("--orchestrator-run-id", runId);
   const gameId = globals.game?.gameId ?? globals.gameId;
   if (gameId) command.push("--orchestrator-project-id", gameId);
-  const kernelDatabasePath = Bun.env.ORCH_AGENT_KERNEL_DB_PATH ?? Bun.env.AGENT_KERNEL_DB_PATH;
+  const kernelDatabasePath = yield* kernelDatabasePathEnv;
   if (kernelDatabasePath) command.push("--orchestrator-kernel-db-path", kernelDatabasePath);
   if (globals.agentTimeoutSeconds && globals.agentTimeoutSeconds > 0) {
     command.push("--agent-timeout-seconds", String(Math.trunc(globals.agentTimeoutSeconds)));
@@ -656,21 +712,23 @@ async function runPrPostmortemIndex(globals: GlobalArgs, args: Map<string, strin
   const prLimit = Math.floor(numberArg(args, "--pr-limit", 0));
   if (prLimit > 0) command.push("--limit", String(prLimit));
   if (booleanArg(args, "--rerun-existing-prs")) command.push("--rerun-existing");
-  const proc = Bun.spawn(command, {
+  const proc = yield* fromSync(() => Bun.spawn(command, {
     cwd: packageRoot(),
     stdout: "pipe",
     stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (exitCode !== 0) throw new Error(`PR postmortem index failed (${exitCode}): ${command.join(" ")}\n${stderr || stdout}`);
-  return { command, exit_code: exitCode, stdout, stderr };
-}
+  }));
+  const [stdout, stderr, exitCode] = yield* processOutput(proc);
+  if (exitCode !== 0) {
+    return yield* new KnowledgeCommandFailed({ message: `PR postmortem index failed (${exitCode}): ${command.join(" ")}\n${stderr || stdout}` });
+  }
+  return { command, exit_code: exitCode, stdout, stderr } satisfies SpawnSummary;
+});
 
 function skipSummary(commandName: string, reason: string): SpawnSummary {
   return { command: [commandName], exit_code: 0, stdout: "", stderr: "", skipped: true, reason };
 }
 
-function sourceListArg(args: Map<string, string | true>): string[] {
+function sourceListArg(args: CliArgs): string[] {
   const raw = stringArg(args, "--sources", defaultGraphSources().join(","));
   if (raw.trim() === "all") return defaultGraphSources();
   return raw
@@ -679,7 +737,7 @@ function sourceListArg(args: Map<string, string | true>): string[] {
     .filter(Boolean);
 }
 
-function positiveLimitArg(args: Map<string, string | true>, name: string, fallback: number): number {
+function positiveLimitArg(args: CliArgs, name: string, fallback: number): number {
   const value = Math.floor(numberArg(args, name, fallback));
   return value <= 0 ? 1_000_000 : value;
 }
@@ -689,29 +747,26 @@ function countRows(store: ReturnType<typeof openKnowledgeGraph>, sql: string, ..
   return Number(row.count ?? 0);
 }
 
-async function toolStatus(tool: { id: string; commands?: Record<string, string> }, context: ToolRuntimeContext): Promise<Record<string, unknown>> {
-  const resolved = resolveRegisteredTool(context, tool.id);
+const toolStatus = (tool: { id: string; commands?: Record<string, string> }, context: ToolRuntimeContext) => Effect.gen(function* () {
+  const resolved = yield* resolveRegisteredToolEffect(context, tool.id);
   const repo = toolRunnerRepoRoot(context, tool.id);
   const command = ["python3", resolve(resolved.apiRoot, "status.py")];
   if (tool.commands?.status?.includes("--repo-root")) command.push("--repo-root", repo.repoRoot);
   command.push("--json");
-  const proc = Bun.spawn(command, {
+  const proc = yield* fromSync(() => Bun.spawn(command, {
     cwd: packageRoot(),
-    env: { ...Bun.env, ...resolved.env },
+    env: processEnvWith(resolved.env),
     stdout: "pipe",
     stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  }));
+  const [stdout, stderr, exitCode] = yield* processOutput(proc);
   if (exitCode !== 0) {
-    return { id: tool.id, available: false, status: "failed", error: stderr || stdout };
+    return { id: tool.id, available: false, status: "failed", error: stderr || stdout } as Record<string, unknown>;
   }
-  try {
-    const parsed = JSON.parse(stdout) as Record<string, unknown>;
-    return { id: tool.id, ...parsed, fallback_reason: repo.fallbackReason };
-  } catch {
-    return { id: tool.id, available: false, status: "unparseable", stdout };
-  }
-}
+  return yield* fromSync((): Record<string, unknown> => ({ id: tool.id, ...JSON.parse(stdout), fallback_reason: repo.fallbackReason })).pipe(
+    Effect.orElseSucceed((): Record<string, unknown> => ({ id: tool.id, available: false, status: "unparseable", stdout })),
+  );
+});
 
 /**
  * Steering-gated games: the functions with no completion credit in the
@@ -731,21 +786,27 @@ async function toolStatus(tool: { id: string; commands?: Record<string, string> 
 export function graphVerificationInputs(globals: GlobalArgs, stateStore?: StateStore): { unverifiedMatches?: UnverifiedFunctionRef[]; game?: UnitKeyGame } {
   const game = globals.game;
   const steeringGate = game?.matching?.steeringGate;
-  if (!game || !steeringGateActive(steeringGate)) return {};
+  if (!game || !steeringGate || !steeringGateActive(steeringGate)) return {};
   const repoRoot = knowledgeRepoRoot(globals);
   const refs = (store: StateStore) => {
     const holds = steeringCompletionHolds(store, { gameId: game.gameId, steeringGate }, repoRoot);
     return completionHoldRefs(holds?.at(sourceRevision(repoRoot)));
   };
-  if (stateStore) return { unverifiedMatches: refs(stateStore), game };
+  if (stateStore) return { unverifiedMatches: refs(stateStore), game: unitKeyGame(game) };
   const dbPath = resolve(globals.stateDir, "orchestrator.sqlite");
   if (!existsSync(dbPath)) return { unverifiedMatches: [] };
   const db = new Database(dbPath, { readonly: true });
   try {
-    return { unverifiedMatches: refs({ db, orm: createOrchestratorStateOrm(db), path: dbPath, stateDir: globals.stateDir }), game };
+    return { unverifiedMatches: refs({ db, orm: createOrchestratorStateOrm(db), path: dbPath, stateDir: globals.stateDir }), game: unitKeyGame(game) };
   } finally {
     db.close();
   }
+}
+
+/** The game as unit keys read it: its id and the module prefixes its report puts on unit names. */
+function unitKeyGame(game: ResolvedGame): UnitKeyGame {
+  const prefixes = game.matching.unitModulePrefixes;
+  return { gameId: game.gameId, matching: prefixes === undefined ? {} : { unitModulePrefixes: prefixes } };
 }
 
 /** The checkout's HEAD commit, or null when git cannot read it. */

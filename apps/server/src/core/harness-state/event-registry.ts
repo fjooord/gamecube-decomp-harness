@@ -1,4 +1,12 @@
 import type { EventActor, JsonObject, JsonValue } from "./events.js";
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
+import { invariant } from "@server/core/shared/invariant"
+
+/** A game event does not meet its registered contract: unknown type, wrong subject, actor or payload. */
+export class GameEventContractError extends Data.TaggedError("GameEventContractError")<{ readonly message: string }> {}
+
+const contractError = (message: string) => new GameEventContractError({ message });
 
 /**
  * Canonical event-subject vocabulary. Dispatch blocked facts retain the active
@@ -19,28 +27,17 @@ export const GAME_EVENT_SUBJECT_KINDS = Object.freeze([
 ] as const);
 
 export type GameEventSubjectKind = (typeof GAME_EVENT_SUBJECT_KINDS)[number];
-export type GameEventClassification =
-  | "status_transition"
-  | "progress"
-  | "lifecycle"
-  | "recovery"
-  | "coordination";
-export type GameEventPayloadType =
-  | "string"
-  | "number"
-  | "integer"
-  | "boolean"
-  | "object"
-  | "array"
-  | "string[]"
-  | "number[]"
-  | "object[]";
+export const GameEventClassification = Schema.Literals(["status_transition", "progress", "lifecycle", "recovery", "coordination"])
+export type GameEventClassification = typeof GameEventClassification.Type
+export const GameEventPayloadType = Schema.Literals(["string", "number", "integer", "boolean", "object", "array", "string[]", "number[]", "object[]"])
+export type GameEventPayloadType = typeof GameEventPayloadType.Type
 
-export interface GameEventPayloadField {
-  readonly type: GameEventPayloadType;
-  readonly required: boolean;
-  readonly nullable: boolean;
-}
+export const GameEventPayloadField = Schema.Struct({
+  type: GameEventPayloadType,
+  required: Schema.Boolean,
+  nullable: Schema.Boolean
+})
+export type GameEventPayloadField = typeof GameEventPayloadField.Type
 
 export interface GameEventContract {
   readonly schemaVersion: number;
@@ -100,7 +97,7 @@ function v1(
     allowedActors: Object.freeze([...allowedActors]),
     payloadFields: Object.freeze(frozenPayloadFields),
     extras: "forbid" as const,
-    rationale,
+    ...(rationale === undefined ? {} : { rationale }),
   });
 }
 
@@ -627,45 +624,31 @@ const GAME_EVENT_CLASSIFICATIONS = new Set<GameEventClassification>([
   "coordination",
 ]);
 
+/** The registry is a static table: a malformed entry is a programmer error, caught at module load. */
 function assertRegistryDefinition(): void {
   for (const [eventType, contract] of Object.entries(GAME_EVENT_REGISTRY)) {
-    if (eventType.trim() === "") throw new Error("Game event registry contains a blank event type");
-    if (!Number.isInteger(contract.schemaVersion) || contract.schemaVersion < 1) {
-      throw new Error(`Game event ${eventType} has invalid schema version ${contract.schemaVersion}`);
-    }
-    if (contract.subjectKinds.length === 0) {
-      throw new Error(`Game event ${eventType} has no subject kinds`);
-    }
-    if (contract.subjectKinds.some((kind) => kind.trim() === "")) {
-      throw new Error(`Game event ${eventType} has a blank subject kind`);
-    }
-    if (!GAME_EVENT_CLASSIFICATIONS.has(contract.classification)) {
-      throw new Error(`Game event ${eventType} has invalid classification ${String(contract.classification)}`);
-    }
-    if (contract.allowedActors.length === 0) {
-      throw new Error(`Game event ${eventType} has no allowed actors`);
-    }
-    if (contract.extras !== "forbid") {
-      throw new Error(`Game event ${eventType} must define a closed payload`);
-    }
+    invariant(eventType.trim() !== "", "Game event registry contains a blank event type");
+    invariant(Number.isInteger(contract.schemaVersion) && contract.schemaVersion >= 1,
+      `Game event ${eventType} has invalid schema version ${contract.schemaVersion}`);
+    invariant(contract.subjectKinds.length > 0, `Game event ${eventType} has no subject kinds`);
+    invariant(!contract.subjectKinds.some((kind) => kind.trim() === ""), `Game event ${eventType} has a blank subject kind`);
+    invariant(GAME_EVENT_CLASSIFICATIONS.has(contract.classification),
+      `Game event ${eventType} has invalid classification ${String(contract.classification)}`);
+    invariant(contract.allowedActors.length > 0, `Game event ${eventType} has no allowed actors`);
+    invariant(contract.extras === "forbid", `Game event ${eventType} must define a closed payload`);
     for (const [fieldName, field] of Object.entries(contract.payloadFields)) {
-      if (fieldName.trim() === "") throw new Error(`Game event ${eventType} has a blank payload field`);
-      if (typeof field.required !== "boolean" || typeof field.nullable !== "boolean") {
-        throw new Error(`Game event ${eventType} payload fact ${fieldName} must declare required and nullable`);
-      }
+      invariant(fieldName.trim() !== "", `Game event ${eventType} has a blank payload field`);
+      invariant(typeof field.required === "boolean" && typeof field.nullable === "boolean",
+        `Game event ${eventType} payload fact ${fieldName} must declare required and nullable`);
     }
     if (contract.classification === "status_transition") {
       for (const fieldName of ["from_status", "to_status"] as const) {
         const field = contract.payloadFields[fieldName];
-        if (field?.type !== "string" || field.required !== true || field.nullable !== false) {
-          throw new Error(
-            `Game event ${eventType} status transition must require nonnullable ${fieldName}`,
-          );
-        }
+        invariant(field?.type === "string" && field.required === true && field.nullable === false,
+          `Game event ${eventType} status transition must require nonnullable ${fieldName}`);
       }
-      if ("previous_status" in contract.payloadFields || "status" in contract.payloadFields) {
-        throw new Error(`Game event ${eventType} status transition uses stale status payload names`);
-      }
+      invariant(!("previous_status" in contract.payloadFields) && !("status" in contract.payloadFields),
+        `Game event ${eventType} status transition uses stale status payload names`);
     }
   }
 }
@@ -680,15 +663,19 @@ const KNOWLEDGE_JOB_EXECUTION_EVENT_TYPES = new Set<RegisteredGameEventType>([
   "knowledge.job_cancelled",
 ]);
 
-export function gameEventContract(eventType: string, schemaVersion?: number): GameEventContract {
+export const gameEventContractEffect = (eventType: string, schemaVersion?: number): Effect.Effect<GameEventContract, GameEventContractError> => {
   const contract = (GAME_EVENT_REGISTRY as Record<string, GameEventContract>)[eventType];
-  if (!contract) throw new Error(`Unknown game event type: ${eventType}`);
+  if (!contract) return Effect.fail(contractError(`Unknown game event type: ${eventType}`));
   if (schemaVersion !== undefined && schemaVersion !== contract.schemaVersion) {
-    throw new Error(
+    return Effect.fail(contractError(
       `Game event ${eventType} schema version ${schemaVersion} does not match registry version ${contract.schemaVersion}`,
-    );
+    ));
   }
-  return contract;
+  return Effect.succeed(contract);
+};
+
+export function gameEventContract(eventType: string, schemaVersion?: number): GameEventContract {
+  return runSync(gameEventContractEffect(eventType, schemaVersion));
 }
 
 function valueMatchesType(value: JsonValue, type: GameEventPayloadType): boolean {
@@ -712,12 +699,22 @@ export function validateRegisteredGameEvent(
   payload: JsonObject,
   schemaVersion?: number,
 ): GameEventContract {
-  const contract = gameEventContract(eventType, schemaVersion);
+  return runSync(validateRegisteredGameEventEffect(eventType, subjectKind, actor, payload, schemaVersion));
+}
+
+export const validateRegisteredGameEventEffect = (
+  eventType: string,
+  subjectKind: string,
+  actor: EventActor,
+  payload: JsonObject,
+  schemaVersion?: number,
+): Effect.Effect<GameEventContract, GameEventContractError> => Effect.gen(function* () {
+  const contract = yield* gameEventContractEffect(eventType, schemaVersion);
   if (!contract.subjectKinds.includes(subjectKind as GameEventSubjectKind)) {
-    throw new Error(`Game event ${eventType} does not accept subject kind ${subjectKind}`);
+    return yield* contractError(`Game event ${eventType} does not accept subject kind ${subjectKind}`);
   }
   if (!contract.allowedActors.includes(actor)) {
-    throw new Error(`Game event ${eventType} does not allow actor ${actor}`);
+    return yield* contractError(`Game event ${eventType} does not allow actor ${actor}`);
   }
 
   const missing: string[] = [];
@@ -729,47 +726,47 @@ export function validateRegisteredGameEvent(
     }
     const value = payload[name];
     if (value === undefined) {
-      throw new Error(`Game event ${eventType} payload fact ${name} must not be undefined`);
+      return yield* contractError(`Game event ${eventType} payload fact ${name} must not be undefined`);
     }
     if (value === null) {
       if (!field.nullable) {
-        throw new Error(`Game event ${eventType} payload fact ${name} must not be null`);
+        return yield* contractError(`Game event ${eventType} payload fact ${name} must not be null`);
       }
       continue;
     }
     if (!valueMatchesType(value, field.type)) {
-      throw new Error(`Game event ${eventType} payload fact ${name} must be ${field.type}`);
+      return yield* contractError(`Game event ${eventType} payload fact ${name} must be ${field.type}`);
     }
   }
   if (missing.length > 0) {
-    throw new Error(`Game event ${eventType} is missing required payload facts: ${missing.join(", ")}`);
+    return yield* contractError(`Game event ${eventType} is missing required payload facts: ${missing.join(", ")}`);
   }
 
   const extras = Object.keys(payload).filter((name) => !Object.prototype.hasOwnProperty.call(contract.payloadFields, name));
   if (extras.length > 0) {
-    throw new Error(`Game event ${eventType} payload contains unregistered facts: ${extras.join(", ")}`);
+    return yield* contractError(`Game event ${eventType} payload contains unregistered facts: ${extras.join(", ")}`);
   }
   if (KNOWLEDGE_JOB_EXECUTION_EVENT_TYPES.has(eventType as RegisteredGameEventType)) {
     const executionClass = payload.execution_class;
     const syncId = payload.sync_id;
     if (executionClass !== "sync_stage" && executionClass !== "background_safe") {
-      throw new Error(
+      return yield* contractError(
         `Game event ${eventType} payload fact execution_class must be sync_stage or background_safe`,
       );
     }
     if (executionClass === "sync_stage" && (typeof syncId !== "string" || syncId.trim() === "")) {
-      throw new Error(
+      return yield* contractError(
         `Game event ${eventType} requires a nonblank sync_id when execution_class is sync_stage`,
       );
     }
     if (executionClass === "background_safe" && syncId !== null) {
-      throw new Error(
+      return yield* contractError(
         `Game event ${eventType} requires sync_id null when execution_class is background_safe`,
       );
     }
   }
   if (contract.classification === "status_transition" && payload.from_status === payload.to_status) {
-    throw new Error(`Game event ${eventType} status transition must change status`);
+    return yield* contractError(`Game event ${eventType} status transition must change status`);
   }
   if (
     contract.classification === "progress" &&
@@ -777,10 +774,10 @@ export function validateRegisteredGameEvent(
     "to_status" in contract.payloadFields &&
     payload.from_status !== payload.to_status
   ) {
-    throw new Error(`Game event ${eventType} progress must preserve status`);
+    return yield* contractError(`Game event ${eventType} progress must preserve status`);
   }
   if (eventType === "cycle.blocked" && payload.prior_status !== payload.from_status) {
-    throw new Error("Game event cycle.blocked prior_status must equal from_status");
+    return yield* contractError("Game event cycle.blocked prior_status must equal from_status");
   }
   return contract;
-}
+});

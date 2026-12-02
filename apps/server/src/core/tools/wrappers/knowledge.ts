@@ -9,6 +9,8 @@ import {
   knowledgePolicyActive,
   knowledgePolicyForGame,
 } from "@server/core/knowledge-v2/stack-policy-filter.js";
+import { Effect, Schema } from "effect"
+import { fromSync, runPromise } from "@server/core/shared/run"
 
 const sourceContextToolRoles = [
   "worker",
@@ -49,13 +51,22 @@ const relatedFunctionsParameters = {
   additionalProperties: false,
 };
 
-interface SourceSearchDefinition {
-  id: string;
-  sourceId: string;
-  label: string;
-  purpose: string;
-  description: string;
-  guidance: string;
+const SourceSearchDefinition = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  sourceId: Schema.mutableKey(Schema.String),
+  label: Schema.mutableKey(Schema.String),
+  purpose: Schema.mutableKey(Schema.String),
+  description: Schema.mutableKey(Schema.String),
+  guidance: Schema.mutableKey(Schema.String)
+})
+type SourceSearchDefinition = typeof SourceSearchDefinition.Type
+
+/** `{ [key]: text }` for a non-blank trimmed text parameter, else `{}` (an absent optional field). */
+function presentText<K extends string>(key: K, value: unknown): Partial<Record<K, string>> {
+  const text = String(value ?? "").trim();
+  const field: Partial<Record<K, string>> = {};
+  if (text) field[key] = text;
+  return field;
 }
 
 /** Graph sources that describe the live code; only history chunks are policy-filtered. */
@@ -99,16 +110,16 @@ function sourceSearchTool(definition: SourceSearchDefinition): AgentToolRegistra
         promptGuidelines: [definition.guidance],
         parameters: searchParameters,
         executionMode: "parallel",
-        async execute(_toolCallId, params) {
+        execute: (_toolCallId, params) => runPromise(Effect.suspend(() => {
           const query = String(params.query ?? "").trim();
-          if (!query) return jsonToolResult(definition.id, { status: "missing_query" });
+          if (!query) return Effect.succeed(jsonToolResult(definition.id, { status: "missing_query" }));
           const limit = boundedLimit(params.limit);
           // Graph chunks carry past PR lessons and worker notes: a stop_at_frame game never sees banned stack tactics.
-          return jsonToolResult(
+          return fromSync(() => jsonToolResult(
             definition.id,
             graphSearchForPolicy(context, graphSearch(context, query, definition.sourceId, limit)),
-          );
-        },
+          ));
+        })),
       };
     },
   };
@@ -129,7 +140,7 @@ export const codeGraphFileCardToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use code_graph_file_card first when a worker needs target-specific graph context for the claimed source path."],
       parameters: fileCardParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
+      execute: (_toolCallId, params) => runPromise(fromSync(() => {
         const sourcePath = String(params.source_path ?? "").trim();
         // A big file's card (callees, data references, patterns) can exceed the output cap: cut it to valid JSON.
         return jsonToolResult("code_graph_file_card", boundToolPayload(
@@ -137,7 +148,7 @@ export const codeGraphFileCardToolRegistration: AgentToolRegistration = {
           applyKnowledgePolicies(context.game?.gameId, graphFileCard(context, sourcePath)),
           "Lists were cut to fit the output cap; shown/total per list. For one function's callers, callees and data references call graph_related_functions with unit and symbol.",
         ));
-      },
+      })),
     };
   },
 };
@@ -167,14 +178,14 @@ export const knowledgeGraphSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use knowledge_graph_search for cross-source discovery; use a structured graph query for known functions or files."],
       parameters: searchParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
+      execute: (_toolCallId, params) => runPromise(Effect.suspend(() => {
         const query = String(params.query ?? "").trim();
-        if (!query) return jsonToolResult("knowledge_graph_search", { status: "missing_query" });
-        return jsonToolResult(
+        if (!query) return Effect.succeed(jsonToolResult("knowledge_graph_search", { status: "missing_query" }));
+        return fromSync(() => jsonToolResult(
           "knowledge_graph_search",
           graphSearchForPolicy(context, graphSearch(context, query, undefined, boundedLimit(params.limit), { activeSourcesOnly: true })),
-        );
-      },
+        ));
+      })),
     };
   },
 };
@@ -194,19 +205,17 @@ export const graphRelatedFunctionsToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use graph_related_functions when instruction-shape analogs or cross-references matter; pass source_path for all functions in a file."],
       parameters: relatedFunctionsParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        return jsonToolResult("graph_related_functions", boundToolPayload(
-          "graph_related_functions",
-          graphRelatedFunctions(context, {
-            sourcePath: String(params.source_path ?? "").trim() || undefined,
-            unit: String(params.unit ?? "").trim() || undefined,
-            symbol: String(params.symbol ?? "").trim() || undefined,
-            entityId: String(params.entity_id ?? "").trim() || undefined,
-            limit: boundedLimit(params.limit),
-          }),
-          "Lists were cut to fit the output cap; shown/total per list. Narrow with unit and symbol or entity_id, or lower limit.",
-        ));
-      },
+      execute: (_toolCallId, params) => runPromise(fromSync(() => jsonToolResult("graph_related_functions", boundToolPayload(
+        "graph_related_functions",
+        graphRelatedFunctions(context, {
+          ...presentText("sourcePath", params.source_path),
+          ...presentText("unit", params.unit),
+          ...presentText("symbol", params.symbol),
+          ...presentText("entityId", params.entity_id),
+          limit: boundedLimit(params.limit),
+        }),
+        "Lists were cut to fit the output cap; shown/total per list. Narrow with unit and symbol or entity_id, or lower limit.",
+      )))),
     };
   },
 };

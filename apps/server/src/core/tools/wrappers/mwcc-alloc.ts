@@ -3,6 +3,8 @@ import { posix } from "node:path";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
 import { scaleTimeout } from "../timeout-scale.js";
 import { boundToolPayload, boundedToolPayloadCharacters } from "../runtime/bounded-json.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, runPromise, tryCatch } from "@server/core/shared/run"
 
 const PROBE_TIMEOUT_MS = 10_000;
 const COMPARE_TIMEOUT_MS = 60_000;
@@ -28,23 +30,24 @@ const SOURCE_DIRS = new Set(["src", "include", "libs"]);
 const SOURCE_SUFFIX = /\.(c|cpp|cp|cxx|h|hpp|hh|inc|inl)$/i;
 const REV_PATTERN = /^[A-Za-z0-9._\/~^-]{1,200}$/;
 
-interface SandboxMwccAllocInput {
+export interface SandboxMwccAllocInput {
   sandboxHandle: SandboxHandle;
   workspaceRoot: string;
   args: string[];
   /** Sandbox profile multiplier for compiler-bound defaults. */
-  timeoutScale?: number;
+  timeoutScale?: number | undefined;
 }
 
-interface ParsedSnapshotArgs {
-  unit: string;
-  functionName: string;
-  capture: string;
+const ParsedSnapshotArgs = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  functionName: Schema.mutableKey(Schema.String),
+  capture: Schema.mutableKey(Schema.String),
   /** The backend that will serve the capture (never "auto"). */
-  backend: "native" | "qemu";
-  timeoutSeconds: number;
-  traceDetail?: string;
-}
+  backend: Schema.mutableKey(Schema.Literals(["native", "qemu"])),
+  timeoutSeconds: Schema.mutableKey(Schema.Number),
+  traceDetail: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type ParsedSnapshotArgs = typeof ParsedSnapshotArgs.Type
 
 /** The backend serving a capture under --backend, or why it cannot. Mirrors api/native_backend.choose_backend. */
 export function chooseMwccAllocBackend(capture: string, requested: string): { backend: "native" | "qemu" } | { reason: string } {
@@ -56,10 +59,14 @@ export function chooseMwccAllocBackend(capture: string, requested: string): { ba
     : { backend: "qemu" };
 }
 
-interface ParsedCompareArgs {
-  before: string;
-  after: string;
-}
+const ParsedCompareArgs = Schema.Struct({
+  before: Schema.mutableKey(Schema.String),
+  after: Schema.mutableKey(Schema.String)
+})
+type ParsedCompareArgs = typeof ParsedCompareArgs.Type
+
+/** A tool-error payload; its `tool_error: true` sets it apart from parsed arguments. */
+type ToolErrorPayload = Record<string, unknown> & { readonly tool_error: true };
 
 function toolError(
   operation: string,
@@ -67,7 +74,7 @@ function toolError(
   errorKind: string,
   errorSummary: string,
   details: Record<string, unknown> = {},
-): Record<string, unknown> {
+): ToolErrorPayload {
   return {
     status,
     operation,
@@ -78,7 +85,7 @@ function toolError(
   };
 }
 
-function isToolError(value: object): value is Record<string, unknown> {
+function isToolError(value: object): value is ToolErrorPayload {
   return "tool_error" in value;
 }
 
@@ -94,34 +101,33 @@ function outputTail(value: string): string {
   return value.slice(-OUTPUT_TAIL_LENGTH);
 }
 
-function rejected(operation: string, summary: string): Record<string, unknown> {
+function rejected(operation: string, summary: string): ToolErrorPayload {
   return toolError(operation, "rejected_arguments", "sandbox_exec_contract_rejected", summary);
 }
 
-function parseSnapshotArgs(args: string[], operation: string, scale = 1): ParsedSnapshotArgs | Record<string, unknown> {
+function parseSnapshotArgs(args: string[], operation: string, scale = 1): ParsedSnapshotArgs | ToolErrorPayload {
   const values = new Map<string, string>();
   let jsonSeen = false;
   const valueArgs = new Set(["--repo-root", "--unit", "--function", "--capture", "--backend", "--timeout-seconds", "--trace-detail"]);
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
+  const pending = [...args];
+  for (let arg = pending.shift(); arg !== undefined; arg = pending.shift()) {
     if (arg === "--json") {
       if (jsonSeen) return rejected(operation, "duplicate --json");
       jsonSeen = true;
       continue;
     }
     if (!valueArgs.has(arg)) return rejected(operation, `mwcc_alloc snapshot sandbox shim received unrecognized API argument: ${arg}`);
-    const value = args[index + 1];
+    const value = pending.shift();
     if (value === undefined) return rejected(operation, `${arg} requires a value`);
     if (values.has(arg)) return rejected(operation, `duplicate ${arg}`);
     values.set(arg, value);
-    index += 1;
   }
-  if (!values.has("--repo-root") || !values.get("--unit") || !values.get("--function")) {
+  const unit = values.get("--unit");
+  const functionName = values.get("--function");
+  if (!values.has("--repo-root") || !unit || !functionName) {
     return rejected(operation, "mwcc_alloc snapshot sandbox shim requires --repo-root, --unit, and --function");
   }
-  const unit = values.get("--unit")!;
   if (!validWorkspaceRelativePath(unit)) return rejected(operation, `--unit must be a non-escaping workspace-relative path: ${unit}`);
-  const functionName = values.get("--function")!;
   const capture = values.get("--capture") ?? "pair";
   const symbolPattern = NATIVE_CAPTURES.has(capture) ? NATIVE_SYMBOL_PATTERN : SYMBOL_PATTERN;
   if (!symbolPattern.test(functionName)) return rejected(operation, `--function is not a valid MWCC symbol: ${functionName}`);
@@ -137,50 +143,61 @@ function parseSnapshotArgs(args: string[], operation: string, scale = 1): Parsed
   const numericTimeout = rawTimeout === undefined ? scaleTimeout(defaultTimeout, scale, MAX_CAPTURE_TIMEOUT_SECONDS) : Number(rawTimeout);
   if (!Number.isFinite(numericTimeout)) return rejected(operation, "--timeout-seconds must be a finite number");
   const timeoutSeconds = Math.min(MAX_CAPTURE_TIMEOUT_SECONDS, Math.max(MIN_CAPTURE_TIMEOUT_SECONDS, Math.trunc(numericTimeout)));
-  return { unit, functionName, capture, backend: choice.backend, timeoutSeconds, traceDetail };
+  return { unit, functionName, capture, backend: choice.backend, timeoutSeconds, ...(traceDetail === undefined ? {} : { traceDetail }) };
 }
 
-function parseCompareArgs(args: string[], operation: string): ParsedCompareArgs | Record<string, unknown> {
+function parseCompareArgs(args: string[], operation: string): ParsedCompareArgs | ToolErrorPayload {
   const values = new Map<string, string>();
   let jsonSeen = false;
   const valueArgs = new Set(["--repo-root", "--before", "--after"]);
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
+  const pending = [...args];
+  for (let arg = pending.shift(); arg !== undefined; arg = pending.shift()) {
     if (arg === "--json") {
       if (jsonSeen) return rejected(operation, "duplicate --json");
       jsonSeen = true;
       continue;
     }
     if (!valueArgs.has(arg)) return rejected(operation, `mwcc_alloc compare sandbox shim received unrecognized API argument: ${arg}`);
-    const value = args[index + 1];
+    const value = pending.shift();
     if (value === undefined) return rejected(operation, `${arg} requires a value`);
     if (values.has(arg)) return rejected(operation, `duplicate ${arg}`);
     values.set(arg, value);
-    index += 1;
   }
-  if (!values.has("--repo-root") || !values.get("--before") || !values.get("--after")) {
+  const before = values.get("--before");
+  const after = values.get("--after");
+  if (!values.has("--repo-root") || !before || !after) {
     return rejected(operation, "mwcc_alloc compare sandbox shim requires --repo-root, --before, and --after");
   }
-  const before = values.get("--before")!;
-  const after = values.get("--after")!;
   if (!validWorkspaceRelativePath(before)) return rejected(operation, `--before must be a non-escaping workspace-relative path: ${before}`);
   if (!validWorkspaceRelativePath(after)) return rejected(operation, `--after must be a non-escaping workspace-relative path: ${after}`);
   return { before, after };
 }
 
-async function executeJsonTool(input: {
+const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+/** Probe for the tool, run it, and parse its JSON stdout. A sandbox failure becomes a sandbox_exec_failed payload. */
+/** JSON.parse as a value: the parsed JSON, or the parser's message. */
+function parseJson(text: string): { ok: true; value: unknown } | { ok: false; error: string } {
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}
+
+const executeJsonTool = (input: {
   sandboxHandle: SandboxHandle;
   workspaceRoot: string;
   operation: string;
   probePath: string;
   command: string[];
   timeoutMs: number;
-}): Promise<Record<string, unknown>> {
-  try {
-    const probe = await input.sandboxHandle.exec(
+}): Effect.Effect<Record<string, unknown>> => tryCatch(
+  Effect.gen(function* () {
+    const probe = yield* fromPromise(() => input.sandboxHandle.exec(
       ["test", "-f", input.probePath],
       { cwd: input.workspaceRoot, timeoutMs: PROBE_TIMEOUT_MS },
-    );
+    ));
     if (probe.exitCode === 1) return { status: "debug_tools_not_provisioned", guidance: NOT_PROVISIONED_GUIDANCE };
     if (probe.exitCode !== 0) {
       return toolError(
@@ -191,19 +208,17 @@ async function executeJsonTool(input: {
         { exit_code: probe.exitCode },
       );
     }
-    const result = await input.sandboxHandle.exec(
+    const result = yield* fromPromise(() => input.sandboxHandle.exec(
       input.command,
       { cwd: input.workspaceRoot, timeoutMs: input.timeoutMs },
-    );
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(result.stdout);
-    } catch (error) {
+    ));
+    const parsed = parseJson(result.stdout);
+    if (!parsed.ok) {
       return toolError(
         input.operation,
         "tool_output_parse_error",
         "tool_output_parse_error",
-        error instanceof Error ? error.message : String(error),
+        parsed.error,
         {
           command: input.command,
           cwd: input.workspaceRoot,
@@ -221,21 +236,15 @@ async function executeJsonTool(input: {
       tool_error: result.exitCode !== 0 ? true : undefined,
       error_kind: result.exitCode !== 0 ? "command_failed" : undefined,
       error_summary: result.exitCode !== 0 ? result.stderr.trim() || `command exited ${result.exitCode}` : undefined,
-      parsed,
+      parsed: parsed.value,
       stderr: result.stderr || undefined,
     };
-  } catch (error) {
-    return toolError(
-      input.operation,
-      "sandbox_exec_failed",
-      "sandbox_exec_failed",
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-}
+  }),
+  (error) => Effect.succeed(toolError(input.operation, "sandbox_exec_failed", "sandbox_exec_failed", errorMessage(error))),
+);
 
 /** Run an MWCC allocator capture inside the worker sandbox. The result names the backend used. */
-export async function runSandboxMwccAllocSnapshot(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
+export const runSandboxMwccAllocSnapshotEffect = (input: SandboxMwccAllocInput): Effect.Effect<Record<string, unknown>> => Effect.gen(function* () {
   const operation = "tool:mwcc_alloc:snapshot.py";
   const parsed = parseSnapshotArgs(input.args, operation, input.timeoutScale);
   if (isToolError(parsed)) return parsed;
@@ -259,7 +268,7 @@ export async function runSandboxMwccAllocSnapshot(input: SandboxMwccAllocInput):
     String(parsed.timeoutSeconds),
     "--json",
   ];
-  const result = await executeJsonTool({
+  const result = yield* executeJsonTool({
     sandboxHandle: input.sandboxHandle,
     workspaceRoot: input.workspaceRoot,
     operation,
@@ -268,13 +277,18 @@ export async function runSandboxMwccAllocSnapshot(input: SandboxMwccAllocInput):
     timeoutMs: (parsed.timeoutSeconds + 60) * 1_000,
   });
   return { ...result, backend: parsed.backend };
+});
+
+/** Run an MWCC allocator capture inside the worker sandbox. The result names the backend used. */
+export function runSandboxMwccAllocSnapshot(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
+  return runPromise(runSandboxMwccAllocSnapshotEffect(input));
 }
 
 /** Compare two MWCC coloring snapshots inside the worker sandbox. */
-export async function runSandboxMwccAllocCompare(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
+export const runSandboxMwccAllocCompareEffect = (input: SandboxMwccAllocInput): Effect.Effect<Record<string, unknown>> => {
   const operation = "tool:mwcc_alloc:compare.py";
   const parsed = parseCompareArgs(input.args, operation);
-  if (isToolError(parsed)) return parsed;
+  if (isToolError(parsed)) return Effect.succeed(parsed);
   const command = [
     "python3",
     "build/tools/mwcc-alloc/compare_coloring_snapshots.py",
@@ -290,22 +304,28 @@ export async function runSandboxMwccAllocCompare(input: SandboxMwccAllocInput): 
     command,
     timeoutMs: scaleTimeout(COMPARE_TIMEOUT_MS, input.timeoutScale ?? 1, MAX_CAPTURE_TIMEOUT_SECONDS * 1_000),
   });
+};
+
+/** Compare two MWCC coloring snapshots inside the worker sandbox. */
+export function runSandboxMwccAllocCompare(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
+  return runPromise(runSandboxMwccAllocCompareEffect(input));
 }
 
-interface ParsedCompareSourcesArgs {
-  args: string[];
-  manifests: Array<{ flag: "--a" | "--b"; json: string }>;
-  timeoutSeconds: number;
-}
+const ParsedCompareSourcesArgs = Schema.Struct({
+  args: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  manifests: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ flag: Schema.mutableKey(Schema.Literals(["--a", "--b"])), json: Schema.mutableKey(Schema.String) })))),
+  timeoutSeconds: Schema.mutableKey(Schema.Number)
+})
+type ParsedCompareSourcesArgs = typeof ParsedCompareSourcesArgs.Type
 
 /** Why a source-variant spec is unusable, or null. Python re-checks against the real checkout. */
 function variantSpecError(spec: string): string | null {
   if (spec === "@worktree" || spec === "@base") return null;
   if (spec.startsWith("@base:")) return REV_PATTERN.test(spec.slice(6)) ? null : "invalid revision in @base:<rev>";
   if (spec.startsWith("@revert:")) {
-    const match = /^@revert:(.+):(\d+)(?:-(\d+))?$/.exec(spec);
-    if (!match) return "@revert takes <file>:<line> or <file>:<first>-<last>";
-    return sourcePathError(match[1]);
+    const file = /^@revert:(.+):(\d+)(?:-(\d+))?$/.exec(spec)?.[1];
+    if (file === undefined) return "@revert takes <file>:<line> or <file>:<first>-<last>";
+    return sourcePathError(file);
   }
   if (spec.startsWith("@")) return `unknown variant ${spec}`;
   return validWorkspaceRelativePath(spec) && spec.endsWith(".json") ? null : "a manifest must be a workspace-relative .json path";
@@ -313,7 +333,8 @@ function variantSpecError(spec: string): string | null {
 
 function sourcePathError(path: string): string | null {
   if (!validWorkspaceRelativePath(path)) return `${path} must be a non-escaping workspace-relative path`;
-  if (!SOURCE_DIRS.has(path.split("/")[0]) || !SOURCE_SUFFIX.test(path)) return `${path} must be a C/C++ source or header under src/, include/ or libs/`;
+  const [topDir = ""] = path.split("/");
+  if (!SOURCE_DIRS.has(topDir) || !SOURCE_SUFFIX.test(path)) return `${path} must be a C/C++ source or header under src/, include/ or libs/`;
   return null;
 }
 
@@ -332,18 +353,17 @@ export function mwccAllocManifestJson(value: unknown): string | { error: string 
   return json.length > MAX_MANIFEST_BYTES ? { error: `manifest is over ${MAX_MANIFEST_BYTES} bytes` } : json;
 }
 
-function parseCompareSourcesArgs(args: string[], operation: string, scale = 1): ParsedCompareSourcesArgs | Record<string, unknown> {
+function parseCompareSourcesArgs(args: string[], operation: string, scale = 1): ParsedCompareSourcesArgs | ToolErrorPayload {
   const values = new Map<string, string>();
   const valueArgs = new Set(["--repo-root", "--unit", "--function", "--a", "--b", "--a-manifest-json", "--b-manifest-json", "--base-rev", "--timeout-seconds"]);
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
+  const pending = [...args];
+  for (let arg = pending.shift(); arg !== undefined; arg = pending.shift()) {
     if (arg === "--json") continue;
     if (!valueArgs.has(arg)) return rejected(operation, `mwcc_alloc compare_sources received unrecognized API argument: ${arg}`);
-    const value = args[index + 1];
+    const value = pending.shift();
     if (value === undefined) return rejected(operation, `${arg} requires a value`);
     if (values.has(arg)) return rejected(operation, `duplicate ${arg}`);
     values.set(arg, value);
-    index += 1;
   }
   const unit = values.get("--unit") ?? "";
   const functionName = values.get("--function") ?? "";
@@ -359,10 +379,10 @@ function parseCompareSourcesArgs(args: string[], operation: string, scale = 1): 
       const error = variantSpecError(spec);
       if (error) return rejected(operation, `--${side}: ${error}`);
       out.push(`--${side}`, spec);
-    } else {
+    } else if (manifest !== undefined) {
       let parsedManifest: unknown;
       try {
-        parsedManifest = JSON.parse(manifest!);
+        parsedManifest = JSON.parse(manifest);
       } catch {
         return rejected(operation, `--${side}-manifest-json is not JSON`);
       }
@@ -389,26 +409,36 @@ export function validateMwccAllocCompareSourcesArgs(args: string[]): string[] | 
   return isToolError(parsed) ? parsed : args;
 }
 
-/** Compare MWCC's decisions for one function between two source variants, in the worker sandbox. */
-export async function runSandboxMwccAllocCompareSources(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
-  const operation = "tool:mwcc_alloc:compare_sources.py";
-  const parsed = parseCompareSourcesArgs(input.args, operation, input.timeoutScale);
-  if (isToolError(parsed)) return parsed;
-  const args = [...parsed.args];
-  try {
+/** Write each inline manifest into the workspace; the args name the written files. A failure is a sandbox_exec_failed payload. */
+const writeManifests = (
+  input: SandboxMwccAllocInput,
+  operation: string,
+  parsed: ParsedCompareSourcesArgs,
+): Effect.Effect<string[] | ToolErrorPayload> => tryCatch(
+  Effect.gen(function* () {
+    const args = [...parsed.args];
     for (const manifest of parsed.manifests) {
       const digest = createHash("sha256").update(manifest.json).digest("hex").slice(0, 16);
       const relative = `build/mwcc-alloc/manifests/${manifest.flag.slice(2)}-${digest}.json`;
-      const mkdir = await input.sandboxHandle.exec(["mkdir", "-p", "build/mwcc-alloc/manifests"], { cwd: input.workspaceRoot, timeoutMs: PROBE_TIMEOUT_MS });
+      const mkdir = yield* fromPromise(() => input.sandboxHandle.exec(["mkdir", "-p", "build/mwcc-alloc/manifests"], { cwd: input.workspaceRoot, timeoutMs: PROBE_TIMEOUT_MS }));
       if (mkdir.exitCode !== 0) return toolError(operation, "sandbox_exec_failed", "sandbox_exec_failed", mkdir.stderr.trim() || "could not create the manifest directory");
-      await input.sandboxHandle.writeFile(posix.join(input.workspaceRoot, relative), manifest.json);
+      yield* fromPromise(() => input.sandboxHandle.writeFile(posix.join(input.workspaceRoot, relative), manifest.json));
       args.push(manifest.flag, relative);
     }
-  } catch (error) {
-    return toolError(operation, "sandbox_exec_failed", "sandbox_exec_failed", error instanceof Error ? error.message : String(error));
-  }
+    return args;
+  }),
+  (error) => Effect.succeed(toolError(operation, "sandbox_exec_failed", "sandbox_exec_failed", errorMessage(error))),
+);
+
+/** Compare MWCC's decisions for one function between two source variants, in the worker sandbox. */
+export const runSandboxMwccAllocCompareSourcesEffect = (input: SandboxMwccAllocInput): Effect.Effect<Record<string, unknown>> => Effect.gen(function* () {
+  const operation = "tool:mwcc_alloc:compare_sources.py";
+  const parsed = parseCompareSourcesArgs(input.args, operation, input.timeoutScale);
+  if (isToolError(parsed)) return parsed;
+  const args = yield* writeManifests(input, operation, parsed);
+  if (!Array.isArray(args)) return args;
   const probePath = `${SYNCED_API}/compare_sources.py`;
-  const result = await executeJsonTool({
+  const result = yield* executeJsonTool({
     sandboxHandle: input.sandboxHandle,
     workspaceRoot: input.workspaceRoot,
     operation,
@@ -417,6 +447,11 @@ export async function runSandboxMwccAllocCompareSources(input: SandboxMwccAllocI
     timeoutMs: (parsed.timeoutSeconds + 60) * 1_000,
   });
   return { ...result, backend: "native" };
+});
+
+/** Compare MWCC's decisions for one function between two source variants, in the worker sandbox. */
+export function runSandboxMwccAllocCompareSources(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
+  return runPromise(runSandboxMwccAllocCompareSourcesEffect(input));
 }
 
 const ANALYSIS_OPTIONS: Record<string, string[]> = {
@@ -434,12 +469,12 @@ export function validateMwccAllocAnalyzeArgs(args: string[]): string[] | Record<
   const values = new Map<string, string[]>();
   const common = ["--repo-root", "--mode", "--input", "--output", "--json"];
   const known = new Set([...common, ...Object.values(ANALYSIS_OPTIONS).flat()]);
-  for (let index = 0; index < args.length; index += 1) {
-    const key = args[index];
+  const pending = [...args];
+  for (let key = pending.shift(); key !== undefined; key = pending.shift()) {
     if (!known.has(key)) return rejected(operation, `unrecognized API argument: ${key}`);
     const previous = values.get(key) ?? [];
     if (previous.length && key !== "--coloring" && key !== "--target" && key !== "--fixed-object") return rejected(operation, `duplicate ${key}`);
-    const value = key === "--json" ? "true" : args[++index];
+    const value = key === "--json" ? "true" : pending.shift();
     if (!value || value.startsWith("--")) return rejected(operation, `${key} requires a value`);
     values.set(key, [...previous, value]);
   }
@@ -482,9 +517,9 @@ export function validateMwccAllocAnalyzeArgs(args: string[]): string[] | Record<
 }
 
 /** Analyze retained compiler evidence without running the compiler. */
-export async function runSandboxMwccAllocAnalyze(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
+export const runSandboxMwccAllocAnalyzeEffect = (input: SandboxMwccAllocInput): Effect.Effect<Record<string, unknown>> => {
   const parsed = validateMwccAllocAnalyzeArgs(input.args);
-  if (!Array.isArray(parsed)) return parsed;
+  if (!Array.isArray(parsed)) return Effect.succeed(parsed);
   const args = [...parsed];
   args[args.indexOf("--repo-root") + 1] = input.workspaceRoot;
   if (!args.includes("--json")) args.push("--json");
@@ -497,6 +532,11 @@ export async function runSandboxMwccAllocAnalyze(input: SandboxMwccAllocInput): 
     command: ["python3", probePath, ...args],
     timeoutMs: scaleTimeout(COMPARE_TIMEOUT_MS, input.timeoutScale ?? 1, MAX_CAPTURE_TIMEOUT_SECONDS * 1_000),
   });
+};
+
+/** Analyze retained compiler evidence without running the compiler. */
+export function runSandboxMwccAllocAnalyze(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
+  return runPromise(runSandboxMwccAllocAnalyzeEffect(input));
 }
 
 /** Fields a worker must always get back, whatever else is cut. */
@@ -512,12 +552,13 @@ const SNAPSHOT_KEEP = [
 ];
 const KEPT_STRING_CHARACTERS = 1_200;
 
-interface BoundPlan {
-  keep: string[];
+const BoundPlan = Schema.Struct({
+  keep: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Lists of the parsed result cut first, in order; each reports `<name>_omitted`. */
-  lists: string[];
-  hint: string;
-}
+  lists: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  hint: Schema.mutableKey(Schema.String)
+})
+type BoundPlan = typeof BoundPlan.Type
 
 const PLANS: Record<string, BoundPlan> = {
   mwcc_alloc_compare_sources: {

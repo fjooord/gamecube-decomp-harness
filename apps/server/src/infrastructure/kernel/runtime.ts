@@ -23,8 +23,8 @@ import {
 import type { GameRuntimeContext } from "@server/core/game-registry";
 import { openState } from "@server/core/orchestrator-state";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
-import { getHarnessState } from "@server/core/harness-state/state.js";
-import { persistHarnessKernelTrace } from "@server/core/harness-state/kernel-trace-state.js";
+import { getHarnessStateEffect } from "@server/core/harness-state/state.js";
+import { persistHarnessKernelTraceEffect } from "@server/core/harness-state/kernel-trace-state.js";
 import type { GameEventTraceLinkage } from "@server/core/harness-state/kernel-links.js";
 import { Data, Effect, Schema } from "effect"
 import { fromPromise, fromSync, Rejected, runPromise, runSync } from "@server/core/shared/run";
@@ -231,7 +231,7 @@ export const persistHarnessKernelTraceLinkageEffect = (
 ) =>
   withStateDb(stateDir, (db) =>
     Effect.gen(function* () {
-      const harness = yield* fromSync(() => getHarnessState(db, gameId));
+      const harness = yield* getHarnessStateEffect(db, gameId);
       if (!harness || harness.identity.harness_id !== harnessId) {
         return yield* linkageError(`Harness ${harnessId} does not belong to ${gameId}`);
       }
@@ -255,7 +255,7 @@ export const persistHarnessKernelTraceLinkageEffect = (
           linked_at: yield* requiredText(trace.linkedAt, "linkedAt"),
         },
       };
-      yield* fromSync(() => persistHarnessKernelTrace(db, gameId, harnessId, kernelTrace));
+      yield* persistHarnessKernelTraceEffect(db, gameId, harnessId, kernelTrace);
     }),
   );
 

@@ -18,9 +18,14 @@ export interface LoadKnowledgeBoardSnapshotOptions {
   readiness?: BoardReadinessOptions;
 }
 
+/** The game's validation defaults with every unset (undefined) field left out, as the board options take them. */
+function setValidationDefaults(validation: GameValidationDefaults | undefined): { [K in keyof GameValidationDefaults]?: Exclude<GameValidationDefaults[K], undefined> } {
+  return Object.fromEntries(Object.entries(validation ?? {}).filter((entry) => entry[1] !== undefined));
+}
+
 export function loadKnowledgeBoardSnapshot(repoRoot: string, options: LoadKnowledgeBoardSnapshotOptions = {}): BoardSnapshot {
   return loadBoardSnapshot(repoRoot, {
-    ...options.validation,
+    ...setValidationDefaults(options.validation),
     ...(options.stackOnly ? { stackOnly: options.stackOnly } : {}),
     ...(options.unverified && options.unverified.size > 0 ? { unverified: options.unverified } : {}),
     ...(options.unverifiedSingleChange && options.unverifiedSingleChange.size > 0 ? { unverifiedSingleChange: options.unverifiedSingleChange } : {}),

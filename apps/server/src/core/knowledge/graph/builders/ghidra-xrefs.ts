@@ -15,28 +15,31 @@ import {
   truncate,
 } from "../util.js";
 import { functionEntityId } from "./code-graph.js";
+import { Schema } from "effect"
 
 export const GHIDRA_XREFS_SOURCE_ID = "ghidra_xrefs";
 
 const MAX_PROFILE_REFS = 16;
 
-export interface BuildGhidraXrefGraphRecordsOptions {
-  reportPath?: string;
-  indexesRoot?: string;
-  maxRefsPerFunction?: number;
-}
+export const BuildGhidraXrefGraphRecordsOptions = Schema.Struct({
+  reportPath: Schema.mutableKey(Schema.optional(Schema.String)),
+  indexesRoot: Schema.mutableKey(Schema.optional(Schema.String)),
+  maxRefsPerFunction: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type BuildGhidraXrefGraphRecordsOptions = typeof BuildGhidraXrefGraphRecordsOptions.Type
 
-interface CurrentFunction {
-  entityId: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  address: string;
-  startAddress: number | null;
-  endAddress: number | null;
-  fuzzy: number;
-  status: string;
-}
+const CurrentFunction = Schema.Struct({
+  entityId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String),
+  startAddress: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  endAddress: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  fuzzy: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String)
+})
+type CurrentFunction = typeof CurrentFunction.Type
 
 interface FunctionIndex {
   bySymbol: Map<string, CurrentFunction[]>;
@@ -44,30 +47,32 @@ interface FunctionIndex {
   ranges: CurrentFunction[];
 }
 
-interface XrefObservation {
-  id: string;
-  fromAddress: string;
-  toAddress: string;
-  fromSymbol: string;
-  toSymbol: string;
-  refType: string;
-  isCall: boolean;
-  isData: boolean;
-  text: string;
-  evidenceRef: string;
-  source: CurrentFunction;
-  target: CurrentFunction | null;
-}
+const XrefObservation = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  fromAddress: Schema.mutableKey(Schema.String),
+  toAddress: Schema.mutableKey(Schema.String),
+  fromSymbol: Schema.mutableKey(Schema.String),
+  toSymbol: Schema.mutableKey(Schema.String),
+  refType: Schema.mutableKey(Schema.String),
+  isCall: Schema.mutableKey(Schema.Boolean),
+  isData: Schema.mutableKey(Schema.Boolean),
+  text: Schema.mutableKey(Schema.String),
+  evidenceRef: Schema.mutableKey(Schema.String),
+  source: Schema.mutableKey(CurrentFunction),
+  target: Schema.mutableKey(Schema.NullOr(CurrentFunction))
+})
+type XrefObservation = typeof XrefObservation.Type
 
-interface XrefSummary {
-  symbol: string;
-  address: string;
-  ref_type: string;
-  resolved: boolean;
-  unit?: string;
-  source_path?: string;
-  evidence_ref: string;
-}
+const XrefSummary = Schema.Struct({
+  symbol: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String),
+  ref_type: Schema.mutableKey(Schema.String),
+  resolved: Schema.mutableKey(Schema.Boolean),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  source_path: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  evidence_ref: Schema.mutableKey(Schema.String)
+})
+type XrefSummary = typeof XrefSummary.Type
 
 export function buildGhidraXrefGraphRecords(
   repoRoot: string,
@@ -93,7 +98,9 @@ export function buildGhidraXrefGraphRecords(
   const facts: GraphFact[] = [];
   const chunks: SearchChunk[] = [];
   for (const [entityId, xrefs] of [...bySource.entries()].sort(([left], [right]) => left.localeCompare(right))) {
-    const source = xrefs[0].source;
+    const [first] = xrefs;
+    if (!first) continue;
+    const source = first.source;
     const calls = xrefs.filter((xref) => xref.isCall);
     const dataRefs = xrefs.filter((xref) => xref.isData);
     const otherRefs = xrefs.filter((xref) => !xref.isCall && !xref.isData);
@@ -108,7 +115,7 @@ export function buildGhidraXrefGraphRecords(
       top_data_refs: dataRefs.slice(0, maxRefs).map(xrefSummary),
       top_other_refs: otherRefs.slice(0, maxRefs).map(xrefSummary),
     };
-    const evidenceRef = xrefs[0].evidenceRef;
+    const evidenceRef = first.evidenceRef;
     facts.push({
       id: `fact:${GHIDRA_XREFS_SOURCE_ID}:${shortHash(entityId)}`,
       entityId,
@@ -233,7 +240,8 @@ function xrefObservations(path: string, functions: FunctionIndex): XrefObservati
 
 function resolveFunction(symbol: string, address: string, functions: FunctionIndex, containing: boolean): CurrentFunction | null {
   const symbolMatches = symbol ? functions.bySymbol.get(symbol) : undefined;
-  if (symbolMatches?.length === 1) return symbolMatches[0];
+  const [onlyMatch] = symbolMatches ?? [];
+  if (onlyMatch && symbolMatches?.length === 1) return onlyMatch;
   const numericAddress = parseAddress(address);
   if (numericAddress === null) return null;
   const exact = functions.byAddress.get(numericAddress);

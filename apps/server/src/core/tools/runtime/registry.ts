@@ -5,6 +5,8 @@
  * PR indexer, curator, or future agents without duplicating prompt text or
  * command recipes.
  */
+import { Effect } from "effect";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 import type { RuntimeAgentRole } from "@server/core/shared/types";
 import { appendWorkerToolEvent, boundedTelemetryValue, type WorkerToolEvent } from "@server/core/agent-catalog/agents/running/worker/telemetry.js";
 import { capabilityToolRegistrations } from "../wrappers/capabilities.js";
@@ -28,7 +30,9 @@ export function toolAllowedForRole(tool: AgentToolRegistration, role: RuntimeAge
   return !tool.allowedRoles || tool.allowedRoles.includes(role);
 }
 
-function toolResultTelemetry(result: PiToolResult): Pick<WorkerToolEvent, "exit_code" | "error_kind" | "error_summary"> & { status: "ok" | "tool_error" } {
+type ToolResultTelemetry = Pick<WorkerToolEvent, "exit_code" | "error_kind" | "error_summary"> & { status: "ok" | "tool_error" };
+
+function toolResultTelemetry(result: PiToolResult): ToolResultTelemetry {
   // jsonToolResult renders the payload as JSON text; parse it back so the
   // telemetry record carries deterministic exit/error facts. Truncated or
   // non-JSON tool output degrades to a bare "ok" record.
@@ -40,8 +44,8 @@ function toolResultTelemetry(result: PiToolResult): Pick<WorkerToolEvent, "exit_
     return {
       status: isToolError ? "tool_error" : "ok",
       exit_code: exitCode,
-      error_kind: typeof payload.error_kind === "string" ? payload.error_kind : undefined,
-      error_summary: typeof payload.error_summary === "string" ? payload.error_summary : undefined,
+      ...(typeof payload.error_kind === "string" ? { error_kind: payload.error_kind } : {}),
+      ...(typeof payload.error_summary === "string" ? { error_summary: payload.error_summary } : {}),
     };
   } catch {
     return { status: "ok" };
@@ -55,31 +59,31 @@ function withToolTelemetry(tool: PiToolDefinition, context: AgentToolRuntimeCont
   const execute = tool.execute.bind(tool);
   return {
     ...tool,
-    async execute(toolCallId, params, signal, onUpdate, ctx) {
-      const startedAt = Date.now();
-      const base = {
-        claim_id: context.claimId,
-        attempt_index: context.attemptIndex,
-        tool: tool.name,
-        params: boundedTelemetryValue(params),
-      };
-      try {
-        const result = await execute(toolCallId, params, signal, onUpdate, ctx);
-        appendWorkerToolEvent(workerLogDir, {
+    execute(toolCallId, params, signal, onUpdate, ctx) {
+      return runPromise(Effect.gen(function* () {
+        const startedAt = Date.now();
+        const base = {
+          ...(context.claimId === undefined ? {} : { claim_id: context.claimId }),
+          ...(context.attemptIndex === undefined ? {} : { attempt_index: context.attemptIndex }),
+          tool: tool.name,
+          params: boundedTelemetryValue(params),
+        };
+        // A throwing tool is recorded as `threw`, then its error goes on to the caller unchanged.
+        const result = yield* fromPromise(() => execute(toolCallId, params, signal, onUpdate, ctx)).pipe(
+          Effect.tapError(({ cause }) => fromSync(() => appendWorkerToolEvent(workerLogDir, {
+            ...base,
+            status: "threw",
+            error_summary: cause instanceof Error ? cause.message : String(cause),
+            duration_ms: Date.now() - startedAt,
+          }))),
+        );
+        yield* fromSync(() => appendWorkerToolEvent(workerLogDir, {
           ...base,
           ...toolResultTelemetry(result),
           duration_ms: Date.now() - startedAt,
-        });
+        }));
         return result;
-      } catch (error) {
-        appendWorkerToolEvent(workerLogDir, {
-          ...base,
-          status: "threw",
-          error_summary: error instanceof Error ? error.message : String(error),
-          duration_ms: Date.now() - startedAt,
-        });
-        throw error;
-      }
+      }));
     },
   };
 }
@@ -102,7 +106,7 @@ export function createAgentTools(toolIds: string[], context: AgentToolRuntimeCon
 export function agentToolSummary(toolIds: string[], role: RuntimeAgentRole): Record<string, unknown>[] {
   return toolIds
     .map((toolId) => agentToolRegistry[toolId as AgentToolId])
-    .filter((tool): tool is AgentToolRegistration => Boolean(tool) && toolAllowedForRole(tool, role))
+    .filter((tool): tool is AgentToolRegistration => tool !== undefined && toolAllowedForRole(tool, role))
     .map((tool) => ({
       id: tool.id,
       purpose: tool.purpose,

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { immediateTransaction, now as currentTime, type StateStore } from "@server/core/orchestrator-state";
+import { now as currentTime, type StateStore } from "@server/core/orchestrator-state";
 import {
   appendGameEvent,
   eventSpan,
@@ -26,18 +26,23 @@ import type {
   RequestDispatchInput,
   TransitionContext,
 } from "./types.js";
+import { Data, Effect, Result, Schema } from "effect"
+import { type Rejected, runSync } from "@server/core/shared/run"
+import { invariant } from "@server/core/shared/invariant"
+import { fromResultSync, transact } from "./transact.js";
 
-type DispatchStateRow = {
-  game_id: string;
-  revision: number;
-  active_workflow_json: string | null;
-  queued_requests_json: string;
-  blockers_json: string;
-  trace_id: string;
-  caused_by_event_id: string | null;
-  created_at: string;
-  updated_at: string;
-};
+const DispatchStateRow = Schema.Struct({
+  game_id: Schema.mutableKey(Schema.String),
+  revision: Schema.mutableKey(Schema.Number),
+  active_workflow_json: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  queued_requests_json: Schema.mutableKey(Schema.String),
+  blockers_json: Schema.mutableKey(Schema.String),
+  trace_id: Schema.mutableKey(Schema.String),
+  caused_by_event_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  created_at: Schema.mutableKey(Schema.String),
+  updated_at: Schema.mutableKey(Schema.String)
+})
+type DispatchStateRow = typeof DispatchStateRow.Type
 
 type StatePatch = {
   activeWorkflow: DispatchLease | null;
@@ -47,56 +52,55 @@ type StatePatch = {
 /** Dispatch heartbeats older than this require operator-confirmed recovery. */
 export const STALE_DISPATCH_LEASE_MS = 15 * 60 * 1000;
 
-export class StaleLeaseError extends Error {
+/** The lease a caller holds is not the game's current dispatch lease. */
+export class StaleLeaseError extends Data.TaggedError("StaleLeaseError")<{
+  readonly message: string;
   readonly requestedLeaseId: string;
   readonly currentLeaseId: string | null;
+}> {}
 
-  constructor(requestedLeaseId: string, currentLeaseId: string | null) {
-    super(
-      currentLeaseId
-        ? `Dispatch lease ${requestedLeaseId} is stale; current lease is ${currentLeaseId}`
-        : `Dispatch lease ${requestedLeaseId} is stale; no dispatch lease is active`,
-    );
-    this.name = "StaleLeaseError";
-    this.requestedLeaseId = requestedLeaseId;
-    this.currentLeaseId = currentLeaseId;
-  }
-}
+const staleLease = (requestedLeaseId: string, currentLeaseId: string | null) => new StaleLeaseError({
+  message: currentLeaseId
+    ? `Dispatch lease ${requestedLeaseId} is stale; current lease is ${currentLeaseId}`
+    : `Dispatch lease ${requestedLeaseId} is stale; no dispatch lease is active`,
+  requestedLeaseId,
+  currentLeaseId,
+});
 
-export class DispatchLeaseNotActiveError extends Error {
+/** The current dispatch lease is acquiring, blocked or releasing, so it cannot start new work. */
+export class DispatchLeaseNotActiveError extends Data.TaggedError("DispatchLeaseNotActiveError")<{
+  readonly message: string;
   readonly leaseId: string;
   readonly status: DispatchLease["status"];
+}> {}
 
-  constructor(lease: DispatchLease) {
-    super(`Dispatch lease ${lease.lease_id} is ${lease.status}; new work requires an active dispatch lease`);
-    this.name = "DispatchLeaseNotActiveError";
-    this.leaseId = lease.lease_id;
-    this.status = lease.status;
-  }
+/** A dispatch command was refused: missing or ambiguous state, a mismatched game, workflow or handoff, or bad provenance. */
+export class DispatchStateError extends Data.TaggedError("DispatchStateError")<{ readonly message: string; readonly cause?: unknown }> {}
+
+const dispatchError = (message: string) => Result.fail(new DispatchStateError({ message }));
+
+function parseJson<T>(value: string | null, fallback: T, label: string): Result.Result<T, DispatchStateError> {
+  if (value === null || value.trim() === "") return Result.succeed(fallback);
+  return Result.try({
+    try: () => JSON.parse(value) as T,
+    catch: (cause) => new DispatchStateError({ message: `Invalid ${label} JSON in dispatch_state`, cause }),
+  });
 }
 
-function parseJson<T>(value: string | null, fallback: T, label: string): T {
-  if (value === null || value.trim() === "") return fallback;
-  try {
-    return JSON.parse(value) as T;
-  } catch (error) {
-    throw new Error(`Invalid ${label} JSON in dispatch_state`, { cause: error });
-  }
-}
-
-function rowToDispatchState(row: DispatchStateRow): DispatchState {
-  return {
+const rowToDispatchState = (row: DispatchStateRow) => Result.gen(function* () {
+  const state: DispatchState = {
     game_id: row.game_id,
     revision: Number(row.revision),
-    active_workflow: parseJson<DispatchLease | null>(row.active_workflow_json, null, "active_workflow"),
-    queued_dispatch_requests: parseJson<QueuedDispatchRequest[]>(row.queued_requests_json, [], "queued_requests"),
-    blockers: parseJson<Blocker[]>(row.blockers_json, [], "blockers"),
+    active_workflow: yield* parseJson<DispatchLease | null>(row.active_workflow_json, null, "active_workflow"),
+    queued_dispatch_requests: yield* parseJson<QueuedDispatchRequest[]>(row.queued_requests_json, [], "queued_requests"),
+    blockers: yield* parseJson<Blocker[]>(row.blockers_json, [], "blockers"),
     trace_id: row.trace_id,
     caused_by_event_id: row.caused_by_event_id,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
-}
+  return state;
+});
 
 function selectRows(db: Database, gameId?: string): DispatchStateRow[] {
   const rows = (gameId
@@ -105,27 +109,36 @@ function selectRows(db: Database, gameId?: string): DispatchStateRow[] {
   return rows;
 }
 
-function requireState(store: StateStore, gameId?: string): DispatchState {
-  const rows = selectRows(store.db, gameId);
-  if (rows.length === 0) {
-    throw new Error(gameId ? `Game state is not initialized for ${gameId}` : "Game state is not initialized");
+/** The one game's dispatch state, or null when none is initialized; a SQLite failure throws. */
+function readState(store: StateStore, gameId?: string): Result.Result<DispatchState | null, DispatchStateError> {
+  const [row, ...more] = selectRows(store.db, gameId);
+  if (row === undefined) return Result.succeed(null);
+  if (!gameId && more.length > 0) {
+    return dispatchError("Game id is required when a state database contains more than one game");
   }
-  if (!gameId && rows.length > 1) {
-    throw new Error("Game id is required when a state database contains more than one game");
-  }
-  return rowToDispatchState(rows[0]!);
+  return rowToDispatchState(row);
 }
 
-export function getDispatchState(store: StateStore, gameId?: string): DispatchState | null {
-  const rows = selectRows(store.db, gameId);
-  if (rows.length === 0) return null;
-  if (!gameId && rows.length > 1) {
-    throw new Error("Game id is required when a state database contains more than one game");
+const requireState = (store: StateStore, gameId?: string) => Result.gen(function* () {
+  const state = yield* readState(store, gameId);
+  if (!state) {
+    return yield* dispatchError(gameId ? `Game state is not initialized for ${gameId}` : "Game state is not initialized");
   }
-  return rowToDispatchState(rows[0]!);
+  return state;
+});
+
+export const getDispatchStateEffect = (store: StateStore, gameId?: string): Effect.Effect<DispatchState | null, DispatchStateError | Rejected> =>
+  fromResultSync(() => readState(store, gameId));
+
+export function getDispatchState(store: StateStore, gameId?: string): DispatchState | null {
+  return runSync(getDispatchStateEffect(store, gameId));
 }
 
 export function initializeDispatchState(store: StateStore, input: InitializeDispatchStateInput): DispatchState {
+  return runSync(initializeDispatchStateEffect(store, input));
+}
+
+export const initializeDispatchStateEffect = (store: StateStore, input: InitializeDispatchStateInput): Effect.Effect<DispatchState, DispatchStateError | Rejected> => fromResultSync(() => {
   const at = input.now ?? currentTime();
   store.db
     .query(
@@ -140,7 +153,7 @@ export function initializeDispatchState(store: StateStore, input: InitializeDisp
     )
     .run(input.gameId, input.traceId, at, at);
   return requireState(store, input.gameId);
-}
+});
 
 export const initDispatchState = initializeDispatchState;
 
@@ -175,7 +188,7 @@ function appendEvent(
     subjectKind: event.subjectKind,
     subjectId: event.subjectId,
     causationId: event.causationId ?? context.causationId ?? context.commandId,
-    payload: event.payload,
+    ...(event.payload === undefined ? {} : { payload: event.payload }),
   });
 }
 
@@ -185,7 +198,7 @@ function updateRevision(
   eventId: string,
   at: string,
   patch: StatePatch,
-): DispatchState {
+): Result.Result<DispatchState, DispatchStateError> {
   const result = store.db
     .query(
       `
@@ -204,16 +217,15 @@ function updateRevision(
       state.game_id,
       state.revision,
     );
-  if (result.changes !== 1) {
-    throw new Error(`Stale dispatch_state revision ${state.revision} for ${state.game_id}`);
-  }
+  // The revision was read in this same IMMEDIATE transaction, so the compare-and-set cannot miss.
+  invariant(result.changes === 1, `Stale dispatch_state revision ${state.revision} for ${state.game_id}`);
   return requireState(store, state.game_id);
 }
 
-function assertGame(state: DispatchState, requestedGameId: string | undefined): void {
-  if (requestedGameId && state.game_id !== requestedGameId) {
-    throw new Error(`Game state ${state.game_id} does not match requested game ${requestedGameId}`);
-  }
+function assertGame(state: DispatchState, requestedGameId: string | undefined): Result.Result<void, DispatchStateError> {
+  return requestedGameId && state.game_id !== requestedGameId
+    ? dispatchError(`Game state ${state.game_id} does not match requested game ${requestedGameId}`)
+    : Result.void;
 }
 
 function requestedPayload(input: RequestDispatchInput, holder: DispatchLease | null): JsonObject {
@@ -242,21 +254,22 @@ const REQUEST_PROVENANCE_FIELDS = [
 function requireRequestProvenance(
   request: Partial<DispatchRequestProvenance>,
   label: string,
-): DispatchRequestProvenance {
+): Result.Result<DispatchRequestProvenance, DispatchStateError> {
   for (const field of REQUEST_PROVENANCE_FIELDS) {
-    if (typeof request[field] !== "string" || request[field]!.trim() === "") {
-      throw new Error(`${label} is missing accepted request provenance field ${field}`);
+    const value = request[field];
+    if (typeof value !== "string" || value.trim() === "") {
+      return dispatchError(`${label} is missing accepted request provenance field ${field}`);
     }
   }
-  return request as DispatchRequestProvenance;
+  return Result.succeed(request as DispatchRequestProvenance);
 }
 
-function assertDurableRequestProvenance(
+const assertDurableRequestProvenance = (
   store: StateStore,
   state: DispatchState,
   request: QueuedDispatchRequest,
-): void {
-  const provenance = requireRequestProvenance(request, `Queued dispatch ${request.kind}:${request.workflow_id}`);
+) => Result.gen(function* () {
+  const provenance = yield* requireRequestProvenance(request, `Queued dispatch ${request.kind}:${request.workflow_id}`);
   const row = store.db
     .query(
       `SELECT event_type, game_id, subject_kind, subject_id, correlation_id,
@@ -274,11 +287,11 @@ function assertDurableRequestProvenance(
       payload_json: string;
     } | null;
   if (!row) {
-    throw new Error(
+    return yield* dispatchError(
       `Queued dispatch ${request.kind}:${request.workflow_id} request event ${provenance.request_event_id} was not found`,
     );
   }
-  const payload = parseJson<JsonObject>(row.payload_json, {}, "dispatch request event payload");
+  const payload = yield* parseJson<JsonObject>(row.payload_json, {}, "dispatch request event payload");
   const mismatches = [
     row.event_type !== "game.dispatch_requested" ? "event_type" : null,
     row.game_id !== state.game_id ? "game_id" : null,
@@ -291,28 +304,28 @@ function assertDurableRequestProvenance(
     payload.reason !== request.reason ? "reason" : null,
   ].filter((field): field is string => field !== null);
   if (mismatches.length > 0) {
-    throw new Error(
+    return yield* dispatchError(
       `Queued dispatch ${request.kind}:${request.workflow_id} request provenance does not match durable event ${provenance.request_event_id}: ${mismatches.join(", ")}`,
     );
   }
-}
+});
 
-function matchingQueuedHandoff(
+const matchingQueuedHandoff = (
   store: StateStore,
   state: DispatchState,
   handoff: DispatchHandoffRequest,
-): QueuedDispatchRequest {
+) => Result.gen(function* () {
   const queued = state.queued_dispatch_requests.find(
     (request) => request.kind === handoff.target_kind && request.workflow_id === handoff.target_workflow_id,
   );
   if (!queued) {
-    throw new Error(`Dispatch handoff target ${handoff.target_kind}:${handoff.target_workflow_id} is not queued`);
+    return yield* dispatchError(`Dispatch handoff target ${handoff.target_kind}:${handoff.target_workflow_id} is not queued`);
   }
-  const queuedProvenance = requireRequestProvenance(
+  const queuedProvenance = yield* requireRequestProvenance(
     queued,
     `Queued dispatch ${queued.kind}:${queued.workflow_id}`,
   );
-  const handoffProvenance = requireRequestProvenance(
+  const handoffProvenance = yield* requireRequestProvenance(
     handoff,
     `Dispatch handoff ${handoff.target_kind}:${handoff.target_workflow_id}`,
   );
@@ -324,13 +337,13 @@ function matchingQueuedHandoff(
     ),
   ].filter((field): field is string => field !== null);
   if (mismatches.length > 0) {
-    throw new Error(
+    return yield* dispatchError(
       `Dispatch handoff ${handoff.target_kind}:${handoff.target_workflow_id} does not match its queued request: ${mismatches.join(", ")}`,
     );
   }
-  assertDurableRequestProvenance(store, state, queued);
+  yield* assertDurableRequestProvenance(store, state, queued);
   return queued;
-}
+});
 
 function terminalPrDispatchTarget(db: Database, request: DispatchLease["requested_handoff"]): boolean {
   if (request?.target_kind !== "pr") return false;
@@ -349,46 +362,47 @@ function workflowSubjectKind(kind: DispatchLease["kind"]): "run" | "pr_campaign"
   return kind === "sync" ? "sync_workflow" : "run";
 }
 
-function assertWorkflowCorrelation(context: TransitionContext, workflowId: string): void {
-  if (context.correlationId !== workflowId) {
-    throw new Error(`Dispatch correlation_id must equal workflow id ${workflowId}`);
-  }
+function assertWorkflowCorrelation(context: TransitionContext, workflowId: string): Result.Result<void, DispatchStateError> {
+  return context.correlationId !== workflowId
+    ? dispatchError(`Dispatch correlation_id must equal workflow id ${workflowId}`)
+    : Result.void;
 }
 
-type DurableWorkflowTraceRow = {
-  workflow_id: string;
-  game_id: string | null;
-  trace_id: string | null;
-};
+const DurableWorkflowTraceRow = Schema.Struct({
+  workflow_id: Schema.mutableKey(Schema.String),
+  game_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  trace_id: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type DurableWorkflowTraceRow = typeof DurableWorkflowTraceRow.Type
 
 function durableWorkflowTrace(
   db: Database,
   state: DispatchState,
   kind: DispatchLease["kind"],
   workflowId: string,
-): string {
+): Result.Result<string, DispatchStateError> {
   // PR dispatch remains a dormant compatibility kind. Campaign persistence is
   // gone, so PR leases use the owning game's trace instead of requiring a
   // campaign row.
-  if (kind === "pr") return state.trace_id;
+  if (kind === "pr") return Result.succeed(state.trace_id);
   const row = (kind === "run"
     ? db.query("SELECT id AS workflow_id, game_id, trace_id FROM runs WHERE id = ?").get(workflowId)
     : db.query("SELECT sync_id AS workflow_id, game_id, trace_id FROM sync_state WHERE sync_id = ?").get(workflowId)
   ) as DurableWorkflowTraceRow | null;
   const label = kind;
-  if (!row) throw new Error(`Durable ${label} workflow ${workflowId} was not found for dispatch`);
+  if (!row) return dispatchError(`Durable ${label} workflow ${workflowId} was not found for dispatch`);
   if (row.workflow_id !== workflowId) {
-    throw new Error(`Durable ${label} workflow identity ${row.workflow_id} does not match dispatch workflow ${workflowId}`);
+    return dispatchError(`Durable ${label} workflow identity ${row.workflow_id} does not match dispatch workflow ${workflowId}`);
   }
   if (row.game_id !== state.game_id) {
-    throw new Error(
+    return dispatchError(
       `Durable ${label} workflow ${workflowId} belongs to game ${row.game_id ?? "(missing)"}, not ${state.game_id}`,
     );
   }
   if (typeof row.trace_id !== "string" || row.trace_id.trim() === "") {
-    throw new Error(`Durable ${label} workflow ${workflowId} is missing its dispatch trace_id`);
+    return dispatchError(`Durable ${label} workflow ${workflowId} is missing its dispatch trace_id`);
   }
-  return row.trace_id;
+  return Result.succeed(row.trace_id);
 }
 
 function canonicalJson(value: JsonValue): string {
@@ -475,38 +489,43 @@ function insertHandoffSnapshot(
     acquisitionEventId,
     createdAt,
   );
-  if (inserted.changes !== 1) throw new Error(`Dispatch handoff snapshot ${snapshot.snapshotId} was not persisted`);
+  // A plain INSERT either adds its one row or throws on a constraint.
+  invariant(inserted.changes === 1, `Dispatch handoff snapshot ${snapshot.snapshotId} was not persisted`);
 }
 
 export function requestDispatch(store: StateStore, input: RequestDispatchInput): RequestDispatchDecision {
-  return immediateTransaction(store.db, () => {
-    assertWorkflowCorrelation(input, input.workflowId);
+  return runSync(requestDispatchEffect(store, input));
+}
+
+export const requestDispatchEffect = (store: StateStore, input: RequestDispatchInput): Effect.Effect<RequestDispatchDecision, DispatchStateError | Rejected> =>
+  transact(store.db, () => Result.gen(function* () {
+    yield* assertWorkflowCorrelation(input, input.workflowId);
     const context = { ...input, spanId: input.spanId ?? newSpanId() };
-    let state = requireState(store, input.gameId);
-    assertGame(state, input.gameId);
-    const workflowTraceId = durableWorkflowTrace(store.db, state, input.kind, input.workflowId);
+    let state = yield* requireState(store, input.gameId);
+    yield* assertGame(state, input.gameId);
+    const workflowTraceId = yield* durableWorkflowTrace(store.db, state, input.kind, input.workflowId);
     const at = input.now ?? currentTime();
 
     if (state.active_workflow) {
       const holder = state.active_workflow;
-      durableWorkflowTrace(store.db, state, holder.kind, holder.workflow_id);
+      yield* durableWorkflowTrace(store.db, state, holder.kind, holder.workflow_id);
       const existingQueued = state.queued_dispatch_requests.find(
         (request) => request.kind === input.kind && request.workflow_id === input.workflowId,
       );
       if (input.handoffOnQueue) {
         if (holder.kind !== "run" || holder.status !== "active") {
-          throw new Error(`Dispatch handoff requires an active run lease; current holder is ${holder.kind}:${holder.status}`);
+          return yield* dispatchError(`Dispatch handoff requires an active run lease; current holder is ${holder.kind}:${holder.status}`);
         }
         const existingHandoff = holder.requested_handoff;
         if (
           existingHandoff &&
           (existingHandoff.target_kind !== input.kind || existingHandoff.target_workflow_id !== input.workflowId)
         ) {
-          throw new Error(
+          return yield* dispatchError(
             `Dispatch handoff already targets ${existingHandoff.target_kind}:${existingHandoff.target_workflow_id}`,
           );
         }
-        if (existingQueued) assertDurableRequestProvenance(store, state, existingQueued);
+        if (existingQueued) yield* assertDurableRequestProvenance(store, state, existingQueued);
       }
       const requested = appendEvent(store, state, context, at, workflowTraceId, {
         eventType: "game.dispatch_requested",
@@ -545,11 +564,12 @@ export function requestDispatch(store: StateStore, input: RequestDispatchInput):
             },
           }
         : holder;
-      state = updateRevision(store, state, requested.eventId, at, {
+      state = yield* updateRevision(store, state, requested.eventId, at, {
         activeWorkflow,
         queuedRequests,
       });
-      return { queued: true, blockedBy: activeWorkflow, state };
+      const decision: RequestDispatchDecision = { queued: true, blockedBy: activeWorkflow, state };
+      return decision;
     }
 
     const mintedLeaseId = leaseId();
@@ -571,7 +591,7 @@ export function requestDispatch(store: StateStore, input: RequestDispatchInput):
       subjectId: state.game_id,
       payload: requestedPayload(input, null),
     });
-    state = updateRevision(store, state, requested.eventId, at, { activeWorkflow: acquiring, queuedRequests });
+    state = yield* updateRevision(store, state, requested.eventId, at, { activeWorkflow: acquiring, queuedRequests });
 
     const active: DispatchLease = { ...acquiring, status: "active" };
     const acquired = appendEvent(store, state, context, at, workflowTraceId, {
@@ -586,49 +606,67 @@ export function requestDispatch(store: StateStore, input: RequestDispatchInput):
         state_revision: state.revision + 1,
       },
     });
-    state = updateRevision(store, state, acquired.eventId, at, { activeWorkflow: active });
-    return { queued: false, leaseId: mintedLeaseId, acquiredEventId: acquired.eventId, state };
-  });
-}
+    state = yield* updateRevision(store, state, acquired.eventId, at, { activeWorkflow: active });
+    const decision: RequestDispatchDecision = { queued: false, leaseId: mintedLeaseId, acquiredEventId: acquired.eventId, state };
+    return decision;
+  }));
 
-function requireCurrentLease(store: StateStore, requestedLeaseId: string, gameId?: string) {
-  const state = requireState(store, gameId);
+const requireCurrentLease = (store: StateStore, requestedLeaseId: string, gameId?: string) => Result.gen(function* () {
+  const state = yield* requireState(store, gameId);
   const lease = state.active_workflow;
   if (!lease || lease.lease_id !== requestedLeaseId) {
-    throw new StaleLeaseError(requestedLeaseId, lease?.lease_id ?? null);
+    return yield* Result.fail(staleLease(requestedLeaseId, lease?.lease_id ?? null));
   }
   return { state, lease };
-}
+});
+
+/** The game's current dispatch lease when it is `leaseIdToRequire`; any other lease fails with StaleLeaseError. */
+export const requireLeaseEffect = (store: StateStore, leaseIdToRequire: string, gameId?: string): Effect.Effect<DispatchLease, DispatchStateError | StaleLeaseError | Rejected> =>
+  fromResultSync(() => requireCurrentLease(store, leaseIdToRequire, gameId)).pipe(Effect.map(({ lease }) => lease));
 
 export function checkLease(store: StateStore, leaseIdToCheck: string, gameId?: string): DispatchLease {
-  return requireCurrentLease(store, leaseIdToCheck, gameId).lease;
+  return runSync(requireLeaseEffect(store, leaseIdToCheck, gameId));
 }
 
 export function requireLease(store: StateStore, leaseIdToRequire: string, gameId?: string): DispatchLease {
-  return requireCurrentLease(store, leaseIdToRequire, gameId).lease;
+  return runSync(requireLeaseEffect(store, leaseIdToRequire, gameId));
 }
 
+/** As requireLeaseEffect, and the lease must be active; otherwise it fails with DispatchLeaseNotActiveError. */
+export const requireActiveLeaseEffect = (
+  store: StateStore,
+  leaseIdToRequire: string,
+  gameId?: string,
+): Effect.Effect<DispatchLease, DispatchStateError | StaleLeaseError | DispatchLeaseNotActiveError | Rejected> =>
+  requireLeaseEffect(store, leaseIdToRequire, gameId).pipe(Effect.flatMap((lease) => lease.status === "active"
+    ? Effect.succeed(lease)
+    : Effect.fail(new DispatchLeaseNotActiveError({
+      message: `Dispatch lease ${lease.lease_id} is ${lease.status}; new work requires an active dispatch lease`,
+      leaseId: lease.lease_id,
+      status: lease.status,
+    }))));
+
 export function requireActiveLease(store: StateStore, leaseIdToRequire: string, gameId?: string): DispatchLease {
-  const lease = requireCurrentLease(store, leaseIdToRequire, gameId).lease;
-  if (lease.status !== "active") throw new DispatchLeaseNotActiveError(lease);
-  return lease;
+  return runSync(requireActiveLeaseEffect(store, leaseIdToRequire, gameId));
 }
 
 export function heartbeatDispatch(store: StateStore, input: HeartbeatDispatchInput): DispatchLease {
-  return immediateTransaction(store.db, () => {
-    const { state, lease } = requireCurrentLease(store, input.leaseId, input.gameId);
+  return runSync(heartbeatDispatchEffect(store, input));
+}
+
+export const heartbeatDispatchEffect = (store: StateStore, input: HeartbeatDispatchInput): Effect.Effect<DispatchLease, DispatchStateError | StaleLeaseError | Rejected> =>
+  transact(store.db, () => Result.gen(function* () {
+    const { state, lease } = yield* requireCurrentLease(store, input.leaseId, input.gameId);
     const heartbeat = { ...lease, heartbeat_at: input.now ?? currentTime() };
     // A heartbeat refresh is fenced liveness evidence, not an accepted workflow
     // transition. It intentionally leaves revision and caused_by_event_id alone.
     const result = store.db
       .query("UPDATE dispatch_state SET active_workflow_json = ?, updated_at = ? WHERE game_id = ? AND revision = ?")
       .run(JSON.stringify(heartbeat), heartbeat.heartbeat_at, state.game_id, state.revision);
-    if (result.changes !== 1) {
-      throw new Error(`Stale dispatch_state revision ${state.revision} for ${state.game_id}`);
-    }
+    // The revision was read in this same IMMEDIATE transaction, so the compare-and-set cannot miss.
+    invariant(result.changes === 1, `Stale dispatch_state revision ${state.revision} for ${state.game_id}`);
     return heartbeat;
-  });
-}
+  }));
 
 /**
  * Removes a queued workflow that the operator cancelled before it acquired
@@ -636,12 +674,16 @@ export function heartbeatDispatch(store: StateStore, input: HeartbeatDispatchInp
  * promoting the cancelled target.
  */
 export function cancelDispatchRequest(store: StateStore, input: CancelDispatchRequestInput): DispatchState {
-  return immediateTransaction(store.db, () => {
-    assertWorkflowCorrelation(input, input.workflowId);
+  return runSync(cancelDispatchRequestEffect(store, input));
+}
+
+export const cancelDispatchRequestEffect = (store: StateStore, input: CancelDispatchRequestInput): Effect.Effect<DispatchState, DispatchStateError | Rejected> =>
+  transact(store.db, () => Result.gen(function* () {
+    yield* assertWorkflowCorrelation(input, input.workflowId);
     const context = { ...input, spanId: input.spanId ?? newSpanId() };
-    const state = requireState(store, input.gameId);
-    assertGame(state, input.gameId);
-    const workflowTraceId = durableWorkflowTrace(store.db, state, input.kind, input.workflowId);
+    const state = yield* requireState(store, input.gameId);
+    yield* assertGame(state, input.gameId);
+    const workflowTraceId = yield* durableWorkflowTrace(store.db, state, input.kind, input.workflowId);
     const queuedRequests = state.queued_dispatch_requests.filter(
       (request) => !(request.kind === input.kind && request.workflow_id === input.workflowId),
     );
@@ -649,7 +691,7 @@ export function cancelDispatchRequest(store: StateStore, input: CancelDispatchRe
       state.active_workflow.requested_handoff.target_workflow_id === input.workflowId;
     if (queuedRequests.length === state.queued_dispatch_requests.length && !handoffMatches) return state;
     const activeWorkflow = handoffMatches && state.active_workflow
-      ? { ...state.active_workflow, requested_handoff: undefined }
+      ? withoutHandoff(state.active_workflow)
       : state.active_workflow;
     const at = input.now ?? currentTime();
     const event = appendEvent(store, state, context, at, workflowTraceId, {
@@ -663,20 +705,29 @@ export function cancelDispatchRequest(store: StateStore, input: CancelDispatchRe
         cleared_handoff: handoffMatches,
       },
     });
-    return updateRevision(store, state, event.eventId, at, { activeWorkflow, queuedRequests });
-  });
+    return yield* updateRevision(store, state, event.eventId, at, { activeWorkflow, queuedRequests });
+  }));
+
+/** The lease with its requested handoff cleared. */
+function withoutHandoff(lease: DispatchLease): DispatchLease {
+  const { requested_handoff: _cleared, ...rest } = lease;
+  return rest;
 }
 
 export function releaseDispatchDetailed(store: StateStore, input: ReleaseDispatchInput): ReleaseDispatchResult {
-  return immediateTransaction(store.db, () => {
+  return runSync(releaseDispatchDetailedEffect(store, input));
+}
+
+export const releaseDispatchDetailedEffect = (store: StateStore, input: ReleaseDispatchInput): Effect.Effect<ReleaseDispatchResult, DispatchStateError | StaleLeaseError | Rejected> =>
+  transact(store.db, () => Result.gen(function* () {
     const context = { ...input, spanId: input.spanId ?? newSpanId() };
-    let { state, lease } = requireCurrentLease(store, input.leaseId, input.gameId);
-    assertWorkflowCorrelation(input, lease.workflow_id);
-    const holderTraceId = durableWorkflowTrace(store.db, state, lease.kind, lease.workflow_id);
+    let { state, lease } = yield* requireCurrentLease(store, input.leaseId, input.gameId);
+    yield* assertWorkflowCorrelation(input, lease.workflow_id);
+    const holderTraceId = yield* durableWorkflowTrace(store.db, state, lease.kind, lease.workflow_id);
     const at = input.now ?? currentTime();
 
     if (lease.blockers.length > 0) {
-      if (lease.status === "blocked") return { state };
+      if (lease.status === "blocked") return { state } satisfies ReleaseDispatchResult;
       const blocked: DispatchLease = { ...lease, status: "blocked" };
       const blockedEvent = appendEvent(store, state, context, at, holderTraceId, {
         eventType: "game.dispatch_blocked",
@@ -692,15 +743,15 @@ export function releaseDispatchDetailed(store: StateStore, input: ReleaseDispatc
           recovery_choices: ["settle_obligations", "recover_dispatch"],
         },
       });
-      return { state: updateRevision(store, state, blockedEvent.eventId, at, { activeWorkflow: blocked }) };
+      return { state: yield* updateRevision(store, state, blockedEvent.eventId, at, { activeWorkflow: blocked }) } satisfies ReleaseDispatchResult;
     }
 
     const requestedHandoff = lease.requested_handoff;
     const ignoredPrHandoff = requestedHandoff?.target_kind === "pr" ? requestedHandoff : null;
     const handoff = ignoredPrHandoff ? undefined : requestedHandoff;
-    if (handoff) matchingQueuedHandoff(store, state, handoff);
+    if (handoff) yield* matchingQueuedHandoff(store, state, handoff);
     const successorTraceId = handoff
-      ? durableWorkflowTrace(store.db, state, handoff.target_kind, handoff.target_workflow_id)
+      ? yield* durableWorkflowTrace(store.db, state, handoff.target_kind, handoff.target_workflow_id)
       : null;
     const handoffTargetTerminal = terminalPrDispatchTarget(store.db, handoff);
     const queuedAfterRelease = ignoredPrHandoff
@@ -748,17 +799,18 @@ export function releaseDispatchDetailed(store: StateStore, input: ReleaseDispatc
           : handoffTargetTerminal ? "terminal_target_cancelled" : handoff ? "promoted" : "none",
       },
     });
-    state = updateRevision(store, state, released.eventId, at, {
+    state = yield* updateRevision(store, state, released.eventId, at, {
       activeWorkflow: null,
       queuedRequests: queuedAfterRelease,
     });
 
     if (!handoff || handoffTargetTerminal) {
       if (snapshot) insertHandoffSnapshot(store, snapshot, released.eventId, null, at);
-      return { state, releasedEventId: released.eventId };
+      return { state, releasedEventId: released.eventId } satisfies ReleaseDispatchResult;
     }
-    if (!snapshot) throw new Error("Dispatch handoff snapshot was not prepared");
-    if (!successorTraceId) throw new Error("Dispatch handoff successor trace was not resolved");
+    // Both are set above whenever a handoff is present.
+    invariant(snapshot, "Dispatch handoff snapshot was not prepared");
+    invariant(successorTraceId, "Dispatch handoff successor trace was not resolved");
 
     const handoffLeaseId = leaseId();
     const active: DispatchLease = {
@@ -803,12 +855,12 @@ export function releaseDispatchDetailed(store: StateStore, input: ReleaseDispatc
         },
       },
     );
-    state = updateRevision(store, state, acquired.eventId, at, {
+    state = yield* updateRevision(store, state, acquired.eventId, at, {
       activeWorkflow: active,
       queuedRequests,
     });
     insertHandoffSnapshot(store, snapshot, released.eventId, acquired.eventId, at);
-    return {
+    const result: ReleaseDispatchResult = {
       state,
       releasedEventId: released.eventId,
       acquiredEventId: acquired.eventId,
@@ -820,20 +872,25 @@ export function releaseDispatchDetailed(store: StateStore, input: ReleaseDispatc
         leaseId: handoffLeaseId,
       },
     };
-  });
-}
+    return result;
+  }));
 
 export function releaseDispatch(store: StateStore, input: ReleaseDispatchInput): DispatchState {
   return releaseDispatchDetailed(store, input).state;
 }
 
 export function recoverDispatch(store: StateStore, input: RecoverDispatchInput): DispatchRecoveryResult {
-  if (input.actor !== "operator") throw new Error("Dispatch recovery is operator-only");
-  return immediateTransaction(store.db, () => {
+  return runSync(recoverDispatchEffect(store, input));
+}
+
+export const recoverDispatchEffect = (store: StateStore, input: RecoverDispatchInput): Effect.Effect<DispatchRecoveryResult, DispatchStateError | StaleLeaseError | Rejected> =>
+  input.actor !== "operator"
+    ? Effect.fail(new DispatchStateError({ message: "Dispatch recovery is operator-only" }))
+    : transact(store.db, () => Result.gen(function* () {
     const context = { ...input, spanId: input.spanId ?? newSpanId() };
-    const { state, lease } = requireCurrentLease(store, input.leaseId, input.gameId);
-    assertWorkflowCorrelation(input, lease.workflow_id);
-    const holderTraceId = durableWorkflowTrace(store.db, state, lease.kind, lease.workflow_id);
+    const { state, lease } = yield* requireCurrentLease(store, input.leaseId, input.gameId);
+    yield* assertWorkflowCorrelation(input, lease.workflow_id);
+    const holderTraceId = yield* durableWorkflowTrace(store.db, state, lease.kind, lease.workflow_id);
     const at = input.now ?? currentTime();
     const released = appendEvent(store, state, context, at, holderTraceId, {
       eventType: "game.dispatch_released",
@@ -849,7 +906,7 @@ export function recoverDispatch(store: StateStore, input: RecoverDispatchInput):
         cancelled_subject_ids: input.cancelledSubjectIds,
       },
     });
-    const next = updateRevision(store, state, released.eventId, at, { activeWorkflow: null });
-    return { recovered: true, cancelledSubjectIds: [...input.cancelledSubjectIds], state: next };
-  });
-}
+    const next = yield* updateRevision(store, state, released.eventId, at, { activeWorkflow: null });
+    const result: DispatchRecoveryResult = { recovered: true, cancelledSubjectIds: [...input.cancelledSubjectIds], state: next };
+    return result;
+  }));

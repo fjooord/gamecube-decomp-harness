@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { globalSourceStorageRoot, packageRoot } from "./paths.js";
+import { Config, Effect, Option, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
 
 /**
  * Slice-file access for the decomp_standards source.
@@ -21,12 +23,14 @@ import { globalSourceStorageRoot, packageRoot } from "./paths.js";
  * an empty standards dir (Melee does) and inherit the global set unchanged.
  */
 
-export type StandardsScope = "game" | "global";
+export const StandardsScope = Schema.Literals(["game", "global"])
+export type StandardsScope = typeof StandardsScope.Type
 
-export interface StandardsRoot {
-  scope: StandardsScope;
-  root: string;
-}
+export const StandardsRoot = Schema.Struct({
+  scope: Schema.mutableKey(StandardsScope),
+  root: Schema.mutableKey(Schema.String)
+})
+export type StandardsRoot = typeof StandardsRoot.Type
 
 export interface SliceJsonlRecord<T> {
   record: T;
@@ -38,10 +42,14 @@ export const GLOBAL_STANDARDS_DIR_ENV = "REVIEW_LINT_GLOBAL_STANDARDS_DIR";
 export const GLOBAL_STANDARDS_SOURCE_ID = "decomp_standards";
 
 /** Slices root of the global standards set (env override, else `<globalKnowledgeRoot>/sources/injectable/decomp_standards/standards`). */
-export function globalStandardsSlicesRoot(): string {
-  const override = process.env[GLOBAL_STANDARDS_DIR_ENV];
+const globalStandardsSlicesRootEffect: Effect.Effect<string, Config.ConfigError> = Effect.gen(function* () {
+  const override = Option.getOrUndefined(yield* Config.option(Config.String(GLOBAL_STANDARDS_DIR_ENV)));
   if (override) return isAbsolute(override) ? override : resolve(packageRoot(), override);
   return standardsSlicesRoot(globalSourceStorageRoot(GLOBAL_STANDARDS_SOURCE_ID));
+});
+
+export function globalStandardsSlicesRoot(): string {
+  return runSync(globalStandardsSlicesRootEffect);
 }
 
 function sameDirectory(left: string, right: string): boolean {
@@ -65,11 +73,12 @@ export function standardsRoots(gameSlicesRoot: string): StandardsRoot[] {
   return roots;
 }
 
-interface OrderManifest {
-  families?: unknown[];
-  standards?: unknown[];
-  examples?: unknown[];
-}
+const OrderManifest = Schema.Struct({
+  families: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Unknown)))),
+  standards: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Unknown)))),
+  examples: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Unknown))))
+})
+type OrderManifest = typeof OrderManifest.Type
 
 export function standardsSlicesRoot(storageRoot: string): string {
   return resolve(storageRoot, "standards");

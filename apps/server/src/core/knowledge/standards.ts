@@ -14,8 +14,10 @@ import {
 } from "@server/core/knowledge/standards-files";
 import type { GameSummary, ResolvedGame } from "@server/core/game-registry";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
 export interface StandardsFileRecord {
   schema_version: string;
@@ -27,17 +29,17 @@ export interface StandardsFileRecord {
   do: string[];
   do_not: string[];
   evidence_refs: string[];
-  family?: string;
-  disposition?: string;
-  severity?: string;
-  qa_enforcement?: string;
-  worker_facing?: boolean;
-  retired_into?: string;
-  qa_rule_ids?: string[];
-  example_policy?: string;
-  preferred_repairs?: string[];
-  superseded_by?: string[];
-  curator_update_policy?: JsonObject;
+  family?: string | undefined;
+  disposition?: string | undefined;
+  severity?: string | undefined;
+  qa_enforcement?: string | undefined;
+  worker_facing?: boolean | undefined;
+  retired_into?: string | undefined;
+  qa_rule_ids?: string[] | undefined;
+  example_policy?: string | undefined;
+  preferred_repairs?: string[] | undefined;
+  superseded_by?: string[] | undefined;
+  curator_update_policy?: JsonObject | undefined;
   [key: string]: unknown;
 }
 
@@ -61,24 +63,25 @@ export interface StandardExampleFileRecord {
   [key: string]: unknown;
 }
 
-export interface StandardEdit {
-  id: string;
-  title?: unknown;
-  summary?: unknown;
-  status?: unknown;
-  family?: unknown;
-  disposition?: unknown;
-  severity?: unknown;
-  qaEnforcement?: unknown;
-  workerFacing?: unknown;
-  retiredInto?: unknown;
-  qaRuleIds?: unknown;
-  examplePolicy?: unknown;
-  preferredRepairs?: unknown;
-  do?: unknown;
-  doNot?: unknown;
-  evidenceRefs?: unknown;
-}
+export const StandardEdit = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  title: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  summary: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  status: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  family: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  disposition: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  severity: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  qaEnforcement: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  workerFacing: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  retiredInto: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  qaRuleIds: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  examplePolicy: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  preferredRepairs: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  do: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  doNot: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  evidenceRefs: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+export type StandardEdit = typeof StandardEdit.Type
 
 export interface StandardsService {
   applyStandardEdit: (edit: unknown, game?: ResolvedGame | null) => JsonObject;
@@ -181,6 +184,12 @@ function examplesByStandardId(examples: StandardExampleFileRecord[]): Map<string
     grouped.set(example.standard_id, items);
   }
   return grouped;
+}
+
+/** The first (canonical) example of a standard, formatted, or undefined when it has none. */
+function canonicalExamplePayload(examples: readonly StandardExampleFileRecord[] | undefined): JsonObject | undefined {
+  const [first] = examples ?? [];
+  return first ? formatStandardExamplePayload(first) : undefined;
 }
 
 function formatStandardExamplePayload(example: StandardExampleFileRecord): JsonObject {
@@ -364,7 +373,7 @@ export function createStandardsService(deps: StandardsServiceDeps): StandardsSer
         examplePolicy: typeof record.example_policy === "string" ? record.example_policy : undefined,
         preferredRepairs: Array.isArray(record.preferred_repairs) ? record.preferred_repairs.map((item) => String(item)) : undefined,
         exampleCount: examplesByStandard.get(record.id)?.length ?? 0,
-        canonicalExample: examplesByStandard.get(record.id)?.[0] ? formatStandardExamplePayload(examplesByStandard.get(record.id)![0]) : undefined,
+        canonicalExample: canonicalExamplePayload(examplesByStandard.get(record.id)),
         do: record.do ?? [],
         doNot: record.do_not ?? [],
         evidenceRefs: record.evidence_refs ?? [],

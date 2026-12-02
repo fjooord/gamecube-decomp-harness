@@ -6,22 +6,33 @@
  */
 import type { Database } from "bun:sqlite";
 import { getHarnessState, transitionHarnessState, type HarnessNotice, type HarnessState } from "./state.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run"
 
 export const UPSTREAM_DRIFT_NOTICE_CODE = "upstream_drift";
 
-export interface UpstreamDriftCommit { sha: string; subject: string }
+export const UpstreamDriftCommit = Schema.Struct({
+  sha: Schema.mutableKey(Schema.String),
+  subject: Schema.mutableKey(Schema.String)
+})
+export type UpstreamDriftCommit = typeof UpstreamDriftCommit.Type
 
-export interface UpstreamDrift {
-  upstream_ref: string;
-  upstream_head: string;
-  accepted_upstream: string;
-  upstream_ahead_by: number;
-  oldest: UpstreamDriftCommit | null;
-  newest: UpstreamDriftCommit | null;
-  observed_at: string;
-}
+export const UpstreamDrift = Schema.Struct({
+  upstream_ref: Schema.mutableKey(Schema.String),
+  upstream_head: Schema.mutableKey(Schema.String),
+  accepted_upstream: Schema.mutableKey(Schema.String),
+  upstream_ahead_by: Schema.mutableKey(Schema.Number),
+  oldest: Schema.mutableKey(Schema.NullOr(UpstreamDriftCommit)),
+  newest: Schema.mutableKey(Schema.NullOr(UpstreamDriftCommit)),
+  observed_at: Schema.mutableKey(Schema.String)
+})
+export type UpstreamDrift = typeof UpstreamDrift.Type
 
-interface GitOutput { exitCode: number | null; stdout: string }
+const GitOutput = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String)
+})
+type GitOutput = typeof GitOutput.Type
 type GitRunner = (repoRoot: string, args: string[]) => Promise<GitOutput>;
 
 function commitRow(line: string | undefined): UpstreamDriftCommit | null {
@@ -54,23 +65,31 @@ export function upstreamDriftFromGit(input: {
  * by the caller; nothing here touches the network). Null when either side is
  * unknown, so callers keep whatever notice they already have.
  */
-export async function computeUpstreamDrift(input: {
+export const computeUpstreamDriftEffect = (input: {
   repoRoot: string; upstreamRef: string; acceptedUpstream: string | null | undefined; upstreamHead?: string | null; runGit: GitRunner; now?: string;
-}): Promise<UpstreamDrift | null> {
-  if (!input.acceptedUpstream) return null;
+}): Effect.Effect<UpstreamDrift | null, Rejected> => Effect.gen(function* () {
+  const acceptedUpstream = input.acceptedUpstream;
+  if (!acceptedUpstream) return null;
+  const git = (args: string[]) => fromPromise(() => input.runGit(input.repoRoot, args));
   let upstreamHead = input.upstreamHead ?? null;
   if (!upstreamHead) {
-    const parsed = await input.runGit(input.repoRoot, ["rev-parse", "--verify", `${input.upstreamRef}^{commit}`]);
+    const parsed = yield* git(["rev-parse", "--verify", `${input.upstreamRef}^{commit}`]);
     upstreamHead = parsed.exitCode === 0 ? parsed.stdout.trim() || null : null;
   }
   if (!upstreamHead) return null;
-  const range = `${input.acceptedUpstream}..${upstreamHead}`;
-  const count = await input.runGit(input.repoRoot, ["rev-list", "--count", range]);
+  const range = `${acceptedUpstream}..${upstreamHead}`;
+  const count = yield* git(["rev-list", "--count", range]);
   if (count.exitCode !== 0) return null;
   const log = Number.parseInt(count.stdout.trim(), 10) > 0
-    ? await input.runGit(input.repoRoot, ["log", "--reverse", "--format=%H%x09%s", range])
+    ? yield* git(["log", "--reverse", "--format=%H%x09%s", range])
     : { exitCode: 0, stdout: "" };
-  return upstreamDriftFromGit({ upstreamRef: input.upstreamRef, upstreamHead, acceptedUpstream: input.acceptedUpstream, countText: count.stdout, logText: log.exitCode === 0 ? log.stdout : "", now: input.now });
+  return upstreamDriftFromGit({ upstreamRef: input.upstreamRef, upstreamHead, acceptedUpstream, countText: count.stdout, logText: log.exitCode === 0 ? log.stdout : "", ...(input.now === undefined ? {} : { now: input.now }) });
+});
+
+export function computeUpstreamDrift(input: {
+  repoRoot: string; upstreamRef: string; acceptedUpstream: string | null | undefined; upstreamHead?: string | null; runGit: GitRunner; now?: string;
+}): Promise<UpstreamDrift | null> {
+  return runPromise(computeUpstreamDriftEffect(input));
 }
 
 /** Synchronous read-path variant (API and dashboard payloads) using the local refs only. */
@@ -91,7 +110,7 @@ export function observeUpstreamDrift(input: { repoRoot: string; upstreamRef: str
   const count = git(["rev-list", "--count", range]);
   if (count.exitCode !== 0) return null;
   const log = Number.parseInt(count.stdout.trim(), 10) > 0 ? git(["log", "--reverse", "--format=%H%x09%s", range]) : { exitCode: 0, stdout: "" };
-  return upstreamDriftFromGit({ upstreamRef: input.upstreamRef, upstreamHead, acceptedUpstream: input.acceptedUpstream, countText: count.stdout, logText: log.exitCode === 0 ? log.stdout : "", now: input.now });
+  return upstreamDriftFromGit({ upstreamRef: input.upstreamRef, upstreamHead, acceptedUpstream: input.acceptedUpstream, countText: count.stdout, logText: log.exitCode === 0 ? log.stdout : "", ...(input.now === undefined ? {} : { now: input.now }) });
 }
 
 function short(sha: string): string { return sha.slice(0, 10); }
@@ -142,7 +161,7 @@ export function recordUpstreamDrift(db: Database, input: { gameId: string; drift
     gameId: input.gameId,
     expectedRevision: state.identity.revision,
     commandId: `upstream-drift:${state.identity.revision}`,
-    now: input.now,
+    ...(input.now === undefined ? {} : { now: input.now }),
     patch: { notices },
     ...(crossed ? { boundary: {
       eventId: `upstream-drift:${input.drift.accepted_upstream}:${input.drift.upstream_head}`,

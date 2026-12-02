@@ -153,6 +153,6 @@ function standardText(record: Record<string, unknown>, examples: Record<string, 
 
 function linkedSourcePaths(text: string): string[] {
   const paths = new Set<string>();
-  for (const match of text.matchAll(FILE_MENTION_RE)) paths.add(match[1].replace(/[),.;:]+$/, ""));
+  for (const [, path = ""] of text.matchAll(FILE_MENTION_RE)) paths.add(path.replace(/[),.;:]+$/, ""));
   return [...paths].sort();
 }

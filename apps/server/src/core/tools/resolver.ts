@@ -3,23 +3,32 @@ import { gameLayoutPath, readGameConfigWithLocal } from "@server/core/game-regis
 import { dirname, isAbsolute, resolve } from "node:path";
 import {
   defaultToolpackId,
+  defaultToolpackIdEffect,
   packageRoot,
   gameRoot,
   toolpackRoot,
+  toolpackRootEffect,
 } from "@server/core/knowledge/paths";
 import type { RunGameMetadata } from "@server/core/shared/types";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
 import { runCommand } from "@server/infrastructure/shell";
-import { resolveStateToolArtifact, resolveToolPlatform, type ToolPlatform } from "./platform.js";
+import { resolveStateToolArtifact, resolveToolPlatformEffect, type ToolPlatform, type ToolPlatformError } from "./platform.js";
 import { sandboxM2cArgs, sandboxM2cArgsError, sandboxM2cReady } from "./wrappers/m2c-decompile.js";
-import { runSandboxTypeLayoutLookup } from "./wrappers/type-layout-fetch.js";
-import { ASM_WINDOW_SEARCH_TOOL_ID, runSandboxAsmWindowSearch } from "./wrappers/asm-window-search.js";
-import { runSandboxMwccAllocAnalyze, runSandboxMwccAllocCompare, runSandboxMwccAllocCompareSources, runSandboxMwccAllocSnapshot } from "./wrappers/mwcc-alloc.js";
-import { commandPayload, realCodeEvidenceSandboxArgs, runWorkspaceToolApi, sandboxPrerequisiteMissing } from "./wrappers/workspace-tool-exec.js";
-import { toolTimeoutScale } from "./timeout-scale.js";
+import { runSandboxTypeLayoutLookupEffect } from "./wrappers/type-layout-fetch.js";
+import { ASM_WINDOW_SEARCH_TOOL_ID, runSandboxAsmWindowSearchEffect } from "./wrappers/asm-window-search.js";
+import {
+  runSandboxMwccAllocAnalyzeEffect,
+  runSandboxMwccAllocCompareEffect,
+  runSandboxMwccAllocCompareSourcesEffect,
+  runSandboxMwccAllocSnapshotEffect,
+} from "./wrappers/mwcc-alloc.js";
+import { commandPayload, realCodeEvidenceSandboxArgsEffect, runWorkspaceToolApiEffect, sandboxPrerequisiteMissing } from "./wrappers/workspace-tool-exec.js";
+import { toolTimeoutScaleEffect } from "./timeout-scale.js";
 import { gameStackFramePolicy, STACK_FRAME_POLICY_ENV } from "./stack-frame-policy.js";
 import { gameSteeringGate, STEERING_GATE_ENV, steeringGateActive } from "./steering-gate.js";
 import { gameOrdering, orderingToolEnv } from "./ordering.js";
+import { Config, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise, runSync } from "@server/core/shared/run"
 
 export { SANDBOX_TOOLPACK_ROOT } from "./wrappers/workspace-tool-exec.js";
 
@@ -60,25 +69,27 @@ export interface RegisteredToolApiDependencies {
   runCommand?: typeof runCommand;
 }
 
-export interface GameToolConfig {
-  toolpacks?: string[];
-  bindingsRoot?: string;
-  toolsRoot?: string;
-  reportPath?: string;
-  sharedDataRoot?: string;
-  worktreeCacheRoot?: string;
-}
+export const GameToolConfig = Schema.Struct({
+  toolpacks: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  bindingsRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  toolsRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  reportPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  sharedDataRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  worktreeCacheRoot: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type GameToolConfig = typeof GameToolConfig.Type
 
-export interface GameToolBinding {
-  tool?: string;
-  enabled?: boolean;
-  implementation?: string;
-  sharedDataRoot?: string;
-  worktreeCacheRoot?: string;
-  overrideToolRoot?: string;
-  overrideApiRoot?: string;
-  env?: Record<string, string>;
-}
+export const GameToolBinding = Schema.Struct({
+  tool: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  enabled: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  implementation: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  sharedDataRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  worktreeCacheRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  overrideToolRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  overrideApiRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))))
+})
+export type GameToolBinding = typeof GameToolBinding.Type
 
 export interface ToolpackToolEntry {
   id: string;
@@ -120,14 +131,15 @@ interface ToolpackFile {
   tools?: Array<string | ToolpackToolEntry>;
 }
 
-interface GameRuntimePaths {
-  gameId: string;
-  gameDir: string;
-  repoRoot: string;
-  hostRepoRoot: string;
-  stateDir: string;
-  descriptorPath: string;
-}
+const GameRuntimePaths = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  gameDir: Schema.mutableKey(Schema.String),
+  repoRoot: Schema.mutableKey(Schema.String),
+  hostRepoRoot: Schema.mutableKey(Schema.String),
+  stateDir: Schema.mutableKey(Schema.String),
+  descriptorPath: Schema.mutableKey(Schema.String)
+})
+type GameRuntimePaths = typeof GameRuntimePaths.Type
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -175,16 +187,23 @@ function gameRuntimePaths(context: ToolRuntimeContext): GameRuntimePaths {
   };
 }
 
+/** `{ [key]: value }`, or no key at all when the value is undefined (an optional key is never set to undefined). */
+function optionalEntry<K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } {
+  const entry: { [P in K]?: V } = {};
+  if (value !== undefined) entry[key] = value;
+  return entry;
+}
+
 function gameToolsConfig(paths: GameRuntimePaths): GameToolConfig {
   const raw = existsSync(paths.descriptorPath) ? readGameConfigWithLocal(paths.descriptorPath) : null;
   const tools = isRecord(raw?.tools) ? raw.tools : {};
   return {
-    toolpacks: stringArrayField(tools.toolpacks),
-    bindingsRoot: stringField(tools.bindingsRoot),
-    toolsRoot: stringField(tools.toolsRoot),
-    reportPath: isRecord(raw?.validation) ? stringField(raw.validation.reportPath) : undefined,
-    sharedDataRoot: stringField(tools.sharedDataRoot),
-    worktreeCacheRoot: stringField(tools.worktreeCacheRoot),
+    ...optionalEntry("toolpacks", stringArrayField(tools.toolpacks)),
+    ...optionalEntry("bindingsRoot", stringField(tools.bindingsRoot)),
+    ...optionalEntry("toolsRoot", stringField(tools.toolsRoot)),
+    ...optionalEntry("reportPath", isRecord(raw?.validation) ? stringField(raw.validation.reportPath) : undefined),
+    ...optionalEntry("sharedDataRoot", stringField(tools.sharedDataRoot)),
+    ...optionalEntry("worktreeCacheRoot", stringField(tools.worktreeCacheRoot)),
   };
 }
 
@@ -254,19 +273,20 @@ function bindingForTool(gameDir: string, config: GameToolConfig, toolId: string)
       tool: stringField(raw.tool) ?? toolId,
       enabled: typeof raw.enabled === "boolean" ? raw.enabled : true,
       implementation: stringField(raw.implementation) ?? "default",
-      sharedDataRoot: stringField(raw.sharedDataRoot),
-      worktreeCacheRoot: stringField(raw.worktreeCacheRoot),
-      overrideToolRoot: stringField(raw.overrideToolRoot),
-      overrideApiRoot: stringField(raw.overrideApiRoot),
-      env: stringMapField(raw.env),
+      ...optionalEntry("sharedDataRoot", stringField(raw.sharedDataRoot)),
+      ...optionalEntry("worktreeCacheRoot", stringField(raw.worktreeCacheRoot)),
+      ...optionalEntry("overrideToolRoot", stringField(raw.overrideToolRoot)),
+      ...optionalEntry("overrideApiRoot", stringField(raw.overrideApiRoot)),
+      ...optionalEntry("env", stringMapField(raw.env)),
     },
   };
 }
 
-function runtimeWorktreeId(context: ToolRuntimeContext): string {
+const runtimeWorktreeId = (context: ToolRuntimeContext): Effect.Effect<string, Config.ConfigError> => Effect.gen(function* () {
   const packetWorktree = stringField(context.packet?.worktree_id) ?? stringField(context.packet?.worktreeId);
-  return context.worktreeId ?? process.env.ORCH_WORKTREE_ID ?? packetWorktree ?? context.claimId ?? "main";
-}
+  const fromEnv = Option.getOrUndefined(yield* Config.option(Config.String("ORCH_WORKTREE_ID")));
+  return context.worktreeId ?? fromEnv ?? packetWorktree ?? context.claimId ?? "main";
+});
 
 function toolRuntimeMetadata(resolved: ResolvedRegisteredTool): Record<string, unknown> {
   return {
@@ -288,18 +308,27 @@ function toolRuntimeMetadata(resolved: ResolvedRegisteredTool): Record<string, u
   };
 }
 
-export function resolveRegisteredTool(context: ToolRuntimeContext, toolId: string): ResolvedRegisteredTool {
+/** The tool id is not in the context's toolpack registry. */
+export class UnknownToolIdError extends Data.TaggedError("UnknownToolIdError")<{ readonly message: string }> {}
+
+type ResolveToolFailure = UnknownToolIdError | ToolPlatformError | Config.ConfigError;
+
+/** Resolve a registered tool's roots, binding and env for a runtime context. */
+export const resolveRegisteredToolEffect = (
+  context: ToolRuntimeContext,
+  toolId: string,
+): Effect.Effect<ResolvedRegisteredTool, ResolveToolFailure> => Effect.gen(function* () {
   const paths = gameRuntimePaths(context);
   const config = gameToolsConfig(paths);
-  const toolpackId = config.toolpacks?.[0] ?? defaultToolpackId();
-  const packRoot = toolpackRoot(toolpackId);
+  const toolpackId = config.toolpacks?.[0] ?? (yield* defaultToolpackIdEffect);
+  const packRoot = yield* toolpackRootEffect(toolpackId);
   const registryEntry = readToolpackToolEntries(toolpackId).find((entry) => entry.id === toolId);
   if (!registryEntry) {
-    throw new Error(`Unknown tool id ${toolId} in toolpack ${toolpackId}`);
+    return yield* new UnknownToolIdError({ message: `Unknown tool id ${toolId} in toolpack ${toolpackId}` });
   }
 
   const { path: bindingPath, binding } = bindingForTool(paths.gameDir, config, toolId);
-  const worktreeId = runtimeWorktreeId(context);
+  const worktreeId = yield* runtimeWorktreeId(context);
   const tokens = {
     game_id: paths.gameId,
     tool_id: toolId,
@@ -339,8 +368,10 @@ export function resolveRegisteredTool(context: ToolRuntimeContext, toolId: strin
     env[GAME_HOST_REPO_ROOT_ENV] = paths.hostRepoRoot;
   }
   // Ordering-active games only (SMS): games without an ordering block (Melee) keep their tool env unchanged.
-  Object.assign(env, orderingToolEnv(gameOrdering({ gameId: paths.gameId, descriptorPath: paths.descriptorPath })));
-  const toolPlatform = resolveToolPlatform({ targetPlatform: context.toolPlatform });
+  for (const [key, value] of Object.entries(orderingToolEnv(gameOrdering({ gameId: paths.gameId, descriptorPath: paths.descriptorPath })))) {
+    env[key] = value;
+  }
+  const toolPlatform = yield* resolveToolPlatformEffect({ targetPlatform: context.toolPlatform ?? null });
   const wibo = gameWiboPath(paths, config.toolsRoot, toolPlatform);
   if (config.reportPath) env.ORCH_GAME_REPORT_PATH = config.reportPath;
   if (wibo) env.MWCC_WIBO = wibo;
@@ -369,22 +400,30 @@ export function resolveRegisteredTool(context: ToolRuntimeContext, toolId: strin
     env,
     registryEntry,
   };
+});
+
+export function resolveRegisteredTool(context: ToolRuntimeContext, toolId: string): ResolvedRegisteredTool {
+  return runSync(resolveRegisteredToolEffect(context, toolId));
 }
 
-export async function runRegisteredToolApi(
+/**
+ * Run a registered tool's API script: in the claim's sandbox for the routed
+ * tools, else on the host with the resolved tool env.
+ */
+export const runRegisteredToolApiEffect = (
   context: ToolRuntimeContext,
   toolId: string,
   scriptName: string,
   args: string[],
   dependencies: RegisteredToolApiDependencies = {},
-): Promise<Record<string, unknown>> {
+): Effect.Effect<Record<string, unknown>, ResolveToolFailure | Rejected> => Effect.gen(function* () {
   const toolpackId = toolpackIdForContext(context);
   const availableToolIds = [...registeredToolIdsForContext(context)].sort();
   if (!availableToolIds.includes(toolId)) {
     return { status: "unknown_tool_id", tool_id: toolId, toolpack_id: toolpackId, available_tool_ids: availableToolIds };
   }
 
-  const resolved = resolveRegisteredTool(context, toolId);
+  const resolved = yield* resolveRegisteredToolEffect(context, toolId);
   const resolvedTool = toolRuntimeMetadata(resolved);
   if (!resolved.enabled) {
     return { status: "disabled_tool", tool_id: toolId, resolved_tool: resolvedTool };
@@ -393,31 +432,33 @@ export async function runRegisteredToolApi(
   const scriptPath = resolve(resolved.apiRoot, scriptName);
   const cwd = packageRoot();
   const commandRunner = dependencies.runCommand ?? runCommand;
+  const timeoutScale = yield* toolTimeoutScaleEffect(context);
   // Worker tools run in the claim's sandbox (sandbox-first, plan 3.6) and never fall back to
   // the host: an image without a tool's prerequisite answers sandbox_prerequisite_missing.
   if (toolId === "real_code_evidence" && scriptName === "real_code_evidence.py" && context.sandboxHandle) {
-    const routed = await realCodeEvidenceSandboxArgs(context.sandboxHandle, args);
+    const routed = yield* realCodeEvidenceSandboxArgsEffect(context.sandboxHandle, args);
     if ("missing" in routed) return sandboxPrerequisiteMissing(toolId, routed.missing, resolvedTool);
-    return runWorkspaceToolApi({
+    return yield* runWorkspaceToolApiEffect({
       sandboxHandle: context.sandboxHandle,
       resolved,
       resolvedTool,
       scriptName,
       args: routed.args,
-      timeoutScale: toolTimeoutScale(context),
+      timeoutScale,
     });
   }
   if (toolId === "m2c_decomp" && scriptName === "decompile.py" && context.sandboxHandle) {
     const argsError = sandboxM2cArgsError(args);
     if (argsError) return { ...argsError, resolved_tool: resolvedTool };
-    if (!await sandboxM2cReady(context.sandboxHandle)) return sandboxPrerequisiteMissing(toolId, "pyelftools", resolvedTool);
-    return runWorkspaceToolApi({
+    const sandboxHandle = context.sandboxHandle;
+    if (!(yield* fromPromise(() => sandboxM2cReady(sandboxHandle)))) return sandboxPrerequisiteMissing(toolId, "pyelftools", resolvedTool);
+    return yield* runWorkspaceToolApiEffect({
       sandboxHandle: context.sandboxHandle,
       resolved,
       resolvedTool,
       scriptName,
       args: sandboxM2cArgs(args, resolved.gameRepoRoot),
-      timeoutScale: toolTimeoutScale(context),
+      timeoutScale,
     });
   }
   if (toolId === "mwcc_alloc" && (scriptName === "snapshot.py" || scriptName === "compare_sources.py") && !context.sandboxHandle) {
@@ -428,67 +469,67 @@ export async function runRegisteredToolApi(
   }
   if (toolId === "mwcc_alloc" && context.sandboxHandle) {
     if (scriptName === "analyze.py") {
-      const payload = await runSandboxMwccAllocAnalyze({ sandboxHandle: context.sandboxHandle, workspaceRoot: resolved.gameRepoRoot, args, timeoutScale: toolTimeoutScale(context) });
+      const payload = yield* runSandboxMwccAllocAnalyzeEffect({ sandboxHandle: context.sandboxHandle, workspaceRoot: resolved.gameRepoRoot, args, timeoutScale });
       return { ...payload, resolved_tool: resolvedTool };
     }
     if (scriptName === "snapshot.py") {
-      const payload = await runSandboxMwccAllocSnapshot({
+      const payload = yield* runSandboxMwccAllocSnapshotEffect({
         sandboxHandle: context.sandboxHandle,
         workspaceRoot: resolved.gameRepoRoot,
         args,
-        timeoutScale: toolTimeoutScale(context),
+        timeoutScale,
       });
       return { ...payload, resolved_tool: resolvedTool };
     }
     if (scriptName === "compare_sources.py") {
-      const payload = await runSandboxMwccAllocCompareSources({
+      const payload = yield* runSandboxMwccAllocCompareSourcesEffect({
         sandboxHandle: context.sandboxHandle,
         workspaceRoot: resolved.gameRepoRoot,
         args,
-        timeoutScale: toolTimeoutScale(context),
+        timeoutScale,
       });
       return { ...payload, resolved_tool: resolvedTool };
     }
     if (scriptName === "compare.py") {
-      const payload = await runSandboxMwccAllocCompare({
+      const payload = yield* runSandboxMwccAllocCompareEffect({
         sandboxHandle: context.sandboxHandle,
         workspaceRoot: resolved.gameRepoRoot,
         args,
-        timeoutScale: toolTimeoutScale(context),
+        timeoutScale,
       });
       return { ...payload, resolved_tool: resolvedTool };
     }
   }
 
   if (toolId === ASM_WINDOW_SEARCH_TOOL_ID && context.sandboxHandle) {
-    return runSandboxAsmWindowSearch({
+    return yield* runSandboxAsmWindowSearchEffect({
       sandboxHandle: context.sandboxHandle,
       resolved,
       resolvedTool,
       scriptName,
       args,
-      timeoutScale: toolTimeoutScale(context),
+      timeoutScale,
     });
   }
   if (toolId === "review_lint" && scriptName === "scan.py" && context.sandboxHandle) {
     // Loaded on demand: the QA scan plan module imports this resolver.
-    const { runSandboxReviewLintScan } = await import("./wrappers/review-lint-scan.js");
-    return runSandboxReviewLintScan({
+    const { runSandboxReviewLintScanEffect } = yield* fromPromise(() => import("./wrappers/review-lint-scan.js"));
+    return yield* runSandboxReviewLintScanEffect({
       sandboxHandle: context.sandboxHandle,
       resolved,
       resolvedTool,
       args,
-      timeoutScale: toolTimeoutScale(context),
+      timeoutScale,
     });
   }
   if (toolId === "type_layout_lookup" && scriptName === "layout_lookup.py" && context.sandboxHandle) {
     const packetTarget = context.packet?.target;
-    return runSandboxTypeLayoutLookup({
+    return yield* runSandboxTypeLayoutLookupEffect({
       sandboxHandle: context.sandboxHandle,
       resolved,
       resolvedTool,
       args,
-      timeoutScale: toolTimeoutScale(context),
+      timeoutScale,
       targetSourcePath: packetTarget && typeof packetTarget === "object" && !Array.isArray(packetTarget)
         ? stringField((packetTarget as Record<string, unknown>).source_path) ?? null
         : null,
@@ -500,13 +541,13 @@ export async function runRegisteredToolApi(
     context.sandboxHandle
     && (surfacedScripts === "*" || surfacedScripts?.includes(scriptName))
   ) {
-    return runWorkspaceToolApi({
+    return yield* runWorkspaceToolApiEffect({
       sandboxHandle: context.sandboxHandle,
       resolved,
       resolvedTool,
       scriptName,
       args,
-      timeoutScale: toolTimeoutScale(context),
+      timeoutScale,
     });
   }
 
@@ -515,11 +556,21 @@ export async function runRegisteredToolApi(
   }
 
   const command = ["python3", scriptPath, ...args];
-  const result = await commandRunner(cwd, command, { env: resolved.env });
+  const result = yield* fromPromise(() => commandRunner(cwd, command, { env: resolved.env }));
   return {
     ...commandPayload({ operation: `tool:${toolId}:${scriptName}`, command, cwd, ...result }),
     resolved_tool: resolvedTool,
   };
+});
+
+export function runRegisteredToolApi(
+  context: ToolRuntimeContext,
+  toolId: string,
+  scriptName: string,
+  args: string[],
+  dependencies: RegisteredToolApiDependencies = {},
+): Promise<Record<string, unknown>> {
+  return runPromise(runRegisteredToolApiEffect(context, toolId, scriptName, args, dependencies));
 }
 
 export function resolvedToolRuntimeMetadata(context: ToolRuntimeContext, toolId: string): Record<string, unknown> {

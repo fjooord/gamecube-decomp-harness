@@ -9,6 +9,8 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { Database } from "bun:sqlite";
+import { Effect } from "effect";
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run";
 import { runCommand } from "@server/infrastructure/shell";
 import { fileGraphCard, type FileGraphCardOptions } from "@server/core/knowledge/graph/file-card.js";
 import {
@@ -21,7 +23,7 @@ import { graphDbExists, openKnowledgeGraph, searchKnowledgeGraph } from "@server
 import { relatedFunctions } from "@server/core/knowledge/graph/queries/related-functions.js";
 import { readSourceRegistry } from "@server/core/knowledge/graph/registry/sources.js";
 import { packageRoot, resourceGraphDbPath, sourceRoot } from "@server/core/knowledge/paths.js";
-import { registeredToolIdsForContext, runRegisteredToolApi, type ToolRuntimeContext } from "../resolver.js";
+import { registeredToolIdsForContext, runRegisteredToolApiEffect, type ToolRuntimeContext } from "../resolver.js";
 import { gameSteeringGate, steeringGateActive } from "../steering-gate.js";
 import type { AgentToolRuntimeContext } from "../types.js";
 import { commandToolPayload } from "./results.js";
@@ -42,7 +44,7 @@ export function registeredToolIds(context: ToolRuntimeContext = {}): Set<string>
 }
 
 /** Run a source-local API script with fixed arguments. */
-export async function runSourceApi(sourceId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
+const runSourceApiEffect = (sourceId: string, scriptName: string, args: string[]): Effect.Effect<Record<string, unknown>, Rejected> => Effect.gen(function* () {
   if (!registeredSourceIds().has(sourceId)) {
     return {
       status: "unknown_source_id",
@@ -60,30 +62,45 @@ export async function runSourceApi(sourceId: string, scriptName: string, args: s
     };
   }
   const command = ["python3", scriptPath, ...args];
-  const result = await runCommand(cwd, command);
+  const result = yield* fromPromise(() => runCommand(cwd, command));
   return commandToolPayload({ operation: `source:${sourceId}:${scriptName}`, command, cwd, ...result });
-}
+});
 
-/** Run a registered tool API script with fixed arguments. */
-export async function runKnowledgeToolApi(toolId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
-  return runKnowledgeToolApiForContext({}, toolId, scriptName, args);
+/** Run a source-local API script with fixed arguments. */
+export function runSourceApi(sourceId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
+  return runPromise(runSourceApiEffect(sourceId, scriptName, args));
 }
 
 /** Run a registered tool API script with game/worktree-scoped runtime context. */
-export async function runKnowledgeToolApiForContext(
+export const runKnowledgeToolApiForContextEffect = (
+  context: ToolRuntimeContext,
+  toolId: string,
+  scriptName: string,
+  args: string[],
+) => {
+  if (!registeredToolIds(context).has(toolId)) {
+    return Effect.succeed<Record<string, unknown>>({
+      status: "unknown_tool_id",
+      tool_id: toolId,
+      available_tool_ids: [...registeredToolIds(context)].sort(),
+    });
+  }
+  return runRegisteredToolApiEffect(context, toolId, scriptName, args);
+};
+
+/** Run a registered tool API script with fixed arguments. */
+export function runKnowledgeToolApi(toolId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
+  return runPromise(runKnowledgeToolApiForContextEffect({}, toolId, scriptName, args));
+}
+
+/** Run a registered tool API script with game/worktree-scoped runtime context. */
+export function runKnowledgeToolApiForContext(
   context: ToolRuntimeContext,
   toolId: string,
   scriptName: string,
   args: string[],
 ): Promise<Record<string, unknown>> {
-  if (!registeredToolIds(context).has(toolId)) {
-    return {
-      status: "unknown_tool_id",
-      tool_id: toolId,
-      available_tool_ids: [...registeredToolIds(context)].sort(),
-    };
-  }
-  return runRegisteredToolApi(context, toolId, scriptName, args);
+  return runPromise(runKnowledgeToolApiForContextEffect(context, toolId, scriptName, args));
 }
 
 /** Search the SQLite resource graph when it is available. */
@@ -110,7 +127,12 @@ export function graphSearch(
       source_id: sourceId || null,
       limit,
       active_sources_only: Boolean(options.activeSourcesOnly),
-      results: searchKnowledgeGraph(store, { query, sourceId: sourceId || undefined, limit, activeSourcesOnly: options.activeSourcesOnly }),
+      results: searchKnowledgeGraph(store, {
+        query,
+        limit,
+        ...(sourceId ? { sourceId } : {}),
+        ...(options.activeSourcesOnly === undefined ? {} : { activeSourcesOnly: options.activeSourcesOnly }),
+      }),
     };
   } finally {
     store.db.close();

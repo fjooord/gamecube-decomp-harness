@@ -22,11 +22,11 @@ export function knowledgeHarnessSessionId(input: KnowledgeHarnessSessionInput): 
   const explicitGameId = String(input.gameId ?? "").trim();
   const gameId = explicitGameId || input.globals.game?.gameId || input.globals.gameId;
   if (input.db) {
-    return canonicalHarnessSessionId({ db: input.db, gameId, fallback: input.fallback });
+    return canonicalHarnessSessionId({ db: input.db, ...(gameId === undefined ? {} : { gameId }), fallback: input.fallback });
   }
   const store = openState(input.globals.stateDir);
   try {
-    return canonicalHarnessSessionId({ db: store.db, gameId, fallback: input.fallback });
+    return canonicalHarnessSessionId({ db: store.db, ...(gameId === undefined ? {} : { gameId }), fallback: input.fallback });
   } finally {
     store.db.close();
   }

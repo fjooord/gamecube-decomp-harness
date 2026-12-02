@@ -1,15 +1,19 @@
 import type { EventActor } from "./events.js";
+import { Schema } from "effect"
 
-export type DispatchKind = "run" | "pr" | "sync";
-export type DispatchLeaseStatus = "acquiring" | "active" | "blocked" | "releasing";
+export const DispatchKind = Schema.Literals(["run", "pr", "sync"])
+export type DispatchKind = typeof DispatchKind.Type
+export const DispatchLeaseStatus = Schema.Literals(["acquiring", "active", "blocked", "releasing"])
+export type DispatchLeaseStatus = typeof DispatchLeaseStatus.Type
 
-export interface Blocker {
-  code: string;
-  message: string;
-  source_kind: string;
-  source_id: string;
-  recoverable: boolean;
-}
+export const Blocker = Schema.Struct({
+  code: Schema.mutableKey(Schema.String),
+  message: Schema.mutableKey(Schema.String),
+  source_kind: Schema.mutableKey(Schema.String),
+  source_id: Schema.mutableKey(Schema.String),
+  recoverable: Schema.mutableKey(Schema.Boolean)
+})
+export type Blocker = typeof Blocker.Type
 
 export interface DispatchHandoffRequest {
   target_kind: DispatchKind;
@@ -56,11 +60,12 @@ export interface DispatchState {
   updated_at: string;
 }
 
-export interface InitializeDispatchStateInput {
-  gameId: string;
-  traceId: string;
-  now?: string;
-}
+export const InitializeDispatchStateInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  traceId: Schema.mutableKey(Schema.String),
+  now: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type InitializeDispatchStateInput = typeof InitializeDispatchStateInput.Type
 
 export interface TransitionContext {
   gameId?: string;
@@ -79,11 +84,12 @@ export interface RequestDispatchInput extends TransitionContext {
   reason: string;
 }
 
-export interface HeartbeatDispatchInput {
-  leaseId: string;
-  gameId?: string;
-  now?: string;
-}
+export const HeartbeatDispatchInput = Schema.Struct({
+  leaseId: Schema.mutableKey(Schema.String),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  now: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type HeartbeatDispatchInput = typeof HeartbeatDispatchInput.Type
 
 export interface CancelDispatchRequestInput extends TransitionContext {
   kind: DispatchKind;

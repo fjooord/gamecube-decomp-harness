@@ -3,23 +3,26 @@ import { extname, relative, resolve } from "node:path";
 import { knowledgeSourcesRoot, packageRoot } from "../../paths.js";
 import type { GraphEntity, GraphFact, GraphRecords, SearchChunk, SourceDescriptor } from "../types.js";
 import { filesFingerprint, shortHash, truncate } from "../util.js";
+import { Schema } from "effect"
 
 const MAX_FILE_SIZE = 512 * 1024;
 const TEXT_CHUNK_SIZE = 2400;
 const SUPPORTED_EXTENSIONS = new Set([".md", ".txt", ".json", ".jsonl"]);
 
-interface DocumentFile {
-  absPath: string;
-  relPath: string;
-  fileKind: string;
-}
+const DocumentFile = Schema.Struct({
+  absPath: Schema.mutableKey(Schema.String),
+  relPath: Schema.mutableKey(Schema.String),
+  fileKind: Schema.mutableKey(Schema.String)
+})
+type DocumentFile = typeof DocumentFile.Type
 
-interface MarkdownSection {
-  chunkKey: string;
-  headingPath: string;
-  text: string;
-  titleText: string;
-}
+const MarkdownSection = Schema.Struct({
+  chunkKey: Schema.mutableKey(Schema.String),
+  headingPath: Schema.mutableKey(Schema.String),
+  text: Schema.mutableKey(Schema.String),
+  titleText: Schema.mutableKey(Schema.String)
+})
+type MarkdownSection = typeof MarkdownSection.Type
 
 /** Build graph records for a registry-backed document source. */
 export function buildDocumentSourceGraphRecords(
@@ -214,9 +217,10 @@ function splitMarkdown(text: string, relPath: string): MarkdownSection[] {
 function parseHeading(line: string): { level: number; title: string } | null {
   const match = /^(#{1,6})\s+(.*)$/.exec(line);
   if (!match) return null;
+  const [, hashes = "", title = ""] = match;
   return {
-    level: match[1].length,
-    title: match[2].replace(/\s+#+\s*$/, "").trim(),
+    level: hashes.length,
+    title: title.replace(/\s+#+\s*$/, "").trim(),
   };
 }
 
@@ -273,7 +277,8 @@ function jsonSummaryChunk(
   if (file.fileKind === "jsonl") {
     const lines = contents.split(/\r?\n/).filter((line) => line.trim().length > 0);
     rowCount = lines.length;
-    firstValue = lines.length > 0 ? JSON.parse(lines[0]) : undefined;
+    const [firstLine] = lines;
+    firstValue = firstLine === undefined ? undefined : JSON.parse(firstLine);
   } else {
     const parsed = JSON.parse(contents) as unknown;
     rowCount = Array.isArray(parsed) ? parsed.length : "object";

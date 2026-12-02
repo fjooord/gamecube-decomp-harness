@@ -4,18 +4,20 @@ import { agentSharedStateEnrichmentPath, knowledgeCuratorEnrichmentPath } from "
 import { fileEntityId, functionEntityId } from "./code-graph.js";
 import type { GraphEdge, GraphEntity, GraphFact, GraphRecords, SearchChunk, TrustTier } from "../types.js";
 import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJsonlLazy, shortHash, stableJson, stringValue, truncate } from "../util.js";
+import { Schema } from "effect"
 
 const SOURCE_ID = "mismatch_patterns";
 const FILE_MENTION_RE = /(?:^|[\s`"'(])((?:src|include|asm|config)\/[A-Za-z0-9_./+@-]+)\b/g;
 
-interface PatternDefinition {
-  id: string;
-  title: string;
-  category: string;
-  symptoms: string[];
-  tactics: string[];
-  terms: string[];
-}
+const PatternDefinition = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  title: Schema.mutableKey(Schema.String),
+  category: Schema.mutableKey(Schema.String),
+  symptoms: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  tactics: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  terms: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type PatternDefinition = typeof PatternDefinition.Type
 
 interface PatternEvidence {
   id: string;
@@ -24,25 +26,27 @@ interface PatternEvidence {
   text: string;
   evidenceRef: string;
   sourcePaths: string[];
-  unit?: string;
-  symbol?: string;
-  pr?: number;
+  unit?: string | undefined;
+  symbol?: string | undefined;
+  pr?: number | undefined;
   confidence: number;
   trustTier: TrustTier;
 }
 
-interface CurrentFunction {
-  entityId: string;
-  fileEntityId?: string;
-  sourcePath?: string;
-  symbol: string;
-  unit: string;
-}
+const CurrentFunction = Schema.Struct({
+  entityId: Schema.mutableKey(Schema.String),
+  fileEntityId: Schema.mutableKey(Schema.optional(Schema.String)),
+  sourcePath: Schema.mutableKey(Schema.optional(Schema.String)),
+  symbol: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String)
+})
+type CurrentFunction = typeof CurrentFunction.Type
 
-export interface BuildMismatchPatternGraphRecordsOptions {
-  agentStateEnrichmentPath?: string;
-  knowledgeCuratorEnrichmentPath?: string;
-}
+export const BuildMismatchPatternGraphRecordsOptions = Schema.Struct({
+  agentStateEnrichmentPath: Schema.mutableKey(Schema.optional(Schema.String)),
+  knowledgeCuratorEnrichmentPath: Schema.mutableKey(Schema.optional(Schema.String))
+})
+export type BuildMismatchPatternGraphRecordsOptions = typeof BuildMismatchPatternGraphRecordsOptions.Type
 
 const PATTERNS: PatternDefinition[] = [
   {
@@ -442,7 +446,7 @@ function dedupeEvidence(rows: PatternEvidence[]): PatternEvidence[] {
 }
 
 function sourcePathsFor(text: string, primary = ""): string[] {
-  const paths = [...text.matchAll(FILE_MENTION_RE)].map((match) => match[1].replace(/[),.;:]+$/, ""));
+  const paths = [...text.matchAll(FILE_MENTION_RE)].map((match) => (match[1] ?? "").replace(/[),.;:]+$/, ""));
   if (primary) paths.unshift(primary);
   return [...new Set(paths.filter((path) => path.startsWith("src/") || path.startsWith("include/") || path.startsWith("asm/") || path.startsWith("config/")))].sort();
 }

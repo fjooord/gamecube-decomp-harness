@@ -4,11 +4,13 @@ import { openState, type StateStore } from "@server/core/harness-runtime/run-sta
 import { knowledgeCuratorEnrichmentPath, pastPrsRoot } from "./paths.js";
 import type { TrustTier } from "./graph/types.js";
 import { arrayValue, ensureParentDir, numberValue, objectValue, readJsonl, shortHash, stringValue, truncate } from "./graph/util.js";
+import { Schema } from "effect"
 
 export const KNOWLEDGE_CURATOR_ENRICHMENT_ID = "curator_enrichment";
 export const KNOWLEDGE_CURATOR_SCHEMA_VERSION = "knowledge_curator_enrichment_v1";
 
-export type CuratedKnowledgeKind = "worker_lesson" | "pr_lesson" | "source_update_proposal";
+export const CuratedKnowledgeKind = Schema.Literals(["worker_lesson", "pr_lesson", "source_update_proposal"])
+export type CuratedKnowledgeKind = typeof CuratedKnowledgeKind.Type
 
 export interface CuratedKnowledgeRecord {
   schema_version: typeof KNOWLEDGE_CURATOR_SCHEMA_VERSION;
@@ -17,41 +19,43 @@ export interface CuratedKnowledgeRecord {
   status: "accepted" | "proposal" | "rejected";
   trust_tier: TrustTier;
   confidence: number;
-  source_path?: string;
-  unit?: string;
-  symbol?: string;
+  source_path?: string | undefined;
+  unit?: string | undefined;
+  symbol?: string | undefined;
   title: string;
   text: string;
   evidence_ref: string;
-  created_at?: string;
+  created_at?: string | undefined;
   payload: Record<string, unknown>;
 }
 
 export interface CurateKnowledgeOptions {
   repoRoot: string;
   stateDir: string;
-  stateStore?: StateStore;
-  outputPath?: string;
-  runId?: string;
-  workerLimit?: number;
-  prLimit?: number;
-  includeStalled?: boolean;
+  stateStore?: StateStore | undefined;
+  outputPath?: string | undefined;
+  runId?: string | undefined;
+  workerLimit?: number | undefined;
+  prLimit?: number | undefined;
+  includeStalled?: boolean | undefined;
 }
 
-export interface CurateKnowledgeResult {
-  output_path: string;
-  records_written: number;
-  worker_lessons: number;
-  pr_lessons: number;
-  source_update_proposals: number;
-  skipped_worker_states: number;
-}
+export const CurateKnowledgeResult = Schema.Struct({
+  output_path: Schema.mutableKey(Schema.String),
+  records_written: Schema.mutableKey(Schema.Number),
+  worker_lessons: Schema.mutableKey(Schema.Number),
+  pr_lessons: Schema.mutableKey(Schema.Number),
+  source_update_proposals: Schema.mutableKey(Schema.Number),
+  skipped_worker_states: Schema.mutableKey(Schema.Number)
+})
+export type CurateKnowledgeResult = typeof CurateKnowledgeResult.Type
 
-export interface AppendCuratedKnowledgeRecordsResult {
-  output_path: string;
-  records_written: number;
-  appended_records: number;
-}
+export const AppendCuratedKnowledgeRecordsResult = Schema.Struct({
+  output_path: Schema.mutableKey(Schema.String),
+  records_written: Schema.mutableKey(Schema.Number),
+  appended_records: Schema.mutableKey(Schema.Number)
+})
+export type AppendCuratedKnowledgeRecordsResult = typeof AppendCuratedKnowledgeRecordsResult.Type
 
 export function classifySourceUpdateProposal(input: {
   title?: string;
@@ -72,7 +76,8 @@ export function classifySourceUpdateProposal(input: {
   };
 }
 
-type WorkerStateLessonRow = Record<string, unknown>;
+const WorkerStateLessonRow = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type WorkerStateLessonRow = typeof WorkerStateLessonRow.Type
 
 export function curateKnowledgeEnrichments(options: CurateKnowledgeOptions): CurateKnowledgeResult {
   const outputPath = resolve(options.outputPath ?? knowledgeCuratorEnrichmentPath());
@@ -122,9 +127,8 @@ function workerLessonRecords(options: CurateKnowledgeOptions): CuratedKnowledgeR
     return records;
   }
 
-  const ownedStore = options.stateStore ? null : openState(options.stateDir);
-  const store = options.stateStore ?? ownedStore;
-  if (!store) throw new Error("Knowledge curator could not open state");
+  const ownsStore = options.stateStore === undefined;
+  const store = options.stateStore ?? openState(options.stateDir);
   try {
     const limit = nonNegativeLimit(options.workerLimit, 250);
     const where = options.runId ? "WHERE worker_state.run_id = ?" : "";
@@ -187,7 +191,7 @@ function workerLessonRecords(options: CurateKnowledgeOptions): CuratedKnowledgeR
       else skipped += 1;
     }
   } finally {
-    ownedStore?.db.close();
+    if (ownsStore) store.db.close();
   }
 
   records.skipped = skipped;

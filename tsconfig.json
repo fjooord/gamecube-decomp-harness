@@ -14,6 +14,9 @@
     "apps/server/src/core/config",
     "apps/server/src/core/game-registry",
     "apps/server/src/core/model-node-work",
-    "apps/server/src/core/job-queue"
+    "apps/server/src/core/job-queue",
+    "apps/server/src/core/knowledge",
+    "apps/server/src/core/tools",
+    "apps/server/src/core/harness-state"
   ]
 }

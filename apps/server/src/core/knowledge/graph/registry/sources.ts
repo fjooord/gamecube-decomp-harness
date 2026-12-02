@@ -50,10 +50,12 @@ export function readSourceDescriptor(entry: string | SourceRegistryObject): Sour
   const root = normalized.path ? resolve(knowledgeSourcesRoot(), normalized.path) : sourceRoot(normalized.id);
   const path = resolve(root, "source.json");
   const descriptor = JSON.parse(readFileSync(path, "utf8")) as SourceDescriptor;
+  const section = descriptor.section ?? normalized.section;
+  const accessModes = descriptor.access_modes ?? normalized.access_modes;
   return {
     ...descriptor,
-    section: descriptor.section ?? normalized.section,
-    access_modes: descriptor.access_modes ?? normalized.access_modes,
+    ...(section === undefined ? {} : { section }),
+    ...(accessModes === undefined ? {} : { access_modes: accessModes }),
     active: descriptor.active ?? normalized.active ?? true,
     path: descriptor.path ?? normalized.path ?? normalized.id,
   };
@@ -63,12 +65,16 @@ export function readToolDescriptor(id: string): ToolDescriptor {
   const entry = toolRegistryEntry(id);
   const path = resolveToolRoot(id);
   const descriptor = JSON.parse(readFileSync(resolve(path, "tool.json"), "utf8")) as ToolDescriptor;
+  const category = descriptor.category ?? entry?.category;
+  const toolPath = descriptor.path ?? entry?.path;
+  const processRole = descriptor.process_role ?? entry?.process_role;
+  const usage = descriptor.usage ?? (descriptor as { workflow?: Record<string, unknown> }).workflow ?? entry?.usage ?? (entry as { workflow?: Record<string, unknown> } | undefined)?.workflow;
   return {
     ...descriptor,
-    category: descriptor.category ?? entry?.category,
-    path: descriptor.path ?? entry?.path,
-    process_role: descriptor.process_role ?? entry?.process_role,
-    usage: descriptor.usage ?? (descriptor as { workflow?: Record<string, unknown> }).workflow ?? entry?.usage ?? (entry as { workflow?: Record<string, unknown> } | undefined)?.workflow,
+    ...(category === undefined ? {} : { category }),
+    ...(toolPath === undefined ? {} : { path: toolPath }),
+    ...(processRole === undefined ? {} : { process_role: processRole }),
+    ...(usage === undefined ? {} : { usage }),
   };
 }
 

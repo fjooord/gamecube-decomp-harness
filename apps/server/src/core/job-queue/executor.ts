@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Data, Effect } from "effect";
+import { type Config, Data, Effect } from "effect";
 import { fromPromise, fromSync, runPromise, runSync, type Rejected } from "@server/core/shared/run";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -11,7 +11,9 @@ import {
   isHostToolPlatform,
   requiredStateToolArtifactError,
   resolveStateToolArtifact,
-  resolveToolPlatform,
+  resolveToolPlatformEffect,
+  type ToolPlatform,
+  type ToolPlatformError,
 } from "@server/core/tools/platform.js";
 import type { TaskHandle, TaskOutcome, TaskSpec, TaskStatus, WorkerExecutor } from "./types.js";
 
@@ -26,7 +28,7 @@ export class UnknownTaskHandleError extends Data.TaggedError("UnknownTaskHandleE
 /** `kill(pid, 0)` failed with an error other than ESRCH or EPERM. */
 export class ProcessProbeError extends Data.TaggedError("ProcessProbeError")<{ readonly message: string; readonly cause: unknown }> {}
 
-const missingWibo = (stateDir: string, platform: ReturnType<typeof resolveToolPlatform>): ToolArtifactMissingError => {
+const missingWibo = (stateDir: string, platform: ToolPlatform): ToolArtifactMissingError => {
   const cause = requiredStateToolArtifactError({ stateDir, name: "wibo", platform });
   return new ToolArtifactMissingError({ message: cause.message, cause });
 };
@@ -37,21 +39,21 @@ function orchestratorRoot(): string {
 
 const defaultConfigureCommandEffect = (
   globals: Pick<GlobalArgs, "repoRoot" | "stateDir" | "game">,
-): Effect.Effect<string, ToolArtifactMissingError> => Effect.suspend(() => {
-  const toolPlatform = resolveToolPlatform();
+): Effect.Effect<string, ToolArtifactMissingError | ToolPlatformError | Config.ConfigError> => Effect.gen(function* () {
+  const toolPlatform = yield* resolveToolPlatformEffect();
   const base = baseConfigureCommand(globals.game);
   const localWibo = resolve(globals.repoRoot, "build", "tools", "wibo");
   if (isHostToolPlatform(toolPlatform) && existsSync(localWibo)) {
-    return Effect.succeed(`${base} --wrapper build/tools/wibo`);
+    return `${base} --wrapper build/tools/wibo`;
   }
   const wibo = resolveStateToolArtifact({ stateDir: globals.stateDir, name: "wibo", platform: toolPlatform });
   if (wibo) {
-    return Effect.succeed(configureCommandWithWrapper(base, wibo));
+    return configureCommandWithWrapper(base, wibo);
   }
   if (!isHostToolPlatform(toolPlatform)) {
-    return Effect.fail(missingWibo(globals.stateDir, toolPlatform));
+    return yield* missingWibo(globals.stateDir, toolPlatform);
   }
-  return Effect.succeed(base);
+  return base;
 });
 
 export function defaultConfigureCommand(globals: Pick<GlobalArgs, "repoRoot" | "stateDir" | "game">): string {
@@ -60,17 +62,17 @@ export function defaultConfigureCommand(globals: Pick<GlobalArgs, "repoRoot" | "
 
 const workerProcessEnvEffect = (
   globals: Pick<GlobalArgs, "stateDir">,
-): Effect.Effect<Record<string, string | undefined>, ToolArtifactMissingError> => Effect.suspend(() => {
+): Effect.Effect<Record<string, string | undefined>, ToolArtifactMissingError | ToolPlatformError | Config.ConfigError> => Effect.gen(function* () {
   // The child gets the whole parent environment: Config reads single keys and cannot list them.
   const env: Record<string, string | undefined> = { ...Bun.env };
-  const toolPlatform = resolveToolPlatform();
+  const toolPlatform = yield* resolveToolPlatformEffect();
   const wibo = resolveStateToolArtifact({ stateDir: globals.stateDir, name: "wibo", platform: toolPlatform });
   if (wibo) {
     env.MWCC_WIBO = wibo;
   } else if (!isHostToolPlatform(toolPlatform)) {
-    return Effect.fail(missingWibo(globals.stateDir, toolPlatform));
+    return yield* missingWibo(globals.stateDir, toolPlatform);
   }
-  return Effect.succeed(env);
+  return env;
 });
 
 export function workerProcessEnv(globals: Pick<GlobalArgs, "stateDir">): Record<string, string | undefined> {

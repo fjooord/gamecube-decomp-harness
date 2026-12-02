@@ -1,21 +1,17 @@
 import type { StateStore } from "@server/core/orchestrator-state";
+import { Schema } from "effect"
 
-export interface BackgroundKnowledgeSummary {
-  queued: number;
-  processing: number;
-  waiting: number;
-  failed: number;
-  oldestPendingAt: string | null;
-  activeLease: { id: string; expiresAt: string } | null;
-  retry: { nextAttemptAt: string; attempts: number } | null;
-  recentFailures: Array<{
-    jobId: string;
-    workerStateId: string;
-    error: string;
-    attempts: number;
-    updatedAt: string;
-  }>;
-}
+export const BackgroundKnowledgeSummary = Schema.Struct({
+  queued: Schema.mutableKey(Schema.Number),
+  processing: Schema.mutableKey(Schema.Number),
+  waiting: Schema.mutableKey(Schema.Number),
+  failed: Schema.mutableKey(Schema.Number),
+  oldestPendingAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  activeLease: Schema.mutableKey(Schema.NullOr(Schema.Struct({ id: Schema.mutableKey(Schema.String), expiresAt: Schema.mutableKey(Schema.String) }))),
+  retry: Schema.mutableKey(Schema.NullOr(Schema.Struct({ nextAttemptAt: Schema.mutableKey(Schema.String), attempts: Schema.mutableKey(Schema.Number) }))),
+  recentFailures: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ jobId: Schema.mutableKey(Schema.String), workerStateId: Schema.mutableKey(Schema.String), error: Schema.mutableKey(Schema.String), attempts: Schema.mutableKey(Schema.Number), updatedAt: Schema.mutableKey(Schema.String) }))))
+})
+export type BackgroundKnowledgeSummary = typeof BackgroundKnowledgeSummary.Type
 
 export function queryBackgroundKnowledgeSummary(
   store: StateStore,

@@ -7,7 +7,7 @@
  */
 import { isAbsolute, resolve } from "node:path";
 import { createRequestWriteSetWideningToolDefinition } from "@server/infrastructure/agent-runtime/sandbox-agent-tools.js";
-import { runKnowledgeToolApiForContext } from "../runtime/execution.js";
+import { runKnowledgeToolApiForContextEffect } from "../runtime/execution.js";
 import type { AgentToolRegistration, AgentToolRuntimeContext } from "../types.js";
 import { boundedLimit, jsonToolResult } from "../runtime/results.js";
 import { boundToolPayload } from "../runtime/bounded-json.js";
@@ -15,6 +15,8 @@ import { boundMwccAllocResult, mwccAllocManifestJson, validateMwccAllocAnalyzeAr
 import { mwccDebugCompilerProvisioned } from "./mwcc-debug-capability.js";
 import { scaleTimeout, toolTimeoutScale } from "../timeout-scale.js";
 import { boundUnusedStubTestResult, unusedStubTestArgs } from "./unused-stub-test.js";
+import { Data, Effect, Schema } from "effect"
+import { fromSync, runPromise } from "@server/core/shared/run"
 
 const evidenceToolRoles = [
   "worker",
@@ -24,6 +26,9 @@ const evidenceToolRoles = [
   "qa-repair",
 ] as const;
 
+/** The worker asked to widen its write set, but the run gave it no claim-authorized handler. */
+export class WriteSetWideningUnavailable extends Data.TaggedError("WriteSetWideningUnavailable")<{ readonly message: string }> {}
+
 /** Claim-scoped worker request for immediate write-set policy feedback. */
 export const requestWriteSetWideningToolRegistration: AgentToolRegistration = {
   id: "request_write_set_widening",
@@ -32,9 +37,10 @@ export const requestWriteSetWideningToolRegistration: AgentToolRegistration = {
   capabilities: ["write_set", "write_set_widening", "claim_authority"],
   create(context) {
     return createRequestWriteSetWideningToolDefinition(
-      context.requestWriteSetWidening ?? (async () => {
-        throw new Error("request_write_set_widening is unavailable without an active claim-authorized handler");
-      }),
+      // Pi awaits the handler's Promise: with no claim, it rejects with the tagged error.
+      context.requestWriteSetWidening ?? (() => Promise.reject(new WriteSetWideningUnavailable({
+        message: "request_write_set_widening is unavailable without an active claim-authorized handler",
+      }))),
     );
   },
 };
@@ -49,15 +55,16 @@ const lookupParameters = {
   additionalProperties: false,
 };
 
-interface SpecializedToolDefinition {
-  id: string;
-  toolId: string;
-  scriptName: string;
-  label: string;
-  purpose: string;
-  description: string;
-  guidance: string;
-}
+const SpecializedToolDefinition = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  toolId: Schema.mutableKey(Schema.String),
+  scriptName: Schema.mutableKey(Schema.String),
+  label: Schema.mutableKey(Schema.String),
+  purpose: Schema.mutableKey(Schema.String),
+  description: Schema.mutableKey(Schema.String),
+  guidance: Schema.mutableKey(Schema.String)
+})
+type SpecializedToolDefinition = typeof SpecializedToolDefinition.Type
 
 interface KnowledgeApiToolDefinition {
   id: string;
@@ -148,14 +155,13 @@ function specializedTool(definition: SpecializedToolDefinition): AgentToolRegist
         promptGuidelines: [definition.guidance],
         parameters: lookupParameters,
         executionMode: "parallel",
-        async execute(_toolCallId, params) {
+        execute: (_toolCallId, params) => runPromise(Effect.suspend(() => {
           const query = String(params.query ?? "").trim();
-          if (!query) return jsonToolResult(definition.id, { status: "missing_query" });
-          return jsonToolResult(
-            definition.id,
-            await runKnowledgeToolApiForContext(context, definition.toolId, definition.scriptName, ["--query", query, "--limit", String(boundedLimit(params.limit)), "--json"]),
+          if (!query) return Effect.succeed(jsonToolResult(definition.id, { status: "missing_query" }));
+          return runKnowledgeToolApiForContextEffect(context, definition.toolId, definition.scriptName, ["--query", query, "--limit", String(boundedLimit(params.limit)), "--json"]).pipe(
+            Effect.map((result) => jsonToolResult(definition.id, result)),
           );
-        },
+        })),
       };
     },
   };
@@ -177,12 +183,12 @@ function knowledgeApiTool(definition: KnowledgeApiToolDefinition): AgentToolRegi
         promptGuidelines: [definition.guidance],
         parameters: definition.parameters,
         executionMode: definition.executionMode ?? "sequential",
-        async execute(_toolCallId, params) {
-          const args = definition.args(params, context);
+        execute: (_toolCallId, params) => runPromise(Effect.gen(function* () {
+          const args = yield* fromSync(() => definition.args(params, context));
           if (!Array.isArray(args)) return jsonToolResult(definition.id, args);
-          const result = await runKnowledgeToolApiForContext(context, definition.toolId, definition.scriptName, [...args, "--json"]);
-          return jsonToolResult(definition.id, definition.normalizeResult?.(result, params) ?? result);
-        },
+          const result = yield* runKnowledgeToolApiForContextEffect(context, definition.toolId, definition.scriptName, [...args, "--json"]);
+          return yield* fromSync(() => jsonToolResult(definition.id, definition.normalizeResult?.(result, params) ?? result));
+        })),
       };
     },
   };
@@ -1185,7 +1191,7 @@ export const mwccAllocAnalyzeToolRegistration = knowledgeApiTool({
     for (const key of ["mode", "input", "after", "provenance", "creations", "function_index", "register", "degree_search", "output"]) {
       if (params[key] !== undefined) args.push(`--${key.replaceAll("_", "-")}`, String(params[key]));
     }
-    for (const [key, flag] of [["coloring", "--coloring"], ["targets", "--target"], ["fixed_objects", "--fixed-object"]]) {
+    for (const [key, flag] of [["coloring", "--coloring"], ["targets", "--target"], ["fixed_objects", "--fixed-object"]] as const) {
       if (params[key] !== undefined && (!Array.isArray(params[key]) || !(params[key] as unknown[]).every(value => typeof value === "string"))) {
         return { status: "rejected_arguments", tool_error: true, error_kind: "sandbox_exec_contract_rejected", error_summary: `${key} must be an array of strings` };
       }

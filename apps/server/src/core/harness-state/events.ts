@@ -1,15 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { validateRegisteredGameEvent } from "./event-registry.js";
+import { type GameEventContractError, validateRegisteredGameEventEffect } from "./event-registry.js";
+import { Data, Effect, Schema } from "effect"
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run"
 
-export type JsonPrimitive = boolean | null | number | string;
+export const JsonPrimitive = Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number, Schema.String]))
+export type JsonPrimitive = typeof JsonPrimitive.Type
 export type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
 export interface JsonObject {
   [key: string]: JsonValue;
 }
 
-export type EventActor = "operator" | "runner" | "agent" | "guardian" | "external_observer";
-export type GameEventActor = EventActor;
+export const EventActor = Schema.Literals(["operator", "runner", "agent", "guardian", "external_observer"])
+export type EventActor = typeof EventActor.Type
+export const GameEventActor = EventActor
+export type GameEventActor = typeof GameEventActor.Type
 
 export interface GameEventEnvelope {
   eventType: string;
@@ -47,16 +52,18 @@ export interface GameEventRecord {
   payload: JsonObject;
 }
 
-export interface AppendedGameEvent {
-  eventId: string;
-  sequence: number;
-}
+export const AppendedGameEvent = Schema.Struct({
+  eventId: Schema.mutableKey(Schema.String),
+  sequence: Schema.mutableKey(Schema.Number)
+})
+export type AppendedGameEvent = typeof AppendedGameEvent.Type
 
-export interface GameEventListOptions {
-  gameId?: string;
-  afterSequence?: number;
-  limit?: number;
-}
+export const GameEventListOptions = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  afterSequence: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  limit: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameEventListOptions = typeof GameEventListOptions.Type
 
 type SqlBinding = bigint | boolean | null | number | string | Uint8Array;
 
@@ -79,37 +86,44 @@ export function eventSpan(parentSpanId: string | null = newSpanId()): Pick<GameE
   return { spanId: newSpanId(), parentSpanId };
 }
 
-function assertNonBlankEnvelopeValue(label: string, value: unknown): void {
-  if (typeof value !== "string" || value.trim() === "") {
-    throw new Error(`Game event ${label} must be a nonblank string`);
-  }
-}
+/** A game event envelope is malformed: a blank field, a bad span id, or a historical cycle event. */
+export class GameEventEnvelopeError extends Data.TaggedError("GameEventEnvelopeError")<{ readonly message: string }> {}
 
-function validateGameEventEnvelope(envelope: GameEventEnvelope): void {
+const envelopeError = (message: string) => new GameEventEnvelopeError({ message });
+
+const SPAN_PATTERN = /^span-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The first envelope rule `envelope` breaks, as its message; null when it keeps them all. */
+function envelopeViolation(envelope: GameEventEnvelope): string | null {
   if (envelope.eventType.startsWith("cycle.") || envelope.subjectKind === "cycle") {
-    throw new Error("Cycle lifecycle events are historical; new work belongs to the harness");
+    return "Cycle lifecycle events are historical; new work belongs to the harness";
   }
-  assertNonBlankEnvelopeValue("eventType", envelope.eventType);
-  assertNonBlankEnvelopeValue("gameId", envelope.gameId);
-  assertNonBlankEnvelopeValue("subjectKind", envelope.subjectKind);
-  assertNonBlankEnvelopeValue("subjectId", envelope.subjectId);
-  assertNonBlankEnvelopeValue("correlationId", envelope.correlationId);
-  assertNonBlankEnvelopeValue("causationId", envelope.causationId);
-  assertNonBlankEnvelopeValue("traceId", envelope.traceId);
-  assertNonBlankEnvelopeValue("spanId", envelope.spanId);
-  const spanPattern = /^span-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (!spanPattern.test(envelope.spanId)) {
-    throw new Error(`Game event spanId must use the span-<uuid> scheme: ${envelope.spanId}`);
+  const nonblank: Array<[string, unknown]> = [
+    ["eventType", envelope.eventType],
+    ["gameId", envelope.gameId],
+    ["subjectKind", envelope.subjectKind],
+    ["subjectId", envelope.subjectId],
+    ["correlationId", envelope.correlationId],
+    ["causationId", envelope.causationId],
+    ["traceId", envelope.traceId],
+    ["spanId", envelope.spanId],
+  ];
+  for (const [label, value] of nonblank) {
+    if (typeof value !== "string" || value.trim() === "") return `Game event ${label} must be a nonblank string`;
   }
-  if (envelope.parentSpanId !== null && !spanPattern.test(envelope.parentSpanId)) {
-    throw new Error(`Game event parentSpanId must use the span-<uuid> scheme: ${envelope.parentSpanId}`);
+  if (!SPAN_PATTERN.test(envelope.spanId)) {
+    return `Game event spanId must use the span-<uuid> scheme: ${envelope.spanId}`;
+  }
+  if (envelope.parentSpanId !== null && !SPAN_PATTERN.test(envelope.parentSpanId)) {
+    return `Game event parentSpanId must use the span-<uuid> scheme: ${envelope.parentSpanId}`;
   }
   if (envelope.parentSpanId !== null && envelope.spanId === envelope.parentSpanId) {
-    throw new Error("Game event leaf spanId must differ from parentSpanId");
+    return "Game event leaf spanId must differ from parentSpanId";
   }
-  if (envelope.occurredAt !== undefined) {
-    assertNonBlankEnvelopeValue("occurredAt", envelope.occurredAt);
+  if (envelope.occurredAt !== undefined && (typeof envelope.occurredAt !== "string" || envelope.occurredAt.trim() === "")) {
+    return "Game event occurredAt must be a nonblank string";
   }
+  return null;
 }
 
 function parsePayload(value: unknown): JsonObject {
@@ -193,9 +207,17 @@ function queryGameEvents(
  * the event and its state transition commit or roll back together.
  */
 export function appendGameEvent(db: Database, envelope: GameEventEnvelope): AppendedGameEvent {
-  validateGameEventEnvelope(envelope);
+  return runSync(appendGameEventEffect(db, envelope));
+}
+
+export const appendGameEventEffect = (
+  db: Database,
+  envelope: GameEventEnvelope,
+): Effect.Effect<AppendedGameEvent, GameEventEnvelopeError | GameEventContractError | Rejected> => Effect.gen(function* () {
+  const violation = envelopeViolation(envelope);
+  if (violation !== null) return yield* envelopeError(violation);
   const payload = envelope.payload ?? {};
-  const contract = validateRegisteredGameEvent(
+  const contract = yield* validateRegisteredGameEventEffect(
     envelope.eventType,
     envelope.subjectKind,
     envelope.actor,
@@ -203,7 +225,7 @@ export function appendGameEvent(db: Database, envelope: GameEventEnvelope): Appe
     envelope.schemaVersion,
   );
   const id = eventId();
-  const result = db
+  const result = yield* fromSync(() => db
     .query(
       `
         INSERT INTO game_events (
@@ -229,9 +251,9 @@ export function appendGameEvent(db: Database, envelope: GameEventEnvelope): Appe
       envelope.actor,
       envelope.occurredAt ?? new Date().toISOString(),
       JSON.stringify(payload),
-    );
+    ));
   return { eventId: id, sequence: Number(result.lastInsertRowid) };
-}
+});
 
 export function listGameEvents(db: Database, options: GameEventListOptions = {}): GameEventRecord[] {
   return queryGameEvents(db, options);

@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
 import type { ResolvedRegisteredTool } from "../resolver.js";
-import { contextGenerationCommand, resolveSandboxProjectLayout } from "./sandbox-project-layout.js";
+import { contextGenerationCommandEffect, resolveSandboxProjectLayoutEffect } from "./sandbox-project-layout.js";
 import { scaleTimeout } from "../timeout-scale.js";
-import { runWorkspaceToolApi, sandboxPrerequisiteMissing, sandboxProbe, sandboxToolCacheRoot } from "./workspace-tool-exec.js";
+import { runWorkspaceToolApiEffect, sandboxPrerequisiteMissing, sandboxProbe, sandboxToolCacheRoot } from "./workspace-tool-exec.js";
+import { Effect } from "effect";
+import { fromPromise, type Rejected, runPromise, tryCatch } from "@server/core/shared/run";
 
 const CONTEXT_PATH = "build/ctx.c";
 const CONTEXT_CHECK_TIMEOUT_MS = 10_000;
@@ -18,7 +20,7 @@ export interface SandboxTypeLayoutLookupInput {
   resolvedTool: Record<string, unknown>;
   args: string[];
   /** Sandbox profile multiplier for the CPU-bound context build. */
-  timeoutScale?: number;
+  timeoutScale?: number | undefined;
   /** The claim target's checkout-relative source (worker packet `target.source_path`); scopes a per-source index. */
   targetSourcePath?: string | null;
 }
@@ -61,8 +63,8 @@ function pathBearing(value: string): boolean {
 
 function validateApiArgs(args: string[]): Record<string, unknown> | null {
   const seen = new Set<string>();
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
+  const pending = [...args];
+  for (let arg = pending.shift(); arg !== undefined; arg = pending.shift()) {
     if (arg === "--json" || arg === "--prefix") {
       if (seen.has(arg)) return rejectedArguments(`duplicate ${arg}`);
       seen.add(arg);
@@ -71,9 +73,8 @@ function validateApiArgs(args: string[]): Record<string, unknown> | null {
     if (["--record", "--mode", "--at", "--limit"].includes(arg)) {
       if (seen.has(arg)) return rejectedArguments(`duplicate ${arg}`);
       seen.add(arg);
-      const value = args[index + 1];
+      const value = pending.shift();
       if (value === undefined) return rejectedArguments(`${arg} requires a value`);
-      index += 1;
       if (arg === "--record" && (!value.trim() || pathBearing(value))) {
         return rejectedArguments("type_layout_lookup record must be a non-path record name");
       }
@@ -127,6 +128,8 @@ function runnerFailed(payload: Record<string, unknown>): boolean {
   return parsed?.success === false || parsed?.status === "error";
 }
 
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+
 /**
  * type_layout_lookup entirely in the worker sandbox: query the image's shared
  * index (`/opt/tool-data/type_layout_lookup`, ORCH_TOOL_SHARED_DATA_ROOT), then
@@ -137,12 +140,12 @@ function runnerFailed(payload: Record<string, unknown>): boolean {
  * generator (SMS), cached under `scoped/<sha(source, HEAD)>`. Nothing is downloaded or run on the host; an image
  * without clang answers `sandbox_prerequisite_missing`.
  */
-export async function runSandboxTypeLayoutLookup(input: SandboxTypeLayoutLookupInput): Promise<Record<string, unknown>> {
+export const runSandboxTypeLayoutLookupEffect = (input: SandboxTypeLayoutLookupInput): Effect.Effect<Record<string, unknown>, Rejected> => Effect.gen(function* () {
   const argumentError = validateApiArgs(input.args);
   if (argumentError) return { ...argumentError, resolved_tool: input.resolvedTool };
   const { sandboxHandle, resolved, resolvedTool } = input;
   const workspaceRoot = resolved.gameRepoRoot;
-  const run = (scriptName: string, args: string[], scriptDir?: string) => runWorkspaceToolApi({
+  const run = (scriptName: string, args: string[], scriptDir?: string) => runWorkspaceToolApiEffect({
     sandboxHandle,
     resolved,
     resolvedTool,
@@ -152,52 +155,57 @@ export async function runSandboxTypeLayoutLookup(input: SandboxTypeLayoutLookupI
     ...(scriptDir ? { scriptDir } : {}),
   });
 
-  const initial = await run("layout_lookup.py", input.args);
+  const initial = yield* run("layout_lookup.py", input.args);
   if (payloadStatus(initial) !== "index_not_built") return initial;
   const cacheRoot = sandboxToolCacheRoot(resolved.toolId);
   const cacheArgs = withIndexRoot(input.args, cacheRoot);
-  const cached = await run("layout_lookup.py", cacheArgs);
+  const cached = yield* run("layout_lookup.py", cacheArgs);
   if (payloadStatus(cached) !== "index_not_built") return cached;
 
   const withTool = (payload: Record<string, unknown>) => ({ ...payload, resolved_tool: { ...resolvedTool, execution_surface: "sandbox_workspace" } });
-  try {
-    const clang = await sandboxProbe(sandboxHandle, CLANG_PROBE);
+  const exec = (command: string[], opts: { cwd?: string; timeoutMs: number }) => fromPromise(() => sandboxHandle.exec(command, opts));
+  const buildIndex = (ctxPath: string, outRoot: string, queryArgs: string[], clangPath: string, lang: "c" | "c++" = "c") => Effect.gen(function* () {
+    const built = yield* run("build_type_index.py", [
+      "--ctx",
+      ctxPath,
+      "--clang",
+      clangPath,
+      ...(lang === "c" ? [] : ["--lang", lang]),
+      "--skip-casts",
+      "--project",
+      resolved.gameId,
+      "--out",
+      outRoot,
+    ], "runners");
+    if (runnerFailed(built)) {
+      const parsed = parsedPayload(built);
+      return withTool(buildFailure(
+        "sandbox_runner",
+        String(built.error_summary ?? parsed?.error ?? parsed?.message ?? "type-layout index runner failed"),
+        { runner_result: built },
+      ));
+    }
+    return yield* run("layout_lookup.py", queryArgs);
+  });
+  const generateContext = (command: string[]) => exec(
+    command,
+    { cwd: workspaceRoot, timeoutMs: scaleTimeout(BUILD_TIMEOUT_MS, input.timeoutScale ?? 1, MAX_BUILD_TIMEOUT_MS) },
+  ).pipe(Effect.map((generated) => generated.exitCode === 0
+    ? null
+    : withTool(buildFailure("context_generation", generated.stderr.trim() || `sandbox context generator exited ${generated.exitCode}`))));
+  /** The context command, or the `context_generation` failure payload when the layout cannot make one. */
+  const contextCommandFor = (...args: Parameters<typeof contextGenerationCommandEffect>) =>
+    contextGenerationCommandEffect(...args).pipe(
+      Effect.map((command) => ({ command })),
+      Effect.catch((error) => Effect.succeed({ failure: withTool(buildFailure("context_generation", error.message)) })),
+    );
+
+  const build = Effect.gen(function* () {
+    const clang = yield* fromPromise(() => sandboxProbe(sandboxHandle, CLANG_PROBE));
     const clangPath = clang.stdout.trim();
     if (clang.exitCode !== 0 || !clangPath) return sandboxPrerequisiteMissing(resolved.toolId, "clang", resolvedTool);
 
-    const layout = await resolveSandboxProjectLayout(sandboxHandle, workspaceRoot);
-    const buildIndex = async (ctxPath: string, outRoot: string, queryArgs: string[], lang: "c" | "c++" = "c") => {
-      const built = await run("build_type_index.py", [
-        "--ctx",
-        ctxPath,
-        "--clang",
-        clangPath,
-        ...(lang === "c" ? [] : ["--lang", lang]),
-        "--skip-casts",
-        "--project",
-        resolved.gameId,
-        "--out",
-        outRoot,
-      ], "runners");
-      if (runnerFailed(built)) {
-        const parsed = parsedPayload(built);
-        return withTool(buildFailure(
-          "sandbox_runner",
-          String(built.error_summary ?? parsed?.error ?? parsed?.message ?? "type-layout index runner failed"),
-          { runner_result: built },
-        ));
-      }
-      return run("layout_lookup.py", queryArgs);
-    };
-    const generateContext = async (command: string[]) => {
-      const generated = await sandboxHandle.exec(
-        command,
-        { cwd: workspaceRoot, timeoutMs: scaleTimeout(BUILD_TIMEOUT_MS, input.timeoutScale ?? 1, MAX_BUILD_TIMEOUT_MS) },
-      );
-      return generated.exitCode === 0
-        ? null
-        : withTool(buildFailure("context_generation", generated.stderr.trim() || `sandbox context generator exited ${generated.exitCode}`));
-    };
+    const layout = yield* resolveSandboxProjectLayoutEffect(sandboxHandle, workspaceRoot);
 
     if (layout.contextScript === "tools/decompctx.py") {
       // SMS's generator builds the context of one source file, so the index is
@@ -211,46 +219,42 @@ export async function runSandboxTypeLayoutLookup(input: SandboxTypeLayoutLookupI
           error_summary: "no target source_path for a source-scoped type-layout index",
         });
       }
-      const head = await sandboxHandle.exec(["git", "rev-parse", "HEAD"], { cwd: workspaceRoot, timeoutMs: CONTEXT_CHECK_TIMEOUT_MS });
+      const head = yield* exec(["git", "rev-parse", "HEAD"], { cwd: workspaceRoot, timeoutMs: CONTEXT_CHECK_TIMEOUT_MS });
       if (head.exitCode !== 0 || !head.stdout.trim()) {
         return withTool(buildFailure("scoped_head", head.stderr.trim() || `git rev-parse HEAD exited ${head.exitCode}`));
       }
       const scopedRoot = scopedTypeLayoutCacheRoot(cacheRoot, sourcePath, head.stdout.trim());
       const scopedArgs = withIndexRoot(input.args, scopedRoot);
-      const scopedCached = await run("layout_lookup.py", scopedArgs);
+      const scopedCached = yield* run("layout_lookup.py", scopedArgs);
       if (payloadStatus(scopedCached) !== "index_not_built") return scopedCached;
       const scopedContext = `${scopedRoot}/ctx.c`;
-      let contextCommand: string[];
-      try {
-        contextCommand = contextGenerationCommand(layout, sourcePath, scopedContext);
-      } catch (error) {
-        return withTool(buildFailure("context_generation", error instanceof Error ? error.message : String(error)));
-      }
-      const made = await sandboxHandle.exec(["mkdir", "-p", scopedRoot], { timeoutMs: CONTEXT_CHECK_TIMEOUT_MS });
+      const context = yield* contextCommandFor(layout, sourcePath, scopedContext);
+      if ("failure" in context) return context.failure;
+      const made = yield* exec(["mkdir", "-p", scopedRoot], { timeoutMs: CONTEXT_CHECK_TIMEOUT_MS });
       if (made.exitCode !== 0) return withTool(buildFailure("scoped_cache", made.stderr.trim() || `mkdir exited ${made.exitCode}`));
-      const contextFailure = await generateContext(contextCommand);
+      const contextFailure = yield* generateContext(context.command);
       if (contextFailure) return contextFailure;
       // decompctx is SMS's C++ context generator: dump it as C++ with the MWCC prelude.
-      return await buildIndex(scopedContext, scopedRoot, scopedArgs, "c++");
+      return yield* buildIndex(scopedContext, scopedRoot, scopedArgs, clangPath, "c++");
     }
 
     // Project-wide generators (Melee's m2ctx): one index for the checkout in the cache root.
-    const contextCheck = await sandboxHandle.exec(["test", "-f", CONTEXT_PATH], { cwd: workspaceRoot, timeoutMs: CONTEXT_CHECK_TIMEOUT_MS });
+    const contextCheck = yield* exec(["test", "-f", CONTEXT_PATH], { cwd: workspaceRoot, timeoutMs: CONTEXT_CHECK_TIMEOUT_MS });
     if (contextCheck.exitCode !== 0 && contextCheck.exitCode !== 1) {
       return withTool(buildFailure("context_check", contextCheck.stderr.trim() || `sandbox context check exited ${contextCheck.exitCode}`));
     }
     if (contextCheck.exitCode === 1) {
-      let contextCommand: string[];
-      try {
-        contextCommand = contextGenerationCommand(layout, null);
-      } catch (error) {
-        return withTool(buildFailure("context_generation", error instanceof Error ? error.message : String(error)));
-      }
-      const contextFailure = await generateContext(contextCommand);
+      const context = yield* contextCommandFor(layout, null);
+      if ("failure" in context) return context.failure;
+      const contextFailure = yield* generateContext(context.command);
       if (contextFailure) return contextFailure;
     }
-    return await buildIndex(posix.join(workspaceRoot, CONTEXT_PATH), cacheRoot, cacheArgs);
-  } catch (error) {
-    return withTool(buildFailure("sandbox_build", error instanceof Error ? error.message : String(error)));
-  }
+    return yield* buildIndex(posix.join(workspaceRoot, CONTEXT_PATH), cacheRoot, cacheArgs, clangPath);
+  });
+  // Any failure of the index build (an exec, the layout probe) becomes a `sandbox_build` payload, as the catch did.
+  return yield* tryCatch(build, (error) => Effect.succeed(withTool(buildFailure("sandbox_build", errorMessage(error)))));
+});
+
+export function runSandboxTypeLayoutLookup(input: SandboxTypeLayoutLookupInput): Promise<Record<string, unknown>> {
+  return runPromise(runSandboxTypeLayoutLookupEffect(input));
 }

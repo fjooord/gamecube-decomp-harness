@@ -97,7 +97,7 @@ describe("real_code_evidence compiler", () => {
     const result = JSON.parse(text) as Record<string, unknown>;
     expect(result.truncated).toBe(true);
     const lists = (result.truncation as { lists: Record<string, { shown: number; total: number }> }).lists;
-    expect(lists["parsed.functions"]?.total).toBe(400);
-    expect((result.parsed as { functions: unknown[] }).functions.length).toBe(lists["parsed.functions"]?.shown);
+    const functions = (result.parsed as { functions: unknown[] }).functions;
+    expect(lists["parsed.functions"]).toMatchObject({ total: 400, shown: functions.length });
   });
 });

@@ -91,6 +91,11 @@ export function objectValue(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+/** Two entity ids in sorted order, as `[left, right].sort()` orders them. */
+export function sortedPair(left: string, right: string): [string, string] {
+  return left <= right ? [left, right] : [right, left];
+}
+
 export function truncate(value: string, maxLength: number): string {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (normalized.length <= maxLength) return normalized;

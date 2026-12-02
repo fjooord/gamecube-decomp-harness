@@ -5,6 +5,8 @@ import { EXACT_SCORE } from "../../../validation/objdiff/constants.js";
 import { targetKeyVariants, type UnitKeyGame } from "../../../harness-runtime/run-state/unit-key.js";
 import type { GraphEdge, GraphEntity, GraphFact, GraphRecords, SearchChunk } from "../types.js";
 import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJsonl, shortHash, stableJson, stringValue } from "../util.js";
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
 
 interface FunctionRecord {
   unit: string;
@@ -31,13 +33,14 @@ interface FileRecord {
 export const UNVERIFIED_MATCH_VERIFICATION = "unverified_match";
 
 /** A function with an active `unverified_match` row (run-state/unverified-matches.ts). */
-export interface UnverifiedFunctionRef {
-  unit: string;
-  symbol: string;
-}
+export const UnverifiedFunctionRef = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String)
+})
+export type UnverifiedFunctionRef = typeof UnverifiedFunctionRef.Type
 
 export interface CodeGraphOptions {
-  reportPath?: string;
+  reportPath?: string | undefined;
   /**
    * Steering-gated games: the game's active `unverified_match` functions,
    * read from the state store when the graph is rebuilt. Each one counts as
@@ -45,14 +48,14 @@ export interface CodeGraphOptions {
    * 100% stays editable while one of them is unverified. Omitted (Melee, gate
    * off): the report's scores alone decide.
    */
-  unverifiedMatches?: readonly UnverifiedFunctionRef[];
+  unverifiedMatches?: readonly UnverifiedFunctionRef[] | undefined;
   /**
    * The game the refs belong to: steering rows name units without the
    * objdiff module prefix the report carries (SMS `Animal/AnimalBase` vs
    * `mario/Animal/AnimalBase`), so each ref is matched under every spelling
    * (`unitVariants`). Omitted or without module prefixes (Melee): exact keys.
    */
-  game?: UnitKeyGame;
+  game?: UnitKeyGame | undefined;
 }
 
 /** `unit::symbol`, the same key as `unverifiedMatchKey`. */
@@ -117,12 +120,34 @@ function functionRow(fn: FunctionRecord): Record<string, unknown> {
   return { symbol: fn.symbol, fuzzy: fn.fuzzy, size: fn.size, unit: fn.unit, address: fn.address, ...(fn.verification ? { verification: fn.verification } : {}) };
 }
 
-export function buildCodeGraphRecords(repoRoot: string, options: CodeGraphOptions = {}): GraphRecords {
+/** Neither the report and objdiff.json nor the code_graph indexes exist, so there is nothing to build the code graph from. */
+export class CodeGraphInputsMissing extends Data.TaggedError("CodeGraphInputsMissing")<{ readonly message: string }> {}
+
+/** The code graph from the checkout's report and objdiff.json, or from the code_graph source indexes when either is missing. */
+export const buildCodeGraphRecordsEffect = (
+  repoRoot: string,
+  options: CodeGraphOptions = {},
+): Effect.Effect<GraphRecords, CodeGraphInputsMissing> => Effect.suspend(() => {
   const reportPath = resolve(repoRoot, options.reportPath ?? "build/GALE01/report.json");
   const objdiffPath = resolve(repoRoot, "objdiff.json");
   const unverified = unverifiedKeySet(options.unverifiedMatches, options.game);
-  if (!existsSync(reportPath) || !existsSync(objdiffPath)) return buildCodeGraphRecordsFromIndexes(reportPath, objdiffPath, unverified);
+  if (existsSync(reportPath) && existsSync(objdiffPath)) {
+    return Effect.sync(() => buildCodeGraphRecordsFromReport(reportPath, objdiffPath, unverified));
+  }
+  const filesIndex = resolve(sourceRoot("code_graph"), "indexes/files.jsonl");
+  const functionsIndex = resolve(sourceRoot("code_graph"), "indexes/functions.jsonl");
+  if (!existsSync(filesIndex) || !existsSync(functionsIndex)) {
+    const missing = [reportPath, objdiffPath, filesIndex, functionsIndex].filter((path) => !existsSync(path));
+    return Effect.fail(new CodeGraphInputsMissing({ message: `Missing code graph inputs: ${missing.join(", ")}` }));
+  }
+  return Effect.sync(() => buildCodeGraphRecordsFromIndexes(filesIndex, functionsIndex, unverified));
+});
 
+export function buildCodeGraphRecords(repoRoot: string, options: CodeGraphOptions = {}): GraphRecords {
+  return runSync(buildCodeGraphRecordsEffect(repoRoot, options));
+}
+
+function buildCodeGraphRecordsFromReport(reportPath: string, objdiffPath: string, unverified: Set<string>): GraphRecords {
   const sourceByUnit = objdiffSourceMap(readJson(objdiffPath));
   const report = readJson(reportPath);
   const applied = reportVerificationKeys(report, unverified);
@@ -276,14 +301,7 @@ function reportVerificationKeys(report: Record<string, unknown>, unverified: Set
   return applied;
 }
 
-function buildCodeGraphRecordsFromIndexes(reportPath: string, objdiffPath: string, unverified: Set<string>): GraphRecords {
-  const filesIndex = resolve(sourceRoot("code_graph"), "indexes/files.jsonl");
-  const functionsIndex = resolve(sourceRoot("code_graph"), "indexes/functions.jsonl");
-  if (!existsSync(filesIndex) || !existsSync(functionsIndex)) {
-    const missing = [reportPath, objdiffPath, filesIndex, functionsIndex].filter((path) => !existsSync(path));
-    throw new Error(`Missing code graph inputs: ${missing.join(", ")}`);
-  }
-
+function buildCodeGraphRecordsFromIndexes(filesIndex: string, functionsIndex: string, unverified: Set<string>): GraphRecords {
   const applied: string[] = [];
   const entities: GraphEntity[] = [];
   const facts: GraphFact[] = [];

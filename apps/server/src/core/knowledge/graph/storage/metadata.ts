@@ -1,12 +1,14 @@
 import type { KnowledgeGraphStore } from "./store.js";
+import { Schema } from "effect"
 
-export interface ReportProvenance {
-  path: string;
-  mtimeMs: number;
-  sha256: string;
-  revision: string | null;
-  matchedCodePercent: number | null;
-}
+export const ReportProvenance = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  mtimeMs: Schema.mutableKey(Schema.Number),
+  sha256: Schema.mutableKey(Schema.String),
+  revision: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  matchedCodePercent: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type ReportProvenance = typeof ReportProvenance.Type
 
 const REPORT_PROVENANCE_KEY = "board_report_provenance";
 

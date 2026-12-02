@@ -2,9 +2,10 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { codeGraphFunctionsIndexPath, gameRoot, gameSharedToolDataRoot } from "../../paths.js";
 import type { GraphEdge, GraphFact, GraphRecords, SearchChunk } from "../types.js";
-import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJsonl, shortHash, stableJson, stringValue, truncate } from "../util.js";
+import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJsonl, shortHash, sortedPair, stableJson, stringValue, truncate } from "../util.js";
 import { functionEntityId, UNVERIFIED_MATCH_VERIFICATION, unverifiedKeySet, verificationKey, type UnverifiedFunctionRef } from "./code-graph.js";
 import type { UnitKeyGame } from "../../../harness-runtime/run-state/unit-key.js";
+import { Schema } from "effect"
 
 export const OPSEQ_SIMILARITY_SOURCE_ID = "opseq_similarity";
 
@@ -14,24 +15,25 @@ const DEFAULT_MAX_ANALOGS_PER_FUNCTION = 12;
 const SEARCH_ANALOG_LIMIT = 5;
 
 export interface BuildOpseqSimilarityGraphRecordsOptions {
-  reportPath?: string;
-  indexesRoot?: string;
+  reportPath?: string | undefined;
+  indexesRoot?: string | undefined;
   maxAnalogsPerFunction?: number;
   /** Steering-gated games' active `unverified_match` functions: never a matched analog, whatever their score. */
-  unverifiedMatches?: readonly UnverifiedFunctionRef[];
+  unverifiedMatches?: readonly UnverifiedFunctionRef[] | undefined;
   /** The game the refs belong to: matched under every unit spelling its report may carry (`unverifiedKeySet`). */
-  game?: UnitKeyGame;
+  game?: UnitKeyGame | undefined;
 }
 
-interface CurrentFunction {
-  entityId: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  address: string;
-  fuzzy: number;
-  status: string;
-}
+const CurrentFunction = Schema.Struct({
+  entityId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String),
+  fuzzy: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String)
+})
+type CurrentFunction = typeof CurrentFunction.Type
 
 interface FunctionIndex {
   byEntityId: Map<string, CurrentFunction>;
@@ -41,23 +43,25 @@ interface FunctionIndex {
   bySymbol: Map<string, CurrentFunction[]>;
 }
 
-interface AnalogEvidence {
-  left: CurrentFunction;
-  right: CurrentFunction;
-  score: number;
-  exact: boolean;
-  method: string;
-  evidenceRef: string;
-}
+const AnalogEvidence = Schema.Struct({
+  left: Schema.mutableKey(CurrentFunction),
+  right: Schema.mutableKey(CurrentFunction),
+  score: Schema.mutableKey(Schema.Number),
+  exact: Schema.mutableKey(Schema.Boolean),
+  method: Schema.mutableKey(Schema.String),
+  evidenceRef: Schema.mutableKey(Schema.String)
+})
+type AnalogEvidence = typeof AnalogEvidence.Type
 
-interface AnalogForFunction {
-  source: CurrentFunction;
-  analog: CurrentFunction;
-  score: number;
-  exact: boolean;
-  evidenceRef: string;
-  method: string;
-}
+const AnalogForFunction = Schema.Struct({
+  source: Schema.mutableKey(CurrentFunction),
+  analog: Schema.mutableKey(CurrentFunction),
+  score: Schema.mutableKey(Schema.Number),
+  exact: Schema.mutableKey(Schema.Boolean),
+  evidenceRef: Schema.mutableKey(Schema.String),
+  method: Schema.mutableKey(Schema.String)
+})
+type AnalogForFunction = typeof AnalogForFunction.Type
 
 export function buildOpseqSimilarityGraphRecords(
   repoRoot: string,
@@ -67,7 +71,8 @@ export function buildOpseqSimilarityGraphRecords(
   const profilePaths = existingIndexPaths(indexesRoot, PROFILE_INDEX_FILES);
   const neighborPaths = existingIndexPaths(indexesRoot, NEIGHBOR_INDEX_FILES);
   const sourcePaths = [...profilePaths, ...neighborPaths];
-  if (sourcePaths.length === 0 || neighborPaths.length === 0) return null;
+  const [firstSourcePath] = sourcePaths;
+  if (firstSourcePath === undefined || neighborPaths.length === 0) return null;
 
   const unverified = unverifiedKeySet(options.unverifiedMatches, options.game);
   const functions = currentFunctionIndex(options.reportPath ? repoRoot : repoRootWithFunctionReport(repoRoot), options.reportPath, unverified);
@@ -142,7 +147,7 @@ export function buildOpseqSimilarityGraphRecords(
       payload,
       confidence: Math.max(0.2, Math.min(1, bestScore || 0.5)),
       trustTier: "tool_evidence",
-      evidenceRef: topAnalogs[0]?.evidenceRef ?? sourcePaths[0],
+      evidenceRef: topAnalogs[0]?.evidenceRef ?? firstSourcePath,
       sourceVersionId,
     });
     chunks.push({
@@ -160,7 +165,7 @@ export function buildOpseqSimilarityGraphRecords(
         ].join(" "),
         1200,
       ),
-      evidenceRef: topAnalogs[0]?.evidenceRef ?? sourcePaths[0],
+      evidenceRef: topAnalogs[0]?.evidenceRef ?? firstSourcePath,
       payload,
     });
   }
@@ -389,7 +394,7 @@ function resolveFunctionRef(
     const byAddress = functions.byAddress.get(normalizeAddress(value));
     if (byAddress) return byAddress;
     const bySymbol = functions.bySymbol.get(value);
-    return bySymbol && bySymbol.length === 1 ? bySymbol[0] : null;
+    return bySymbol?.length === 1 ? bySymbol[0] ?? null : null;
   }
 
   const row = objectValue(value);
@@ -427,7 +432,8 @@ function resolveFunctionRef(
   }
   if (symbol) {
     const bySymbol = functions.bySymbol.get(symbol);
-    if (bySymbol && bySymbol.length === 1) return bySymbol[0];
+    const [only] = bySymbol ?? [];
+    if (only && bySymbol?.length === 1) return only;
   }
   return resolveFunctionRef(row.payload, functions, profileAliases);
 }
@@ -524,7 +530,7 @@ function isMatchedFunction(fn: CurrentFunction): boolean {
 }
 
 function edge(evidence: AnalogEvidence, sourceVersionId: string): GraphEdge {
-  const [fromEntityId, toEntityId] = [evidence.left.entityId, evidence.right.entityId].sort();
+  const [fromEntityId, toEntityId] = sortedPair(evidence.left.entityId, evidence.right.entityId);
   return {
     id: `edge:ANALOGOUS_TO:${shortHash(`${fromEntityId}:${toEntityId}:opseq`)}`,
     fromEntityId,

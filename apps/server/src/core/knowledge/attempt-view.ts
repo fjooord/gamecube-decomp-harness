@@ -1,55 +1,64 @@
-export type AttemptKind = "worker_run" | "qa_repair";
-export type AttemptOutcome = "failed" | "partial" | "success";
+import { Schema } from "effect"
 
-export interface AttemptWorkerStateRow {
-  id: string;
-  target_key: string;
-  started_at: string | null;
-  ended_at: string | null;
-  baseline_score: number | null;
-  best_score: number | null;
-  exact: number | boolean;
-}
+export const AttemptKind = Schema.Literals(["worker_run", "qa_repair"])
+export type AttemptKind = typeof AttemptKind.Type
+export const AttemptOutcome = Schema.Literals(["failed", "partial", "success"])
+export type AttemptOutcome = typeof AttemptOutcome.Type
 
-export interface AttemptCheckpointRow {
-  id: string;
-  worker_state_id: string;
-  attempt_index: number;
-  validation_time: string;
-  old_score: number | null;
-  new_score: number | null;
-  delta: number | null;
-  exact_match: number | boolean;
-  improved_over_baseline: number | boolean;
-}
+export const AttemptWorkerStateRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  target_key: Schema.mutableKey(Schema.String),
+  started_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  ended_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  baseline_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  best_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exact: Schema.mutableKey(Schema.Union([Schema.Number, Schema.Boolean]))
+})
+export type AttemptWorkerStateRow = typeof AttemptWorkerStateRow.Type
 
-export interface AttemptCheckpointOutcome {
-  checkpoint_id: string;
-  attempt_index: number;
-  outcome: AttemptOutcome;
-  at: string;
-  old_score: number | null;
-  new_score: number | null;
-  delta: number | null;
-}
+export const AttemptCheckpointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  attempt_index: Schema.mutableKey(Schema.Number),
+  validation_time: Schema.mutableKey(Schema.String),
+  old_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  new_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  delta: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exact_match: Schema.mutableKey(Schema.Union([Schema.Number, Schema.Boolean])),
+  improved_over_baseline: Schema.mutableKey(Schema.Union([Schema.Number, Schema.Boolean]))
+})
+export type AttemptCheckpointRow = typeof AttemptCheckpointRow.Type
 
-export interface AttemptRecord {
-  id: string;
-  kind: AttemptKind;
-  provenance: "observed";
-  worker_state_id: string;
-  target: string;
-  before_score: number | null;
-  after_score: number | null;
-  exact: boolean;
-  outcomes: AttemptCheckpointOutcome[];
-  started_at: string | null;
-  ended_at: string | null;
-}
+export const AttemptCheckpointOutcome = Schema.Struct({
+  checkpoint_id: Schema.mutableKey(Schema.String),
+  attempt_index: Schema.mutableKey(Schema.Number),
+  outcome: Schema.mutableKey(AttemptOutcome),
+  at: Schema.mutableKey(Schema.String),
+  old_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  new_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  delta: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type AttemptCheckpointOutcome = typeof AttemptCheckpointOutcome.Type
 
-export interface AttemptRecordOptions {
-  kind?: AttemptKind;
-}
+export const AttemptRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(AttemptKind),
+  provenance: Schema.mutableKey(Schema.Literal("observed")),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  target: Schema.mutableKey(Schema.String),
+  before_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  after_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exact: Schema.mutableKey(Schema.Boolean),
+  outcomes: Schema.mutableKey(Schema.mutable(Schema.Array(AttemptCheckpointOutcome))),
+  started_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  ended_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type AttemptRecord = typeof AttemptRecord.Type
+
+export const AttemptRecordOptions = Schema.Struct({
+  kind: Schema.mutableKey(Schema.optionalKey(AttemptKind))
+})
+export type AttemptRecordOptions = typeof AttemptRecordOptions.Type
 
 export type AttemptCheckpointsByWorkerId =
   | ReadonlyMap<string, readonly AttemptCheckpointRow[]>

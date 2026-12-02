@@ -70,7 +70,7 @@ describe("Ghidra xref graph records", () => {
       confidence: 0.85,
       evidenceRef: "ghidra:test#call",
     });
-    expect(records?.facts[0].payload).toMatchObject({
+    expect(records?.facts[0]?.payload).toMatchObject({
       xref_count: 3,
       call_count: 1,
       data_ref_count: 2,
@@ -89,7 +89,7 @@ describe("Ghidra xref graph records", () => {
       entityId: functionEntityId("unit/a", "CallerFn"),
       title: "Ghidra xrefs: CallerFn",
     });
-    expect(records?.chunks[0].text).toContain("global_value");
+    expect(records?.chunks[0]?.text).toContain("global_value");
   });
 
   test("resolves a caller by containing address and preserves generated evidence refs", () => {
@@ -114,9 +114,9 @@ describe("Ghidra xref graph records", () => {
     const records = buildGhidraXrefGraphRecords(repoRoot, { indexesRoot });
 
     expect(records?.edges).toHaveLength(1);
-    expect(records?.edges[0].fromEntityId).toBe(functionEntityId("unit/a", "CallerFn"));
-    expect(records?.edges[0].toEntityId).toBe(functionEntityId("unit/b", "CalleeFn"));
-    expect(records?.edges[0].evidenceRef).toBe(`${indexPath}#xref:0x8000101c:0x80002000`);
+    expect(records?.edges[0]?.fromEntityId).toBe(functionEntityId("unit/a", "CallerFn"));
+    expect(records?.edges[0]?.toEntityId).toBe(functionEntityId("unit/b", "CalleeFn"));
+    expect(records?.edges[0]?.evidenceRef).toBe(`${indexPath}#xref:0x8000101c:0x80002000`);
   });
 
   test("is part of a default graph rebuild and skips cleanly without an index", () => {

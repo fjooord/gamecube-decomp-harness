@@ -7,12 +7,15 @@ import { readSourceRegistry } from "../registry/sources.js";
 import type { GraphRecords, SourceDescriptor } from "../types.js";
 import { buildDocumentSourceGraphRecords } from "./document-sources.js";
 import { defaultGraphSources, rebuildKnowledgeGraph } from "./rebuild.js";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 
 const tempDirs: string[] = [];
-const originalGameKnowledgeRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
+/** Puts ORCH_GAME_KNOWLEDGE_ROOT back as it was before the test set it. */
+let restoreGameKnowledgeRoot: () => void = () => {};
 
 afterEach(() => {
   restoreGameKnowledgeRoot();
+  restoreGameKnowledgeRoot = () => {};
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -111,7 +114,7 @@ describe("document source graph records", () => {
     mkdirSync(codeGraphIndexes, { recursive: true });
     writeFileSync(join(codeGraphIndexes, "files.jsonl"), "");
     writeFileSync(join(codeGraphIndexes, "functions.jsonl"), "");
-    process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
+    restoreGameKnowledgeRoot = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
 
     const dbPath = join(knowledgeRoot, "graph2.sqlite");
     const defaultDbPath = join(knowledgeRoot, "graph-default.sqlite");
@@ -232,12 +235,4 @@ function recordIds(records: GraphRecords): Record<string, string[]> {
     facts: records.facts.map((fact) => fact.id),
     edges: records.edges.map((edge) => edge.id),
   };
-}
-
-function restoreGameKnowledgeRoot(): void {
-  if (originalGameKnowledgeRoot === undefined) {
-    delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  } else {
-    process.env.ORCH_GAME_KNOWLEDGE_ROOT = originalGameKnowledgeRoot;
-  }
 }

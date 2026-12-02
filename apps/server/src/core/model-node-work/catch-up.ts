@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 
 import { DEFAULT_CHECKPOINT_KNOWLEDGE_CAP } from "@server/core/game-registry/runtime-options.js";
 import { enqueueJob, getJobByDedupeKey, requeueJob } from "@server/core/job-queue/kernel.js";
-import { gameKnowledgeRoot, knowledgeStorePath } from "@server/core/knowledge/paths.js";
+import { gameKnowledgeRootEffect, knowledgeStorePath } from "@server/core/knowledge/paths.js";
 import { immediateTransaction, now, type StateStore } from "@server/core/orchestrator-state";
 import { Config, Data, Effect, Option, Schema } from "effect";
 import { runSync } from "@server/core/shared/run";
@@ -209,7 +209,7 @@ export function knowledgeStoreSubmissions(gameId: string, checkpointIds: readonl
           message: "knowledge catch-up refuses the default knowledge store under a test runner; pass ingestedSubmissions",
         });
       }
-      const path = knowledgeStorePath(gameKnowledgeRoot(gameId));
+      const path = knowledgeStorePath(yield* gameKnowledgeRootEffect(gameId));
       if (!existsSync(path)) return new Set<string>();
       return yield* Effect.acquireUseRelease(
         Effect.sync(() => new Database(path, { readonly: true })),

@@ -1,3 +1,5 @@
+import { Schema } from "effect"
+
 /**
  * Role-level tool bundles.
  *
@@ -66,12 +68,13 @@ export const codeGraphWorkerToolProfile = [
 ] as const;
 
 /** What a game's worker tool list depends on beyond the static profile. */
-export interface WorkerToolProfileFacts {
+export const WorkerToolProfileFacts = Schema.Struct({
   /** The game's steering gate is active (shadow or enforce). */
-  steeringGateActive: boolean;
+  steeringGateActive: Schema.mutableKey(Schema.Boolean),
   /** The game has a code graph with cross-references. */
-  codeGraph: boolean;
-}
+  codeGraph: Schema.mutableKey(Schema.Boolean)
+})
+export type WorkerToolProfileFacts = typeof WorkerToolProfileFacts.Type
 
 /** The game-gated worker tools, in profile order. */
 export function gatedWorkerToolIds(facts: WorkerToolProfileFacts): string[] {

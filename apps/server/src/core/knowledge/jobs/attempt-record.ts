@@ -5,6 +5,8 @@ import { buildAttemptRecord, type AttemptCheckpointRow, type AttemptWorkerStateR
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { addPiSession, type StateStore } from "@server/core/harness-runtime/run-state";
 import { runMeleeKernelPiAgent as runPiAgent } from "@server/infrastructure/agent-runtime/kernel-pi-runner";
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
 
 export interface AttemptRecordWorkerStateRow extends AttemptWorkerStateRow {
   run_id: string;
@@ -31,19 +33,21 @@ export interface AttemptRecordCheckpointRow extends AttemptCheckpointRow {
   metadata_json: string;
 }
 
-interface PiSessionTranscriptRow {
-  session_id: string;
-  session_file: string | null;
-  role: string;
-  status: string;
-}
+const PiSessionTranscriptRow = Schema.Struct({
+  session_id: Schema.mutableKey(Schema.String),
+  session_file: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  role: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String)
+})
+type PiSessionTranscriptRow = typeof PiSessionTranscriptRow.Type
 
-export interface AttemptRecordTranscript {
-  kind: "transcript_span";
-  session_id: string;
-  path: string | null;
-  exists: boolean;
-}
+export const AttemptRecordTranscript = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("transcript_span")),
+  session_id: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  exists: Schema.mutableKey(Schema.Boolean)
+})
+export type AttemptRecordTranscript = typeof AttemptRecordTranscript.Type
 
 export interface AttemptRecordWorkerCondenseInput {
   worker_state: Record<string, unknown> & AttemptWorkerStateRow;
@@ -81,7 +85,7 @@ export function recordAttemptSession(
     runId,
     role: "librarian",
     sessionId: result.sessionId,
-    sessionFile: result.sessionFile,
+    ...(result.sessionFile === undefined ? {} : { sessionFile: result.sessionFile }),
     provider: globals.provider,
     model: globals.model,
     thinkingLevel: globals.thinkingLevel,
@@ -90,7 +94,14 @@ export function recordAttemptSession(
   });
 }
 
-export function loadWorkerCondenseInput(db: Database, workerStateId: string): AttemptRecordWorkerCondenseInput {
+/** No worker_state row has the requested id. */
+export class WorkerStateNotFound extends Data.TaggedError("WorkerStateNotFound")<{ readonly message: string }> {}
+
+/** The worker state, its checkpoints, its attempt record and its transcript spans, for condensing. */
+const loadWorkerCondenseInputEffect = (
+  db: Database,
+  workerStateId: string,
+): Effect.Effect<AttemptRecordWorkerCondenseInput, WorkerStateNotFound> => Effect.suspend(() => {
   const [workerRow] = db
     .query(
       `
@@ -104,7 +115,15 @@ export function loadWorkerCondenseInput(db: Database, workerStateId: string): At
       `,
     )
     .all(workerStateId) as AttemptRecordWorkerStateRow[];
-  if (!workerRow) throw new Error(`Worker state not found: ${workerStateId}`);
+  if (!workerRow) return Effect.fail(new WorkerStateNotFound({ message: `Worker state not found: ${workerStateId}` }));
+  return Effect.sync(() => condenseInputForWorker(db, workerStateId, workerRow));
+});
+
+export function loadWorkerCondenseInput(db: Database, workerStateId: string): AttemptRecordWorkerCondenseInput {
+  return runSync(loadWorkerCondenseInputEffect(db, workerStateId));
+}
+
+function condenseInputForWorker(db: Database, workerStateId: string, workerRow: AttemptRecordWorkerStateRow): AttemptRecordWorkerCondenseInput {
 
   const rawCheckpointRows = db
     .query(

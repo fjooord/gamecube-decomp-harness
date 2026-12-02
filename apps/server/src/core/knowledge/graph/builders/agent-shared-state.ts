@@ -5,71 +5,96 @@ import { agentSharedStateEnrichmentPath } from "../../paths.js";
 import { fileEntityId, functionEntityId } from "./code-graph.js";
 import type { GraphEdge, GraphEntity, GraphFact, GraphRecords, SearchChunk } from "../types.js";
 import { ensureParentDir, filesFingerprint, objectValue, readJson, readJsonlLazy, shortHash, stringValue } from "../util.js";
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
 
 const SOURCE_ID = "agent_shared_state";
 const BOILERPLATE_NOTES = new Set(["completed via workflow finish", "committed via commit apply", "recovered from slug_map (synced to production)"]);
 
-type LessonKind = "tool_issue" | "function_hint";
+const LessonKind = Schema.Literals(["tool_issue", "function_hint"])
+type LessonKind = typeof LessonKind.Type
 
-interface AgentSharedStateLesson {
-  kind: LessonKind;
-  evidence_ref: string;
-}
+const AgentSharedStateLesson = Schema.Struct({
+  kind: Schema.mutableKey(LessonKind),
+  evidence_ref: Schema.mutableKey(Schema.String)
+})
+type AgentSharedStateLesson = typeof AgentSharedStateLesson.Type
 
-interface ToolIssueLesson extends AgentSharedStateLesson {
-  kind: "tool_issue";
-  id: number;
-  status: string;
-  issue_kind: string;
-  tool: string;
-  summary: string;
-  body?: string;
-  functions: string[];
-  resolution_note?: string;
-  created_at?: string;
-  updated_at?: string;
-}
+const ToolIssueLesson = Schema.Struct({
+  ...AgentSharedStateLesson.fields,
+  kind: Schema.mutableKey(Schema.Literal("tool_issue")),
+  id: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String),
+  issue_kind: Schema.mutableKey(Schema.String),
+  tool: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  body: Schema.mutableKey(Schema.optional(Schema.String)),
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  resolution_note: Schema.mutableKey(Schema.optional(Schema.String)),
+  created_at: Schema.mutableKey(Schema.optional(Schema.String)),
+  updated_at: Schema.mutableKey(Schema.optional(Schema.String))
+})
+type ToolIssueLesson = typeof ToolIssueLesson.Type
 
-interface FunctionHintLesson extends AgentSharedStateLesson {
-  kind: "function_hint";
-  function_name: string;
-  canonical_address?: string;
-  legacy_match_percent?: number;
-  legacy_status?: string;
-  legacy_build_status?: string;
-  build_diagnosis?: string;
-  note?: string;
-  updated_at?: string;
-}
+const FunctionHintLesson = Schema.Struct({
+  ...AgentSharedStateLesson.fields,
+  kind: Schema.mutableKey(Schema.Literal("function_hint")),
+  function_name: Schema.mutableKey(Schema.String),
+  canonical_address: Schema.mutableKey(Schema.optional(Schema.String)),
+  legacy_match_percent: Schema.mutableKey(Schema.optional(Schema.Number)),
+  legacy_status: Schema.mutableKey(Schema.optional(Schema.String)),
+  legacy_build_status: Schema.mutableKey(Schema.optional(Schema.String)),
+  build_diagnosis: Schema.mutableKey(Schema.optional(Schema.String)),
+  note: Schema.mutableKey(Schema.optional(Schema.String)),
+  updated_at: Schema.mutableKey(Schema.optional(Schema.String))
+})
+type FunctionHintLesson = typeof FunctionHintLesson.Type
 
-type Lesson = ToolIssueLesson | FunctionHintLesson;
+const Lesson = Schema.Union([ToolIssueLesson, FunctionHintLesson])
+type Lesson = typeof Lesson.Type
 
-interface CurrentFunction {
-  entityId: string;
-  fileEntityId?: string;
-  sourcePath?: string;
-  symbol: string;
-  unit: string;
-  fuzzy?: number;
-}
+const CurrentFunction = Schema.Struct({
+  entityId: Schema.mutableKey(Schema.String),
+  fileEntityId: Schema.mutableKey(Schema.optional(Schema.String)),
+  sourcePath: Schema.mutableKey(Schema.optional(Schema.String)),
+  symbol: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  fuzzy: Schema.mutableKey(Schema.optional(Schema.Number))
+})
+type CurrentFunction = typeof CurrentFunction.Type
 
-export interface ImportAgentSharedStateOptions {
-  inputPath: string;
-  outputPath?: string;
-}
+export const ImportAgentSharedStateOptions = Schema.Struct({
+  inputPath: Schema.mutableKey(Schema.String),
+  outputPath: Schema.mutableKey(Schema.optional(Schema.String))
+})
+export type ImportAgentSharedStateOptions = typeof ImportAgentSharedStateOptions.Type
 
-export interface ImportAgentSharedStateResult {
-  input_path: string;
-  output_path: string;
-  tool_issues: number;
-  function_hints: number;
-  skipped_audit_log: boolean;
-}
+export const ImportAgentSharedStateResult = Schema.Struct({
+  input_path: Schema.mutableKey(Schema.String),
+  output_path: Schema.mutableKey(Schema.String),
+  tool_issues: Schema.mutableKey(Schema.Number),
+  function_hints: Schema.mutableKey(Schema.Number),
+  skipped_audit_log: Schema.mutableKey(Schema.Boolean)
+})
+export type ImportAgentSharedStateResult = typeof ImportAgentSharedStateResult.Type
+
+/** The legacy agent state database to import from does not exist. */
+export class AgentStateDbMissing extends Data.TaggedError("AgentStateDbMissing")<{ readonly message: string }> {}
+
+/** Import the legacy agent state lessons into the enrichment JSONL. */
+export const importAgentSharedStateLessonsEffect = (
+  options: ImportAgentSharedStateOptions,
+): Effect.Effect<ImportAgentSharedStateResult, AgentStateDbMissing> => Effect.suspend(() => {
+  const inputPath = resolve(options.inputPath);
+  if (!existsSync(inputPath)) return Effect.fail(new AgentStateDbMissing({ message: `Missing legacy agent state DB: ${inputPath}` }));
+  return Effect.sync(() => writeAgentSharedStateLessons(inputPath, resolve(options.outputPath ?? agentSharedStateEnrichmentPath())));
+});
 
 export function importAgentSharedStateLessons(options: ImportAgentSharedStateOptions): ImportAgentSharedStateResult {
-  const inputPath = resolve(options.inputPath);
-  if (!existsSync(inputPath)) throw new Error(`Missing legacy agent state DB: ${inputPath}`);
-  const outputPath = resolve(options.outputPath ?? agentSharedStateEnrichmentPath());
+  return runSync(importAgentSharedStateLessonsEffect(options));
+}
+
+function writeAgentSharedStateLessons(inputPath: string, outputPath: string): ImportAgentSharedStateResult {
   const db = new Database(inputPath, { readonly: true });
   const lessons: Lesson[] = [];
   try {

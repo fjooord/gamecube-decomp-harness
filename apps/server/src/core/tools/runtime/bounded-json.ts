@@ -11,36 +11,41 @@
  * budget.
  */
 import { maxToolOutputCharacters } from "./results.js";
+import { Schema } from "effect"
 
 /** Rendered-size target: below the hard cap, with room to spare. */
 export const boundedToolPayloadCharacters = maxToolOutputCharacters - 4000;
 /** Strings longer than this are shortened before any list is cut. */
 const MAX_STRING_CHARACTERS = 600;
 
-export interface ListTruncation {
+export const ListTruncation = Schema.Struct({
   /** Items kept, summed over every list at this path. */
-  shown: number;
+  shown: Schema.mutableKey(Schema.Number),
   /** Items the tool returned, summed over the same lists. */
-  total: number;
-}
+  total: Schema.mutableKey(Schema.Number)
+})
+export type ListTruncation = typeof ListTruncation.Type
 
-export interface PayloadTruncation {
+export const PayloadTruncation = Schema.Struct({
   /** Truncated lists by path; `[]` stands for every item of the enclosing list. */
-  lists: Record<string, ListTruncation>;
-  strings_shortened?: number;
-  hint: string;
-}
+  lists: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(ListTruncation))),
+  strings_shortened: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  hint: Schema.mutableKey(Schema.String)
+})
+export type PayloadTruncation = typeof PayloadTruncation.Type
 
-type Json = unknown;
+const Json = Schema.Unknown
+type Json = typeof Json.Type
 
-interface ArrayNode {
-  parent: Record<string, Json> | Json[];
-  key: string | number;
-  path: string;
-  length: number;
+const ArrayNode = Schema.Struct({
+  parent: Schema.mutableKey(Schema.Union([Schema.Record(Schema.String, Schema.mutableKey(Json)), Schema.mutable(Schema.Array(Json))])),
+  key: Schema.mutableKey(Schema.Union([Schema.String, Schema.Number])),
+  path: Schema.mutableKey(Schema.String),
+  length: Schema.mutableKey(Schema.Number),
   /** Compact characters of the list minus the lists nested in its items. */
-  own: number;
-}
+  own: Schema.mutableKey(Schema.Number)
+})
+type ArrayNode = typeof ArrayNode.Type
 
 function isObject(value: Json): value is Record<string, Json> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
