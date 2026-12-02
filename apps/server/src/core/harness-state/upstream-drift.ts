@@ -6,7 +6,8 @@
  */
 import type { Database } from "bun:sqlite";
 import { getHarnessState, transitionHarnessState, type HarnessNotice, type HarnessState } from "./state.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run"
 
 export const UPSTREAM_DRIFT_NOTICE_CODE = "upstream_drift";
 
@@ -59,29 +60,36 @@ export function upstreamDriftFromGit(input: {
   };
 }
 
-// TODO(port:A-FN): computeUpstreamDrift: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Compares the accepted upstream with the local upstream ref (already fetched
  * by the caller; nothing here touches the network). Null when either side is
  * unknown, so callers keep whatever notice they already have.
  */
-export async function computeUpstreamDrift(input: {
+export const computeUpstreamDriftEffect = (input: {
   repoRoot: string; upstreamRef: string; acceptedUpstream: string | null | undefined; upstreamHead?: string | null; runGit: GitRunner; now?: string;
-}): Promise<UpstreamDrift | null> {
-  if (!input.acceptedUpstream) return null;
+}): Effect.Effect<UpstreamDrift | null, Rejected> => Effect.gen(function* () {
+  const acceptedUpstream = input.acceptedUpstream;
+  if (!acceptedUpstream) return null;
+  const git = (args: string[]) => fromPromise(() => input.runGit(input.repoRoot, args));
   let upstreamHead = input.upstreamHead ?? null;
   if (!upstreamHead) {
-    const parsed = await input.runGit(input.repoRoot, ["rev-parse", "--verify", `${input.upstreamRef}^{commit}`]);
+    const parsed = yield* git(["rev-parse", "--verify", `${input.upstreamRef}^{commit}`]);
     upstreamHead = parsed.exitCode === 0 ? parsed.stdout.trim() || null : null;
   }
   if (!upstreamHead) return null;
-  const range = `${input.acceptedUpstream}..${upstreamHead}`;
-  const count = await input.runGit(input.repoRoot, ["rev-list", "--count", range]);
+  const range = `${acceptedUpstream}..${upstreamHead}`;
+  const count = yield* git(["rev-list", "--count", range]);
   if (count.exitCode !== 0) return null;
   const log = Number.parseInt(count.stdout.trim(), 10) > 0
-    ? await input.runGit(input.repoRoot, ["log", "--reverse", "--format=%H%x09%s", range])
+    ? yield* git(["log", "--reverse", "--format=%H%x09%s", range])
     : { exitCode: 0, stdout: "" };
-  return upstreamDriftFromGit({ upstreamRef: input.upstreamRef, upstreamHead, acceptedUpstream: input.acceptedUpstream, countText: count.stdout, logText: log.exitCode === 0 ? log.stdout : "", now: input.now });
+  return upstreamDriftFromGit({ upstreamRef: input.upstreamRef, upstreamHead, acceptedUpstream, countText: count.stdout, logText: log.exitCode === 0 ? log.stdout : "", ...(input.now === undefined ? {} : { now: input.now }) });
+});
+
+export function computeUpstreamDrift(input: {
+  repoRoot: string; upstreamRef: string; acceptedUpstream: string | null | undefined; upstreamHead?: string | null; runGit: GitRunner; now?: string;
+}): Promise<UpstreamDrift | null> {
+  return runPromise(computeUpstreamDriftEffect(input));
 }
 
 /** Synchronous read-path variant (API and dashboard payloads) using the local refs only. */
@@ -102,7 +110,7 @@ export function observeUpstreamDrift(input: { repoRoot: string; upstreamRef: str
   const count = git(["rev-list", "--count", range]);
   if (count.exitCode !== 0) return null;
   const log = Number.parseInt(count.stdout.trim(), 10) > 0 ? git(["log", "--reverse", "--format=%H%x09%s", range]) : { exitCode: 0, stdout: "" };
-  return upstreamDriftFromGit({ upstreamRef: input.upstreamRef, upstreamHead, acceptedUpstream: input.acceptedUpstream, countText: count.stdout, logText: log.exitCode === 0 ? log.stdout : "", now: input.now });
+  return upstreamDriftFromGit({ upstreamRef: input.upstreamRef, upstreamHead, acceptedUpstream: input.acceptedUpstream, countText: count.stdout, logText: log.exitCode === 0 ? log.stdout : "", ...(input.now === undefined ? {} : { now: input.now }) });
 }
 
 function short(sha: string): string { return sha.slice(0, 10); }
@@ -153,7 +161,7 @@ export function recordUpstreamDrift(db: Database, input: { gameId: string; drift
     gameId: input.gameId,
     expectedRevision: state.identity.revision,
     commandId: `upstream-drift:${state.identity.revision}`,
-    now: input.now,
+    ...(input.now === undefined ? {} : { now: input.now }),
     patch: { notices },
     ...(crossed ? { boundary: {
       eventId: `upstream-drift:${input.drift.accepted_upstream}:${input.drift.upstream_head}`,

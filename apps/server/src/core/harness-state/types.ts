@@ -15,7 +15,6 @@ export const Blocker = Schema.Struct({
 })
 export type Blocker = typeof Blocker.Type
 
-// TODO(port:S-STRUCT) DispatchHandoffRequest stays a TypeScript type: it uses the imported type EventActor.
 export interface DispatchHandoffRequest {
   target_kind: DispatchKind;
   target_workflow_id: string;
@@ -27,7 +26,6 @@ export interface DispatchHandoffRequest {
   request_event_id: string;
 }
 
-// TODO(port:S-STRUCT) DispatchLease stays a TypeScript type: it uses DispatchHandoffRequest, which stays a TypeScript type.
 export interface DispatchLease {
   kind: DispatchKind;
   workflow_id: string;
@@ -39,7 +37,6 @@ export interface DispatchLease {
   blockers: Blocker[];
 }
 
-// TODO(port:S-STRUCT) QueuedDispatchRequest stays a TypeScript type: it uses the imported type EventActor.
 export interface QueuedDispatchRequest {
   kind: DispatchKind;
   workflow_id: string;
@@ -51,7 +48,6 @@ export interface QueuedDispatchRequest {
   request_event_id: string;
 }
 
-// TODO(port:S-STRUCT) DispatchState stays a TypeScript type: it uses DispatchLease, which stays a TypeScript type.
 export interface DispatchState {
   game_id: string;
   revision: number;
@@ -71,7 +67,6 @@ export const InitializeDispatchStateInput = Schema.Struct({
 })
 export type InitializeDispatchStateInput = typeof InitializeDispatchStateInput.Type
 
-// TODO(port:S-STRUCT) TransitionContext stays a TypeScript type: it uses the imported type EventActor.
 export interface TransitionContext {
   gameId?: string;
   commandId: string;
@@ -82,7 +77,6 @@ export interface TransitionContext {
   now?: string;
 }
 
-// TODO(port:S-STRUCT) RequestDispatchInput stays a TypeScript type: it uses TransitionContext, which stays a TypeScript type.
 export interface RequestDispatchInput extends TransitionContext {
   handoffOnQueue?: boolean;
   kind: DispatchKind;
@@ -97,27 +91,23 @@ export const HeartbeatDispatchInput = Schema.Struct({
 })
 export type HeartbeatDispatchInput = typeof HeartbeatDispatchInput.Type
 
-// TODO(port:S-STRUCT) CancelDispatchRequestInput stays a TypeScript type: it uses TransitionContext, which stays a TypeScript type.
 export interface CancelDispatchRequestInput extends TransitionContext {
   kind: DispatchKind;
   workflowId: string;
   reason: string;
 }
 
-// TODO(port:S-STRUCT) ReleaseDispatchInput stays a TypeScript type: it uses TransitionContext, which stays a TypeScript type.
 export interface ReleaseDispatchInput extends TransitionContext {
   leaseId: string;
   handoffSnapshotId?: string;
 }
 
-// TODO(port:S-STRUCT) RecoverDispatchInput stays a TypeScript type: it uses TransitionContext, which stays a TypeScript type.
 export interface RecoverDispatchInput extends TransitionContext {
   leaseId: string;
   recoveryReason: string;
   cancelledSubjectIds: string[];
 }
 
-// TODO(port:S-STRUCT) DispatchAcquiredDecision stays a TypeScript type: it uses DispatchState, which stays a TypeScript type.
 export interface DispatchAcquiredDecision {
   queued: false;
   leaseId: string;
@@ -125,17 +115,14 @@ export interface DispatchAcquiredDecision {
   state: DispatchState;
 }
 
-// TODO(port:S-STRUCT) DispatchQueuedDecision stays a TypeScript type: it uses DispatchLease, which stays a TypeScript type.
 export interface DispatchQueuedDecision {
   queued: true;
   blockedBy: DispatchLease;
   state: DispatchState;
 }
 
-// TODO(port:S-ALIAS) RequestDispatchDecision stays a TypeScript type: it uses DispatchAcquiredDecision, which stays a TypeScript type.
 export type RequestDispatchDecision = DispatchAcquiredDecision | DispatchQueuedDecision;
 
-// TODO(port:S-STRUCT) DispatchSuccessorActivationContext stays a TypeScript type: it uses the imported type EventActor.
 export interface DispatchSuccessorActivationContext {
   actor: EventActor;
   commandId: string;
@@ -147,7 +134,6 @@ export interface DispatchSuccessorActivationContext {
   leaseId: string;
 }
 
-// TODO(port:S-STRUCT) ReleaseDispatchResult stays a TypeScript type: it uses DispatchState, which stays a TypeScript type.
 export interface ReleaseDispatchResult {
   state: DispatchState;
   releasedEventId?: string;
@@ -155,7 +141,6 @@ export interface ReleaseDispatchResult {
   successorActivation?: DispatchSuccessorActivationContext;
 }
 
-// TODO(port:S-STRUCT) DispatchRecoveryResult stays a TypeScript type: it uses DispatchState, which stays a TypeScript type.
 export interface DispatchRecoveryResult {
   recovered: true;
   cancelledSubjectIds: string[];

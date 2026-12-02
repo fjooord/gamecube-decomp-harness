@@ -1,4 +1,4 @@
-import { getDispatchState, requireActiveLease } from "@server/core/harness-state";
+import { getDispatchState, getDispatchStateEffect, requireActiveLease } from "@server/core/harness-state";
 import type { StateStore } from "@server/core/orchestrator-state";
 import { emitSandboxDeletedEvent } from "./sandbox-events.js";
 import { getJob } from "./kernel.js";
@@ -254,7 +254,7 @@ const reconcileLabelledSandboxes = Effect.fnUntraced(function* (
   result.scanned = sandboxes.length;
   if (sandboxes.length === 0) return result;
 
-  const harness = yield* fromSync(() => getDispatchState(store, input.gameId));
+  const harness = yield* getDispatchStateEffect(store, input.gameId);
   for (const sandbox of sandboxes) {
     const live = yield* fromSync(() => isLiveSandbox(store, sandbox, input.gameId));
     if (live) {

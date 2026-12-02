@@ -4,7 +4,9 @@ import {
   traceEvents as kernelTraceEvents,
 } from "@agent-kernel/db";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { Schema } from "effect"
+import { Data, Effect, Result, Schema } from "effect"
+import { fromPromise, Rejected, runPromise, runSync } from "@server/core/shared/run"
+import { fromResultSync } from "./transact.js";
 
 // The linked package resolves its own Drizzle installation. Erase that private
 // type identity at this query adapter boundary while retaining its live tables.
@@ -52,7 +54,6 @@ export const KernelTraceEventObservation = Schema.Struct({
 })
 export type KernelTraceEventObservation = typeof KernelTraceEventObservation.Type
 
-// TODO(port:S-ALIAS) KernelTraceLinkageIndex stays a TypeScript type: it uses the generic type `ReadonlyMap< string, readonly KernelTraceDeepLinkDto[] >`.
 export type KernelTraceLinkageIndex = ReadonlyMap<
   string,
   readonly KernelTraceDeepLinkDto[]
@@ -65,15 +66,13 @@ export type KernelTraceLinkageReader = (
 export const KernelTraceDatabase = Schema.Any
 export type KernelTraceDatabase = typeof KernelTraceDatabase.Type
 
-export class KernelTraceReadError extends Error {
-  readonly cause: unknown;
+/** A configured kernel trace reader failed; `cause` is the reason. */
+export class KernelTraceReadError extends Data.TaggedError("KernelTraceReadError")<{ readonly message: string; readonly cause: unknown }> {}
 
-  constructor(cause: unknown) {
-    super("Kernel trace linkage read failed");
-    this.name = "KernelTraceReadError";
-    this.cause = cause;
-  }
-}
+/** A trace link input is blank, not a UUID, or not a safe relative /workspace/trace link, or its game event is missing. */
+export class KernelTraceLinkError extends Data.TaggedError("KernelTraceLinkError")<{ readonly message: string }> {}
+
+const linkError = (message: string) => Result.fail(new KernelTraceLinkError({ message }));
 
 export type EnrichedGameEventReconstruction<
   TReconstruction extends { events: readonly { event_id: string }[] },
@@ -81,10 +80,9 @@ export type EnrichedGameEventReconstruction<
   kernel_traces: GameEventKernelTraceProjection[];
 };
 
-function requiredText(value: string, label: string): string {
+function requiredText(value: string, label: string): Result.Result<string, KernelTraceLinkError> {
   const normalized = value.trim();
-  if (!normalized) throw new Error(`${label} must be a nonblank string`);
-  return normalized;
+  return normalized ? Result.succeed(normalized) : linkError(`${label} must be a nonblank string`);
 }
 
 function normalizedUuid(value: unknown): string | null {
@@ -100,7 +98,12 @@ export function readGameKernelAppSessionIds(
   db: Database,
   gameId: string,
 ): string[] {
-  const requestedGameId = requiredText(gameId, "gameId");
+  return runSync(fromResultSync(() => requiredText(gameId, "gameId").pipe(
+    Result.map((requestedGameId) => gameKernelAppSessionIds(db, requestedGameId)),
+  )));
+}
+
+function gameKernelAppSessionIds(db: Database, requestedGameId: string): string[] {
   const rows = db
     .query(
       `SELECT kernel_trace_json
@@ -136,18 +139,21 @@ export function buildGameKernelTraceQuery(
   appSessionIds: readonly string[],
 ) {
   const database = db as any;
-  const requestedGameId = requiredText(gameId, "gameId");
-  const requestedEventIds = gameEventIds.map((eventId) =>
-    requiredText(eventId, "game event id")
-  );
-  const requestedAppSessionIds = appSessionIds.map((appSessionId) => {
-    const normalized = normalizedUuid(appSessionId);
-    if (!normalized) throw new Error("app_session_id must be a UUID");
-    return normalized;
-  });
-  if (requestedEventIds.length === 0 || requestedAppSessionIds.length === 0) {
-    throw new Error("Kernel trace query requires event and app-session ids");
-  }
+  const { requestedGameId, requestedEventIds, requestedAppSessionIds } = runSync(Effect.fromResult(Result.gen(function* () {
+    const requestedGameId = yield* requiredText(gameId, "gameId");
+    const requestedEventIds: string[] = [];
+    for (const eventId of gameEventIds) requestedEventIds.push(yield* requiredText(eventId, "game event id"));
+    const requestedAppSessionIds: string[] = [];
+    for (const appSessionId of appSessionIds) {
+      const normalized = normalizedUuid(appSessionId);
+      if (!normalized) return yield* linkError("app_session_id must be a UUID");
+      requestedAppSessionIds.push(normalized);
+    }
+    if (requestedEventIds.length === 0 || requestedAppSessionIds.length === 0) {
+      return yield* linkError("Kernel trace query requires event and app-session ids");
+    }
+    return { requestedGameId, requestedEventIds, requestedAppSessionIds };
+  })));
 
   const metadataAppSessionId = sql<string>`coalesce(
     json_extract(${containers.metadata}, '$.appSessionId'),
@@ -188,42 +194,44 @@ export function buildGameKernelTraceQuery(
     .orderBy(traceEvents.timestamp, traceEvents.eventId);
 }
 
-// TODO(port:A-FN): readKernelTraceLinkagesFromConfiguredReader: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Keeps optional telemetry optional, but makes configured reader failures explicit. */
-export async function readKernelTraceLinkagesFromConfiguredReader<TReader>(
+export const readKernelTraceLinkagesFromConfiguredReaderEffect = <TReader>(
+  databaseUrl: string | null,
+  appSessionIds: readonly string[],
+  gameEventIds: readonly string[],
+  initializeReader: () => Promise<TReader | null>,
+  readLinkages: (reader: TReader) => Promise<readonly KernelTraceLinkage[]>,
+): Effect.Effect<readonly KernelTraceLinkage[], KernelTraceReadError> => {
+  if (appSessionIds.length === 0 || gameEventIds.length === 0) return Effect.succeed([]);
+  if (!databaseUrl?.trim()) return Effect.succeed([]);
+  return Effect.gen(function* () {
+    const reader = yield* fromPromise(initializeReader);
+    if (!reader) return yield* new KernelTraceLinkError({ message: "Configured kernel runtime is unavailable" });
+    const linkages = yield* fromPromise(() => readLinkages(reader));
+    if (!Array.isArray(linkages)) return yield* new KernelTraceLinkError({ message: "Kernel trace reader returned malformed data" });
+    return linkages;
+  }).pipe(Effect.mapError((error) => {
+    const cause = error instanceof Rejected ? error.cause : error;
+    return cause instanceof KernelTraceReadError
+      ? cause
+      : new KernelTraceReadError({ message: "Kernel trace linkage read failed", cause });
+  }));
+};
+
+export function readKernelTraceLinkagesFromConfiguredReader<TReader>(
   databaseUrl: string | null,
   appSessionIds: readonly string[],
   gameEventIds: readonly string[],
   initializeReader: () => Promise<TReader | null>,
   readLinkages: (reader: TReader) => Promise<readonly KernelTraceLinkage[]>,
 ): Promise<readonly KernelTraceLinkage[]> {
-  if (appSessionIds.length === 0 || gameEventIds.length === 0) return [];
-  if (!databaseUrl?.trim()) return [];
-
-  try {
-    const reader = await initializeReader();
-    if (!reader) throw new Error("Configured kernel runtime is unavailable");
-    const linkages = await readLinkages(reader);
-    if (!Array.isArray(linkages)) throw new Error("Kernel trace reader returned malformed data");
-    return linkages;
-  } catch (error) {
-    if (error instanceof KernelTraceReadError) throw error;
-    throw new KernelTraceReadError(error);
-  }
+  return runPromise(readKernelTraceLinkagesFromConfiguredReaderEffect(databaseUrl, appSessionIds, gameEventIds, initializeReader, readLinkages));
 }
 
-export function safeKernelTraceHref(value: string): string {
-  const href = requiredText(value, "trace_url");
-  if (
-    !href.startsWith("/") ||
-    href.startsWith("//") ||
-    href.includes("\\") ||
-    /[\r\n]/.test(href) ||
-    /%(?![0-9a-f]{2})/i.test(href)
-  ) {
-    throw new Error("trace_url must be a safe relative /workspace/trace link");
-  }
+const UNSAFE_TRACE_HREF = "trace_url must be a safe relative /workspace/trace link";
 
+/** True when up to three rounds of URI decoding never reveal a backslash, a line break or a `..` segment. */
+function decodesSafely(href: string): boolean {
   let decoded = href;
   try {
     for (let pass = 0; pass < 3; pass += 1) {
@@ -233,30 +241,47 @@ export function safeKernelTraceHref(value: string): string {
         /[\r\n]/.test(next) ||
         /(?:^|[/?#&=])\.\.(?:[/?#&=]|$)/.test(next)
       ) {
-        throw new Error("unsafe trace link");
+        return false;
       }
       if (next === decoded) break;
       decoded = next;
     }
+    return true;
   } catch {
-    throw new Error("trace_url must be a safe relative /workspace/trace link");
+    // A malformed escape is not a safe link.
+    return false;
   }
+}
 
-  let parsed: URL;
-  try {
-    parsed = new URL(href, "http://game-event.invalid");
-  } catch {
-    throw new Error("trace_url must be a safe relative /workspace/trace link");
+const safeHref = (value: string) => Result.gen(function* () {
+  const href = yield* requiredText(value, "trace_url");
+  if (
+    !href.startsWith("/") ||
+    href.startsWith("//") ||
+    href.includes("\\") ||
+    /[\r\n]/.test(href) ||
+    /%(?![0-9a-f]{2})/i.test(href) ||
+    !decodesSafely(href)
+  ) {
+    return yield* linkError(UNSAFE_TRACE_HREF);
   }
+  const parsed = yield* Result.try({
+    try: () => new URL(href, "http://game-event.invalid"),
+    catch: () => new KernelTraceLinkError({ message: UNSAFE_TRACE_HREF }),
+  });
   if (
     parsed.origin !== "http://game-event.invalid" ||
     parsed.pathname !== "/workspace/trace" ||
     parsed.username ||
     parsed.password
   ) {
-    throw new Error("trace_url must be a safe relative /workspace/trace link");
+    return yield* linkError(UNSAFE_TRACE_HREF);
   }
   return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+});
+
+export function safeKernelTraceHref(value: string): string {
+  return runSync(Effect.fromResult(safeHref(value)));
 }
 
 /** Resolve a durable game event and expose only same-game persisted causation. */
@@ -265,33 +290,36 @@ export function resolveGameEventTraceLinkage(
   gameId: string,
   gameEventId: string,
 ): GameEventTraceLinkage {
-  const expectedGameId = requiredText(gameId, "gameId");
-  const eventId = requiredText(gameEventId, "gameEventId");
-  const row = db
-    .query(
-      `SELECT event_id, game_id, correlation_id, causation_id
-       FROM game_events
-       WHERE game_id = ? AND event_id = ?`,
-    )
-    .get(expectedGameId, eventId) as {
-      event_id: string;
-      game_id: string;
-      correlation_id: string;
-      causation_id: string;
-    } | null;
-  if (!row) throw new Error("Game event not found");
-  const persistedCause = db
-    .query(
-      `SELECT event_id
-       FROM game_events
-       WHERE game_id = ? AND event_id = ?`,
-    )
-    .get(row.game_id, row.causation_id) as { event_id: string } | null;
-  return {
-    correlationId: row.correlation_id,
-    gameEventId: row.event_id,
-    causedByEventId: persistedCause?.event_id ?? null,
-  };
+  return runSync(fromResultSync(() => Result.gen(function* () {
+    const expectedGameId = yield* requiredText(gameId, "gameId");
+    const eventId = yield* requiredText(gameEventId, "gameEventId");
+    const row = db
+      .query(
+        `SELECT event_id, game_id, correlation_id, causation_id
+         FROM game_events
+         WHERE game_id = ? AND event_id = ?`,
+      )
+      .get(expectedGameId, eventId) as {
+        event_id: string;
+        game_id: string;
+        correlation_id: string;
+        causation_id: string;
+      } | null;
+    if (!row) return yield* linkError("Game event not found");
+    const persistedCause = db
+      .query(
+        `SELECT event_id
+         FROM game_events
+         WHERE game_id = ? AND event_id = ?`,
+      )
+      .get(row.game_id, row.causation_id) as { event_id: string } | null;
+    const linkage: GameEventTraceLinkage = {
+      correlationId: row.correlation_id,
+      gameEventId: row.event_id,
+      causedByEventId: persistedCause?.event_id ?? null,
+    };
+    return linkage;
+  })));
 }
 
 function jsonObject(value: unknown): Record<string, unknown> | null {
@@ -306,10 +334,17 @@ export function kernelTraceLinkagesFromObservations(
   gameId: string,
   gameEventIds: readonly string[],
 ): KernelTraceLinkage[] {
-  const requestedGameId = requiredText(gameId, "gameId");
-  const requestedEventIds = new Set(
-    gameEventIds.map((eventId) => requiredText(eventId, "game event id")),
-  );
+  return runSync(kernelTraceLinkagesFromObservationsEffect(observations, gameId, gameEventIds));
+}
+
+export const kernelTraceLinkagesFromObservationsEffect = (
+  observations: readonly KernelTraceEventObservation[],
+  gameId: string,
+  gameEventIds: readonly string[],
+): Effect.Effect<KernelTraceLinkage[], KernelTraceLinkError> => Effect.fromResult(Result.gen(function* () {
+  const requestedGameId = yield* requiredText(gameId, "gameId");
+  const requestedEventIds = new Set<string>();
+  for (const eventId of gameEventIds) requestedEventIds.add(yield* requiredText(eventId, "game event id"));
   const linkages: KernelTraceLinkage[] = [];
   for (const observation of observations) {
     const eventData = jsonObject(observation.event_data);
@@ -333,36 +368,41 @@ export function kernelTraceLinkagesFromObservations(
     if (!gameEventId || !requestedEventIds.has(gameEventId)) continue;
     linkages.push({
       game_event_id: gameEventId,
-      app_session_id: requiredText(observation.app_session_id, "app_session_id"),
-      container_id: requiredText(observation.container_id, "container_id"),
-      kernel_event_id: requiredText(observation.kernel_event_id, "kernel_event_id"),
-      trace_url: safeKernelTraceHref(observation.trace_url),
+      app_session_id: yield* requiredText(observation.app_session_id, "app_session_id"),
+      container_id: yield* requiredText(observation.container_id, "container_id"),
+      kernel_event_id: yield* requiredText(observation.kernel_event_id, "kernel_event_id"),
+      trace_url: yield* safeHref(observation.trace_url),
     });
   }
   return linkages;
-}
+}));
 
 /** Builds the one-to-many event-to-kernel index used by server projections. */
 export function indexKernelTraceLinkages(
   linkages: readonly KernelTraceLinkage[],
 ): KernelTraceLinkageIndex {
+  return runSync(Effect.fromResult(linkageIndex(linkages)));
+}
+
+const linkageIndex = (linkages: readonly KernelTraceLinkage[]) => Result.gen(function* () {
   const indexed = new Map<string, KernelTraceDeepLinkDto[]>();
   for (const linkage of linkages) {
-    const gameEventId = requiredText(
+    const gameEventId = yield* requiredText(
       linkage.game_event_id,
       "game_event_id",
     );
     const links = indexed.get(gameEventId) ?? [];
     links.push({
-      app_session_id: requiredText(linkage.app_session_id, "app_session_id"),
-      container_id: requiredText(linkage.container_id, "container_id"),
-      kernel_event_id: requiredText(linkage.kernel_event_id, "kernel_event_id"),
-      href: safeKernelTraceHref(linkage.trace_url),
+      app_session_id: yield* requiredText(linkage.app_session_id, "app_session_id"),
+      container_id: yield* requiredText(linkage.container_id, "container_id"),
+      kernel_event_id: yield* requiredText(linkage.kernel_event_id, "kernel_event_id"),
+      href: yield* safeHref(linkage.trace_url),
     });
     indexed.set(gameEventId, links);
   }
-  return indexed;
-}
+  const index: KernelTraceLinkageIndex = indexed;
+  return index;
+});
 
 /** Adds the flattened E2 kernel_traces projection without changing lifecycle events. */
 export function enrichGameEventReconstruction<
@@ -386,20 +426,28 @@ export function enrichGameEventReconstruction<
   } as EnrichedGameEventReconstruction<TReconstruction>;
 }
 
-// TODO(port:A-FN): enrichGameEventReconstructionFromKernelReader: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Reads optional telemetry through an injected port, then applies the E2 projection. */
-export async function enrichGameEventReconstructionFromKernelReader<
+export const enrichGameEventReconstructionFromKernelReaderEffect = <
+  TReconstruction extends { events: readonly { event_id: string }[] },
+>(
+  reconstruction: TReconstruction,
+  readLinkages: KernelTraceLinkageReader,
+): Effect.Effect<EnrichedGameEventReconstruction<TReconstruction>, KernelTraceLinkError | Rejected> => Effect.gen(function* () {
+  const gameEventIds = reconstruction.events.map((event) => event.event_id);
+  const linkages = gameEventIds.length > 0
+    ? yield* fromPromise(() => readLinkages(gameEventIds))
+    : [];
+  return enrichGameEventReconstruction(
+    reconstruction,
+    yield* Effect.fromResult(linkageIndex(linkages)),
+  );
+});
+
+export function enrichGameEventReconstructionFromKernelReader<
   TReconstruction extends { events: readonly { event_id: string }[] },
 >(
   reconstruction: TReconstruction,
   readLinkages: KernelTraceLinkageReader,
 ): Promise<EnrichedGameEventReconstruction<TReconstruction>> {
-  const gameEventIds = reconstruction.events.map((event) => event.event_id);
-  const linkages = gameEventIds.length > 0
-    ? await readLinkages(gameEventIds)
-    : [];
-  return enrichGameEventReconstruction(
-    reconstruction,
-    indexKernelTraceLinkages(linkages),
-  );
+  return runPromise(enrichGameEventReconstructionFromKernelReaderEffect(reconstruction, readLinkages));
 }

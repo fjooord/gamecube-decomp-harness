@@ -825,7 +825,7 @@ describe("game event log", () => {
   test("filters the ordered stream by game, cursor, and subject", () => {
     const store = openTestStore();
     try {
-      const sequences = immediateTransaction(store.db, () => [
+      const [first, second, third] = immediateTransaction(store.db, (): [number, number, number] => [
         appendGameEvent(store.db, {
           ...envelope("run.drafted", "run", { desired_workers: 2, goal_kind: "score", goal_value: 100 }),
           subjectId: "run-a",
@@ -845,8 +845,8 @@ describe("game event log", () => {
           subjectId: "run-a",
         }).sequence,
       ]);
-      expect(listGameEvents(store.db, { gameId: "melee", afterSequence: sequences[0], limit: 1 }).map((event) => event.sequence)).toEqual([sequences[1]]);
-      expect(eventsForSubject(store.db, "run", "run-a", { gameId: "melee" }).map((event) => event.sequence)).toEqual([sequences[0], sequences[2]]);
+      expect(listGameEvents(store.db, { gameId: "melee", afterSequence: first, limit: 1 }).map((event) => event.sequence)).toEqual([second]);
+      expect(eventsForSubject(store.db, "run", "run-a", { gameId: "melee" }).map((event) => event.sequence)).toEqual([first, third]);
     } finally {
       store.db.close();
     }

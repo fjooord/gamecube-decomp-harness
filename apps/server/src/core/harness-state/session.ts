@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { getHarnessState } from "./state.js";
 
-// TODO(port:S-STRUCT) CanonicalHarnessSessionInput stays a TypeScript type: it uses the imported type Database.
 export interface CanonicalHarnessSessionInput {
   db: Database;
   gameId?: string | null;

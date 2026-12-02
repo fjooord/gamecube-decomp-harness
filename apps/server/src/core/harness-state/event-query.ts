@@ -5,7 +5,9 @@ import {
 } from "./event-registry.js";
 import type { JsonObject, JsonValue, GameEventActor } from "./events.js";
 import type { GameEventKernelTraceProjection } from "./kernel-links.js";
-import { Schema } from "effect"
+import { Data, Result, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
+import { fromResultSync } from "./transact.js";
 
 export const DEFAULT_EVENT_QUERY_LIMIT = 50;
 export const MAX_EVENT_QUERY_LIMIT = 200;
@@ -14,31 +16,23 @@ export const PAYLOAD_SUMMARY_MAX_ENTRIES = 64;
 export const PAYLOAD_SUMMARY_MAX_STRING_LENGTH = 256;
 export const PAYLOAD_SUMMARY_MAX_SERIALIZED_BYTES = 4_096;
 
-export class GameEventQueryValidationError extends Error {
+/** A game event query has a blank, unregistered or out-of-range filter, cursor or limit. */
+export class GameEventQueryValidationError extends Data.TaggedError("GameEventQueryValidationError")<{ readonly message: string }> {
   readonly code = "GAME_EVENT_QUERY_INVALID";
-
-  constructor(message: string) {
-    super(message);
-    this.name = "GameEventQueryValidationError";
-  }
 }
 
-export class GameEventPayloadError extends Error {
+/** A stored game event payload is not a JSON object. */
+export class GameEventPayloadError extends Data.TaggedError("GameEventPayloadError")<{ readonly message: string }> {
   readonly code = "GAME_EVENT_PAYLOAD_INVALID";
-
-  constructor() {
-    super("Stored game event payload is invalid");
-    this.name = "GameEventPayloadError";
-  }
 }
 
-// TODO(port:S-STRUCT) GameEventSubjectFilter stays a TypeScript type: it uses the imported type GameEventSubjectKind.
+const payloadInvalid = () => Result.fail(new GameEventPayloadError({ message: "Stored game event payload is invalid" }));
+
 export interface GameEventSubjectFilter {
   kind: GameEventSubjectKind;
   id: string;
 }
 
-// TODO(port:S-STRUCT) GameEventQueryInput stays a TypeScript type: it uses GameEventSubjectFilter, which stays a TypeScript type.
 export interface GameEventQueryInput {
   gameId: string;
   correlationId?: string;
@@ -50,7 +44,6 @@ export interface GameEventQueryInput {
   limit?: number;
 }
 
-// TODO(port:S-STRUCT) GameEventDescendingQueryInput stays a TypeScript type: it uses GameEventSubjectFilter, which stays a TypeScript type.
 export interface GameEventDescendingQueryInput {
   gameId: string;
   correlationId?: string;
@@ -66,7 +59,6 @@ export const GameEventReconstructionPageOptions = Schema.Struct({
 })
 export type GameEventReconstructionPageOptions = typeof GameEventReconstructionPageOptions.Type
 
-// TODO(port:S-STRUCT) GameEventDto stays a TypeScript type: it uses the imported type GameEventSubjectKind.
 export interface GameEventDto {
   event_id: string;
   sequence: number;
@@ -85,14 +77,12 @@ export interface GameEventDto {
   payload_summary: JsonObject;
 }
 
-// TODO(port:S-STRUCT) GameEventQueryPage stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
 export interface GameEventQueryPage {
   events: GameEventDto[];
   has_more: boolean;
   next_after_sequence: number | null;
 }
 
-// TODO(port:S-STRUCT) GameEventDescendingQueryPage stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
 export interface GameEventDescendingQueryPage {
   events: GameEventDto[];
   has_more: boolean;
@@ -115,7 +105,6 @@ export const GameEventCorrelationSummary = Schema.Struct({
 })
 export type GameEventCorrelationSummary = typeof GameEventCorrelationSummary.Type
 
-// TODO(port:S-STRUCT) GameEventCauseEvent stays a TypeScript type: it uses the imported type GameEventSubjectKind.
 export interface GameEventCauseEvent {
   kind: "event";
   event_id: string;
@@ -132,15 +121,12 @@ export const GameEventCauseCommand = Schema.Struct({
 })
 export type GameEventCauseCommand = typeof GameEventCauseCommand.Type
 
-// TODO(port:S-ALIAS) GameEventCause stays a TypeScript type: it uses GameEventCauseEvent, which stays a TypeScript type.
 export type GameEventCause = GameEventCauseEvent | GameEventCauseCommand;
 
-// TODO(port:S-STRUCT) ReconstructedGameEvent stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
 export interface ReconstructedGameEvent extends GameEventDto {
   caused_by: GameEventCause;
 }
 
-// TODO(port:S-STRUCT) GameEventReconstruction stays a TypeScript type: it uses ReconstructedGameEvent, which stays a TypeScript type.
 export interface GameEventReconstruction {
   game_id: string;
   correlation_id: string;
@@ -150,7 +136,6 @@ export interface GameEventReconstruction {
   kernel_traces: GameEventKernelTraceProjection[];
 }
 
-// TODO(port:S-ALIAS) SqlBinding stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
 type SqlBinding = bigint | boolean | null | number | string | Uint8Array;
 const GameEventRow = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 type GameEventRow = typeof GameEventRow.Type
@@ -304,29 +289,22 @@ export function summarizeGameEventPayload(payload: JsonObject): JsonObject {
   return result;
 }
 
-function parsePayload(value: unknown): JsonObject {
-  if (typeof value !== "string" || value.trim() === "") {
-    throw new GameEventPayloadError();
-  }
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new GameEventPayloadError();
-    }
-    return parsed as JsonObject;
-  } catch (error) {
-    if (error instanceof GameEventPayloadError) throw error;
-    throw new GameEventPayloadError();
-  }
+function parsePayload(value: unknown): Result.Result<JsonObject, GameEventPayloadError> {
+  if (typeof value !== "string" || value.trim() === "") return payloadInvalid();
+  const parsed = Result.try({ try: (): unknown => JSON.parse(value), catch: () => null });
+  if (Result.isFailure(parsed)) return payloadInvalid();
+  const object = parsed.success;
+  if (!object || typeof object !== "object" || Array.isArray(object)) return payloadInvalid();
+  return Result.succeed(object as JsonObject);
 }
 
 function publicSubjectKind(value: unknown): GameEventSubjectKind {
   return String(value) as GameEventSubjectKind;
 }
 
-function rowToDto(row: GameEventRow): GameEventDto {
-  const payload = parsePayload(row.payload_json);
-  return {
+const rowToDto = (row: GameEventRow) => Result.gen(function* () {
+  const payload = yield* parsePayload(row.payload_json);
+  const dto: GameEventDto = {
     event_id: String(row.event_id),
     sequence: Number(row.sequence),
     event_type: String(row.event_type),
@@ -345,77 +323,83 @@ function rowToDto(row: GameEventRow): GameEventDto {
     occurred_at: String(row.occurred_at),
     payload_summary: summarizeGameEventPayload(payload),
   };
-}
+  return dto;
+});
 
-function validationError(message: string): never {
-  throw new GameEventQueryValidationError(message);
-}
+/** The DTOs of `rows` in order; the first invalid payload fails them all. */
+const rowsToDtos = (rows: readonly GameEventRow[]) => Result.gen(function* () {
+  const dtos: GameEventDto[] = [];
+  for (const row of rows) dtos.push(yield* rowToDto(row));
+  return dtos;
+});
 
-function assertSequence(name: string, value: number | undefined): void {
-  if (value === undefined) return;
+const validationError = (message: string) => Result.fail(new GameEventQueryValidationError({ message }));
+
+function assertSequence(name: string, value: number | undefined): Result.Result<void, GameEventQueryValidationError> {
+  if (value === undefined) return Result.void;
   if (!Number.isSafeInteger(value) || value < 0) {
-    validationError(`${name} must be a non-negative safe integer`);
+    return validationError(`${name} must be a non-negative safe integer`);
   }
+  return Result.void;
 }
 
-function validatedLimit(limit: number | undefined): number {
+function validatedLimit(limit: number | undefined): Result.Result<number, GameEventQueryValidationError> {
   const value = limit ?? DEFAULT_EVENT_QUERY_LIMIT;
   if (!Number.isSafeInteger(value) || value < 1 || value > MAX_EVENT_QUERY_LIMIT) {
-    validationError(`limit must be an integer between 1 and ${MAX_EVENT_QUERY_LIMIT}`);
+    return validationError(`limit must be an integer between 1 and ${MAX_EVENT_QUERY_LIMIT}`);
   }
-  return value;
+  return Result.succeed(value);
 }
 
 function subjectKindRegistered(value: string): value is GameEventSubjectKind {
   return GAME_EVENT_SUBJECT_KINDS.includes(value as GameEventSubjectKind);
 }
 
-function validateQuery(input: GameEventQueryInput): number {
-  if (!input.gameId.trim()) validationError("gameId must be a nonblank string");
+const validateQuery = (input: GameEventQueryInput) => Result.gen(function* () {
+  if (!input.gameId.trim()) return yield* validationError("gameId must be a nonblank string");
   if (input.correlationId !== undefined && !input.correlationId.trim()) {
-    validationError("correlationId must be a nonblank string");
+    return yield* validationError("correlationId must be a nonblank string");
   }
   if (input.eventTypePrefix !== undefined && !input.eventTypePrefix.trim()) {
-    validationError("eventTypePrefix must be a nonblank string");
+    return yield* validationError("eventTypePrefix must be a nonblank string");
   }
   if (input.subject) {
     if (!subjectKindRegistered(input.subject.kind)) {
-      validationError("subject kind must be a registered game event subject kind");
+      return yield* validationError("subject kind must be a registered game event subject kind");
     }
-    if (!input.subject.id.trim()) validationError("subject id must be a nonblank string");
+    if (!input.subject.id.trim()) return yield* validationError("subject id must be a nonblank string");
   }
-  assertSequence("fromSequence", input.fromSequence);
-  assertSequence("toSequence", input.toSequence);
-  assertSequence("afterSequence", input.afterSequence);
+  yield* assertSequence("fromSequence", input.fromSequence);
+  yield* assertSequence("toSequence", input.toSequence);
+  yield* assertSequence("afterSequence", input.afterSequence);
   if (
     input.fromSequence !== undefined &&
     input.toSequence !== undefined &&
     input.fromSequence > input.toSequence
   ) {
-    validationError("fromSequence must be less than or equal to toSequence");
+    return yield* validationError("fromSequence must be less than or equal to toSequence");
   }
-  return validatedLimit(input.limit);
-}
+  return yield* validatedLimit(input.limit);
+});
 
-function validateDescendingQuery(input: GameEventDescendingQueryInput): number {
-  if (!input.gameId.trim()) validationError("gameId must be a nonblank string");
+const validateDescendingQuery = (input: GameEventDescendingQueryInput) => Result.gen(function* () {
+  if (!input.gameId.trim()) return yield* validationError("gameId must be a nonblank string");
   if (input.correlationId !== undefined && !input.correlationId.trim()) {
-    validationError("correlationId must be a nonblank string");
+    return yield* validationError("correlationId must be a nonblank string");
   }
   if (input.eventTypePrefix !== undefined && !input.eventTypePrefix.trim()) {
-    validationError("eventTypePrefix must be a nonblank string");
+    return yield* validationError("eventTypePrefix must be a nonblank string");
   }
   if (input.subject) {
     if (!subjectKindRegistered(input.subject.kind)) {
-      validationError("subject kind must be a registered game event subject kind");
+      return yield* validationError("subject kind must be a registered game event subject kind");
     }
-    if (!input.subject.id.trim()) validationError("subject id must be a nonblank string");
+    if (!input.subject.id.trim()) return yield* validationError("subject id must be a nonblank string");
   }
-  assertSequence("beforeSequence", input.beforeSequence);
-  return validatedLimit(input.limit);
-}
+  yield* assertSequence("beforeSequence", input.beforeSequence);
+  return yield* validatedLimit(input.limit);
+});
 
-// TODO(port:S-STRUCT) FilteredRowsInput stays a TypeScript type: it intersects `GameEventQueryInput`, which is not a struct of this file.
 type FilteredRowsInput = GameEventQueryInput & { beforeSequence?: number };
 
 function subjectClause(
@@ -483,37 +467,48 @@ function filteredRows(
 }
 
 export function queryGameEvents(db: Database, input: GameEventQueryInput): GameEventQueryPage {
-  const limit = validateQuery(input);
-  const rows = filteredRows(db, input, "ASC", limit + 1);
-  const hasMore = rows.length > limit;
-  const events = rows.slice(0, limit).map(rowToDto);
-  return {
-    events,
-    has_more: hasMore,
-    next_after_sequence: hasMore && events.length > 0 ? events[events.length - 1]!.sequence : null,
-  };
+  return runSync(fromResultSync(() => Result.gen(function* () {
+    const limit = yield* validateQuery(input);
+    const rows = filteredRows(db, input, "ASC", limit + 1);
+    const hasMore = rows.length > limit;
+    const events = yield* rowsToDtos(rows.slice(0, limit));
+    const page: GameEventQueryPage = {
+      events,
+      has_more: hasMore,
+      next_after_sequence: hasMore ? events.at(-1)?.sequence ?? null : null,
+    };
+    return page;
+  })));
 }
 
 export function queryGameEventsDescending(
   db: Database,
   input: GameEventDescendingQueryInput,
 ): GameEventDescendingQueryPage {
-  const limit = validateDescendingQuery(input);
-  const rows = filteredRows(db, input, "DESC", limit + 1);
-  const hasMore = rows.length > limit;
-  const events = rows.slice(0, limit).reverse().map(rowToDto);
-  return {
-    events,
-    has_more: hasMore,
-    next_before_sequence: hasMore && events.length > 0 ? events[0]!.sequence : null,
-  };
+  return runSync(fromResultSync(() => Result.gen(function* () {
+    const limit = yield* validateDescendingQuery(input);
+    const rows = filteredRows(db, input, "DESC", limit + 1);
+    const hasMore = rows.length > limit;
+    const events = yield* rowsToDtos(rows.slice(0, limit).reverse());
+    const page: GameEventDescendingQueryPage = {
+      events,
+      has_more: hasMore,
+      next_before_sequence: hasMore ? events[0]?.sequence ?? null : null,
+    };
+    return page;
+  })));
 }
 
 export function listGameEventCorrelations(
   db: Database,
   gameId: string,
 ): GameEventCorrelationSummary[] {
-  if (!gameId.trim()) validationError("gameId must be a nonblank string");
+  return runSync(fromResultSync(() => gameId.trim()
+    ? Result.succeed(correlationSummaries(db, gameId))
+    : validationError("gameId must be a nonblank string")));
+}
+
+function correlationSummaries(db: Database, gameId: string): GameEventCorrelationSummary[] {
 
   const summaryRows = db.query(`
     SELECT
@@ -570,14 +565,16 @@ export function listGameEventCorrelations(
       first_sequence: Number(row.first_sequence),
       last_sequence: Number(row.last_sequence),
       latest_occurred_at: String(row.latest_occurred_at),
-      workflow: workflows.length === 1 ? workflows[0]! : null,
+      workflow: workflows.length === 1 ? workflows[0] ?? null : null,
     };
   });
 }
 
 export function recentGameEvents(db: Database, gameId: string, limit = 20): GameEventDto[] {
-  const validated = validatedLimit(limit);
-  return filteredRows(db, { gameId }, "DESC", validated).map(rowToDto);
+  return runSync(fromResultSync(() => Result.gen(function* () {
+    const validated = yield* validatedLimit(limit);
+    return yield* rowsToDtos(filteredRows(db, { gameId }, "DESC", validated));
+  })));
 }
 
 function reconstructedCause(row: GameEventRow): GameEventCauseEvent {
@@ -598,55 +595,55 @@ export function reconstructGameEvents(
   correlationId: string,
   options: GameEventReconstructionPageOptions = {},
 ): GameEventReconstruction {
-  if (!gameId.trim()) validationError("gameId must be a nonblank string");
-  if (!correlationId.trim()) validationError("correlationId must be a nonblank string");
-  assertSequence("afterSequence", options.afterSequence);
-  const limit = validatedLimit(options.limit);
-  const clauses = ["game_id = ?", "correlation_id = ?"];
-  const bindings: SqlBinding[] = [gameId, correlationId];
-  if (options.afterSequence !== undefined) {
-    clauses.push("sequence > ?");
-    bindings.push(options.afterSequence);
-  }
-  bindings.push(limit + 1);
-  const lifecycleRows = db.query(`
-    SELECT ${EVENT_COLUMNS}
-    FROM game_events
-    WHERE ${clauses.join(" AND ")}
-    ORDER BY sequence ASC
-    LIMIT ?
-  `).all(...bindings) as GameEventRow[];
-  const hasMore = lifecycleRows.length > limit;
-  const returnedRows = lifecycleRows.slice(0, limit);
+  return runSync(fromResultSync(() => Result.gen(function* () {
+    if (!gameId.trim()) return yield* validationError("gameId must be a nonblank string");
+    if (!correlationId.trim()) return yield* validationError("correlationId must be a nonblank string");
+    yield* assertSequence("afterSequence", options.afterSequence);
+    const limit = yield* validatedLimit(options.limit);
+    const clauses = ["game_id = ?", "correlation_id = ?"];
+    const bindings: SqlBinding[] = [gameId, correlationId];
+    if (options.afterSequence !== undefined) {
+      clauses.push("sequence > ?");
+      bindings.push(options.afterSequence);
+    }
+    bindings.push(limit + 1);
+    const lifecycleRows = db.query(`
+      SELECT ${EVENT_COLUMNS}
+      FROM game_events
+      WHERE ${clauses.join(" AND ")}
+      ORDER BY sequence ASC
+      LIMIT ?
+    `).all(...bindings) as GameEventRow[];
+    const hasMore = lifecycleRows.length > limit;
+    const returnedRows = lifecycleRows.slice(0, limit);
 
-  const causeIds = [...new Set(returnedRows.map((row) => String(row.causation_id)))];
-  const causeRows = causeIds.length === 0
-    ? []
-    : db.query(`
-        SELECT sequence, event_id, event_type, correlation_id, subject_kind, subject_id
-        FROM game_events
-        WHERE game_id = ? AND event_id IN (${causeIds.map(() => "?").join(", ")})
-      `).all(gameId, ...causeIds) as GameEventRow[];
-  const causesById = new Map(
-    causeRows.map((row) => [String(row.event_id), reconstructedCause(row)] as const),
-  );
-  const events = returnedRows.map((row): ReconstructedGameEvent => {
-    const event = rowToDto(row);
-    return {
+    const causeIds = [...new Set(returnedRows.map((row) => String(row.causation_id)))];
+    const causeRows = causeIds.length === 0
+      ? []
+      : db.query(`
+          SELECT sequence, event_id, event_type, correlation_id, subject_kind, subject_id
+          FROM game_events
+          WHERE game_id = ? AND event_id IN (${causeIds.map(() => "?").join(", ")})
+        `).all(gameId, ...causeIds) as GameEventRow[];
+    const causesById = new Map(
+      causeRows.map((row) => [String(row.event_id), reconstructedCause(row)] as const),
+    );
+    const events = (yield* rowsToDtos(returnedRows)).map((event): ReconstructedGameEvent => ({
       ...event,
       caused_by: causesById.get(event.causation_id) ?? {
         kind: "command",
         command_id: event.causation_id,
       },
-    };
-  });
+    }));
 
-  return {
-    game_id: gameId,
-    correlation_id: correlationId,
-    events,
-    has_more: hasMore,
-    next_after_sequence: hasMore && events.length > 0 ? events[events.length - 1]!.sequence : null,
-    kernel_traces: [],
-  };
+    const reconstruction: GameEventReconstruction = {
+      game_id: gameId,
+      correlation_id: correlationId,
+      events,
+      has_more: hasMore,
+      next_after_sequence: hasMore ? events.at(-1)?.sequence ?? null : null,
+      kernel_traces: [],
+    };
+    return reconstruction;
+  })));
 }

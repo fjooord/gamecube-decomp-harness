@@ -28,6 +28,13 @@ const BASE_CONTEXT = {
   spanId: newSpanId(),
 };
 
+/** The event at `index`; a missing one fails the test. */
+function eventAt<T>(events: readonly T[], index: number): T {
+  const event = events[index];
+  if (event === undefined) throw new Error(`No event at index ${index}`);
+  return event;
+}
+
 function workflowContext(workflowId: string) {
   return { ...BASE_CONTEXT, correlationId: workflowId };
 }
@@ -162,7 +169,7 @@ describe("game dispatch lease", () => {
     expect(events[1]?.causationId).toBe(events[0]?.eventId);
     expect(events.map((event) => event.traceId)).toEqual(["trace-run-1", "trace-run-1"]);
     expect(events[1]?.payload.state_revision).toBe(2);
-    expect(decision.state.caused_by_event_id).toBe(events[1]?.eventId);
+    expect(decision.state.caused_by_event_id).toBe(eventAt(events, 1).eventId);
   });
 
   test("uses durable workflow traces and the game trace for dormant PR dispatch", () => {
@@ -341,7 +348,7 @@ describe("game dispatch lease", () => {
     const release = releaseDispatchDetailed(store, {
       ...workflowContext("run-1"),
       actor: "guardian",
-      causationId: stopping.caused_by_event_id ?? undefined,
+      ...(stopping.caused_by_event_id === null ? {} : { causationId: stopping.caused_by_event_id }),
       leaseId: run.leaseId,
       handoffSnapshotId: "snapshot-1",
       commandId: "command-settle-run-1",
@@ -398,7 +405,7 @@ describe("game dispatch lease", () => {
       actor: "operator",
       commandId: "command-sync-1",
       correlationId: "sync-1",
-      causationId: events[5]?.eventId,
+      causationId: eventAt(events, 5).eventId,
       spanId: requestRoot,
       kind: "sync",
       workflowId: "sync-1",
@@ -464,7 +471,7 @@ describe("game dispatch lease", () => {
       "DELETE FROM dispatch_handoff_snapshots WHERE snapshot_id = ?",
     ).run("snapshot-1")).toThrow("dispatch handoff snapshots are immutable");
     expect(stopping.caused_by_event_id).toBe(events[3]!.eventId);
-    expect(handedOff.caused_by_event_id).toBe(events[5]?.eventId);
+    expect(handedOff.caused_by_event_id).toBe(eventAt(events, 5).eventId);
   });
 
   test("derives snapshot identities and hashes from complete canonical handoff content", () => {
