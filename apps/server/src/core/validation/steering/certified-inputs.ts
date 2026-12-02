@@ -2,7 +2,11 @@ import { readFile } from "node:fs/promises";
 import type { WorkspaceExec } from "@server/infrastructure/shell";
 import { unitVariants, type UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
 import type { WorkerSteeringResult } from "./steering-check.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+
+/** The sandbox generator query failed. */
+export class GeneratorQueryError extends Data.TaggedError("GeneratorQueryError")<{ readonly message: string }> {}
 
 /**
  * The compile inputs a certificate was measured on, and the landing check
@@ -76,7 +80,6 @@ export function certifiedInputsFromMwcc(mwcc: unknown, unit: string, game: UnitK
   };
 }
 
-// TODO(port:A-FN): certifiedInputsFromGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * What the gate's claim-base run compiled for the target unit; `unavailable`
  * with the reason otherwise. `resolveGenerated` binds every generated input
@@ -84,31 +87,38 @@ export function certifiedInputsFromMwcc(mwcc: unknown, unit: string, game: UnitK
  * (`sandboxGeneratedInputs`); without it they stay unbound (not fresh at
  * integration).
  */
-export async function certifiedInputsFromGate(
+export const certifiedInputsFromGateEffect = Effect.fn("certifiedInputsFromGate")(function* (
+  steering: WorkerSteeringResult | null | undefined,
+  unit: string,
+  game: UnitKeyGame,
+  resolveGenerated?: GeneratedInputResolver,
+): Effect.fn.Return<CertifiedInputs> {
+  const path = steeringMwccPath(steering?.artifactPath);
+  if (!path) return { kind: "unavailable", reason: "the steering gate left no artifact" };
+  const inputs: CertifiedInputs = yield* tryCatch(
+    fromPromise(() => readFile(path, "utf8")).pipe(Effect.flatMap((text) => fromSync(() => certifiedInputsFromMwcc(JSON.parse(text) as unknown, unit, game)))),
+    (error) => Effect.succeed<CertifiedInputs>({ kind: "unavailable", reason: `the gate's mwcc record is unreadable: ${error instanceof Error ? error.message : String(error)}` }),
+  );
+  if (inputs.kind !== "depfile" || !resolveGenerated) return inputs;
+  const generated = Object.keys(inputs.deps).filter(isGeneratedPath);
+  if (generated.length === 0) return inputs;
+  const resolved: Record<string, GeneratedInput> = yield* tryCatch(
+    fromPromise(() => resolveGenerated(generated)),
+    (error) => {
+      const reason = `generators could not be recorded: ${error instanceof Error ? error.message : String(error)}`;
+      return Effect.succeed(Object.fromEntries(generated.map((path): [string, GeneratedInput] => [path, { error: reason }])));
+    },
+  );
+  return { ...inputs, generated: Object.fromEntries(generated.map((path) => [path, resolved[path] ?? { error: "no generators recorded" }])) };
+});
+
+export function certifiedInputsFromGate(
   steering: WorkerSteeringResult | null | undefined,
   unit: string,
   game: UnitKeyGame,
   resolveGenerated?: GeneratedInputResolver,
 ): Promise<CertifiedInputs> {
-  const path = steeringMwccPath(steering?.artifactPath);
-  if (!path) return { kind: "unavailable", reason: "the steering gate left no artifact" };
-  let inputs: CertifiedInputs;
-  try {
-    inputs = certifiedInputsFromMwcc(JSON.parse(await readFile(path, "utf8")) as unknown, unit, game);
-  } catch (error) {
-    return { kind: "unavailable", reason: `the gate's mwcc record is unreadable: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  if (inputs.kind !== "depfile" || !resolveGenerated) return inputs;
-  const generated = Object.keys(inputs.deps).filter(isGeneratedPath);
-  if (generated.length === 0) return inputs;
-  let resolved: Record<string, GeneratedInput>;
-  try {
-    resolved = await resolveGenerated(generated);
-  } catch (error) {
-    const reason = `generators could not be recorded: ${error instanceof Error ? error.message : String(error)}`;
-    resolved = Object.fromEntries(generated.map((path) => [path, { error: reason }]));
-  }
-  return { ...inputs, generated: Object.fromEntries(generated.map((path) => [path, resolved[path] ?? { error: "no generators recorded" }])) };
+  return runPromise(certifiedInputsFromGateEffect(steering, unit, game, resolveGenerated));
 }
 
 function isGeneratedPath(path: string): boolean {
@@ -197,13 +207,12 @@ print(json.dumps({path: resolve(path) for path in sys.argv[1:]}))
 
 /** `GeneratedInputResolver` in the attempt's workspace (the checkout the gate's candidate compile ran in). */
 export function sandboxGeneratedInputs(workspaceExec: WorkspaceExec): GeneratedInputResolver {
-  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
-  return async (paths) => {
-    const result = await workspaceExec.exec(["python3", "-c", GENERATORS_PY, ...paths], { timeoutMs: 300_000 });
-    const parsed = result.exitCode === 0 ? JSON.parse(result.stdout) as Record<string, GeneratedInput> : null;
-    if (!parsed) throw new Error(`the generator query exited ${result.exitCode}: ${result.stderr.trim().slice(-300)}`);
+  return (paths) => runPromise(Effect.gen(function* () {
+    const result = yield* fromPromise(() => workspaceExec.exec(["python3", "-c", GENERATORS_PY, ...paths], { timeoutMs: 300_000 }));
+    const parsed = result.exitCode === 0 ? yield* fromSync(() => JSON.parse(result.stdout) as Record<string, GeneratedInput>) : null;
+    if (!parsed) return yield* new GeneratorQueryError({ message: `the generator query exited ${result.exitCode}: ${result.stderr.trim().slice(-300)}` });
     return parsed;
-  };
+  }));
 }
 
 export const CompileInputsFreshness = Schema.Struct({
@@ -244,11 +253,18 @@ proc.stdin.close(); proc.wait()
 print(json.dumps(out))
 `;
 
+function parseHashes(stdout: string): Record<string, string | null> {
+  try {
+    return JSON.parse(stdout) as Record<string, string | null>;
+  } catch {
+    return {};
+  }
+}
+
 function lines(stdout: string): string[] {
   return stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
-// TODO(port:A-FN): compileInputsFresh: it returns `stale(`the certified build's compile inputs a...`, which may be a Promise
 /**
  * Was the certified build's every compile input the integrated tree's?
  *
@@ -272,14 +288,22 @@ function lines(stdout: string): string[] {
  *
  * Every failed git query is not fresh. `changed` lists what differed.
  */
-export async function compileInputsFresh(params: {
+export interface CompileInputsFreshParams {
   inputs: unknown;
   claimBaseRev: string;
   preApplyRev: string;
   integratedRev: string;
   repoRoot: string;
   run: CommandRunner;
-}): Promise<CompileInputsFreshness> {
+}
+
+export function compileInputsFresh(params: CompileInputsFreshParams): Promise<CompileInputsFreshness> {
+  return runPromise(compileInputsFreshEffect(params));
+}
+
+export const compileInputsFreshEffect = Effect.fn("compileInputsFresh")(function* (
+  params: CompileInputsFreshParams,
+): Effect.fn.Return<CompileInputsFreshness, Rejected> {
   const stale = (reason: string, changed: string[] = [], checked = 0): CompileInputsFreshness => ({ fresh: false, checked, changed, reason });
   const record = asObject(params.inputs) as Partial<CertifiedInputs> & Record<string, unknown>;
   if (record.kind === "unavailable") return stale(`the certified build's compile inputs are unknown: ${String(record.reason ?? "unavailable")}`);
@@ -287,7 +311,7 @@ export async function compileInputsFresh(params: {
   if ([params.claimBaseRev, params.preApplyRev, params.integratedRev].some((rev) => !rev || rev.startsWith("-"))) {
     return stale("the landing has no usable claim base, pre-apply or integrated revision");
   }
-  const git = (args: string[]) => params.run(params.repoRoot, ["git", "-C", params.repoRoot, ...args]);
+  const git = (args: string[]) => fromPromise(() => params.run(params.repoRoot, ["git", "-C", params.repoRoot, ...args]));
 
   const tracked = new Map<string, { sha256?: string; blob?: string | null }>();
   // A restoration's generated inputs were regenerated from its (tracked) inputs; their unnamed headers are still guarded (4).
@@ -342,19 +366,14 @@ export async function compileInputsFresh(params: {
   const changed: string[] = [];
   const shaPaths = paths.filter((path) => tracked.get(path)!.sha256 !== undefined);
   if (shaPaths.length > 0) {
-    const hashed = await params.run(params.repoRoot, ["python3", "-c", HASH_AT_REV_PY, params.integratedRev, ...shaPaths]);
-    let hashes: Record<string, string | null>;
-    try {
-      hashes = hashed.exitCode === 0 ? JSON.parse(hashed.stdout) as Record<string, string | null> : {};
-    } catch {
-      hashes = {};
-    }
+    const hashed = yield* fromPromise(() => params.run(params.repoRoot, ["python3", "-c", HASH_AT_REV_PY, params.integratedRev, ...shaPaths]));
+    const hashes = hashed.exitCode === 0 ? parseHashes(hashed.stdout) : {};
     if (hashed.exitCode !== 0 || Object.keys(hashes).length !== shaPaths.length) return stale(`could not hash the compile inputs at ${params.integratedRev}`);
     for (const path of shaPaths) if (hashes[path] !== tracked.get(path)!.sha256) changed.push(path);
   }
   const blobPaths = paths.filter((path) => tracked.get(path)!.sha256 === undefined);
   if (blobPaths.length > 0) {
-    const tree = await git(["ls-tree", "-r", params.integratedRev, "--", ...blobPaths]);
+    const tree = yield* git(["ls-tree", "-r", params.integratedRev, "--", ...blobPaths]);
     if (tree.exitCode !== 0) return stale(`could not read the compile inputs at ${params.integratedRev}`);
     const blobs = new Map<string, string>();
     for (const line of lines(tree.stdout)) {
@@ -365,7 +384,7 @@ export async function compileInputsFresh(params: {
   }
 
   // 3 and 4: what others landed between the claim base and the pre-apply revision.
-  const since = await git(["diff", "--name-only", "--no-renames", params.claimBaseRev, params.preApplyRev]);
+  const since = yield* git(["diff", "--name-only", "--no-renames", params.claimBaseRev, params.preApplyRev]);
   if (since.exitCode !== 0) return stale(`could not list the changes between ${params.claimBaseRev} and ${params.preApplyRev}`, changed, paths.length);
   const basenames = new Set(paths.map((path) => path.slice(path.lastIndexOf("/") + 1)));
   for (const path of lines(since.stdout)) {
@@ -379,4 +398,4 @@ export async function compileInputsFresh(params: {
     return stale(`compile inputs changed between certification and the landing: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ` (+${changed.length - 5})` : ""}`, changed, paths.length);
   }
   return { fresh: true, checked: paths.length, changed: [], reason: null };
-}
+});

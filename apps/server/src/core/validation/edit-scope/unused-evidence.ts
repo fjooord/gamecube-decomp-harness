@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { Effect } from "effect";
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
 import type { SteeringUnusedCheck, WorkerSteeringResult } from "@server/core/validation/steering/steering-check.js";
 
 /**
@@ -14,7 +16,6 @@ import type { SteeringUnusedCheck, WorkerSteeringResult } from "@server/core/val
 /** Checkpoint metadata key holding the bound checks. */
 export const CHECKPOINT_UNUSED_CHECKS_KEY = "unused_checks";
 
-// TODO(port:S-STRUCT) BoundUnusedCheck stays a TypeScript type: it intersects `Omit<SteeringUnusedCheck, "base_rev" | "edits_hash" | "body_sha256" | "callers">`, which is not a struct of this file.
 /**
  * One `unused_checks` row with its binding. The steering parser keeps only the
  * fields it judges; the raw `decide` row also carries `callers` (the worsened,
@@ -40,14 +41,11 @@ function isCheckRow(value: unknown): value is Record<string, unknown> {
     && (value.status === "dead" || value.status === "inlined" || value.status === "inconclusive");
 }
 
-// TODO(port:A-FN): readJson: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function readJson(path: string): Promise<unknown> {
-  try {
-    return JSON.parse(await readFile(path, "utf8"));
-  } catch {
-    return undefined;
-  }
-}
+const readJson = (path: string): Effect.Effect<unknown> =>
+  fromPromise(() => readFile(path, "utf8")).pipe(
+    Effect.flatMap((text) => fromSync((): unknown => JSON.parse(text))),
+    Effect.orElseSucceed((): unknown => undefined),
+  );
 
 /** `<dir>/attempt-N.steering.json` → `<dir>/attempt-N.steering.<step>.json` (the gate's step files). */
 function stepPath(artifactPath: string, step: string): string {
@@ -72,29 +70,40 @@ export function bindUnusedChecks(
   }) as BoundUnusedCheck);
 }
 
-// TODO(port:A-FN): loadBoundUnusedChecks: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The steering run's bound `unused_checks`, for the checkpoint metadata. Null
  * when the gate did not run or produced no decision (nothing was certified).
  * Rows come from the raw `decide` output next to the gate artifact so every
  * binding field the checker emits survives; without it, the parsed decision.
  */
-export async function loadBoundUnusedChecks(
+export const loadBoundUnusedChecksEffect = (
   steering: WorkerSteeringResult | null | undefined,
   options: { baseRev: string | null | undefined },
-): Promise<BoundUnusedCheck[] | null> {
+): Effect.Effect<BoundUnusedCheck[] | null> => Effect.gen(function* () {
   if (!steering || steering.mode === "off" || !steering.decision) return null;
+  const decided = steering.decision;
   const baseRev = options.baseRev ?? null;
   let rawRows: Record<string, unknown>[] | null = null;
   let editsHash: string | null = null;
   if (steering.artifactPath) {
-    const decision = await readJson(stepPath(steering.artifactPath, "decision"));
+    const decision = yield* readJson(stepPath(steering.artifactPath, "decision"));
     if (isRecord(decision) && Array.isArray(decision.unused_checks)) rawRows = decision.unused_checks.filter(isRecord);
-    const edits = await readJson(stepPath(steering.artifactPath, "edits"));
+    const edits = yield* readJson(stepPath(steering.artifactPath, "edits"));
     if (isRecord(edits) && typeof edits.edits_hash === "string") editsHash = edits.edits_hash;
   }
-  const rows = rawRows ?? (steering.decision.unused_checks ?? []).map((check) => ({ ...check }) as Record<string, unknown>);
+  const rows = rawRows ?? (decided.unused_checks ?? []).map((check) => ({ ...check }) as Record<string, unknown>);
   return bindUnusedChecks(rows, { baseRev, editsHash });
+});
+
+/**
+ * The steering run's bound `unused_checks`, for the checkpoint metadata. Null
+ * when the gate did not run or produced no decision (nothing was certified).
+ */
+export function loadBoundUnusedChecks(
+  steering: WorkerSteeringResult | null | undefined,
+  options: { baseRev: string | null | undefined },
+): Promise<BoundUnusedCheck[] | null> {
+  return runPromise(loadBoundUnusedChecksEffect(steering, options));
 }
 
 /** The bound checks a checkpoint's metadata carries, or null when it carries none. */
@@ -165,7 +174,6 @@ export function unitInputsSha256(files: ReadonlyArray<{ path: string; text: stri
   return hash.digest("hex");
 }
 
-// TODO(port:S-STRUCT) UnusedCheckFreshness stays a TypeScript type: it uses BoundUnusedCheck, which stays a TypeScript type.
 export interface UnusedCheckFreshness {
   /** Checks whose unit inputs are byte-identical at the checked texts (or that carry no content binding). */
   fresh: BoundUnusedCheck[];
@@ -173,18 +181,18 @@ export interface UnusedCheckFreshness {
   stale: Array<{ check: BoundUnusedCheck; reason: string }>;
 }
 
-// TODO(port:A-FN): partitionUnusedChecksByContent: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Splits certificates by their unit-content binding against the texts being
  * checked (post-apply texts over HEAD at integration, the PR head at
  * publication). `readText(path)` returns the file's text there, or null when
  * it does not exist. Rows without `unit_inputs_sha256` are passed through
- * (the checker applies its base-rev rule to them).
+ * (the checker applies its base-rev rule to them). A `readText` that rejects
+ * fails with Rejected.
  */
-export async function partitionUnusedChecksByContent(
+export const partitionUnusedChecksByContentEffect = <E = never>(
   checks: readonly BoundUnusedCheck[],
-  readText: (path: string) => string | null | Promise<string | null>,
-): Promise<UnusedCheckFreshness> {
+  readText: (path: string) => Effect.Effect<string | null, E>,
+): Effect.Effect<UnusedCheckFreshness, E> => Effect.gen(function* () {
   const fresh: BoundUnusedCheck[] = [];
   const stale: UnusedCheckFreshness["stale"] = [];
   for (const check of checks) {
@@ -198,12 +206,23 @@ export async function partitionUnusedChecksByContent(
       stale.push({ check, reason: `stale certificate for ${check.function}: no unit_inputs recorded; re-certify` });
       continue;
     }
-    // TODO(port:A-CALLBACK): map callback: it sits inside a ported function, and a runner must not run inside an Effect
-    const files = await Promise.all(inputs.map(async (path) => ({ path, text: await readText(path) })));
+    const files = yield* Effect.forEach(inputs, (path) => readText(path).pipe(Effect.map((text) => ({ path, text }))), { concurrency: "unbounded" });
     if (unitInputsSha256(files) === expected) fresh.push(check);
     else stale.push({ check, reason: `stale certificate for ${check.function} (unit inputs changed: ${inputs.join(", ")}); re-certify` });
   }
   return { fresh, stale };
+});
+
+/**
+ * Splits certificates by their unit-content binding against the texts being
+ * checked. `readText(path)` returns the file's text there, or null when it
+ * does not exist.
+ */
+export function partitionUnusedChecksByContent(
+  checks: readonly BoundUnusedCheck[],
+  readText: (path: string) => string | null | Promise<string | null>,
+): Promise<UnusedCheckFreshness> {
+  return runPromise(partitionUnusedChecksByContentEffect<Rejected>(checks, (path) => fromPromise(() => readText(path))));
 }
 
 /** The repair text for a target whose UNUSED certificate went stale. */

@@ -1,5 +1,6 @@
 import type { CommandResult } from "@server/infrastructure/shell/run-command.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run";
 
 // The build-sandbox check that a steering `apply` (rollback) leaves every
 // affected unit compiling. Dependency-free: the bundled build-task worker runs
@@ -45,16 +46,20 @@ function tail(text: string): string {
   return trimmed.length > APPLY_COMPILE_OUTPUT_CHARS ? `…${trimmed.slice(-APPLY_COMPILE_OUTPUT_CHARS)}` : trimmed;
 }
 
-// TODO(port:A-FN): verifyApplyCompiles: it returns `refused({ error: `cannot list the files the a...`, which may be a Promise
 /**
  * Compiles every unit whose source, or an included header, the apply changed
  * (`git diff` against `sourceTree`, the tree the sandbox started from), with
  * `ninja -k 0` and then one object at a time to name each failing unit.
  */
-export async function verifyApplyCompiles(run: Run, sourceTree: string, verify: SteeringApplyVerify, timeoutMs = 30 * 60_000): Promise<SteeringApplyCompile> {
+export const verifyApplyCompilesEffect = Effect.fn("verifyApplyCompiles")(function* (
+  run: Run,
+  sourceTree: string,
+  verify: SteeringApplyVerify,
+  timeoutMs = 30 * 60_000,
+): Effect.fn.Return<SteeringApplyCompile, Rejected> {
   const refused = (fields: Partial<SteeringApplyCompile>): SteeringApplyCompile => ({ ok: false, changed: [], objects: [], failures: [], unowned: [], ...fields });
-  const staged = await run(["git", "add", "-A"]);
-  const diff = staged.exitCode === 0 ? await run(["git", "diff", "--cached", "--name-only", "--no-renames", sourceTree, "--"]) : staged;
+  const staged = yield* fromPromise(() => run(["git", "add", "-A"]));
+  const diff = staged.exitCode === 0 ? yield* fromPromise(() => run(["git", "diff", "--cached", "--name-only", "--no-renames", sourceTree, "--"])) : staged;
   if (diff.exitCode !== 0) return refused({ error: `cannot list the files the apply changed: ${tail(diff.stderr || diff.stdout)}` });
   const changed = diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean).sort();
   const units = new Map<string, string>();
@@ -70,16 +75,20 @@ export async function verifyApplyCompiles(run: Run, sourceTree: string, verify: 
   const objects = [...units.keys()].sort();
   if (unowned.length > 0) return refused({ changed, objects, unowned });
   if (objects.length === 0) return { ok: true, changed, objects, failures: [], unowned: [] };
-  const all = await run(["ninja", "-k", "0", ...objects], { timeoutMs });
+  const all = yield* fromPromise(() => run(["ninja", "-k", "0", ...objects], { timeoutMs }));
   if (all.exitCode === 0) return { ok: true, changed, objects, failures: [], unowned: [] };
   const failures: SteeringApplyCompileFailure[] = [];
   for (const object of objects) {
-    const one = await run(["ninja", object], { timeoutMs });
-    if (one.exitCode !== 0) failures.push({ unit: units.get(object)!, object, output: tail(`${one.stdout}\n${one.stderr}`) });
+    const one = yield* fromPromise(() => run(["ninja", object], { timeoutMs }));
+    if (one.exitCode !== 0) failures.push({ unit: units.get(object) ?? object, object, output: tail(`${one.stdout}\n${one.stderr}`) });
   }
   // The batch failed but no single object did: still refused, with the batch output.
   if (failures.length === 0) failures.push({ unit: "(batch)", object: objects.join(" "), output: tail(`${all.stdout}\n${all.stderr}`) });
   return refused({ changed, objects, failures });
+});
+
+export function verifyApplyCompiles(run: Run, sourceTree: string, verify: SteeringApplyVerify, timeoutMs = 30 * 60_000): Promise<SteeringApplyCompile> {
+  return runPromise(verifyApplyCompilesEffect(run, sourceTree, verify, timeoutMs));
 }
 
 /** One line naming the refusal, for stderr and problems. */

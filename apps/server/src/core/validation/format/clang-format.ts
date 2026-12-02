@@ -7,7 +7,8 @@
  */
 import type { CommandResult } from "@server/infrastructure/shell/run-command.js";
 import type { GameFormattingConfig } from "@server/core/game-registry/build-layout.js";
-import { Schema } from "effect"
+import { Effect, Exit, Schema } from "effect"
+import { fromPromise, reason, runPromise } from "@server/core/shared/run";
 
 export type { GameFormattingConfig };
 
@@ -118,78 +119,95 @@ function failureText(result: CommandResult): string {
   return (result.stderr.trim() || result.stdout.trim() || `exit code ${result.exitCode}`).slice(0, 2000);
 }
 
-// TODO(port:A-FN): readVersion: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function readVersion(exec: FormatCommandRunner, timeoutMs: number): Promise<{ version: string | null; error: string | null }> {
-  let result: CommandResult;
-  try {
-    result = await exec(["clang-format", "--version"], { timeoutMs });
-  } catch (error) {
-    return { version: null, error: `clang-format --version failed: ${error instanceof Error ? error.message : String(error)}` };
-  }
+/** Runs one sandbox command; a runner that rejects comes back as the reason's message, as a catch clause read it. */
+const attempt = (exec: FormatCommandRunner, command: string[], timeoutMs: number) =>
+  Effect.exit(fromPromise(() => exec(command, { timeoutMs }))).pipe(
+    Effect.map((exit): { result: CommandResult; error: null } | { result: null; error: string } => {
+      if (Exit.isSuccess(exit)) return { result: exit.value, error: null };
+      const cause = reason(exit.cause);
+      return { result: null, error: cause instanceof Error ? cause.message : String(cause) };
+    }),
+  );
+
+const readVersion = (exec: FormatCommandRunner, timeoutMs: number) => Effect.gen(function* () {
+  const ran = yield* attempt(exec, ["clang-format", "--version"], timeoutMs);
+  if (ran.result === null) return { version: null, error: `clang-format --version failed: ${ran.error}` };
+  const result = ran.result;
   if (result.exitCode !== 0) return { version: null, error: `clang-format --version exited ${result.exitCode}: ${failureText(result)}` };
   const version = parseClangFormatVersion(result.stdout);
   return version ? { version, error: null } : { version: null, error: `unrecognized clang-format --version output: ${result.stdout.trim().slice(0, 200)}` };
+});
+
+export interface ClangFormatParams {
+  files: string[];
+  exec: FormatCommandRunner;
+  timeoutMs?: number;
 }
 
-// TODO(port:A-FN): runClangFormatCheck: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Dry-run check from the checkout root. Violations come back parsed; any
  * non-zero exit without parseable violations is a tool failure.
  */
-export async function runClangFormatCheck(params: {
-  files: string[];
-  exec: FormatCommandRunner;
-  timeoutMs?: number;
-}): Promise<ClangFormatCheckResult> {
+export const runClangFormatCheckEffect = (params: ClangFormatParams) => Effect.gen(function* () {
   const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const files = formattableSourcePaths(params.files);
-  const tool = await readVersion(params.exec, timeoutMs);
-  if (tool.error) return { status: "tool_unavailable", version: tool.version, files, violations: [], toolError: tool.error };
+  const tool = yield* readVersion(params.exec, timeoutMs);
+  const unavailable = (violations: ClangFormatViolation[], toolError: string): ClangFormatCheckResult =>
+    ({ status: "tool_unavailable", version: tool.version, files, violations, toolError });
+  if (tool.error) return unavailable([], tool.error);
   const violations: ClangFormatViolation[] = [];
   for (const batch of chunk(files, FILES_PER_INVOCATION)) {
-    let result: CommandResult;
-    try {
-      result = await params.exec(["clang-format", ...CLANG_FORMAT_CHECK_ARGS, "--", ...batch], { timeoutMs });
-    } catch (error) {
-      return { status: "tool_unavailable", version: tool.version, files, violations, toolError: error instanceof Error ? error.message : String(error) };
-    }
+    const ran = yield* attempt(params.exec, ["clang-format", ...CLANG_FORMAT_CHECK_ARGS, "--", ...batch], timeoutMs);
+    if (ran.result === null) return unavailable(violations, ran.error);
+    const result = ran.result;
     const parsed = parseClangFormatViolations(`${result.stderr}\n${result.stdout}`);
     if (result.exitCode !== 0 && parsed.length === 0) {
-      return { status: "tool_unavailable", version: tool.version, files, violations, toolError: `clang-format exited ${result.exitCode}: ${failureText(result)}` };
+      return unavailable(violations, `clang-format exited ${result.exitCode}: ${failureText(result)}`);
     }
     violations.push(...parsed);
   }
-  return { status: violations.length > 0 ? "violations" : "clean", version: tool.version, files, violations, toolError: null };
+  const checked: ClangFormatCheckResult = { status: violations.length > 0 ? "violations" : "clean", version: tool.version, files, violations, toolError: null };
+  return checked;
+});
+
+/**
+ * Dry-run check from the checkout root. Violations come back parsed; any
+ * non-zero exit without parseable violations is a tool failure.
+ */
+export function runClangFormatCheck(params: ClangFormatParams): Promise<ClangFormatCheckResult> {
+  return runPromise(runClangFormatCheckEffect(params));
 }
 
-// TODO(port:A-FN): runClangFormatApply: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** In-place format from the checkout root; the resulting change is returned as a unified diff for the host to apply. */
-export async function runClangFormatApply(params: {
-  files: string[];
-  exec: FormatCommandRunner;
-  timeoutMs?: number;
-}): Promise<ClangFormatApplyResult> {
+export const runClangFormatApplyEffect = (params: ClangFormatParams) => Effect.gen(function* () {
   const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const files = formattableSourcePaths(params.files);
-  const tool = await readVersion(params.exec, timeoutMs);
-  if (tool.error) return { status: "tool_unavailable", version: tool.version, files, changedFiles: [], diff: "", toolError: tool.error };
+  const tool = yield* readVersion(params.exec, timeoutMs);
+  const unavailable = (toolError: string): ClangFormatApplyResult =>
+    ({ status: "tool_unavailable", version: tool.version, files, changedFiles: [], diff: "", toolError });
+  if (tool.error) return unavailable(tool.error);
   for (const batch of chunk(files, FILES_PER_INVOCATION)) {
-    let result: CommandResult;
-    try {
-      result = await params.exec(["clang-format", ...CLANG_FORMAT_APPLY_ARGS, "--", ...batch], { timeoutMs });
-    } catch (error) {
-      return { status: "tool_unavailable", version: tool.version, files, changedFiles: [], diff: "", toolError: error instanceof Error ? error.message : String(error) };
-    }
-    if (result.exitCode !== 0) {
-      return { status: "tool_unavailable", version: tool.version, files, changedFiles: [], diff: "", toolError: `clang-format -i exited ${result.exitCode}: ${failureText(result)}` };
+    const ran = yield* attempt(params.exec, ["clang-format", ...CLANG_FORMAT_APPLY_ARGS, "--", ...batch], timeoutMs);
+    if (ran.result === null) return unavailable(ran.error);
+    if (ran.result.exitCode !== 0) {
+      return unavailable(`clang-format -i exited ${ran.result.exitCode}: ${failureText(ran.result)}`);
     }
   }
-  if (files.length === 0) return { status: "unchanged", version: tool.version, files, changedFiles: [], diff: "", toolError: null };
-  const names = await params.exec(["git", "diff", "--name-only", "--", ...files], { timeoutMs });
-  const diff = await params.exec(["git", "diff", "--no-ext-diff", "--", ...files], { timeoutMs });
+  if (files.length === 0) {
+    const unchanged: ClangFormatApplyResult = { status: "unchanged", version: tool.version, files, changedFiles: [], diff: "", toolError: null };
+    return unchanged;
+  }
+  const names = yield* fromPromise(() => params.exec(["git", "diff", "--name-only", "--", ...files], { timeoutMs }));
+  const diff = yield* fromPromise(() => params.exec(["git", "diff", "--no-ext-diff", "--", ...files], { timeoutMs }));
   if (names.exitCode !== 0 || diff.exitCode !== 0) {
-    return { status: "tool_unavailable", version: tool.version, files, changedFiles: [], diff: "", toolError: `git diff after clang-format failed: ${failureText(names.exitCode !== 0 ? names : diff)}` };
+    return unavailable(`git diff after clang-format failed: ${failureText(names.exitCode !== 0 ? names : diff)}`);
   }
   const changedFiles = formattableSourcePaths(names.stdout.split(/\r?\n/));
-  return { status: changedFiles.length > 0 ? "changed" : "unchanged", version: tool.version, files, changedFiles, diff: diff.stdout, toolError: null };
+  const applied: ClangFormatApplyResult = { status: changedFiles.length > 0 ? "changed" : "unchanged", version: tool.version, files, changedFiles, diff: diff.stdout, toolError: null };
+  return applied;
+});
+
+/** In-place format from the checkout root; the resulting change is returned as a unified diff for the host to apply. */
+export function runClangFormatApply(params: ClangFormatParams): Promise<ClangFormatApplyResult> {
+  return runPromise(runClangFormatApplyEffect(params));
 }

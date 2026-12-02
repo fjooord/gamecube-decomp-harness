@@ -59,7 +59,6 @@ export const QaRepairAttempt = Schema.Struct({
 })
 export type QaRepairAttempt = typeof QaRepairAttempt.Type
 
-// TODO(port:S-STRUCT) QaRepairQueueItem stays a TypeScript type: it uses `typeof QA_REPAIR_QUEUE_ITEM_SCHEMA_VERSION`, which has no exact Schema.
 export interface QaRepairQueueItem {
   /** v1 remains readable for previously written queue artifacts; new items are always v2. */
   schema_version: "qa_repair_queue_item_v1" | typeof QA_REPAIR_QUEUE_ITEM_SCHEMA_VERSION;
@@ -87,13 +86,11 @@ export interface QaRepairQueueItem {
   required_cross_file_paths?: string[];
 }
 
-// TODO(port:S-STRUCT) QaRepairIgnoredFinding stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface QaRepairIgnoredFinding {
   finding: QaScanFinding;
   reason: string;
 }
 
-// TODO(port:S-STRUCT) QaRepairQueue stays a TypeScript type: it uses `typeof QA_REPAIR_QUEUE_SCHEMA_VERSION`, which has no exact Schema.
 export interface QaRepairQueue {
   schema_version: typeof QA_REPAIR_QUEUE_SCHEMA_VERSION;
   run_id: string;
@@ -113,7 +110,6 @@ export interface QaRepairQueue {
   };
 }
 
-// TODO(port:S-STRUCT) QaRepairSummary stays a TypeScript type: it uses `typeof QA_REPAIR_SUMMARY_SCHEMA_VERSION`, which has no exact Schema.
 export interface QaRepairSummary {
   schema_version: typeof QA_REPAIR_SUMMARY_SCHEMA_VERSION;
   run_id: string;
@@ -141,7 +137,6 @@ export interface QaRepairSummary {
   recommendation: "clean" | "repair_required" | "blocked";
 }
 
-// TODO(port:S-STRUCT) QaRepairShipStatus stays a TypeScript type: it uses `typeof QA_REPAIR_SHIP_STATUS_SCHEMA_VERSION`, which has no exact Schema.
 export interface QaRepairShipStatus {
   schema_version: typeof QA_REPAIR_SHIP_STATUS_SCHEMA_VERSION;
   status: "qa_repair_clean" | "qa_repair_pending" | "qa_repair_blocked";
@@ -159,7 +154,6 @@ export interface QaRepairShipStatus {
   };
 }
 
-// TODO(port:S-STRUCT) BuildQaRepairQueueOptions stays a TypeScript type: it uses the imported type QaScanResult.
 export interface BuildQaRepairQueueOptions {
   runId: string;
   repoRoot: string;
@@ -175,7 +169,6 @@ export interface BuildQaRepairQueueOptions {
   dryRun?: boolean;
 }
 
-// TODO(port:S-STRUCT) QaRepairValidationInput stays a TypeScript type: it uses QaRepairQueueItem, which stays a TypeScript type.
 export interface QaRepairValidationInput {
   item: QaRepairQueueItem;
   postScan: QaScanResult | null;
@@ -191,7 +184,6 @@ export interface QaRepairValidationInput {
   validationArtifacts?: Record<string, string | null | undefined>;
 }
 
-// TODO(port:S-STRUCT) QaRepairValidationResult stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface QaRepairValidationResult {
   itemId: string;
   sourcePath: string;
@@ -266,7 +258,7 @@ function proofFromCheckpointItem(raw: unknown, includeImprovementCandidates: boo
   };
 }
 
-export function candidateProofsFromCheckpoint(checkpoint: unknown, options: { includeImprovementCandidates?: boolean } = {}): QaRepairProof[] {
+export function candidateProofsFromCheckpoint(checkpoint: unknown, options: { includeImprovementCandidates?: boolean | undefined } = {}): QaRepairProof[] {
   const payload = asObject(checkpoint);
   const includeImprovementCandidates = options.includeImprovementCandidates !== false;
   const proofs: QaRepairProof[] = [];

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { resolveRegisteredTool } from "@server/core/tools/resolver";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import type { WorkspaceExec, WorkspaceExecOptions } from "@server/infrastructure/shell";
 import {
   QA_LINT_PLACEMENT_ENV,
@@ -32,18 +33,18 @@ type ExecResult = { exitCode: number; stdout: string; stderr: string };
 /** A worker sandbox reached only through exec: stamp probe, python3 chunk uploads with sha256 read-back, and the scanner. */
 function fakeSandbox(options: { ready: boolean; scan?: (command: string[], env: Record<string, string>) => ExecResult }) {
   const files = new Map<string, Buffer>();
-  const calls: Array<{ command: string[]; options?: WorkspaceExecOptions }> = [];
+  const calls: Array<{ command: string[]; options?: WorkspaceExecOptions | undefined }> = [];
   const exec: WorkspaceExec["exec"] = async (command, execOptions) => {
     calls.push({ command, options: execOptions });
     if (command[0] === "test") return { exitCode: options.ready ? 0 : 1, stdout: "", stderr: "" };
     if (command[0] === "python3" && command[1] === "-c" && command.length === 6) {
-      const [, , , path, mode, chunk] = command;
+      const [, , , path = "", mode, chunk = ""] = command;
       const previous = mode === "ab" ? files.get(path) ?? Buffer.alloc(0) : Buffer.alloc(0);
       files.set(path, Buffer.concat([previous, Buffer.from(chunk, "base64")]));
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     if (command[0] === "python3" && command[1] === "-c" && command.length === 4) {
-      return { exitCode: 0, stdout: `${createHash("sha256").update(files.get(command[3]) ?? Buffer.alloc(0)).digest("hex")}\n`, stderr: "" };
+      return { exitCode: 0, stdout: `${createHash("sha256").update(files.get(command[3] ?? "") ?? Buffer.alloc(0)).digest("hex")}\n`, stderr: "" };
     }
     if (command[0] === "python3" && command[1]?.endsWith("scan_diff.py") && options.scan) {
       return options.scan(command, (execOptions?.env ?? {}) as Record<string, string>);
@@ -61,7 +62,7 @@ async function hostPatch(): Promise<string> {
 }
 
 function scanOptions(diffFile: string, gameId: string | null = "sms"): RunQaScanDiffOptions {
-  return { repoRoot: hostRepoRoot, orchestratorRoot, game: gameId ? { gameId } : undefined, diffFile, surface: "worker" };
+  return { repoRoot: hostRepoRoot, orchestratorRoot, ...(gameId ? { game: { gameId } } : {}), diffFile, surface: "worker" };
 }
 
 function recordingBuildRunner() {
@@ -94,10 +95,11 @@ describe("sandboxQaScanPlan", () => {
 });
 
 describe("runWorkerQaScan placement", () => {
-  const savedPlacement = process.env[QA_LINT_PLACEMENT_ENV];
+  /** Restores the env variables a test set; each set is undone in reverse order after the test. */
+  const restores: (() => void)[] = [];
+  const setEnv = (name: string, value: string | undefined) => restores.push(applyProcessEnvPatch({ [name]: value }));
   afterEach(() => {
-    if (savedPlacement === undefined) delete process.env[QA_LINT_PLACEMENT_ENV];
-    else process.env[QA_LINT_PLACEMENT_ENV] = savedPlacement;
+    for (let restore = restores.pop(); restore !== undefined; restore = restores.pop()) restore();
   });
 
   test("placement defaults to sandbox (auto is its alias) and rejects unknown values", () => {
@@ -116,7 +118,7 @@ describe("runWorkerQaScan placement", () => {
     const invocation = await runWorkerQaScan({ exec: sandbox.workspaceExec, options: scanOptions(diffFile), sandboxRepoRoot, sandboxDiffPath, buildRunner: build.runner });
 
     expect(build.seen).toHaveLength(0);
-    expect(sandbox.calls[0].command).toEqual(["test", "-f", SANDBOX_QA_STAMP_PATH, "-a", "-f", "/opt/toolpacks/gamecube-decomp/.ready", "-a", "-f", sandboxScript]);
+    expect(sandbox.calls[0]?.command).toEqual(["test", "-f", SANDBOX_QA_STAMP_PATH, "-a", "-f", "/opt/toolpacks/gamecube-decomp/.ready", "-a", "-f", sandboxScript]);
     expect(sandbox.files.get(sandboxDiffPath)?.toString("utf8")).toContain("+extern int x;");
     expect(invocation.command).toEqual(["python3", sandboxScript, "--repo", sandboxRepoRoot, "--json", "--gate", "--diff-file", sandboxDiffPath, "--surface", "worker"]);
     expect(invocation.executionSurface).toBe("worker_sandbox");
@@ -154,7 +156,7 @@ describe("runWorkerQaScan placement", () => {
     const diffFile = await hostPatch();
     const sandbox = fakeSandbox({ ready: false });
     const build = recordingBuildRunner();
-    delete process.env[QA_LINT_PLACEMENT_ENV];
+    setEnv(QA_LINT_PLACEMENT_ENV, undefined);
     const invocation = await runWorkerQaScan({ exec: sandbox.workspaceExec, options: scanOptions(diffFile), sandboxRepoRoot, sandboxDiffPath, buildRunner: build.runner });
     expect(build.seen).toHaveLength(0);
     expect(invocation.executionSurface).toBe("worker_sandbox");
@@ -166,7 +168,7 @@ describe("runWorkerQaScan placement", () => {
     const diffFile = await hostPatch();
     const sandbox = fakeSandbox({ ready: false });
     const build = recordingBuildRunner();
-    process.env[QA_LINT_PLACEMENT_ENV] = "sandbox";
+    setEnv(QA_LINT_PLACEMENT_ENV, "sandbox");
     const invocation = await runWorkerQaScan({ exec: sandbox.workspaceExec, options: scanOptions(diffFile), sandboxRepoRoot, sandboxDiffPath, buildRunner: build.runner });
     expect(build.seen).toHaveLength(0);
     expect(invocation.executionSurface).toBe("worker_sandbox");

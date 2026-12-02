@@ -4,7 +4,7 @@ import { basename, isAbsolute, resolve, sep } from "node:path";
 import { booleanArg, stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { gameBuildLayout, type GameBuildValidation } from "@server/core/game-registry/build-layout.js";
 import { packageRoot } from "@server/core/knowledge";
-import { openState } from "@server/core/harness-runtime/run-state";
+import { openStateEffect } from "@server/core/orchestrator-state";
 import type { StateStore } from "@server/core/orchestrator-state";
 import { clearStackOnlyFunction } from "@server/core/harness-runtime/run-state/stack-only-functions.js";
 import {
@@ -33,6 +33,7 @@ import {
   hostSteeringRunner,
   parseSteeringDecision,
   probeHostSteeringClang,
+  probeHostSteeringClangEffect,
   steeringCertificateContext,
   steeringCertificateProblems,
   steeringViolationProblem,
@@ -48,13 +49,20 @@ import {
   type SteeringSandboxProbe,
   type SteeringViolation,
 } from "@server/core/validation/steering/steering-check.js";
-import { runCommand, type CommandResult } from "@server/infrastructure/shell";
+import { type CommandResult } from "@server/infrastructure/shell";
+import { runCommandEffect } from "@server/infrastructure/shell/run-command.js";
 import { applyCompileSummary } from "@server/core/validation/steering/apply-verify.js";
-import { executeBuildTask, REMOTE_STEERING_INPUTS } from "@server/core/validation/build/execution.js";
-import type { SteeringGateMode } from "@server/core/game-registry/resolver.js";
-import { runShardedSteeringBackfill } from "./steering-gate-sharded.js";
+import { executeBuildTaskEffect, REMOTE_STEERING_INPUTS, type BuildTask, type executeBuildTask } from "@server/core/validation/build/execution.js";
+import type { ResolvedGameValidation, SteeringGateMode } from "@server/core/game-registry/resolver.js";
+import { runShardedSteeringBackfillEffect } from "./steering-gate-sharded.js";
 import { heldGroupIds, steeringGroupIds, unverifiedCertificateView } from "./steering-unverified.js";
-import { Schema } from "effect"
+import { Config, Console, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, runSync, tryCatch } from "@server/core/shared/run";
+
+/** The steering backfill refused to run, or one of its steps failed. */
+export class SteeringGateError extends Data.TaggedError("SteeringGateError")<{ readonly message: string }> {}
+
+const gateFailed = (message: string) => new SteeringGateError({ message });
 
 /**
  * Backfill for steering-gated games (plan 3.6). Runs `steering_check.py
@@ -172,27 +180,47 @@ export interface SteeringGitOps {
 
 export const STEERING_SOURCE_ROOTS = ["src", "include", "libs"] as const;
 
+const gitChangedPathsEffect = Effect.fn("gitChangedPaths")(function* (repoRoot: string): Effect.fn.Return<string[], SteeringGateError | Rejected> {
+  const result = yield* fromSync(() => Bun.spawnSync(
+    ["git", "-C", repoRoot, "status", "--porcelain", "--untracked-files=all", "--", ...STEERING_SOURCE_ROOTS],
+    { stdout: "pipe", stderr: "pipe" },
+  ));
+  if (result.exitCode !== 0) return yield* gateFailed(`git status failed in ${repoRoot}: ${result.stderr.toString().trim()}`);
+  return result.stdout.toString().split("\n").filter(Boolean)
+    .map((line) => line.slice(3).replace(/^"|"$/g, ""))
+    .map((path) => (path.includes(" -> ") ? path.split(" -> ").at(-1) ?? path : path))
+    .sort();
+});
+
+const gitChangedSinceBaseEffect = Effect.fn("gitChangedSinceBase")(function* (
+  repoRoot: string,
+  baseRev: string,
+): Effect.fn.Return<string[], SteeringGateError | Rejected> {
+  const result = yield* fromSync(() => Bun.spawnSync(
+    ["git", "-C", repoRoot, "diff", "--name-only", "--no-renames", baseRev, "HEAD", "--", ...STEERING_SOURCE_ROOTS],
+    { stdout: "pipe", stderr: "pipe" },
+  ));
+  if (result.exitCode !== 0) return yield* gateFailed(`git diff failed in ${repoRoot}: ${result.stderr.toString().trim()}`);
+  return result.stdout.toString().split("\n").filter(Boolean).sort();
+});
+
 export const gitSteeringOps: Required<SteeringGitOps> = {
-  changedPaths(repoRoot) {
-    const result = Bun.spawnSync(
-      ["git", "-C", repoRoot, "status", "--porcelain", "--untracked-files=all", "--", ...STEERING_SOURCE_ROOTS],
-      { stdout: "pipe", stderr: "pipe" },
-    );
-    if (result.exitCode !== 0) throw new Error(`git status failed in ${repoRoot}: ${result.stderr.toString().trim()}`);
-    return result.stdout.toString().split("\n").filter(Boolean)
-      .map((line) => line.slice(3).replace(/^"|"$/g, ""))
-      .map((path) => (path.includes(" -> ") ? path.split(" -> ").at(-1)! : path))
-      .sort();
-  },
-  changedSinceBase(repoRoot, baseRev) {
-    const result = Bun.spawnSync(
-      ["git", "-C", repoRoot, "diff", "--name-only", "--no-renames", baseRev, "HEAD", "--", ...STEERING_SOURCE_ROOTS],
-      { stdout: "pipe", stderr: "pipe" },
-    );
-    if (result.exitCode !== 0) throw new Error(`git diff failed in ${repoRoot}: ${result.stderr.toString().trim()}`);
-    return result.stdout.toString().split("\n").filter(Boolean).sort();
-  },
+  changedPaths: (repoRoot) => runSync(gitChangedPathsEffect(repoRoot)),
+  changedSinceBase: (repoRoot, baseRev) => runSync(gitChangedSinceBaseEffect(repoRoot, baseRev)),
 };
+
+/** The working-tree facts as Effects: injected ops (tests) through `fromSync`, else git itself. */
+export function steeringGitEffects(git?: SteeringGitOps): {
+  changedPaths: (repoRoot: string) => Effect.Effect<string[], SteeringGateError | Rejected>;
+  changedSinceBase: (repoRoot: string, baseRev: string) => Effect.Effect<string[], SteeringGateError | Rejected>;
+} {
+  const changedSinceBase = git?.changedSinceBase;
+  return {
+    changedPaths: (repoRoot) => (git ? fromSync(() => git.changedPaths(repoRoot)) : gitChangedPathsEffect(repoRoot)),
+    changedSinceBase: (repoRoot, baseRev) =>
+      changedSinceBase ? fromSync(() => changedSinceBase(repoRoot, baseRev)) : gitChangedSinceBaseEffect(repoRoot, baseRev),
+  };
+}
 
 /** Options handed to `steering_check.py check` (backfill only; the worker gate never sets them). */
 export const SteeringCheckOptions = Schema.Struct({
@@ -238,7 +266,6 @@ export const SteeringUnexplainedEditGroup = Schema.Struct({
 })
 export type SteeringUnexplainedEditGroup = typeof SteeringUnexplainedEditGroup.Type
 
-// TODO(port:S-STRUCT) SteeringBackfillFunctionReport stays a TypeScript type: it uses `SteeringFunctionDecision["decision"]`, which has no exact Schema.
 export interface SteeringBackfillFunctionReport {
   base_rev: string;
   initial: SteeringFunctionDecision["decision"] | "absent";
@@ -512,7 +539,6 @@ function fidelityInputHash(row: JsonObject | null): string | null {
   return typeof fidelity.input_hash === "string" && fidelity.input_hash ? fidelity.input_hash : null;
 }
 
-// TODO(port:S-STRUCT) SteeringBackfillFunction stays a TypeScript type: it uses `SteeringFunctionDecision["decision"]`, which has no exact Schema.
 export interface SteeringBackfillFunction {
   unit: string;
   name: string;
@@ -531,7 +557,6 @@ export const SteeringBackfillUnit = Schema.Struct({
 })
 export type SteeringBackfillUnit = typeof SteeringBackfillUnit.Type
 
-// TODO(port:S-STRUCT) SteeringBackfillResult stays a TypeScript type: it uses SteeringBackfillFunction, which stays a TypeScript type.
 export interface SteeringBackfillResult {
   gameId: string;
   baseRev: string;
@@ -572,8 +597,7 @@ export interface SteeringBackfillResult {
 export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 export type JsonObject = typeof JsonObject.Type
 
-// TODO(port:S-STRUCT) SteeringApplyRefusal stays a TypeScript type: it intersects `SteeringApplyCompile`, which is not a struct of this file.
-export type SteeringApplyRefusal = SteeringApplyCompile & { report?: string };
+export type SteeringApplyRefusal = SteeringApplyCompile & { report?: string | undefined };
 
 /**
  * What a build-sandbox `apply` must keep compiling: every edited file of the
@@ -588,6 +612,16 @@ export function applyVerifyFor(raw: JsonObject, validation?: GameBuildValidation
     owners[file] = [...units].sort().flatMap((unit) => objectsForUnits(raw, [unit], validation).map((object) => ({ unit, object })));
   }
   return { owners };
+}
+
+/** A resolved game's validation as the build layout reads it: its report path, formatting and symbol check. */
+export function gameBuildValidation(validation: ResolvedGameValidation | null | undefined): GameBuildValidation | undefined {
+  if (!validation) return undefined;
+  return {
+    ...(validation.reportPath !== undefined ? { reportPath: validation.reportPath } : {}),
+    ...(validation.formatting !== undefined ? { formatting: validation.formatting } : {}),
+    ...(validation.symbolCheck !== undefined ? { symbolCheck: validation.symbolCheck } : {}),
+  };
 }
 
 export function asObject(value: unknown): JsonObject {
@@ -607,38 +641,46 @@ export function invocationError(result: CommandResult, label: string): string {
   return `${label} exited ${result.exitCode}${stderr ? `: ${stderr.slice(-600)}` : ""}`;
 }
 
-// TODO(port:S-STRUCT) CheckReport stays a TypeScript type: it uses the imported type SteeringDecision.
 export interface CheckReport {
   raw: JsonObject;
   decision: SteeringDecision;
 }
 
-// TODO(port:A-FN): runCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function runCheck(params: {
+export interface RunCheckParams {
   runner: SteeringRunner;
   repoRoot: string;
   baseRev: string;
   functions: string[];
   outPath: string;
-  options?: SteeringCheckOptions;
-}): Promise<CheckReport> {
-  const result = await params.runner([
+  options?: SteeringCheckOptions | undefined;
+}
+
+/** The check's JSON: its `--out` file, else stdout; unreadable or bad JSON is undefined. */
+function readCheckJson(outPath: string, stdout: string): unknown {
+  try {
+    return JSON.parse(existsSync(outPath) ? readFileSync(outPath, "utf8") : stdout);
+  } catch {
+    return undefined;
+  }
+}
+
+export const runCheckEffect = Effect.fn("runCheck")(function* (params: RunCheckParams): Effect.fn.Return<CheckReport, SteeringGateError | Rejected> {
+  const result = yield* fromPromise(() => params.runner([
     "check", "--repo", params.repoRoot, "--base-ref", params.baseRev, "--oracle-repo", params.repoRoot,
     ...(params.functions.length > 0 ? ["--functions", params.functions.join(",")] : []),
     ...steeringCheckArgs(params.options),
     "--json", "--out", params.outPath,
-  ], "host");
-  if (result.exitCode !== 0) throw new Error(invocationError(result, "steering_check.py check"));
-  let raw: unknown;
-  try {
-    raw = JSON.parse(existsSync(params.outPath) ? readFileSync(params.outPath, "utf8") : result.stdout);
-  } catch {
-    raw = undefined;
-  }
-  if (!existsSync(params.outPath) && raw !== undefined) writeFileSync(params.outPath, `${JSON.stringify(raw, null, 2)}\n`);
+  ], "host"));
+  if (result.exitCode !== 0) return yield* gateFailed(invocationError(result, "steering_check.py check"));
+  const raw = readCheckJson(params.outPath, result.stdout);
+  if (!existsSync(params.outPath) && raw !== undefined) yield* fromSync(() => writeFileSync(params.outPath, `${JSON.stringify(raw, null, 2)}\n`));
   const decision = parseSteeringDecision(raw);
-  if (!decision) throw new Error("steering_check.py check did not return a valid decision");
+  if (!decision) return yield* gateFailed("steering_check.py check did not return a valid decision");
   return { raw: asObject(raw), decision };
+});
+
+export function runCheck(params: RunCheckParams): Promise<CheckReport> {
+  return runPromise(runCheckEffect(params));
 }
 
 export function functionKey(fn: { unit: string; name: string }): string {
@@ -845,7 +887,6 @@ export const UnverifiedClearRefusal = Schema.Struct({
 })
 export type UnverifiedClearRefusal = typeof UnverifiedClearRefusal.Type
 
-// TODO(port:A-FN): recordUnverifiedFunctions: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * `--record` (not after `--apply`): every unresolved function becomes
  * `unverified_match`. Only a certified pass leaves that state: the function's
@@ -859,7 +900,7 @@ export type UnverifiedClearRefusal = typeof UnverifiedClearRefusal.Type
  * active row keeps its trusted base unless this run's base is an ancestor of
  * it (a broader comparison).
  */
-export async function recordUnverifiedFunctions(store: StateStore, params: {
+export interface RecordUnverifiedFunctionsParams {
   gameId: string;
   repoRoot: string;
   headRev: string;
@@ -870,7 +911,20 @@ export async function recordUnverifiedFunctions(store: StateStore, params: {
   sources: ReadonlyMap<string, string>;
   /** Defaults to `git merge-base --is-ancestor` in `repoRoot`. */
   isAncestor?: RevAncestry;
-}): Promise<{ recorded: number; cleared: number; refused: UnverifiedClearRefusal[] }> {
+}
+
+export function recordUnverifiedFunctions(
+  store: StateStore,
+  params: RecordUnverifiedFunctionsParams,
+): Promise<{ recorded: number; cleared: number; refused: UnverifiedClearRefusal[] }> {
+  return runPromise(recordUnverifiedFunctionsEffect(store, params));
+}
+
+/** core/harness-runtime (a later slice) owns the `unverified_match` rows: its functions are called here. */
+export const recordUnverifiedFunctionsEffect = Effect.fn("recordUnverifiedFunctions")(function* (
+  store: StateStore,
+  params: RecordUnverifiedFunctionsParams,
+): Effect.fn.Return<{ recorded: number; cleared: number; refused: UnverifiedClearRefusal[] }, Rejected> {
   const isAncestor = params.isAncestor ?? gitRevAncestry(params.repoRoot);
   const shas = new Map<string, string | null>();
   let recorded = 0;
@@ -879,9 +933,9 @@ export async function recordUnverifiedFunctions(store: StateStore, params: {
   for (const fn of params.functions) {
     if (fn.final !== "unresolved") {
       if (fn.final !== "pass" || !params.certifiedUnits.has(fn.unit)) continue;
-      const result = await clearUnverifiedMatchIfCertified(store, {
+      const result = yield* fromPromise(() => clearUnverifiedMatchIfCertified(store, {
         gameId: params.gameId, unit: fn.unit, symbol: fn.name, clearedBy: `backfill:${params.headRev}`, clearedRev: params.headRev, certifiedBaseRev: params.baseRev, isAncestor,
-      });
+      }));
       if (result.cleared) cleared += 1;
       else if (result.active) refused.push({ unit: fn.unit, symbol: fn.name, row_base_rev: result.rowBaseRev, reason: result.refused ?? "not cleared" });
       continue;
@@ -889,13 +943,14 @@ export async function recordUnverifiedFunctions(store: StateStore, params: {
     const sourcePath = params.sources.get(fn.unit);
     if (sourcePath && !shas.has(sourcePath)) shas.set(sourcePath, fileSha(params.repoRoot, sourcePath));
     const report = params.reports.get(functionKey(fn));
-    const active = activeUnverifiedMatch(store, { gameId: params.gameId, unit: fn.unit, symbol: fn.name });
+    const active = yield* fromSync(() => activeUnverifiedMatch(store, { gameId: params.gameId, unit: fn.unit, symbol: fn.name }));
     // This run compares from an ancestor of the active row's trusted base: it covers more, so it becomes the base.
-    const widenBaseFrom = active?.baseRev && active.baseRev !== params.baseRev
-      && await unverifiedBaseCertified({ rowBaseRev: active.baseRev, certifiedBaseRev: params.baseRev, isAncestor })
-      ? active.baseRev
+    const rowBaseRev = active?.baseRev;
+    const widenBaseFrom = rowBaseRev && rowBaseRev !== params.baseRev
+      && (yield* fromPromise(() => unverifiedBaseCertified({ rowBaseRev, certifiedBaseRev: params.baseRev, isAncestor })))
+      ? rowBaseRev
       : null;
-    recordUnverifiedMatch(store, {
+    yield* fromSync(() => recordUnverifiedMatch(store, {
       gameId: params.gameId,
       unit: fn.unit,
       symbol: fn.name,
@@ -906,14 +961,13 @@ export async function recordUnverifiedFunctions(store: StateStore, params: {
       match: fn.match,
       reasons: report?.reasons ?? [],
       ...(report ? { report: report as unknown as Record<string, unknown> } : {}),
-    }, { widenBaseFrom });
+    }, { widenBaseFrom }));
     recorded += 1;
   }
   return { recorded, cleared, refused };
-}
+});
 
-// TODO(port:A-FN): runSteeringBackfill: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function runSteeringBackfill(params: {
+export interface RunSteeringBackfillParams {
   store: StateStore | null;
   gameId: string;
   repoRoot: string;
@@ -927,7 +981,7 @@ export async function runSteeringBackfill(params: {
   runner: SteeringRunner;
   buildRunner: SteeringBuildRunner;
   outputDir: string;
-  validation?: GameBuildValidation | null;
+  validation?: GameBuildValidation | null | undefined;
   git?: SteeringGitOps;
   /** `check` options for both the first check and the re-check (`--paths` scopes the run). */
   checkOptions?: SteeringCheckOptions;
@@ -936,27 +990,36 @@ export async function runSteeringBackfill(params: {
   buildCheck?: (repoRoot: string) => string | null;
   /** Ancestry for the `unverified_match` trusted-base rule; defaults to git in `repoRoot`. */
   isAncestor?: RevAncestry;
-}): Promise<SteeringBackfillResult> {
-  const git = params.git ?? gitSteeringOps;
+}
+
+export function runSteeringBackfill(params: RunSteeringBackfillParams): Promise<SteeringBackfillResult> {
+  return runPromise(runSteeringBackfillEffect(params));
+}
+
+export const runSteeringBackfillEffect = Effect.fn("runSteeringBackfill")(function* (
+  params: RunSteeringBackfillParams,
+): Effect.fn.Return<SteeringBackfillResult, SteeringGateError | Rejected> {
+  const git = steeringGitEffects(params.git);
   const writes = !params.dryRun && (params.record || params.apply);
   if (writes) {
-    const dirty = git.changedPaths(params.repoRoot);
+    const dirty = yield* git.changedPaths(params.repoRoot);
     if (dirty.length > 0) {
-      throw new Error(
+      return yield* gateFailed(
         `steering-gate --record/--apply analyses HEAD ${params.headRev} itself and needs a clean ${STEERING_SOURCE_ROOTS.join("/ ")}/ working tree; `
           + `${params.repoRoot} has changes in ${dirty.slice(0, 8).join(", ")}${dirty.length > 8 ? ", ..." : ""}. Commit or discard them first.`,
       );
     }
   }
   if (params.apply && !params.dryRun) {
-    const problem = (params.buildCheck ?? hostBuildProblem)(params.repoRoot);
-    if (problem) throw new Error(`steering-gate --apply refuses before writing anything: ${problem}`);
+    const buildCheck = params.buildCheck ?? hostBuildProblem;
+    const problem = yield* fromSync(() => buildCheck(params.repoRoot));
+    if (problem) return yield* gateFailed(`steering-gate --apply refuses before writing anything: ${problem}`);
   }
-  mkdirSync(params.outputDir, { recursive: true });
+  yield* fromSync(() => mkdirSync(params.outputDir, { recursive: true }));
   const requested = params.functions ?? [];
   const full = requested.length === 0 && !params.unitFilter && !(params.checkOptions?.paths?.length);
   const checkPath = resolve(params.outputDir, "check.json");
-  const initial = await runCheck({ runner: params.runner, repoRoot: params.repoRoot, baseRev: params.baseRev, functions: requested, outPath: checkPath, options: params.checkOptions });
+  const initial = yield* runCheckEffect({ runner: params.runner, repoRoot: params.repoRoot, baseRev: params.baseRev, functions: requested, outPath: checkPath, options: params.checkOptions });
   const inScope = (unit: string) => !params.unitFilter || unit.includes(params.unitFilter);
   const considered = initial.decision.functions.filter((fn) => inScope(fn.unit));
   // decide names a probe by its demangled `function` and mangled `symbol`; function rows use the symbol.
@@ -995,27 +1058,29 @@ export async function runSteeringBackfill(params: {
         return !fileUnits || fileUnits.size === 0 || [...fileUnits].some((unit) => !scopedUnits.has(unit));
       });
       if (outside.length > 0) {
-        throw new Error(
+        return yield* gateFailed(
           `steering-gate refuses a scoped --apply: apply reverts behaviour-identical edits in ${outside.join(", ")}, `
             + `which ${outside.length === 1 ? "is" : "are"} compiled by units outside the scope (${[...scopedUnits].sort().join(", ") || "none"}) or by no known unit. `
             + "Rerun --apply without --unit/--function, or widen the scope to every unit that compiles those files.",
         );
       }
     }
-    const applyResult = await params.runner(["apply", "--report", checkPath, ...(params.dryRun ? ["--dry-run"] : [])], "host", { verify: applyVerifyFor(initial.raw, params.validation) });
+    const verify = applyVerifyFor(initial.raw, params.validation);
+    const applyResult = yield* fromPromise(() => params.runner(["apply", "--report", checkPath, ...(params.dryRun ? ["--dry-run"] : [])], "host", { verify }));
     // A unit that no longer compiles after the revert refuses the apply: nothing reached the checkout.
     if (applyResult.compile && !applyResult.compile.ok) applyRefusals.push(applyResult.compile);
-    else if (applyResult.exitCode !== 0) throw new Error(invocationError(applyResult, "steering_check.py apply"));
+    else if (applyResult.exitCode !== 0) return yield* gateFailed(invocationError(applyResult, "steering_check.py apply"));
     if (applyRefusals.length === 0 && !params.dryRun) {
       applied = true;
-      touchedFiles = git.changedPaths(params.repoRoot);
+      touchedFiles = yield* git.changedPaths(params.repoRoot);
       for (const file of touchedFiles) for (const unit of owners.get(file) ?? []) touchedUnits.add(unit);
       for (const fn of considered) if (fn.decision === "steering_located") touchedUnits.add(fn.unit);
       for (const violation of violations) for (const unit of findingUnits(violation, owners) ?? []) touchedUnits.add(unit);
       // The sources are rewritten: record the rollback events before anything that can fail.
       if (writes) {
         const attachedNow = attachViolations(initial.raw, { ...initial.decision, violations });
-        ledger.open(considered.filter((fn) => touchedUnits.has(fn.unit)).map((fn) => {
+        // core/harness-runtime (a later slice) writes the rollback rows.
+        yield* fromSync(() => ledger.open(considered.filter((fn) => touchedUnits.has(fn.unit)).map((fn) => {
           const row: SteeringBackfillFunction = { unit: fn.unit, name: fn.name, initial: fn.decision, final: fn.decision, applied: false, match: fn.match };
           return {
             fn: row,
@@ -1024,29 +1089,27 @@ export async function runSteeringBackfill(params: {
               probe: probes.get(functionKey(fn)) ?? null, violations: attachedNow.byFunction.get(functionKey(fn)) ?? [],
             }),
           };
-        }));
+        })));
       }
       if (!full) {
         const escaped = [...touchedUnits].filter((unit) => !scopedUnits.has(unit));
-        if (escaped.length > 0) throw new Error(`steering_check.py apply touched units outside the scope: ${escaped.join(", ")}; review the working tree before rebuilding`);
+        if (escaped.length > 0) return yield* gateFailed(`steering_check.py apply touched units outside the scope: ${escaped.join(", ")}; review the working tree before rebuilding`);
       }
       if ((params.rebuild ?? "ninja") === "ninja") {
         rebuilt = objectsForUnits(initial.raw, touchedUnits, params.validation);
         const reportPath = params.validation?.reportPath ?? `${gameBuildLayout(params.validation).buildDir}/report.json`;
-        const build = await params.buildRunner(["ninja", "-j3", ...rebuilt, reportPath]);
+        const targets = ["ninja", "-j3", ...rebuilt, reportPath];
+        const build = yield* fromPromise(() => params.buildRunner(targets));
         if (build.exitCode !== 0) {
-          ledger.mark("rebuild_failed");
-          throw new Error(invocationError(build, "ninja"));
+          yield* fromSync(() => ledger.mark("rebuild_failed"));
+          return yield* gateFailed(invocationError(build, "ninja"));
         }
       }
-      recheckPath = resolve(params.outputDir, "recheck.json");
-      let recheck: CheckReport;
-      try {
-        recheck = await runCheck({ runner: params.runner, repoRoot: params.repoRoot, baseRev: params.baseRev, functions: requested, outPath: recheckPath, options: params.checkOptions });
-      } catch (error) {
-        ledger.mark("recheck_failed");
-        throw error;
-      }
+      const recheckOut = resolve(params.outputDir, "recheck.json");
+      recheckPath = recheckOut;
+      const recheck = yield* runCheckEffect({ runner: params.runner, repoRoot: params.repoRoot, baseRev: params.baseRev, functions: requested, outPath: recheckOut, options: params.checkOptions }).pipe(
+        Effect.onError(() => Effect.sync(() => ledger.mark("recheck_failed"))),
+      );
       recheckReport = recheck;
       const verified = new Map(recheck.decision.functions.map((fn) => [functionKey(fn), fn]));
       for (const [key, entry] of final) {
@@ -1130,7 +1193,7 @@ export async function runSteeringBackfill(params: {
   const store = params.store;
   if (store && writes && params.record && !applied) {
     const sources = unitSourceTable(initial.raw);
-    const recordedState = await recordUnverifiedFunctions(store, {
+    const recordedState = yield* recordUnverifiedFunctionsEffect(store, {
       gameId: params.gameId, repoRoot: params.repoRoot, headRev: params.headRev, baseRev: params.baseRev, certifiedUnits,
       functions, reports, sources, ...(params.isAncestor ? { isAncestor: params.isAncestor } : {}),
     });
@@ -1139,46 +1202,51 @@ export async function runSteeringBackfill(params: {
     unverifiedClearRefused = recordedState.refused;
   }
   if (store && writes) {
-    for (const fn of functions) {
-      recordSteeringBackfill(store, {
-        gameId: params.gameId,
-        unit: fn.unit,
-        symbol: fn.name,
-        analyzedRev: params.headRev,
-        verdict: fn.final,
-        applied: fn.applied,
-        // Applied on top of headRev and not committed yet: the commit that carries it is unknown.
-        appliedRev: null,
-        report: reports.get(functionKey(fn)) as unknown as Record<string, unknown>,
-      });
-      recorded += 1;
-      if (applied && touchedUnits.has(fn.unit)) ledger.finish(fn, reports.get(functionKey(fn))!, false);
-    }
-    for (const unit of units) {
-      recordSteeringCoverage(store, {
-        gameId: params.gameId,
-        unit: unit.unit,
-        analyzedRev: params.headRev,
-        baselineRev: params.headRev,
-        clean: unit.clean,
-        applied,
-        report: {
-          base_rev: params.baseRev,
-          provisional: applied,
-          coverage: unit.coverage,
-          check: checkPath,
-          ...(unitFidelityInputs(initial.raw, unit.unit) ? { fidelity_inputs: unitFidelityInputs(initial.raw, unit.unit) } : {}),
-        },
-      });
-    }
-    if (full && !applied) recordSteeringBackfillRun(store, { gameId: params.gameId, baselineRev: params.headRev, clean });
+    // core/harness-runtime (a later slice) writes the backfill, coverage and run rows.
+    yield* fromSync(() => {
+      for (const fn of functions) {
+        recordSteeringBackfill(store, {
+          gameId: params.gameId,
+          unit: fn.unit,
+          symbol: fn.name,
+          analyzedRev: params.headRev,
+          verdict: fn.final,
+          applied: fn.applied,
+          // Applied on top of headRev and not committed yet: the commit that carries it is unknown.
+          appliedRev: null,
+          report: reports.get(functionKey(fn)) as unknown as Record<string, unknown>,
+        });
+        recorded += 1;
+        if (applied && touchedUnits.has(fn.unit)) ledger.finish(fn, reports.get(functionKey(fn))!, false);
+      }
+      for (const unit of units) {
+        recordSteeringCoverage(store, {
+          gameId: params.gameId,
+          unit: unit.unit,
+          analyzedRev: params.headRev,
+          baselineRev: params.headRev,
+          clean: unit.clean,
+          applied,
+          report: {
+            base_rev: params.baseRev,
+            provisional: applied,
+            coverage: unit.coverage,
+            check: checkPath,
+            ...(unitFidelityInputs(initial.raw, unit.unit) ? { fidelity_inputs: unitFidelityInputs(initial.raw, unit.unit) } : {}),
+          },
+        });
+      }
+      if (full && !applied) recordSteeringBackfillRun(store, { gameId: params.gameId, baselineRev: params.headRev, clean });
+    });
   }
   if (store && applied) {
     // A frame-only "done" verdict in a rewritten unit may have been bought by steering; let the board re-judge it.
-    for (const fn of functions.filter((row) => touchedUnits.has(row.unit))) {
-      clearStackOnlyFunction(store, { gameId: params.gameId, unit: fn.unit, symbol: fn.name });
-      stackOnlyCleared += 1;
-    }
+    yield* fromSync(() => {
+      for (const fn of functions.filter((row) => touchedUnits.has(row.unit))) {
+        clearStackOnlyFunction(store, { gameId: params.gameId, unit: fn.unit, symbol: fn.name });
+        stackOnlyCleared += 1;
+      }
+    });
   }
 
   const nextSteps = applied
@@ -1216,19 +1284,19 @@ export async function runSteeringBackfill(params: {
     recheckPath,
     nextSteps,
   };
-}
+});
 
-function positiveNumber(value: string, flag: string): number {
+const positiveNumber = (value: string, flag: string): Effect.Effect<number, SteeringGateError> => {
   const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`steering-gate ${flag} needs a positive number, got ${value}`);
-  return parsed;
-}
+  if (!Number.isFinite(parsed) || parsed <= 0) return Effect.fail(gateFailed(`steering-gate ${flag} needs a positive number, got ${value}`));
+  return Effect.succeed(parsed);
+};
 
-function gitRev(repoRoot: string, ref: string): string {
-  const result = Bun.spawnSync(["git", "-C", repoRoot, "rev-parse", "--verify", `${ref}^{commit}`], { stdout: "pipe", stderr: "pipe" });
-  if (result.exitCode !== 0) throw new Error(`steering-gate cannot resolve ${ref} in ${repoRoot}: ${result.stderr.toString().trim()}`);
+const gitRev = Effect.fn("gitRev")(function* (repoRoot: string, ref: string): Effect.fn.Return<string, SteeringGateError | Rejected> {
+  const result = yield* fromSync(() => Bun.spawnSync(["git", "-C", repoRoot, "rev-parse", "--verify", `${ref}^{commit}`], { stdout: "pipe", stderr: "pipe" }));
+  if (result.exitCode !== 0) return yield* gateFailed(`steering-gate cannot resolve ${ref} in ${repoRoot}: ${result.stderr.toString().trim()}`);
   return result.stdout.toString().trim();
-}
+});
 
 /** Runs one build task in a Daytona build sandbox (`executeBuildTask`); tests inject a fake. */
 export type SteeringBuildTaskExecutor = typeof executeBuildTask;
@@ -1255,12 +1323,11 @@ export function buildSandboxSteeringRunner(params: {
   timeoutMs: number;
   execute?: SteeringBuildTaskExecutor;
 }): SteeringRunner & { probes: SteeringSandboxProbe[] } {
-  const execute = params.execute ?? executeBuildTask;
+  const execute = params.execute;
   const probes: SteeringSandboxProbe[] = [];
   const repo = resolve(params.repoRoot);
   const inRepo = (path: string) => resolve(path) === repo || resolve(path).startsWith(`${repo}${sep}`);
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const runner = (async (args: string[], _where: "sandbox" | "host", call?: { timeoutMs?: number; verify?: SteeringApplyVerify }): Promise<SteeringRunnerResult> => {
+  const runner = ((args: string[], _where: "sandbox" | "host", call?: { timeoutMs?: number; verify?: SteeringApplyVerify }): Promise<SteeringRunnerResult> => {
     const timeoutMs = call?.timeoutMs ?? params.timeoutMs;
     const sandboxArgs: string[] = [];
     const uploads: Record<string, string> = {};
@@ -1282,8 +1349,7 @@ export function buildSandboxSteeringRunner(params: {
     const edits = apply && !args.includes("--dry-run");
     // An apply that edits source is compiled before its patch may leave the sandbox: that needs configure.
     const verify = edits && call?.verify ? call.verify : null;
-    try {
-      const value = await execute<Partial<CommandResult> & { probe?: SteeringSandboxProbe; compile?: SteeringApplyCompile }>(repo, {
+    return runPromise(tryCatch(runBuildTask<Partial<CommandResult> & { probe?: SteeringSandboxProbe; compile?: SteeringApplyCompile }>(execute, repo, {
         kind: "steering",
         input: {
           command: ["python3", SANDBOX_STEERING_CHECK_SCRIPT, ...sandboxArgs],
@@ -1295,15 +1361,15 @@ export function buildSandboxSteeringRunner(params: {
           ...(edits ? { applyEdits: true } : {}),
           ...(verify ? { verify } : {}),
         },
-      });
-      if (value?.probe) probes.push(value.probe);
-      return {
-        exitCode: typeof value?.exitCode === "number" ? value.exitCode : 1, stdout: value?.stdout ?? "", stderr: value?.stderr ?? "",
-        ...(value?.compile ? { compile: value.compile } : {}),
-      };
-    } catch (error) {
-      return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
-    }
+    }).pipe(
+      Effect.map((value): SteeringRunnerResult => {
+        if (value?.probe) probes.push(value.probe);
+        return {
+          exitCode: typeof value?.exitCode === "number" ? value.exitCode : 1, stdout: value?.stdout ?? "", stderr: value?.stderr ?? "",
+          ...(value?.compile ? { compile: value.compile } : {}),
+        };
+      }),
+    ), (error) => Effect.succeed<SteeringRunnerResult>({ exitCode: 127, stdout: "", stderr: failureText(error) })));
   }) as SteeringRunner & { probes: SteeringSandboxProbe[] };
   runner.probes = probes;
   return runner;
@@ -1311,18 +1377,25 @@ export function buildSandboxSteeringRunner(params: {
 
 /** Backfill rebuilds (`ninja`) for the sandbox placement: a `command` build task, whose report.json comes back as an artifact. */
 export function buildSandboxRebuildRunner(params: { repoRoot: string; timeoutMs: number; execute?: SteeringBuildTaskExecutor }): SteeringBuildRunner {
-  const execute = params.execute ?? executeBuildTask;
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return async (command) => {
-    try {
-      return await execute<CommandResult>(resolve(params.repoRoot), { kind: "command", input: { command, options: { timeoutMs: params.timeoutMs }, timeoutMs: params.timeoutMs } });
-    } catch (error) {
-      return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
-    }
-  };
+  return (command) => runPromise(tryCatch(
+    runBuildTask<CommandResult>(params.execute, resolve(params.repoRoot), { kind: "command", input: { command, options: { timeoutMs: params.timeoutMs }, timeoutMs: params.timeoutMs } }),
+    (error) => Effect.succeed<CommandResult>({ exitCode: 127, stdout: "", stderr: failureText(error) }),
+  ));
 }
 
-// TODO(port:A-FN): backfillSteeringPlacement: convertible: no await or throw in try, no runner in reach, no returned Promise
+/** One build task: the injected executor (tests), else a Daytona build sandbox. */
+function runBuildTask<T>(
+  execute: SteeringBuildTaskExecutor | undefined,
+  repoRoot: string,
+  task: BuildTask,
+): Effect.Effect<T, Rejected | Effect.Error<ReturnType<typeof executeBuildTaskEffect<T>>>> {
+  return execute ? fromPromise(() => execute<T>(repoRoot, task)) : executeBuildTaskEffect<T>(repoRoot, task);
+}
+
+function failureText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * Where the backfill runs `steering_check.py` (plan 3.6: everything but LLM
  * calls runs in sandboxes). The default, `auto` and `sandbox` all mean the
@@ -1332,16 +1405,32 @@ export function buildSandboxRebuildRunner(params: { repoRoot: string; timeoutMs:
  * when the host's `ORCH_IR_ORACLE_CLANG` passes the same clang probe as the
  * sandbox: LLVM `STEERING_SANDBOX_CLANG_MAJOR`, never Apple clang.
  */
-export async function backfillSteeringPlacement(params: {
+export interface BackfillSteeringPlacementParams {
   repoRoot: string;
   /** `--placement`, when given; it wins over the env. */
   flag?: string;
+  /** Replaces the process env when given. */
   env?: Record<string, string | undefined>;
   probe?: typeof probeHostSteeringClang;
-}): Promise<SteeringPlacement> {
-  const raw = (params.flag ?? (params.env ?? process.env)[STEERING_GATE_PLACEMENT_ENV] ?? "").trim().toLowerCase();
+}
+
+/** `ORCH_STEERING_GATE_PLACEMENT` through Config; unset (or unreadable) is undefined. */
+const placementEnv: Effect.Effect<string | undefined> = Config.option(Config.String(STEERING_GATE_PLACEMENT_ENV)).pipe(
+  Effect.map(Option.getOrUndefined),
+  Effect.orElseSucceed(() => undefined),
+);
+
+export function backfillSteeringPlacement(params: BackfillSteeringPlacementParams): Promise<SteeringPlacement> {
+  return runPromise(backfillSteeringPlacementEffect(params));
+}
+
+export const backfillSteeringPlacementEffect = Effect.fn("backfillSteeringPlacement")(function* (
+  params: BackfillSteeringPlacementParams,
+): Effect.fn.Return<SteeringPlacement, SteeringGateError | Rejected> {
+  const fromEnv = params.flag !== undefined ? undefined : params.env !== undefined ? params.env[STEERING_GATE_PLACEMENT_ENV] : yield* placementEnv;
+  const raw = (params.flag ?? fromEnv ?? "").trim().toLowerCase();
   if (raw && raw !== "auto" && raw !== "sandbox" && raw !== "host") {
-    throw new Error(`steering-gate --placement is sandbox or host, got ${raw}`);
+    return yield* gateFailed(`steering-gate --placement is sandbox or host, got ${raw}`);
   }
   if (raw !== "host") {
     return {
@@ -1350,61 +1439,64 @@ export async function backfillSteeringPlacement(params: {
       reason: `Daytona build sandbox: every steering_check.py call and rebuild runs there, each behind the LLVM ${STEERING_SANDBOX_CLANG_MAJOR} clang probe`,
     };
   }
-  const found = await (params.probe ?? probeHostSteeringClang)(params.repoRoot);
-  if (!found.ok) throw new Error(`steering-gate --placement host refuses: ${found.reason}`);
+  const probe = params.probe;
+  const found = probe ? yield* fromPromise(() => probe(params.repoRoot)) : yield* probeHostSteeringClangEffect(params.repoRoot);
+  if (!found.ok) return yield* gateFailed(`steering-gate --placement host refuses: ${found.reason}`);
   return {
     requested: "host", where: "host", reason: `explicit host opt-in; ${found.reason}`,
     clang: found.clang, clang_version: found.clangVersion, ...(found.demangler !== undefined ? { demangler: found.demangler } : {}),
   };
-}
+});
 
-// TODO(port:A-FN): steeringGateJob: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function steeringGateJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+export const steeringGateJobEffect = Effect.fn("steeringGateJob")(function* (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+): Effect.fn.Return<void, SteeringGateError | Rejected | Effect.Error<ReturnType<typeof openStateEffect>>> {
   const game = globals.game;
   const gameId = game?.gameId ?? globals.gameId ?? "";
-  if (!gameId) throw new Error("steering-gate needs a game (--game)");
+  if (!gameId) return yield* gateFailed("steering-gate needs a game (--game)");
   const mode = game?.matching?.steeringGate ?? "off";
   if (!steeringGateActive(mode) && !booleanArg(args, "--force")) {
-    throw new Error(`steering-gate only applies to games with matching.steeringGate shadow or enforce; ${gameId} is ${mode} (pass --force to run anyway)`);
+    return yield* gateFailed(`steering-gate only applies to games with matching.steeringGate shadow or enforce; ${gameId} is ${mode} (pass --force to run anyway)`);
   }
   const repoRoot = resolve(stringArg(args, "--repo", globals.repoRoot));
   const fromReports = stringArg(args, "--from-reports", "").trim();
   if (fromReports && (stringArg(args, "--paths", "") || stringArg(args, "--paths-file", "") || stringArg(args, "--unit", "") || stringArg(args, "--function", ""))) {
-    throw new Error("steering-gate --from-reports takes the reports' own scope; drop --paths/--unit/--function");
+    return yield* gateFailed("steering-gate --from-reports takes the reports' own scope; drop --paths/--unit/--function");
   }
   // Before anything touches the checkout: the host opt-in needs an LLVM 21 clang.
   const placementFlag = stringArg(args, "--placement", "").trim();
-  const placement = await backfillSteeringPlacement({ repoRoot, ...(placementFlag ? { flag: placementFlag } : {}) });
+  const placement = yield* backfillSteeringPlacementEffect({ repoRoot, ...(placementFlag ? { flag: placementFlag } : {}) });
   const base = stringArg(args, "--base", "").trim();
-  if (!base) throw new Error("steering-gate needs --base <ref> (the trusted source the history is measured against)");
-  const baseRev = gitRev(repoRoot, base);
-  const headRev = gitRev(repoRoot, "HEAD");
+  if (!base) return yield* gateFailed("steering-gate needs --base <ref> (the trusted source the history is measured against)");
+  const baseRev = yield* gitRev(repoRoot, base);
+  const headRev = yield* gitRev(repoRoot, "HEAD");
   const headArg = stringArg(args, "--head", "").trim();
-  if (headArg && gitRev(repoRoot, headArg) !== headRev) {
-    throw new Error(`steering-gate analyses the checkout's working tree: ${repoRoot} is at ${headRev}, not --head ${headArg}; check it out first`);
+  if (headArg && (yield* gitRev(repoRoot, headArg)) !== headRev) {
+    return yield* gateFailed(`steering-gate analyses the checkout's working tree: ${repoRoot} is at ${headRev}, not --head ${headArg}; check it out first`);
   }
   const script = resolve(stringArg(args, "--script", resolve(packageRoot(), "toolpacks/gamecube-decomp", STEERING_CHECK_TOOLPACK_PATH)));
-  if (!existsSync(script)) throw new Error(`steering_check.py not found at ${script}`);
+  if (!existsSync(script)) return yield* gateFailed(`steering_check.py not found at ${script}`);
   const outputDir = resolve(stringArg(args, "--out-dir", resolve(globals.stateDir, "steering-gate", `${gameId}-${new Date().toISOString().replaceAll(":", "-")}`)));
   const dryRun = booleanArg(args, "--dry-run");
   const record = booleanArg(args, "--record");
   const apply = booleanArg(args, "--apply");
   const timeoutArg = stringArg(args, "--timeout-ms", "").trim();
-  const timeoutMs = timeoutArg ? positiveNumber(timeoutArg, "--timeout-ms") : STEERING_BACKFILL_TIMEOUT_MS;
+  const timeoutMs = timeoutArg ? yield* positiveNumber(timeoutArg, "--timeout-ms") : STEERING_BACKFILL_TIMEOUT_MS;
   const rebuildArg = stringArg(args, "--rebuild", "ninja").trim();
-  if (rebuildArg !== "ninja" && rebuildArg !== "none") throw new Error(`steering-gate --rebuild is ninja or none, got ${rebuildArg}`);
+  if (rebuildArg !== "ninja" && rebuildArg !== "none") return yield* gateFailed(`steering-gate --rebuild is ninja or none, got ${rebuildArg}`);
   const rebuild: SteeringRebuild = rebuildArg;
   const pathsFile = stringArg(args, "--paths-file", "").trim();
   const paths = [
     ...listArg(stringArg(args, "--paths", "")),
-    ...(pathsFile ? readFileSync(resolve(pathsFile), "utf8").split("\n").map((line) => line.trim()).filter(Boolean) : []),
+    ...(pathsFile ? (yield* fromSync(() => readFileSync(resolve(pathsFile), "utf8"))).split("\n").map((line) => line.trim()).filter(Boolean) : []),
   ];
   const budgetArg = stringArg(args, "--budget-seconds", "").trim();
   const maxGroupsArg = stringArg(args, "--max-groups", "").trim();
   const cacheDir = stringArg(args, "--cache-dir", "").trim();
   const checkOptions: SteeringCheckOptions = {
-    ...(budgetArg ? { budgetSeconds: positiveNumber(budgetArg, "--budget-seconds") } : {}),
-    ...(maxGroupsArg ? { maxGroups: positiveNumber(maxGroupsArg, "--max-groups") } : {}),
+    ...(budgetArg ? { budgetSeconds: yield* positiveNumber(budgetArg, "--budget-seconds") } : {}),
+    ...(maxGroupsArg ? { maxGroups: yield* positiveNumber(maxGroupsArg, "--max-groups") } : {}),
     ...(cacheDir ? { cacheDir: resolve(cacheDir) } : {}),
   };
   // Every steering_check.py call (and ninja) runs under the same explicit ceiling; a timeout exits 124 and fails the step.
@@ -1414,7 +1506,7 @@ export async function steeringGateJob(globals: GlobalArgs, args: Map<string, str
   const runner = sandboxRunner ?? hostSteeringRunner(script, repoRoot, { mode: gateMode, timeoutMs });
   const buildRunner: SteeringBuildRunner = inSandbox
     ? buildSandboxRebuildRunner({ repoRoot, timeoutMs })
-    : (command) => runCommand(repoRoot, command, { timeoutMs });
+    : (command) => runPromise(runCommandEffect(repoRoot, command, { timeoutMs }));
   // The build sandbox regenerates build.ninja itself: a host build.ninja's paths do not matter there.
   const buildCheck = inSandbox ? () => null : undefined;
   /** The placement as run: the sandbox's clang from the first task probe, when one ran. */
@@ -1422,32 +1514,87 @@ export async function steeringGateJob(globals: GlobalArgs, args: Map<string, str
     const probe = sandboxRunner?.probes[0];
     return probe ? { ...placement, clang: probe.clang, clang_version: probe.clangVersion, ...(probe.demangler !== undefined ? { demangler: probe.demangler } : {}) } : placement;
   };
-  const store = !dryRun && (record || apply) ? openState(globals.stateDir) : null;
-  try {
-    if (fromReports) {
-      const result = await runShardedSteeringBackfill({
-        store, gameId, repoRoot, baseRev, headRev, reports: fromReports, record, apply, dryRun, runner,
-        buildRunner, outputDir, validation: game?.validation, checkOptions, rebuild, ...(buildCheck ? { buildCheck } : {}),
+  const opensStore = !dryRun && (record || apply);
+  yield* Effect.acquireUseRelease(
+    opensStore ? openStateEffect(globals.stateDir) : Effect.succeed(null),
+    (store) => Effect.gen(function* () {
+      if (fromReports) {
+        const result = yield* runShardedSteeringBackfillEffect({
+          store, gameId, repoRoot, baseRev, headRev, reports: fromReports, record, apply, dryRun, runner,
+          buildRunner, outputDir, validation: gameBuildValidation(game?.validation), checkOptions, rebuild, ...(buildCheck ? { buildCheck } : {}),
+        });
+        // The printed summary is the job's CLI output.
+        yield* Console.log(JSON.stringify({
+          game_id: gameId,
+          repo: repoRoot,
+          base_rev: result.baseRev,
+          head_rev: result.headRev,
+          dry_run: dryRun,
+          placement: ranPlacement(),
+          timeout_ms: timeoutMs,
+          rebuild,
+          reports: result.reports.length,
+          recheck_failures: result.recheckFailures,
+          failed_reports: result.failedReports,
+          coverage_complete: result.coverageComplete,
+          uncovered_files: result.uncoveredFiles,
+          verified: result.verified,
+          full: result.full,
+          clean: result.clean,
+          problems: result.problems,
+          notes: result.notes,
+          unverified_match: result.unverified.length,
+          unverified_recorded: result.unverifiedRecorded,
+          unverified_cleared: result.unverifiedCleared,
+          unverified_clear_refused: result.unverifiedClearRefused,
+          applied: result.applied,
+          apply_refusals: result.applyRefusals,
+          touched_files: result.touchedFiles,
+          touched_units: result.touchedUnits,
+          rebuilt: result.rebuilt,
+          rechecks: result.recheckPaths,
+          recorded: result.recorded,
+          stack_only_cleared: result.stackOnlyCleared,
+          units_clean: result.units.filter((unit) => unit.clean).length,
+          units_unclean: result.units.filter((unit) => !unit.clean).map((unit) => unit.unit),
+          not_pass: result.functions.filter((fn) => fn.final !== "pass"),
+          functions_checked: result.functions.length,
+          shared_groups: result.sharedGroups,
+          summary: resolve(outputDir, "sharded-backfill.json"),
+          next_steps: result.nextSteps,
+        }, null, 2));
+        return;
+      }
+      const result = yield* runSteeringBackfillEffect({
+        store,
+        gameId,
+        repoRoot,
+        baseRev,
+        headRev,
+        functions: listArg(stringArg(args, "--function", "")),
+        ...(stringArg(args, "--unit", "") ? { unitFilter: stringArg(args, "--unit", "") } : {}),
+        record,
+        apply,
+        dryRun,
+        runner,
+        buildRunner,
+        outputDir,
+        validation: gameBuildValidation(game?.validation),
+        checkOptions: { ...checkOptions, ...(paths.length > 0 ? { paths } : {}) },
+        rebuild,
+        ...(buildCheck ? { buildCheck } : {}),
       });
-      console.log(JSON.stringify({
+      // The printed summary is the job's CLI output.
+      yield* Console.log(JSON.stringify({
         game_id: gameId,
         repo: repoRoot,
         base_rev: result.baseRev,
         head_rev: result.headRev,
         dry_run: dryRun,
         placement: ranPlacement(),
-        timeout_ms: timeoutMs,
-        rebuild,
-        reports: result.reports.length,
-        recheck_failures: result.recheckFailures,
-        failed_reports: result.failedReports,
-        coverage_complete: result.coverageComplete,
-        uncovered_files: result.uncoveredFiles,
-        verified: result.verified,
         full: result.full,
         clean: result.clean,
         problems: result.problems,
-        notes: result.notes,
         unverified_match: result.unverified.length,
         unverified_recorded: result.unverifiedRecorded,
         unverified_cleared: result.unverifiedCleared,
@@ -1457,67 +1604,20 @@ export async function steeringGateJob(globals: GlobalArgs, args: Map<string, str
         touched_files: result.touchedFiles,
         touched_units: result.touchedUnits,
         rebuilt: result.rebuilt,
-        rechecks: result.recheckPaths,
         recorded: result.recorded,
         stack_only_cleared: result.stackOnlyCleared,
-        units_clean: result.units.filter((unit) => unit.clean).length,
-        units_unclean: result.units.filter((unit) => !unit.clean).map((unit) => unit.unit),
+        units: result.units,
         not_pass: result.functions.filter((fn) => fn.final !== "pass"),
         functions_checked: result.functions.length,
-        shared_groups: result.sharedGroups,
-        summary: resolve(outputDir, "sharded-backfill.json"),
+        check: result.checkPath,
+        recheck: result.recheckPath,
         next_steps: result.nextSteps,
       }, null, 2));
-      return;
-    }
-    const result = await runSteeringBackfill({
-      store,
-      gameId,
-      repoRoot,
-      baseRev,
-      headRev,
-      functions: listArg(stringArg(args, "--function", "")),
-      unitFilter: stringArg(args, "--unit", "") || undefined,
-      record,
-      apply,
-      dryRun,
-      runner,
-      buildRunner,
-      outputDir,
-      validation: game?.validation,
-      checkOptions: { ...checkOptions, ...(paths.length > 0 ? { paths } : {}) },
-      rebuild,
-      ...(buildCheck ? { buildCheck } : {}),
-    });
-    console.log(JSON.stringify({
-      game_id: gameId,
-      repo: repoRoot,
-      base_rev: result.baseRev,
-      head_rev: result.headRev,
-      dry_run: dryRun,
-      placement: ranPlacement(),
-      full: result.full,
-      clean: result.clean,
-      problems: result.problems,
-      unverified_match: result.unverified.length,
-      unverified_recorded: result.unverifiedRecorded,
-      unverified_cleared: result.unverifiedCleared,
-      unverified_clear_refused: result.unverifiedClearRefused,
-      applied: result.applied,
-      apply_refusals: result.applyRefusals,
-      touched_files: result.touchedFiles,
-      touched_units: result.touchedUnits,
-      rebuilt: result.rebuilt,
-      recorded: result.recorded,
-      stack_only_cleared: result.stackOnlyCleared,
-      units: result.units,
-      not_pass: result.functions.filter((fn) => fn.final !== "pass"),
-      functions_checked: result.functions.length,
-      check: result.checkPath,
-      recheck: result.recheckPath,
-      next_steps: result.nextSteps,
-    }, null, 2));
-  } finally {
-    store?.db.close();
-  }
+    }),
+    (store) => Effect.sync(() => store?.db.close()),
+  );
+});
+
+export function steeringGateJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(steeringGateJobEffect(globals, args));
 }

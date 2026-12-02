@@ -12,8 +12,10 @@ import {
   type GameOrderingSource,
 } from "@server/core/tools/ordering.js";
 import { SANDBOX_TOOLPACK_ROOT } from "@server/core/tools/wrappers/workspace-tool-exec.js";
-import { runCommand, type CommandResult, type WorkspaceExec } from "@server/infrastructure/shell";
-import { Schema } from "effect"
+import { type CommandResult, type WorkspaceExec } from "@server/infrastructure/shell";
+import { type RunCommandFailure, runCommandEffect } from "@server/infrastructure/shell/run-command.js";
+import { Effect, Exit, Schema } from "effect"
+import { fromPromise, fromSync, reason, type Rejected, runPromise } from "@server/core/shared/run";
 
 /**
  * Runner side of the order-and-scope fence (plan v3 sections 3-5, contract
@@ -35,7 +37,6 @@ export const EDIT_SCOPE_TIMEOUT_MS = 120_000;
 export { ORDERING_MODE_ENV, ORDERING_POLICY_ENV, orderingActive, orderingEnforced };
 export type { OrderingMode };
 
-// TODO(port:S-ALIAS) EditScopeOrderingPolicy stays a TypeScript type: it uses the imported type GameOrderingConfig.
 /** The game's `ordering` block (`GameDescriptor.ordering`, resolved by `gameOrdering`). */
 export type EditScopeOrderingPolicy = GameOrderingConfig;
 
@@ -57,7 +58,6 @@ export type EditScopeHunkVerdict = typeof EDIT_SCOPE_HUNK_VERDICTS[number];
 /** Hunk verdicts that reject the patch. */
 export const EDIT_SCOPE_REJECT_VERDICTS: readonly EditScopeHunkVerdict[] = ["not_ready", "unresolved", "order_gated", "dead_unused", "unused_unverified"];
 
-// TODO(port:S-STRUCT) EditScopeHunk stays a TypeScript type: it uses EditScopeHunkVerdict, which stays a TypeScript type.
 export interface EditScopeHunk {
   file: string;
   line: number | null;
@@ -68,7 +68,6 @@ export interface EditScopeHunk {
   owner_unit?: string | null;
 }
 
-// TODO(port:S-STRUCT) EditScopeReport stays a TypeScript type: it uses EditScopeHunk, which stays a TypeScript type.
 export interface EditScopeReport {
   identity: { base_rev: string | null; patch_sha256: string | null; readiness: Record<string, unknown> | null; head_rev?: string | null };
   verdict: "pass" | "reject";
@@ -105,7 +104,6 @@ function parseScopeInputs(value: unknown): EditScopeInputs | null {
   return { files, owner_sources: value.owner_sources as string[] };
 }
 
-// TODO(port:S-STRUCT) EditScopeResult stays a TypeScript type: it uses the imported type OrderingMode.
 /** One edit-scope gate run, as recorded on a validation, checkpoint or job. */
 export interface EditScopeResult {
   mode: OrderingMode;
@@ -135,6 +133,10 @@ function failedResult(error: unknown): CommandResult {
   return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
 }
 
+/** A checker run that could not start comes back as exit 127 with the reason as stderr. */
+const exitOr127 = (run: Effect.Effect<CommandResult, RunCommandFailure>): Effect.Effect<CommandResult> =>
+  Effect.exit(run).pipe(Effect.map((exit) => Exit.isSuccess(exit) ? exit.value : failedResult(reason(exit.cause))));
+
 /** Worker gate runner: the toolpack copy synced into the worker sandbox, run against the sandbox worktree. */
 export function workspaceEditScopeRunner(
   exec: WorkspaceExec,
@@ -143,17 +145,11 @@ export function workspaceEditScopeRunner(
 ): EditScopeRunner {
   const timeoutMs = options.timeoutMs ?? EDIT_SCOPE_TIMEOUT_MS;
   const env = orderingEnv(policy);
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return async (args, where) => {
-    try {
-      if (where === "host" && options.hostScript && options.hostCwd) {
-        return await runCommand(options.hostCwd, ["python3", options.hostScript, ...args], { timeoutMs, env });
-      }
-      return await exec.exec(["python3", SANDBOX_EDIT_SCOPE_SCRIPT, ...args], { timeoutMs, env });
-    } catch (error) {
-      return failedResult(error);
-    }
-  };
+  return (args, where) => runPromise(exitOr127(
+    where === "host" && options.hostScript && options.hostCwd
+      ? runCommandEffect(options.hostCwd, ["python3", options.hostScript, ...args], { timeoutMs, env })
+      : fromPromise(() => exec.exec(["python3", SANDBOX_EDIT_SCOPE_SCRIPT, ...args], { timeoutMs, env })),
+  ));
 }
 
 /** Integration / publication / CLI runner: every call on the host. */
@@ -165,14 +161,7 @@ export function hostEditScopeRunner(
 ): EditScopeRunner {
   const timeoutMs = options.timeoutMs ?? EDIT_SCOPE_TIMEOUT_MS;
   const env = orderingEnv(policy);
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return async (args) => {
-    try {
-      return await runCommand(cwd, ["python3", scriptPath, ...args], { timeoutMs, env });
-    } catch (error) {
-      return failedResult(error);
-    }
-  };
+  return (args) => runPromise(exitOr127(runCommandEffect(cwd, ["python3", scriptPath, ...args], { timeoutMs, env })));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -275,52 +264,57 @@ export function editScopeRejectionReason(result: EditScopeResult): string | null
   return problem ? `${problem}. ${EDIT_SCOPE_INSTRUCTION}` : null;
 }
 
-// TODO(port:A-FN): runEditScope: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+export interface RunEditScopeParams {
+  runner: EditScopeRunner;
+  where: "sandbox" | "host";
+  args: string[];
+  policy: EditScopeOrderingPolicy;
+  artifactPath?: string | null | undefined;
+}
+
+/**
+ * Runs one `edit_scope.py` subcommand and parses its JSON. `args` are the
+ * subcommand arguments without `--json` / `--policy-json` (added here).
+ * Writes the raw output to `artifactPath` when given. Never fails.
+ */
+export const runEditScopeEffect = (params: RunEditScopeParams): Effect.Effect<EditScopeResult> => Effect.gen(function* () {
+  const started = Date.now();
+  const done = (report: EditScopeReport | null, error: string | null, raw?: unknown) => Effect.gen(function* () {
+    let artifactPath: string | null = null;
+    const target = params.artifactPath;
+    if (target) {
+      artifactPath = yield* fromPromise(async () => {
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, `${JSON.stringify({ mode: params.policy.mode, args: params.args, error, report, raw: raw ?? null }, null, 2)}\n`);
+      }).pipe(Effect.as<string | null>(resolve(target)), Effect.orElseSucceed(() => null));
+    }
+    const result: EditScopeResult = { mode: params.policy.mode, report, error, durationMs: Date.now() - started, ...(params.artifactPath ? { artifactPath } : {}) };
+    return result;
+  });
+  const ran = yield* Effect.exit(fromPromise(() => params.runner([...params.args, "--policy-json", editScopePolicyJson(params.policy), "--json"], params.where)));
+  if (Exit.isFailure(ran)) {
+    const error = reason(ran.cause);
+    return yield* done(null, error instanceof Error ? error.message : String(error));
+  }
+  const result = ran.value;
+  if (result.exitCode !== 0) {
+    const stderr = result.stderr.trim();
+    return yield* done(null, `edit_scope.py ${params.args[0] ?? ""} exited ${result.exitCode}${stderr ? `: ${stderr.slice(-400)}` : ""}`);
+  }
+  const parsed = yield* Effect.exit(fromSync((): unknown => JSON.parse(result.stdout)));
+  if (Exit.isFailure(parsed)) return yield* done(null, `edit_scope.py ${params.args[0] ?? ""} did not return JSON`);
+  const raw = parsed.value;
+  const report = parseEditScopeReport(raw);
+  return report ? yield* done(report, null, raw) : yield* done(null, `edit_scope.py ${params.args[0] ?? ""} returned a malformed report`, raw);
+});
+
 /**
  * Runs one `edit_scope.py` subcommand and parses its JSON. `args` are the
  * subcommand arguments without `--json` / `--policy-json` (added here).
  * Writes the raw output to `artifactPath` when given. Never throws.
  */
-export async function runEditScope(params: {
-  runner: EditScopeRunner;
-  where: "sandbox" | "host";
-  args: string[];
-  policy: EditScopeOrderingPolicy;
-  artifactPath?: string | null;
-}): Promise<EditScopeResult> {
-  const started = Date.now();
-  // TODO(port:A-CALLBACK): done: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const done = async (report: EditScopeReport | null, error: string | null, raw?: unknown): Promise<EditScopeResult> => {
-    let artifactPath: string | null = null;
-    if (params.artifactPath) {
-      try {
-        await mkdir(dirname(params.artifactPath), { recursive: true });
-        await writeFile(params.artifactPath, `${JSON.stringify({ mode: params.policy.mode, args: params.args, error, report, raw: raw ?? null }, null, 2)}\n`);
-        artifactPath = resolve(params.artifactPath);
-      } catch {
-        artifactPath = null;
-      }
-    }
-    return { mode: params.policy.mode, report, error, durationMs: Date.now() - started, ...(params.artifactPath ? { artifactPath } : {}) };
-  };
-  let result: CommandResult;
-  try {
-    result = await params.runner([...params.args, "--policy-json", editScopePolicyJson(params.policy), "--json"], params.where);
-  } catch (error) {
-    return done(null, error instanceof Error ? error.message : String(error));
-  }
-  if (result.exitCode !== 0) {
-    const stderr = result.stderr.trim();
-    return done(null, `edit_scope.py ${params.args[0] ?? ""} exited ${result.exitCode}${stderr ? `: ${stderr.slice(-400)}` : ""}`);
-  }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(result.stdout);
-  } catch {
-    return done(null, `edit_scope.py ${params.args[0] ?? ""} did not return JSON`);
-  }
-  const report = parseEditScopeReport(raw);
-  return report ? done(report, null, raw) : done(null, `edit_scope.py ${params.args[0] ?? ""} returned a malformed report`, raw);
+export function runEditScope(params: RunEditScopeParams): Promise<EditScopeResult> {
+  return runPromise(runEditScopeEffect(params));
 }
 
 /** An active ordering policy (shadow/enforce) or null: the fence never runs for `off` or no policy. */
@@ -345,32 +339,42 @@ export function hostEditScopeScriptPath(orchestratorRoot: string): string {
   return resolve(orchestratorRoot, "toolpacks/gamecube-decomp", EDIT_SCOPE_TOOLPACK_PATH);
 }
 
-// TODO(port:A-FN): runPrScopeCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
-/**
- * The publication gate (`edit_scope.py pr`) over `base...head`, bound to
- * `head`: callers pass an exact commit SHA, and a report whose
- * `identity.head_rev` names a different commit is an error (fail closed).
- */
-export async function runPrScopeCheck(params: {
+export interface PrScopeCheckParams {
   runner: EditScopeRunner;
   repo: string;
   base: string;
   head: string;
   policy: EditScopeOrderingPolicy;
-  unusedChecksPath?: string | null;
-  artifactPath?: string | null;
-}): Promise<EditScopeResult> {
-  const args = ["pr", "--repo", params.repo, "--base", params.base, "--head", params.head];
-  if (params.unusedChecksPath) args.push("--unused-checks", params.unusedChecksPath);
-  const result = await runEditScope({ runner: params.runner, where: "host", args, policy: params.policy, artifactPath: params.artifactPath });
-  const reported = result.report?.identity.head_rev;
-  if (result.report && reported && !(reported.startsWith(params.head) || params.head.startsWith(reported))) {
-    return { ...result, report: null, error: `edit_scope.py pr checked ${reported}, not ${params.head}` };
-  }
-  return result;
+  unusedChecksPath?: string | null | undefined;
+  artifactPath?: string | null | undefined;
 }
 
-// TODO(port:S-STRUCT) PrScopeSummary stays a TypeScript type: it uses EditScopeHunk, which stays a TypeScript type.
+/**
+ * The publication gate (`edit_scope.py pr`) over `base...head`, bound to
+ * `head`: callers pass an exact commit SHA, and a report whose
+ * `identity.head_rev` names a different commit is an error (fail closed).
+ */
+export const runPrScopeCheckEffect = (params: PrScopeCheckParams): Effect.Effect<EditScopeResult> => Effect.gen(function* () {
+  const args = ["pr", "--repo", params.repo, "--base", params.base, "--head", params.head];
+  if (params.unusedChecksPath) args.push("--unused-checks", params.unusedChecksPath);
+  const result = yield* runEditScopeEffect({ runner: params.runner, where: "host", args, policy: params.policy, artifactPath: params.artifactPath });
+  const reported = result.report?.identity.head_rev;
+  if (result.report && reported && !(reported.startsWith(params.head) || params.head.startsWith(reported))) {
+    const mismatch: EditScopeResult = { ...result, report: null, error: `edit_scope.py pr checked ${reported}, not ${params.head}` };
+    return mismatch;
+  }
+  return result;
+});
+
+/**
+ * The publication gate (`edit_scope.py pr`) over `base...head`, bound to
+ * `head`: callers pass an exact commit SHA, and a report whose
+ * `identity.head_rev` names a different commit is an error (fail closed).
+ */
+export function runPrScopeCheck(params: PrScopeCheckParams): Promise<EditScopeResult> {
+  return runPromise(runPrScopeCheckEffect(params));
+}
+
 /** A `pr` run in the shape operators and publication records read. */
 export interface PrScopeSummary {
   verdict: "pass" | "reject" | null;

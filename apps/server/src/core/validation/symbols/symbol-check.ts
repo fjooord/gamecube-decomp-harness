@@ -16,7 +16,8 @@
  */
 import type { CommandResult, RunCommandOptions } from "@server/infrastructure/shell/run-command.js";
 import type { GameSymbolCheckConfig } from "@server/core/game-registry/build-layout.js";
-import { Schema } from "effect"
+import { Effect, Exit, Schema } from "effect"
+import { fromPromise, fromSync, reason, runPromise } from "@server/core/shared/run";
 
 export type { GameSymbolCheckConfig };
 
@@ -232,28 +233,48 @@ const SNAPSHOT_SCRIPT = [
   "print('snapshotted %d baseline object(s) into %s' % (copied, target))",
 ].join("\n");
 
-// TODO(port:A-FN): snapshotBaselineObjects: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+/** Runs one sandbox command; a runner that rejects comes back as exit 127 with the reason as stderr. */
+const execOrExit127 = (exec: SymbolCheckCommandRunner, command: string[], options: RunCommandOptions) =>
+  Effect.exit(fromPromise(() => exec(command, options))).pipe(
+    Effect.map((exit): CommandResult => {
+      if (Exit.isSuccess(exit)) return exit.value;
+      const error = reason(exit.cause);
+      return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
+    }),
+  );
+
+/** Parses objdiff.json; a parse failure is the reason's message. */
+const readUnits = (text: string) =>
+  Effect.exit(fromSync(() => unitsBySource(text))).pipe(
+    Effect.map((exit): { mapping: Map<string, UnitMapping>; error: null } | { mapping: null; error: string } => {
+      if (Exit.isSuccess(exit)) return { mapping: exit.value, error: null };
+      const error = reason(exit.cause);
+      return { mapping: null, error: error instanceof Error ? error.message : String(error) };
+    }),
+  );
+
 /**
  * Copies the current (not yet rebuilt) objects of the given sources plus
  * objdiff.json into `dir`, so they can serve as `--baseline-dir` after HEAD's
  * build overwrites them. Callers decide whether the current objects really are
  * the baseline (pre-attempt build, or warm image objects at the baked revision).
  */
-export async function snapshotBaselineObjects(params: { exec: SymbolCheckCommandRunner; files: string[]; dir: string; timeoutMs?: number }): Promise<CommandResult> {
-  const files = symbolCheckSourcePaths(params.files);
-  try {
-    return await params.exec(["python3", "-c", SNAPSHOT_SCRIPT, params.dir, ...files], { timeoutMs: params.timeoutMs ?? 120_000 });
-  } catch (error) {
-    return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
-  }
+export interface SnapshotBaselineParams { exec: SymbolCheckCommandRunner; files: string[]; dir: string; timeoutMs?: number | undefined }
+
+export const snapshotBaselineObjectsEffect = (params: SnapshotBaselineParams): Effect.Effect<CommandResult> =>
+  execOrExit127(params.exec, ["python3", "-c", SNAPSHOT_SCRIPT, params.dir, ...symbolCheckSourcePaths(params.files)], { timeoutMs: params.timeoutMs ?? 120_000 });
+
+/**
+ * Copies the current (not yet rebuilt) objects of the given sources plus
+ * objdiff.json into `dir`, so they can serve as `--baseline-dir` after HEAD's
+ * build overwrites them. Callers decide whether the current objects really are
+ * the baseline (pre-attempt build, or warm image objects at the baked revision).
+ */
+export function snapshotBaselineObjects(params: SnapshotBaselineParams): Promise<CommandResult> {
+  return runPromise(snapshotBaselineObjectsEffect(params));
 }
 
-// TODO(port:A-FN): runSymbolCheck: it returns `unavailable(`sandbox presence check failed: $...`, which may be a Promise
-/**
- * Builds the changed units at HEAD, resolves or builds the baseline objects,
- * then runs the checkout's CI driver from the checkout root.
- */
-export async function runSymbolCheck(params: {
+export interface SymbolCheckParams {
   files: string[];
   config: GameSymbolCheckConfig;
   baseline: SymbolCheckBaseline;
@@ -262,8 +283,22 @@ export async function runSymbolCheck(params: {
   /** Game version passed to the baseline configure (`--version`), e.g. GMSJ01. */
   version: string;
   exec: SymbolCheckCommandRunner;
-  timeoutMs?: number;
-}): Promise<SymbolCheckResult> {
+  timeoutMs?: number | undefined;
+}
+
+/**
+ * Builds the changed units at HEAD, resolves or builds the baseline objects,
+ * then runs the checkout's CI driver from the checkout root.
+ */
+export function runSymbolCheck(params: SymbolCheckParams): Promise<SymbolCheckResult> {
+  return runPromise(runSymbolCheckEffect(params));
+}
+
+/**
+ * Builds the changed units at HEAD, resolves or builds the baseline objects,
+ * then runs the checkout's CI driver from the checkout root.
+ */
+export const runSymbolCheckEffect = (params: SymbolCheckParams): Effect.Effect<SymbolCheckResult> => Effect.gen(function* () {
   const timeoutMs = params.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const files = symbolCheckSourcePaths(params.files);
   const script = normalizePath(params.config.script);
@@ -275,35 +310,29 @@ export async function runSymbolCheck(params: {
   };
   const unavailable = (toolError: string): SymbolCheckResult => ({ ...base, status: "tool_unavailable", toolError });
   if (files.length === 0) return { ...base, status: "clean", toolError: null };
-  // TODO(port:A-CALLBACK): run: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const run = async (command: string[], options: RunCommandOptions = {}): Promise<CommandResult> => {
-    try {
-      return await params.exec(command, { timeoutMs, ...options });
-    } catch (error) {
-      return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
-    }
-  };
+  const run = (command: string[], options: RunCommandOptions = {}) => execOrExit127(params.exec, command, { timeoutMs, ...options });
   const nmPath = "build/binutils/powerpc-eabi-nm";
-  const present = await run(["sh", "-c", 'for f in "$@"; do [ -e "$f" ] || echo "$f"; done', "sh", mapPath, script, validatorPath, nmPath, "objdiff.json"], { timeoutMs: 60_000 });
+  const present = yield* run(["sh", "-c", 'for f in "$@"; do [ -e "$f" ] || echo "$f"; done', "sh", mapPath, script, validatorPath, nmPath, "objdiff.json"], { timeoutMs: 60_000 });
   if (present.exitCode !== 0) return unavailable(`sandbox presence check failed: ${failureText(present)}`);
   const missing = present.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (missing.includes(mapPath)) return unavailable(`linker map ${mapPath} is missing from the sandbox; rebake the image with the disc files extracted`);
   if (missing.includes(script) || missing.includes(validatorPath)) return unavailable(`symbol validator ${missing.includes(script) ? script : validatorPath} is missing from the checkout`);
   if (missing.includes(nmPath)) return unavailable(`${nmPath} is missing from the sandbox toolchain`);
   if (missing.includes("objdiff.json")) return unavailable("objdiff.json is missing; configure the checkout before the symbol check");
-  const revision = await run(["git", "rev-parse", `HEAD:${validatorPath}`], { timeoutMs: 60_000 });
+  const revision = yield* run(["git", "rev-parse", `HEAD:${validatorPath}`], { timeoutMs: 60_000 });
   base.validator.revision = revision.exitCode === 0 ? revision.stdout.trim() || null : null;
 
-  const objdiff = await run(["cat", "objdiff.json"], { timeoutMs: 60_000 });
+  const objdiff = yield* run(["cat", "objdiff.json"], { timeoutMs: 60_000 });
   if (objdiff.exitCode !== 0) return unavailable(`could not read objdiff.json: ${failureText(objdiff)}`);
-  let mapping: Map<string, UnitMapping>;
-  try { mapping = unitsBySource(objdiff.stdout); } catch (error) { return unavailable(`objdiff.json is not readable: ${error instanceof Error ? error.message : String(error)}`); }
+  const parsed = yield* readUnits(objdiff.stdout);
+  if (parsed.mapping === null) return unavailable(`objdiff.json is not readable: ${parsed.error}`);
+  const mapping = parsed.mapping;
   const tracked = files.map((file) => ({ file, mapping: mapping.get(file) })).filter((entry): entry is { file: string; mapping: UnitMapping } => !!entry.mapping?.basePath);
   if (tracked.length === 0) {
     return { ...base, status: "clean", toolError: null, units: files.map((file) => ({ ...emptyUnit(file, null), status: "skipped", message: "not a tracked decomp unit" })) };
   }
   const objects = tracked.map((entry) => entry.mapping.basePath);
-  const build = await run(["ninja", ...objects]);
+  const build = yield* run(["ninja", ...objects]);
   if (build.exitCode !== 0) return unavailable(`object build for the changed units failed: ${failureText(build)}`);
 
   // Baseline objects: prefer the provided directory when it covers every tracked unit.
@@ -311,22 +340,22 @@ export async function runSymbolCheck(params: {
   let baselineSource: SymbolCheckResult["baseline"]["source"] = null;
   const providedDir = params.baseline.dir?.trim() || null;
   if (providedDir) {
-    const check = await run(["sh", "-c", 'for f in "$@"; do [ -e "$f" ] || echo "$f"; done', "sh", `${providedDir}/objdiff.json`, ...objects.map((object) => `${providedDir}/${object}`)], { timeoutMs: 60_000 });
+    const check = yield* run(["sh", "-c", 'for f in "$@"; do [ -e "$f" ] || echo "$f"; done', "sh", `${providedDir}/objdiff.json`, ...objects.map((object) => `${providedDir}/${object}`)], { timeoutMs: 60_000 });
     if (check.exitCode === 0 && !check.stdout.trim()) { baselineDir = providedDir; baselineSource = "provided"; }
   }
   const baselineRevision = params.baseline.revision?.trim() || null;
   if (!baselineDir && baselineRevision) {
     const worktree = SYMBOL_BASELINE_WORKTREE;
-    await run(["git", "worktree", "remove", "--force", worktree], { timeoutMs: 120_000 });
-    await run(["rm", "-rf", worktree], { timeoutMs: 120_000 });
-    const added = await run(["git", "worktree", "add", "--force", "--detach", worktree, baselineRevision], { timeoutMs: 300_000 });
+    yield* run(["git", "worktree", "remove", "--force", worktree], { timeoutMs: 120_000 });
+    yield* run(["rm", "-rf", worktree], { timeoutMs: 120_000 });
+    const added = yield* run(["git", "worktree", "add", "--force", "--detach", worktree, baselineRevision], { timeoutMs: 300_000 });
     if (added.exitCode !== 0) return unavailable(`baseline worktree at ${baselineRevision.slice(0, 10)} could not be created: ${failureText(added)}`);
     // orig/<version>/ is tracked (a .gitkeep), so link the disc files into it
     // entry by entry rather than replacing the directory.
-    const linked = await run(["sh", "-c", 'mkdir -p "$2/orig/$3" && for entry in "$1/orig/$3"/* "$1/orig/$3"/.[!.]*; do [ -e "$entry" ] && ln -sfn "$entry" "$2/orig/$3/$(basename "$entry")"; done; true', "sh", params.repoRoot, worktree, params.version], { timeoutMs: 60_000 });
+    const linked = yield* run(["sh", "-c", 'mkdir -p "$2/orig/$3" && for entry in "$1/orig/$3"/* "$1/orig/$3"/.[!.]*; do [ -e "$entry" ] && ln -sfn "$entry" "$2/orig/$3/$(basename "$entry")"; done; true', "sh", params.repoRoot, worktree, params.version], { timeoutMs: 60_000 });
     if (linked.exitCode !== 0) return unavailable(`baseline worktree could not link orig/${params.version}: ${failureText(linked)}`);
     const tools = params.repoRoot;
-    const configure = await run(["sh", "-c", 'cd "$1" && shift && python3 configure.py "$@"', "sh", worktree,
+    const configure = yield* run(["sh", "-c", 'cd "$1" && shift && python3 configure.py "$@"', "sh", worktree,
       "--map", "--version", params.version,
       "--wrapper", `${tools}/build/tools/wibo`, "--dtk", `${tools}/build/tools/dtk`, "--objdiff", `${tools}/build/tools/objdiff-cli`,
       "--compilers", `${tools}/build/compilers`, "--binutils", `${tools}/build/binutils`, "--sjiswrap", `${tools}/build/tools/sjiswrap.exe`,
@@ -334,18 +363,19 @@ export async function runSymbolCheck(params: {
     if (configure.exitCode !== 0) return unavailable(`baseline configure at ${baselineRevision.slice(0, 10)} failed: ${failureText(configure)}`);
     // configure.py alone only emits the split step; the full manifest and
     // objdiff.json appear once ninja has split the DOL and re-run configure.
-    const manifest = await run(["ninja", "-C", worktree, "build.ninja"], { timeoutMs: 600_000 });
+    const manifest = yield* run(["ninja", "-C", worktree, "build.ninja"], { timeoutMs: 600_000 });
     if (manifest.exitCode !== 0) return unavailable(`baseline split/manifest at ${baselineRevision.slice(0, 10)} failed: ${failureText(manifest)}`);
-    const existing = await run(["git", "ls-tree", "--name-only", baselineRevision, "--", ...tracked.map((entry) => entry.file)], { timeoutMs: 60_000 });
+    const existing = yield* run(["git", "ls-tree", "--name-only", baselineRevision, "--", ...tracked.map((entry) => entry.file)], { timeoutMs: 60_000 });
     if (existing.exitCode !== 0) return unavailable(`baseline source listing failed: ${failureText(existing)}`);
     const atBaseline = new Set(existing.stdout.split(/\r?\n/).map((line) => normalizePath(line.trim())).filter(Boolean));
-    const baselineObjdiff = await run(["cat", `${worktree}/objdiff.json`], { timeoutMs: 60_000 });
+    const baselineObjdiff = yield* run(["cat", `${worktree}/objdiff.json`], { timeoutMs: 60_000 });
     if (baselineObjdiff.exitCode !== 0) return unavailable(`baseline objdiff.json is missing after configure: ${failureText(baselineObjdiff)}`);
-    let baselineMapping: Map<string, UnitMapping>;
-    try { baselineMapping = unitsBySource(baselineObjdiff.stdout); } catch (error) { return unavailable(`baseline objdiff.json is not readable: ${error instanceof Error ? error.message : String(error)}`); }
+    const baselineParsed = yield* readUnits(baselineObjdiff.stdout);
+    if (baselineParsed.mapping === null) return unavailable(`baseline objdiff.json is not readable: ${baselineParsed.error}`);
+    const baselineMapping = baselineParsed.mapping;
     const baselineObjects = tracked.filter((entry) => atBaseline.has(entry.file)).map((entry) => baselineMapping.get(entry.file)?.basePath).filter((path): path is string => !!path);
     if (baselineObjects.length > 0) {
-      const baselineBuild = await run(["ninja", "-C", worktree, ...baselineObjects]);
+      const baselineBuild = yield* run(["ninja", "-C", worktree, ...baselineObjects]);
       if (baselineBuild.exitCode !== 0) return unavailable(`baseline object build at ${baselineRevision.slice(0, 10)} failed: ${failureText(baselineBuild)}`);
     }
     baselineDir = worktree;
@@ -354,7 +384,7 @@ export async function runSymbolCheck(params: {
   if (!baselineDir) return unavailable(providedDir ? `baseline objects under ${providedDir} do not cover every changed unit and no baseline revision was given` : "no baseline objects or revision for the symbol check");
   base.baseline = { revision: baselineRevision, dir: baselineDir, source: baselineSource };
 
-  const driver = await run(["python3", script, "--baseline-dir", baselineDir, ...files], {
+  const driver = yield* run(["python3", script, "--baseline-dir", baselineDir, ...files], {
     env: { NM: `${params.repoRoot}/${nmPath}`, PYTHONUNBUFFERED: "1" },
   });
   const output = `${driver.stdout}\n${driver.stderr}`.slice(-OUTPUT_TAIL);
@@ -368,4 +398,4 @@ export async function runSymbolCheck(params: {
   }
   const regressed = units.some((unit) => unit.status === "failed");
   return { ...base, units, status: regressed ? "regressions" : "clean", toolError: null };
-}
+});

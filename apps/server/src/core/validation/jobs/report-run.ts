@@ -1,30 +1,34 @@
-import { forceReportRun, recordReportRunDashboardArtifacts, reportRunOptionsForGame, type PublishedReportRunResult } from "@server/core/validation/report";
-import { getLatestRun, openState } from "@server/core/harness-runtime/run-state";
+import { forceReportRunEffect, recordReportRunDashboardArtifactsEffect, reportRunOptionsForGame } from "@server/core/validation/report";
+import { getLatestRun } from "@server/core/harness-runtime/run-state";
+import { openStateEffect } from "@server/core/orchestrator-state";
 import { booleanArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
+import { Console, Effect } from "effect";
+import { fromSync, runPromise } from "@server/core/shared/run";
 
-// TODO(port:A-FN): reportRun: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function reportRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+export const reportRunEffect = Effect.fn("reportRun")(function* (globals: GlobalArgs, args: Map<string, string | true>) {
   const resetBaseline = booleanArg(args, "--reset-baseline");
-  const result = await forceReportRun(globals.repoRoot, { ...reportRunOptionsForGame(globals.game), resetBaseline });
-  const store = openState(globals.stateDir);
-  let published: PublishedReportRunResult;
-  try {
-    const run = getLatestRun(store);
-    published = await recordReportRunDashboardArtifacts(store, {
-      result,
-      repoRoot: globals.repoRoot,
-      runId: run?.id ?? null,
-      gameId: globals.game?.gameId ?? globals.gameId ?? null,
-      steeringGate: globals.game?.matching?.steeringGate ?? null,
-      boardKey: resetBaseline ? "baseline" : "current",
-      trustedReportKey: "current",
-    });
-  } finally {
-    store.db.close();
-  }
+  const result = yield* forceReportRunEffect(globals.repoRoot, { ...reportRunOptionsForGame(globals.game), resetBaseline });
+  const published = yield* Effect.acquireUseRelease(
+    openStateEffect(globals.stateDir),
+    (store) => Effect.gen(function* () {
+      // core/harness-runtime (a later slice) reads the latest run.
+      const run = yield* fromSync(() => getLatestRun(store));
+      return yield* recordReportRunDashboardArtifactsEffect(store, {
+        result,
+        repoRoot: globals.repoRoot,
+        runId: run?.id ?? null,
+        gameId: globals.game?.gameId ?? globals.gameId ?? null,
+        steeringGate: globals.game?.matching?.steeringGate ?? null,
+        boardKey: resetBaseline ? "baseline" : "current",
+        trustedReportKey: "current",
+      });
+    }),
+    (store) => Effect.sync(() => store.db.close()),
+  );
   // `summary` is the published completion summary; with steering holds `reportSummary`
   // keeps the report's own and `unverifiedMeasures` the separate "100% but unverified" figures.
-  console.log(
+  // The printed JSON object is the job's CLI output.
+  yield* Console.log(
     JSON.stringify(
       {
         ...published,
@@ -38,4 +42,8 @@ export async function reportRun(globals: GlobalArgs, args: Map<string, string | 
       2,
     ),
   );
+});
+
+export function reportRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(reportRunEffect(globals, args));
 }

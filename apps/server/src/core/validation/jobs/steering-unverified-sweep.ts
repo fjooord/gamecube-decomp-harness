@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { booleanArg, stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { packageRoot } from "@server/core/knowledge";
-import { openState } from "@server/core/harness-runtime/run-state";
+import { openStateEffect } from "@server/core/orchestrator-state";
 import type { StateStore } from "@server/core/orchestrator-state";
 import { liveSweepExplainJob, queueSteeringExplainJob } from "@server/core/harness-runtime/run-state/steering-explain.js";
 import { recordSteeringObservation } from "@server/core/harness-runtime/run-state/steering.js";
@@ -12,7 +12,11 @@ import { sameUnit } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import type { SteeringProbe } from "@server/core/validation/steering/steering-check.js";
 import { steeringExplainToolHash } from "@server/core/harness-runtime/run-state/steering-explain-tool-hash.js";
-import { Schema } from "effect"
+import { Console, Data, Effect, Schema } from "effect"
+import { fromSync, type Rejected, runPromise } from "@server/core/shared/run";
+
+/** steering-unverified-sweep does not apply to this game. */
+export class SteeringUnverifiedSweepError extends Data.TaggedError("SteeringUnverifiedSweepError")<{ readonly message: string }> {}
 
 /**
  * `steering-unverified-sweep` (worker-compiler-loop plan 3.4.3): the
@@ -55,7 +59,6 @@ export const SteeringUnverifiedInventoryRow = Schema.Struct({
 })
 export type SteeringUnverifiedInventoryRow = typeof SteeringUnverifiedInventoryRow.Type
 
-// TODO(port:S-STRUCT) SteeringUnverifiedInventory stays a TypeScript type: it uses `typeof STEERING_UNVERIFIED_INVENTORY_SCHEMA`, which has no exact Schema.
 export interface SteeringUnverifiedInventory {
   schema: typeof STEERING_UNVERIFIED_INVENTORY_SCHEMA;
   gameId: string;
@@ -227,32 +230,44 @@ export function runSteeringUnverifiedSweep(params: {
   return { schema: STEERING_UNVERIFIED_INVENTORY_SCHEMA, gameId: params.gameId, total: rows.length, counts, rows };
 }
 
-// TODO(port:A-FN): steeringUnverifiedSweepJob: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** CLI: `steering-unverified-sweep [--queue] [--ablations] [--out PATH] [--capabilities PATH] [--force]`. */
-export async function steeringUnverifiedSweepJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+export const steeringUnverifiedSweepJobEffect = Effect.fn("steeringUnverifiedSweepJob")(function* (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+): Effect.fn.Return<void, SteeringUnverifiedSweepError | Rejected | Effect.Error<ReturnType<typeof openStateEffect>>> {
   const game = globals.game;
   const gameId = game?.gameId ?? globals.gameId ?? "";
-  if (!gameId) throw new Error("steering-unverified-sweep needs a game (--game)");
+  if (!gameId) return yield* new SteeringUnverifiedSweepError({ message: "steering-unverified-sweep needs a game (--game)" });
   const mode = game?.matching?.steeringGate ?? "off";
   if (!steeringGateActive(mode) && !booleanArg(args, "--force")) {
-    throw new Error(`steering-unverified-sweep only applies to games with matching.steeringGate shadow or enforce; ${gameId} is ${mode} (pass --force to run anyway)`);
+    return yield* new SteeringUnverifiedSweepError({
+      message: `steering-unverified-sweep only applies to games with matching.steeringGate shadow or enforce; ${gameId} is ${mode} (pass --force to run anyway)`,
+    });
   }
   const out = resolve(stringArg(args, "--out", resolve(globals.stateDir, "steering-explain", `unverified-inventory-${gameId}-${new Date().toISOString().replaceAll(":", "-")}.json`)));
   const capabilitiesPath = stringArg(args, "--capabilities", "").trim();
-  const store = openState(globals.stateDir);
-  try {
-    const inventory = runSteeringUnverifiedSweep({
-      store,
-      gameId,
-      queue: booleanArg(args, "--queue"),
-      ablations: booleanArg(args, "--ablations"),
-      ...(capabilitiesPath ? { capabilitiesPath: resolve(capabilitiesPath) } : {}),
-    });
-    mkdirSync(dirname(out), { recursive: true });
-    const text = JSON.stringify(inventory, null, 2);
-    writeFileSync(out, `${text}\n`);
-    console.log(text);
-  } finally {
-    store.db.close();
-  }
+  // core/harness-runtime (a later slice) owns the store and the rows the sweep reads and queues.
+  const text = yield* Effect.acquireUseRelease(
+    openStateEffect(globals.stateDir),
+    (store) => fromSync(() => {
+      const inventory = runSteeringUnverifiedSweep({
+        store,
+        gameId,
+        queue: booleanArg(args, "--queue"),
+        ablations: booleanArg(args, "--ablations"),
+        ...(capabilitiesPath ? { capabilitiesPath: resolve(capabilitiesPath) } : {}),
+      });
+      mkdirSync(dirname(out), { recursive: true });
+      const json = JSON.stringify(inventory, null, 2);
+      writeFileSync(out, `${json}\n`);
+      return json;
+    }),
+    (store) => Effect.sync(() => store.db.close()),
+  );
+  // The printed inventory is the job's CLI output.
+  yield* Console.log(text);
+});
+
+export function steeringUnverifiedSweepJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(steeringUnverifiedSweepJobEffect(globals, args));
 }

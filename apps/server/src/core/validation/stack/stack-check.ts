@@ -1,8 +1,10 @@
 import type { StackFramePolicy } from "@server/core/game-registry/resolver.js";
 import { gameBuildLayout, type GameBuildValidation } from "@server/core/game-registry/build-layout.js";
 import { SANDBOX_TOOLPACK_ROOT } from "@server/core/tools/wrappers/workspace-tool-exec.js";
-import { runCommand, type CommandResult, type WorkspaceExec } from "@server/infrastructure/shell";
-import { Schema } from "effect"
+import { type CommandResult, type WorkspaceExec } from "@server/infrastructure/shell";
+import { type RunCommandFailure, runCommandEffect } from "@server/infrastructure/shell/run-command.js";
+import { Effect, Exit, Schema } from "effect"
+import { fromPromise, reason, type Rejected, runPromise } from "@server/core/shared/run";
 
 /**
  * Runner side of the SMS stack-frame policy. The shared checker
@@ -26,7 +28,7 @@ export const StackObjectsFunction = Schema.Struct({
   class: Schema.mutableKey(StackFunctionClass),
   frame_a: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   frame_b: Schema.mutableKey(Schema.NullOr(Schema.Number)),
-  first_diff: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Struct({ a: Schema.mutableKey(Schema.optionalKey(Schema.String)), b: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))))
+  first_diff: Schema.mutableKey(Schema.optional(Schema.NullOr(Schema.Struct({ a: Schema.mutableKey(Schema.optionalKey(Schema.String)), b: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))))
 })
 export type StackObjectsFunction = typeof StackObjectsFunction.Type
 
@@ -44,34 +46,30 @@ export function stopsAtFrame(policy: StackFramePolicy | string | null | undefine
   return policy === "stop_at_frame";
 }
 
+/** A checker run that could not start comes back as exit 127 with the reason as stderr: every call fails open. */
+const exitOr127 = (run: Effect.Effect<CommandResult, RunCommandFailure>): Effect.Effect<CommandResult> =>
+  Effect.exit(run).pipe(
+    Effect.map((exit): CommandResult => {
+      if (Exit.isSuccess(exit)) return exit.value;
+      const error = reason(exit.cause);
+      return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
+    }),
+  );
+
 /** Runs the toolpack copy synced into the worker sandbox, from the workspace root. */
 export function workspaceStackCheckRunner(exec: WorkspaceExec, options: { timeoutMs?: number } = {}): StackCheckRunner {
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return async (args) => {
-    try {
-      return await exec.exec(["python3", SANDBOX_STACK_CHECK_SCRIPT, ...args], {
-        timeoutMs: options.timeoutMs ?? STACK_CHECK_TIMEOUT_MS,
-        env: { ORCH_STACK_FRAME_POLICY: "stop_at_frame" },
-      });
-    } catch (error) {
-      return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
-    }
-  };
+  return (args) => runPromise(exitOr127(fromPromise(() => exec.exec(["python3", SANDBOX_STACK_CHECK_SCRIPT, ...args], {
+    timeoutMs: options.timeoutMs ?? STACK_CHECK_TIMEOUT_MS,
+    env: { ORCH_STACK_FRAME_POLICY: "stop_at_frame" },
+  }))));
 }
 
 /** Runs the host toolpack copy against a local checkout (backfill). */
 export function hostStackCheckRunner(scriptPath: string, cwd: string, options: { timeoutMs?: number } = {}): StackCheckRunner {
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return async (args) => {
-    try {
-      return await runCommand(cwd, ["python3", scriptPath, ...args], {
-        timeoutMs: options.timeoutMs ?? STACK_CHECK_TIMEOUT_MS,
-        env: { ORCH_STACK_FRAME_POLICY: "stop_at_frame" },
-      });
-    } catch (error) {
-      return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
-    }
-  };
+  return (args) => runPromise(exitOr127(runCommandEffect(cwd, ["python3", scriptPath, ...args], {
+    timeoutMs: options.timeoutMs ?? STACK_CHECK_TIMEOUT_MS,
+    env: { ORCH_STACK_FRAME_POLICY: "stop_at_frame" },
+  })));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -117,17 +115,27 @@ export function parseStackObjectsReport(stdout: string): StackObjectsReport | nu
   return { functions, data: parsed.data === "differs" ? "differs" : "identical" };
 }
 
-// TODO(port:A-FN): compareStackObjects: convertible: no await or throw in try, no runner in reach, no returned Promise
+/** `stack_check.py objects A.o B.o --json`. A runner that rejects fails with Rejected. */
+export const compareStackObjectsEffect = (
+  runner: StackCheckRunner,
+  objectA: string,
+  objectB: string,
+): Effect.Effect<StackCheckOutcome<StackObjectsReport>, Rejected> =>
+  fromPromise(() => runner(["objects", objectA, objectB, "--json"])).pipe(
+    Effect.map((result): StackCheckOutcome<StackObjectsReport> => {
+      if (result.exitCode !== 0) return { ok: false, error: invocationError(result, "objects") };
+      const report = parseStackObjectsReport(result.stdout);
+      return report ? { ok: true, value: report } : { ok: false, error: "stack_check.py objects did not return the expected JSON" };
+    }),
+  );
+
 /** `stack_check.py objects A.o B.o --json`. */
-export async function compareStackObjects(
+export function compareStackObjects(
   runner: StackCheckRunner,
   objectA: string,
   objectB: string,
 ): Promise<StackCheckOutcome<StackObjectsReport>> {
-  const result = await runner(["objects", objectA, objectB, "--json"]);
-  if (result.exitCode !== 0) return { ok: false, error: invocationError(result, "objects") };
-  const report = parseStackObjectsReport(result.stdout);
-  return report ? { ok: true, value: report } : { ok: false, error: "stack_check.py objects did not return the expected JSON" };
+  return runPromise(compareStackObjectsEffect(runner, objectA, objectB));
 }
 
 /** The target object (`build/<ver>/obj/<object>.o`) dtk-template pairs with a report unit. */
@@ -235,15 +243,24 @@ export function parseStackHunks(stdout: string): StackHunkVerdict[] | null {
   return verdicts;
 }
 
-// TODO(port:A-FN): checkStackHunks: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function checkStackHunks(
+/** `stack_check.py hunks`. A runner that rejects fails with Rejected. */
+export const checkStackHunksEffect = (
+  runner: StackCheckRunner,
+  params: { baseRevision: string; paths: string[] },
+): Effect.Effect<StackCheckOutcome<StackHunkVerdict[]>, Rejected> =>
+  fromPromise(() => runner(stackHunksArgs(params))).pipe(
+    Effect.map((result): StackCheckOutcome<StackHunkVerdict[]> => {
+      if (result.exitCode !== 0) return { ok: false, error: invocationError(result, "hunks") };
+      const verdicts = parseStackHunks(result.stdout);
+      return verdicts ? { ok: true, value: verdicts } : { ok: false, error: "stack_check.py hunks did not return the expected JSON" };
+    }),
+  );
+
+export function checkStackHunks(
   runner: StackCheckRunner,
   params: { baseRevision: string; paths: string[] },
 ): Promise<StackCheckOutcome<StackHunkVerdict[]>> {
-  const result = await runner(stackHunksArgs(params));
-  if (result.exitCode !== 0) return { ok: false, error: invocationError(result, "hunks") };
-  const verdicts = parseStackHunks(result.stdout);
-  return verdicts ? { ok: true, value: verdicts } : { ok: false, error: "stack_check.py hunks did not return the expected JSON" };
+  return runPromise(checkStackHunksEffect(runner, params));
 }
 
 export function describeHunk(hunk: StackHunkVerdict): string {

@@ -1,8 +1,9 @@
 import { beforeAll as beforeBuildTests, afterAll as afterBuildTests } from "bun:test";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 // These fixtures exercise local tool behavior. Production defaults to Daytona.
-let previousBuildMode: string | undefined;
-beforeBuildTests(() => { previousBuildMode = process.env.ORCH_BUILD_EXECUTION; process.env.ORCH_BUILD_EXECUTION = "local"; });
-afterBuildTests(() => { if (previousBuildMode === undefined) delete process.env.ORCH_BUILD_EXECUTION; else process.env.ORCH_BUILD_EXECUTION = previousBuildMode; });
+let restoreBuildMode = () => {};
+beforeBuildTests(() => { restoreBuildMode = applyProcessEnvPatch({ ORCH_BUILD_EXECUTION: "local" }); });
+afterBuildTests(() => { restoreBuildMode(); });
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -133,6 +134,7 @@ printf '%s\n' '{"measures":{}}' > build/GALE01/report.json
       const second = await forceReportRun(repoRoot, { generateChanges: false, logDir });
       const firstStep = first.steps[0];
       const secondStep = second.steps[0];
+      if (!firstStep || !secondStep) throw new Error("each report run records its generate step");
       const stdoutPath = firstStep.stdoutPath as string;
       const stderrPath = firstStep.stderrPath as string;
 
@@ -189,7 +191,7 @@ sleep 5
         stderrTail: string;
         stdoutTail: string;
       };
-      const [stdoutPath, stderrPath] = observed.logPaths;
+      const [stdoutPath = "", stderrPath = ""] = observed.logPaths;
 
       expect(observed).toBeInstanceOf(Error);
       expect(observed.message).toStartWith("generate report failed (124):");

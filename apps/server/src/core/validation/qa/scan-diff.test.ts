@@ -1,3 +1,4 @@
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -18,7 +19,7 @@ function scan(repo: string, base: string, standardsDir: string, allowlist: unkno
   const result = Bun.spawnSync([
     "python3", scanner, "--repo", repo, "--base", base, "--json",
     "--address-named-static-data-allowlist", JSON.stringify(allowlist),
-  ], { cwd: repo, stdout: "pipe", stderr: "pipe", env: { ...process.env, REVIEW_LINT_STANDARDS_DIR: standardsDir } });
+  ], { cwd: repo, stdout: "pipe", stderr: "pipe", env: processEnvWith({ REVIEW_LINT_STANDARDS_DIR: standardsDir }) });
   expect([0, 1, 2]).toContain(result.exitCode);
   if (!result.stdout.toString().trim()) throw new Error(result.stderr.toString());
   return JSON.parse(result.stdout.toString()) as Record<string, any>;
@@ -97,7 +98,7 @@ describe("runQaScanDiff game resolution", () => {
     const invocation = await runQaScanDiff({
       repoRoot: "/repo",
       orchestratorRoot,
-      game,
+      ...(game === undefined ? {} : { game }),
       stateDir: "/state",
       diffFile: "/tmp/attempt.patch",
       surface: "worker",

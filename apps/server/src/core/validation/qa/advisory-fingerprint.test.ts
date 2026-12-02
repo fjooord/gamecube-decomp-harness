@@ -1,3 +1,4 @@
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -143,7 +144,7 @@ RULES = [{"rule_id": "type_erasing_cast", "severity": "warning", "standard_id": 
     run(repo, ["git", "commit", "-qam", "head"]);
 
     const scanned = Bun.spawnSync(["python3", scanner, "--repo", repo, "--base", base, "--json"], {
-      cwd: repo, stdout: "pipe", stderr: "pipe", env: { ...process.env, REVIEW_LINT_STANDARDS_DIR: resolve(repo, "standards") },
+      cwd: repo, stdout: "pipe", stderr: "pipe", env: processEnvWith({ REVIEW_LINT_STANDARDS_DIR: resolve(repo, "standards") }),
     });
     const findings = (JSON.parse(scanned.stdout.toString()) as { findings: QaScanFinding[] }).findings
       .filter((item) => item.rule_id === "type_erasing_cast");
@@ -181,6 +182,7 @@ RULES = [{"rule_id": "type_erasing_cast", "severity": "warning", "standard_id": 
     expect(isAdvisoryFinding(finding({ severity: "info" }))).toBe(true);
     expect(isAdvisoryFinding(finding({ severity: "error" }))).toBe(false);
     expect(isAdvisoryFinding(finding({ detail: { cast: "void*" } }))).toBe(false);
-    expect(isAdvisoryFinding(finding({ detail: undefined }))).toBe(false);
+    const { detail: _detail, ...withoutDetail } = finding();
+    expect(isAdvisoryFinding(withoutDetail)).toBe(false);
   });
 });

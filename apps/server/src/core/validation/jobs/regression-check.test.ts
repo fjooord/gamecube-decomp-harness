@@ -14,18 +14,17 @@ import {
   type AdvisoryRepo,
   type WorkerChangeResult,
 } from "@server/core/validation/qa/__fixtures__/advisory-repo.js";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { regressionCheck } from "./regression-check.js";
 import { composeHandoffVerdict, evaluateQaGate, type QaGateEvaluation } from "./qa-gate.js";
 
 // regression-check runs ninja and the QA scan locally here; production defaults to Daytona.
-let previousBuildMode: string | undefined;
+let restoreBuildMode: () => void = () => {};
 beforeAll(() => {
-  previousBuildMode = process.env.ORCH_BUILD_EXECUTION;
-  process.env.ORCH_BUILD_EXECUTION = "local";
+  restoreBuildMode = applyProcessEnvPatch({ ORCH_BUILD_EXECUTION: "local" });
 });
 afterAll(() => {
-  if (previousBuildMode === undefined) delete process.env.ORCH_BUILD_EXECUTION;
-  else process.env.ORCH_BUILD_EXECUTION = previousBuildMode;
+  restoreBuildMode();
 });
 
 interface RegressionCheckSummary {

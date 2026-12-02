@@ -1,4 +1,4 @@
-import { executeBuildTask, remoteBuildsEnabled } from "../build/execution.js";
+import { executeBuildTaskEffect, remoteBuildsEnabledEffect } from "../build/execution.js";
 /**
  * Shared invoker for the review_lint diff-aware QA scanner.
  *
@@ -19,11 +19,14 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import type { RunGameMetadata } from "@server/core/shared/types";
 import type { AddressNamedStaticDataAllowlistEntry } from "@server/core/game-registry";
-import { resolveRegisteredTool } from "@server/core/tools/resolver";
+import { resolveRegisteredToolEffect, type UnknownToolIdError } from "@server/core/tools/resolver";
+import type { ToolPlatformError } from "@server/core/tools/platform.js";
 import { gameOrdering, orderingActive, type GameOrderingSource } from "@server/core/tools/ordering.js";
 import type { AcceptedAdvisoryResolution } from "./accepted-advisories.js";
 import { isAdvisoryFinding } from "./advisory-fingerprint.js";
-import { Schema } from "effect"
+import { type Config, Effect, Schema } from "effect"
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
 
 /**
  * Environment variable the Python engine reads to compose the global
@@ -97,7 +100,6 @@ export type QaScanExecutionSurface = typeof QaScanExecutionSurface.Type
 
 export type QaScanProcessRunner = (repoRoot: string, command: string[], env?: Record<string, string>) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
-// TODO(port:S-STRUCT) RunQaScanDiffOptions stays a TypeScript type: it uses the imported type RunGameMetadata.
 export interface RunQaScanDiffOptions {
   /** Target game repo root the diff lives in. */
   repoRoot: string;
@@ -134,10 +136,12 @@ export interface RunQaScanDiffOptions {
   processRunner?: QaScanProcessRunner;
 }
 
-// TODO(port:A-FN): runProcess: it returns `new Promise((resolveProcess) => { const child...`, which may be a Promise
-async function runProcess(repoRoot: string, command: string[], env?: Record<string, string>): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  return new Promise((resolveProcess) => {
-    const child = spawn(command[0] ?? "", command.slice(1), { cwd: repoRoot, env: env ? { ...process.env, ...env } : process.env });
+type ProcessResult = { exitCode: number; stdout: string; stderr: string };
+
+/** Spawns python3 for the scan; a spawn error is exit -1 with the error on stderr, never a failure. */
+const runProcessEffect = (repoRoot: string, command: string[], env?: Record<string, string>): Effect.Effect<ProcessResult> =>
+  Effect.callback<ProcessResult>((resume) => {
+    const child = spawn(command[0] ?? "", command.slice(1), { cwd: repoRoot, env: env ? processEnvWith(env) : undefined });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let closed = false;
@@ -147,11 +151,11 @@ async function runProcess(repoRoot: string, command: string[], env?: Record<stri
     let spawnError = "";
     const finish = () => {
       if (!closed || !stdoutEnded || !stderrEnded) return;
-      resolveProcess({
+      resume(Effect.succeed({
         exitCode,
         stdout: Buffer.concat(stdout).toString("utf8"),
         stderr: `${Buffer.concat(stderr).toString("utf8")}${spawnError}`,
-      });
+      }));
     };
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stdout.on("end", () => {
@@ -177,7 +181,6 @@ async function runProcess(repoRoot: string, command: string[], env?: Record<stri
       finish();
     });
   });
-}
 
 export function qaScanDiffScriptPath(orchestratorRoot: string): string {
   return resolve(orchestratorRoot, "toolpacks/gamecube-decomp/source_editing/review_lint/api/scan_diff.py");
@@ -289,9 +292,10 @@ export function qaScanArgs(options: Omit<RunQaScanDiffOptions, "orchestratorRoot
   return args;
 }
 
-// TODO(port:A-FN): runQaScanDiff: it returns `executeBuildTask(options.repoRoot, { kind: "q...`, which may be a Promise
-export async function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaScanInvocation> {
-  if (options.game?.gameId && !options.processRunner && remoteBuildsEnabled()) return executeBuildTask(options.repoRoot, { kind: "qa", input: { ...options } });
+export const runQaScanDiffEffect = Effect.fn("runQaScanDiff")(function* (options: RunQaScanDiffOptions) {
+  if (options.game?.gameId && !options.processRunner && (yield* remoteBuildsEnabledEffect)) {
+    return yield* executeBuildTaskEffect<QaScanInvocation>(options.repoRoot, { kind: "qa", input: { ...options } });
+  }
   // Fail closed: resolveRegisteredTool defaults a missing game to Melee, which
   // would scan another game's diff with the wrong standards tree.
   if (!options.game?.gameId) {
@@ -304,12 +308,13 @@ export async function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaSc
       command: [],
     };
   }
-  const resolved = resolveRegisteredTool(
+  const game = options.game;
+  const resolved = yield* resolveRegisteredToolEffect(
     {
-      game: options.game,
+      game,
       repoRoot: options.repoRoot,
-      stateDir: options.stateDir,
-      worktreeId: options.worktreeId,
+      ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
+      ...(options.worktreeId === undefined ? {} : { worktreeId: options.worktreeId }),
     },
     "review_lint",
   );
@@ -326,8 +331,15 @@ export async function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaSc
     };
   }
   const env = qaScanEnv({ orchestratorRoot: options.orchestratorRoot, gameId: resolved.gameId, toolEnv: resolved.env });
-  const result = await (options.processRunner ?? runProcess)(options.repoRoot, command, env);
+  const processRunner = options.processRunner;
+  const result = processRunner
+    ? yield* fromPromise(() => processRunner(options.repoRoot, command, env))
+    : yield* runProcessEffect(options.repoRoot, command, env);
   return qaScanInvocationFromProcess(options, result, command);
+});
+
+export function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaScanInvocation> {
+  return runPromise(runQaScanDiffEffect(options));
 }
 
 /**

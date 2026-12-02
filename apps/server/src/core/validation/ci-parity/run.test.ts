@@ -213,7 +213,7 @@ describe("runPreCommitGate", () => {
   test("resets hook edits after a failed pre-commit run", async () => {
     const worktreeDir = makeWorktree();
     writeFileSync(resolve(worktreeDir, "compile_commands.json"), "[]\n");
-    const calls: Array<{ command: string[]; env?: Record<string, string | undefined> }> = [];
+    const calls: Array<{ command: string[]; env?: Record<string, string | undefined> | undefined }> = [];
     const runCommand: CiParityCommandRunner = async (_cwd, command, options) => {
       calls.push({ command, env: options?.env });
       if (command[0] === "pre-commit" && command[1] === "run") {
@@ -259,7 +259,7 @@ describe("runPreCommitAutofix", () => {
     Bun.spawnSync(["git", "-C", worktreeDir, "add", "."]);
     Bun.spawnSync(["git", "-C", worktreeDir, "commit", "-m", "initial"]);
     writeFileSync(resolve(worktreeDir, "format.c"), "int value=2;\n");
-    const calls: Array<{ command: string[]; env?: Record<string, string | undefined> }> = [];
+    const calls: Array<{ command: string[]; env?: Record<string, string | undefined> | undefined }> = [];
     const runCommand: CiParityCommandRunner = async (_cwd, command, options) => {
       calls.push({ command, env: options?.env });
       if (command[0] === "git") {

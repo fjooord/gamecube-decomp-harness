@@ -17,8 +17,10 @@
  * the 240-character excerpt, and `detail` are exactly what L1, L2, and the
  * epoch scan see.
  */
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { invariant } from "@server/core/shared/invariant";
 import { dirname, join, resolve } from "node:path";
 import {
   adjudicateAdvisories,
@@ -138,7 +140,7 @@ export interface AdvisoryRepo {
 }
 
 const localProcessRunner: QaScanProcessRunner = async (cwd, command, env) => {
-  const proc = Bun.spawn(command, { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn(command, { cwd, env: processEnvWith(env ?? {}), stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
@@ -165,11 +167,14 @@ export function createAdvisoryRepo(): AdvisoryRepo {
       rmSync(root, { recursive: true, force: true });
     }
   };
+  let built = false;
   try {
-    return buildAdvisoryRepo(root, (store) => { openedStore = store; }, close);
-  } catch (error) {
-    close();
-    throw error;
+    const repo = buildAdvisoryRepo(root, (store) => { openedStore = store; }, close);
+    built = true;
+    return repo;
+  } finally {
+    // A failing setup step leaves nothing behind; its error still reaches the caller.
+    if (!built) close();
   }
 }
 
@@ -180,7 +185,7 @@ function buildAdvisoryRepo(root: string, onStoreOpened: (store: StateStore) => v
 
   const git = (...args: string[]): string => {
     const result = Bun.spawnSync(["git", "-C", repoRoot, ...args], { stdout: "pipe", stderr: "pipe" });
-    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.toString() || result.stdout.toString()}`);
+    invariant(result.exitCode === 0, `git ${args.join(" ")} failed: ${result.stderr.toString() || result.stdout.toString()}`);
     return result.stdout.toString().trim();
   };
   const write = (rel: string, text: string): void => {
@@ -224,7 +229,7 @@ function buildAdvisoryRepo(root: string, onStoreOpened: (store: StateStore) => v
       writeFileSync(join(dir, side, rel), text);
     }
     const diff = Bun.spawnSync(["git", "diff", "--no-index", "--no-color", join(dir, "pre", rel), join(dir, "post", rel)], { stdout: "pipe", stderr: "pipe" });
-    if (diff.exitCode !== 0 && diff.exitCode !== 1) throw new Error(`git diff --no-index failed: ${diff.stderr.toString()}`);
+    invariant(diff.exitCode === 0 || diff.exitCode === 1, `git diff --no-index failed: ${diff.stderr.toString()}`);
     return `${rewriteNoIndexDiffPaths(diff.stdout.toString(), rel)}\n`;
   };
 
@@ -234,7 +239,7 @@ function buildAdvisoryRepo(root: string, onStoreOpened: (store: StateStore) => v
     const scanPath = join(root, `attempt-${attempts}.qa_diff.patch`);
     writeFileSync(scanPath, patchText);
     const invocation = await scan({ diffFile: scanPath, surface: "worker" });
-    if (invocation.toolError !== null) throw new Error(`L1 scan failed: ${invocation.toolError}`);
+    invariant(invocation.toolError === null, `L1 scan failed: ${invocation.toolError}`);
     const scanned = qaLintFromInvocation(invocation, scanPath);
     const qaLint = { ...scanned, advisory: qaLintAdvisoryPartition(scanned) };
     const validation: WorkerChangeValidation = {
@@ -372,6 +377,7 @@ export async function createAcceptedAdvisoryScenario(): Promise<AcceptedAdvisory
       }
     }
   };
+  let ready = false;
   try {
     repo = createAdvisoryRepo();
     adjudicator = await createAdjudicationHarness({
@@ -379,9 +385,10 @@ export async function createAcceptedAdvisoryScenario(): Promise<AcceptedAdvisory
       decisions: () => bool(0.93),
     });
     const accepted = await repo.integrateWorkerChange({ rel: ADVISORY_FILE, after: ACCEPTED_ADVISORY_SOURCE, noteText: KEPT_ADVISORY_NOTE, adjudicator });
+    ready = true;
     return { repo, adjudicator, accepted, teardown };
-  } catch (error) {
-    teardown();
-    throw error;
+  } finally {
+    // A failing setup step tears everything down; its error still reaches the caller.
+    if (!ready) teardown();
   }
 }

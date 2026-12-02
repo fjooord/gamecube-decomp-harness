@@ -1,4 +1,8 @@
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run";
+
+/** The CI workflow does not hold the build matrix in the shape the parity gate reads. */
+export class CiWorkflowError extends Data.TaggedError("CiWorkflowError")<{ readonly message: string }> {}
 
 export const CiBuildMatrix = Schema.Struct({
   baseArgs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
@@ -11,7 +15,7 @@ const CONFIG_ARGS_BLOCK = /config_args=\$\(printf[ \t]+'%s '[ \t]*\\\r?\n([\s\S]
 function parseArgs(block: string): string[] {
   const args: string[] = [];
   for (const match of block.matchAll(/'([^']*)'/g)) {
-    const token = match[1]
+    const token = (match[1] ?? "")
       .replace(/\$\{\{\s*matrix\.version\s*\}\}/g, "GALE01")
       .trim();
     if (!token.startsWith("--")) continue;
@@ -20,33 +24,37 @@ function parseArgs(block: string): string[] {
   return args;
 }
 
-export function parseCiBuildMatrix(workflowYamlText: string): CiBuildMatrix {
+export const parseCiBuildMatrixEffect = (workflowYamlText: string): Effect.Effect<CiBuildMatrix, CiWorkflowError> => Effect.gen(function* () {
   const baseBlock = workflowYamlText.match(CONFIG_ARGS_BLOCK);
   if (!baseBlock) {
-    throw new Error("CI workflow base config_args printf block was not found");
+    return yield* new CiWorkflowError({ message: "CI workflow base config_args printf block was not found" });
   }
 
   const modes: Record<string, string[]> = {};
   let linkArmFound = false;
   for (const arm of workflowYamlText.matchAll(/'(link|test)'\)/g)) {
-    const mode = arm[1];
+    const mode = arm[1] ?? "";
     if (mode === "link") linkArmFound = true;
 
     const armStart = (arm.index ?? 0) + arm[0].length;
     const armEnd = workflowYamlText.indexOf(";;", armStart);
     const armBody = workflowYamlText.slice(armStart, armEnd < 0 ? workflowYamlText.length : armEnd);
     const extrasBlock = armBody.match(CONFIG_ARGS_BLOCK);
-    modes[mode] = extrasBlock ? parseArgs(extrasBlock[1]) : [];
+    modes[mode] = extrasBlock ? parseArgs(extrasBlock[1] ?? "") : [];
   }
 
   if (!linkArmFound) {
-    throw new Error("CI workflow link mode case arm was not found");
+    return yield* new CiWorkflowError({ message: "CI workflow link mode case arm was not found" });
   }
 
   return {
-    baseArgs: parseArgs(baseBlock[1]),
+    baseArgs: parseArgs(baseBlock[1] ?? ""),
     modes,
   };
+});
+
+export function parseCiBuildMatrix(workflowYamlText: string): CiBuildMatrix {
+  return runSync(parseCiBuildMatrixEffect(workflowYamlText));
 }
 
 export function localizeConfigureArgs(
@@ -59,8 +67,9 @@ export function localizeConfigureArgs(
       index += 1;
       continue;
     }
-    if (args[index] === "--verbose") continue;
-    localized.push(args[index]);
+    const arg = args[index];
+    if (arg === undefined || arg === "--verbose") continue;
+    localized.push(arg);
   }
 
   if (opts.wrapperPath != null) localized.push("--wrapper", opts.wrapperPath);

@@ -1,8 +1,9 @@
 import { beforeAll as beforeBuildTests, afterAll as afterBuildTests } from "bun:test";
 // These fixtures exercise local tool behavior. Production defaults to Daytona.
-let previousBuildMode: string | undefined;
-beforeBuildTests(() => { previousBuildMode = process.env.ORCH_BUILD_EXECUTION; process.env.ORCH_BUILD_EXECUTION = "local"; });
-afterBuildTests(() => { if (previousBuildMode === undefined) delete process.env.ORCH_BUILD_EXECUTION; else process.env.ORCH_BUILD_EXECUTION = previousBuildMode; });
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
+let restoreBuildMode: () => void = () => {};
+beforeBuildTests(() => { restoreBuildMode = applyProcessEnvPatch({ ORCH_BUILD_EXECUTION: "local" }); });
+afterBuildTests(() => { restoreBuildMode(); });
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

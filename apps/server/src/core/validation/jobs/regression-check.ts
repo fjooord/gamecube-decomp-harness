@@ -3,16 +3,16 @@ import { resolve } from "node:path";
 import { artifactTimestamp } from "@server/infrastructure/agent-runtime/runtime";
 import {
   DEFAULT_PR_PROMOTION_POLICY,
-  writePrReport,
+  writePrReportEffect,
   type PrPromotionEvaluation,
   type PrPromotionPolicy,
 } from "@server/core/validation/objdiff/report";
-import { runQaScanDiff, type QaScanInvocation } from "@server/core/validation/qa";
-import { orderingQaScanFiles } from "@server/core/validation/qa/scan-diff.js";
+import type { QaScanInvocation } from "@server/core/validation/qa";
+import { orderingQaScanFiles, runQaScanDiffEffect } from "@server/core/validation/qa/scan-diff.js";
 import {
-  captureQaScanGuard,
-  gitHeadRev,
-  l2AcceptedAdvisoryOptions,
+  captureQaScanGuardEffect,
+  gitHeadRevEffect,
+  l2AcceptedAdvisoryOptionsEffect,
   NO_RUN_SELECTED_RUN_ID,
   type L2AcceptedAdvisoryOptions,
 } from "@server/core/validation/qa/accepted-advisories.js";
@@ -20,12 +20,19 @@ import { runCommandStreaming } from "@server/infrastructure/shell";
 import { packageRoot } from "@server/core/knowledge";
 import { booleanArg, numberArg, stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { composeHandoffVerdict, evaluateQaGate, exemptedAdvisoriesNote } from "./qa-gate.js";
+import { Console, Data, Effect } from "effect";
+import { fromPromise, runPromise, tryCatch } from "@server/core/shared/run";
+
+/** regression-check was called with an argument it cannot use. */
+export class RegressionCheckArgumentError extends Data.TaggedError("RegressionCheckArgumentError")<{ readonly message: string }> {}
 
 // Progress narration goes to stderr so stdout stays a single JSON document
 // for callers like the dashboard server that parse it.
 function trace(message: string): void {
   process.stderr.write(`[regression-check] ${message}\n`);
 }
+
+const say = (message: string): Effect.Effect<void> => Effect.sync(() => trace(message));
 
 function errorText(error: unknown): string {
   if (error instanceof Error) return error.stack ?? error.message;
@@ -43,9 +50,17 @@ function firstFailedTarget(output: string): string | null {
   return failedLine?.replace(/^\[code=[^\]]+\]\s*/, "") ?? null;
 }
 
-function nonNegativeInteger(value: number, name: string): number {
-  if (!Number.isInteger(value) || value < 0) throw new Error(`${name} must be a non-negative integer`);
-  return value;
+const nonNegativeInteger = (value: number, name: string): Effect.Effect<number, RegressionCheckArgumentError> =>
+  !Number.isInteger(value) || value < 0
+    ? Effect.fail(new RegressionCheckArgumentError({ message: `${name} must be a non-negative integer` }))
+    : Effect.succeed(value);
+
+interface RegressionCounts {
+  metricRegressions: number;
+  newMatches: number;
+  brokenMatches: number;
+  improvements: number;
+  fuzzyRegressions: number;
 }
 
 function promotionHint(promotion: PrPromotionEvaluation | null, requirePrPromotion: boolean): string {
@@ -61,58 +76,57 @@ function promotionHint(promotion: PrPromotionEvaluation | null, requirePrPromoti
   return "Fix regressions before PR handoff, then rerun the promotion gate.";
 }
 
-// TODO(port:A-FN): regressionCheck: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function regressionCheck(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+export const regressionCheckEffect = Effect.fn("regressionCheck")(function* (globals: GlobalArgs, args: Map<string, string | true>) {
   const target = stringArg(args, "--target", globals.game?.validation.qaTarget ?? "changes_all");
   if (!target || target.startsWith("-") || /\s/.test(target)) {
-    throw new Error("--target must be one Ninja target name, for example changes_all");
+    return yield* new RegressionCheckArgumentError({ message: "--target must be one Ninja target name, for example changes_all" });
   }
   const runId = stringArg(args, "--run-id", "manual");
   const reportTitle = stringArg(args, "--report-title", "Expected local report for GALE01");
   const reportMaxRows = numberArg(args, "--report-max-rows", 30);
   if (!Number.isInteger(reportMaxRows) || reportMaxRows < 0) {
-    throw new Error("--report-max-rows must be a non-negative integer");
+    return yield* new RegressionCheckArgumentError({ message: "--report-max-rows must be a non-negative integer" });
   }
   const requirePrPromotion = booleanArg(args, "--require-pr-promotion");
   const skipQaGate = booleanArg(args, "--skip-qa-gate");
   const qaBaseRef = stringArg(args, "--qa-base", globals.game?.baseRef ?? "origin/master");
   const promotionPolicy: PrPromotionPolicy = {
-    minNewMatches: nonNegativeInteger(numberArg(args, "--promotion-min-new-matches", DEFAULT_PR_PROMOTION_POLICY.minNewMatches), "--promotion-min-new-matches"),
-    minMatchedCodeBytesDelta: nonNegativeInteger(
+    minNewMatches: yield* nonNegativeInteger(numberArg(args, "--promotion-min-new-matches", DEFAULT_PR_PROMOTION_POLICY.minNewMatches), "--promotion-min-new-matches"),
+    minMatchedCodeBytesDelta: yield* nonNegativeInteger(
       numberArg(args, "--promotion-min-matched-code-bytes", DEFAULT_PR_PROMOTION_POLICY.minMatchedCodeBytesDelta),
       "--promotion-min-matched-code-bytes",
     ),
-    minMatchedDataBytesDelta: nonNegativeInteger(
+    minMatchedDataBytesDelta: yield* nonNegativeInteger(
       numberArg(args, "--promotion-min-matched-data-bytes", DEFAULT_PR_PROMOTION_POLICY.minMatchedDataBytesDelta),
       "--promotion-min-matched-data-bytes",
     ),
-    minUnmatchedImprovementBytes: nonNegativeInteger(
+    minUnmatchedImprovementBytes: yield* nonNegativeInteger(
       numberArg(args, "--promotion-min-unmatched-improvement-bytes", DEFAULT_PR_PROMOTION_POLICY.minUnmatchedImprovementBytes),
       "--promotion-min-unmatched-improvement-bytes",
     ),
   };
   const outputDir = resolve(globals.stateDir, "regression_checks", runId, artifactTimestamp());
-  await mkdir(outputDir, { recursive: true });
+  yield* fromPromise(() => mkdir(outputDir, { recursive: true }));
 
   const buildStartedAtMs = Date.now();
   const buildOutputChunks: string[] = [];
-  trace(`full build started: ninja ${target} in ${globals.repoRoot}`);
-  const result = await runCommandStreaming(globals.repoRoot, ["ninja", target], (chunk) => {
+  yield* say(`full build started: ninja ${target} in ${globals.repoRoot}`);
+  // runCommandStreaming (infrastructure/shell) has no Effect form yet.
+  const result = yield* fromPromise(() => runCommandStreaming(globals.repoRoot, ["ninja", target], (chunk) => {
     buildOutputChunks.push(chunk);
     process.stderr.write(chunk);
-  });
-  trace(`full build exited ${result.exitCode}`);
+  }));
+  yield* say(`full build exited ${result.exitCode}`);
   const stdoutPath = resolve(outputDir, "stdout.txt");
   const stderrPath = resolve(outputDir, "stderr.txt");
   const summaryPath = resolve(outputDir, "summary.json");
   const reportChangesPath = resolve(globals.repoRoot, "build/GALE01/report_changes.json");
   const prReportPath = resolve(outputDir, "pr_report.md");
   const prReportErrorPath = resolve(outputDir, "pr_report_error.txt");
-  await writeFile(stdoutPath, result.stdout);
-  await writeFile(stderrPath, result.stderr);
+  yield* fromPromise(() => writeFile(stdoutPath, result.stdout));
+  yield* fromPromise(() => writeFile(stderrPath, result.stderr));
 
-  // TODO(port:A-CALLBACK): finishBuildFailure: convertible: no await or throw in try, no runner in reach, no returned Promise
-  const finishBuildFailure = async (exitCode: number, buildFailure: string, hint: string): Promise<void> => {
+  const finishBuildFailure = Effect.fn("finishBuildFailure")(function* (exitCode: number, buildFailure: string, hint: string) {
     const summary = {
       status: "build_failed",
       exitCode,
@@ -142,12 +156,15 @@ export async function regressionCheck(globals: GlobalArgs, args: Map<string, str
       buildFailure,
       hint,
     };
-    trace(`verdict: build_failed (build exit ${exitCode}; regression report was not read)`);
-    trace(hint);
-    await writeFile(summaryPath, JSON.stringify(summary, null, 2));
-    console.log(JSON.stringify({ ...summary, summaryPath }, null, 2));
-    process.exitCode = exitCode;
-  };
+    yield* say(`verdict: build_failed (build exit ${exitCode}; regression report was not read)`);
+    yield* say(hint);
+    yield* fromPromise(() => writeFile(summaryPath, JSON.stringify(summary, null, 2)));
+    // The printed summary is the job's CLI output.
+    yield* Console.log(JSON.stringify({ ...summary, summaryPath }, null, 2));
+    yield* Effect.sync(() => {
+      process.exitCode = exitCode;
+    });
+  });
 
   if (result.exitCode !== 0) {
     const buildOutput = buildOutputChunks.join("");
@@ -156,23 +173,20 @@ export async function regressionCheck(globals: GlobalArgs, args: Map<string, str
     const hint = failedTarget
       ? `Ninja failed at target "${failedTarget}". Inspect stdout/stderr; regression reports were not read because the build did not complete.`
       : `Ninja target "${target}" failed. Inspect stdout/stderr; regression reports were not read because the build did not complete.`;
-    await finishBuildFailure(result.exitCode, buildFailure, hint);
+    yield* finishBuildFailure(result.exitCode, buildFailure, hint);
     return;
   }
 
-  let reportFreshnessFailure: string | null = null;
-  try {
-    const reportChangesStat = await stat(reportChangesPath);
-    if (reportChangesStat.mtimeMs <= buildStartedAtMs) {
-      reportFreshnessFailure =
-        `${reportChangesPath} is stale: mtime ${reportChangesStat.mtime.toISOString()} is not newer than ` +
-        `the build start ${new Date(buildStartedAtMs).toISOString()}.`;
-    }
-  } catch (error) {
-    reportFreshnessFailure = `${reportChangesPath} was not refreshed by the build and could not be inspected: ${errorText(error)}`;
-  }
+  const reportFreshnessFailure: string | null = yield* tryCatch(
+    fromPromise(() => stat(reportChangesPath)).pipe(Effect.map((reportChangesStat) =>
+      reportChangesStat.mtimeMs <= buildStartedAtMs
+        ? `${reportChangesPath} is stale: mtime ${reportChangesStat.mtime.toISOString()} is not newer than ` +
+          `the build start ${new Date(buildStartedAtMs).toISOString()}.`
+        : null)),
+    (error) => Effect.succeed(`${reportChangesPath} was not refreshed by the build and could not be inspected: ${errorText(error)}`),
+  );
   if (reportFreshnessFailure !== null) {
-    await finishBuildFailure(
+    yield* finishBuildFailure(
       1,
       reportFreshnessFailure,
       "Ninja exited successfully, but build/GALE01/report_changes.json was not refreshed after the build started. Regression reports were not read.",
@@ -188,50 +202,58 @@ export async function regressionCheck(globals: GlobalArgs, args: Map<string, str
   let qaInvocation: QaScanInvocation | null = null;
   let qaGateOptions: L2AcceptedAdvisoryOptions | undefined;
   if (skipQaGate) {
-    trace("qa gate skipped via --skip-qa-gate");
+    yield* say("qa gate skipped via --skip-qa-gate");
   } else {
     // Accepted llm_review advisories are honoured only for an explicitly
     // selected harness run, against HEAD and the worktree as they were when
     // the scan started.
     const requestedRunId = runId === NO_RUN_SELECTED_RUN_ID ? null : runId;
-    const scanGuard = requestedRunId === null ? undefined : await captureQaScanGuard(globals.repoRoot);
-    const scanHeadRev = requestedRunId === null ? null : await gitHeadRev(globals.repoRoot);
-    trace(`qa gate: review_lint scan_diff vs ${qaBaseRef}`);
-    qaInvocation = await runQaScanDiff({
+    const scanGuard = requestedRunId === null ? undefined : yield* captureQaScanGuardEffect(globals.repoRoot);
+    const scanHeadRev = requestedRunId === null ? null : yield* gitHeadRevEffect(globals.repoRoot);
+    yield* say(`qa gate: review_lint scan_diff vs ${qaBaseRef}`);
+    const allowlist = globals.game?.validation.addressNamedStaticDataAllowlist;
+    const invocation = yield* runQaScanDiffEffect({
       repoRoot: globals.repoRoot,
       orchestratorRoot: packageRoot(),
-      game: globals.game,
+      ...(globals.game === undefined ? {} : { game: globals.game }),
       stateDir: globals.stateDir,
       baseRef: qaBaseRef,
       includeWorktree: true,
       surface: "pr_gate",
-      addressNamedStaticDataAllowlist: globals.game?.validation.addressNamedStaticDataAllowlist,
+      ...(allowlist === undefined ? {} : { addressNamedStaticDataAllowlist: allowlist }),
       ...orderingQaScanFiles(globals.game),
     });
-    await writeFile(qaScanPath, qaInvocation.stdout);
-    await writeFile(qaScanTextPath, qaInvocation.stderr);
-    trace(`qa gate exited ${qaInvocation.exitCode}${qaInvocation.toolError === null ? "" : ` (tool error: ${qaInvocation.toolError})`}`);
-    qaGateOptions = await l2AcceptedAdvisoryOptions({
+    qaInvocation = invocation;
+    yield* fromPromise(() => writeFile(qaScanPath, invocation.stdout));
+    yield* fromPromise(() => writeFile(qaScanTextPath, invocation.stderr));
+    yield* say(`qa gate exited ${invocation.exitCode}${invocation.toolError === null ? "" : ` (tool error: ${invocation.toolError})`}`);
+    qaGateOptions = yield* l2AcceptedAdvisoryOptionsEffect({
       stateDir: globals.stateDir,
       requestedRunId,
       repoRoot: globals.repoRoot,
       headRev: scanHeadRev,
-      findings: qaInvocation.result?.findings ?? [],
+      findings: invocation.result?.findings ?? [],
       scanGuard,
       trace,
     });
   }
   const qaGate = evaluateQaGate(qaInvocation, skipQaGate, qaGateOptions);
-  if (qaGate.operatorMessage !== undefined) trace(qaGate.operatorMessage);
+  if (qaGate.operatorMessage !== undefined) yield* say(qaGate.operatorMessage);
   const qaExemptionNote = exemptedAdvisoriesNote(qaGate);
-  if (qaExemptionNote !== null) trace(qaExemptionNote);
+  if (qaExemptionNote !== null) yield* say(qaExemptionNote);
 
   let reportError: string | null = null;
-  let regressionCounts: Record<string, number> | null = null;
+  let regressionCounts: RegressionCounts | null = null;
   let prPromotion: PrPromotionEvaluation | null = null;
-  trace(`evaluating regression and promotion gates from ${reportChangesPath}`);
-  try {
-    const report = await writePrReport(reportChangesPath, prReportPath, reportTitle, reportMaxRows, promotionPolicy);
+  yield* say(`evaluating regression and promotion gates from ${reportChangesPath}`);
+  const evaluated = yield* tryCatch(
+    writePrReportEffect(reportChangesPath, prReportPath, reportTitle, reportMaxRows, promotionPolicy).pipe(
+      Effect.map((report) => ({ ok: true as const, report })),
+    ),
+    (error) => Effect.succeed({ ok: false as const, error: errorText(error) }),
+  );
+  if (evaluated.ok) {
+    const report = evaluated.report;
     prPromotion = report.promotion;
     regressionCounts = {
       metricRegressions: report.regressions.length,
@@ -240,9 +262,10 @@ export async function regressionCheck(globals: GlobalArgs, args: Map<string, str
       improvements: report.improvements.length,
       fuzzyRegressions: report.fuzzyRegressions.length,
     };
-  } catch (error) {
-    reportError = errorText(error);
-    await writeFile(prReportErrorPath, reportError);
+  } else {
+    const failure = evaluated.error;
+    reportError = failure;
+    yield* fromPromise(() => writeFile(prReportErrorPath, failure));
   }
 
   const hasReportRegressions =
@@ -306,13 +329,20 @@ export async function regressionCheck(globals: GlobalArgs, args: Map<string, str
     ...(qaGate.operatorMessage === undefined ? {} : { qaOperatorMessage: qaGate.operatorMessage }),
     hint: advisoryNotes.length > 0 ? `${baseHint} ${advisoryNotes.join(" ")}` : baseHint,
   };
-  trace(
+  yield* say(
     `verdict: ${summary.status} (build exit ${result.exitCode}, regression gate ${regressionGatePassed ? "clean" : "dirty"}, ` +
       `qa gate ${qaGate.qaGateSkipped ? "skipped" : qaGate.qaGatePassed ? "clean" : "dirty"}, promotion ${prPromotion?.status ?? "unavailable"})`,
   );
-  trace(summary.hint);
-  await writeFile(summaryPath, JSON.stringify(summary, null, 2));
-  console.log(JSON.stringify({ ...summary, summaryPath }, null, 2));
-  if (result.exitCode !== 0) process.exitCode = result.exitCode;
-  else if (!passed) process.exitCode = 1;
+  yield* say(summary.hint);
+  yield* fromPromise(() => writeFile(summaryPath, JSON.stringify(summary, null, 2)));
+  // The printed summary is the job's CLI output.
+  yield* Console.log(JSON.stringify({ ...summary, summaryPath }, null, 2));
+  yield* Effect.sync(() => {
+    if (result.exitCode !== 0) process.exitCode = result.exitCode;
+    else if (!passed) process.exitCode = 1;
+  });
+});
+
+export function regressionCheck(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(regressionCheckEffect(globals, args));
 }

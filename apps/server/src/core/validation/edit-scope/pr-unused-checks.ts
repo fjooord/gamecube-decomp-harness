@@ -3,10 +3,14 @@ import { dirname, resolve } from "node:path";
 import type { StateStore } from "@server/core/orchestrator-state";
 import {
   checkpointUnusedChecks,
-  partitionUnusedChecksByContent,
+  partitionUnusedChecksByContentEffect,
   type BoundUnusedCheck,
 } from "@server/core/validation/edit-scope/unused-evidence.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
+
+/** `git rev-list base..head` failed: the PR range cannot be read. */
+export class PrUnusedChecksError extends Data.TaggedError("PrUnusedChecksError")<{ readonly message: string }> {}
 
 /**
  * UNUSED evidence for the publication gate (`edit_scope.py pr --unused-checks`).
@@ -30,7 +34,6 @@ export const PrUnusedCheckSource = Schema.Struct({
 })
 export type PrUnusedCheckSource = typeof PrUnusedCheckSource.Type
 
-// TODO(port:S-STRUCT) PrUnusedChecks stays a TypeScript type: it uses the imported type BoundUnusedCheck.
 export interface PrUnusedChecks {
   base: string;
   head: string;
@@ -41,12 +44,14 @@ export interface PrUnusedChecks {
 
 export type PrUnusedGitRunner = (repoRoot: string, args: string[]) => Promise<{ exitCode: number | null; stdout: string; stderr: string }>;
 
-// TODO(port:A-FN): defaultGit: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function defaultGit(repoRoot: string, args: string[]): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
-  const proc = Bun.spawn(["git", ...args], { cwd: repoRoot, stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  return { exitCode, stdout, stderr };
-}
+type GitResult = { exitCode: number | null; stdout: string; stderr: string };
+
+const defaultGit = (repoRoot: string, args: string[]): Effect.Effect<GitResult, Rejected> =>
+  Effect.gen(function* () {
+    const proc = yield* fromSync(() => Bun.spawn(["git", ...args], { cwd: repoRoot, stdout: "pipe", stderr: "pipe" }));
+    const [stdout, stderr, exitCode] = yield* fromPromise(() => Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]));
+    return { exitCode, stdout, stderr };
+  });
 
 function parseObject(value: unknown): Record<string, unknown> {
   if (typeof value !== "string") return {};
@@ -58,25 +63,27 @@ function parseObject(value: unknown): Record<string, unknown> {
   }
 }
 
-// TODO(port:A-FN): collectPrUnusedChecks: it uses `defaultGit` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-export async function collectPrUnusedChecks(params: {
+export interface CollectPrUnusedChecksParams {
   store: StateStore;
   repoRoot: string;
   base: string;
   head: string;
   runId?: string | null;
   git?: PrUnusedGitRunner;
-}): Promise<PrUnusedChecks> {
-  const git = params.git ?? defaultGit;
-  const range = await git(params.repoRoot, ["rev-list", `${params.base}..${params.head}`]);
-  if (range.exitCode !== 0) throw new Error(`git rev-list ${params.base}..${params.head} failed: ${(range.stderr || range.stdout).trim().slice(-400)}`);
+}
+
+export const collectPrUnusedChecksEffect = (params: CollectPrUnusedChecksParams) => Effect.gen(function* () {
+  const custom = params.git;
+  const git = custom ? (repoRoot: string, args: string[]) => fromPromise(() => custom(repoRoot, args)) : defaultGit;
+  const range = yield* git(params.repoRoot, ["rev-list", `${params.base}..${params.head}`]);
+  if (range.exitCode !== 0) return yield* new PrUnusedChecksError({ message: `git rev-list ${params.base}..${params.head} failed: ${(range.stderr || range.stdout).trim().slice(-400)}` });
   const onBranch = new Set(range.stdout.split("\n").map((line) => line.trim()).filter(Boolean));
-  const rows = params.store.db.query(
+  const rows = yield* fromSync(() => params.store.db.query(
     `SELECT io.worker_checkpoint_id AS checkpoint_id, io.run_id AS run_id, io.metadata_json AS outcome_metadata, wc.metadata_json AS checkpoint_metadata
      FROM integration_outcomes io LEFT JOIN worker_checkpoints wc ON wc.id = io.worker_checkpoint_id
      WHERE io.status = 'applied'${params.runId ? " AND io.run_id = ?" : ""}
      ORDER BY io.created_at, io.rowid`,
-  ).all(...(params.runId ? [params.runId] : [])) as Array<{ checkpoint_id: string; run_id: string; outcome_metadata: string | null; checkpoint_metadata: string | null }>;
+  ).all(...(params.runId ? [params.runId] : [])) as Array<{ checkpoint_id: string; run_id: string; outcome_metadata: string | null; checkpoint_metadata: string | null }>);
   const latest = new Map<string, BoundUnusedCheck>();
   const sources: PrUnusedCheckSource[] = [];
   for (const row of rows) {
@@ -88,38 +95,48 @@ export async function collectPrUnusedChecks(params: {
     sources.push({ worker_checkpoint_id: row.checkpoint_id, run_id: row.run_id, integrated_rev: integratedRev });
     for (const check of checks) latest.set(`${check.unit}\u0000${check.function}`, check);
   }
-  // TODO(port:A-CALLBACK): readText: it uses `git` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-  const readText = async (path: string): Promise<string | null> => {
-    const shown = await git(params.repoRoot, ["show", `${params.head}:${path}`]);
-    return shown.exitCode === 0 ? shown.stdout : null;
-  };
-  const { fresh, stale } = await partitionUnusedChecksByContent([...latest.values()], readText);
-  return { base: params.base, head: params.head, checks: fresh, stale, sources };
+  const readText = (path: string) =>
+    git(params.repoRoot, ["show", `${params.head}:${path}`]).pipe(Effect.map((shown) => shown.exitCode === 0 ? shown.stdout : null));
+  const { fresh, stale } = yield* partitionUnusedChecksByContentEffect([...latest.values()], readText);
+  const collected: PrUnusedChecks = { base: params.base, head: params.head, checks: fresh, stale, sources };
+  return collected;
+});
+
+export function collectPrUnusedChecks(params: CollectPrUnusedChecksParams): Promise<PrUnusedChecks> {
+  return runPromise(collectPrUnusedChecksEffect(params));
 }
 
-// TODO(port:A-FN): writePrUnusedChecks: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Writes the `--unused-checks` file (`{"unused_checks": [...]}` plus provenance); returns its absolute path. */
-export async function writePrUnusedChecks(path: string, collected: PrUnusedChecks): Promise<string> {
+export const writePrUnusedChecksEffect = (path: string, collected: PrUnusedChecks): Effect.Effect<string, Rejected> => Effect.gen(function* () {
   const absolute = resolve(path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, `${JSON.stringify({
+  yield* fromPromise(() => mkdir(dirname(absolute), { recursive: true }));
+  yield* fromPromise(() => writeFile(absolute, `${JSON.stringify({
     base: collected.base,
     head: collected.head,
     unused_checks: collected.checks,
     stale: collected.stale.map((entry) => ({ unit: entry.check.unit, function: entry.check.function, reason: entry.reason })),
     sources: collected.sources,
-  }, null, 2)}\n`);
+  }, null, 2)}\n`));
   return absolute;
+});
+
+/** Writes the `--unused-checks` file (`{"unused_checks": [...]}` plus provenance); returns its absolute path. */
+export function writePrUnusedChecks(path: string, collected: PrUnusedChecks): Promise<string> {
+  return runPromise(writePrUnusedChecksEffect(path, collected));
 }
 
-// TODO(port:A-FN): preparePrUnusedChecks: it uses `collectPrUnusedChecks` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /** Collects, re-validates at `head` and writes the file; `stale` are warning lines for the scope check record. */
-export async function preparePrUnusedChecks(params: Parameters<typeof collectPrUnusedChecks>[0] & { outputPath: string }): Promise<{
+export const preparePrUnusedChecksEffect = (params: CollectPrUnusedChecksParams & { outputPath: string }) => Effect.gen(function* () {
+  const collected = yield* collectPrUnusedChecksEffect(params);
+  const path = yield* writePrUnusedChecksEffect(params.outputPath, collected);
+  return { path, stale: collected.stale.map((entry) => entry.reason), count: collected.checks.length };
+});
+
+/** Collects, re-validates at `head` and writes the file; `stale` are warning lines for the scope check record. */
+export function preparePrUnusedChecks(params: CollectPrUnusedChecksParams & { outputPath: string }): Promise<{
   path: string;
   stale: string[];
   count: number;
 }> {
-  const collected = await collectPrUnusedChecks(params);
-  const path = await writePrUnusedChecks(params.outputPath, collected);
-  return { path, stale: collected.stale.map((entry) => entry.reason), count: collected.checks.length };
+  return runPromise(preparePrUnusedChecksEffect(params));
 }

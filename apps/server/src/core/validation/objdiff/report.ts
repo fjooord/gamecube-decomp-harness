@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { EXACT_SCORE } from "./constants.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 
 const UNIT_KEYS_TO_DIFF = [
   "fuzzy_match_percent",
@@ -13,7 +14,6 @@ const UNIT_KEYS_TO_DIFF = [
 const FUNCTION_KEYS_TO_DIFF = ["fuzzy_match_percent"] as const;
 const SECTION_KEYS_TO_DIFF = ["fuzzy_match_percent"] as const;
 
-// TODO(port:S-ALIAS) MetricKey stays a TypeScript type: it uses `(typeof UNIT_KEYS_TO_DIFF)[number]`, which has no exact Schema.
 type MetricKey =
   | (typeof UNIT_KEYS_TO_DIFF)[number]
   | (typeof FUNCTION_KEYS_TO_DIFF)[number]
@@ -33,10 +33,10 @@ export type MetricValues = typeof MetricValues.Type
 
 const ReportRow = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
-  from: Schema.mutableKey(Schema.optionalKey(MetricValues)),
-  to: Schema.mutableKey(Schema.optionalKey(MetricValues)),
-  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ virtual_address: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)) }))),
-  movedAcrossUnits: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+  from: Schema.mutableKey(Schema.optional(MetricValues)),
+  to: Schema.mutableKey(Schema.optional(MetricValues)),
+  metadata: Schema.mutableKey(Schema.optional(Schema.Struct({ virtual_address: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)) }))),
+  movedAcrossUnits: Schema.mutableKey(Schema.optional(Schema.Boolean))
 })
 type ReportRow = typeof ReportRow.Type
 
@@ -752,26 +752,44 @@ export function buildRegressionReport(
   };
 }
 
-// TODO(port:A-FN): readRegressionReport: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function readRegressionReport(
+export const readRegressionReportEffect = (
+  reportChangesPath: string,
+  title: string,
+  maxRows: number,
+  promotionPolicy?: Partial<PrPromotionPolicy>,
+) => Effect.gen(function* () {
+  const text = yield* fromPromise(() => readFile(reportChangesPath, "utf8"));
+  const raw = yield* fromSync((): unknown => JSON.parse(text));
+  return yield* fromSync(() => buildRegressionReport(raw, title, maxRows, promotionPolicy));
+});
+
+export function readRegressionReport(
   reportChangesPath: string,
   title: string,
   maxRows: number,
   promotionPolicy?: Partial<PrPromotionPolicy>,
 ): Promise<RegressionReport> {
-  const raw = JSON.parse(await readFile(reportChangesPath, "utf8")) as unknown;
-  return buildRegressionReport(raw, title, maxRows, promotionPolicy);
+  return runPromise(readRegressionReportEffect(reportChangesPath, title, maxRows, promotionPolicy));
 }
 
-// TODO(port:A-FN): writePrReport: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function writePrReport(
+export const writePrReportEffect = (
+  reportChangesPath: string,
+  outputPath: string,
+  title: string,
+  maxRows: number,
+  promotionPolicy?: Partial<PrPromotionPolicy>,
+) => Effect.gen(function* () {
+  const report = yield* readRegressionReportEffect(reportChangesPath, title, maxRows, promotionPolicy);
+  yield* fromPromise(() => writeFile(outputPath, report.markdown));
+  return report;
+});
+
+export function writePrReport(
   reportChangesPath: string,
   outputPath: string,
   title: string,
   maxRows: number,
   promotionPolicy?: Partial<PrPromotionPolicy>,
 ): Promise<RegressionReport> {
-  const report = await readRegressionReport(reportChangesPath, title, maxRows, promotionPolicy);
-  await writeFile(outputPath, report.markdown);
-  return report;
+  return runPromise(writePrReportEffect(reportChangesPath, outputPath, title, maxRows, promotionPolicy));
 }

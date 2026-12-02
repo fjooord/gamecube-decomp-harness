@@ -91,7 +91,7 @@ describe("symbol-check parsing", () => {
 interface FakeSandbox { files: Set<string>; calls: string[][]; driver?: CommandResult; ninja?: CommandResult; baselineObjdiff?: string }
 
 function fakeExec(sandbox: FakeSandbox) {
-  return async (command: string[], options?: { env?: Record<string, string | undefined> }): Promise<CommandResult> => {
+  return async (command: string[], options?: { env?: Record<string, string | undefined> | undefined; timeoutMs?: number | undefined }): Promise<CommandResult> => {
     sandbox.calls.push(options?.env?.NM ? [...command, `NM=${options.env.NM}`] : command);
     const [head] = command;
     if (head === "sh" && command[1] === "-c" && command[2]!.startsWith("for f in")) {

@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { SANDBOX_CPUS_ENV, TOOL_TIMEOUT_SCALE_ENV } from "@server/core/tools/timeout-scale.js";
 import * as shell from "@server/infrastructure/shell";
 import type { CommandResult } from "@server/infrastructure/shell";
@@ -188,18 +189,17 @@ describe("runWorkerSteeringGate", () => {
 });
 
 describe("sandbox profile sizing", () => {
-  const previous = { scale: process.env[TOOL_TIMEOUT_SCALE_ENV], cpus: process.env[SANDBOX_CPUS_ENV] };
+  /** Restores the env variables a test set; each set is undone in reverse order after the test. */
+  const restores: (() => void)[] = [];
+  const setEnv = (name: string, value: string | undefined) => restores.push(applyProcessEnvPatch({ [name]: value }));
   afterEach(() => {
-    for (const [name, value] of [[TOOL_TIMEOUT_SCALE_ENV, previous.scale], [SANDBOX_CPUS_ENV, previous.cpus]] as const) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+    for (let restore = restores.pop(); restore !== undefined; restore = restores.pop()) restore();
   });
 
   /** fakeRunner, also recording each call's per-call timeout. */
   function timedRunner() {
     const { runner: inner, calls } = fakeRunner();
-    const timeouts: Array<{ step: string; timeoutMs: number | undefined; deadlineMs?: number }> = [];
+    const timeouts: Array<{ step: string; timeoutMs: number | undefined; deadlineMs?: number | undefined }> = [];
     const runner: SteeringRunner = (args, where, call?: SteeringCallOptions) => {
       timeouts.push({ step: args[0]!, timeoutMs: call?.timeoutMs });
       return inner(args, where);
@@ -213,7 +213,7 @@ describe("sandbox profile sizing", () => {
   const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
 
   test("the default budget scales with the profile's timeout_scale; an explicit budget wins", async () => {
-    process.env[TOOL_TIMEOUT_SCALE_ENV] = "2";
+    setEnv(TOOL_TIMEOUT_SCALE_ENV, "2");
     const scaled = await gate(fakeRunner().runner);
     expect(JSON.parse(readFileSync(scaled.artifactPath!, "utf8")).budget_ms).toBe(480_000);
     const explicit = await gate(fakeRunner().runner, { budgetMs: 90_000 });
@@ -243,8 +243,7 @@ describe("sandbox profile sizing", () => {
 
   test("mwcc --jobs follows the sandbox CPU count, capped at 3; an explicit mwccJobs wins", async () => {
     const jobs = async (cpus: string | undefined, extra: Partial<Parameters<typeof runWorkerSteeringGate>[0]> = {}) => {
-      if (cpus === undefined) delete process.env[SANDBOX_CPUS_ENV];
-      else process.env[SANDBOX_CPUS_ENV] = cpus;
+      setEnv(SANDBOX_CPUS_ENV, cpus);
       const { runner, calls } = fakeRunner();
       expect((await gate(runner, extra)).error).toBeNull();
       return flag(calls.find((call) => call.step === "mwcc")!.args, "--jobs");
@@ -285,7 +284,7 @@ describe("sandbox profile sizing", () => {
   });
 
   test("the workspace runner defaults to the scaled gate budget and honours a per-call timeout, upload included", async () => {
-    process.env[TOOL_TIMEOUT_SCALE_ENV] = "2";
+    setEnv(TOOL_TIMEOUT_SCALE_ENV, "2");
     const seen: Array<number | undefined> = [];
     const exec = {
       exec: async (_command: string[], options?: { timeoutMs?: number }) => {
@@ -308,7 +307,7 @@ describe("sandbox profile sizing", () => {
   });
 
   test("the host runner keeps its 240 s default under a timeout scale; a per-call timeout overrides it", async () => {
-    process.env[TOOL_TIMEOUT_SCALE_ENV] = "2";
+    setEnv(TOOL_TIMEOUT_SCALE_ENV, "2");
     const run = spyOn(shell, "runCommand").mockResolvedValue({ exitCode: 0, stdout: "", stderr: "" });
     try {
       const runner = hostSteeringRunner("/host/steering_check.py", "/host");

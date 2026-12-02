@@ -19,24 +19,28 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { resolveRegisteredTool, GAME_HOST_REPO_ROOT_ENV, SANDBOX_TOOLPACK_ROOT, type ResolvedRegisteredTool } from "@server/core/tools/resolver";
-import { uploadThroughExec } from "@server/core/validation/steering/steering-check.js";
+import { resolveRegisteredToolEffect, GAME_HOST_REPO_ROOT_ENV, SANDBOX_TOOLPACK_ROOT, type ResolvedRegisteredTool } from "@server/core/tools/resolver";
+import { uploadThroughExecEffect } from "@server/core/validation/steering/steering-check.js";
 import type { WorkspaceExec } from "@server/infrastructure/shell";
-import { remoteBuildsEnabled } from "../build/execution.js";
+import { remoteBuildsEnabledEffect } from "../build/execution.js";
 import {
   QA_SCAN_REQUIRES_GAME_ERROR,
   qaScanArgs,
   qaScanEnv,
   qaScanInvocationFromProcess,
-  runQaScanDiff,
+  runQaScanDiffEffect,
   type QaScanInvocation,
   type RunQaScanDiffOptions,
 } from "./scan-diff.js";
 
 // Root of the QA assets provisioning syncs into every worker sandbox, and the stamp written once that sync completed.
 import { SANDBOX_QA_ROOT, SANDBOX_QA_STAMP_PATH } from "@server/core/job-queue/provisioning.js";
-import { Schema } from "effect"
+import { Config, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, fromSync, runPromise, runSync, tryCatch, withEnv } from "@server/core/shared/run";
 export { SANDBOX_QA_ROOT, SANDBOX_QA_STAMP_PATH };
+
+/** `ORCH_QA_LINT_PLACEMENT` names no known placement. */
+export class QaLintPlacementError extends Data.TaggedError("QaLintPlacementError")<{ readonly message: string }> {}
 
 export const QA_LINT_PLACEMENT_ENV = "ORCH_QA_LINT_PLACEMENT";
 export const QaLintPlacement = Schema.Literals(["sandbox", "build"])
@@ -50,11 +54,23 @@ const SANDBOX_QA_UPLOAD_TIMEOUT_MS = 60_000;
 /** Host tool env that names host-only artifacts; never forwarded into the sandbox. */
 const HOST_ONLY_QA_ENV = new Set(["MWCC_WIBO", GAME_HOST_REPO_ROOT_ENV]);
 
-export function qaLintPlacement(env: Record<string, string | undefined> = process.env): QaLintPlacement {
-  const raw = env[QA_LINT_PLACEMENT_ENV]?.trim() || "sandbox";
-  if (raw === "auto" || raw === "sandbox") return "sandbox";
-  if (raw === "build") return raw;
-  throw new Error(`Invalid ${QA_LINT_PLACEMENT_ENV}: ${raw}`);
+/** The placement `ORCH_QA_LINT_PLACEMENT` names; `env` replaces the process env when given. */
+export const qaLintPlacementEffect = (env?: Record<string, string | undefined>): Effect.Effect<QaLintPlacement, QaLintPlacementError> => {
+  const read = Config.option(Config.String(QA_LINT_PLACEMENT_ENV)).pipe(
+    Effect.map(Option.getOrUndefined),
+    Effect.orElseSucceed(() => undefined),
+    Effect.flatMap((value): Effect.Effect<QaLintPlacement, QaLintPlacementError> => {
+      const raw = value?.trim() || "sandbox";
+      if (raw === "auto" || raw === "sandbox") return Effect.succeed("sandbox");
+      if (raw === "build") return Effect.succeed(raw);
+      return Effect.fail(new QaLintPlacementError({ message: `Invalid ${QA_LINT_PLACEMENT_ENV}: ${raw}` }));
+    }),
+  );
+  return env === undefined ? read : read.pipe(withEnv(env));
+};
+
+export function qaLintPlacement(env?: Record<string, string | undefined>): QaLintPlacement {
+  return runSync(qaLintPlacementEffect(env));
 }
 
 function under(path: string, root: string): boolean {
@@ -122,31 +138,35 @@ export function sandboxQaScanPlan(params: {
 
 const readyProbes = new WeakMap<WorkspaceExec, Set<string>>();
 
-// TODO(port:A-FN): sandboxQaAssetsReady: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** One cheap exec: the QA stamp, the toolpack stamp and the scanner all exist. Positive results are cached per exec. */
-export async function sandboxQaAssetsReady(exec: WorkspaceExec, plan: Pick<SandboxQaScanPlan, "scriptPath" | "toolpackReadyPath">): Promise<boolean> {
+export const sandboxQaAssetsReadyEffect = Effect.fn("sandboxQaAssetsReady")(function* (
+  exec: WorkspaceExec,
+  plan: Pick<SandboxQaScanPlan, "scriptPath" | "toolpackReadyPath">,
+): Effect.fn.Return<boolean> {
   const key = `${plan.toolpackReadyPath}\0${plan.scriptPath}`;
   if (readyProbes.get(exec)?.has(key)) return true;
-  try {
-    const probe = await exec.exec(
+  const present = yield* tryCatch(
+    fromPromise(() => exec.exec(
       ["test", "-f", SANDBOX_QA_STAMP_PATH, "-a", "-f", plan.toolpackReadyPath, "-a", "-f", plan.scriptPath],
       { timeoutMs: SANDBOX_QA_PROBE_TIMEOUT_MS },
-    );
-    if (probe.exitCode !== 0) return false;
-  } catch {
-    return false;
-  }
+    )).pipe(Effect.map((probe) => probe.exitCode === 0)),
+    () => Effect.succeed(false),
+  );
+  if (!present) return false;
   const cached = readyProbes.get(exec);
   if (cached) cached.add(key);
   else readyProbes.set(exec, new Set([key]));
   return true;
+});
+
+export function sandboxQaAssetsReady(exec: WorkspaceExec, plan: Pick<SandboxQaScanPlan, "scriptPath" | "toolpackReadyPath">): Promise<boolean> {
+  return runPromise(sandboxQaAssetsReadyEffect(exec, plan));
 }
 
 function sandboxToolError(command: string[], toolError: string): QaScanInvocation {
   return { exitCode: -1, result: null, stdout: "", stderr: "", toolError, command, executionSurface: "worker_sandbox" };
 }
 
-// TODO(port:A-FN): runSandboxQaScanDiff: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Upload the host-written patch (`options.diffFile`) to `sandboxDiffPath`
  * (unless it was generated there) and run the scanner against the sandbox checkout. Lint policy files that the
@@ -154,7 +174,7 @@ function sandboxToolError(command: string[], toolError: string): QaScanInvocatio
  * the sandbox checkout at the claim base plus the worker's edits, not from the
  * host checkout, which can lag the claim revision.
  */
-export async function runSandboxQaScanDiff(exec: WorkspaceExec, params: {
+export interface RunSandboxQaScanDiffParams {
   plan: SandboxQaScanPlan;
   /** Today's scan options; `repoRoot` is replaced by `sandboxRepoRoot`, `diffFile` by `sandboxDiffPath`. */
   options: RunQaScanDiffOptions;
@@ -163,24 +183,41 @@ export async function runSandboxQaScanDiff(exec: WorkspaceExec, params: {
   /** The patch already sits at `sandboxDiffPath` (generated in the sandbox): skip the upload. */
   diffInSandbox?: boolean;
   timeoutMs?: number;
-}): Promise<QaScanInvocation> {
+}
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+export const runSandboxQaScanDiffEffect = Effect.fn("runSandboxQaScanDiff")(function* (
+  exec: WorkspaceExec,
+  params: RunSandboxQaScanDiffParams,
+): Effect.fn.Return<QaScanInvocation> {
   const { options, plan } = params;
   const command = ["python3", plan.scriptPath, ...qaScanArgs({ ...options, repoRoot: params.sandboxRepoRoot, diffFile: params.sandboxDiffPath })];
   if (!params.diffInSandbox) {
-    if (!options.diffFile) return sandboxToolError(command, "worker sandbox QA scan requires a diff file");
-    try {
-      await uploadThroughExec(exec, params.sandboxDiffPath, await readFile(options.diffFile, "utf8"), SANDBOX_QA_UPLOAD_TIMEOUT_MS);
-    } catch (error) {
-      return sandboxToolError(command, `worker sandbox QA diff upload failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    const diffFile = options.diffFile;
+    if (!diffFile) return sandboxToolError(command, "worker sandbox QA scan requires a diff file");
+    const uploadError = yield* tryCatch(
+      fromPromise(() => readFile(diffFile, "utf8")).pipe(
+        Effect.flatMap((text) => uploadThroughExecEffect(exec, params.sandboxDiffPath, text, SANDBOX_QA_UPLOAD_TIMEOUT_MS)),
+        Effect.as(null),
+      ),
+      (error) => Effect.succeed(errorText(error)),
+    );
+    if (uploadError !== null) return sandboxToolError(command, `worker sandbox QA diff upload failed: ${uploadError}`);
   }
-  let result: { exitCode: number; stdout: string; stderr: string };
-  try {
-    result = await exec.exec(command, { env: plan.env, timeoutMs: params.timeoutMs ?? SANDBOX_QA_SCAN_TIMEOUT_MS });
-  } catch (error) {
-    return sandboxToolError(command, `worker sandbox QA scan failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  return { ...qaScanInvocationFromProcess({ repoRoot: params.sandboxRepoRoot, baseRef: options.baseRef }, result, command), executionSurface: "worker_sandbox" };
+  return yield* tryCatch(
+    fromPromise(() => exec.exec(command, { env: plan.env, timeoutMs: params.timeoutMs ?? SANDBOX_QA_SCAN_TIMEOUT_MS })).pipe(
+      Effect.map((result): QaScanInvocation => ({
+        ...qaScanInvocationFromProcess({ repoRoot: params.sandboxRepoRoot, ...(options.baseRef === undefined ? {} : { baseRef: options.baseRef }) }, result, command),
+        executionSurface: "worker_sandbox",
+      })),
+    ),
+    (error) => Effect.succeed(sandboxToolError(command, `worker sandbox QA scan failed: ${errorText(error)}`)),
+  );
+});
+
+export function runSandboxQaScanDiff(exec: WorkspaceExec, params: RunSandboxQaScanDiffParams): Promise<QaScanInvocation> {
+  return runPromise(runSandboxQaScanDiffEffect(exec, params));
 }
 
 /**
@@ -312,94 +349,127 @@ function stringRecord(value: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
-// TODO(port:A-FN): snapshotSandboxQaSources: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Copy the pre-attempt sources into the sandbox snapshot. Returns the paths
  * copied and, for paths whose bytes equal HEAD's blob, the HEAD commit (the
  * evidence that lets a lost copy be rebuilt from git). Fail-open: empty on any
  * failure.
  */
-export async function snapshotSandboxQaSources(exec: WorkspaceExec, params: { dir: string; paths: string[] }): Promise<{ copied: string[]; revs: Record<string, string> }> {
-  try {
-    const result = await exec.exec(["python3", "-c", SANDBOX_SNAPSHOT_PY, params.dir, JSON.stringify(params.paths)], { timeoutMs: SANDBOX_QA_SNAPSHOT_TIMEOUT_MS });
-    if (result.exitCode !== 0) return { copied: [], revs: {} };
-    const parsed = JSON.parse(result.stdout) as { copied?: unknown; revs?: unknown };
-    const copied = Array.isArray(parsed.copied) ? parsed.copied.filter((path): path is string => typeof path === "string") : [];
-    return { copied, revs: stringRecord(parsed.revs) };
-  } catch {
-    return { copied: [], revs: {} };
-  }
+export const snapshotSandboxQaSourcesEffect = Effect.fn("snapshotSandboxQaSources")(function* (
+  exec: WorkspaceExec,
+  params: { dir: string; paths: string[] },
+): Effect.fn.Return<{ copied: string[]; revs: Record<string, string> }> {
+  const empty = { copied: [], revs: {} };
+  return yield* tryCatch(
+    Effect.gen(function* () {
+      const result = yield* fromPromise(() => exec.exec(["python3", "-c", SANDBOX_SNAPSHOT_PY, params.dir, JSON.stringify(params.paths)], { timeoutMs: SANDBOX_QA_SNAPSHOT_TIMEOUT_MS }));
+      if (result.exitCode !== 0) return empty;
+      const parsed = yield* fromSync(() => JSON.parse(result.stdout) as { copied?: unknown; revs?: unknown });
+      const copied = Array.isArray(parsed.copied) ? parsed.copied.filter((path): path is string => typeof path === "string") : [];
+      return { copied, revs: stringRecord(parsed.revs) };
+    }),
+    () => Effect.succeed(empty),
+  );
+});
+
+export function snapshotSandboxQaSources(exec: WorkspaceExec, params: { dir: string; paths: string[] }): Promise<{ copied: string[]; revs: Record<string, string> }> {
+  return runPromise(snapshotSandboxQaSourcesEffect(exec, params));
 }
 
-// TODO(port:A-FN): restoreSandboxQaSnapshotFromGit: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Write `git show <rev>:<path>` into the sandbox snapshot per entry; returns path → resolved commit for those written. */
-export async function restoreSandboxQaSnapshotFromGit(exec: WorkspaceExec, params: { dir: string; entries: Array<{ path: string; rev: string }> }): Promise<Record<string, string>> {
+export const restoreSandboxQaSnapshotFromGitEffect = Effect.fn("restoreSandboxQaSnapshotFromGit")(function* (
+  exec: WorkspaceExec,
+  params: { dir: string; entries: Array<{ path: string; rev: string }> },
+): Effect.fn.Return<Record<string, string>> {
   if (params.entries.length === 0) return {};
-  try {
-    const result = await exec.exec(["python3", "-c", SANDBOX_SNAPSHOT_FROM_GIT_PY, params.dir, JSON.stringify(params.entries)], { timeoutMs: SANDBOX_QA_SNAPSHOT_TIMEOUT_MS });
-    if (result.exitCode !== 0) return {};
-    return stringRecord((JSON.parse(result.stdout) as { restored?: unknown }).restored);
-  } catch {
-    return {};
-  }
+  return yield* tryCatch(
+    Effect.gen(function* () {
+      const result = yield* fromPromise(() => exec.exec(["python3", "-c", SANDBOX_SNAPSHOT_FROM_GIT_PY, params.dir, JSON.stringify(params.entries)], { timeoutMs: SANDBOX_QA_SNAPSHOT_TIMEOUT_MS }));
+      if (result.exitCode !== 0) return {};
+      const parsed = yield* fromSync(() => JSON.parse(result.stdout) as { restored?: unknown });
+      return stringRecord(parsed.restored);
+    }),
+    () => Effect.succeed({}),
+  );
+});
+
+export function restoreSandboxQaSnapshotFromGit(exec: WorkspaceExec, params: { dir: string; entries: Array<{ path: string; rev: string }> }): Promise<Record<string, string>> {
+  return runPromise(restoreSandboxQaSnapshotFromGitEffect(exec, params));
 }
 
 export const SandboxQaDiffResult = Schema.Union([Schema.Struct({ status: Schema.mutableKey(Schema.Literal("ok")), sections: Schema.mutableKey(Schema.Number), patchText: Schema.mutableKey(Schema.String) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("error")), toolError: Schema.mutableKey(Schema.String) })])
 export type SandboxQaDiffResult = typeof SandboxQaDiffResult.Type
 
-// TODO(port:A-FN): generateSandboxQaDiff: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Generate the attempt's L1 patch inside the sandbox and leave it at `patchPath` (written only when it has sections). */
-export async function generateSandboxQaDiff(exec: WorkspaceExec, params: { snapshotDir: string; scratchDir: string; patchPath: string; paths: string[] }): Promise<SandboxQaDiffResult> {
-  let result: { exitCode: number; stdout: string; stderr: string };
+type SandboxQaDiffOutput = { sections?: unknown; patch?: unknown; error?: unknown };
+
+function parseSandboxQaDiffOutput(stdout: string): SandboxQaDiffOutput | null {
   try {
-    result = await exec.exec(
+    return JSON.parse(stdout) as SandboxQaDiffOutput;
+  } catch {
+    return null;
+  }
+}
+
+export const generateSandboxQaDiffEffect = Effect.fn("generateSandboxQaDiff")(function* (
+  exec: WorkspaceExec,
+  params: { snapshotDir: string; scratchDir: string; patchPath: string; paths: string[] },
+): Effect.fn.Return<SandboxQaDiffResult> {
+  const result = yield* tryCatch(
+    fromPromise(() => exec.exec(
       ["python3", "-c", SANDBOX_QA_DIFF_PY, params.snapshotDir, params.scratchDir, params.patchPath, JSON.stringify(params.paths)],
       { timeoutMs: SANDBOX_QA_SNAPSHOT_TIMEOUT_MS },
-    );
-  } catch (error) {
-    return { status: "error", toolError: `sandbox QA diff failed: ${error instanceof Error ? error.message : String(error)}` };
-  }
-  let parsed: { sections?: unknown; patch?: unknown; error?: unknown };
-  try {
-    parsed = JSON.parse(result.stdout) as typeof parsed;
-  } catch {
-    return { status: "error", toolError: `sandbox QA diff exited ${result.exitCode}: ${result.stderr.trim().slice(0, 400)}` };
-  }
+    )),
+    (error) => Effect.succeed(errorText(error)),
+  );
+  if (typeof result === "string") return { status: "error", toolError: `sandbox QA diff failed: ${result}` };
+  const parsed = parseSandboxQaDiffOutput(result.stdout);
+  if (parsed === null) return { status: "error", toolError: `sandbox QA diff exited ${result.exitCode}: ${result.stderr.trim().slice(0, 400)}` };
   if (typeof parsed.error === "string") return { status: "error", toolError: parsed.error };
   if (result.exitCode !== 0 || typeof parsed.sections !== "number" || typeof parsed.patch !== "string") {
     return { status: "error", toolError: `sandbox QA diff exited ${result.exitCode}: ${result.stderr.trim().slice(0, 400)}` };
   }
   return { status: "ok", sections: parsed.sections, patchText: parsed.patch };
+});
+
+export function generateSandboxQaDiff(exec: WorkspaceExec, params: { snapshotDir: string; scratchDir: string; patchPath: string; paths: string[] }): Promise<SandboxQaDiffResult> {
+  return runPromise(generateSandboxQaDiffEffect(exec, params));
 }
 
-// TODO(port:S-ALIAS) WorkerSandboxQaRoute stays a TypeScript type: it uses the imported type QaScanInvocation.
 export type WorkerSandboxQaRoute =
   | { route: "sandbox"; plan: SandboxQaScanPlan }
   | { route: "build" }
   | { route: "failed"; invocation: QaScanInvocation };
 
-// TODO(port:A-FN): routeWorkerQaScan: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Where the worker L1 scan runs: `build` (today's path), `sandbox` (assets
  * provisioned), or `failed` (sandbox placement without assets, or no game).
  */
-export async function routeWorkerQaScan(request: Pick<WorkerQaScanRequest, "exec" | "options" | "sandboxRepoRoot" | "placement">): Promise<WorkerSandboxQaRoute> {
+export const routeWorkerQaScanEffect = Effect.fn("routeWorkerQaScan")(function* (
+  request: Pick<WorkerQaScanRequest, "exec" | "options" | "sandboxRepoRoot" | "placement">,
+): Effect.fn.Return<WorkerSandboxQaRoute, QaLintPlacementError> {
   const { options } = request;
-  const placement = request.placement ?? qaLintPlacement();
+  const placement = request.placement ?? (yield* qaLintPlacementEffect());
   if (placement === "build") return { route: "build" };
   // Same fail-closed result as runQaScanDiff, without touching either surface.
   if (!options.game?.gameId) return { route: "failed", invocation: sandboxToolError([], QA_SCAN_REQUIRES_GAME_ERROR) };
-  let plan: SandboxQaScanPlan;
-  try {
-    const resolved = resolveRegisteredTool(
-      { game: options.game, repoRoot: request.sandboxRepoRoot, hostRepoRoot: options.repoRoot, stateDir: options.stateDir, worktreeId: options.worktreeId },
+  const game = options.game;
+  const planned = yield* tryCatch(
+    resolveRegisteredToolEffect(
+      {
+        game,
+        repoRoot: request.sandboxRepoRoot,
+        hostRepoRoot: options.repoRoot,
+        ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
+        ...(options.worktreeId === undefined ? {} : { worktreeId: options.worktreeId }),
+      },
       "review_lint",
-    );
-    plan = sandboxQaScanPlan({ resolved, orchestratorRoot: options.orchestratorRoot, repoRoot: request.sandboxRepoRoot, hostRepoRoot: options.repoRoot });
-  } catch (error) {
-    return { route: "failed", invocation: sandboxToolError([], `worker sandbox QA scan could not resolve review_lint: ${error instanceof Error ? error.message : String(error)}`) };
-  }
-  if (await sandboxQaAssetsReady(request.exec, plan)) return { route: "sandbox", plan };
+    ).pipe(Effect.map((resolved) => sandboxQaScanPlan({ resolved, orchestratorRoot: options.orchestratorRoot, repoRoot: request.sandboxRepoRoot, hostRepoRoot: options.repoRoot }))),
+    (error) => Effect.succeed(`worker sandbox QA scan could not resolve review_lint: ${errorText(error)}`),
+  );
+  if (typeof planned === "string") return { route: "failed", invocation: sandboxToolError([], planned) };
+  const plan = planned;
+  if (yield* sandboxQaAssetsReadyEffect(request.exec, plan)) return { route: "sandbox", plan };
   return {
     route: "failed",
     invocation: sandboxToolError(
@@ -407,6 +477,10 @@ export async function routeWorkerQaScan(request: Pick<WorkerQaScanRequest, "exec
       `${QA_LINT_PLACEMENT_ENV}=sandbox but the worker sandbox has no QA assets (${SANDBOX_QA_STAMP_PATH}, ${plan.toolpackReadyPath} or ${plan.scriptPath} is missing)`,
     ),
   };
+});
+
+export function routeWorkerQaScan(request: Pick<WorkerQaScanRequest, "exec" | "options" | "sandboxRepoRoot" | "placement">): Promise<WorkerSandboxQaRoute> {
+  return runPromise(routeWorkerQaScanEffect(request));
 }
 
 export interface WorkerQaScanRequest {
@@ -423,21 +497,35 @@ export interface WorkerQaScanRequest {
   buildRunner?: (options: RunQaScanDiffOptions) => Promise<QaScanInvocation>;
 }
 
-// TODO(port:A-FN): runWorkerQaScan: it returns `runBuildQaScan(request.options, request.build...`, which may be a Promise
 /** Route the worker L1 scan per placement; every result records its execution surface. */
-export async function runWorkerQaScan(request: WorkerQaScanRequest): Promise<QaScanInvocation> {
-  const route = await routeWorkerQaScan(request);
+export const runWorkerQaScanEffect = Effect.fn("runWorkerQaScan")(function* (
+  request: WorkerQaScanRequest,
+): Effect.fn.Return<QaScanInvocation, QaLintPlacementError | BuildQaScanFailure | Effect.Error<typeof remoteBuildsEnabledEffect>> {
+  const route = yield* routeWorkerQaScanEffect(request);
   if (route.route === "failed") return route.invocation;
-  if (route.route === "build") return runBuildQaScan(request.options, request.buildRunner);
-  return runSandboxQaScanDiff(request.exec, { plan: route.plan, options: request.options, sandboxRepoRoot: request.sandboxRepoRoot, sandboxDiffPath: request.sandboxDiffPath });
+  if (route.route === "build") return yield* runBuildQaScanEffect(request.options, request.buildRunner);
+  return yield* runSandboxQaScanDiffEffect(request.exec, { plan: route.plan, options: request.options, sandboxRepoRoot: request.sandboxRepoRoot, sandboxDiffPath: request.sandboxDiffPath });
+});
+
+export function runWorkerQaScan(request: WorkerQaScanRequest): Promise<QaScanInvocation> {
+  return runPromise(runWorkerQaScanEffect(request));
 }
 
-// TODO(port:A-FN): runBuildQaScan: convertible: no await or throw in try, no runner in reach, no returned Promise
+type BuildQaScanFailure = Effect.Error<ReturnType<typeof runQaScanDiffEffect>>;
+
 /** Today's path (Daytona build sandbox, or the host under ORCH_BUILD_EXECUTION=local), labelled with its surface. */
-export async function runBuildQaScan(
+export const runBuildQaScanEffect = Effect.fn("runBuildQaScan")(function* (
+  options: RunQaScanDiffOptions,
+  buildRunner?: (options: RunQaScanDiffOptions) => Promise<QaScanInvocation>,
+): Effect.fn.Return<QaScanInvocation, BuildQaScanFailure | Effect.Error<typeof remoteBuildsEnabledEffect>> {
+  const invocation = buildRunner ? yield* fromPromise(() => buildRunner(options)) : yield* runQaScanDiffEffect(options);
+  const surface = invocation.executionSurface ?? (options.game?.gameId && (yield* remoteBuildsEnabledEffect) ? "build_sandbox" : "host");
+  return { ...invocation, executionSurface: surface };
+});
+
+export function runBuildQaScan(
   options: RunQaScanDiffOptions,
   buildRunner?: (options: RunQaScanDiffOptions) => Promise<QaScanInvocation>,
 ): Promise<QaScanInvocation> {
-  const invocation = await (buildRunner ?? runQaScanDiff)(options);
-  return { ...invocation, executionSurface: invocation.executionSurface ?? (options.game?.gameId && remoteBuildsEnabled() ? "build_sandbox" : "host") };
+  return runPromise(runBuildQaScanEffect(options, buildRunner));
 }

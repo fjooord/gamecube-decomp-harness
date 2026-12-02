@@ -15,7 +15,6 @@ import { qaGatePassed, type QaScanFinding, type QaScanInvocation } from "@server
 import type { AcceptedAdvisoryResolution } from "@server/core/validation/qa/accepted-advisories.js";
 import { effectiveQaVerdict } from "@server/core/validation/qa/scan-diff.js";
 
-// TODO(port:S-STRUCT) QaGateEvaluation stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface QaGateEvaluation {
   qaGatePassed: boolean;
   qaGateSkipped: boolean;
@@ -33,7 +32,6 @@ export interface QaGateEvaluation {
   operatorMessage?: string;
 }
 
-// TODO(port:S-STRUCT) QaGateOptions stays a TypeScript type: it uses the imported type AcceptedAdvisoryResolution.
 export interface QaGateOptions {
   acceptedAdvisories?: AcceptedAdvisoryResolution;
   operatorMessage?: string;

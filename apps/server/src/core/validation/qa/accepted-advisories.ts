@@ -12,15 +12,15 @@
 import { existsSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { openState, type StateStore } from "@server/core/orchestrator-state";
-import { advisoryFingerprint, fullFlaggedLineAtRev, isAdvisoryFinding, normalizeAdvisoryPath } from "./advisory-fingerprint.js";
+import { openStateEffect, type StateStore } from "@server/core/orchestrator-state";
+import { advisoryFingerprint, fullFlaggedLineAtRevEffect, isAdvisoryFinding, normalizeAdvisoryPath } from "./advisory-fingerprint.js";
 import type { QaScanFinding } from "./scan-diff.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise, tryCatch } from "@server/core/shared/run";
 
 export const RejectedReason = Schema.Literals(["dirty-file", "unreadable", "no-accepted-record", "not-integrated", "not-from-accepted-integration", "credit-exhausted"])
 export type RejectedReason = typeof RejectedReason.Type
 
-// TODO(port:S-STRUCT) AcceptedAdvisoryResolution stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface AcceptedAdvisoryResolution {
   runId: string;
   headRev: string;
@@ -39,38 +39,38 @@ const AcceptedRow = Schema.Struct({
 })
 type AcceptedRow = typeof AcceptedRow.Type
 
-// TODO(port:A-FN): git: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Runs git in `repoRoot`; a spawn failure reads as a failed command. */
-async function git(repoRoot: string, args: string[]): Promise<{ exitCode: number; stdout: string }> {
-  try {
-    const proc = Bun.spawn(["git", "-C", repoRoot, ...args], { stdout: "pipe", stderr: "pipe" });
-    const [stdout, , exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-    return { exitCode, stdout };
-  } catch {
-    return { exitCode: -1, stdout: "" };
-  }
-}
+const git = (repoRoot: string, args: string[]): Effect.Effect<{ exitCode: number; stdout: string }> =>
+  tryCatch(
+    Effect.gen(function* () {
+      const proc = yield* fromSync(() => Bun.spawn(["git", "-C", repoRoot, ...args], { stdout: "pipe", stderr: "pipe" }));
+      const [stdout, , exitCode] = yield* fromPromise(() => Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]));
+      return { exitCode, stdout };
+    }),
+    () => Effect.succeed({ exitCode: -1, stdout: "" }),
+  );
 
-// TODO(port:A-FN): gitHeadRev: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** `git rev-parse HEAD`, or null when it cannot be resolved. */
-export async function gitHeadRev(repoRoot: string): Promise<string | null> {
-  const result = await git(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"]);
-  const rev = result.stdout.trim();
-  return result.exitCode === 0 && rev !== "" ? rev : null;
+export const gitHeadRevEffect = (repoRoot: string): Effect.Effect<string | null> =>
+  git(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"]).pipe(Effect.map((result) => {
+    const rev = result.stdout.trim();
+    return result.exitCode === 0 && rev !== "" ? rev : null;
+  }));
+
+export function gitHeadRev(repoRoot: string): Promise<string | null> {
+  return runPromise(gitHeadRevEffect(repoRoot));
 }
 
-// TODO(port:A-FN): fileIsClean: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** No staged, unstaged, or untracked change to `file`; a git failure counts as dirty. */
-async function fileIsClean(repoRoot: string, file: string): Promise<boolean> {
-  const status = await git(repoRoot, ["--literal-pathspecs", "status", "--porcelain", "--untracked-files=all", "--", file]);
-  return status.exitCode === 0 && status.stdout.trim() === "";
-}
+const fileIsClean = (repoRoot: string, file: string): Effect.Effect<boolean> =>
+  git(repoRoot, ["--literal-pathspecs", "status", "--porcelain", "--untracked-files=all", "--", file]).pipe(
+    Effect.map((status) => status.exitCode === 0 && status.stdout.trim() === ""),
+  );
 
-// TODO(port:S-STRUCT) QaScanGuard stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 /**
  * Worktree state captured immediately before a QA scan, so the scanned
  * evidence can be tied to the committed tree even if files change while the
@@ -106,34 +106,39 @@ function porcelainPaths(stdout: string): Set<string> {
   return paths;
 }
 
-// TODO(port:A-FN): captureQaScanGuard: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Capture the worktree's dirty paths and the time, before running the scan this guards. */
-export async function captureQaScanGuard(repoRoot: string): Promise<QaScanGuard> {
+export const captureQaScanGuardEffect = Effect.fn("captureQaScanGuard")(function* (repoRoot: string): Effect.fn.Return<QaScanGuard> {
   const takenAtMs = Date.now();
-  const status = await git(repoRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  const status = yield* git(repoRoot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
   return { takenAtMs, dirtyPaths: status.exitCode === 0 ? porcelainPaths(status.stdout) : null };
+});
+
+export function captureQaScanGuard(repoRoot: string): Promise<QaScanGuard> {
+  return runPromise(captureQaScanGuardEffect(repoRoot));
 }
 
-// TODO(port:A-FN): untouchedSinceScan: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The worktree file has not been written since (or just before) the guarded scan started. */
-async function untouchedSinceScan(repoRoot: string, file: string, guard: QaScanGuard): Promise<boolean> {
-  try {
-    const stats = await lstat(resolve(repoRoot, file));
-    const cutoff = guard.takenAtMs - SCAN_TIMESTAMP_MARGIN_MS;
-    return stats.ctimeMs < cutoff && stats.mtimeMs < cutoff;
-  } catch {
-    return false;
-  }
-}
+const untouchedSinceScan = (repoRoot: string, file: string, guard: QaScanGuard): Effect.Effect<boolean> =>
+  tryCatch(
+    fromPromise(() => lstat(resolve(repoRoot, file))).pipe(Effect.map((stats) => {
+      const cutoff = guard.takenAtMs - SCAN_TIMESTAMP_MARGIN_MS;
+      return stats.ctimeMs < cutoff && stats.mtimeMs < cutoff;
+    })),
+    () => Effect.succeed(false),
+  );
 
-// TODO(port:A-FN): blameLine: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The commit and original line `git blame` attributes line `line` of `file`
  * at `rev` to. The ignore-revs list is cleared so a repo's
  * `blame.ignoreRevsFile` cannot reattribute the line.
  */
-async function blameLine(repoRoot: string, rev: string, file: string, line: number): Promise<{ commit: string; origLine: number } | null> {
-  const result = await git(repoRoot, [
+const blameLine = Effect.fn("blameLine")(function* (
+  repoRoot: string,
+  rev: string,
+  file: string,
+  line: number,
+): Effect.fn.Return<{ commit: string; origLine: number } | null> {
+  const result = yield* git(repoRoot, [
     "--literal-pathspecs",
     "blame",
     "--porcelain",
@@ -147,8 +152,17 @@ async function blameLine(repoRoot: string, rev: string, file: string, line: numb
   ]);
   if (result.exitCode !== 0) return null;
   const header = /^([0-9a-f]{40}|[0-9a-f]{64}) (\d+) (\d+)(?: \d+)?$/.exec(result.stdout.split("\n", 1)[0] ?? "");
-  if (!header || Number(header[3]) !== line) return null;
-  return { commit: header[1]!, origLine: Number(header[2]) };
+  if (!header?.[1] || Number(header[3]) !== line) return null;
+  return { commit: header[1], origLine: Number(header[2]) };
+});
+
+/** The run's accepted rows for a fingerprint, or null when the store cannot be read. */
+function readAcceptedRows(store: StateStore, runId: string, fingerprint: string): AcceptedRow[] | null {
+  try {
+    return acceptedRows(store, runId, fingerprint);
+  } catch {
+    return null;
+  }
 }
 
 function acceptedRows(store: StateStore, runId: string, fingerprint: string): AcceptedRow[] {
@@ -172,7 +186,6 @@ function acceptedRows(store: StateStore, runId: string, fingerprint: string): Ac
   }));
 }
 
-// TODO(port:A-FN): resolveAcceptedAdvisories: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Classify every advisory warning of a scan as exempt or blocking (plan §6.10):
  * 0. the file has no uncommitted change now, nor (with `scanGuard`) before the scan (`dirty-file`);
@@ -188,15 +201,23 @@ function acceptedRows(store: StateStore, runId: string, fingerprint: string): Ac
  * Never throws: a git or store read failure makes the affected advisories blocking.
  * Exempt and blocking entries carry the caller's own finding objects.
  */
-export async function resolveAcceptedAdvisories(params: {
+export interface ResolveAcceptedAdvisoriesParams {
   store: StateStore;
   runId: string;
   repoRoot: string;
   headRev: string;
   findings: QaScanFinding[];
   /** Captured with `captureQaScanGuard` before the scan that produced `findings`. */
-  scanGuard?: QaScanGuard;
-}): Promise<AcceptedAdvisoryResolution> {
+  scanGuard?: QaScanGuard | undefined;
+}
+
+export function resolveAcceptedAdvisories(params: ResolveAcceptedAdvisoriesParams): Promise<AcceptedAdvisoryResolution> {
+  return runPromise(resolveAcceptedAdvisoriesEffect(params));
+}
+
+export const resolveAcceptedAdvisoriesEffect = Effect.fn("resolveAcceptedAdvisories")(function* (
+  params: ResolveAcceptedAdvisoriesParams,
+): Effect.fn.Return<AcceptedAdvisoryResolution> {
   const { store, runId, repoRoot, headRev, scanGuard } = params;
   const resolution: AcceptedAdvisoryResolution = { runId, headRev, exempt: [], blocking: [] };
   const cleanFiles = new Map<string, boolean>();
@@ -215,7 +236,7 @@ export async function resolveAcceptedAdvisories(params: {
     }
     let clean = cleanFiles.get(file);
     if (clean === undefined) {
-      clean = await fileIsClean(repoRoot, file);
+      clean = yield* fileIsClean(repoRoot, file);
       cleanFiles.set(file, clean);
     }
     if (!clean) {
@@ -223,7 +244,7 @@ export async function resolveAcceptedAdvisories(params: {
       continue;
     }
 
-    const fullLine = await fullFlaggedLineAtRev(repoRoot, headRev, file, finding.line, finding.excerpt).catch(() => null);
+    const fullLine = yield* tryCatch(fullFlaggedLineAtRevEffect(repoRoot, headRev, file, finding.line, finding.excerpt), () => Effect.succeed(null));
     if (fullLine === null) {
       block("unreadable");
       continue;
@@ -232,11 +253,7 @@ export async function resolveAcceptedAdvisories(params: {
 
     let rows = rowsByFingerprint.get(fingerprint);
     if (rows === undefined) {
-      try {
-        rows = acceptedRows(store, runId, fingerprint);
-      } catch {
-        rows = null;
-      }
+      rows = readAcceptedRows(store, runId, fingerprint);
       rowsByFingerprint.set(fingerprint, rows);
     }
     if (rows === null) {
@@ -253,7 +270,7 @@ export async function resolveAcceptedAdvisories(params: {
       continue;
     }
 
-    const blame = await blameLine(repoRoot, headRev, file, finding.line);
+    const blame = yield* blameLine(repoRoot, headRev, file, finding.line);
     if (blame === null) {
       block("unreadable", fingerprint);
       continue;
@@ -284,7 +301,8 @@ export async function resolveAcceptedAdvisories(params: {
   // committed line that was fingerprinted and blamed.
   const stillValid = new Map<string, boolean>();
   for (const file of new Set(resolution.exempt.map((entry) => normalizeAdvisoryPath(entry.finding.file)))) {
-    stillValid.set(file, (await fileIsClean(repoRoot, file)) && (scanGuard === undefined || (await untouchedSinceScan(repoRoot, file, scanGuard))));
+    const clean = yield* fileIsClean(repoRoot, file);
+    stillValid.set(file, clean && (scanGuard === undefined || (yield* untouchedSinceScan(repoRoot, file, scanGuard))));
   }
   const exempt = resolution.exempt;
   resolution.exempt = [];
@@ -293,7 +311,7 @@ export async function resolveAcceptedAdvisories(params: {
     else resolution.blocking.push({ fingerprint: entry.fingerprint, finding: entry.finding, reason: "dirty-file" });
   }
   return resolution;
-}
+});
 
 export const AcceptedAdvisoryStoreSummary = Schema.Struct({
   total: Schema.mutableKey(Schema.Number),
@@ -318,13 +336,11 @@ export function noRunSelectedMessage(summary: AcceptedAdvisoryStoreSummary): str
   );
 }
 
-// TODO(port:S-STRUCT) L2AcceptedAdvisoryOptions stays a TypeScript type: it uses AcceptedAdvisoryResolution, which stays a TypeScript type.
 export interface L2AcceptedAdvisoryOptions {
   acceptedAdvisories?: AcceptedAdvisoryResolution;
   operatorMessage?: string;
 }
 
-// TODO(port:A-FN): l2AcceptedAdvisoryOptions: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * L2 run selection (plan §6.10). Exemptions apply only when `requestedRunId`
  * names a run in the orchestrator store at `stateDir`, opened in verify mode;
@@ -337,56 +353,65 @@ export interface L2AcceptedAdvisoryOptions {
  * missing store is never created, and an unreadable one leaves today's
  * behaviour (undefined).
  */
-export async function l2AcceptedAdvisoryOptions(params: {
+export interface L2AcceptedAdvisoryOptionsParams {
   stateDir: string;
   requestedRunId: string | null;
   repoRoot: string;
   headRev: string | null;
   findings: QaScanFinding[];
   /** From `captureQaScanGuard` before the scan; regression-check always passes it. */
-  scanGuard?: QaScanGuard;
+  scanGuard?: QaScanGuard | undefined;
   trace?: (message: string) => void;
-}): Promise<L2AcceptedAdvisoryOptions | undefined> {
+}
+
+export const l2AcceptedAdvisoryOptionsEffect = Effect.fn("l2AcceptedAdvisoryOptions")(function* (
+  params: L2AcceptedAdvisoryOptionsParams,
+): Effect.fn.Return<L2AcceptedAdvisoryOptions | undefined> {
   const trace = params.trace ?? (() => {});
-  if (!existsSync(resolve(params.stateDir, "orchestrator.sqlite"))) return undefined;
-  let store: StateStore;
-  try {
-    store = openState(params.stateDir, { migrate: false });
-  } catch (error) {
+  const notConsulted = (error: unknown) => Effect.sync(() => {
     trace(`accepted llm_review advisories were not consulted: ${error instanceof Error ? error.message : String(error)}`);
     return undefined;
-  }
-  try {
+  });
+  if (!existsSync(resolve(params.stateDir, "orchestrator.sqlite"))) return undefined;
+  const opened = yield* tryCatch(openStateEffect(params.stateDir, { migrate: false }), notConsulted);
+  if (opened === undefined) return undefined;
+  const store = opened;
+  const consult = Effect.gen(function* () {
     const runId = params.requestedRunId !== null && params.requestedRunId !== NO_RUN_SELECTED_RUN_ID ? params.requestedRunId : null;
-    const runExists = runId !== null && store.db.query("SELECT 1 FROM runs WHERE id = ?").get(runId) != null;
+    const runExists = runId !== null && (yield* fromSync(() => store.db.query("SELECT 1 FROM runs WHERE id = ?").get(runId))) != null;
     if (runId === null || !runExists) {
-      const summary = acceptedAdvisoryStoreSummary(store);
-      return summary.total > 0 ? { operatorMessage: noRunSelectedMessage(summary) } : undefined;
+      const summary = yield* fromSync(() => acceptedAdvisoryStoreSummary(store));
+      const notice: L2AcceptedAdvisoryOptions | undefined = summary.total > 0 ? { operatorMessage: noRunSelectedMessage(summary) } : undefined;
+      return notice;
     }
-    if (params.headRev === null) {
-      return { operatorMessage: `Harness run ${runId} was selected, but HEAD could not be resolved, so accepted llm_review advisories are not honoured.` };
+    const headRev = params.headRev;
+    if (headRev === null) {
+      const notice: L2AcceptedAdvisoryOptions = { operatorMessage: `Harness run ${runId} was selected, but HEAD could not be resolved, so accepted llm_review advisories are not honoured.` };
+      return notice;
     }
-    const resolution = await resolveAcceptedAdvisories({
+    const resolution = yield* resolveAcceptedAdvisoriesEffect({
       store,
       runId,
       repoRoot: params.repoRoot,
-      headRev: params.headRev,
+      headRev,
       findings: params.findings,
       scanGuard: params.scanGuard,
     });
-    const headAfter = await gitHeadRev(params.repoRoot);
-    if (headAfter !== params.headRev) {
-      return {
+    const headAfter = yield* gitHeadRevEffect(params.repoRoot);
+    if (headAfter !== headRev) {
+      const notice: L2AcceptedAdvisoryOptions = {
         operatorMessage:
-          `Harness run ${runId} was selected, but HEAD moved from ${params.headRev} to ${headAfter ?? "an unresolvable revision"} ` +
+          `Harness run ${runId} was selected, but HEAD moved from ${headRev} to ${headAfter ?? "an unresolvable revision"} ` +
           "during the QA scan, so accepted llm_review advisories are not honoured. Rerun regression-check on a quiet tree.",
       };
+      return notice;
     }
-    return { acceptedAdvisories: resolution };
-  } catch (error) {
-    trace(`accepted llm_review advisories were not consulted: ${error instanceof Error ? error.message : String(error)}`);
-    return undefined;
-  } finally {
-    store.db.close();
-  }
+    const accepted: L2AcceptedAdvisoryOptions = { acceptedAdvisories: resolution };
+    return accepted;
+  });
+  return yield* tryCatch(consult, notConsulted).pipe(Effect.ensuring(Effect.sync(() => store.db.close())));
+});
+
+export function l2AcceptedAdvisoryOptions(params: L2AcceptedAdvisoryOptionsParams): Promise<L2AcceptedAdvisoryOptions | undefined> {
+  return runPromise(l2AcceptedAdvisoryOptionsEffect(params));
 }
