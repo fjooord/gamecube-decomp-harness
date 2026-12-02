@@ -27,6 +27,7 @@ const loaders = [
   },
 ] as const satisfies readonly LoaderDeclaration[];
 
+// TODO(port:S-STRUCT) LibrarianV2PromptOptions stays a TypeScript type: it uses the imported type LibrarianSourceContextOptions.
 export interface LibrarianV2PromptOptions extends LibrarianSourceContextOptions {
   task: unknown;
   object: unknown;

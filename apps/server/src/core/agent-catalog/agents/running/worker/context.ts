@@ -37,8 +37,10 @@ import {
   promptKernelContext,
   rootContextLoaderDeclaration,
 } from "@server/core/agent-catalog/kernel-context.js";
+import { Schema } from "effect"
 
-export type WorkerPromptContextBudget = "full" | "compact" | "minimal";
+export const WorkerPromptContextBudget = Schema.Literals(["full", "compact", "minimal"])
+export type WorkerPromptContextBudget = typeof WorkerPromptContextBudget.Type
 
 export const WORKER_TARGET_FILE_INLINE_CHAR_LIMIT = 32_000;
 export const WORKER_COMPACT_TARGET_FILE_INLINE_CHAR_LIMIT = 12_000;
@@ -74,6 +76,7 @@ export const context = defineContext(
   createInlineAgentContextResolver(loaders, defaultKernelTurnPrompt("worker")),
 );
 
+// TODO(port:S-STRUCT) WorkerPromptOptions stays a TypeScript type: it uses the imported type RunGameMetadata.
 export interface WorkerPromptOptions {
   packet: Record<string, unknown>;
   repoRoot: string;
@@ -165,6 +168,7 @@ export function workerOrdering(
   return options.ordering ?? gameOrdering(options.game)?.mode ?? "off";
 }
 
+// TODO(port:S-STRUCT) WorkerPromptInputXmlOptions stays a TypeScript type: it uses the imported type RunGameMetadata.
 export interface WorkerPromptInputXmlOptions {
   packet: Record<string, unknown>;
   repoRoot: string;
@@ -176,10 +180,11 @@ export interface WorkerPromptInputXmlOptions {
   steeringGate?: SteeringGateMode;
 }
 
-export interface WorkerPromptInputXml {
-  targetXml: string;
-  firstDiffXml: string;
-}
+export const WorkerPromptInputXml = Schema.Struct({
+  targetXml: Schema.mutableKey(Schema.String),
+  firstDiffXml: Schema.mutableKey(Schema.String)
+})
+export type WorkerPromptInputXml = typeof WorkerPromptInputXml.Type
 
 const WORKER_PACKET_CONTEXT_TEMPLATE = `
 {{REPAIR_REQUEST_XML}}
@@ -247,18 +252,12 @@ function jsonBlockXml(
   ].join("\n");
 }
 
-interface TargetContextHints {
-  editability: {
-    mode: string | null;
-    reason: string | null;
-  } | null;
-  sameFileSymbols: string[];
-  relatedFunctions: {
-    callers: Array<Record<string, unknown>>;
-    callees: Array<Record<string, unknown>>;
-    analogs: Array<Record<string, unknown>>;
-  } | null;
-}
+const TargetContextHints = Schema.Struct({
+  editability: Schema.mutableKey(Schema.NullOr(Schema.Struct({ mode: Schema.mutableKey(Schema.NullOr(Schema.String)), reason: Schema.mutableKey(Schema.NullOr(Schema.String)) }))),
+  sameFileSymbols: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  relatedFunctions: Schema.mutableKey(Schema.NullOr(Schema.Struct({ callers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), callees: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), analogs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))) })))
+})
+type TargetContextHints = typeof TargetContextHints.Type
 
 function targetFileXml(
   target: Record<string, unknown>,

@@ -8,28 +8,37 @@ import {
   type PromptInline,
   type SectionNode,
 } from "@codecaine-ai/prompt-kit";
+import { Schema } from "effect"
 
 export { definePrompt, renderXmlMarkdown } from "@codecaine-ai/prompt-kit";
 
+// TODO(port:S-ALIAS) InlineInput stays a TypeScript type: it uses the imported type PromptInline.
 type InlineInput = PromptInline | PromptInline[];
+// TODO(port:S-ALIAS) BlockInput stays a TypeScript type: it uses the imported type PromptBlockNode.
 type BlockInput = PromptBlockNode | string;
 
+// TODO(port:S-ALIAS) ListItemInput stays a TypeScript type: it uses the imported type ListItemNode.
 export type ListItemInput = string | ListItemNode;
 
-export interface ListItemOptions {
-  id?: string;
-  metadata?: Record<string, unknown>;
-}
+export const ListItemOptions = Schema.Struct({
+  id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type ListItemOptions = typeof ListItemOptions.Type
 
-export interface ListOptions {
-  id?: string;
-  metadata?: Record<string, unknown>;
-}
+export const ListOptions = Schema.Struct({
+  id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type ListOptions = typeof ListOptions.Type
 
-export interface OrderedListOptions extends ListOptions {
-  start?: number;
-}
+export const OrderedListOptions = Schema.Struct({
+  ...ListOptions.fields,
+  start: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type OrderedListOptions = typeof OrderedListOptions.Type
 
+// TODO(port:S-STRUCT) SectionOptions stays a TypeScript type: it uses `SectionNode["attrs"]`, which has no exact Schema.
 export interface SectionOptions {
   id?: string;
   title?: string;
@@ -37,6 +46,7 @@ export interface SectionOptions {
   metadata?: Record<string, unknown>;
 }
 
+// TODO(port:S-STRUCT) UsesContextOptions stays a TypeScript type: it uses BlockInput, which stays a TypeScript type.
 export interface UsesContextOptions {
   id?: string;
   tag?: string;

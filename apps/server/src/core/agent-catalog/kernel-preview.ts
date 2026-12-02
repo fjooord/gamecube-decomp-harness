@@ -43,6 +43,7 @@ import { buildWorkerKnowledgeContext } from "@server/core/harness-runtime/phases
 import { gameRoot } from "@server/core/knowledge/paths.js";
 import { resolveKnowledgeCheckout } from "@server/core/knowledge-v2/checkout.js";
 import type { DriftReport } from "@server/core/knowledge-v2/drift/flagger.js";
+import { Schema } from "effect"
 
 const sampleSourceReading = {
   sourceFiles: [{ path: "src/melee/ft/chara/ftDemo.c", source: "void ftDemo_KernelViewerSample(void) { /* guarded state update */ }", symbol: "ftDemo_KernelViewerSample" }],
@@ -54,13 +55,15 @@ const sampleSourceReading = {
 };
 
 /** Which `compiler_delta` the worker sample's `steering_probe` carries: a measured delta, one marked unavailable, or none yet. */
-export type CompilerDeltaPreviewVariant = "present" | "unavailable" | "absent";
+export const CompilerDeltaPreviewVariant = Schema.Literals(["present", "unavailable", "absent"])
+export type CompilerDeltaPreviewVariant = typeof CompilerDeltaPreviewVariant.Type
 export const COMPILER_DELTA_PREVIEW_VARIANTS: readonly CompilerDeltaPreviewVariant[] = ["present", "unavailable", "absent"];
 
 export function isCompilerDeltaPreviewVariant(value: unknown): value is CompilerDeltaPreviewVariant {
   return typeof value === "string" && (COMPILER_DELTA_PREVIEW_VARIANTS as readonly string[]).includes(value);
 }
 
+// TODO(port:S-STRUCT) KernelAgentCatalogContext stays a TypeScript type: it uses the imported type ResolvedGame.
 export interface KernelAgentCatalogContext {
   game: ResolvedGame | null;
   repoRoot: string;
@@ -68,6 +71,7 @@ export interface KernelAgentCatalogContext {
   graphDbPath: string;
 }
 
+// TODO(port:S-STRUCT) KernelAgentsPayload stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface KernelAgentsPayload {
   generatedAt: string;
   source: "sample";
@@ -87,6 +91,7 @@ export interface KernelAgentsPayload {
   warnings: string[];
 }
 
+// TODO(port:S-STRUCT) BackfillPreviewContext stays a TypeScript type: it intersects `Pick<BackfillPassContext, "fillOut" | "supporting">`, which is not a struct of this file.
 type BackfillPreviewContext = Pick<BackfillPassContext, "fillOut" | "supporting"> & { headRevision?: string; outputCorrection?: { previous_output: string; parse_error: string } };
 
 export interface KernelPreviewDeps {
@@ -109,13 +114,16 @@ export interface KernelPreviewDeps {
   loadFirstDiff?: (target: KernelPreviewTarget) => Record<string, unknown>;
 }
 
-export interface KernelPreviewTarget {
-  unit: string;
-  symbol: string;
-}
+export const KernelPreviewTarget = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String)
+})
+export type KernelPreviewTarget = typeof KernelPreviewTarget.Type
 
+// TODO(port:S-ALIAS) KernelPreviewOptions stays a TypeScript type: it uses the generic type `Pick<KernelPreviewDeps, "target" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "previousAttempt" | "compilerDelta">`.
 export type KernelPreviewOptions = Pick<KernelPreviewDeps, "target" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "previousAttempt" | "compilerDelta">;
 
+// TODO(port:S-STRUCT) WorkerPreviewMode stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 /** Shared by the worker prompt bundle and the viewer's prompt document so both show one variant. */
 interface WorkerPreviewMode {
   advisoryAdjudication: AdvisoryAdjudicationMode;
@@ -375,10 +383,11 @@ const DEFAULT_WORKER_PREVIEW_TARGET: KernelPreviewTarget = {
   symbol: "mnVibration_HandleInput",
 };
 
-interface LegacyTargetLocation {
-  sourcePath: string;
-  fuzzyMatchPercent: number | null;
-}
+const LegacyTargetLocation = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.String),
+  fuzzyMatchPercent: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+type LegacyTargetLocation = typeof LegacyTargetLocation.Type
 
 function legacyTargetLocation(graphDbPath: string, target: KernelPreviewTarget): LegacyTargetLocation | null {
   if (!existsSync(graphDbPath)) return null;

@@ -14,6 +14,7 @@ import {
 } from "@server/core/harness-runtime/run-state/unverified-matches.js";
 import { openEvidenceReviewsForTarget, type EvidenceReviewRequest } from "@server/core/harness-runtime/run-state/evidence-reviews.js";
 import { readReviewRulings, type ReviewRuling } from "@server/core/knowledge-v2/steering-lessons/seed.js";
+import { Schema } from "effect"
 
 /**
  * `packet.previous_attempt`: what the steering backfill found for a function
@@ -40,68 +41,78 @@ import { readReviewRulings, type ReviewRuling } from "@server/core/knowledge-v2/
  * nor attributed to steering. It wins over a rollback and is shown whatever
  * the current score, since a 100% the gate could not verify is not done.
  */
-export type PreviousAttemptRuleKind = "steering" | "dead_unused_body" | "out_of_order";
+export const PreviousAttemptRuleKind = Schema.Literals(["steering", "dead_unused_body", "out_of_order"])
+export type PreviousAttemptRuleKind = typeof PreviousAttemptRuleKind.Type
 
-export interface PreviousAttemptRuling {
-  id: string;
-  pr: string | null;
-  reviewer: string | null;
-  quote: string;
-  rule: string | null;
-}
+export const PreviousAttemptRuling = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  pr: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  reviewer: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  quote: Schema.mutableKey(Schema.String),
+  rule: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type PreviousAttemptRuling = typeof PreviousAttemptRuling.Type
 
-export interface PreviousAttemptRule {
-  kind: PreviousAttemptRuleKind | string;
-  name: string;
-  summary: string;
-  ruling?: PreviousAttemptRuling;
-}
+export const PreviousAttemptRule = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Union([PreviousAttemptRuleKind, Schema.String])),
+  name: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  ruling: Schema.mutableKey(Schema.optionalKey(PreviousAttemptRuling))
+})
+export type PreviousAttemptRule = typeof PreviousAttemptRule.Type
 
-export interface PreviousAttemptEdit {
-  file: string;
-  line?: number;
-  shapes?: string[];
-  before?: string;
-  after?: string;
-}
+export const PreviousAttemptEdit = Schema.Struct({
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  shapes: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  before: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  after: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type PreviousAttemptEdit = typeof PreviousAttemptEdit.Type
 
-export interface PreviousAttemptHint {
-  cause: string;
-  why?: string;
-  how_to_check?: string;
-}
+export const PreviousAttemptHint = Schema.Struct({
+  cause: Schema.mutableKey(Schema.String),
+  why: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  how_to_check: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type PreviousAttemptHint = typeof PreviousAttemptHint.Type
 
 /** The fields every variant carries, so callers can read them without narrowing. */
-interface PreviousAttemptCommon {
-  unit: string;
-  symbol: string;
-  analyzed_rev: string;
-  recorded_at: string;
+const PreviousAttemptCommon = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  analyzed_rev: Schema.mutableKey(Schema.String),
+  recorded_at: Schema.mutableKey(Schema.String),
   /** The gate's verdict on the earlier source (`steering_located`, `rule_violation`, `unresolved`, ...). */
-  decision: string;
+  decision: Schema.mutableKey(Schema.String),
   /** The verdict after the backfill (the row's `verdict`). */
-  verdict_after: string;
+  verdict_after: Schema.mutableKey(Schema.String),
   /** The backfill rewrote the source (S* or the upstream stub). */
-  applied: boolean;
-  removed_edits: PreviousAttemptEdit[];
-  reasons: string[];
-  hints: PreviousAttemptHint[];
-  rules: PreviousAttemptRule[];
-}
+  applied: Schema.mutableKey(Schema.Boolean),
+  removed_edits: Schema.mutableKey(Schema.mutable(Schema.Array(PreviousAttemptEdit))),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  hints: Schema.mutableKey(Schema.mutable(Schema.Array(PreviousAttemptHint))),
+  rules: Schema.mutableKey(Schema.mutable(Schema.Array(PreviousAttemptRule)))
+})
+type PreviousAttemptCommon = typeof PreviousAttemptCommon.Type
 
 /** The rollback variant: an earlier match the backfill rolled back. It carries no `variant` key. */
-export interface RollbackPreviousAttempt extends PreviousAttemptCommon {
-  variant?: "rollback";
-  match: { base: number | null; with_steering: number | null; real_only: number | null };
+export const RollbackPreviousAttempt = Schema.Struct({
+  ...PreviousAttemptCommon.fields,
+  variant: Schema.mutableKey(Schema.optionalKey(Schema.Literal("rollback"))),
+  match: Schema.mutableKey(Schema.Struct({ base: Schema.mutableKey(Schema.NullOr(Schema.Number)), with_steering: Schema.mutableKey(Schema.NullOr(Schema.Number)), real_only: Schema.mutableKey(Schema.NullOr(Schema.Number)) })),
   /** Pending evidence-review requests for this target (claim time); absent when none. */
-  open_reviews?: OpenEvidenceReview[];
-}
+  open_reviews: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.suspend(() => OpenEvidenceReview)))))
+})
+export type RollbackPreviousAttempt = typeof RollbackPreviousAttempt.Type
 
 /** An edit of an unverified match the gate could not explain (`unexplained_edit_groups`). */
-export interface UnverifiedMatchEdit extends PreviousAttemptEdit {
+export const UnverifiedMatchEdit = Schema.Struct({
+  ...PreviousAttemptEdit.fields,
   /** `held` (removable, kept for the unresolved function), `unresolved` or `incomplete`. */
-  status?: string;
-}
+  status: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type UnverifiedMatchEdit = typeof UnverifiedMatchEdit.Type
 
 /** Where provisioning puts a target's full gate report in the sandbox checkout (contract §3.2). */
 export function steeringReportLocator(observationId: string): string {
@@ -117,14 +128,15 @@ export const UNVERIFIED_MATCH_PACKET_LABEL = UNVERIFIED_MATCH_LABEL;
  * evidence for a human decision (migration 017). The worker treats that lead
  * as pending.
  */
-export interface OpenEvidenceReview {
-  id: string;
-  site_file: string | null;
-  site_lines: string | null;
+export const OpenEvidenceReview = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  site_file: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  site_lines: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** One line: what the queued construct is. */
-  summary: string | null;
-  base_rev: string | null;
-}
+  summary: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  base_rev: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type OpenEvidenceReview = typeof OpenEvidenceReview.Type
 
 /**
  * Claim-time lookup of the open evidence-review requests for one target.
@@ -171,6 +183,7 @@ export function standaloneOpenReviews(
   }
 }
 
+// TODO(port:S-STRUCT) UnverifiedMatchPreviousAttempt stays a TypeScript type: it uses `typeof UNVERIFIED_MATCH_STATE`, which has no exact Schema.
 /** The `unverified_match` variant ("100% but unverified"): the gate could not certify the function's code. */
 export interface UnverifiedMatchPreviousAttempt extends PreviousAttemptCommon {
   variant: typeof UNVERIFIED_MATCH_STATE;
@@ -195,8 +208,10 @@ export interface UnverifiedMatchPreviousAttempt extends PreviousAttemptCommon {
   open_reviews: OpenEvidenceReview[];
 }
 
+// TODO(port:S-ALIAS) PreviousAttempt stays a TypeScript type: it uses UnverifiedMatchPreviousAttempt, which stays a TypeScript type.
 export type PreviousAttempt = RollbackPreviousAttempt | UnverifiedMatchPreviousAttempt;
 
+// TODO(port:S-ALIAS) PreviousAttemptVariant stays a TypeScript type: it uses `typeof UNVERIFIED_MATCH_STATE`, which has no exact Schema.
 /**
  * Which variant a `previous_attempt` block shows; the dashboard preview
  * selects one. `none`: no previous_attempt, so pending reviews render as the
@@ -236,7 +251,8 @@ const TEXT_LIMIT = 240;
 /** A check report bigger than this is not parsed at claim time (the row's own report still renders). */
 const CHECK_REPORT_MAX_BYTES = 128 * 1024 * 1024;
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 function asObject(value: unknown): JsonObject {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {};
@@ -305,12 +321,13 @@ function hintList(value: unknown): PreviousAttemptHint[] {
 }
 
 /** The check report's view of this function: its decide row, the removable groups it touches, its violations. */
-export interface CheckFunctionFacts {
-  reasons: string[];
-  removedEdits: PreviousAttemptEdit[];
-  violationKinds: string[];
-  match: JsonObject;
-}
+export const CheckFunctionFacts = Schema.Struct({
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  removedEdits: Schema.mutableKey(Schema.mutable(Schema.Array(PreviousAttemptEdit))),
+  violationKinds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  match: Schema.mutableKey(JsonObject)
+})
+export type CheckFunctionFacts = typeof CheckFunctionFacts.Type
 
 /** This function's facts in a `steering_check.py check` report (`{reduce, decision}`); null when it is not listed. */
 export function checkFunctionFacts(check: unknown, unit: string, symbol: string): CheckFunctionFacts | null {
@@ -435,6 +452,7 @@ export function previousAttemptFromBackfill(
   };
 }
 
+// TODO(port:S-STRUCT) UnverifiedMatchSource stays a TypeScript type: it intersects `Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "match" | "reasons" | "recordedAt">`, which is not a struct of this file.
 /** What `previousAttemptFromUnverified` reads: an `UnverifiedMatchRecord`, or the same fields from a sample. */
 export type UnverifiedMatchSource = Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "match" | "reasons" | "recordedAt">
   & Partial<Pick<UnverifiedMatchRecord, "baseRev" | "sourcePath" | "report">>;

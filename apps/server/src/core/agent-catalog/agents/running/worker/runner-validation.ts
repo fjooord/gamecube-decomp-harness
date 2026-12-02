@@ -2,6 +2,7 @@ import type { WorkerStackPolicyResult } from "@server/core/validation/stack/stac
 import type { WorkerSteeringResult } from "@server/core/validation/steering/steering-check.js";
 import type { EditScopeHunk, EditScopeResult } from "@server/core/validation/edit-scope/edit-scope.js";
 
+// TODO(port:S-STRUCT) WorkerRunnerValidation stays a TypeScript type: it uses the imported type WorkerStackPolicyResult.
 export interface WorkerRunnerValidation {
   status:
     | "passed"

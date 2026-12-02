@@ -22,6 +22,7 @@
 import type { WorkspaceExec } from "@server/infrastructure/shell";
 import { uploadThroughExec } from "@server/core/validation/steering/steering-check.js";
 import type { WorkerMicroGateResult } from "./micro-gates.js";
+import { Schema } from "effect"
 
 const BANNED_IDIOMS_TIMEOUT_MS = 120_000;
 
@@ -374,16 +375,18 @@ if __name__ == '__main__':
     print(json.dumps(lint(request['diff'], context_for(request))))
 `;
 
-export interface BannedIdiomSandboxRequest {
+export const BannedIdiomSandboxRequest = Schema.Struct({
   /** The attempt's write-set diff (what the host lint receives). */
-  diff: string;
-  targetFunction?: string;
+  diff: Schema.mutableKey(Schema.String),
+  targetFunction: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Workspace-relative pre-attempt snapshot (the QA twin) and the paths it holds. */
-  snapshotDir: string | null;
-  snapshotPaths: string[];
-  symbolsPath: string;
-}
+  snapshotDir: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  snapshotPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  symbolsPath: Schema.mutableKey(Schema.String)
+})
+export type BannedIdiomSandboxRequest = typeof BannedIdiomSandboxRequest.Type
 
+// TODO(port:A-FN): lintBannedIdiomsInSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Run the banned-idiom lint in the sandbox. The request (diff included) is
  * uploaded to `requestPath`; a job that does not answer is `tool_unavailable`,

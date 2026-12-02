@@ -2,17 +2,20 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { runCommand as defaultRunCommand, type CommandResult } from "@server/infrastructure/shell";
+import { Schema } from "effect"
 
-export type ConsumerMapSource = "ninja-deps" | "grep-includes";
+export const ConsumerMapSource = Schema.Literals(["ninja-deps", "grep-includes"])
+export type ConsumerMapSource = typeof ConsumerMapSource.Type
 
-export interface HeaderConsumerResolution {
+export const HeaderConsumerResolution = Schema.Struct({
   /** Repo-relative source translation units whose dependency list contains the header. */
-  consumers: string[];
-  derivedFrom: ConsumerMapSource;
+  consumers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  derivedFrom: Schema.mutableKey(ConsumerMapSource),
   /** True only when the caller explicitly supplied maxConsumers and the result exceeded it. */
-  truncated: boolean;
-  cachePath?: string;
-}
+  truncated: Schema.mutableKey(Schema.Boolean),
+  cachePath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type HeaderConsumerResolution = typeof HeaderConsumerResolution.Type
 
 export type ConsumerMapCommandRunner = (cwd: string, command: string[]) => Promise<CommandResult>;
 
@@ -22,6 +25,7 @@ export interface ConsumerMapFileOps {
   writeFile(path: string, data: string): Promise<unknown>;
 }
 
+// TODO(port:S-STRUCT) ResolveHeaderConsumersOptions stays a TypeScript type: it uses ConsumerMapCommandRunner, which stays a TypeScript type.
 export interface ResolveHeaderConsumersOptions {
   repoRoot: string;
   runStateDir: string;
@@ -33,22 +37,25 @@ export interface ResolveHeaderConsumersOptions {
   fileOps?: ConsumerMapFileOps;
 }
 
-interface ConsumerMapCache {
-  schema_version: "consumer_map_v1";
-  base_rev: string;
+const ConsumerMapCache = Schema.Struct({
+  schema_version: Schema.mutableKey(Schema.Literal("consumer_map_v1")),
+  base_rev: Schema.mutableKey(Schema.String),
   /** Ninja produces a complete map; grep fallback only fills queried header entries. */
-  complete: boolean;
-  consumers_by_header: Record<string, string[]>;
-  grep_headers: string[];
-}
+  complete: Schema.mutableKey(Schema.Boolean),
+  consumers_by_header: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))))),
+  grep_headers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type ConsumerMapCache = typeof ConsumerMapCache.Type
 
+// TODO(port:S-ALIAS) ObjectSourceMap stays a TypeScript type: it uses the generic type `Map<string, string>`.
 /** Object target (repo-relative, e.g. `build/GALE01/src/x.o`) -> real repo-relative source path. */
 export type ObjectSourceMap = Map<string, string>;
 
-interface ParsedNinjaDeps {
-  consumersByHeader: Record<string, string[]>;
-  sourceUnitCount: number;
-}
+const ParsedNinjaDeps = Schema.Struct({
+  consumersByHeader: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))))),
+  sourceUnitCount: Schema.mutableKey(Schema.Number)
+})
+type ParsedNinjaDeps = typeof ParsedNinjaDeps.Type
 
 const defaultFileOps: ConsumerMapFileOps = { mkdir, readFile, writeFile };
 
@@ -239,6 +246,7 @@ function parseCache(raw: string, baseRev: string): ConsumerMapCache | null {
   }
 }
 
+// TODO(port:A-FN): readCache: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function readCache(fileOps: ConsumerMapFileOps, path: string, baseRev: string): Promise<ConsumerMapCache | null> {
   try {
     return parseCache(await fileOps.readFile(path, "utf8"), baseRev);
@@ -247,6 +255,7 @@ async function readCache(fileOps: ConsumerMapFileOps, path: string, baseRev: str
   }
 }
 
+// TODO(port:A-FN): writeCache: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeCache(fileOps: ConsumerMapFileOps, path: string, cache: ConsumerMapCache): Promise<void> {
   await fileOps.mkdir(dirname(path), { recursive: true });
   await fileOps.writeFile(path, `${JSON.stringify(cache, null, 2)}\n`);
@@ -279,6 +288,7 @@ function grepConsumers(stdout: string, repoRoot: string): string[] {
   return [...new Set(consumers)].sort();
 }
 
+// TODO(port:A-FN): resolveHeaderConsumers: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Resolve source units affected by a header without escalating to a full build.
  *

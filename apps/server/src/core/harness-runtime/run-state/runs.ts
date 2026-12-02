@@ -18,7 +18,9 @@ import {
 } from "@server/core/harness-state/events.js";
 import { getHarnessState, transitionHarnessState } from "@server/core/harness-state/state.js";
 import { getDispatchState } from "@server/core/harness-state/lease.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) RunDbRow stays a TypeScript type: it extends the generic type `Record<string, unknown>`.
 interface RunDbRow extends Record<string, unknown> {
   id: string;
   game_id: string | null;
@@ -44,6 +46,7 @@ interface RunDbRow extends Record<string, unknown> {
   game_local_override_path: string | null;
 }
 
+// TODO(port:S-STRUCT) CreateRunOptions stays a TypeScript type: it uses the imported type EventActor.
 export interface CreateRunOptions {
   baseRevision?: string;
   configurationSnapshot?: Record<string, unknown>;
@@ -53,6 +56,7 @@ export interface CreateRunOptions {
   spanId?: string;
 }
 
+// TODO(port:S-STRUCT) RunTransitionPatch stays a TypeScript type: it uses the imported type RunBlocker.
 export interface RunTransitionPatch {
   blockers?: RunBlocker[];
   desiredWorkers?: number;
@@ -63,31 +67,39 @@ export interface RunTransitionPatch {
   terminalReason?: string | null;
 }
 
-export type RunStatusPreservingEventType = "run.configured" | "run.desired_workers_changed" | "run.configuration_updated";
+export const RunStatusPreservingEventType = Schema.Literals(["run.configured", "run.desired_workers_changed", "run.configuration_updated"])
+export type RunStatusPreservingEventType = typeof RunStatusPreservingEventType.Type
 
-export interface RunDestinationStatusByEvent {
-  "run.readied": "ready";
-  "run.activated": "active";
-  "run.paused": "paused";
-  "run.completed": "completed";
-  "run.failed": "failed";
-  "run.cancelled": "cancelled";
-  "run.recovered": "paused";
-}
+export const RunDestinationStatusByEvent = Schema.Struct({
+  "run.readied": Schema.mutableKey(Schema.Literal("ready")),
+  "run.activated": Schema.mutableKey(Schema.Literal("active")),
+  "run.paused": Schema.mutableKey(Schema.Literal("paused")),
+  "run.completed": Schema.mutableKey(Schema.Literal("completed")),
+  "run.failed": Schema.mutableKey(Schema.Literal("failed")),
+  "run.cancelled": Schema.mutableKey(Schema.Literal("cancelled")),
+  "run.recovered": Schema.mutableKey(Schema.Literal("paused"))
+})
+export type RunDestinationStatusByEvent = typeof RunDestinationStatusByEvent.Type
 
-export type RunRecoveryEventType = "run.recovered";
+export const RunRecoveryEventType = Schema.Literal("run.recovered")
+export type RunRecoveryEventType = typeof RunRecoveryEventType.Type
+// TODO(port:S-ALIAS) RunStatusTransitionEventType stays a TypeScript type: it uses the generic type `Exclude< keyof RunDestinationStatusByEvent, RunRecoveryEventType >`.
 export type RunStatusTransitionEventType = Exclude<
   keyof RunDestinationStatusByEvent,
   RunRecoveryEventType
 >;
+// TODO(port:S-ALIAS) RunStateChangingEventType stays a TypeScript type: it uses RunStatusTransitionEventType, which stays a TypeScript type.
 export type RunStateChangingEventType =
   | RunStatusTransitionEventType
   | RunRecoveryEventType;
+// TODO(port:S-ALIAS) RunTransitionEventType stays a TypeScript type: it uses RunStateChangingEventType, which stays a TypeScript type.
 export type RunTransitionEventType =
   | RunStatusPreservingEventType
   | RunStateChangingEventType;
+// TODO(port:S-ALIAS) RunTransitionStatus stays a TypeScript type: it uses the generic type `Exclude<RunStatus, "draft">`.
 export type RunTransitionStatus = Exclude<RunStatus, "draft">;
 
+// TODO(port:S-STRUCT) RunPausedEventPayload stays a TypeScript type: it uses the imported type RunStatus.
 export type RunPausedEventPayload = {
   from_status: RunStatus;
   to_status: "paused";
@@ -98,6 +110,7 @@ export type RunPausedEventPayload = {
   queued_work?: JsonValue[];
 };
 
+// TODO(port:S-STRUCT) RunPayloadInputByEvent stays a TypeScript type: it uses the imported type JsonObject.
 interface RunPayloadInputByEvent {
   "run.configured": {
     previous_policy_revision: string;
@@ -154,11 +167,12 @@ export type RunTransitionInput<
   spanId?: string;
 } & { payload: RunPayloadInputByEvent[NoInfer<TEvent>] };
 
-export interface RunCommandContext {
-  commandId?: string;
-  causationId?: string;
-  spanId?: string;
-}
+export const RunCommandContext = Schema.Struct({
+  commandId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  causationId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  spanId: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type RunCommandContext = typeof RunCommandContext.Type
 
 export class StaleRunRevisionError extends Error {
   readonly runId: string;

@@ -17,6 +17,7 @@ import { resolve } from "node:path";
 export const WORKER_ACTIVITY_LOG = "activity.jsonl";
 export const WORKER_TOOL_EVENTS_LOG = "tool_events.jsonl";
 
+// TODO(port:S-STRUCT) WorkerActivityEvent stays a TypeScript type: it mixes an index signature with named keys.
 export interface WorkerActivityEvent {
   claim_id: string;
   session_id?: string;
@@ -35,6 +36,7 @@ export interface WorkerActivityEvent {
   [key: string]: unknown;
 }
 
+// TODO(port:S-STRUCT) WorkerToolEvent stays a TypeScript type: it mixes an index signature with named keys.
 export interface WorkerToolEvent {
   claim_id?: string;
   attempt_index?: number;

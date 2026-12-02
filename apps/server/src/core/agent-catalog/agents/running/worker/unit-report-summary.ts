@@ -22,6 +22,7 @@
  */
 import { createHash } from "node:crypto";
 import type { WorkspaceExec } from "@server/infrastructure/shell";
+import { Schema } from "effect"
 
 export const UNIT_REPORT_PLACEMENT_ENV = "ORCH_UNIT_REPORT_PLACEMENT";
 const SUMMARY_SCHEMA = "worker-unit-report-summary-v2";
@@ -167,39 +168,49 @@ export function decodeSandboxRaw(value: unknown): unknown {
   return value;
 }
 
-export interface SandboxFirstDiffData {
-  targets: Array<{ side: "left" | "right"; match_percent: unknown }>;
-  rows: Array<{ side: "left" | "right"; kind: string; text?: string; address?: unknown; data?: true; size?: unknown }>;
-  counts: Record<string, number>;
-  total: number;
-}
+export const SandboxFirstDiffData = Schema.Struct({
+  targets: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ side: Schema.mutableKey(Schema.Literals(["left", "right"])), match_percent: Schema.mutableKey(Schema.Unknown) })))),
+  rows: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ side: Schema.mutableKey(Schema.Literals(["left", "right"])), kind: Schema.mutableKey(Schema.String), text: Schema.mutableKey(Schema.optionalKey(Schema.String)), address: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)), data: Schema.mutableKey(Schema.optionalKey(Schema.Literal(true))), size: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)) })))),
+  counts: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  total: Schema.mutableKey(Schema.Number)
+})
+export type SandboxFirstDiffData = typeof SandboxFirstDiffData.Type
 
-interface SandboxReportJobResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
+const SandboxReportJobResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String),
   /** Sandbox path of the full objdiff report. */
-  reportPath: string;
+  reportPath: Schema.mutableKey(Schema.String),
   /** Set when objdiff succeeded but its output is not valid JSON. */
-  reportError: string | null;
+  reportError: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Whether the report is a JSON object (false when objdiff failed or reportError is set). */
-  isObject: boolean;
-}
+  isObject: Schema.mutableKey(Schema.Boolean)
+})
+type SandboxReportJobResult = typeof SandboxReportJobResult.Type
 
-export type SandboxUnitReportSummary = SandboxReportJobResult & {
+export const SandboxUnitReportSummary = Schema.Struct({
+  ...SandboxReportJobResult.fields,
   /** Reduced report; null unless objdiff succeeded with a JSON object. */
-  report: Record<string, unknown> | null;
-};
+  report: Schema.mutableKey(Schema.NullOr(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SandboxUnitReportSummary = typeof SandboxUnitReportSummary.Type
 
-export type SandboxFirstDiffResult = SandboxReportJobResult & { firstDiff: SandboxFirstDiffData | null };
+export const SandboxFirstDiffResult = Schema.Struct({
+  ...SandboxReportJobResult.fields,
+  firstDiff: Schema.mutableKey(Schema.NullOr(SandboxFirstDiffData))
+})
+export type SandboxFirstDiffResult = typeof SandboxFirstDiffResult.Type
 
 /** The job could not run or did not answer; never replaced by a host computation. */
-export interface SandboxReportJobFailure {
-  failed: true;
-  exitCode: number;
-  error: string;
-}
+export const SandboxReportJobFailure = Schema.Struct({
+  failed: Schema.mutableKey(Schema.Literal(true)),
+  exitCode: Schema.mutableKey(Schema.Number),
+  error: Schema.mutableKey(Schema.String)
+})
+export type SandboxReportJobFailure = typeof SandboxReportJobFailure.Type
 
+// TODO(port:A-FN): runReportJob: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runReportJob(
   workspaceExec: WorkspaceExec,
   args: string[],
@@ -237,6 +248,7 @@ async function runReportJob(
   };
 }
 
+// TODO(port:A-FN): summarizeUnitReportInSandbox: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Run a unit diff in the sandbox and return the rows summary (the full report stays at `reportPath`). */
 export async function summarizeUnitReportInSandbox(
   workspaceExec: WorkspaceExec,
@@ -248,6 +260,7 @@ export async function summarizeUnitReportInSandbox(
   return { ...job.base, report: report && typeof report === "object" && !Array.isArray(report) ? report as Record<string, unknown> : null };
 }
 
+// TODO(port:A-FN): firstDiffInSandbox: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Run a symbol diff in the sandbox and return its bounded first-diff reduction. */
 export async function firstDiffInSandbox(
   workspaceExec: WorkspaceExec,

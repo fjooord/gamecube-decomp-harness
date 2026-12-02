@@ -37,6 +37,7 @@ export const UNVERIFIED_MATCHES_EVIDENCE_ENV = "ORCH_UNVERIFIED_MATCHES_JSON";
 /** Checkout-relative path the tool reads when neither the flag nor the env is set. */
 export const UNVERIFIED_MATCHES_EVIDENCE_PATH = "build/steering/unverified-matches.json";
 
+// TODO(port:S-STRUCT) UnverifiedMatchesEvidenceRow stays a TypeScript type: it uses the imported type SteeringPrHoldReason.
 export interface UnverifiedMatchesEvidenceRow {
   unit: string;
   symbol: string;
@@ -48,6 +49,7 @@ export interface UnverifiedMatchesEvidenceRow {
   reason: SteeringPrHoldReason;
 }
 
+// TODO(port:S-STRUCT) UnverifiedMatchesEvidence stays a TypeScript type: it uses `typeof UNVERIFIED_MATCHES_EVIDENCE_SCHEMA`, which has no exact Schema.
 export interface UnverifiedMatchesEvidence {
   schema: typeof UNVERIFIED_MATCHES_EVIDENCE_SCHEMA;
   game_id: string;
@@ -59,6 +61,7 @@ export interface UnverifiedMatchesEvidence {
   unverified: UnverifiedMatchesEvidenceRow[];
 }
 
+// TODO(port:A-FN): unverifiedMatchesEvidence: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The game's holds at the sandbox `revision`, as the sandbox evidence tool reads them. */
 export async function unverifiedMatchesEvidence(
   store: StateStore,
@@ -78,6 +81,7 @@ export async function unverifiedMatchesEvidence(
   } as const;
   if (!active) return { ...base, unverified: [] };
 
+  // TODO(port:A-CALLBACK): reached: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** `rev` is the sandbox revision or one of its ancestors; unknown, a throw or a rejection is no. */
   const reached = async (rev: string | null | undefined): Promise<boolean> => {
     if (!rev || !revision) return false;
@@ -110,6 +114,7 @@ export async function unverifiedMatchesEvidence(
   return { ...base, unverified: [...rows.values()].sort((left, right) => key(left.unit, left.symbol).localeCompare(key(right.unit, right.symbol))) };
 }
 
+// TODO(port:A-FN): unverifiedMatchesEvidenceJson: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The file body to write at `UNVERIFIED_MATCHES_EVIDENCE_PATH` (or the env's path) in the sandbox. */
 export async function unverifiedMatchesEvidenceJson(...args: Parameters<typeof unverifiedMatchesEvidence>): Promise<string> {
   return `${JSON.stringify(await unverifiedMatchesEvidence(...args))}\n`;

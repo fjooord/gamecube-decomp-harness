@@ -6,6 +6,7 @@
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
 import type { LlmReviewCodeFacts } from "./types.js";
+import { Schema } from "effect"
 
 export const MAX_STATE_HUNK_LINES = 120;
 export const MAX_STATE_HUNK_CHARS = 16_000;
@@ -15,8 +16,10 @@ export const MAX_STATE_FLAGGED_CODE_CHARS = 400;
 export const MAX_STATE_DETAIL_VALUE_CHARS = 200;
 export const MAX_STATE_DETAIL_KEYS = 20;
 
-export type AdvisoryDetail = Record<string, string | number | boolean | null>;
+export const AdvisoryDetail = Schema.Record(Schema.String, Schema.mutableKey(Schema.NullOr(Schema.Union([Schema.String, Schema.Number, Schema.Boolean]))))
+export type AdvisoryDetail = typeof AdvisoryDetail.Type
 
+// TODO(port:S-STRUCT) AdvisoryState stays a TypeScript type: it uses the imported type LlmReviewCodeFacts.
 export type AdvisoryState = {
   /** The rule id, as in the calibration states (R3). */
   finding: string;

@@ -149,6 +149,7 @@ export function bool(probability: number): FakeReply {
   return { answers: { justified: { type: "bool", probability } }, usage: { input: 500, output: 20 } };
 }
 
+// TODO(port:A-FN): createAdjudicationHarness: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function createAdjudicationHarness(opts: {
   calls?: CallScript;
   decisions?: DecisionScript;

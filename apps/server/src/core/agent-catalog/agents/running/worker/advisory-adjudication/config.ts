@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import shippedConfigJson from "./config.json" with { type: "json" };
+import { Schema } from "effect"
 
 export const ADVISORY_ADJUDICATION_CONFIG_PATH = fileURLToPath(new URL("./config.json", import.meta.url));
 
@@ -19,17 +20,19 @@ export const ENFORCEMENT_MIN_HELDOUT_NEGATIVE_GROUPS = 29;
 export const ENFORCEMENT_MIN_HELDOUT_POSITIVE_GROUPS = 10;
 export const ENFORCEMENT_MAX_FALSE_ACCEPT_UPPER = 0.1;
 
-export interface AdvisoryHeldoutEvidence {
+export const AdvisoryHeldoutEvidence = Schema.Struct({
   /** Independent held-out negative groups (human labels, non-synthetic). */
-  negatives: number;
+  negatives: Schema.mutableKey(Schema.Number),
   /** Independent held-out positive groups. */
-  positives: number;
+  positives: Schema.mutableKey(Schema.Number),
   /** Negative groups with any accepted item at the chosen thresholds. */
-  falseAccepts: number;
+  falseAccepts: Schema.mutableKey(Schema.Number),
   /** One-sided 95 % Clopper–Pearson upper bound on the false-accept rate. */
-  upper95: number;
-}
+  upper95: Schema.mutableKey(Schema.Number)
+})
+export type AdvisoryHeldoutEvidence = typeof AdvisoryHeldoutEvidence.Type
 
+// TODO(port:S-STRUCT) AdvisoryThresholds stays a TypeScript type: it uses AdvisoryQualification, which stays a TypeScript type.
 export interface AdvisoryThresholds {
   passAt: number;
   failAt: number;
@@ -40,15 +43,17 @@ export interface AdvisoryThresholds {
   calibratedAt?: string;
 }
 
-export interface AdvisoryInlineBudgetConfig {
+export const AdvisoryInlineBudgetConfig = Schema.Struct({
   /** Most time an inline (enforce) adjudication may take. */
-  maxMs: number;
+  maxMs: Schema.mutableKey(Schema.Number),
   /** Kept free before the claim deadline for checkpoint persistence and continuation. */
-  reserveMs: number;
+  reserveMs: Schema.mutableKey(Schema.Number),
   /** Below this budget no node call is made (fail closed, insufficient-time). */
-  minMs: number;
-}
+  minMs: Schema.mutableKey(Schema.Number)
+})
+export type AdvisoryInlineBudgetConfig = typeof AdvisoryInlineBudgetConfig.Type
 
+// TODO(port:S-STRUCT) AdvisoryAdjudicationConfig stays a TypeScript type: it uses AdvisoryThresholds, which stays a TypeScript type.
 export interface AdvisoryAdjudicationConfig {
   /** Decision model ref, also the key into `thresholds`. */
   model: string;

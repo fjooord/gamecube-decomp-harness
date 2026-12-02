@@ -3,6 +3,7 @@ import { packageRoot } from "@server/core/knowledge";
 import { editScopePolicyJson, type EditScopeOrderingPolicy } from "@server/core/validation/edit-scope/edit-scope.js";
 import { runCommand, type CommandResult } from "@server/infrastructure/shell";
 import type { HeaderReadinessResolver, HeaderReadinessVerdict } from "./write-set-widening.js";
+import { Schema } from "effect"
 
 /**
  * Default `HeaderReadinessResolver` for widening rung 3 (plan v3 section 3).
@@ -19,14 +20,15 @@ import type { HeaderReadinessResolver, HeaderReadinessVerdict } from "./write-se
 export const READINESS_TOOLPACK_PATH = "_impl/gamecube/tools/readiness.py";
 export const READINESS_INDEX_TIMEOUT_MS = 180_000;
 
-export interface ReadinessClassRow {
-  class: string;
-  owner_unit: string | null;
-  provenance?: string;
-  started?: boolean;
-  construct?: string;
-  declare?: string;
-}
+export const ReadinessClassRow = Schema.Struct({
+  class: Schema.mutableKey(Schema.String),
+  owner_unit: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  provenance: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  started: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  construct: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  declare: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ReadinessClassRow = typeof ReadinessClassRow.Type
 
 export type ReadinessIndexRunner = (args: string[]) => Promise<CommandResult>;
 
@@ -114,6 +116,7 @@ export function hostReadinessIndexRunner(
   options: { scriptPath?: string; cwd?: string; timeoutMs?: number } = {},
 ): ReadinessIndexRunner {
   const scriptPath = options.scriptPath ?? resolve(packageRoot(), "toolpacks/gamecube-decomp", READINESS_TOOLPACK_PATH);
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (args) => {
     try {
       return await runCommand(options.cwd ?? packageRoot(), ["python3", scriptPath, ...args], {
@@ -126,6 +129,7 @@ export function hostReadinessIndexRunner(
   };
 }
 
+// TODO(port:A-FN): loadClasses: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function loadClasses(params: {
   repoRoot: string;
   rev: string;
@@ -135,6 +139,7 @@ async function loadClasses(params: {
   const key = `${params.repoRoot}\0${params.rev}\0${editScopePolicyJson(params.policy)}`;
   let cached = indexCache.get(key);
   if (!cached) {
+    // TODO(port:A-CALLBACK): callback: it sits inside a ported function, and a runner must not run inside an Effect
     cached = (async () => {
       const result = await params.runner([
         "index", "--repo", params.repoRoot, "--rev", params.rev, "--policy-json", editScopePolicyJson(params.policy), "--json",
@@ -166,6 +171,7 @@ export function createHeaderReadinessResolver(params: {
   readHeader: (path: string) => Promise<string | null>;
   runner?: ReadinessIndexRunner;
 }): HeaderReadinessResolver {
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (headerPaths) => {
     const verdicts = new Map<string, HeaderReadinessVerdict>();
     if (!params.rev || headerPaths.length === 0) return verdicts;

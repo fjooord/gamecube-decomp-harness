@@ -7,6 +7,7 @@ import {
 } from "@server/core/validation/steering/approvals.js";
 import { requeueEpochTarget } from "./epochs.js";
 import { canonicalUnit, sqlPlaceholders, unitVariants } from "./unit-key.js";
+import { Schema } from "effect"
 
 /**
  * Evidence-review requests (migration 017, worker-compiler-loop plan 3.1).
@@ -33,7 +34,8 @@ import { canonicalUnit, sqlPlaceholders, unitVariants } from "./unit-key.js";
  * unit match either spelling, and epoch targets (named with the prefix) too.
  */
 /** `approving`: an approval claimed the request and is publishing its rows (no other decision can win). */
-export type EvidenceReviewStatus = "open" | "approving" | "approved" | "rejected";
+export const EvidenceReviewStatus = Schema.Literals(["open", "approving", "approved", "rejected"])
+export type EvidenceReviewStatus = typeof EvidenceReviewStatus.Type
 export const EVIDENCE_REVIEW_STATUSES: readonly EvidenceReviewStatus[] = ["open", "approving", "approved", "rejected"];
 /**
  * An `approving` claim older than this is a crashed publication (its rows may already be live). Only an
@@ -42,35 +44,38 @@ export const EVIDENCE_REVIEW_STATUSES: readonly EvidenceReviewStatus[] = ["open"
 export const APPROVING_CLAIM_STALE_MS = 10 * 60_000;
 
 /** The site and digest the gate run against `base_rev` observed for the construct. */
-export interface EvidenceReviewBaseSite {
-  base_rev: string;
-  site_file: string;
-  site_lines: [number, number];
-  group_digest: string;
-}
+export const EvidenceReviewBaseSite = Schema.Struct({
+  base_rev: Schema.mutableKey(Schema.String),
+  site_file: Schema.mutableKey(Schema.String),
+  site_lines: Schema.mutableKey(Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number]))),
+  group_digest: Schema.mutableKey(Schema.String)
+})
+export type EvidenceReviewBaseSite = typeof EvidenceReviewBaseSite.Type
 
-export interface EvidenceReviewRequestInput {
-  gameId: string;
-  unit: string;
+export const EvidenceReviewRequestInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
   /** Mangled target function the edit group edits. */
-  symbol: string;
+  symbol: Schema.mutableKey(Schema.String),
   /** The base of the gate run that rejected the construct. */
-  baseRev: string;
+  baseRev: Schema.mutableKey(Schema.String),
   /** `unverified_match` target: both bases that certify it (the claim base and the trusted base). */
-  claimBaseRev?: string | null;
-  trustedBaseRev?: string | null;
-  siteFile: string;
-  siteLines: [number, number];
-  groupDigest: string;
-  callee: string | null;
-  calleeSymbol: string | null;
-  patch: string;
+  claimBaseRev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  trustedBaseRev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  siteFile: Schema.mutableKey(Schema.String),
+  siteLines: Schema.mutableKey(Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number]))),
+  groupDigest: Schema.mutableKey(Schema.String),
+  callee: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  calleeSymbol: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patch: Schema.mutableKey(Schema.String),
   /** `{ gate: {...}, worker: {...} | null }`: the gate's evidence and what the worker cited. */
-  evidence: Record<string, unknown>;
-  runId?: string | null;
-  attemptRef?: string | null;
-}
+  evidence: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  attemptRef: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type EvidenceReviewRequestInput = typeof EvidenceReviewRequestInput.Type
 
+// TODO(port:S-STRUCT) EvidenceReviewRequest stays a TypeScript type: it uses the imported type SiteBoundApproval.
 /** The dashboard/API shape (snake_case, like the gate's own records). */
 export interface EvidenceReviewRequest {
   id: string;
@@ -108,7 +113,8 @@ export interface EvidenceReviewRequest {
 }
 
 /** What recording one request did: a new row, a reopened approved row (the approval no longer covers it), or a repeat. */
-export type EvidenceReviewRecordOutcome = "created" | "reopened" | "repeated";
+export const EvidenceReviewRecordOutcome = Schema.Literals(["created", "reopened", "repeated"])
+export type EvidenceReviewRecordOutcome = typeof EvidenceReviewRecordOutcome.Type
 
 const TABLE = "steering_evidence_reviews";
 
@@ -336,11 +342,12 @@ export function approvalsForRequest(request: EvidenceReviewRequest, params: { ap
   });
 }
 
-export interface EvidenceReviewRequeue {
-  status: "requeued" | "deferred" | "none";
-  message: string;
-  epochTargetIds: string[];
-}
+export const EvidenceReviewRequeue = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["requeued", "deferred", "none"])),
+  message: Schema.mutableKey(Schema.String),
+  epochTargetIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type EvidenceReviewRequeue = typeof EvidenceReviewRequeue.Type
 
 /**
  * Puts an approved target back on the board: its finished epoch targets in
@@ -377,6 +384,7 @@ export class EvidenceReviewDecisionError extends Error {
   }
 }
 
+// TODO(port:A-FN): decideEvidenceReview: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * An operator's decision on an open request, at the `revision` the operator
  * saw (a request a resubmission changed since then is refused: the operator

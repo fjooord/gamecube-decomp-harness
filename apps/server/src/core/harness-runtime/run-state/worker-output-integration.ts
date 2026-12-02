@@ -2,37 +2,73 @@ import { randomUUID } from "node:crypto";
 import { enqueueJob, getJob, getJobByDedupeKey } from "@server/core/job-queue/kernel.js";
 import type { JobRecord } from "@server/core/job-queue/types.js";
 import { immediateTransaction, now, withBusyRetry, type StateStore } from "@server/core/orchestrator-state";
+import { Schema } from "effect"
 
-export type WorkerOutputIntegrationStatus =
-  | "queued" | "applying" | "applied" | "conflict" | "skipped" | "failed"
-  | "resolved" | "needs_rework" | "blocked" | "rejected" | "resolver_failed";
+export const WorkerOutputIntegrationStatus = Schema.Literals(["queued", "applying", "applied", "conflict", "skipped", "failed", "resolved", "needs_rework", "blocked", "rejected", "resolver_failed"])
+export type WorkerOutputIntegrationStatus = typeof WorkerOutputIntegrationStatus.Type
 
+// TODO(port:S-ALIAS) OutcomeStatus stays a TypeScript type: it uses the generic type `Exclude<WorkerOutputIntegrationStatus, "queued" | "applying">`.
 type OutcomeStatus = Exclude<WorkerOutputIntegrationStatus, "queued" | "applying">;
 
-export interface WorkerOutputIntegrationInput {
-  runId: string; epochId: string; epochTargetId: string; targetClaimId: string;
-  workerStateId: string; workerCheckpointId: string; targetKey?: string | null;
-  patchPath?: string | null; diffPath?: string | null; writeSet?: string[];
-  metadata?: Record<string, unknown>;
-}
+export const WorkerOutputIntegrationInput = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  epochTargetId: Schema.mutableKey(Schema.String),
+  targetClaimId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  workerCheckpointId: Schema.mutableKey(Schema.String),
+  targetKey: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  patchPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  diffPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  writeSet: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type WorkerOutputIntegrationInput = typeof WorkerOutputIntegrationInput.Type
 
-export interface WorkerOutputIntegrationRecord {
-  id: string; runId: string; epochId: string; epochTargetId: string; targetClaimId: string;
-  workerStateId: string; workerCheckpointId: string | null; status: WorkerOutputIntegrationStatus;
-  disposition: string | null; targetKey: string | null; patchPath: string | null;
-  diffPath: string | null; itemPath: string | null; summaryPath: string | null;
-  checkStdoutPath: string | null; checkStderrPath: string | null; applyStdoutPath: string | null;
-  applyStderrPath: string | null; writeSet: string[]; conflictPaths: string[];
-  failureReasons: string[]; metadata: Record<string, unknown>; createdAt: string;
-  updatedAt: string; resolvedAt: string | null;
-}
+export const WorkerOutputIntegrationRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  epochTargetId: Schema.mutableKey(Schema.String),
+  targetClaimId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  workerCheckpointId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  status: Schema.mutableKey(WorkerOutputIntegrationStatus),
+  disposition: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  targetKey: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patchPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  diffPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  itemPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  summaryPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  checkStdoutPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  checkStderrPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  applyStdoutPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  applyStderrPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  writeSet: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  conflictPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  failureReasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  createdAt: Schema.mutableKey(Schema.String),
+  updatedAt: Schema.mutableKey(Schema.String),
+  resolvedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type WorkerOutputIntegrationRecord = typeof WorkerOutputIntegrationRecord.Type
 
-export interface WorkerOutputIntegrationUpdate {
-  status?: WorkerOutputIntegrationStatus; disposition?: string | null; itemPath?: string | null;
-  summaryPath?: string | null; checkStdoutPath?: string | null; checkStderrPath?: string | null;
-  applyStdoutPath?: string | null; applyStderrPath?: string | null; conflictPaths?: string[];
-  failureReasons?: string[]; metadata?: Record<string, unknown>; resolvedAt?: string | null;
-}
+export const WorkerOutputIntegrationUpdate = Schema.Struct({
+  status: Schema.mutableKey(Schema.optionalKey(WorkerOutputIntegrationStatus)),
+  disposition: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  itemPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  summaryPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  checkStdoutPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  checkStderrPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  applyStdoutPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  applyStderrPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  conflictPaths: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  failureReasons: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  resolvedAt: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type WorkerOutputIntegrationUpdate = typeof WorkerOutputIntegrationUpdate.Type
 
 const ACTIVE_JOB_STATUSES = ["queued", "claimed", "running", "waiting"] as const;
 const BLOCKING_OUTCOMES = ["conflict", "failed", "needs_rework", "blocked", "resolver_failed"] as const;

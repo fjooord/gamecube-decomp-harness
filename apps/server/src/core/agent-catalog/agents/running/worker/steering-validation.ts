@@ -28,9 +28,11 @@ import {
 import { changedSourcePathsFromDiff } from "@server/core/validation/format/clang-format.js";
 import type { UnverifiedMatchCertification } from "@server/core/validation/steering/unverified-certification.js";
 import type { WorkerRunnerValidation } from "./runner-validation.js";
+import { Schema } from "effect"
 
 export { UNVERIFIED_MATCH_CERTIFICATION_KEY, type UnverifiedMatchCertification } from "@server/core/validation/steering/unverified-certification.js";
 
+// TODO(port:S-STRUCT) WorkerSteeringGateOptions stays a TypeScript type: it uses the imported type SteeringGateMode.
 /**
  * Worker side of the SMS steering gate (plan 3.3/3.4). The gate runs after
  * every other worker-change gate on an attempt that would otherwise pass and
@@ -73,6 +75,7 @@ export const UNVERIFIED_MATCH_INSTRUCTION =
   + "Follow the unverified_match steps in the method: remove edits without evidence at this site, replace what the gate could not explain with what the original source really had, and submit a version the gate certifies (pass) for this function. "
   + "A lower score that certifies is accepted; the unchanged code, or an attempt that does not change this function, never counts.";
 
+// TODO(port:S-STRUCT) UnverifiedTargetRef stays a TypeScript type: it uses the imported type UnitKeyGame.
 /**
  * The claimed target. `game` (a game id or game metadata) lets a gate row's
  * unit (no module prefix: `Animal/AnimalBase`) match the worker's report-named
@@ -118,6 +121,7 @@ export function trustedBaselineCertifiesTarget(result: WorkerSteeringResult | nu
   return Boolean(unit?.built && unit.compared && unit.exempt === undefined);
 }
 
+// TODO(port:S-ALIAS) UnverifiedTargetEvidence stays a TypeScript type: it uses the generic type `NonNullable<WorkerRunnerValidation["unverifiedTarget"]>`.
 /**
  * Typed evidence for an `unverified_match` target (`validation.unverifiedTarget`):
  * the trusted base (null fails closed) and the target-only run against it
@@ -136,6 +140,7 @@ export function unverifiedTargetCertified(
   return attemptEditsUnverifiedTarget(claimBase, target) && trustedBaselineCertifiesTarget(evidence.baseline, target);
 }
 
+// TODO(port:A-FN): unverifiedBaselineEvidence: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Enforce, `unverified_match` target: the trusted-base run. Runs only for an
  * attempt the claim-base gate passed that edited the target, target-only,
@@ -336,12 +341,14 @@ export function steeringGateApplies(params: {
   return changedSourcePathsFromDiff(params.postAttemptDiffText ?? "").length > 0;
 }
 
-interface MwccFunctionRow {
-  unit?: unknown;
-  name?: unknown;
-  sstar_vs_candidate?: unknown;
-}
+const MwccFunctionRow = Schema.Struct({
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  name: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  sstar_vs_candidate: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+type MwccFunctionRow = typeof MwccFunctionRow.Type
 
+// TODO(port:A-FN): readMwccFunctions: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function readMwccFunctions(outputDir: string, attemptIndex: number): Promise<MwccFunctionRow[]> {
   try {
     const parsed = JSON.parse(await readFile(resolve(outputDir, `attempt-${attemptIndex}.steering.mwcc.json`), "utf8")) as { functions?: unknown };
@@ -351,6 +358,7 @@ async function readMwccFunctions(outputDir: string, attemptIndex: number): Promi
   }
 }
 
+// TODO(port:A-FN): steeringStackOnlyFunctions: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The functions that make the attempt `steering_located` when the only thing
  * the removable (steering) edits bought is the stack frame: every non-pass
@@ -371,6 +379,7 @@ export async function steeringStackOnlyFunctions(result: WorkerSteeringResult, o
   return stackOnly ? failing.map((fn) => fn.name) : null;
 }
 
+// TODO(port:A-FN): applySteeringToValidation: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Folds the gate's result into the validation: shadow records only; enforce may reject. */
 export async function applySteeringToValidation<T extends WorkerRunnerValidation>(
   validation: T,
@@ -393,6 +402,7 @@ export async function applySteeringToValidation<T extends WorkerRunnerValidation
   return { ...recorded, status: "steering_located", reasons: [...validation.reasons, reason] };
 }
 
+// TODO(port:A-FN): evaluateWorkerSteeringGate: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
 export async function evaluateWorkerSteeringGate<T extends WorkerRunnerValidation>(params: {
   validation: T;

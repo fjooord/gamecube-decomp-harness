@@ -14,6 +14,7 @@ import {
   type WriteSetCategory,
   type WriteSetEntry,
 } from "./write-set-categories.js";
+import { Schema } from "effect"
 
 type WidenableCategory = WideningRequest["category"];
 
@@ -22,14 +23,16 @@ type WidenableCategory = WideningRequest["category"];
  * `declare` state of the classes it defines. `not_ready` / `unresolved`
  * headers are never widened at rung 3.
  */
-export interface HeaderReadinessVerdict {
-  state: "ready" | "not_ready" | "unresolved";
-  classes: Array<{ class: string; owner_unit: string | null; state: string }>;
-}
+export const HeaderReadinessVerdict = Schema.Struct({
+  state: Schema.mutableKey(Schema.Literals(["ready", "not_ready", "unresolved"])),
+  classes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ class: Schema.mutableKey(Schema.String), owner_unit: Schema.mutableKey(Schema.NullOr(Schema.String)), state: Schema.mutableKey(Schema.String) }))))
+})
+export type HeaderReadinessVerdict = typeof HeaderReadinessVerdict.Type
 
 /** Resolves header readiness for paths; only supplied while the game's ordering is active. */
 export type HeaderReadinessResolver = (headerPaths: string[]) => Promise<Map<string, HeaderReadinessVerdict>>;
 
+// TODO(port:S-STRUCT) HeaderReadinessCheck stays a TypeScript type: it uses the generic type `ReadonlyMap<string, HeaderReadinessVerdict>`.
 /**
  * Header readiness for one widening request, with the ordering mode:
  * `enforce` denies a not-ready/unresolved header; `shadow` approves exactly
@@ -42,6 +45,7 @@ export interface HeaderReadinessCheck {
 
 const READINESS_DENIAL_PREFIX = "Widening denied: order-and-scope readiness:";
 
+// TODO(port:S-STRUCT) DecideWideningInput stays a TypeScript type: it uses the imported type WideningRequest.
 export interface DecideWideningInput {
   request: WideningRequest;
   sourcePath: string;
@@ -50,15 +54,10 @@ export interface DecideWideningInput {
   headerDeclaresEvidenceSymbol?: boolean;
 }
 
-export type WriteSetWideningStatus =
-  | "requested"
-  | "approved"
-  | "denied"
-  | "routed_cross_module"
-  | "validated"
-  | "validation_failed"
-  | "reverted";
+export const WriteSetWideningStatus = Schema.Literals(["requested", "approved", "denied", "routed_cross_module", "validated", "validation_failed", "reverted"])
+export type WriteSetWideningStatus = typeof WriteSetWideningStatus.Type
 
+// TODO(port:S-STRUCT) WriteSetWideningRecord stays a TypeScript type: it uses WidenableCategory, which stays a TypeScript type.
 export interface WriteSetWideningRecord {
   id: string;
   runId: string;
@@ -81,6 +80,7 @@ export interface WriteSetWideningRecord {
   validatedAt: string | null;
 }
 
+// TODO(port:S-STRUCT) CreateWriteSetWideningInput stays a TypeScript type: it uses the imported type WideningRequest.
 export interface CreateWriteSetWideningInput {
   id?: string;
   runId: string;
@@ -91,18 +91,21 @@ export interface CreateWriteSetWideningInput {
   request: WideningRequest;
 }
 
-export interface RequestWriteSetWideningInput {
-  paths: string[];
-  reason: string;
-  evidence?: string;
-}
+export const RequestWriteSetWideningInput = Schema.Struct({
+  paths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  reason: Schema.mutableKey(Schema.String),
+  evidence: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type RequestWriteSetWideningInput = typeof RequestWriteSetWideningInput.Type
 
-export interface RequestWriteSetWideningDeniedPath {
-  path: string;
-  reason: string;
-  rung_guidance: string;
-}
+export const RequestWriteSetWideningDeniedPath = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  reason: Schema.mutableKey(Schema.String),
+  rung_guidance: Schema.mutableKey(Schema.String)
+})
+export type RequestWriteSetWideningDeniedPath = typeof RequestWriteSetWideningDeniedPath.Type
 
+// TODO(port:S-STRUCT) RequestWriteSetWideningResult stays a TypeScript type: it uses the imported type WriteSetWideningMode.
 export interface RequestWriteSetWideningResult {
   approved_paths: string[];
   denied: RequestWriteSetWideningDeniedPath[];
@@ -116,13 +119,16 @@ export type RequestWriteSetWideningHandler = (
   input: RequestWriteSetWideningInput,
 ) => Promise<RequestWriteSetWideningResult>;
 
-export interface BuildInSessionWideningRequestsInput extends RequestWriteSetWideningInput {
-  sourcePath: string;
-  symbol: string;
-  unit: string;
-  scoreWithout?: number | null;
-}
+export const BuildInSessionWideningRequestsInput = Schema.Struct({
+  ...RequestWriteSetWideningInput.fields,
+  sourcePath: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  scoreWithout: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number)))
+})
+export type BuildInSessionWideningRequestsInput = typeof BuildInSessionWideningRequestsInput.Type
 
+// TODO(port:S-STRUCT) InSessionWideningRequestDraft stays a TypeScript type: it uses the imported type WriteSetCategory.
 export interface InSessionWideningRequestDraft {
   path: string;
   category: WriteSetCategory;
@@ -130,6 +136,7 @@ export interface InSessionWideningRequestDraft {
   denied: RequestWriteSetWideningDeniedPath | null;
 }
 
+// TODO(port:S-STRUCT) ExecuteWriteSetWideningRequestInput stays a TypeScript type: it uses the imported type StateStore.
 export interface ExecuteWriteSetWideningRequestInput {
   store: StateStore;
   runId: string;
@@ -151,6 +158,7 @@ export interface ExecuteWriteSetWideningRequestInput {
   headerReadiness?: HeaderReadinessCheck;
 }
 
+// TODO(port:S-STRUCT) ExecuteWriteSetWideningRequestResult stays a TypeScript type: it uses the imported type WideningRequest.
 export interface ExecuteWriteSetWideningRequestResult {
   wideningId: string;
   request: WideningRequest;
@@ -181,11 +189,13 @@ export interface CreateRequestWriteSetWideningHandlerInput {
   onProcessed?: (result: ExecuteWriteSetWideningRequestResult) => void | Promise<void>;
 }
 
+// TODO(port:S-STRUCT) SurfacedOutOfWriteSetChange stays a TypeScript type: it uses the imported type WriteSetCategory.
 export interface SurfacedOutOfWriteSetChange {
   path: string;
   category?: WriteSetCategory;
 }
 
+// TODO(port:S-STRUCT) SurfacedOutOfWriteSetTelemetry stays a TypeScript type: it uses the imported type WriteSetCategory.
 export interface SurfacedOutOfWriteSetTelemetry {
   paths: string[];
   categories?: Record<string, WriteSetCategory>;
@@ -812,6 +822,7 @@ export const executeWriteSetWideningRequest = executeWriteSetWidening;
 export function createRequestWriteSetWideningHandler(
   context: CreateRequestWriteSetWideningHandlerInput,
 ): RequestWriteSetWideningHandler {
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (input) => {
     const drafts = buildInSessionWideningRequests({
       ...input,

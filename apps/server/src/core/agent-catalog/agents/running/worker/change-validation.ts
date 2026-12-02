@@ -80,6 +80,7 @@ import {
   type StackRemaining,
   type WorkerStackPolicyResult,
 } from "@server/core/validation/stack/stack-check.js";
+import { Schema } from "effect"
 
 const SCORE_EPSILON = 0.000001;
 
@@ -89,6 +90,7 @@ const SCORE_EPSILON = 0.000001;
 // baseline read 100 while the board reads <100, which strands the target in an
 // unwinnable accept loop (nothing can improve over a baseline of 100).
 const objdiffReportConfigCache = new Map<string, string[]>();
+// TODO(port:A-FN): readWorkspaceText: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function readWorkspaceText(
   _repoRoot: string,
   path: string,
@@ -101,6 +103,7 @@ async function readWorkspaceText(
   return result.stdout;
 }
 
+// TODO(port:A-FN): objdiffReportConfigArgs: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The objdiff `--config` arguments from build.ninja `objdiff_report_args` (sandbox by default; host only under the explicit opt-in). */
 export async function objdiffReportConfigArgs(
   repoRoot: string,
@@ -131,47 +134,53 @@ export async function objdiffReportConfigArgs(
   return args;
 }
 
-export interface WorkerUnitScore {
-  name: string;
-  score: number;
-  size?: number;
-}
+export const WorkerUnitScore = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  score: Schema.mutableKey(Schema.Number),
+  size: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type WorkerUnitScore = typeof WorkerUnitScore.Type
 
-export interface WorkerUnitScoreSnapshot {
-  schemaVersion: 1;
-  capturedAt: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  objectTarget: string | null;
-  metrics: WorkerUnitScore[];
-  functions: WorkerUnitScore[];
-  sections: WorkerUnitScore[];
-  targetScore: number | null;
-}
+export const WorkerUnitScoreSnapshot = Schema.Struct({
+  schemaVersion: Schema.mutableKey(Schema.Literal(1)),
+  capturedAt: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  objectTarget: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metrics: Schema.mutableKey(Schema.mutable(Schema.Array(WorkerUnitScore))),
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(WorkerUnitScore))),
+  sections: Schema.mutableKey(Schema.mutable(Schema.Array(WorkerUnitScore))),
+  targetScore: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type WorkerUnitScoreSnapshot = typeof WorkerUnitScoreSnapshot.Type
 
+// TODO(port:S-STRUCT) WorkerValidationCommandResult stays a TypeScript type: it uses the imported type CommandResult.
 export interface WorkerValidationCommandResult extends CommandResult {
   command: string[];
   stdoutPath: string;
   stderrPath: string;
 }
 
-export interface WorkerFirstDiffRow {
-  side: "left" | "right";
-  address: string;
-  kind: string;
-  text: string;
-}
+export const WorkerFirstDiffRow = Schema.Struct({
+  side: Schema.mutableKey(Schema.Literals(["left", "right"])),
+  address: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.String),
+  text: Schema.mutableKey(Schema.String)
+})
+export type WorkerFirstDiffRow = typeof WorkerFirstDiffRow.Type
 
-export interface WorkerFirstDiff {
-  status: "available" | "unavailable";
-  reason?: string;
-  score: number | null;
-  rows: WorkerFirstDiffRow[];
-  row_counts_by_kind: Record<string, number>;
-  truncated: boolean;
-}
+export const WorkerFirstDiff = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["available", "unavailable"])),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  rows: Schema.mutableKey(Schema.mutable(Schema.Array(WorkerFirstDiffRow))),
+  row_counts_by_kind: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  truncated: Schema.mutableKey(Schema.Boolean)
+})
+export type WorkerFirstDiff = typeof WorkerFirstDiff.Type
 
+// TODO(port:S-STRUCT) WorkerChangeBaseline stays a TypeScript type: it uses WorkerValidationCommandResult, which stays a TypeScript type.
 export interface WorkerChangeBaseline {
   status: "available" | "build_failed" | "snapshot_unavailable";
   reasons: string[];
@@ -223,6 +232,7 @@ const FIRST_DIFF_ROW_LIMIT = 40;
 /** Injectable scan_diff runner so tests (and callers) can fake the QA scanner. */
 export type QaScanRunner = (options: RunQaScanDiffOptions) => Promise<QaScanInvocation>;
 
+// TODO(port:S-STRUCT) WorkerQaLint stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface WorkerQaLint {
   status: "clean" | "warnings" | "violations" | "tool_unavailable" | "skipped";
   /** scan_diff.py exit code; null when the scanner was never invoked. */
@@ -244,6 +254,7 @@ export interface WorkerQaLint {
   advisoryGateFailed?: true;
 }
 
+// TODO(port:S-STRUCT) WorkerQaLintAdvisory stays a TypeScript type: it uses the imported type QaScanFinding.
 /** `llm_review` advisories versus every other (deterministic) finding of one scan. */
 export interface WorkerQaLintAdvisory {
   /** detail.llm_review findings of severity warning or info: the only findings a model may adjudicate. */
@@ -254,44 +265,45 @@ export interface WorkerQaLintAdvisory {
   advisoryOnly: boolean;
 }
 
+// TODO(port:S-STRUCT) WorkerPreQa stays a TypeScript type: it uses `WorkerRunnerValidation["status"]`, which has no exact Schema.
 /** Verdict from score validation and micro-gates before QA lint (retainPreQa). */
 export interface WorkerPreQa {
   status: WorkerRunnerValidation["status"];
   reasons: string[];
 }
 
+// TODO(port:S-STRUCT) WorkerAdvisoryResolution stays a TypeScript type: it uses the imported type QaScanFinding.
 /** Enforce: advisories the adjudication accepted, and the findings that still count. */
 export interface WorkerAdvisoryResolution {
   acceptedFingerprints: string[];
   remaining: QaScanFinding[];
 }
 
-export type ScopedCheckMode = "strict-object" | "section-measure";
+export const ScopedCheckMode = Schema.Literals(["strict-object", "section-measure"])
+export type ScopedCheckMode = typeof ScopedCheckMode.Type
 
-export interface ScopedUnitCheck {
-  sourcePath: string;
-  mode: ScopedCheckMode;
-  triggerPaths: string[];
-  status: "passed" | "failed";
-  reasons: string[];
-  reportPath?: string;
-}
+export const ScopedUnitCheck = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.String),
+  mode: Schema.mutableKey(ScopedCheckMode),
+  triggerPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  status: Schema.mutableKey(Schema.Literals(["passed", "failed"])),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  reportPath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ScopedUnitCheck = typeof ScopedUnitCheck.Type
 
-export interface WidenedScopedChecks {
-  status: "passed" | "failed" | "skipped";
+export const WidenedScopedChecks = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["passed", "failed", "skipped"])),
   /** A passing widened patch is bankable, but only tentatively until the epoch confirmation pass. */
-  verdict: "tentative" | "rejected" | "not_run";
-  reasons: string[];
-  units: ScopedUnitCheck[];
-  consumerMaps: Array<{
-    headerPath: string;
-    derivedFrom: "ninja-deps" | "grep-includes";
-    consumers: string[];
-    truncated: boolean;
-  }>;
-  evidencePath?: string;
-}
+  verdict: Schema.mutableKey(Schema.Literals(["tentative", "rejected", "not_run"])),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(ScopedUnitCheck))),
+  consumerMaps: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ headerPath: Schema.mutableKey(Schema.String), derivedFrom: Schema.mutableKey(Schema.Literals(["ninja-deps", "grep-includes"])), consumers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), truncated: Schema.mutableKey(Schema.Boolean) })))),
+  evidencePath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type WidenedScopedChecks = typeof WidenedScopedChecks.Type
 
+// TODO(port:S-STRUCT) WorkerChangeValidation stays a TypeScript type: it intersects `WorkerRunnerValidation`, which is not a struct of this file.
 export type WorkerChangeValidation = WorkerRunnerValidation & {
   qaLint: WorkerQaLint | null;
   scopedChecks?: WidenedScopedChecks;
@@ -308,6 +320,7 @@ export type WorkerChangeValidation = WorkerRunnerValidation & {
   advisoryResolution?: WorkerAdvisoryResolution;
 };
 
+// TODO(port:S-STRUCT) ScopedUnitCheckRunnerOptions stays a TypeScript type: it uses the imported type GameBuildValidation.
 export interface ScopedUnitCheckRunnerOptions {
   repoRoot: string;
   outputDir: string;
@@ -332,10 +345,11 @@ export interface WidenedValidationRunners {
   checkUnit?: ScopedUnitCheckRunner;
 }
 
-interface ObjdiffSideRows {
-  functions: WorkerUnitScore[];
-  sections: WorkerUnitScore[];
-}
+const ObjdiffSideRows = Schema.Struct({
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(WorkerUnitScore))),
+  sections: Schema.mutableKey(Schema.mutable(Schema.Array(WorkerUnitScore)))
+})
+type ObjdiffSideRows = typeof ObjdiffSideRows.Type
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -588,6 +602,7 @@ function firstDiffFromObjdiffReport(report: Record<string, unknown>, symbol: str
   };
 }
 
+// TODO(port:A-FN): writeFirstDiffArtifact: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeFirstDiffArtifact(outputDir: string, firstDiff: WorkerFirstDiff): Promise<void> {
   await writeFile(
     resolve(outputDir, "pre_worker_first_diff.json"),
@@ -623,6 +638,7 @@ function firstDiffFromSandboxData(data: SandboxFirstDiffData, symbol: string): W
   };
 }
 
+// TODO(port:A-FN): captureWorkerFirstDiff: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function captureWorkerFirstDiff(params: {
   repoRoot: string;
   outputDir: string;
@@ -691,6 +707,7 @@ async function captureWorkerFirstDiff(params: {
   }
 }
 
+// TODO(port:A-FN): runValidationCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runValidationCommand(
   _repoRoot: string,
   command: string[],
@@ -710,6 +727,7 @@ async function runValidationCommand(
   return { ...result, command, stdoutPath, stderrPath };
 }
 
+// TODO(port:A-FN): runObjdiffReportCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runObjdiffReportCommand(params: {
   repoRoot: string;
   command: string[];
@@ -734,6 +752,7 @@ async function runObjdiffReportCommand(params: {
   return result;
 }
 
+// TODO(port:S-STRUCT) UnitReportRun stays a TypeScript type: it uses WorkerValidationCommandResult, which stays a TypeScript type.
 interface UnitReportRun {
   unitDiff: WorkerValidationCommandResult;
   /** Host artifact: the full report (`host` placement) or `<name>.summary.json` naming the sandbox report. */
@@ -748,6 +767,7 @@ interface UnitReportRun {
   parseError: string | null;
 }
 
+// TODO(port:A-FN): runUnitReport: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * One objdiff unit report for the worker path. Sandbox placement (default):
  * the full report stays in the sandbox and only the rows summary comes back
@@ -818,6 +838,7 @@ function isSafeRepoRelativePath(path: string): boolean {
   return Boolean(path) && !isAbsolute(path) && !path.split(/[\\/]/).includes("..");
 }
 
+// TODO(port:A-FN): snapshotSandboxQaBaseline: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The sandbox copy of the pre-attempt sources the L1 QA diff runs against in
  * the worker sandbox. Skipped for the explicit `build` placement. A failed copy
@@ -838,6 +859,7 @@ async function snapshotSandboxQaBaseline(
     : {};
 }
 
+// TODO(port:A-FN): snapshotPreWorkerSources: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function snapshotPreWorkerSources(params: {
   repoRoot: string;
   outputDir: string;
@@ -862,6 +884,7 @@ async function snapshotPreWorkerSources(params: {
   return { dir, copied };
 }
 
+// TODO(port:A-FN): captureWorkerChangeBaseline: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function captureWorkerChangeBaseline(params: {
   repoRoot: string;
   outputDir: string;
@@ -1059,6 +1082,7 @@ export async function captureWorkerChangeBaseline(params: {
   };
 }
 
+// TODO(port:A-FN): extendWorkerChangeBaselineSourceSnapshot: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Post-attempt hook: add newly discovered out-of-write-set paths to the
  * baseline's pre-worker source snapshot so the per-attempt L1 QA lint diff
@@ -1279,6 +1303,7 @@ function stackReferencePath(objectTarget: string): string {
   return `${STACK_REFERENCE_DIR}/${objectTarget.replaceAll("\\", "/").replace(/^\.\//, "").replaceAll("/", "__")}`;
 }
 
+// TODO(port:A-FN): copyWorkspaceObject: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function copyWorkspaceObject(workspaceExec: WorkspaceExec, from: string, to: string): Promise<string | null> {
   try {
     const mkdirResult = await workspaceExec.exec(["mkdir", "-p", dirname(to)], { timeoutMs: 30_000 });
@@ -1294,6 +1319,7 @@ function warnStackCheck(message: string): void {
   console.warn(`[stack-policy] ${message}; keeping the normal score rules`);
 }
 
+// TODO(port:A-FN): captureStackBaseline: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * stop_at_frame, pre-worker: keep a copy of the object as the perturbation
  * reference and classify what the target still has to match. Fails open.
@@ -1323,6 +1349,7 @@ async function captureStackBaseline(params: {
   return { stackReferenceObject: copyError ? null : reference, stackRemaining, stackWarnings: warnings };
 }
 
+// TODO(port:A-FN): evaluateWorkerStackPolicy: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * stop_at_frame, per attempt: classify the target against the target object
  * (stack-only = done), and the attempt against the reference object (every
@@ -1421,6 +1448,7 @@ export function applyStackPolicyToValidation<T extends WorkerRunnerValidation>(v
   };
 }
 
+// TODO(port:A-FN): promoteWorkerStackReference: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** stop_at_frame: an accepted attempt's object becomes the reference for the next perturbation check. */
 export async function promoteWorkerStackReference(params: {
   workspaceExec: WorkspaceExec;
@@ -1662,11 +1690,12 @@ export function applyScopedChecksToValidation(
   };
 }
 
-interface SplitUnitRange {
-  sourcePath: string;
-  start: number;
-  end: number;
-}
+const SplitUnitRange = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.String),
+  start: Schema.mutableKey(Schema.Number),
+  end: Schema.mutableKey(Schema.Number)
+})
+type SplitUnitRange = typeof SplitUnitRange.Type
 
 function normalizeRepoPath(path: string): string {
   return path.replaceAll("\\", "/").replace(/^\.\//, "");
@@ -1709,6 +1738,7 @@ export function configHunkAddresses(diff: string): number[] {
   return [...addresses].filter(Number.isFinite).sort((left, right) => left - right);
 }
 
+// TODO(port:A-FN): resolveConfigUnitsFromHunks: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Units whose split ranges a config-metadata edit touches (sandbox by default; host only under the explicit opt-in). */
 export async function resolveConfigUnitsFromHunks(options: {
   repoRoot: string;
@@ -1752,6 +1782,7 @@ export async function resolveConfigUnitsFromHunks(options: {
   return [...units].sort();
 }
 
+// TODO(port:A-FN): objdiffUnitNameForSource: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The objdiff unit built from `sourcePath` (sandbox by default; host only under the explicit opt-in). */
 export async function objdiffUnitNameForSource(
   repoRoot: string,
@@ -1782,6 +1813,7 @@ function scopedArtifactSlug(sourcePath: string): string {
   return normalizeRepoPath(sourcePath).replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "");
 }
 
+// TODO(port:A-FN): checkScopedUnit: it uses `runUnitReport` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function checkScopedUnit(options: ScopedUnitCheckRunnerOptions): Promise<ScopedUnitCheck> {
   const slug = scopedArtifactSlug(options.sourcePath);
   const prefix = `attempt-${options.attemptIndex}.scoped-${slug}`;
@@ -1892,6 +1924,7 @@ export function headerOwnerCandidates(headerPath: string): string[] {
   return match[1]!.toLowerCase() === "hpp" ? [`${base}.cpp`] : [`${base}.c`, `${base}.cpp`];
 }
 
+// TODO(port:A-FN): inferredHeaderOwner: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function inferredHeaderOwner(
   _repoRoot: string,
   headerPath: string,
@@ -1917,6 +1950,7 @@ export function diffTouchedPaths(diffText: string): string[] {
   return [...paths];
 }
 
+// TODO(port:A-FN): validateWidenedChange: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Run §8 scope-following checks after the existing target-TU validation.
  * This function never runs a full build. A passing result is explicitly only
@@ -2086,6 +2120,7 @@ export async function validateWidenedChange(params: {
 
 type WorkerQaLintScanParams = Parameters<typeof runWorkerQaLintScan>[0];
 
+// TODO(port:A-FN): runWorkerQaLintScanInSandbox: it returns `unavailable(`pre-attempt sandbox snapshot is ...`, which may be a Promise
 /** Null only for the explicit `build` placement (host diff below); every other outcome stays in the sandbox. */
 async function runWorkerQaLintScanInSandbox(params: WorkerQaLintScanParams, snapshotPaths: string[]): Promise<WorkerQaLint | null> {
   const options = workerQaScanOptions(params, resolve(params.outputDir, `attempt-${params.attemptIndex}.qa_diff.patch`));
@@ -2145,6 +2180,7 @@ function workerQaScanOptions(params: WorkerQaLintScanParams, scanPath: string): 
   };
 }
 
+// TODO(port:A-FN): runWorkerQaLintScan: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runWorkerQaLintScan(params: {
   repoRoot: string;
   hostRepoRoot: string;
@@ -2234,6 +2270,7 @@ async function runWorkerQaLintScan(params: {
   return qaLintFromInvocation(invocation, scanPath);
 }
 
+// TODO(port:A-FN): validateWorkerChange: it returns `skipped("dry-run agents do not execute runner...`, which may be a Promise
 export async function validateWorkerChange(params: {
   repoRoot: string;
   hostRepoRoot: string;
@@ -2456,6 +2493,7 @@ export async function validateWorkerChange(params: {
   return validation;
 }
 
+// TODO(port:A-FN): loadBannedIdiomContext: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Host banned-idiom context (explicit `ORCH_UNIT_REPORT_PLACEMENT=host` only).
  * Its Python twin is `context_for` in banned-idioms-sandbox.ts BANNED_IDIOMS_PY;
@@ -2481,6 +2519,7 @@ export async function loadBannedIdiomContext(
   );
   if (baseline.sourceSnapshotDir) {
     const snapshotted = new Set(baseline.sourceSnapshotPaths ?? []);
+    // TODO(port:A-CALLBACK): map callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     await Promise.all([...changedPaths].map(async (path) => {
       if (!snapshotted.has(path)) return;
       try {
@@ -2490,6 +2529,7 @@ export async function loadBannedIdiomContext(
       }
     }));
   }
+  // TODO(port:A-CALLBACK): map callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   await Promise.all([...changedPaths].map(async (path) => {
     try {
       const result = await workspaceExec.exec(["cat", path]);
@@ -2506,6 +2546,7 @@ export async function loadBannedIdiomContext(
   }
 }
 
+// TODO(port:A-FN): validateWorkerScoreChange: it uses `runUnitReport` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function validateWorkerScoreChange(
   params: {
     repoRoot: string;

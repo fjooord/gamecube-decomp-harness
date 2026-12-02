@@ -6,6 +6,7 @@ import type { WorkerRunnerValidation } from "./runner-validation.js";
 import type { UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { trustedBaselineCertifiesTarget, unverifiedTargetCertified, type UnverifiedTargetRef } from "./steering-validation.js";
 
+// TODO(port:S-STRUCT) CertificationLaneOptions stays a TypeScript type: it uses the imported type UnitKeyGame.
 /**
  * The certification lane (plan §3.1: "real code over score"). For a target
  * whose verification is open, an `unverified_match` or a target whose latest
@@ -40,6 +41,7 @@ export interface CertificationLaneOptions {
   } | null;
 }
 
+// TODO(port:S-ALIAS) LaneTarget stays a TypeScript type: it uses the imported type UnverifiedTargetRef.
 type LaneTarget = UnverifiedTargetRef;
 
 /**
@@ -94,8 +96,10 @@ function restorationOverrides(status: WorkerRunnerValidation["status"]): boolean
   return status === "passed" || status === "steering_located";
 }
 
+// TODO(port:S-ALIAS) LaneRestoration stays a TypeScript type: it uses the generic type `NonNullable<CertificationLaneOptions["restoration"]>`.
 type LaneRestoration = NonNullable<CertificationLaneOptions["restoration"]>;
 
+// TODO(port:A-FN): proveRestoration: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Runs the base-identity prover for an unverified target; a string is why identity was not established. */
 async function proveRestoration(
   validation: Pick<WorkerRunnerValidation, "objectTarget">,
@@ -134,6 +138,7 @@ function restored<T extends WorkerRunnerValidation>(
   };
 }
 
+// TODO(port:A-FN): restoreAtEqualScore: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Restoration independent of the score rule: an unverified target whose
  * attempt kept its score (100 -> 100, so no lane was pending) and that the
@@ -159,6 +164,7 @@ async function restoreAtEqualScore<T extends WorkerRunnerValidation>(
   return restored(validation, lane, proof, params.target.symbol);
 }
 
+// TODO(port:A-FN): resolveCertificationLane: it returns `restoreAtEqualScore(validation, params)`, which may be a Promise
 /**
  * Resolves a pending lane after every gate ran. Returns the validation
  * unchanged when there is no pending lane.
@@ -285,6 +291,7 @@ export function workspaceBaseIdentityProver(params: {
   hostGit?: (args: string[]) => Promise<CommandResult>;
 }): BaseIdentityProver {
   const hostGit = params.hostGit ?? ((args: string[]) => runCommand(params.hostRepoRoot, ["git", "-C", params.hostRepoRoot, ...args], { timeoutMs: 60_000 }));
+  // TODO(port:A-CALLBACK): ninja: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const ninja = async (args: string[]): Promise<CommandResult | null> => {
     try {
       return await params.workspaceExec.exec(["ninja", ...args], { timeoutMs: 120_000 });
@@ -292,6 +299,7 @@ export function workspaceBaseIdentityProver(params: {
       return null;
     }
   };
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async ({ trustedBaseRev, claimBaseRev, sourcePath, objectTarget, changedPaths }) => {
     if ([trustedBaseRev, claimBaseRev].some((rev) => rev.startsWith("-"))) return "unusable revision";
     const source = repoRelative(sourcePath, params.workspaceRoot);
@@ -344,6 +352,7 @@ export function workspaceBaseIdentityProver(params: {
     }
     const missing = paths.find((path) => !trusted.has(path));
     if (missing) return `compile input ${missing} is not in the trusted base ${trustedBaseRev}`;
+    // TODO(port:A-CALLBACK): regenerate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     /**
      * Regenerates every source-derived generated input from the (verified)
      * trusted-base inputs and compares content, so a tampered output with a
@@ -356,6 +365,7 @@ export function workspaceBaseIdentityProver(params: {
      */
     const regenerate = async (outputs: Array<{ rel: string; name: string }>): Promise<Map<string, string> | string> => {
       if (outputs.length === 0) return new Map();
+      // TODO(port:A-CALLBACK): run: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
       const run = async (command: string[]): Promise<CommandResult | null> => {
         try {
           return await params.workspaceExec.exec(command, { timeoutMs: 600_000 });
@@ -393,6 +403,7 @@ export function workspaceBaseIdentityProver(params: {
         await run(["rm", "-rf", scratch]);
       }
     };
+    // TODO(port:A-CALLBACK): hashOf: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     const hashOf = async (list: string[]): Promise<Map<string, string> | string> => {
       const hashes = new Map<string, string>();
       for (let index = 0; index < list.length; index += HASH_CHUNK) {

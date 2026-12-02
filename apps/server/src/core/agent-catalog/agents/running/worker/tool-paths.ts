@@ -1,10 +1,13 @@
-export interface WorkerCanonicalToolPath {
-  id: string;
-  label: string;
-  command?: string;
-  relativePath: string;
-  purpose: string;
-}
+import { Schema } from "effect"
+
+export const WorkerCanonicalToolPath = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  label: Schema.mutableKey(Schema.String),
+  command: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  relativePath: Schema.mutableKey(Schema.String),
+  purpose: Schema.mutableKey(Schema.String)
+})
+export type WorkerCanonicalToolPath = typeof WorkerCanonicalToolPath.Type
 
 export const WORKER_CANONICAL_TOOL_PATHS = [
   {

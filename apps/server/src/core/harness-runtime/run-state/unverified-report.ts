@@ -1,6 +1,7 @@
 import { runCommand } from "@server/infrastructure/shell";
 import type { UnverifiedMatchRecord } from "./unverified-matches.js";
 import { unverifiedReportLocator } from "./unverified-report-locator.js";
+import { Schema } from "effect"
 
 /**
  * The full gate report provisioning writes into the worker sandbox for a
@@ -12,10 +13,10 @@ export const UNVERIFIED_REPORT_SCHEMA = "orch-unverified-report-v1";
 /** Trusted-base source text beyond this many characters is truncated (and the body says so). */
 export const UNVERIFIED_REPORT_SOURCE_MAX_CHARS = 512 * 1024;
 
-export type UnverifiedReportTrustedBaseSource =
-  | { rev: string | null; path: string | null; text: string; truncated?: { total_chars: number; kept_chars: number } }
-  | { rev: string | null; path: string | null; unavailable: string };
+export const UnverifiedReportTrustedBaseSource = Schema.Union([Schema.Struct({ rev: Schema.mutableKey(Schema.NullOr(Schema.String)), path: Schema.mutableKey(Schema.NullOr(Schema.String)), text: Schema.mutableKey(Schema.String), truncated: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ total_chars: Schema.mutableKey(Schema.Number), kept_chars: Schema.mutableKey(Schema.Number) }))) }), Schema.Struct({ rev: Schema.mutableKey(Schema.NullOr(Schema.String)), path: Schema.mutableKey(Schema.NullOr(Schema.String)), unavailable: Schema.mutableKey(Schema.String) })])
+export type UnverifiedReportTrustedBaseSource = typeof UnverifiedReportTrustedBaseSource.Type
 
+// TODO(port:S-STRUCT) UnverifiedReportBody stays a TypeScript type: it uses `typeof UNVERIFIED_REPORT_SCHEMA`, which has no exact Schema.
 export interface UnverifiedReportBody {
   schema: typeof UNVERIFIED_REPORT_SCHEMA;
   unit: string;
@@ -30,6 +31,7 @@ export interface UnverifiedReportBody {
   trusted_base_source: UnverifiedReportTrustedBaseSource;
 }
 
+// TODO(port:S-ALIAS) ReportRecord stays a TypeScript type: it uses the generic type `Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "baseRev" | "sourcePath" | "recordedAt" | "report">`.
 type ReportRecord = Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "baseRev" | "sourcePath" | "recordedAt" | "report">;
 type GitShow = (repoRoot: string, command: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
@@ -37,6 +39,7 @@ function safeSourcePath(path: string | null): boolean {
   return !!path && !path.startsWith("/") && !path.includes("\0") && !path.split("/").some((part) => !part || part === "." || part === "..");
 }
 
+// TODO(port:A-FN): trustedBaseSource: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function trustedBaseSource(record: ReportRecord, hostRepoRoot: string, gitShow: GitShow): Promise<UnverifiedReportTrustedBaseSource> {
   const rev = record.baseRev ?? null;
   const path = record.sourcePath ?? null;
@@ -59,6 +62,7 @@ async function trustedBaseSource(record: ReportRecord, hostRepoRoot: string, git
   }
 }
 
+// TODO(port:A-FN): unverifiedReportBody: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The report body provisioning writes at `unverifiedReportLocator(record)`. Never throws. */
 export async function unverifiedReportBody(
   record: ReportRecord,
@@ -77,6 +81,7 @@ export async function unverifiedReportBody(
   };
 }
 
+// TODO(port:A-FN): unverifiedReportSandboxFile: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The sandbox file (`relativePath`, JSON `content`) carrying the target's full gate report. */
 export async function unverifiedReportSandboxFile(
   record: ReportRecord,

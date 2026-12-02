@@ -16,14 +16,16 @@ import {
   type GameSymbolCheckConfig,
   type SymbolCheckResult,
 } from "@server/core/validation/symbols/symbol-check.js";
+import { Schema } from "effect"
 
-export interface WorkerMicroGateFlags {
-  sectionParity: boolean;
-  undefinedSymbols: boolean;
-  bannedIdioms: boolean;
-  formatting: boolean;
-  symbolValidation: boolean;
-}
+export const WorkerMicroGateFlags = Schema.Struct({
+  sectionParity: Schema.mutableKey(Schema.Boolean),
+  undefinedSymbols: Schema.mutableKey(Schema.Boolean),
+  bannedIdioms: Schema.mutableKey(Schema.Boolean),
+  formatting: Schema.mutableKey(Schema.Boolean),
+  symbolValidation: Schema.mutableKey(Schema.Boolean)
+})
+export type WorkerMicroGateFlags = typeof WorkerMicroGateFlags.Type
 
 export const DEFAULT_WORKER_MICRO_GATE_FLAGS: WorkerMicroGateFlags = {
   sectionParity: true,
@@ -33,22 +35,25 @@ export const DEFAULT_WORKER_MICRO_GATE_FLAGS: WorkerMicroGateFlags = {
   symbolValidation: true,
 };
 
-export type WorkerMicroGateName = "section_parity" | "undefined_symbols" | "banned_idioms" | "formatting" | "symbol_validation";
+export const WorkerMicroGateName = Schema.Literals(["section_parity", "undefined_symbols", "banned_idioms", "formatting", "symbol_validation"])
+export type WorkerMicroGateName = typeof WorkerMicroGateName.Type
 
-export interface WorkerMicroGateResult {
-  gate: WorkerMicroGateName;
-  status: "passed" | "failed" | "skipped" | "tool_unavailable";
-  reasons: string[];
+export const WorkerMicroGateResult = Schema.Struct({
+  gate: Schema.mutableKey(WorkerMicroGateName),
+  status: Schema.mutableKey(Schema.Literals(["passed", "failed", "skipped", "tool_unavailable"])),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** infrastructure failure detail when status is tool_unavailable; gate fails open but records it */
-  toolError?: string | null;
-}
+  toolError: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type WorkerMicroGateResult = typeof WorkerMicroGateResult.Type
 
-export interface WorkerMicroGates {
+export const WorkerMicroGates = Schema.Struct({
   /** failed iff any gate failed; passed iff at least one gate ran and none failed; skipped otherwise */
-  status: "passed" | "failed" | "skipped";
-  results: WorkerMicroGateResult[];
-  reasons: string[];
-}
+  status: Schema.mutableKey(Schema.Literals(["passed", "failed", "skipped"])),
+  results: Schema.mutableKey(Schema.mutable(Schema.Array(WorkerMicroGateResult))),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type WorkerMicroGates = typeof WorkerMicroGates.Type
 
 export function summarizeMicroGates(results: WorkerMicroGateResult[]): WorkerMicroGates {
   const failed = results.filter((result) => result.status === "failed");
@@ -115,6 +120,7 @@ try:
 except Exception as error:
  print(error,file=sys.stderr); sys.exit(2)`;
 
+// TODO(port:A-FN): listUndefinedSymbols: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Newline-separated undefined global symbol names of a 32-bit big-endian PowerPC ELF object. */
 export async function listUndefinedSymbols(params: {
   objectPath: string;
@@ -134,6 +140,7 @@ export async function listUndefinedSymbols(params: {
   }
 }
 
+// TODO(port:A-FN): evaluateUndefinedSymbolGate: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function evaluateUndefinedSymbolGate(params: {
   enabled: boolean;
   objectTarget: string | null;
@@ -170,6 +177,7 @@ export async function evaluateUndefinedSymbolGate(params: {
 /** Runs `clang-format --dry-run --Werror` in the attempt's sandbox; null when no sandbox session can run it. */
 export type WorkerFormatCheckRunner = (files: string[]) => Promise<ClangFormatCheckResult | null>;
 
+// TODO(port:A-FN): evaluateFormattingGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Upstream CI rejects any tracked source that is not clang-formatted with the
  * pinned version, so an attempt that leaves changed files unformatted is not
@@ -216,6 +224,7 @@ export async function evaluateFormattingGate(params: {
 /** Runs the checkout's CI symbol-order driver in the attempt's sandbox; null when no sandbox session can run it. */
 export type WorkerSymbolCheckRunner = (files: string[]) => Promise<SymbolCheckResult | null>;
 
+// TODO(port:A-FN): evaluateSymbolValidationGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Upstream CI rejects a changed C++ unit whose object reports map-symbol
  * errors (missing, misordered, or mis-bound symbols) that the base revision
@@ -253,11 +262,13 @@ export async function evaluateSymbolValidationGate(params: {
   return { gate, status: "failed", reasons };
 }
 
-interface AddedCodeLine {
-  body: string;
-  stripped: string;
-}
+const AddedCodeLine = Schema.Struct({
+  body: Schema.mutableKey(Schema.String),
+  stripped: Schema.mutableKey(Schema.String)
+})
+type AddedCodeLine = typeof AddedCodeLine.Type
 
+// TODO(port:S-STRUCT) BannedIdiomContext stays a TypeScript type: it uses the generic type `ReadonlyMap<string, string>`.
 export interface BannedIdiomContext {
   symbolsTxt?: string;
   baselineSources?: ReadonlyMap<string, string>;
@@ -265,6 +276,7 @@ export interface BannedIdiomContext {
   targetFunction?: string;
 }
 
+// TODO(port:A-FN): symbolsTxtNames: it returns `querySymbolsTxtInSandbox(workspaceExec, symbo...`, which may be a Promise
 /**
  * Which of `names` the link universe defines. Default: answered in the
  * sandbox (only the queried names come back). `ORCH_UNIT_REPORT_PLACEMENT=host`
@@ -300,9 +312,11 @@ export function parseSymbolsTxt(contents: string): { all: Set<string>; globals: 
   return { all, globals };
 }
 
-interface StaticDefinition extends AddedCodeLine {
-  name: string;
-}
+const StaticDefinition = Schema.Struct({
+  ...AddedCodeLine.fields,
+  name: Schema.mutableKey(Schema.String)
+})
+type StaticDefinition = typeof StaticDefinition.Type
 
 const STATIC_FUNCTION_RE = /^\s*static\b[^=;(]*\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/;
 /** C and C++ source/header paths the banned-idiom lint inspects. */
@@ -413,11 +427,12 @@ function bannedIdiomDiffLines(diffText: string): { linesByPath: Map<string, Adde
   return { linesByPath, removedByPath };
 }
 
-interface GlobalDeclaration {
-  name: string;
-  shape: string;
-  line: string;
-}
+const GlobalDeclaration = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  shape: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.String)
+})
+type GlobalDeclaration = typeof GlobalDeclaration.Type
 
 function findSharedGlobalQualifierChanges(params: {
   path: string;

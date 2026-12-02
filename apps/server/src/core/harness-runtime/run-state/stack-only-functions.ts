@@ -1,5 +1,6 @@
 import { now, type StateStore } from "@server/core/orchestrator-state";
 import { canonicalUnit, sqlPlaceholders, targetKey, unitKeyedGet, unitVariants, withUnitKeys } from "./unit-key.js";
+import { Schema } from "effect"
 
 /**
  * Per-game record of functions whose only remaining difference from the
@@ -12,21 +13,24 @@ import { canonicalUnit, sqlPlaceholders, targetKey, unitKeyedGet, unitVariants, 
  * prefix) and read under either spelling, so a report or target unit and a
  * steering unit name the same record.
  */
-export type StackOnlyRecordSource = "claim" | "attempt" | "backfill";
+export const StackOnlyRecordSource = Schema.Literals(["claim", "attempt", "backfill"])
+export type StackOnlyRecordSource = typeof StackOnlyRecordSource.Type
 
-export interface StackOnlyFunctionRecord {
-  gameId: string;
-  unit: string;
-  symbol: string;
-  fuzzy: number | null;
-  frameCompiled: number | null;
-  frameTarget: number | null;
-  source: StackOnlyRecordSource;
-  runId: string | null;
-  evidence: Record<string, unknown>;
-  recordedAt: string;
-}
+export const StackOnlyFunctionRecord = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  fuzzy: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  frameCompiled: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  frameTarget: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  source: Schema.mutableKey(StackOnlyRecordSource),
+  runId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  evidence: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  recordedAt: Schema.mutableKey(Schema.String)
+})
+export type StackOnlyFunctionRecord = typeof StackOnlyFunctionRecord.Type
 
+// TODO(port:S-STRUCT) StackOnlyFunctionInput stays a TypeScript type: it intersects `Omit<StackOnlyFunctionRecord, "recordedAt" | "runId" | "evidence" | "frameCompiled" | "frameTarget">`, which is not a struct of this file.
 export type StackOnlyFunctionInput = Omit<StackOnlyFunctionRecord, "recordedAt" | "runId" | "evidence" | "frameCompiled" | "frameTarget"> & {
   runId?: string | null;
   evidence?: Record<string, unknown>;

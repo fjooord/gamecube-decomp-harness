@@ -1,6 +1,7 @@
 import { now, type StateStore } from "@server/core/orchestrator-state";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import { canonicalUnit, sqlPlaceholders, targetKey, unitVariants, withUnitKeys } from "./unit-key.js";
+import { Schema } from "effect"
 
 /**
  * `unverified_match` ("100% but unverified", migration 015): a function the
@@ -32,30 +33,33 @@ import { canonicalUnit, sqlPlaceholders, targetKey, unitVariants, withUnitKeys }
 export const UNVERIFIED_MATCH_STATE = "unverified_match";
 export const UNVERIFIED_MATCH_LABEL = "100% but unverified";
 
-export interface UnverifiedMatchMatch {
-  base: number | null;
-  candidate: number | null;
-  real_only: number | null;
-}
+export const UnverifiedMatchMatch = Schema.Struct({
+  base: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  candidate: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  real_only: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type UnverifiedMatchMatch = typeof UnverifiedMatchMatch.Type
 
-export interface UnverifiedMatchInput {
-  gameId: string;
-  unit: string;
-  symbol: string;
+export const UnverifiedMatchInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
   /** HEAD the backfill analysed. */
-  analyzedRev: string;
+  analyzedRev: Schema.mutableKey(Schema.String),
   /** Trusted base the backfill measured against. */
-  baseRev?: string | null;
-  sourcePath?: string | null;
+  baseRev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** sha256 of the unit's source file at `analyzedRev` (`steeringSourceSha`). */
-  functionSourceSha?: string | null;
-  match: UnverifiedMatchMatch;
+  functionSourceSha: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  match: Schema.mutableKey(UnverifiedMatchMatch),
   /** The gate's reasons for `unresolved`. */
-  reasons: string[];
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** The function's `SteeringBackfillFunctionReport`. */
-  report?: Record<string, unknown>;
-}
+  report: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type UnverifiedMatchInput = typeof UnverifiedMatchInput.Type
 
+// TODO(port:S-STRUCT) UnverifiedMatchRecord stays a TypeScript type: it extends the generic type `Required<Omit<UnverifiedMatchInput, "report">>`.
 export interface UnverifiedMatchRecord extends Required<Omit<UnverifiedMatchInput, "report">> {
   report: Record<string, unknown>;
   recordedAt: string;
@@ -74,6 +78,7 @@ export function unverifiedMatchKey(unit: string, symbol: string): string {
   return `${unit}::${symbol}`;
 }
 
+// TODO(port:S-ALIAS) UnverifiedMatchIndex stays a TypeScript type: it uses the generic type `ReadonlyMap<string, UnverifiedMatchRecord>`.
 /** Canonical `unit::symbol` -> the function's active record: the board's index (tagged `withUnitKeys`). */
 export type UnverifiedMatchIndex = ReadonlyMap<string, UnverifiedMatchRecord>;
 
@@ -145,6 +150,7 @@ function record(row: Record<string, unknown>): UnverifiedMatchRecord {
  */
 export type RevAncestry = (ancestor: string, descendant: string) => boolean | Promise<boolean>;
 
+// TODO(port:A-FN): unverifiedBaseCertified: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * The trusted-base rule. A gate pass measured against `certifiedBaseRev`
  * certifies a row recorded against `rowBaseRev` only when `certifiedBaseRev`
@@ -231,16 +237,18 @@ export function clearUnverifiedMatch(
   return Number(result.changes) > 0;
 }
 
-export interface UnverifiedClearResult {
-  cleared: boolean;
+export const UnverifiedClearResult = Schema.Struct({
+  cleared: Schema.mutableKey(Schema.Boolean),
   /** The function had an active row when the clear was decided. */
-  active: boolean;
+  active: Schema.mutableKey(Schema.Boolean),
   /** The active row's trusted base when the clear was decided (null: no active row, or none recorded). */
-  rowBaseRev: string | null;
+  rowBaseRev: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Why the row was left active (null when cleared). */
-  refused: string | null;
-}
+  refused: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type UnverifiedClearResult = typeof UnverifiedClearResult.Type
 
+// TODO(port:A-FN): clearUnverifiedMatchIfCertified: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Clears the function's active row for a gate pass measured against
  * `certifiedBaseRev`, only when that base certifies the row's current

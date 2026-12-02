@@ -48,10 +48,12 @@ const SYMBOLS_QUERY_PY = [
   "print(json.dumps({'all': present, 'globals': globals_}))",
 ].join("\n");
 
+// TODO(port:S-ALIAS) SymbolsQueryResult stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 export type SymbolsQueryResult =
   | { all: ReadonlySet<string>; globals: ReadonlySet<string>; error: null }
   | { all: null; globals: null; error: string };
 
+// TODO(port:A-FN): querySymbolsTxtInSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Which of `names` symbols.txt defines (and which as `scope:global`), answered in the sandbox. */
 export async function querySymbolsTxtInSandbox(workspaceExec: WorkspaceExec, symbolsTxtPath: string, names: string[]): Promise<SymbolsQueryResult> {
   let result: { exitCode: number; stdout: string; stderr: string };
@@ -110,6 +112,7 @@ const OBJDIFF_UNIT_NAMES_PY = [
   "print(json.dumps({'units': found}))",
 ].join("\n");
 
+// TODO(port:A-FN): objdiffUnitNamesInSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Source path → objdiff unit name, resolved in the sandbox; null entries for unmatched sources, null overall when objdiff.json is unusable or the query failed. */
 export async function objdiffUnitNamesInSandbox(workspaceExec: WorkspaceExec, sourcePaths: string[]): Promise<Record<string, string | null> | null> {
   try {
@@ -193,6 +196,7 @@ const CONFIG_UNITS_PY = [
   "print(json.dumps({'units': sorted(units)}))",
 ].join("\n");
 
+// TODO(port:A-FN): configUnitsInSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Units whose split ranges a metadata edit touches, resolved in the sandbox; null when the query did not answer. */
 export async function configUnitsInSandbox(workspaceExec: WorkspaceExec, params: { baseRev: string; metadataPath: string; splitsPath: string }): Promise<string[] | null> {
   try {
@@ -232,6 +236,7 @@ const OBJDIFF_REPORT_ARGS_PY = [
   "print(json.dumps({'args': args}))",
 ].join("\n");
 
+// TODO(port:A-FN): objdiffReportArgsInSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The objdiff `--config` arguments from the sandbox build.ninja; null when the query did not answer. */
 export async function objdiffReportArgsInSandbox(workspaceExec: WorkspaceExec): Promise<string[] | null> {
   try {

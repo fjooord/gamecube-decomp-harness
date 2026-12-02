@@ -15,40 +15,46 @@ import {
   requeueJob,
 } from "@server/core/job-queue/kernel.js";
 import { enqueuePayloadForWorkerJob } from "@server/core/harness-runtime/phases/running/workers/worker-job-payload.js";
+import { Schema } from "effect"
 
-export type EpochStatus = "active" | "completed" | "error" | "paused";
+export const EpochStatus = Schema.Literals(["active", "completed", "error", "paused"])
+export type EpochStatus = typeof EpochStatus.Type
 
-export interface SchedulerEpochConfig {
-  workerPoolSize: number;
-  freshReportGate?: boolean;
+export const SchedulerEpochConfig = Schema.Struct({
+  workerPoolSize: Schema.mutableKey(Schema.Number),
+  freshReportGate: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   /** Optional cap on targets admitted to one epoch; unset admits every candidate. */
-  epochTargetCap?: number | null;
-}
+  epochTargetCap: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number)))
+})
+export type SchedulerEpochConfig = typeof SchedulerEpochConfig.Type
 
-export interface SchedulerEpochRecord {
-  id: string;
-  runId: string;
-  ordinal: number;
-  workerPoolSize: number;
-  status: string;
-  admittedCount: number;
-  finishedCount: number;
-  boundaryStatus: string | null;
-  boundaryAttemptCount: number;
-  boundaryNextAttemptAt: string | null;
-  routingSummary: Record<string, unknown>;
-  createdAt: string;
-  closedAt: string | null;
-}
+export const SchedulerEpochRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.Number),
+  workerPoolSize: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String),
+  admittedCount: Schema.mutableKey(Schema.Number),
+  finishedCount: Schema.mutableKey(Schema.Number),
+  boundaryStatus: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  boundaryAttemptCount: Schema.mutableKey(Schema.Number),
+  boundaryNextAttemptAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  routingSummary: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  createdAt: Schema.mutableKey(Schema.String),
+  closedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SchedulerEpochRecord = typeof SchedulerEpochRecord.Type
 
-export interface SchedulerEpochCloseResult {
-  epochId: string;
-  status: string;
-  finishedCount: number;
-  closedAt: string;
-  integrationEventId: string | null;
-}
+export const SchedulerEpochCloseResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String),
+  finishedCount: Schema.mutableKey(Schema.Number),
+  closedAt: Schema.mutableKey(Schema.String),
+  integrationEventId: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SchedulerEpochCloseResult = typeof SchedulerEpochCloseResult.Type
 
+// TODO(port:S-STRUCT) SchedulerEpochIntegrationResult stays a TypeScript type: it uses the imported type JsonObject.
 export interface SchedulerEpochIntegrationResult {
   commandId: string;
   correlationId: string;
@@ -61,50 +67,55 @@ export interface SchedulerEpochIntegrationResult {
   spanId?: string;
 }
 
-export interface EpochAdmissionResult {
-  epochId: string;
-  candidateCount: number;
-  admitted: number;
-  skippedExisting: number;
-  skippedMissingSource: number;
-}
+export const EpochAdmissionResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  candidateCount: Schema.mutableKey(Schema.Number),
+  admitted: Schema.mutableKey(Schema.Number),
+  skippedExisting: Schema.mutableKey(Schema.Number),
+  skippedMissingSource: Schema.mutableKey(Schema.Number)
+})
+export type EpochAdmissionResult = typeof EpochAdmissionResult.Type
 
-export interface EpochAvailabilityRefreshResult {
-  epochId: string;
-  availableBefore: number;
-  availableAfter: number;
-  retiredExact: number;
-}
+export const EpochAvailabilityRefreshResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  availableBefore: Schema.mutableKey(Schema.Number),
+  availableAfter: Schema.mutableKey(Schema.Number),
+  retiredExact: Schema.mutableKey(Schema.Number)
+})
+export type EpochAvailabilityRefreshResult = typeof EpochAvailabilityRefreshResult.Type
 
-export interface RequeueEpochTargetResult {
-  epochId: string;
-  epochTargetId: string;
-  infraFailureCountAfter: number;
-  infraFailureCountBefore: number;
-  jobId: string;
-  targetKey: string;
-}
+export const RequeueEpochTargetResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  epochTargetId: Schema.mutableKey(Schema.String),
+  infraFailureCountAfter: Schema.mutableKey(Schema.Number),
+  infraFailureCountBefore: Schema.mutableKey(Schema.Number),
+  jobId: Schema.mutableKey(Schema.String),
+  targetKey: Schema.mutableKey(Schema.String)
+})
+export type RequeueEpochTargetResult = typeof RequeueEpochTargetResult.Type
 
-export interface ReconcileEpochTargetJobsResult {
-  epochId: string;
-  added: number;
-  removed: number;
-  liveJobs: number;
-  unfinishedTargets: number;
-}
+export const ReconcileEpochTargetJobsResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  added: Schema.mutableKey(Schema.Number),
+  removed: Schema.mutableKey(Schema.Number),
+  liveJobs: Schema.mutableKey(Schema.Number),
+  unfinishedTargets: Schema.mutableKey(Schema.Number)
+})
+export type ReconcileEpochTargetJobsResult = typeof ReconcileEpochTargetJobsResult.Type
 
-export interface EpochProgressSummary {
-  epochId: string;
-  ordinal: number;
-  workerPoolSize: number;
-  admitted: number;
-  available: number;
-  claimed: number;
-  finished: number;
-  remaining: number;
-  boundaryStatus: string | null;
-  routingSummary: Record<string, unknown>;
-}
+export const EpochProgressSummary = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.Number),
+  workerPoolSize: Schema.mutableKey(Schema.Number),
+  admitted: Schema.mutableKey(Schema.Number),
+  available: Schema.mutableKey(Schema.Number),
+  claimed: Schema.mutableKey(Schema.Number),
+  finished: Schema.mutableKey(Schema.Number),
+  remaining: Schema.mutableKey(Schema.Number),
+  boundaryStatus: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  routingSummary: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type EpochProgressSummary = typeof EpochProgressSummary.Type
 
 function targetKey(unit: string, symbol: string): string {
   return `${unit}::${symbol}`;
@@ -180,12 +191,13 @@ function rowToEpoch(row: Record<string, unknown>): SchedulerEpochRecord {
   };
 }
 
-export interface EpochBoundaryRetryFailure {
-  attemptCount: number;
-  delayMs: number | null;
-  nextAttemptAt: string | null;
-  terminal: boolean;
-}
+export const EpochBoundaryRetryFailure = Schema.Struct({
+  attemptCount: Schema.mutableKey(Schema.Number),
+  delayMs: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  nextAttemptAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  terminal: Schema.mutableKey(Schema.Boolean)
+})
+export type EpochBoundaryRetryFailure = typeof EpochBoundaryRetryFailure.Type
 
 export function recordEpochBoundaryRetryFailure(
   store: StateStore,

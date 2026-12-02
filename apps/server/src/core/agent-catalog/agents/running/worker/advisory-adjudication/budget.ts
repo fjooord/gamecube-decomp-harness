@@ -5,8 +5,10 @@
 // gets inline.maxMs. Below inline.minMs no node call is made: the caller
 // fails closed exactly like an unavailable reviewer (insufficient-time).
 import type { AdvisoryAdjudicationConfig } from "./config.js";
+import { Schema } from "effect"
 
-export type InlineBudget = { ok: true; ms: number } | { ok: false; reason: "insufficient-time" };
+export const InlineBudget = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), ms: Schema.mutableKey(Schema.Number) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(Schema.Literal("insufficient-time")) })])
+export type InlineBudget = typeof InlineBudget.Type
 
 export function inlineBudget({
   claimDeadlineMs,

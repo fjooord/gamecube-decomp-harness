@@ -20,6 +20,7 @@ export const JUSTIFIED_QUESTION: Readonly<BoolQuestion> = Object.freeze({
   }),
 });
 
+// TODO(port:S-STRUCT) JustifiedQuestions stays a TypeScript type: it uses the imported type BoolQuestion.
 export type JustifiedQuestions = { [JUSTIFIED_QUESTION_ID]: BoolQuestion };
 
 /** The decide-check question set, with the configured bars as the question's thresholds. */

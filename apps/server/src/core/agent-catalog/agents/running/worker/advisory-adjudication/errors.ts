@@ -107,6 +107,7 @@ export function sanitizeDowngradeReason(reason: string): string {
   return DOWNGRADE_REASONS.has(reason) ? reason : "unknown";
 }
 
+// TODO(port:S-STRUCT) NodeErrorLike stays a TypeScript type: it uses the imported type GateResult.
 interface NodeErrorLike {
   name: "KernelNodeError";
   code: string;

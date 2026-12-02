@@ -56,6 +56,7 @@ import type {
   AdvisoryAdjudication,
   LlmReviewCandidate,
 } from "./types.js";
+import { Schema } from "effect"
 
 export * from "./budget.js";
 export * from "./candidate.js";
@@ -68,6 +69,7 @@ export * from "./question.js";
 export * from "./state.js";
 export type * from "./types.js";
 
+// TODO(port:S-ALIAS) AdjudicationKernel stays a TypeScript type: it uses the imported type WorkerNodeKernel.
 /** The node-kernel surface adjudication uses (`getNodeKernel` returns it). */
 export type AdjudicationKernel = WorkerNodeKernel;
 
@@ -103,6 +105,7 @@ export const adjudicationRequestIds = {
   fold: (prefix: string) => `${prefix}:fold`,
 };
 
+// TODO(port:S-STRUCT) AdjudicateAdvisoriesParams stays a TypeScript type: it uses AdjudicationKernel, which stays a TypeScript type.
 export interface AdjudicateAdvisoriesParams {
   /** Null when the node kernel is unavailable: fail closed (retryable). */
   kernel: AdjudicationKernel | null;
@@ -127,6 +130,7 @@ export interface AdjudicateAdvisoriesParams {
 
 // ── shared record building ────────────────────────────────────────────────────
 
+// TODO(port:S-STRUCT) AdvisoryItem stays a TypeScript type: it uses the imported type QaScanFinding.
 interface AdvisoryItem {
   /** Stable id within the candidate: "A1", "A2", … in candidate order. */
   id: string;
@@ -137,11 +141,13 @@ interface AdvisoryItem {
   hunkSha256: string | null;
 }
 
-interface Extracted {
-  justification: string | null;
-  evidence: string[];
-}
+const Extracted = Schema.Struct({
+  justification: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  evidence: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type Extracted = typeof Extracted.Type
 
+// TODO(port:S-STRUCT) RecordContext stays a TypeScript type: it uses the imported type LlmReviewCandidate.
 interface RecordContext {
   candidate: LlmReviewCandidate;
   config: AdvisoryAdjudicationConfig | null;
@@ -272,6 +278,7 @@ function loadConfig(config: AdvisoryAdjudicationConfig | undefined): { config: A
   }
 }
 
+// TODO(port:S-STRUCT) FailClosedAdjudicationParams stays a TypeScript type: it uses the imported type LlmReviewCandidate.
 export interface FailClosedAdjudicationParams {
   candidate: LlmReviewCandidate;
   /** e.g. "insufficient-time" (enforce budget below inline.minMs; no node call). */
@@ -338,6 +345,7 @@ function settleWithin<T>(work: Promise<T>, signal: AbortSignal | undefined, grac
 
 // ── the adjudication ──────────────────────────────────────────────────────────
 
+// TODO(port:S-STRUCT) Progress stays a TypeScript type: it uses AdvisoryItem, which stays a TypeScript type.
 interface Progress {
   items: AdvisoryItem[];
   extracted: Map<string, Extracted>;
@@ -445,6 +453,7 @@ function judgementValid(judgement: AdvisoryJudgement): boolean {
   return Object.values(confidence.checks ?? {}).every((check) => check?.status === "succeeded");
 }
 
+// TODO(port:A-FN): runAdjudication: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runAdjudication(
   params: AdjudicateAdvisoriesParams,
   ctx: RecordContext & { config: AdvisoryAdjudicationConfig; thresholds: AdvisoryThresholds },
@@ -653,6 +662,7 @@ function sealRecord(record: AdvisoryAdjudication, signal: AbortSignal | undefine
   };
 }
 
+// TODO(port:A-FN): escalate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function escalate(
   kernel: AdjudicationKernel,
   item: AdvisoryItem,
@@ -710,6 +720,7 @@ function foldCheckOutcome(fold: FoldResult): Exclude<GateStepOutcome, boolean> {
   return { result: "abstain", value, reason };
 }
 
+// TODO(port:A-FN): finish: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Records the fold and builds the record. The fold is the step check of an
  * acknowledged gate (`advisory-verdict`): kernel.step only logs a failed
@@ -791,6 +802,7 @@ async function finish(
   });
 }
 
+// TODO(port:A-FN): adjudicateAdvisories: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Adjudicates a checkpoint's kept llm_review advisories. Never throws: every
  * failure is a fail-closed record (verdict "error", or "fail" when a warning

@@ -17,6 +17,7 @@ import workerKernelAgent from "@server/core/agent-catalog/agents/running/worker/
 import workerSummarizerKernelAgent from "@server/core/agent-catalog/agents/knowledge/worker-summarizer/agent.js";
 import librarianV2KernelAgent from "@server/core/agent-catalog/agents/knowledge/librarian-v2/agent.js";
 import backfillLibrarianKernelAgent from "@server/core/agent-catalog/agents/knowledge/backfill-librarian/agent.js";
+import { Schema } from "effect"
 
 export const KERNEL_AGENT_IDS = [
   "worker",
@@ -27,22 +28,25 @@ export const KERNEL_AGENT_IDS = [
 
 export type KernelAgentId = (typeof KERNEL_AGENT_IDS)[number];
 
-export interface KernelAgentPromptPaths {
-  systemTemplatePath: string;
-  promptModulePath: string;
-  contextModulePath: string;
-  toolsModulePath: string | null;
-  userTemplatePath: string;
-  schemaPath: string | null;
-}
+export const KernelAgentPromptPaths = Schema.Struct({
+  systemTemplatePath: Schema.mutableKey(Schema.String),
+  promptModulePath: Schema.mutableKey(Schema.String),
+  contextModulePath: Schema.mutableKey(Schema.String),
+  toolsModulePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  userTemplatePath: Schema.mutableKey(Schema.String),
+  schemaPath: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type KernelAgentPromptPaths = typeof KernelAgentPromptPaths.Type
 
-export interface KernelAgentResultContract {
-  schemaVersion: string | null;
-  schemaPath: string | null;
-  validator: string | null;
-  notes: string;
-}
+export const KernelAgentResultContract = Schema.Struct({
+  schemaVersion: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  schemaPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  validator: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  notes: Schema.mutableKey(Schema.String)
+})
+export type KernelAgentResultContract = typeof KernelAgentResultContract.Type
 
+// TODO(port:S-STRUCT) KernelAgentCatalogEntry stays a TypeScript type: it uses KernelAgentId, which stays a TypeScript type.
 export interface KernelAgentCatalogEntry {
   id: KernelAgentId;
   name: KernelAgentId;
@@ -65,6 +69,7 @@ export interface KernelAgentCatalogEntry {
   resultContract: KernelAgentResultContract;
 }
 
+// TODO(port:S-STRUCT) KernelAgentViewerDefinition stays a TypeScript type: it uses the imported type PromptDocument.
 export interface KernelAgentViewerDefinition {
   name: string;
   description: string;
@@ -105,12 +110,14 @@ export interface KernelAgentViewerDefinition {
   } | null;
 }
 
+// TODO(port:S-STRUCT) KernelPromptBundleConversion stays a TypeScript type: it uses the imported type ParsedAgent.
 export interface KernelPromptBundleConversion {
   parsed: ParsedAgent;
   userPrompt: string;
   contextResolver?: AgentContextResolver | null;
 }
 
+// TODO(port:S-ALIAS) KernelAgentViewerContext stays a TypeScript type: it uses the generic type `NonNullable<KernelAgentViewerDefinition["context"]>`.
 type KernelAgentViewerContext = NonNullable<KernelAgentViewerDefinition["context"]>;
 
 const ROOT_CONTEXT_LOADERS = [ROOT_CONTEXT_LOADER_KIND] as const;

@@ -1,16 +1,20 @@
-export interface WorkerReviewLintFinding {
-  ruleId: string;
-  severity: "error";
-  path: string;
-  evidence: string;
-  message: string;
-}
+import { Schema } from "effect"
 
-export interface WorkerReviewLint {
-  status: "passed" | "failed" | "skipped";
-  reasons: string[];
-  findings: WorkerReviewLintFinding[];
-}
+export const WorkerReviewLintFinding = Schema.Struct({
+  ruleId: Schema.mutableKey(Schema.String),
+  severity: Schema.mutableKey(Schema.Literal("error")),
+  path: Schema.mutableKey(Schema.String),
+  evidence: Schema.mutableKey(Schema.String),
+  message: Schema.mutableKey(Schema.String)
+})
+export type WorkerReviewLintFinding = typeof WorkerReviewLintFinding.Type
+
+export const WorkerReviewLint = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["passed", "failed", "skipped"])),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  findings: Schema.mutableKey(Schema.mutable(Schema.Array(WorkerReviewLintFinding)))
+})
+export type WorkerReviewLint = typeof WorkerReviewLint.Type
 
 const DIFF_FILE_RE = /^diff --git a\/(.+?) b\/(.+)$/;
 const ADDED_DEFINE_ALIAS_RE = /^\+\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()\s+([A-Za-z_][A-Za-z0-9_]*)\b\s*(?:$|\/\/|\/\*)/;
@@ -20,25 +24,28 @@ const ADDRESS_EXTERN_RE = /^([ +])\s*\/\*\s*(?:0x)?([0-9A-Fa-f]{6,8})\s*\*\/\s*e
 const C_STRING_LITERAL_RE = /"(?:(?:\\.)|[^"\\])*"/g;
 const IDENTIFIER_EXPR_RE = "(?:\\(\\s*(?:const\\s+)?(?:char|void)\\s*\\*+\\s*\\)\\s*)?([A-Za-z_][A-Za-z0-9_]*)";
 
-interface AddressExtern {
-  address: string;
-  name: string;
-  added: boolean;
-  evidence: string;
-}
+const AddressExtern = Schema.Struct({
+  address: Schema.mutableKey(Schema.String),
+  name: Schema.mutableKey(Schema.String),
+  added: Schema.mutableKey(Schema.Boolean),
+  evidence: Schema.mutableKey(Schema.String)
+})
+type AddressExtern = typeof AddressExtern.Type
 
-interface RemovedStringLine {
-  body: string;
-  evidence: string;
-}
+const RemovedStringLine = Schema.Struct({
+  body: Schema.mutableKey(Schema.String),
+  evidence: Schema.mutableKey(Schema.String)
+})
+type RemovedStringLine = typeof RemovedStringLine.Type
 
-interface PendingFunctionDefine {
-  name: string;
-  params: string;
-  body: string;
-  evidence: string;
-  reported: boolean;
-}
+const PendingFunctionDefine = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  params: Schema.mutableKey(Schema.String),
+  body: Schema.mutableKey(Schema.String),
+  evidence: Schema.mutableKey(Schema.String),
+  reported: Schema.mutableKey(Schema.Boolean)
+})
+type PendingFunctionDefine = typeof PendingFunctionDefine.Type
 
 export function lintWorkerReviewDiff(diffText: string): WorkerReviewLint {
   if (!diffText.trim()) {

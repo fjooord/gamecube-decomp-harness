@@ -125,6 +125,7 @@ export function applyEditScopeToValidation<T extends WorkerRunnerValidation>(val
   return { ...recorded, status: "edit_scope_rejected", reasons: [...validation.reasons, reason] };
 }
 
+// TODO(port:A-FN): evaluateWorkerEditScopeGate: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
 export async function evaluateWorkerEditScopeGate<T extends WorkerRunnerValidation>(params: {
   validation: T;
@@ -155,6 +156,7 @@ export function sandboxUnusedChecksPath(attemptIndex: number): string {
   return `build/edit_scope/attempt-${attemptIndex}.unused_checks.json`;
 }
 
+// TODO(port:A-FN): evaluateWorkerEditScopeUnused: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * After steering: when the pre-steering check saw UNUSED hunks and the attempt
  * is still `passed`, re-run the check with this attempt's bound steering

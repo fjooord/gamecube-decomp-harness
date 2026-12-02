@@ -5,12 +5,18 @@ import type { WriteSetEntry } from "./write-set-categories.js";
 import { verifyClaimToken } from "@server/core/job-queue/kernel.js";
 import type { ClaimToken } from "@server/core/job-queue/types.js";
 import { MAX_CONSECUTIVE_TARGET_INFRA_FAILURES } from "./infrastructure-failure.js";
+import { Schema } from "effect"
 
-export type EpochTargetStatus = "admitted" | "claimed" | "finished";
-export type TargetClaimStatus = "active" | "closed";
-export type WorkerLifecycleStatus = "running" | "exact" | "timeout" | "error" | "cancelled" | "finished";
+export const EpochTargetStatus = Schema.Literals(["admitted", "claimed", "finished"])
+export type EpochTargetStatus = typeof EpochTargetStatus.Type
+export const TargetClaimStatus = Schema.Literals(["active", "closed"])
+export type TargetClaimStatus = typeof TargetClaimStatus.Type
+export const WorkerLifecycleStatus = Schema.Literals(["running", "exact", "timeout", "error", "cancelled", "finished"])
+export type WorkerLifecycleStatus = typeof WorkerLifecycleStatus.Type
+// TODO(port:S-ALIAS) WorkerWriteAuthority stays a TypeScript type: it uses the imported type ClaimToken.
 export type WorkerWriteAuthority = ClaimToken | { host: string };
 
+// TODO(port:S-STRUCT) ClaimedTarget stays a TypeScript type: it uses the imported type WriteSetEntry.
 export interface ClaimedTarget {
   claimId: string;
   workerStateId: string;
@@ -26,12 +32,14 @@ export interface ClaimedTarget {
   ttl: string;
 }
 
+// TODO(port:S-STRUCT) ActiveClaimRecord stays a TypeScript type: it uses ClaimedTarget, which stays a TypeScript type.
 export interface ActiveClaimRecord extends ClaimedTarget {
   baseRev: string;
   heartbeatAt: string;
   claimedAt: string;
 }
 
+// TODO(port:S-STRUCT) WorkerCheckpointInput stays a TypeScript type: it uses WorkerWriteAuthority, which stays a TypeScript type.
 export interface WorkerCheckpointInput {
   workerStateId: string;
   runId: string;
@@ -76,6 +84,7 @@ export interface WorkerCheckpointInput {
   authority: WorkerWriteAuthority;
 }
 
+// TODO(port:S-STRUCT) WorkerCheckpointRecord stays a TypeScript type: it extends the generic type `Omit<WorkerCheckpointInput, "authority">`.
 export interface WorkerCheckpointRecord extends Omit<WorkerCheckpointInput, "authority"> {
   id: string;
   validationTime: string;
@@ -87,6 +96,7 @@ export interface WorkerCheckpointRecord extends Omit<WorkerCheckpointInput, "aut
   validationState: "tentative" | "confirmed" | "regressed";
 }
 
+// TODO(port:S-STRUCT) WorkerStateCloseInput stays a TypeScript type: it uses the generic type `Exclude<WorkerLifecycleStatus, "running">`.
 export interface WorkerStateCloseInput {
   workerStateId: string;
   lifecycleStatus: Exclude<WorkerLifecycleStatus, "running">;
