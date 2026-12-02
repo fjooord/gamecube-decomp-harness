@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { invariant } from "@server/core/shared/invariant";
 
 /** Test-only: a git checkout with the inputs `readiness.py` reads (objdiff.json, target objects, link map). */
 export function writeReadinessRepo(dir: string, options: { version?: string; units?: string[] } = {}): { rev: string; mapPath: string } {
@@ -22,7 +23,7 @@ export function writeReadinessRepo(dir: string, options: { version?: string; uni
   writeFileSync(mapPath, "map v1\n");
   const git = (...args: string[]) => {
     const result = Bun.spawnSync(["git", "-C", dir, ...args], { stdout: "pipe", stderr: "pipe" });
-    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    invariant(result.exitCode === 0, result.stderr.toString());
     return result.stdout.toString().trim();
   };
   git("init", "-q");

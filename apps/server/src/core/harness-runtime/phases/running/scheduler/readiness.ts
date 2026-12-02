@@ -27,7 +27,8 @@ import {
   type ReadinessIndex,
   type ReadinessSummaryCounts,
 } from "../board/readiness.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 export type { BoardReadinessOptions, ReadinessIdentity, ReadinessIndex } from "../board/readiness.js";
 
@@ -46,7 +47,7 @@ export const READINESS_TIMEOUT_MS = 120_000;
 export const ReadinessFailureKind = Schema.Literals(["missing_objects", "missing_map", "bad_rev", "timeout", "malformed", "identity_mismatch", "tool_failed", "no_revision"])
 export type ReadinessFailureKind = typeof ReadinessFailureKind.Type
 
-// TODO(port:S-ALIAS) ReadinessLoad stays a TypeScript type: it uses the imported type ReadinessIndex.
+// ReadinessLoad stays a TypeScript type: it uses the imported type ReadinessIndex.
 export type ReadinessLoad =
   | { ok: true; index: ReadinessIndex; cached?: boolean }
   | { ok: false; error: string; kind: ReadinessFailureKind };
@@ -55,7 +56,7 @@ export type ReadinessRunner = (args: string[], options: { timeoutMs: number }) =
 
 /** Runs `readiness.py` with python3 on the host checkout. */
 export function hostReadinessRunner(scriptPath: string = defaultReadinessScript(), cwd?: string): ReadinessRunner {
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+  // Stays a Promise callback: ReadinessRunner is the Promise contract test runners implement, and it never rejects.
   return async (args, options) => {
     try {
       return await runCommand(cwd ?? process.cwd(), ["python3", scriptPath, ...args], { timeoutMs: options.timeoutMs });
@@ -137,7 +138,7 @@ export function readinessPolicyHash(policy: unknown): string {
   return createHash("sha256").update(pythonCanonicalJson(policy ?? {})).digest("hex").slice(0, 16);
 }
 
-// TODO(port:S-ALIAS) IdentityProbe stays a TypeScript type: it uses the imported type ReadinessIdentity.
+// IdentityProbe stays a TypeScript type: it uses the imported type ReadinessIdentity.
 type IdentityProbe = { ok: true; identity: ReadinessIdentity } | { ok: false; kind: ReadinessFailureKind; error: string };
 
 const ObjdiffUnit = Schema.Struct({
@@ -290,7 +291,7 @@ function toolFailure(result: CommandResult): ReadinessLoad {
   return failure("tool_failed", `exit ${result.exitCode}: ${(result.stderr || result.stdout).trim().slice(0, 500) || "no output"}`);
 }
 
-// TODO(port:A-FN): withTimeout: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+// Stays a Promise: it races the runner's Promise against a timer and never rejects on its own.
 async function withTimeout(promise: Promise<CommandResult>, timeoutMs: number): Promise<CommandResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<CommandResult>((resolveTimeout) => {
@@ -303,18 +304,18 @@ async function withTimeout(promise: Promise<CommandResult>, timeoutMs: number): 
   }
 }
 
-// TODO(port:S-STRUCT) LoadReadinessParams stays a TypeScript type: it uses the generic type `Pick<GlobalArgs, "repoRoot" | "stateDir" | "game">`.
+// LoadReadinessParams stays a TypeScript type: it uses the generic type `Pick<GlobalArgs, "repoRoot" | "stateDir" | "game">`.
 export interface LoadReadinessParams {
   globals: Pick<GlobalArgs, "repoRoot" | "stateDir" | "game">;
   /** The epoch-start revision. */
   rev: string;
-  timeoutMs?: number;
-  runner?: ReadinessRunner;
+  timeoutMs?: number | undefined;
+  runner?: ReadinessRunner | undefined;
   /** Override the ordering policy (defaults to the game's). */
-  ordering?: GameOrderingConfig | null;
+  ordering?: GameOrderingConfig | null | undefined;
 }
 
-// TODO(port:A-FN): loadReadinessForEpoch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+// Stays a Promise: concurrent callers of one identity share the one in-flight Promise (inFlight), and it never fails.
 /**
  * Loads the readiness index for one revision. Never throws: missing objects
  * or map, bad revision, timeout, malformed output and a response for another
@@ -339,7 +340,7 @@ export async function loadReadinessForEpoch(params: LoadReadinessParams): Promis
   const failed = failureCache.get(key);
   if (failed && Date.now() - failed.at < READINESS_FAILURE_TTL_MS) return failed.load;
 
-  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // The shared in-flight load (see above): a Promise so concurrent callers can await it.
   const load = (async (): Promise<ReadinessLoad> => {
     const timeoutMs = params.timeoutMs ?? READINESS_TIMEOUT_MS;
     const runner = params.runner ?? hostReadinessRunner(defaultReadinessScript(), expected.repo);
@@ -380,7 +381,7 @@ export async function loadReadinessForEpoch(params: LoadReadinessParams): Promis
   }
 }
 
-// TODO(port:S-STRUCT) EpochReadiness stays a TypeScript type: it uses ReadinessLoad, which stays a TypeScript type.
+// EpochReadiness stays a TypeScript type: it uses ReadinessLoad, which stays a TypeScript type.
 /** One epoch's readiness: the game's ordering mode plus the load at the epoch-start revision. */
 export interface EpochReadiness {
   mode: "shadow" | "enforce";
@@ -396,28 +397,39 @@ export interface PrepareEpochReadinessParams extends Omit<LoadReadinessParams, "
    * while the load was in flight (an integration landed), the load is redone
    * at the new revision once; a second move makes readiness unavailable.
    */
-  currentRev?: () => string | null | undefined;
+  currentRev?: (() => string | null | undefined) | undefined;
 }
 
-// TODO(port:A-FN): prepareEpochReadiness: it uses `loadReadinessForEpoch` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /**
  * Readiness for the next admission, or undefined when the game has no active
  * ordering (Melee, `off`): those games keep their admission unchanged.
  */
 export async function prepareEpochReadiness(params: PrepareEpochReadinessParams): Promise<EpochReadiness | undefined> {
+  return runPromise(prepareEpochReadinessEffect(params));
+}
+
+export const prepareEpochReadinessEffect = (params: PrepareEpochReadinessParams) => Effect.gen(function* () {
   const ordering = params.ordering === undefined ? gameOrdering(params.globals.game) : params.ordering;
   if (!ordering || !orderingActive(ordering.mode)) return undefined;
   const base = { mode: ordering.mode, gatedPaths: [...ordering.gatedPaths] };
   let rev: string = params.rev?.trim() ?? "";
-  if (!rev) return { ...base, rev: null, load: failure("no_revision", "no epoch-start revision") };
+  if (!rev) {
+    const unavailable: EpochReadiness = { ...base, rev: null, load: failure("no_revision", "no epoch-start revision") };
+    return unavailable;
+  }
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const load = await loadReadinessForEpoch({ ...params, ordering, rev });
-    const current: string = params.currentRev?.()?.trim() || rev;
-    if (current === rev) return { ...base, rev, load };
+    const loadRev = rev;
+    const load = yield* fromPromise(() => loadReadinessForEpoch({ ...params, ordering, rev: loadRev }));
+    const current: string = (yield* fromSync(() => params.currentRev?.()))?.trim() || rev;
+    if (current === rev) {
+      const loaded: EpochReadiness = { ...base, rev, load };
+      return loaded;
+    }
     rev = current;
   }
-  return { ...base, rev, load: failure("identity_mismatch", `epoch-start revision kept moving during the readiness load (now ${rev})`) };
-}
+  const moved: EpochReadiness = { ...base, rev, load: failure("identity_mismatch", `epoch-start revision kept moving during the readiness load (now ${rev})`) };
+  return moved;
+});
 
 /** Board options for one epoch's readiness; undefined for games without active ordering. */
 export function boardReadinessOptions(readiness: EpochReadiness | undefined): BoardReadinessOptions | undefined {
@@ -436,7 +448,7 @@ export function readinessRevision(repoRoot: string): string | null {
   return result.exitCode === 0 ? result.stdout.toString().trim() || null : null;
 }
 
-// TODO(port:S-STRUCT) ReadinessTargetRow stays a TypeScript type: it uses `BlockedCandidate["reason"]`, which has no exact Schema.
+// ReadinessTargetRow stays a TypeScript type: it uses `BlockedCandidate["reason"]`, which has no exact Schema.
 /** A not-ready target as the readiness artifact and dashboard carry it. */
 export interface ReadinessTargetRow {
   key: string;
@@ -479,7 +491,7 @@ function deferredRows(board: BoardSnapshot, keys: string[] | undefined): Readine
  * blocked/deferred; shadow: wouldBlock/wouldDefer). Null when the board was
  * loaded without readiness.
  */
-export function readinessArtifactPayload(board: BoardSnapshot, params: { parked?: boolean; epochId?: string | null } = {}): Record<string, unknown> | null {
+export function readinessArtifactPayload(board: BoardSnapshot, params: { parked?: boolean; epochId?: string | null | undefined } = {}): Record<string, unknown> | null {
   if (!board.readiness) return null;
   const body = {
     mode: board.readiness.mode,
@@ -500,7 +512,7 @@ export function readinessArtifactPayload(board: BoardSnapshot, params: { parked?
 /** Writes the run's current readiness artifact unless the latest one is identical. */
 export function recordReadinessArtifact(
   store: StateStore,
-  params: { runId: string; gameId?: string | null; board: BoardSnapshot; parked?: boolean; epochId?: string | null },
+  params: { runId: string; gameId?: string | null | undefined; board: BoardSnapshot; parked?: boolean; epochId?: string | null | undefined },
 ): boolean {
   const payload = readinessArtifactPayload(params.board, params);
   if (!payload) return false;
@@ -529,7 +541,7 @@ export function latestReadinessArtifact(store: StateStore, runId: string): Recor
  */
 export function recordReadinessParked(
   store: StateStore,
-  params: { runId: string; gameId?: string | null; board: BoardSnapshot; producer: string },
+  params: { runId: string; gameId?: string | null | undefined; board: BoardSnapshot; producer: string },
 ): void {
   const changed = recordReadinessArtifact(store, { ...params, parked: true });
   if (!changed) return;

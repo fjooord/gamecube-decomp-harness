@@ -1,23 +1,37 @@
-import { assertSandboxAdmission } from "@server/core/harness-state/sandbox-admission.js";
-import { assertSteeringGatePreflight } from "@server/core/validation/steering/steering-preflight.js";
+import { assertSandboxAdmissionEffect } from "@server/core/harness-state/sandbox-admission.js";
+import { assertSteeringGatePreflightEffect } from "@server/core/validation/steering/steering-preflight.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { loadKnowledgeBoardSnapshot, resourceGraphDbPath } from "@server/core/knowledge";
-import { createRun, openState } from "@server/core/harness-runtime/run-state";
+import { createRunEffect } from "@server/core/harness-runtime/run-state/runs.js";
 import { steeringCompletionHolds } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
 import { singleChangeUnverifiedKeys } from "@server/core/harness-runtime/run-state/steering-explain.js";
-import { recordDashboardArtifact } from "@server/core/orchestrator-state";
+import { openStateEffect, recordDashboardArtifactEffect } from "@server/core/orchestrator-state";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Console, Effect } from "effect";
 import { numberArg, gameMetadata, stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { gameOrdering } from "@server/core/tools/ordering.js";
 import { boardReadinessOptions } from "../scheduler/readiness.js";
-import { readinessForAdmission } from "../scheduler/tick.js";
+import { readinessForAdmissionEffect } from "../scheduler/tick.js";
 
-// TODO(port:A-FN): initRun: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+/** Creates the Run record for this game and writes its initial board snapshot. */
 export async function initRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const store = openState(globals.stateDir);
-  try {
-    if (!globals.dryRunAgents) assertSandboxAdmission(store, { game: globals.game, gameId: globals.gameId, profile: globals.sandboxProfile });
-    assertSteeringGatePreflight(store, { game: globals.game, gameId: globals.gameId, repoRoot: globals.repoRoot, command: "init-run" });
+  return runPromise(initRunEffect(globals, args));
+}
+
+export const initRunEffect = (globals: GlobalArgs, args: Map<string, string | true>) =>
+  Effect.acquireUseRelease(openStateEffect(globals.stateDir), (store) => Effect.gen(function* () {
+    const gameScope = {
+      ...(globals.game ? { game: globals.game } : {}),
+      ...(globals.gameId === undefined ? {} : { gameId: globals.gameId }),
+    };
+    if (!globals.dryRunAgents) {
+      yield* assertSandboxAdmissionEffect(store, {
+        ...gameScope,
+        ...(globals.sandboxProfile === undefined ? {} : { profile: globals.sandboxProfile }),
+      });
+    }
+    yield* assertSteeringGatePreflightEffect(store, { ...gameScope, repoRoot: globals.repoRoot, command: "init-run" });
     const goalKind = stringArg(args, "--goal-kind", "matched_code_percent");
     const goalValue = numberArg(args, "--goal-value", globals.game?.dashboard.goalValue ?? 70);
     const desiredWorkers = numberArg(args, "--desired-workers", 12);
@@ -43,34 +57,39 @@ export async function initRun(globals: GlobalArgs, args: Map<string, string | tr
       // Games without an ordering block (Melee) keep today's snapshot and policy revision.
       ...runOrderingSnapshot(globals),
     };
-    const run = createRun(store, goalKind, goalValue, desiredWorkers, game, {
-      commandId: stringArg(args, "--command-id", "") || undefined,
+    const commandId = stringArg(args, "--command-id", "");
+    const run = yield* createRunEffect(store, goalKind, goalValue, desiredWorkers, game, {
+      ...(commandId ? { commandId } : {}),
       configurationSnapshot,
       requireReady: true,
     });
     // Same class readiness as the first admission, so the initial board's counts agree with it.
-    const readiness = boardReadinessOptions(await readinessForAdmission({ globals, store, runId: run.id, rev: run.headRevision ?? undefined }));
+    const readiness = boardReadinessOptions(yield* readinessForAdmissionEffect({ globals, store, runId: run.id, rev: run.headRevision ?? undefined }));
     const repoRoot = run.game?.repoRoot ?? globals.repoRoot;
     // Steering-gated games: the baseline withholds every hold at the revision it measures (active rows plus
     // rollbacks not certified there), and records that revision so readers never judge it at a later head.
-    // A state read failure throws here: init fails closed rather than writing raw credit.
-    const holds = steeringCompletionHolds(store, { gameId: globals.game?.gameId ?? globals.gameId, steeringGate: globals.game?.matching?.steeringGate }, repoRoot);
+    // A state read failure fails here: init fails closed rather than writing raw credit.
+    const gameId = globals.game?.gameId ?? globals.gameId;
+    const holds = yield* fromSync(() => steeringCompletionHolds(store, { gameId: gameId ?? null, steeringGate: globals.game?.matching?.steeringGate ?? null }, repoRoot));
     const measuredRevision = holds ? checkoutHead(repoRoot) : null;
     const unverified = holds?.at(measuredRevision);
-    const board = loadKnowledgeBoardSnapshot(repoRoot, {
+    const unverifiedSingleChange = unverified && unverified.size > 0 && gameId
+      ? yield* fromSync(() => singleChangeUnverifiedKeys(store, gameId))
+      : undefined;
+    const board = yield* fromSync(() => loadKnowledgeBoardSnapshot(repoRoot, {
       graphDbPath,
-      validation: globals.game?.validation,
+      ...(globals.game ? { validation: globals.game.validation } : {}),
       ...(unverified && unverified.size > 0 ? { unverified } : {}),
-      ...(unverified && unverified.size > 0 && (globals.game?.gameId ?? globals.gameId) ? { unverifiedSingleChange: singleChangeUnverifiedKeys(store, (globals.game?.gameId ?? globals.gameId)!) } : {}),
+      ...(unverifiedSingleChange ? { unverifiedSingleChange } : {}),
       ...(readiness ? { readiness } : {}),
-    });
+    }));
     // Games without an active gate (Melee) keep today's snapshot shape.
     const snapshot = holds ? { ...board, measuredRevision } : board;
     const schedulableSources = new Set(snapshot.candidates.map((candidate) => candidate.sourcePath).filter(Boolean)).size;
 
-    await mkdir(resolve(globals.stateDir, "runs", run.id, "snapshots"), { recursive: true });
-    await writeFile(resolve(globals.stateDir, "runs", run.id, "snapshots", "initial_board.json"), JSON.stringify(snapshot, null, 2));
-    recordDashboardArtifact(store, {
+    yield* fromPromise(() => mkdir(resolve(globals.stateDir, "runs", run.id, "snapshots"), { recursive: true }));
+    yield* fromPromise(() => writeFile(resolve(globals.stateDir, "runs", run.id, "snapshots", "initial_board.json"), JSON.stringify(snapshot, null, 2)));
+    yield* recordDashboardArtifactEffect(store, {
       runId: run.id,
       gameId: game?.gameId ?? globals.gameId ?? null,
       artifactType: "board_snapshot",
@@ -80,7 +99,7 @@ export async function initRun(globals: GlobalArgs, args: Map<string, string | tr
       payload: snapshot as unknown as Record<string, unknown>,
       createdAt: snapshot.generatedAt,
     });
-    console.log(
+    yield* Console.log(
       JSON.stringify(
         {
           run,
@@ -95,10 +114,7 @@ export async function initRun(globals: GlobalArgs, args: Map<string, string | tr
         2,
       ),
     );
-  } finally {
-    store.db.close();
-  }
-}
+  }), (store) => Effect.sync(() => store.db.close()));
 
 /** The checkout's full HEAD sha, or null when git cannot tell (then no rollback hold is cleared for the board). */
 function checkoutHead(repoRoot: string): string | null {
@@ -112,7 +128,7 @@ function checkoutHead(repoRoot: string): string | null {
 }
 
 /** `configuration_snapshot.ordering_mode` for games with an ordering block; nothing otherwise. */
-export function runOrderingSnapshot(globals: Pick<GlobalArgs, "game">): { ordering_mode?: string } {
+export function runOrderingSnapshot(globals: { game?: GlobalArgs["game"] | undefined }): { ordering_mode?: string } {
   const ordering = gameOrdering(globals.game);
   return ordering ? { ordering_mode: ordering.mode } : {};
 }

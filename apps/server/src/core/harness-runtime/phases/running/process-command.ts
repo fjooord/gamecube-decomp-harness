@@ -1,6 +1,12 @@
 import type { Blocker } from "@server/core/harness-state";
 import type { RunInputs } from "@server/core/shared/types";
-import { Schema } from "effect"
+import { runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
+
+/** A running process request is refused: its stored configuration is incomplete or the request conflicts with it. */
+export class RunningProcessConfigurationError extends Data.TaggedError("RunningProcessConfigurationError")<{ readonly message: string }> {}
+
+const configurationError = (message: string) => new RunningProcessConfigurationError({ message });
 
 export const RunningProcessCommandBody = Schema.Struct({
   agentTimeoutSeconds: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
@@ -35,7 +41,7 @@ export const RunningProcessGameDefaults = Schema.Struct({
 })
 export type RunningProcessGameDefaults = typeof RunningProcessGameDefaults.Type
 
-// TODO(port:S-STRUCT) RunningProcessCommandInput stays a TypeScript type: it uses the imported type RunInputs.
+// RunningProcessCommandInput stays a TypeScript type: it uses the imported type RunInputs.
 export interface RunningProcessCommandInput {
   body: RunningProcessCommandBody;
   graphDbPath: string;
@@ -59,7 +65,7 @@ export const RunningProcessCommandPlan = Schema.Struct({
 })
 export type RunningProcessCommandPlan = typeof RunningProcessCommandPlan.Type
 
-// TODO(port:S-STRUCT) RunningProcessConfigurationConflict stays a TypeScript type: it uses the imported type Blocker.
+// RunningProcessConfigurationConflict stays a TypeScript type: it uses the imported type Blocker.
 export interface RunningProcessConfigurationConflict {
   blocker: Blocker;
   field: RunningProcessPolicyField;
@@ -172,12 +178,12 @@ function normalizePolicyValue(field: RunningProcessPolicyField, value: unknown):
 function policySnapshotValue(
   field: RunningProcessPolicyField,
   configurationSnapshot: Record<string, unknown>,
-): unknown {
+): Effect.Effect<unknown, RunningProcessConfigurationError> {
   const key = POLICY_FIELDS[field];
   const value = configurationSnapshot[key];
-  if (field === "sandboxProfile" && value === undefined) return "";
-  if (value === undefined) throw new Error(`Run configuration_snapshot is missing policy field ${key}`);
-  return normalizePolicyValue(field, value);
+  if (field === "sandboxProfile" && value === undefined) return Effect.succeed("");
+  if (value === undefined) return Effect.fail(configurationError(`Run configuration_snapshot is missing policy field ${key}`));
+  return Effect.succeed(normalizePolicyValue(field, value));
 }
 
 export function runningProcessConfigurationConflicts(
@@ -185,6 +191,14 @@ export function runningProcessConfigurationConflicts(
   runInputs: RunInputs,
   runId: string,
 ): RunningProcessConfigurationConflict[] {
+  return runSync(runningProcessConfigurationConflictsEffect(body, runInputs, runId));
+}
+
+export const runningProcessConfigurationConflictsEffect = (
+  body: RunningProcessCommandBody,
+  runInputs: RunInputs,
+  runId: string,
+): Effect.Effect<RunningProcessConfigurationConflict[], RunningProcessConfigurationError> => Effect.gen(function* () {
   const conflicts: RunningProcessConfigurationConflict[] = [];
   for (const field of Object.keys(POLICY_FIELDS) as RunningProcessPolicyField[]) {
     if (body[field] === undefined) continue;
@@ -192,7 +206,7 @@ export function runningProcessConfigurationConflicts(
     // so a stale request (e.g. a persisted resume intent) must not block a restart.
     if (field === "maxWorkers") continue;
     const requested = normalizePolicyValue(field, body[field]);
-    const stored = policySnapshotValue(field, runInputs.configuration_snapshot);
+    const stored = yield* policySnapshotValue(field, runInputs.configuration_snapshot);
     if (canonicalJson(requested) === canonicalJson(stored)) continue;
     conflicts.push({
       blocker: {
@@ -208,7 +222,7 @@ export function runningProcessConfigurationConflicts(
     });
   }
   return conflicts;
-}
+});
 
 export function runningScheduling(maxWorkersValue: unknown): {
   maxWorkers: number;
@@ -220,29 +234,35 @@ export function runningScheduling(maxWorkersValue: unknown): {
 }
 
 export function buildRunningProcessCommand(input: RunningProcessCommandInput): RunningProcessCommandPlan {
+  return runSync(buildRunningProcessCommandEffect(input));
+}
+
+export const buildRunningProcessCommandEffect = (
+  input: RunningProcessCommandInput,
+): Effect.Effect<RunningProcessCommandPlan, RunningProcessConfigurationError> => Effect.gen(function* () {
   const { body, graphDbPath, noRefillBatch, game, repoRoot, runId, runInputs, serverJobPath, stateDir } = input;
   const configuration = runInputs.configuration_snapshot;
-  const conflicts = runningProcessConfigurationConflicts(body, runInputs, runId);
+  const conflicts = yield* runningProcessConfigurationConflictsEffect(body, runInputs, runId);
   if (conflicts.length > 0) {
-    throw new Error(`Run ${runId} process request conflicts with its immutable configuration: ${conflicts.map((conflict) => conflict.field).join(", ")}`);
+    return yield* configurationError(`Run ${runId} process request conflicts with its immutable configuration: ${conflicts.map((conflict) => conflict.field).join(", ")}`);
   }
 
   const name = processName(game?.processName ?? body.processName);
-  const provider = text(policySnapshotValue("provider", configuration));
-  const model = text(policySnapshotValue("model", configuration));
-  const thinkingLevel = text(policySnapshotValue("thinkingLevel", configuration));
-  const sandboxProfile = text(policySnapshotValue("sandboxProfile", configuration));
-  const maxWorkers = Number(policySnapshotValue("maxWorkers", configuration));
-  const workerConfigureCommand = String(policySnapshotValue("workerConfigureCommand", configuration));
-  const epochConfigureCommand = String(policySnapshotValue("epochConfigureCommand", configuration));
+  const provider = text(yield* policySnapshotValue("provider", configuration));
+  const model = text(yield* policySnapshotValue("model", configuration));
+  const thinkingLevel = text(yield* policySnapshotValue("thinkingLevel", configuration));
+  const sandboxProfile = text(yield* policySnapshotValue("sandboxProfile", configuration));
+  const maxWorkers = Number(yield* policySnapshotValue("maxWorkers", configuration));
+  const workerConfigureCommand = String(yield* policySnapshotValue("workerConfigureCommand", configuration));
+  const epochConfigureCommand = String(yield* policySnapshotValue("epochConfigureCommand", configuration));
   const epochTargetCap = configuration.epoch_target_cap ?? null;
-  const agentTimeoutSeconds = Number(policySnapshotValue("agentTimeoutSeconds", configuration));
+  const agentTimeoutSeconds = Number(yield* policySnapshotValue("agentTimeoutSeconds", configuration));
 
   const command = ["bun", serverJobPath];
   if (game?.gameId) command.push("--game", game.gameId);
   command.push("--repo-root", repoRoot, "--state-dir", stateDir, "--provider", provider, "--model", model, "--thinking-level", thinkingLevel);
   if (sandboxProfile) command.push("--sandbox-profile", sandboxProfile);
-  if (Boolean(policySnapshotValue("dryRunAgents", configuration))) command.push("--dry-run-agents");
+  if (Boolean(yield* policySnapshotValue("dryRunAgents", configuration))) command.push("--dry-run-agents");
   command.push("--agent-timeout-seconds", String(agentTimeoutSeconds));
   command.push(
     "run-loop",
@@ -258,5 +278,6 @@ export function buildRunningProcessCommand(input: RunningProcessCommandInput): R
     command.push("--no-epoch-cycle", "--no-blocked-queue-replan", "--max-idle-iterations", "3");
   }
   if (runId) command.push("--run-id", runId);
-  return { command, graphDbPath, maxWorkers, name, repoRoot, runId, stateDir };
-}
+  const plan: RunningProcessCommandPlan = { command, graphDbPath, maxWorkers, name, repoRoot, runId, stateDir };
+  return plan;
+});

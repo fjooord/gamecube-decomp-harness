@@ -4,11 +4,12 @@ import type { JobRecord } from "@server/core/job-queue/types.js";
 
 /** Restores a worker job payload to the fields written at initial enqueue. */
 export function enqueuePayloadForWorkerJob(payload: JsonObject): JsonObject {
-  return {
-    epoch_target_id: payload.epoch_target_id,
-    epoch_id: payload.epoch_id,
-    target_key: payload.target_key,
-  };
+  const restored: JsonObject = {};
+  for (const key of ["epoch_target_id", "epoch_id", "target_key"] as const) {
+    const value = payload[key];
+    if (value !== undefined) restored[key] = value;
+  }
+  return restored;
 }
 
 export function workerJobHasEnrichment(payload: JsonObject): boolean {

@@ -26,7 +26,6 @@ describe("worker sandbox capability probes", () => {
       command: [...MWCC_DEBUG_COMPILER_PROBE_COMMAND],
       opts: {
         cwd: "/workspace/melee",
-        env: undefined,
         timeoutMs: MWCC_DEBUG_COMPILER_PROBE_TIMEOUT_MS,
       },
     }]);

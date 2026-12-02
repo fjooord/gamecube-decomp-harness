@@ -1,3 +1,4 @@
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -104,9 +105,8 @@ describe("buildWorkerKnowledgeContext knowledge-v2 injection", () => {
   });
 
   test("keeps the graph-missing result byte-identical when no v2 database exists", () => {
-    const previous = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
+    const restoreEnv = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: tempRoot("worker-knowledge-empty-") });
     try {
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = tempRoot("worker-knowledge-empty-");
       const graphDb = resolve(tempRoot("worker-knowledge-graph-"), "missing.sqlite");
       const baseline = buildWorkerKnowledgeContext("src/test.c", graphDb);
       const withV2 = buildWorkerKnowledgeContext("src/test.c", graphDb, {
@@ -114,17 +114,16 @@ describe("buildWorkerKnowledgeContext knowledge-v2 injection", () => {
       });
       expect(JSON.stringify(withV2)).toBe(JSON.stringify(baseline));
     } finally {
-      if (previous === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previous;
+      restoreEnv();
     }
   });
 
   test("adds a v2 card to the graph-missing branch when a fact exists", () => {
-    const previous = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
+    let restoreEnv = () => {};
     try {
       const root = tempRoot("worker-knowledge-card-");
       addTargetWithFact(root);
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = root;
+      restoreEnv = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: root });
       const result = buildWorkerKnowledgeContext(
         "src/test.c",
         resolve(tempRoot("worker-knowledge-graph-"), "missing.sqlite"),
@@ -133,8 +132,7 @@ describe("buildWorkerKnowledgeContext knowledge-v2 injection", () => {
       expect(result.status).toBe("graph_missing");
       expect(result.knowledge_card_v2).toBeDefined();
     } finally {
-      if (previous === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previous;
+      restoreEnv();
     }
   });
 });
@@ -176,7 +174,7 @@ describe("buildWorkerKnowledgeContext steering overlay", () => {
     // Steering rows name the unit without the objdiff module prefix.
     const unverifiedMatches = [{ unit: "MarioUtil/Foo", symbol: "Steered__3FooFv" }];
     const mode = (gameId?: string) => {
-      const result = buildWorkerKnowledgeContext("src/MarioUtil/Foo.cpp", graphDb, { gameId, unverifiedMatches });
+      const result = buildWorkerKnowledgeContext("src/MarioUtil/Foo.cpp", graphDb, { ...(gameId === undefined ? {} : { gameId }), unverifiedMatches });
       return (result.file_card as { editability: { mode: string } }).editability.mode;
     };
     expect(mode("sms")).toBe("editable");

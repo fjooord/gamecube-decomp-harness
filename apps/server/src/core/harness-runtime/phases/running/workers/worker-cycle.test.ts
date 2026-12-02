@@ -237,7 +237,7 @@ describe("worker shell tool environment", () => {
   test("uses only sandbox tool and standard Linux paths", () => {
     const env = workerAgentToolEnvironment({ workerRepoRoot: "/workspace/melee" });
 
-    expect(env.PATH.split(delimiter)).toEqual([
+    expect(String(env.PATH).split(delimiter)).toEqual([
       "/workspace/melee/build/binutils",
       "/workspace/melee/build/tools",
       "/usr/local/sbin",
@@ -280,13 +280,13 @@ describe("canonical worker tool path probe", () => {
       "build/tools/dtk",
     ]);
     expect(provider.execCalls).toHaveLength(1);
-    expect(provider.execCalls[0].command.slice(0, 4)).toEqual([
+    expect(provider.execCalls[0]?.command.slice(0, 4)).toEqual([
       "bash",
       "-lc",
       'for path in "$@"; do if test -e "$path"; then printf \'%s\\n\' "$path"; fi; done',
       "--",
     ]);
-    expect(provider.execCalls[0].command.slice(4)).toEqual([
+    expect(provider.execCalls[0]?.command.slice(4)).toEqual([
       "build/binutils/powerpc-eabi-objdump",
       "build/binutils/powerpc-eabi-nm",
       "build/binutils/powerpc-eabi-readelf",
@@ -298,9 +298,8 @@ describe("canonical worker tool path probe", () => {
       "build/tools",
       "build/compilers",
     ]);
-    expect(provider.execCalls[0].opts).toEqual({
+    expect(provider.execCalls[0]?.opts).toEqual({
       cwd: "/opt/melee",
-      env: undefined,
       timeoutMs: WORKER_CANONICAL_TOOL_PATH_PROBE_TIMEOUT_MS,
     });
   });
@@ -423,7 +422,7 @@ describe("out-of-write-set change detection", () => {
     });
     const reasons = workerAttemptRepairReasons({ runnerValidation: passedValidation(null), outOfWriteSetChanges: changes });
     expect(reasons).toHaveLength(1);
-    expect(reasons[0].startsWith("out_of_write_set_edit:")).toBe(true);
+    expect(reasons[0]?.startsWith("out_of_write_set_edit:")).toBe(true);
     expect(reasons[0]).toContain("src/melee/ft/ftcoll.h (category: owning-header)");
     expect(reasons[0]).toContain("config/GALE01/symbols.txt (category: config-metadata)");
     expect(reasons[0]).toContain(

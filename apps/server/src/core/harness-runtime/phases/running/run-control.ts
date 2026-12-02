@@ -1,37 +1,36 @@
 import { randomUUID } from "node:crypto";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
-import { immediateTransaction } from "@server/core/orchestrator-state";
+import { immediateTransactionEffect } from "@server/core/orchestrator-state";
 import { reconcilePendingIntegrations } from "@server/core/harness-state/pending-integrations.js";
 import { newSpanId, type EventActor } from "@server/core/harness-state/events.js";
-import { getHarnessState, transitionHarnessState } from "@server/core/harness-state/state.js";
+import { getHarnessStateEffect, transitionHarnessStateEffect } from "@server/core/harness-state/state.js";
 import {
-  getDispatchState,
-  initializeDispatchState,
-  recoverDispatch,
-  releaseDispatch,
-  releaseDispatchDetailed,
-  requestDispatch,
-  requireLease,
+  getDispatchStateEffect,
+  initializeDispatchStateEffect,
+  recoverDispatchEffect,
+  releaseDispatchDetailedEffect,
+  requestDispatchEffect,
+  requireLeaseEffect,
   STALE_DISPATCH_LEASE_MS,
   type DispatchLease,
 } from "@server/core/harness-state";
 import {
-  completeRunRecoveryJournal,
-  prepareRunClaimRecovery,
-  settlePreparedRunClaimRecovery,
+  completeRunRecoveryJournalEffect,
+  prepareRunClaimRecoveryEffect,
+  settlePreparedRunClaimRecoveryEffect,
 } from "@server/core/harness-runtime/phases/running/jobs/recover-claims.js";
 import {
   activeClaimsForRun,
-  getRun,
-  transitionRun,
   resetEpochBoundaryRetries,
   type StateStore,
 } from "@server/core/harness-runtime/run-state";
+import { getRunEffect, transitionRunEffect } from "@server/core/harness-runtime/run-state/runs.js";
 import { activateAcquiredSync } from "@server/core/harness-runtime/phases/sync/activation.js";
 import type { RunBlocker, RunRecord } from "@server/core/shared/types";
-import { Schema } from "effect"
+import { fromPromise, fromSync, runPromise, runSync } from "@server/core/shared/run";
+import { Console, Data, Effect, Schema } from "effect"
 
-// TODO(port:S-STRUCT) ConfirmedRunControlInput stays a TypeScript type: it uses the imported type StateStore.
+// ConfirmedRunControlInput stays a TypeScript type: it uses the imported type StateStore.
 interface ConfirmedRunControlInput {
   commandId?: string;
   confirmed: boolean;
@@ -41,7 +40,7 @@ interface ConfirmedRunControlInput {
   store: StateStore;
 }
 
-// TODO(port:S-STRUCT) SettlingRunControlInput stays a TypeScript type: it uses ConfirmedRunControlInput, which stays a TypeScript type.
+// SettlingRunControlInput stays a TypeScript type: it uses ConfirmedRunControlInput, which stays a TypeScript type.
 interface SettlingRunControlInput extends ConfirmedRunControlInput {
   globals: GlobalArgs;
   processIntegrations?: boolean;
@@ -59,52 +58,52 @@ export const RunDispatchLeaseStaleness = Schema.Literals(["stale", "not_stale", 
 export type RunDispatchLeaseStaleness = typeof RunDispatchLeaseStaleness.Type
 export const FORCE_RELEASE_HEARTBEAT_FRESH_MS = 10_000;
 
-// TODO(port:S-ALIAS) HardStopRunInput stays a TypeScript type: it uses SettlingRunControlInput, which stays a TypeScript type.
+// HardStopRunInput stays a TypeScript type: it uses SettlingRunControlInput, which stays a TypeScript type.
 export type HardStopRunInput = SettlingRunControlInput;
-// TODO(port:S-ALIAS) CancelRunInput stays a TypeScript type: it uses ConfirmedRunControlInput, which stays a TypeScript type.
+// CancelRunInput stays a TypeScript type: it uses ConfirmedRunControlInput, which stays a TypeScript type.
 export type CancelRunInput = ConfirmedRunControlInput;
 
-// TODO(port:S-STRUCT) RunActionInput stays a TypeScript type: it extends the generic type `Omit<ConfirmedRunControlInput, "confirmed">`.
+// RunActionInput stays a TypeScript type: it extends the generic type `Omit<ConfirmedRunControlInput, "confirmed">`.
 export interface RunActionInput extends Omit<ConfirmedRunControlInput, "confirmed"> {
   actor?: "guardian" | "operator" | "runner";
 }
 
-// TODO(port:S-STRUCT) SettleStoppedRunInput stays a TypeScript type: it uses RunActionInput, which stays a TypeScript type.
+// SettleStoppedRunInput stays a TypeScript type: it uses RunActionInput, which stays a TypeScript type.
 export interface SettleStoppedRunInput extends RunActionInput {
   leaseId?: string;
 }
 
-// TODO(port:S-STRUCT) ActivateRunInput stays a TypeScript type: it uses RunActionInput, which stays a TypeScript type.
+// ActivateRunInput stays a TypeScript type: it uses RunActionInput, which stays a TypeScript type.
 export interface ActivateRunInput extends RunActionInput {
   gameId?: string;
 }
 
-// TODO(port:S-STRUCT) SettledRunControlResult stays a TypeScript type: it uses the imported type RunRecord.
+// SettledRunControlResult stays a TypeScript type: it uses the imported type RunRecord.
 export interface SettledRunControlResult {
   cancelledClaimIds: string[];
   cancelledOperationIds: [];
   run: RunRecord;
 }
 
-// TODO(port:S-STRUCT) RecoverRunResult stays a TypeScript type: it uses SettledRunControlResult, which stays a TypeScript type.
+// RecoverRunResult stays a TypeScript type: it uses SettledRunControlResult, which stays a TypeScript type.
 export interface RecoverRunResult extends SettledRunControlResult {
   dispatchLeaseRecovered: boolean;
   recoveryReason: string;
 }
 
-// TODO(port:S-STRUCT) HardStopRunResult stays a TypeScript type: it uses SettledRunControlResult, which stays a TypeScript type.
+// HardStopRunResult stays a TypeScript type: it uses SettledRunControlResult, which stays a TypeScript type.
 export interface HardStopRunResult extends SettledRunControlResult {
   dispatchLeaseRecovered: boolean;
 }
 
-// TODO(port:S-STRUCT) StoppedRunSettlementResult stays a TypeScript type: it uses the imported type RunRecord.
+// StoppedRunSettlementResult stays a TypeScript type: it uses the imported type RunRecord.
 export interface StoppedRunSettlementResult {
   leaseId: string | null;
   run: RunRecord;
   settled: boolean;
 }
 
-// TODO(port:S-STRUCT) RunLeaseReconciliation stays a TypeScript type: it uses the imported type RunRecord.
+// RunLeaseReconciliation stays a TypeScript type: it uses the imported type RunRecord.
 export interface RunLeaseReconciliation {
   action: "released_unexpected_lease" | "paused_lease_free_run";
   message: string;
@@ -122,33 +121,41 @@ export interface ForceReleaseDispatchLeaseInput {
   store: StateStore;
 }
 
-export class RunControlConfirmationRequiredError extends Error {
-  constructor(action: string) {
-    super(`${action} requires operator confirmation`);
-    this.name = "RunControlConfirmationRequiredError";
-  }
-}
+/** A run control action needs operator confirmation and the request did not confirm it. */
+export class RunControlConfirmationRequiredError extends Data.TaggedError("RunControlConfirmationRequiredError")<{
+  readonly message: string;
+  readonly action: string;
+}> {}
 
-export class RunControlBlockedError extends Error {
+export const runControlConfirmationRequired = (action: string) =>
+  new RunControlConfirmationRequiredError({ message: `${action} requires operator confirmation`, action });
+
+/** A run control action is blocked by the run, its lease or its process; `blockerCodes` name each reason. */
+export class RunControlBlockedError extends Data.TaggedError("RunControlBlockedError")<{
+  readonly message: string;
   readonly blockerCodes: string[];
+}> {}
 
-  constructor(message: string, blockerCodes: string[]) {
-    super(message);
-    this.name = "RunControlBlockedError";
-    this.blockerCodes = blockerCodes;
-  }
-}
+const blocked = (message: string, blockerCodes: string[]) => new RunControlBlockedError({ message, blockerCodes });
 
-function requireConfirmation(confirmed: boolean, action: string): void {
-  if (!confirmed) throw new RunControlConfirmationRequiredError(action);
-}
+/** Run control found durable state it cannot act on: a missing run, game id or event, or a journal conflict. */
+export class RunControlStateError extends Data.TaggedError("RunControlStateError")<{ readonly message: string }> {}
+
+const stateError = (message: string) => new RunControlStateError({ message });
+
+const requireConfirmation = (confirmed: boolean, action: string): Effect.Effect<void, RunControlConfirmationRequiredError> =>
+  confirmed ? Effect.void : Effect.fail(runControlConfirmationRequired(action));
 
 export function forceReleaseDispatchLease(input: ForceReleaseDispatchLeaseInput): { leaseId: string; released: true } {
-  requireConfirmation(input.confirmed, "run.force_release_lease");
-  return immediateTransaction(input.store.db, () => {
-    const lease = getDispatchState(input.store, input.gameId)?.active_workflow ?? null;
+  return runSync(forceReleaseDispatchLeaseEffect(input));
+}
+
+export const forceReleaseDispatchLeaseEffect = (input: ForceReleaseDispatchLeaseInput) => Effect.gen(function* () {
+  yield* requireConfirmation(input.confirmed, "run.force_release_lease");
+  return yield* immediateTransactionEffect(input.store.db, Effect.gen(function* () {
+    const lease = (yield* getDispatchStateEffect(input.store, input.gameId))?.active_workflow ?? null;
     if (!lease) {
-      throw new RunControlBlockedError(
+      return yield* blocked(
         `Game ${input.gameId} has no active dispatch lease`,
         ["dispatch_lease_missing"],
       );
@@ -157,29 +164,26 @@ export function forceReleaseDispatchLease(input: ForceReleaseDispatchLeaseInput)
     const heartbeatAt = Date.parse(lease.heartbeat_at);
     const at = timeMs(input.now);
     if (!Number.isFinite(heartbeatAt) || !Number.isFinite(at) || at - heartbeatAt <= FORCE_RELEASE_HEARTBEAT_FRESH_MS) {
-      throw new RunControlBlockedError(
+      return yield* blocked(
         `Dispatch lease ${lease.lease_id} heartbeat is recent; force-release refused`,
         ["dispatch_lease_heartbeat_recent"],
       );
     }
 
-    let active: boolean;
-    try {
-      active = input.hasActiveLeaseProcess(input.stateDir, lease.lease_id).active;
-    } catch {
-      throw new RunControlBlockedError(
+    const active = yield* fromSync(() => input.hasActiveLeaseProcess(input.stateDir, lease.lease_id).active).pipe(
+      Effect.mapError(() => blocked(
         `Dispatch lease ${lease.lease_id} process liveness could not be determined; force-release refused`,
         ["process_liveness_unknown"],
-      );
-    }
+      )),
+    );
     if (active) {
-      throw new RunControlBlockedError(
+      return yield* blocked(
         `Dispatch lease ${lease.lease_id} still has a live scheduler process; force-release refused`,
         ["dispatch_lease_process_live"],
       );
     }
 
-    recoverDispatch(input.store, {
+    yield* recoverDispatchEffect(input.store, {
       actor: "operator",
       cancelledSubjectIds: [],
       commandId: input.commandId ?? `command-run-force-release-lease-${randomUUID()}`,
@@ -189,36 +193,43 @@ export function forceReleaseDispatchLease(input: ForceReleaseDispatchLeaseInput)
       now: new Date(at).toISOString(),
       recoveryReason: input.reason,
     });
-    return { leaseId: lease.lease_id, released: true };
-  });
-}
+    const result: { leaseId: string; released: true } = { leaseId: lease.lease_id, released: true };
+    return result;
+  }));
+});
 
-function requireRun(store: StateStore, runId: string): RunRecord {
-  const run = getRun(store, runId);
-  if (!run) throw new Error(`Run not found: ${runId}`);
+const requireRun = (store: StateStore, runId: string) => Effect.gen(function* () {
+  const run = yield* getRunEffect(store, runId);
+  if (!run) return yield* stateError(`Run not found: ${runId}`);
   return run;
-}
+});
 
-function commandId(input: ConfirmedRunControlInput, action: string): string {
+function commandId(input: Pick<ConfirmedRunControlInput, "commandId">, action: string): string {
   return input.commandId ?? `command-${action}-${randomUUID()}`;
 }
 
-function runLease(store: StateStore, run: RunRecord): DispatchLease | null {
-  const lease = getDispatchState(store, run.gameId ?? undefined)?.active_workflow ?? null;
+const runLease = (store: StateStore, run: RunRecord) => Effect.gen(function* () {
+  const lease = (yield* getDispatchStateEffect(store, run.gameId ?? undefined))?.active_workflow ?? null;
   return lease?.kind === "run" && lease.workflow_id === run.id ? lease : null;
-}
+});
 
-export function reconcileHardStoppedHarnessState(input: {
+interface ReconcileHardStoppedHarnessStateInput {
   cancelledClaimIds: string[];
   commandId: string;
   runId: string;
   store: StateStore;
-}): void {
-  const run = requireRun(input.store, input.runId);
-  const gameId = requireGameId(run);
-  const harness = getHarnessState(input.store.db, gameId);
+}
+
+export function reconcileHardStoppedHarnessState(input: ReconcileHardStoppedHarnessStateInput): void {
+  runSync(reconcileHardStoppedHarnessStateEffect(input));
+}
+
+export const reconcileHardStoppedHarnessStateEffect = (input: ReconcileHardStoppedHarnessStateInput) => Effect.gen(function* () {
+  const run = yield* requireRun(input.store, input.runId);
+  const gameId = yield* requireGameId(run);
+  const harness = yield* getHarnessStateEffect(input.store.db, gameId);
   if (!harness || harness.execution.workflow !== "run") return;
-  transitionHarnessState(input.store.db, {
+  yield* transitionHarnessStateEffect(input.store.db, {
     gameId,
     expectedRevision: harness.identity.revision,
     commandId: `${input.commandId}:harness-hard-stopped`,
@@ -234,7 +245,7 @@ export function reconcileHardStoppedHarnessState(input: {
       },
     },
   });
-}
+});
 
 function timeMs(value: Date | number | string | undefined): number {
   if (value instanceof Date) return value.getTime();
@@ -251,44 +262,48 @@ function mergeRunBlockers(current: RunBlocker[], additions: RunBlocker[]): RunBl
   return [...merged.values()];
 }
 
-function requireGameId(run: RunRecord, explicit?: string): string {
+const requireGameId = (run: RunRecord, explicit?: string): Effect.Effect<string, RunControlStateError> => {
   const gameId = explicit ?? run.gameId ?? run.game?.gameId;
-  if (!gameId) throw new Error(`Run ${run.id} has no game id; dispatch authority cannot be managed`);
-  return gameId;
-}
+  return gameId ? Effect.succeed(gameId) : Effect.fail(stateError(`Run ${run.id} has no game id; dispatch authority cannot be managed`));
+};
 
-function dispatchReleaseEventId(store: StateStore, causedByEventId: string | null): string {
-  if (!causedByEventId) throw new Error("Dispatch release did not record a causal event");
-  const event = store.db
+const dispatchReleaseEventId = (store: StateStore, causedByEventId: string | null) => Effect.gen(function* () {
+  if (!causedByEventId) return yield* stateError("Dispatch release did not record a causal event");
+  const event = yield* fromSync(() => store.db
     .query("SELECT event_type, causation_id FROM game_events WHERE event_id = ?")
-    .get(causedByEventId) as { event_type: string; causation_id: string } | null;
-  if (!event) throw new Error(`Dispatch release event ${causedByEventId} was not found`);
+    .get(causedByEventId) as { event_type: string; causation_id: string } | null);
+  if (!event) return yield* stateError(`Dispatch release event ${causedByEventId} was not found`);
   if (event.event_type === "game.dispatch_released") return causedByEventId;
   if (event.event_type === "game.dispatch_acquired") return event.causation_id;
-  throw new Error(`Dispatch release ended with unexpected event ${event.event_type}`);
-}
+  return yield* stateError(`Dispatch release ended with unexpected event ${event.event_type}`);
+});
 
 /** Atomically acquires dispatch authority and activates a ready/paused run. */
 export function activateRun(input: ActivateRunInput): { leaseId: string; run: RunRecord } {
-  const operationCommandId = commandId({ ...input, confirmed: true }, "run-activate");
+  return runSync(activateRunEffect(input));
+}
+
+export const activateRunEffect = (input: ActivateRunInput) => Effect.gen(function* () {
+  const operationCommandId = commandId(input, "run-activate");
   const actionSpanId = input.spanId ?? newSpanId();
-  return immediateTransaction(input.store.db, () => {
-    const original = requireRun(input.store, input.runId);
+  return yield* immediateTransactionEffect(input.store.db, Effect.gen(function* () {
+    const original = yield* requireRun(input.store, input.runId);
     if (original.status === "active") {
-      const existing = runLease(input.store, original);
+      const existing = yield* runLease(input.store, original);
       if (!existing || existing.status !== "active") {
-        throw new RunControlBlockedError(`Run ${original.id} is active without its active dispatch lease`, ["run_lease_disagreement"]);
+        return yield* blocked(`Run ${original.id} is active without its active dispatch lease`, ["run_lease_disagreement"]);
       }
-      return { leaseId: existing.lease_id, run: original };
+      const current: { leaseId: string; run: RunRecord } = { leaseId: existing.lease_id, run: original };
+      return current;
     }
     if (original.status !== "ready" && original.status !== "paused") {
-      throw new RunControlBlockedError(`Run ${original.id} is ${original.status}; activation requires ready or paused`, ["run_not_ready_or_paused"]);
+      return yield* blocked(`Run ${original.id} is ${original.status}; activation requires ready or paused`, ["run_not_ready_or_paused"]);
     }
-    const gameId = requireGameId(original, input.gameId);
-    initializeDispatchState(input.store, { gameId, traceId: `trace-game-${gameId}` });
+    const gameId = yield* requireGameId(original, input.gameId);
+    yield* initializeDispatchStateEffect(input.store, { gameId, traceId: `trace-game-${gameId}` });
     const actor = input.actor ?? "operator";
-    if (original.status === "paused") resetEpochBoundaryRetries(input.store, original.id);
-    const decision = requestDispatch(input.store, {
+    if (original.status === "paused") yield* fromSync(() => resetEpochBoundaryRetries(input.store, original.id));
+    const decision = yield* requestDispatchEffect(input.store, {
       actor,
       commandId: operationCommandId,
       correlationId: original.id,
@@ -299,12 +314,12 @@ export function activateRun(input: ActivateRunInput): { leaseId: string; run: Ru
       workflowId: original.id,
     });
     if (decision.queued) {
-      throw new RunControlBlockedError(
+      return yield* blocked(
         `Dispatch lease is held by ${decision.blockedBy.kind}:${decision.blockedBy.workflow_id}; run ${original.id} was queued`,
         ["dispatch_lease_unavailable"],
       );
     }
-    const run = transitionRun(input.store, original.id, {
+    const run = yield* transitionRunEffect(input.store, original.id, {
       actor,
       causationId: decision.state.caused_by_event_id ?? operationCommandId,
       commandId: operationCommandId,
@@ -315,42 +330,48 @@ export function activateRun(input: ActivateRunInput): { leaseId: string; run: Ru
       payload: { lease_id: decision.leaseId },
       spanId: actionSpanId,
     });
-    return { leaseId: decision.leaseId, run };
-  });
-}
+    const activated: { leaseId: string; run: RunRecord } = { leaseId: decision.leaseId, run };
+    return activated;
+  }));
+});
 
 /** Run-loop exit boundary: release authority, activate a waiting successor, and park the run. */
 export function settleStoppedRun(input: SettleStoppedRunInput): StoppedRunSettlementResult {
-  const operationCommandId = commandId({ ...input, confirmed: true }, "run-stop-settled");
+  return runSync(settleStoppedRunEffect(input));
+}
+
+export const settleStoppedRunEffect = (input: SettleStoppedRunInput) => Effect.gen(function* () {
+  const operationCommandId = commandId(input, "run-stop-settled");
   const actionSpanId = input.spanId ?? newSpanId();
-  return immediateTransaction(input.store.db, () => {
-    const original = requireRun(input.store, input.runId);
-    const lease = runLease(input.store, original);
+  return yield* immediateTransactionEffect(input.store.db, Effect.gen(function* () {
+    const original = yield* requireRun(input.store, input.runId);
+    const lease = yield* runLease(input.store, original);
     if (original.status === "paused" && !lease) {
-      reconcileHardStoppedHarnessState({
+      yield* reconcileHardStoppedHarnessStateEffect({
         cancelledClaimIds: [],
         commandId: operationCommandId,
         runId: original.id,
         store: input.store,
       });
-      return { leaseId: null, run: original, settled: true };
+      const settledAlready: StoppedRunSettlementResult = { leaseId: null, run: original, settled: true };
+      return settledAlready;
     }
     if (original.status !== "active") {
-      throw new RunControlBlockedError(`Run ${original.id} is ${original.status}; stop settlement requires active`, ["run_not_settling"]);
+      return yield* blocked(`Run ${original.id} is ${original.status}; stop settlement requires active`, ["run_not_settling"]);
     }
-    const activeClaims = activeClaimsForRun(input.store, original.id);
+    const activeClaims = yield* fromSync(() => activeClaimsForRun(input.store, original.id));
     if (activeClaims.length > 0) {
-      throw new RunControlBlockedError(
+      return yield* blocked(
         `Run ${original.id} still has ${activeClaims.length} active claim(s) at run-loop exit settlement: ${activeClaims.map((claim) => claim.claimId).join(", ")}`,
         ["unsettled_claims"],
       );
     }
     if (!lease || (input.leaseId && lease.lease_id !== input.leaseId)) {
-      throw new RunControlBlockedError(`Run ${original.id} lost its dispatch lease before run-loop exit settlement`, ["run_lease_disagreement"]);
+      return yield* blocked(`Run ${original.id} lost its dispatch lease before run-loop exit settlement`, ["run_lease_disagreement"]);
     }
     const actor = input.actor ?? "runner";
-    const gameId = requireGameId(original);
-    const release = releaseDispatchDetailed(input.store, {
+    const gameId = yield* requireGameId(original);
+    const release = yield* releaseDispatchDetailedEffect(input.store, {
       actor,
       commandId: operationCommandId,
       correlationId: original.id,
@@ -360,9 +381,9 @@ export function settleStoppedRun(input: SettleStoppedRunInput): StoppedRunSettle
     });
     const released = release.state;
     if (released.active_workflow?.kind === "run" && released.active_workflow.workflow_id === original.id) {
-      throw new RunControlBlockedError(`Run ${original.id} dispatch lease could not be released`, ["dispatch_release_blocked"]);
+      return yield* blocked(`Run ${original.id} dispatch lease could not be released`, ["dispatch_release_blocked"]);
     }
-    if (!release.releasedEventId) throw new Error(`Run ${original.id} dispatch release did not accept a release event`);
+    if (!release.releasedEventId) return yield* stateError(`Run ${original.id} dispatch release did not accept a release event`);
     const releaseEventId = release.releasedEventId;
     if (released.active_workflow?.kind === "sync") {
       const successor = release.successorActivation;
@@ -371,9 +392,9 @@ export function settleStoppedRun(input: SettleStoppedRunInput): StoppedRunSettle
         successor.workflowId !== released.active_workflow.workflow_id ||
         successor.leaseId !== released.active_workflow.lease_id
       ) {
-        throw new Error(`Run ${original.id} sync handoff is missing its accepted request activation context`);
+        return yield* stateError(`Run ${original.id} sync handoff is missing its accepted request activation context`);
       }
-      activateAcquiredSync({
+      yield* fromSync(() => activateAcquiredSync({
         actor: successor.actor,
         causationId: successor.causationId,
         store: input.store,
@@ -383,14 +404,14 @@ export function settleStoppedRun(input: SettleStoppedRunInput): StoppedRunSettle
         commandId: successor.commandId,
         correlationId: successor.correlationId,
         spanId: successor.spanId,
-      });
+      }));
     }
     if (lease.requested_handoff?.target_kind === "pr") {
-      console.error(
+      yield* Console.error(
         `[run-control] released run ${original.id} without activating dormant PR successor ${lease.requested_handoff.target_workflow_id}`,
       );
     }
-    const run = transitionRun(input.store, original.id, {
+    const run = yield* transitionRunEffect(input.store, original.id, {
       actor,
       causationId: releaseEventId,
       commandId: operationCommandId,
@@ -401,44 +422,50 @@ export function settleStoppedRun(input: SettleStoppedRunInput): StoppedRunSettle
       payload: {},
       spanId: actionSpanId,
     });
-    reconcileHardStoppedHarnessState({
+    yield* reconcileHardStoppedHarnessStateEffect({
       cancelledClaimIds: [],
       commandId: operationCommandId,
       runId: run.id,
       store: input.store,
     });
-    return { leaseId: null, run, settled: true };
-  });
-}
+    const settled: StoppedRunSettlementResult = { leaseId: null, run, settled: true };
+    return settled;
+  }));
+});
 
 /** Loud startup repair for the two status/lease crash-window shapes. */
 export function reconcileRunLeaseState(input: RunActionInput): RunLeaseReconciliation | null {
-  const operationCommandId = commandId({ ...input, confirmed: true }, "run-lease-reconcile");
+  return runSync(reconcileRunLeaseStateEffect(input));
+}
+
+export const reconcileRunLeaseStateEffect = (input: RunActionInput) => Effect.gen(function* () {
+  const operationCommandId = commandId(input, "run-lease-reconcile");
   const actionSpanId = input.spanId ?? newSpanId();
-  return immediateTransaction(input.store.db, () => {
-    const original = requireRun(input.store, input.runId);
-    const gameId = requireGameId(original);
-    const lease = runLease(input.store, original);
+  return yield* immediateTransactionEffect(input.store.db, Effect.gen(function* () {
+    const original = yield* requireRun(input.store, input.runId);
+    const gameId = yield* requireGameId(original);
+    const lease = yield* runLease(input.store, original);
     if ((original.status === "ready" || original.status === "paused") && lease) {
-      const released = releaseDispatch(input.store, {
+      const released = (yield* releaseDispatchDetailedEffect(input.store, {
         actor: "guardian",
         commandId: operationCommandId,
         correlationId: original.id,
         leaseId: lease.lease_id,
         gameId,
         spanId: actionSpanId,
-      });
+      })).state;
       if (released.active_workflow?.kind === "run" && released.active_workflow.workflow_id === original.id) {
-        throw new Error(`Startup reconciliation could not release unexpected lease ${lease.lease_id} from ${original.status} run ${original.id}`);
+        return yield* stateError(`Startup reconciliation could not release unexpected lease ${lease.lease_id} from ${original.status} run ${original.id}`);
       }
-      return {
+      const repaired: RunLeaseReconciliation = {
         action: "released_unexpected_lease",
         message: `Startup reconciliation released dispatch lease ${lease.lease_id} held by ${original.status} run ${original.id}`,
         run: original,
       };
+      return repaired;
     }
     if (original.status === "active" && !lease) {
-      const run = transitionRun(input.store, original.id, {
+      const run = yield* transitionRunEffect(input.store, original.id, {
         actor: "guardian",
         commandId: operationCommandId,
         correlationId: original.id,
@@ -451,15 +478,16 @@ export function reconcileRunLeaseState(input: RunActionInput): RunLeaseReconcili
         payload: {},
         spanId: actionSpanId,
       });
-      return {
+      const paused: RunLeaseReconciliation = {
         action: "paused_lease_free_run",
         message: `Startup reconciliation paused ${original.status} run ${original.id} because it did not own dispatch authority`,
         run,
       };
+      return paused;
     }
     return null;
-  });
-}
+  }));
+});
 
 function processLiveness(
   hasActiveProcess: ((stateDir: string) => { active: boolean }) | undefined,
@@ -474,9 +502,9 @@ function processLiveness(
 }
 
 export function runDispatchLeaseStaleness(input: {
-  hasActiveProcess?: (stateDir: string) => { active: boolean };
+  hasActiveProcess?: ((stateDir: string) => { active: boolean }) | undefined;
   lease: DispatchLease | null;
-  now?: Date | number | string;
+  now?: Date | number | string | undefined;
   stateDir: string;
 }): RunDispatchLeaseStaleness {
   if (!input.lease) return "not_stale";
@@ -491,49 +519,48 @@ export function runDispatchLeaseStaleness(input: {
 }
 
 export function isStaleRunDispatchLease(input: {
-  hasActiveProcess?: (stateDir: string) => { active: boolean };
+  hasActiveProcess?: ((stateDir: string) => { active: boolean }) | undefined;
   lease: DispatchLease | null;
-  now?: Date | number | string;
+  now?: Date | number | string | undefined;
   stateDir: string;
 }): boolean {
   return runDispatchLeaseStaleness(input) === "stale";
 }
 
-// TODO(port:A-FN): prepareSettlingRunClaims: it returns `prepareRunClaimRecovery({ action, commandId: ...`, which may be a Promise
-async function prepareSettlingRunClaims(
+const prepareSettlingRunClaims = (
   input: SettlingRunControlInput,
   run: RunRecord,
   action: "run.recover" | "run.hard_stop",
   operationCommandId: string,
-) {
+) => {
   const repoRoot = input.repoRoot ?? run.game?.repoRoot ?? input.globals.repoRoot;
-  return prepareRunClaimRecovery({
+  return prepareRunClaimRecoveryEffect({
     action,
     commandId: operationCommandId,
     correlationId: run.id,
     expectedRunRevision: run.revision,
     force: true,
     globals: input.globals,
-    processIntegrations: input.processIntegrations,
+    ...(input.processIntegrations === undefined ? {} : { processIntegrations: input.processIntegrations }),
     reason: input.reason,
     repoRoot,
     runId: run.id,
     store: input.store,
   });
-}
+};
 
-function recoverHeldLease(
-  input: ConfirmedRunControlInput,
+const recoverHeldLease = (
+  input: Pick<ConfirmedRunControlInput, "reason" | "store">,
   run: RunRecord,
   lease: DispatchLease | null,
   cancelledClaimIds: string[],
   operationCommandId: string,
   actionSpanId: string,
   actor: EventActor,
-): string | null {
+) => Effect.gen(function* () {
   if (!lease) return null;
-  if (!run.gameId) throw new Error(`Run ${run.id} cannot recover its dispatch lease without a game id`);
-  const recovered = recoverDispatch(input.store, {
+  if (!run.gameId) return yield* stateError(`Run ${run.id} cannot recover its dispatch lease without a game id`);
+  const recovered = yield* recoverDispatchEffect(input.store, {
     actor,
     cancelledSubjectIds: cancelledClaimIds,
     commandId: operationCommandId,
@@ -543,29 +570,32 @@ function recoverHeldLease(
     recoveryReason: input.reason,
     spanId: actionSpanId,
   });
-  return dispatchReleaseEventId(input.store, recovered.state.caused_by_event_id);
-}
+  return yield* dispatchReleaseEventId(input.store, recovered.state.caused_by_event_id);
+});
 
-// TODO(port:A-FN): recoverRun: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Reconciles durable boundaries, settles orphaned claims, breaks a stale run
  * lease when present, then records the recovery point as the final operation.
  */
 export async function recoverRun(input: RecoverRunInput): Promise<RecoverRunResult> {
-  requireConfirmation(input.confirmed, "run.recover");
+  return runPromise(recoverRunEffect(input));
+}
+
+export const recoverRunEffect = (input: RecoverRunInput) => Effect.gen(function* () {
+  yield* requireConfirmation(input.confirmed, "run.recover");
   const operationCommandId = commandId(input, "run-recover");
   const actionSpanId = input.spanId ?? newSpanId();
-  const original = requireRun(input.store, input.runId);
+  const original = yield* requireRun(input.store, input.runId);
   if (original.status === "completed" || original.status === "cancelled") {
-    throw new RunControlBlockedError(`Run ${original.id} is terminal (${original.status})`, ["run_terminal"]);
+    return yield* blocked(`Run ${original.id} is terminal (${original.status})`, ["run_terminal"]);
   }
   if (original.status !== "failed" && original.status !== "active" && original.status !== "paused") {
-    throw new RunControlBlockedError(`Run ${original.id} is ${original.status}; recovery requires failed, active, or paused`, [
+    return yield* blocked(`Run ${original.id} is ${original.status}; recovery requires failed, active, or paused`, [
       "run_status_not_recoverable",
     ]);
   }
-  const gameId = requireGameId(original);
-  let lease = runLease(input.store, original);
+  const gameId = yield* requireGameId(original);
+  let lease = yield* runLease(input.store, original);
   const leaseStaleness = runDispatchLeaseStaleness({
     hasActiveProcess: input.hasActiveProcess,
     lease,
@@ -573,26 +603,26 @@ export async function recoverRun(input: RecoverRunInput): Promise<RecoverRunResu
     stateDir: input.globals.stateDir,
   });
   if (original.status !== "failed") {
-    const heldLease = getDispatchState(input.store, gameId)?.active_workflow ?? null;
+    const heldLease = (yield* getDispatchStateEffect(input.store, gameId))?.active_workflow ?? null;
     if (!heldLease) {
       const liveness = processLiveness(input.hasActiveProcess, input.globals.stateDir);
       if (liveness === "unknown") {
-        throw new RunControlBlockedError(`Run ${original.id} process liveness could not be determined`, ["process_liveness_unknown"]);
+        return yield* blocked(`Run ${original.id} process liveness could not be determined`, ["process_liveness_unknown"]);
       }
       if (liveness === "live") {
-        throw new RunControlBlockedError(`Run ${original.id} has no dispatch lease but its scheduler process is still live`, ["dispatch_process_alive"]);
+        return yield* blocked(`Run ${original.id} has no dispatch lease but its scheduler process is still live`, ["dispatch_process_alive"]);
       }
-      console.log("recover: no dispatch lease held and no live scheduler - proceeding");
+      yield* Console.log("recover: no dispatch lease held and no live scheduler - proceeding");
     } else if (leaseStaleness === "process_liveness_unknown") {
-      throw new RunControlBlockedError(`Run ${original.id} process liveness could not be determined`, ["process_liveness_unknown"]);
+      return yield* blocked(`Run ${original.id} process liveness could not be determined`, ["process_liveness_unknown"]);
     } else if (leaseStaleness !== "stale") {
-      throw new RunControlBlockedError(`Run ${original.id} is not failed and its dispatch lease is not stale`, ["run_not_failed", "dispatch_lease_not_stale"]);
+      return yield* blocked(`Run ${original.id} is not failed and its dispatch lease is not stale`, ["run_not_failed", "dispatch_lease_not_stale"]);
     }
   }
 
-  initializeDispatchState(input.store, { gameId, traceId: `trace-game-${gameId}` });
+  yield* initializeDispatchStateEffect(input.store, { gameId, traceId: `trace-game-${gameId}` });
   if (!lease) {
-    const decision = requestDispatch(input.store, {
+    const decision = yield* requestDispatchEffect(input.store, {
       actor: "operator",
       commandId: operationCommandId,
       correlationId: original.id,
@@ -605,28 +635,27 @@ export async function recoverRun(input: RecoverRunInput): Promise<RecoverRunResu
     if (!decision.queued) lease = decision.state.active_workflow;
   }
   if (!lease) {
-    throw new RunControlBlockedError(`Run ${original.id} recovery dispatch authority is unavailable`, [
+    return yield* blocked(`Run ${original.id} recovery dispatch authority is unavailable`, [
       "dispatch_authority_unavailable",
     ]);
   }
-  requireLease(input.store, lease.lease_id, gameId);
-  reconcilePendingIntegrations(input.store, { runId: original.id });
-  const preparedRun = requireRun(input.store, original.id);
-  const prepared = await prepareSettlingRunClaims(input, preparedRun, "run.recover", operationCommandId);
+  yield* requireLeaseEffect(input.store, lease.lease_id, gameId);
+  yield* fromSync(() => reconcilePendingIntegrations(input.store, { runId: original.id }));
+  const preparedRun = yield* requireRun(input.store, original.id);
+  const prepared = yield* prepareSettlingRunClaims(input, preparedRun, "run.recover", operationCommandId);
   const cancelledClaimIds = prepared.journal.cancelledClaimIds;
   const cancelledOperationIds = prepared.journal.cancelledOperationIds;
-  let dispatchLeaseRecovered = false;
-  const run = immediateTransaction(input.store.db, () => {
-    const current = requireRun(input.store, original.id);
+  const { run, dispatchLeaseRecovered } = yield* immediateTransactionEffect(input.store.db, Effect.gen(function* () {
+    const current = yield* requireRun(input.store, original.id);
     if (current.revision !== prepared.journal.expectedRunRevision) {
-      throw new Error(
+      return yield* stateError(
         `Recovery journal ${prepared.journal.recoveryId} expects run revision ${prepared.journal.expectedRunRevision}, found ${current.revision}`,
       );
     }
     if (current.status !== "failed" && current.status !== "active" && current.status !== "paused") {
-      throw new RunControlBlockedError(`Run ${current.id} changed to ${current.status} during recovery`, ["run_status_changed"]);
+      return yield* blocked(`Run ${current.id} changed to ${current.status} during recovery`, ["run_status_changed"]);
     }
-    const recovery = settlePreparedRunClaimRecovery(
+    const recovery = yield* settlePreparedRunClaimRecoveryEffect(
       {
         ...input,
         action: "run.recover",
@@ -638,12 +667,11 @@ export async function recoverRun(input: RecoverRunInput): Promise<RecoverRunResu
       },
       prepared,
     );
-    const currentLease = runLease(input.store, current);
-    dispatchLeaseRecovered = Boolean(currentLease);
+    const currentLease = yield* runLease(input.store, current);
     const releaseEventId = currentLease
-      ? recoverHeldLease(
+      ? yield* recoverHeldLease(
           {
-            ...input,
+            store: input.store,
             reason: prepared.journal.recoveryReason,
           },
           current,
@@ -654,7 +682,7 @@ export async function recoverRun(input: RecoverRunInput): Promise<RecoverRunResu
           "operator",
         )
       : null;
-    const transitioned = transitionRun(input.store, current.id, {
+    const transitioned = yield* transitionRunEffect(input.store, current.id, {
       actor: "operator",
       causationId: releaseEventId ?? prepared.journal.commandId,
       commandId: prepared.journal.commandId,
@@ -677,21 +705,22 @@ export async function recoverRun(input: RecoverRunInput): Promise<RecoverRunResu
       },
       spanId: actionSpanId,
     });
-    if (!transitioned.causedByEventId) {
-      throw new Error(`Recovered run ${transitioned.id} has no transition event id`);
+    const transitionEventId = transitioned.causedByEventId;
+    if (!transitionEventId) {
+      return yield* stateError(`Recovered run ${transitioned.id} has no transition event id`);
     }
-    completeRunRecoveryJournal(input.store, {
+    yield* completeRunRecoveryJournalEffect(input.store, {
       recoveryId: prepared.journal.recoveryId,
-      causedByEventId: transitioned.causedByEventId,
+      causedByEventId: transitionEventId,
     });
-    const harness = getHarnessState(input.store.db, gameId);
+    const harness = yield* getHarnessStateEffect(input.store.db, gameId);
     const clearedBlockers = harness?.execution.blockers ?? [];
     const canClearHarnessBlockers = harness?.execution.status === "blocked"
       && clearedBlockers.length > 0
       && clearedBlockers.every((blocker) => blocker.recoverable && (blocker.source_kind === "epoch" || blocker.source_kind === "run"))
       && Object.values(harness.readiness).every((status) => status !== "blocked");
     if (harness && canClearHarnessBlockers) {
-      transitionHarnessState(input.store.db, {
+      yield* transitionHarnessStateEffect(input.store.db, {
         gameId,
         expectedRevision: harness.identity.revision,
         commandId: prepared.journal.commandId,
@@ -708,53 +737,56 @@ export async function recoverRun(input: RecoverRunInput): Promise<RecoverRunResu
         },
       });
     }
-    return transitioned;
-  });
-  return {
+    return { run: transitioned, dispatchLeaseRecovered: Boolean(currentLease) };
+  }));
+  const result: RecoverRunResult = {
     cancelledClaimIds,
     cancelledOperationIds,
     dispatchLeaseRecovered,
     recoveryReason: prepared.journal.recoveryReason,
     run,
   };
-}
+  return result;
+});
 
-// TODO(port:A-FN): hardStopRun: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Force-settles in-flight claims and returns an active run to paused. */
 export async function hardStopRun(input: HardStopRunInput): Promise<HardStopRunResult> {
-  requireConfirmation(input.confirmed, "run.hard_stop");
+  return runPromise(hardStopRunEffect(input));
+}
+
+export const hardStopRunEffect = (input: HardStopRunInput) => Effect.gen(function* () {
+  yield* requireConfirmation(input.confirmed, "run.hard_stop");
   const operationCommandId = commandId(input, "run-hard-stop");
   const actionSpanId = input.spanId ?? newSpanId();
-  const original = requireRun(input.store, input.runId);
-  const originalLease = runLease(input.store, original);
-  if (original.status === "paused" && !originalLease && activeClaimsForRun(input.store, original.id).length === 0) {
-    immediateTransaction(input.store.db, () => reconcileHardStoppedHarnessState({
+  const original = yield* requireRun(input.store, input.runId);
+  const originalLease = yield* runLease(input.store, original);
+  if (original.status === "paused" && !originalLease && (yield* fromSync(() => activeClaimsForRun(input.store, original.id))).length === 0) {
+    yield* immediateTransactionEffect(input.store.db, reconcileHardStoppedHarnessStateEffect({
       cancelledClaimIds: [],
       commandId: operationCommandId,
       runId: original.id,
       store: input.store,
     }));
-    return { cancelledClaimIds: [], cancelledOperationIds: [], dispatchLeaseRecovered: false, run: original };
+    const unchanged: HardStopRunResult = { cancelledClaimIds: [], cancelledOperationIds: [], dispatchLeaseRecovered: false, run: original };
+    return unchanged;
   }
   if (original.status !== "active" && original.status !== "paused") {
-    throw new RunControlBlockedError(`Run ${original.id} is ${original.status}; hard stop requires active or paused`, ["run_not_active_or_paused"]);
+    return yield* blocked(`Run ${original.id} is ${original.status}; hard stop requires active or paused`, ["run_not_active_or_paused"]);
   }
-  const lease = originalLease;
-  const prepared = await prepareSettlingRunClaims(input, original, "run.hard_stop", operationCommandId);
+  const prepared = yield* prepareSettlingRunClaims(input, original, "run.hard_stop", operationCommandId);
   const cancelledClaimIds = prepared.journal.cancelledClaimIds;
   const cancelledOperationIds = prepared.journal.cancelledOperationIds;
-  let dispatchLeaseRecovered = Boolean(lease);
-  const run = immediateTransaction(input.store.db, () => {
-    const current = requireRun(input.store, original.id);
+  const { run, dispatchLeaseRecovered } = yield* immediateTransactionEffect(input.store.db, Effect.gen(function* () {
+    const current = yield* requireRun(input.store, original.id);
     if (current.revision !== prepared.journal.expectedRunRevision) {
-      throw new Error(
+      return yield* stateError(
         `Recovery journal ${prepared.journal.recoveryId} expects run revision ${prepared.journal.expectedRunRevision}, found ${current.revision}`,
       );
     }
     if (current.status !== "active" && current.status !== "paused") {
-      throw new RunControlBlockedError(`Run ${current.id} changed to ${current.status} during hard stop`, ["run_status_changed"]);
+      return yield* blocked(`Run ${current.id} changed to ${current.status} during hard stop`, ["run_status_changed"]);
     }
-    const recovery = settlePreparedRunClaimRecovery(
+    const recovery = yield* settlePreparedRunClaimRecoveryEffect(
       {
         ...input,
         action: "run.hard_stop",
@@ -766,12 +798,11 @@ export async function hardStopRun(input: HardStopRunInput): Promise<HardStopRunR
       },
       prepared,
     );
-    const currentLease = runLease(input.store, current);
-    dispatchLeaseRecovered = Boolean(currentLease);
+    const currentLease = yield* runLease(input.store, current);
     const releaseEventId = currentLease
-      ? recoverHeldLease(
+      ? yield* recoverHeldLease(
           {
-            ...input,
+            store: input.store,
             reason: prepared.journal.recoveryReason,
           },
           current,
@@ -785,7 +816,7 @@ export async function hardStopRun(input: HardStopRunInput): Promise<HardStopRunR
     const transitioned =
       current.status === "paused"
         ? current
-        : transitionRun(input.store, current.id, {
+        : yield* transitionRunEffect(input.store, current.id, {
             actor: "operator",
             causationId: releaseEventId ?? prepared.journal.commandId,
             commandId: prepared.journal.commandId,
@@ -808,52 +839,57 @@ export async function hardStopRun(input: HardStopRunInput): Promise<HardStopRunR
           });
     const causedByEventId =
       transitioned === current
-        ? getDispatchState(input.store, requireGameId(current))?.caused_by_event_id ?? null
+        ? (yield* getDispatchStateEffect(input.store, yield* requireGameId(current)))?.caused_by_event_id ?? null
         : transitioned.causedByEventId;
-    if (!causedByEventId) throw new Error(`Hard-stopped run ${transitioned.id} has no transition event id`);
-    completeRunRecoveryJournal(input.store, {
+    if (!causedByEventId) return yield* stateError(`Hard-stopped run ${transitioned.id} has no transition event id`);
+    yield* completeRunRecoveryJournalEffect(input.store, {
       recoveryId: prepared.journal.recoveryId,
       causedByEventId,
     });
-    reconcileHardStoppedHarnessState({
+    yield* reconcileHardStoppedHarnessStateEffect({
       cancelledClaimIds,
       commandId: prepared.journal.commandId,
       runId: transitioned.id,
       store: input.store,
     });
-    return transitioned;
-  });
-  return { cancelledClaimIds, cancelledOperationIds, dispatchLeaseRecovered, run };
-}
+    return { run: transitioned, dispatchLeaseRecovered: Boolean(currentLease) };
+  }));
+  const result: HardStopRunResult = { cancelledClaimIds, cancelledOperationIds, dispatchLeaseRecovered, run };
+  return result;
+});
 
 /** Cancels a settled paused or failed run; cancellation is terminal. */
 export function cancelRun(input: CancelRunInput): RunRecord {
-  requireConfirmation(input.confirmed, "run.cancel");
+  return runSync(cancelRunEffect(input));
+}
+
+export const cancelRunEffect = (input: CancelRunInput) => Effect.gen(function* () {
+  yield* requireConfirmation(input.confirmed, "run.cancel");
   const operationCommandId = commandId(input, "run-cancel");
   const actionSpanId = input.spanId ?? newSpanId();
-  const original = requireRun(input.store, input.runId);
+  const original = yield* requireRun(input.store, input.runId);
   if (original.status !== "paused" && original.status !== "failed") {
-    throw new RunControlBlockedError(`Run ${original.id} is ${original.status}; cancellation requires paused or failed`, ["run_not_paused_or_failed"]);
+    return yield* blocked(`Run ${original.id} is ${original.status}; cancellation requires paused or failed`, ["run_not_paused_or_failed"]);
   }
-  const unsettledClaims = activeClaimsForRun(input.store, original.id);
+  const unsettledClaims = yield* fromSync(() => activeClaimsForRun(input.store, original.id));
   if (unsettledClaims.length > 0) {
-    throw new RunControlBlockedError(
+    return yield* blocked(
       `Run ${original.id} has ${unsettledClaims.length} unsettled claim(s): ${unsettledClaims.map((claim) => claim.claimId).join(", ")}`,
       ["unsettled_claims"],
     );
   }
-  return immediateTransaction(input.store.db, () => {
-    const current = requireRun(input.store, original.id);
-    const releaseEventId = recoverHeldLease(
+  return yield* immediateTransactionEffect(input.store.db, Effect.gen(function* () {
+    const current = yield* requireRun(input.store, original.id);
+    const releaseEventId = yield* recoverHeldLease(
       input,
       current,
-      runLease(input.store, current),
+      yield* runLease(input.store, current),
       [],
       operationCommandId,
       actionSpanId,
       "operator",
     );
-    return transitionRun(input.store, current.id, {
+    return yield* transitionRunEffect(input.store, current.id, {
       actor: "operator",
       causationId: releaseEventId ?? operationCommandId,
       commandId: operationCommandId,
@@ -866,5 +902,5 @@ export function cancelRun(input: CancelRunInput): RunRecord {
       },
       spanId: actionSpanId,
     });
-  });
-}
+  }));
+});

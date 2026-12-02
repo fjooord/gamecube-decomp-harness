@@ -270,7 +270,7 @@ describe("runSchedulerTick", () => {
       gameId: "test",
       matching: { stackFramePolicy: "stop_at_frame", steeringGate: "enforce" },
       validation: { reportPath: "build/GALE01/report.json" },
-    } as unknown as GlobalArgs["game"];
+    } as unknown as NonNullable<GlobalArgs["game"]>;
 
     try {
       const result = ensureSchedulerEpochFromBoard({
@@ -311,7 +311,7 @@ describe("runSchedulerTick", () => {
       gameId: "test",
       matching: { steeringGate: "enforce" },
       validation: { reportPath: "build/GALE01/report.json" },
-    } as unknown as GlobalArgs["game"] };
+    } as unknown as NonNullable<GlobalArgs["game"]> };
     const ensure = () => ensureSchedulerEpochFromBoard({ config: { workerPoolSize: 1 }, globals, graphDbPath: value.graphDbPath, runId: value.run.id, store: value.store });
 
     try {

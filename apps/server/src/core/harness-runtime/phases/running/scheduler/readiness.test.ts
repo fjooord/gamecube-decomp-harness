@@ -103,7 +103,7 @@ describe("loadReadinessForEpoch", () => {
     expect(load.index.functions.get("main/System/MarNameRefGen_Enemy::getNameRef")?.state).toBe("blocked");
     expect(load.index.summary.blocked).toBe(1);
     const args = runner.calls[0]!;
-    expect(args.slice(0, 5)).toEqual(["index", "--repo", identityFor(args).repo, "--rev", REV]);
+    expect(args.slice(0, 5)).toEqual(["index", "--repo", String(identityFor(args).repo), "--rev", REV]);
     expect(args).toContain("--json");
     expect(args[args.indexOf("--version") + 1]).toBe("GMSJ01");
     expect(JSON.parse(args[args.indexOf("--policy-json") + 1]!)).toEqual({

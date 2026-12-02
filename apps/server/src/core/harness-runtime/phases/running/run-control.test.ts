@@ -266,8 +266,7 @@ describe("run recovery controls", () => {
     ]);
     expect(events.map((event) => event.causationId)).toEqual([
       "command-run-activate-test",
-      events[0]?.eventId,
-      events[1]?.eventId,
+      ...events.slice(0, 2).map((event) => event.eventId),
     ]);
     expect(new Set(events.map((event) => event.actor))).toEqual(new Set(["operator"]));
     expect(new Set(events.map((event) => event.correlationId))).toEqual(new Set([run.id]));
@@ -576,7 +575,7 @@ describe("run recovery controls", () => {
     expect(settlementEvents.map((event) => event.correlationId)).toEqual([active.run.id, active.run.id]);
     expect(settlementEvents.map((event) => event.causationId)).toEqual([
       "command-run-loop-settled-test",
-      settlementEvents[0]?.eventId,
+      ...settlementEvents.slice(0, 1).map((event) => event.eventId),
     ]);
     expect(settlementEvents.map((event) => event.parentSpanId)).toEqual([settlementRoot, settlementRoot]);
     expect(settlementEvents[0]?.spanId).not.toBe(settlementEvents[1]?.spanId);
