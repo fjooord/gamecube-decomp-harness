@@ -1,6 +1,7 @@
 import { relative } from "node:path";
 import type { CliResult } from "@server/infrastructure/shell/ui-command-runner";
 import type { DispatchLeaseRevalidator } from "@server/core/harness-runtime/dispatch-guard";
+import { Schema } from "effect"
 
 /** Orchestrator/agent scratch written inside the target checkout; never part of the product branch. */
 export const ORCHESTRATOR_SCRATCH_EXCLUDES = ["active_session", ".pi-sessions"] as const;
@@ -17,11 +18,12 @@ export type BoundaryGitRunner = (
   options?: { check?: boolean; failureHint?: string },
 ) => Promise<CliResult>;
 
-export interface BoundaryCommitResult {
-  committed: boolean;
-  dirtyPathsBefore: string[];
-  headRevision: string;
-}
+export const BoundaryCommitResult = Schema.Struct({
+  committed: Schema.mutableKey(Schema.Boolean),
+  dirtyPathsBefore: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  headRevision: Schema.mutableKey(Schema.String)
+})
+export type BoundaryCommitResult = typeof BoundaryCommitResult.Type
 
 function statusPath(line: string): string {
   const path = line.slice(3).trim().replace(/^"|"$/g, "");
@@ -41,6 +43,7 @@ export function boundaryCommitExcludes(repoRoot: string, stateDir: string): stri
   ];
 }
 
+// TODO(port:A-FN): checkedGit: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkedGit(
   runGit: BoundaryGitRunner,
   repoRoot: string,
@@ -54,6 +57,7 @@ async function checkedGit(
   return result;
 }
 
+// TODO(port:A-FN): boundaryDirtyPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function boundaryDirtyPaths(
   runGit: BoundaryGitRunner,
   repoRoot: string,
@@ -73,6 +77,7 @@ export async function boundaryDirtyPaths(
     .filter((path) => !excludedPath(path, excludes));
 }
 
+// TODO(port:A-FN): commitBoundaryWorktree: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Creates the commit owned by a workflow boundary. Save-point capture is a
  * separate evidence-only step and must run only after this succeeds.

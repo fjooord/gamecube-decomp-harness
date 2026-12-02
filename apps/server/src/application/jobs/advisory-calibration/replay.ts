@@ -40,6 +40,7 @@ import { openCalibrationKernel, seededParentIds, type FakeEngineScript, type Par
 import { canonicalJson, readJsonl, sha256Hex } from "./store.js";
 import type { CalibrationEngine } from "./types.js";
 
+// TODO(port:S-STRUCT) ReplayFixture stays a TypeScript type: it uses the imported type ReplayFixtureManifest.
 export interface ReplayFixture {
   dir: string;
   name: string;
@@ -123,6 +124,7 @@ function fakeScript(fixture: ReplayFixture, engine: "replay" | "fake"): FakeEngi
   };
 }
 
+// TODO(port:S-STRUCT) ReplayResult stays a TypeScript type: it uses the imported type AdvisoryAdjudication.
 export interface ReplayResult {
   adjudication: AdvisoryAdjudication;
   doctor: DoctorReport;
@@ -131,6 +133,7 @@ export interface ReplayResult {
   reusedDb: boolean;
 }
 
+// TODO(port:A-FN): runReplay: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runReplay(opts: { fixtureDir: string; engine: CalibrationEngine; dbPath?: string; config?: AdvisoryAdjudicationConfig }): Promise<ReplayResult> {
   const fixture = loadReplayFixture(opts.fixtureDir);
   const handle = await openCalibrationKernel({
@@ -170,6 +173,7 @@ export async function runReplay(opts: { fixtureDir: string; engine: CalibrationE
   }
 }
 
+// TODO(port:A-FN): replayCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function replayCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ReplayResult> {
   assertKnownFlags(args, ["--fixture", "--engine", "--db"]);
   const engine = engineFlag(args);

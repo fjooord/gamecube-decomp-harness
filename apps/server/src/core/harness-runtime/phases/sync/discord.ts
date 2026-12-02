@@ -11,6 +11,7 @@ function logOutput(stream: "stdout" | "stderr", output: string): void {
   }
 }
 
+// TODO(port:A-FN): refreshDiscordMirror: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function refreshDiscordMirror(options: {
   timeoutMs?: number;
 }): Promise<{ ok: boolean; detail: string }> {

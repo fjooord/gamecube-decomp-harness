@@ -60,6 +60,7 @@ export function splitHash(split: SplitFile): string {
   return sha256Hex(canonicalJson({ salt: split.salt, items: split.items, components: split.components }));
 }
 
+// TODO(port:A-FN): splitCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function splitCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<SplitFile> {
   assertKnownFlags(args, ["--dir", "--salt"]);
   const dataset = loadDataset(stringFlag(args, "--dir") ?? DEFAULT_CALIBRATION_DIR);

@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 export const BEHAVIOUR_LABELS = ["steering", "real"] as const;
 export type BehaviourLabel = (typeof BEHAVIOUR_LABELS)[number];
 
+// TODO(port:S-STRUCT) BehaviourHunk stays a TypeScript type: it uses BehaviourLabel, which stays a TypeScript type.
 export interface BehaviourHunk {
   id: string;
   file: string;

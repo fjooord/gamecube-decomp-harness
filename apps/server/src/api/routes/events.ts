@@ -212,6 +212,7 @@ function readFailureResponse(deps: EventsApiRouteDeps): Response {
   return deps.json({ error: "Game event read failed" }, { status: 500 });
 }
 
+// TODO(port:A-FN): handleEventsApiRoute: it returns `deps.json( { error: "method not allowed" }, {...`, which may be a Promise
 export async function handleEventsApiRoute(
   req: Request,
   url: URL,

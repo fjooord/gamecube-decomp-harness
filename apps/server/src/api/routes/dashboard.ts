@@ -32,6 +32,7 @@ function isBoundaryDetailNotFound(detail: unknown): boolean {
   return BOUNDARY_DETAIL_NOT_FOUND.has((detail as { notFound?: unknown }).notFound as string);
 }
 
+// TODO(port:A-FN): handleDashboardApiRoute: it returns `deps.json({ packageRoot: deps.packageRoot, de...`, which may be a Promise
 export async function handleDashboardApiRoute(req: Request, url: URL, deps: DashboardApiRouteDeps): Promise<Response | null> {
   if (url.pathname === "/api/config") {
     const selectedGame = url.searchParams.has("gameId")

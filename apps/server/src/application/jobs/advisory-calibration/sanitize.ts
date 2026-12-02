@@ -21,6 +21,7 @@
 import { homedir } from "node:os";
 
 import { LEGACY_HARNESS_ROOT } from "./source-root.js";
+import { Schema } from "effect"
 
 /** `sk-…` keys and bearer credentials (plan §6.9), in any case (HTTP auth schemes are case-insensitive). */
 export const TOKEN_LIKE = /sk-[A-Za-z0-9-]{8,}|Bearer\s+\S+/gi;
@@ -39,10 +40,11 @@ const BASE64_RUN = /[A-Za-z0-9+/_-](?:[A-Za-z0-9+/_-]|\s)*={0,2}/g;
 /** Shorter values are too likely to occur by chance to replace everywhere; the kernel refuses credentials this short anyway. */
 const MIN_SECRET_LENGTH = 8;
 /** Text as pieces: input the sanitizer kept, and replacements it generated (never rewritten or scanned again). */
-interface Piece {
-  text: string;
-  generated: boolean;
-}
+const Piece = Schema.Struct({
+  text: Schema.mutableKey(Schema.String),
+  generated: Schema.mutableKey(Schema.Boolean)
+})
+type Piece = typeof Piece.Type
 
 /** Replaces every occurrence of `needle` in the input pieces. */
 function replaceLiteral(pieces: Piece[], needle: string, replacement: string): Piece[] {
@@ -61,11 +63,12 @@ function replaceLiteral(pieces: Piece[], needle: string, replacement: string): P
   return out;
 }
 
-export interface SanitizerOptions {
-  sourceRoot: string;
-  env?: Record<string, string | undefined>;
-  home?: string;
-}
+export const SanitizerOptions = Schema.Struct({
+  sourceRoot: Schema.mutableKey(Schema.String),
+  env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.UndefinedOr(Schema.String))))),
+  home: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SanitizerOptions = typeof SanitizerOptions.Type
 
 export interface Sanitize {
   (text: string): string;
@@ -77,14 +80,15 @@ function withoutTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/, "") : path;
 }
 
-interface Span {
-  start: number;
-  end: number;
-  token: boolean;
+const Span = Schema.Struct({
+  start: Schema.mutableKey(Schema.Number),
+  end: Schema.mutableKey(Schema.Number),
+  token: Schema.mutableKey(Schema.Boolean),
   /** The secret variable whose occurrence is longest in the span (env-only spans). */
-  name: string;
-  nameLength: number;
-}
+  name: Schema.mutableKey(Schema.String),
+  nameLength: Schema.mutableKey(Schema.Number)
+})
+type Span = typeof Span.Type
 
 /**
  * Credentials found on the ORIGINAL text, all at once: every token-like span

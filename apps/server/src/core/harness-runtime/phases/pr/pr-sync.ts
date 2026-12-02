@@ -3,18 +3,21 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { JsonObject, PrRecordContext } from "@server/core/harness-runtime/phases/pr/pr-records";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-export interface CliResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const CliResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type CliResult = typeof CliResult.Type
 
-export interface PrSyncGameContext {
-  game: { baseRef?: string } | null;
-  repoRoot: string;
-  stateDir: string;
-}
+export const PrSyncGameContext = Schema.Struct({
+  game: Schema.mutableKey(Schema.NullOr(Schema.Struct({ baseRef: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))),
+  repoRoot: Schema.mutableKey(Schema.String),
+  stateDir: Schema.mutableKey(Schema.String)
+})
+export type PrSyncGameContext = typeof PrSyncGameContext.Type
 
 export interface PrSyncRecordsService {
   deriveReviewSubState: (prev: JsonObject, githubStatus: string, reviewDecision: string, comments: number) => JsonObject;
@@ -284,6 +287,7 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
     return ["ready", "blocked", "dirty", "local_only"].includes(stringValue(local.status));
   }
 
+  // TODO(port:A-CALLBACK): hydratePrRecordFromGithub: it returns `mergePrRecord(record, update)`, which may be a Promise
   async function hydratePrRecordFromGithub(record: JsonObject, pr: JsonObject, repoSlug: string, repoRoot: string): Promise<JsonObject> {
     const prNumber = numberValue(pr.number, NaN);
     if (!Number.isFinite(prNumber)) return record;
@@ -325,6 +329,7 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
     return mergePrRecord(record, update);
   }
 
+  // TODO(port:A-CALLBACK): syncPrRecords: convertible: no await or throw in try, no runner in reach, no returned Promise
   /**
    * Seed records from the latest (ship-filtered) split plan's match slices,
    * keep previously tracked records that already map to a PR, then hydrate

@@ -7,10 +7,12 @@ import {
 import { openState } from "@server/core/orchestrator-state";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import type { SyncState, SyncWorkflowEventType } from "./types.js";
+import { Schema } from "effect"
 
 /** Trace status vocabulary shared with the kernel bridge, restated locally so
  * the sync phase does not import infrastructure. */
-export type SyncTraceStatus = "started" | "completed" | "failed" | "skipped";
+export const SyncTraceStatus = Schema.Literals(["started", "completed", "failed", "skipped"])
+export type SyncTraceStatus = typeof SyncTraceStatus.Type
 
 /**
  * The slice of the dashboard kernel workflow-event input sync needs. Declared
@@ -18,17 +20,18 @@ export type SyncTraceStatus = "started" | "completed" | "failed" | "skipped";
  * preparing phase declares its own: core phases stay independent of the kernel
  * bridge, and the server wires the real implementation in.
  */
-export interface SyncWorkflowEventInput {
-  kind: "sync-intake";
-  operation: string;
-  status?: SyncTraceStatus;
-  sessionId?: string | null;
-  detail?: string | null;
-  metadata?: Record<string, unknown>;
-  correlationId?: string;
-  gameEventId?: string;
-  causedByEventId?: string | null;
-}
+export const SyncWorkflowEventInput = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("sync-intake")),
+  operation: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.optionalKey(SyncTraceStatus)),
+  sessionId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  detail: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  correlationId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  gameEventId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  causedByEventId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type SyncWorkflowEventInput = typeof SyncWorkflowEventInput.Type
 
 export type SubmitSyncWorkflowEvent<TPaths> = (
   paths: TPaths,
@@ -40,18 +43,10 @@ export type SubmitSyncWorkflowEvent<TPaths> = (
  * event it is derived from: the trace is a projection of the event log, never
  * an independent story, so a milestone with no persisted event is not emitted.
  */
-export type SyncMilestone =
-  | "activation"
-  | "discord_refresh"
-  | "ingest"
-  | "reconciling"
-  | "validated"
-  | "publishing"
-  | "published"
-  | "blocked"
-  | "cancelled"
-  | "recovered";
+export const SyncMilestone = Schema.Literals(["activation", "discord_refresh", "ingest", "reconciling", "validated", "publishing", "published", "blocked", "cancelled", "recovered"])
+export type SyncMilestone = typeof SyncMilestone.Type
 
+// TODO(port:S-STRUCT) SyncMilestoneDescriptor stays a TypeScript type: it uses the imported type SyncWorkflowEventType.
 interface SyncMilestoneDescriptor {
   /** Durable sync events that can back this milestone, newest wins. */
   eventTypes: readonly SyncWorkflowEventType[];
@@ -107,10 +102,11 @@ export interface SyncTraceEmitterDeps<TPaths> {
   submitWorkflowEvent?: SubmitSyncWorkflowEvent<TPaths>;
 }
 
-export interface SyncMilestoneOptions {
-  detail?: string | null;
-  metadata?: Record<string, unknown>;
-}
+export const SyncMilestoneOptions = Schema.Struct({
+  detail: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SyncMilestoneOptions = typeof SyncMilestoneOptions.Type
 
 export type EmitSyncMilestone<TPaths> = (
   paths: TPaths,
@@ -125,6 +121,7 @@ export function createSyncTraceEmitter<TPaths extends { stateDir: string }>(
 ): EmitSyncMilestone<TPaths> {
   let missingHarnessLogged = false;
 
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async function emitSyncMilestone(paths, sync, milestone, options = {}) {
     const submit = deps.submitWorkflowEvent;
     if (!submit) return;

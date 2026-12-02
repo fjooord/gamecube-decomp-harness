@@ -17,23 +17,26 @@ import { openCalibrationKernel, seededParentIds, type CalibrationKernel } from "
 import { callRequestId, nodePromptHash } from "./request-ids.js";
 import { appendJsonl, DEFAULT_CALIBRATION_DIR, loadDataset } from "./store.js";
 import type { CalibrationItem, ExtractionRecord, NoteRecord } from "./types.js";
+import { Schema } from "effect"
 
 const EXTRACT_FUNCTION = "ExtractCheckpointKnowledge";
 /** The kernel's default call reasoning, passed explicitly so the requestId digest names it. */
 const EXTRACT_REASONING = "low";
 
-export interface ExtractSummary {
+export const ExtractSummary = Schema.Struct({
   /** Real items with an extraction after the run. */
-  extracted: number;
+  extracted: Schema.mutableKey(Schema.Number),
   /** Real items still without one. */
-  missing: number;
+  missing: Schema.mutableKey(Schema.Number),
   /** Model calls made (0 for replay). */
-  calls: number;
-  failed: number;
+  calls: Schema.mutableKey(Schema.Number),
+  failed: Schema.mutableKey(Schema.Number),
   /** Extraction records appended. */
-  written: number;
-}
+  written: Schema.mutableKey(Schema.Number)
+})
+export type ExtractSummary = typeof ExtractSummary.Type
 
+// TODO(port:S-STRUCT) Checkpoint stays a TypeScript type: it uses the imported type NoteRecord.
 interface Checkpoint {
   note: NoteRecord;
   items: CalibrationItem[];
@@ -47,6 +50,7 @@ function isCallError(error: unknown): error is Error & { runId: string; failure:
   );
 }
 
+// TODO(port:A-FN): fakeRespond: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function fakeRespond() {
   const testing = await import("@agent-kernel/kernel/model-nodes/testing");
   return (request: FakeCallRequest<NodeCalls>) => {
@@ -58,6 +62,7 @@ async function fakeRespond() {
   };
 }
 
+// TODO(port:A-FN): extractCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function extractCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ExtractSummary> {
   assertKnownFlags(args, ["--engine", "--dir", "--limit", "--db"]);
   const engine = engineFlag(args);

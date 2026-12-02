@@ -14,6 +14,7 @@ import { createInterface } from "node:readline";
 import { assertKnownFlags, stringFlag, type CalibrationArgs } from "./args.js";
 import { appendJsonl, DEFAULT_CALIBRATION_DIR, effectiveHumanLabels, justificationOf, loadDataset, type CalibrationDataset } from "./store.js";
 import type { CalibrationItem, HumanLabel, LabelRecord, ReviewLabel, SplitSide } from "./types.js";
+import { Schema } from "effect"
 
 export const HELDOUT_NEGATIVE_GROUPS_NEEDED = 29;
 export const HELDOUT_POSITIVE_GROUPS_NEEDED = 10;
@@ -26,12 +27,13 @@ export interface ReviewIO {
   nextKey(): Promise<string | null>;
 }
 
-export interface ReviewSummary {
+export const ReviewSummary = Schema.Struct({
   /** Item ids in the order they were shown. */
-  shown: string[];
-  labelled: number;
-  skipped: number;
-}
+  shown: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  labelled: Schema.mutableKey(Schema.Number),
+  skipped: Schema.mutableKey(Schema.Number)
+})
+export type ReviewSummary = typeof ReviewSummary.Type
 
 interface KeySource {
   nextKey(): Promise<string | null>;
@@ -96,6 +98,7 @@ function stdinKeys(): KeySource {
   return process.stdin.isTTY ? rawKeys(process.stdin) : lineKeys(process.stdin);
 }
 
+// TODO(port:S-STRUCT) ReviewState stays a TypeScript type: it uses the imported type CalibrationDataset.
 interface ReviewState {
   dataset: CalibrationDataset;
   labels: Map<string, HumanLabel>;
@@ -219,6 +222,7 @@ function describe(state: ReviewState, item: CalibrationItem): string[] {
   return lines;
 }
 
+// TODO(port:A-FN): reviewCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function reviewCommand(args: CalibrationArgs, io?: ReviewIO): Promise<ReviewSummary> {
   assertKnownFlags(args, ["--dir", "--reviewer"]);
   const reviewer = stringFlag(args, "--reviewer") ?? process.env.USER ?? "unknown";

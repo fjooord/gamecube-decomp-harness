@@ -41,6 +41,7 @@ import {
 } from "@server/infrastructure/kernel/nodes/node-kernel.js";
 
 import { assertLiveOptIn } from "./args.js";
+import { Schema } from "effect"
 
 /** Pi's classifier request, as the kernel's fake classifier receives it (the harness never imports Pi itself). */
 type ClassifierContext = Parameters<FakeScript>[0];
@@ -52,6 +53,7 @@ export interface FakeEngineScript {
   probability?: (context: ClassifierContext, questionId: string) => number;
 }
 
+// TODO(port:S-STRUCT) CalibrationKernelOptions stays a TypeScript type: it uses FakeEngineScript, which stays a TypeScript type.
 export interface CalibrationKernelOptions {
   engine: "live" | "fake";
   /** Kernel database file; default a fresh temp directory, removed on close for `fake`, kept for `live`. */
@@ -91,18 +93,20 @@ export interface CalibrationKernel {
   finish(outcome: ParentOutcome): Promise<void>;
 }
 
-export type ParentOutcome = "done" | "error";
+export const ParentOutcome = Schema.Literals(["done", "error"])
+export type ParentOutcome = typeof ParentOutcome.Type
 
 interface KernelDbHost {
   db: unknown;
   close(): Promise<void>;
 }
 
-export interface ParentIds {
-  containerId: string;
-  parentRunId: string;
-  parentSessionId: string;
-}
+export const ParentIds = Schema.Struct({
+  containerId: Schema.mutableKey(Schema.String),
+  parentRunId: Schema.mutableKey(Schema.String),
+  parentSessionId: Schema.mutableKey(Schema.String)
+})
+export type ParentIds = typeof ParentIds.Type
 
 function seededUuid(seed: string): string {
   const hex = createHash("sha256").update(seed).digest("hex");
@@ -123,6 +127,7 @@ export function seededParentIds(label: string, seed: string): ParentIds {
   };
 }
 
+// TODO(port:A-FN): seedParent: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function seedParent(db: unknown, label: string, fixed?: ParentIds): Promise<ParentIds & { reused: boolean }> {
   const [{ setupPiSessionAndRun }, { getAgentRun, updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus }] = await Promise.all([
     import("@agent-kernel/kernel/spawn-pipeline/session"),
@@ -163,6 +168,7 @@ async function seedParent(db: unknown, label: string, fixed?: ParentIds): Promis
   return { containerId, parentRunId, parentSessionId, reused: false };
 }
 
+// TODO(port:A-FN): finishParent: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The seeded parent run, its session and its container reach a terminal status together. */
 async function finishParent(db: unknown, ids: ParentIds, outcome: ParentOutcome): Promise<void> {
   const { updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus } = await import("@agent-kernel/db");
@@ -173,6 +179,7 @@ async function finishParent(db: unknown, ids: ParentIds, outcome: ParentOutcome)
   await updateContainerStatus(kernelDb, ids.containerId, outcome, { endedAt });
 }
 
+// TODO(port:A-FN): runDoctor: it returns `runTraceDoctor(db as Parameters<typeof runTra...`, which may be a Promise
 async function runDoctor(db: unknown): Promise<DoctorReport> {
   const { runTraceDoctor } = await import("@agent-kernel/kernel/doctor");
   return runTraceDoctor(db as Parameters<typeof runTraceDoctor>[0]);
@@ -188,6 +195,7 @@ function resolveDbPath(dbPath: string | undefined): { path: string; ownedDir: st
   return { path: join(dir, "kernel.db"), ownedDir: dir };
 }
 
+// TODO(port:A-FN): openFakeKernel: it uses `close` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function openFakeKernel(opts: CalibrationKernelOptions, dbPath: string): Promise<{ kernel: WorkerNodeKernel; host: KernelDbHost; classifier: FakeClassifier; dispose(): Promise<void> }> {
   const [{ createKernel }, testing] = await Promise.all([
     import("@agent-kernel/kernel"),
@@ -227,6 +235,7 @@ async function openFakeKernel(opts: CalibrationKernelOptions, dbPath: string): P
     decide: { models: registry },
     nodes: { piModels: testing.fakePiModels() },
   });
+  // TODO(port:A-CALLBACK): dispose: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return {
     kernel,
     host: { db: runtime.db, close: () => runtime.close() },
@@ -244,6 +253,7 @@ async function openFakeKernel(opts: CalibrationKernelOptions, dbPath: string): P
 
 const LIVE_DB_ENV = "ORCH_AGENT_KERNEL_DB_PATH";
 
+// TODO(port:A-FN): openCalibrationKernel: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function openCalibrationKernel(opts: CalibrationKernelOptions): Promise<CalibrationKernel> {
   // Before any database or client exists.
   if (opts.engine === "live") assertLiveOptIn("advisory-calibration");
@@ -254,11 +264,13 @@ export async function openCalibrationKernel(opts: CalibrationKernelOptions): Pro
     const { containerId, parentRunId, parentSessionId } = parent;
     let closed = false;
     let finished = false;
+    // TODO(port:A-CALLBACK): finish: it uses `host` where the rule cannot yield an Effect, and a runner must not run inside an Effect
     const finish = async (outcome: ParentOutcome) => {
       if (finished) return;
       finished = true;
       await finishParent(fake.host.db, parent, outcome);
     };
+    // TODO(port:A-CALLBACK): close: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     return {
       kernel: fake.kernel,
       engine: "fake",
@@ -303,11 +315,13 @@ export async function openCalibrationKernel(opts: CalibrationKernelOptions): Pro
     const { containerId, parentRunId, parentSessionId } = parent;
     let closed = false;
     let finished = false;
+    // TODO(port:A-CALLBACK): finish: convertible: no await or throw in try, no runner in reach, no returned Promise
     const finish = async (outcome: ParentOutcome) => {
       if (finished) return;
       finished = true;
       await finishParent(runtime.db, parent, outcome);
     };
+    // TODO(port:A-CALLBACK): close: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     return {
       kernel,
       engine: "live",

@@ -16,12 +16,14 @@ import {
   type PolicyMergeGitRunner,
   type PolicyMergeReports,
 } from "../running/epochs/policy-merge.js";
+import { Schema } from "effect"
 
-export interface SyncGitResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const SyncGitResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type SyncGitResult = typeof SyncGitResult.Type
 
 export type SyncGitRunner = (
   cwd: string,
@@ -29,35 +31,40 @@ export type SyncGitRunner = (
   options?: { check?: boolean; failureHint?: string },
 ) => Promise<SyncGitResult>;
 
-export interface SyncStagingPaths {
-  root: string;
-  harnessWorktree: string;
-}
+export const SyncStagingPaths = Schema.Struct({
+  root: Schema.mutableKey(Schema.String),
+  harnessWorktree: Schema.mutableKey(Schema.String)
+})
+export type SyncStagingPaths = typeof SyncStagingPaths.Type
 
-export interface SyncWorktreeInspection {
-  exists: boolean;
-  head: string | null;
-  path: string;
-  mergeInProgress: boolean;
-  status: string;
-  conflictingPaths: string[];
-}
+export const SyncWorktreeInspection = Schema.Struct({
+  exists: Schema.mutableKey(Schema.Boolean),
+  head: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  path: Schema.mutableKey(Schema.String),
+  mergeInProgress: Schema.mutableKey(Schema.Boolean),
+  status: Schema.mutableKey(Schema.String),
+  conflictingPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type SyncWorktreeInspection = typeof SyncWorktreeInspection.Type
 
-export interface RecursiveRepositoryState {
-  path: string;
-  head: string;
-  expected_head: string;
-  head_ref: string | null;
-  local_status: string;
-}
+export const RecursiveRepositoryState = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  head: Schema.mutableKey(Schema.String),
+  expected_head: Schema.mutableKey(Schema.String),
+  head_ref: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  local_status: Schema.mutableKey(Schema.String)
+})
+export type RecursiveRepositoryState = typeof RecursiveRepositoryState.Type
 
-export interface RecursiveWorktreeState {
-  schema_version: 1;
-  root_head: string;
-  recursive_status: string;
-  repositories: RecursiveRepositoryState[];
-}
+export const RecursiveWorktreeState = Schema.Struct({
+  schema_version: Schema.mutableKey(Schema.Literal(1)),
+  root_head: Schema.mutableKey(Schema.String),
+  recursive_status: Schema.mutableKey(Schema.String),
+  repositories: Schema.mutableKey(Schema.mutable(Schema.Array(RecursiveRepositoryState)))
+})
+export type RecursiveWorktreeState = typeof RecursiveWorktreeState.Type
 
+// TODO(port:S-STRUCT) SyncMergeResult stays a TypeScript type: it uses the imported type PolicyMergeFileLog.
 export interface SyncMergeResult {
   status: "clean" | "auto_resolved" | "needs_operator";
   head: string;
@@ -67,6 +74,7 @@ export interface SyncMergeResult {
   policyMergeFiles: PolicyMergeFileLog[];
 }
 
+// TODO(port:A-FN): defaultSyncGitRunner: its variable has a type annotation that types the parameters
 export const defaultSyncGitRunner: SyncGitRunner = async (cwd, args, options = {}) => {
   const result = await runCommand(cwd, ["git", ...args]);
   if (options.check !== false && result.exitCode !== 0) {
@@ -92,6 +100,7 @@ function isWithin(root: string, candidate: string): boolean {
   return child !== "" && !child.startsWith("..") && !child.startsWith("/");
 }
 
+// TODO(port:A-FN): checkedGit: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkedGit(
   runner: SyncGitRunner,
   cwd: string,
@@ -118,6 +127,7 @@ export function syncPrStagingWorktreePath(stateDir: string, syncId: string, bran
   return resolve(syncStagingPaths(stateDir, syncId).root, "pr_series", `${slug}-${suffix}`);
 }
 
+// TODO(port:A-FN): createDetachedSyncWorktree: it returns `inspectSyncWorktree({ worktreePath: input.wor...`, which may be a Promise
 export async function createDetachedSyncWorktree(input: {
   repoRoot: string;
   worktreePath: string;
@@ -142,6 +152,7 @@ export async function createDetachedSyncWorktree(input: {
   return inspectSyncWorktree({ worktreePath: input.worktreePath, runGit: runner });
 }
 
+// TODO(port:A-FN): gitPathExists: it returns `Boolean(path) && existsSync(resolve(worktreeP...`, which may be a Promise
 async function gitPathExists(runner: SyncGitRunner, worktreePath: string, name: string): Promise<boolean> {
   const result = await runner(worktreePath, ["rev-parse", "--git-path", name], { check: false });
   if (result.exitCode !== 0) return false;
@@ -149,6 +160,7 @@ async function gitPathExists(runner: SyncGitRunner, worktreePath: string, name: 
   return Boolean(path) && existsSync(resolve(worktreePath, path));
 }
 
+// TODO(port:A-FN): unmergedPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function unmergedPaths(runner: SyncGitRunner, worktreePath: string): Promise<string[]> {
   const result = await runner(worktreePath, ["diff", "--name-only", "--diff-filter=U"], { check: false });
   if (result.exitCode !== 0) {
@@ -172,6 +184,7 @@ function parseGitlinks(output: string): Array<{ path: string; head: string }> {
   return links.sort((left, right) => left.path.localeCompare(right.path));
 }
 
+// TODO(port:A-FN): captureRepositoryState: it uses `checkedGit` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function captureRepositoryState(input: {
   runner: SyncGitRunner;
   repositoryPath: string;
@@ -222,6 +235,7 @@ async function captureRepositoryState(input: {
   }
 }
 
+// TODO(port:A-FN): captureRecursiveWorktreeState: it uses `inspectSyncWorktree` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /** Captures root and initialized recursive submodules, including gitlink/checkout agreement. */
 export async function captureRecursiveWorktreeState(input: {
   worktreePath: string;
@@ -300,6 +314,7 @@ export function recursiveSubmodulePointers(state: RecursiveWorktreeState): Array
     }));
 }
 
+// TODO(port:A-FN): initializeSyncWorktreeSubmodules: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function initializeSyncWorktreeSubmodules(input: {
   worktreePath: string;
   runGit?: SyncGitRunner;
@@ -313,6 +328,7 @@ export async function initializeSyncWorktreeSubmodules(input: {
   );
 }
 
+// TODO(port:A-FN): inspectSyncWorktree: it uses `unmergedPaths` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function inspectSyncWorktree(input: {
   worktreePath: string;
   runGit?: SyncGitRunner;
@@ -355,6 +371,7 @@ function listedWorktreePaths(output: string): string[] {
     .filter(Boolean);
 }
 
+// TODO(port:A-FN): discardSyncStaging: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function discardSyncStaging(input: {
   repoRoot: string;
   stateDir: string;
@@ -383,6 +400,7 @@ export async function discardSyncStaging(input: {
   return { discarded, workspaceId: input.syncId };
 }
 
+// TODO(port:A-FN): abortAndRemoveSyncWorktree: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Aborts any in-progress merge and removes one staged worktree.
  *
  * Used when a staged PR-series workspace becomes moot (its series merged or
@@ -443,6 +461,7 @@ export function hasConflictMarkers(content: string): boolean {
   return /^(?:<<<<<<< |=======\s*$|>>>>>>> )/m.test(content);
 }
 
+// TODO(port:A-FN): tryResolveMechanicalConflicts: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function tryResolveMechanicalConflicts(
   runner: SyncGitRunner,
   worktreePath: string,
@@ -465,6 +484,7 @@ function policyGitRunner(runner: SyncGitRunner): PolicyMergeGitRunner {
   return (worktreePath, args) => runner(worktreePath, args, { check: false });
 }
 
+// TODO(port:A-FN): changedPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function changedPaths(
   runner: SyncGitRunner,
   worktreePath: string,
@@ -480,6 +500,7 @@ async function changedPaths(
   return [...new Set(changed.stdout.split("\0").filter(Boolean))].sort();
 }
 
+// TODO(port:A-FN): syncHead: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function syncHead(runner: SyncGitRunner, worktreePath: string): Promise<string> {
   return (await checkedGit(
     runner,
@@ -496,6 +517,7 @@ const DEFAULT_POLICY_INPUTS: PolicyMergeReports = {
   upstreamReportFallbackReason: "operator sync policy reports unavailable",
 };
 
+// TODO(port:A-FN): mergeSyncWorktree: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function mergeSyncWorktree(input: {
   worktreePath: string;
   newBase: string;
@@ -607,6 +629,7 @@ export async function mergeSyncWorktree(input: {
   }
 }
 
+// TODO(port:A-FN): continueSyncMergeAfterOperator: it uses `inspectSyncWorktree` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function continueSyncMergeAfterOperator(input: {
   worktreePath: string;
   expectedConflictPaths: string[];

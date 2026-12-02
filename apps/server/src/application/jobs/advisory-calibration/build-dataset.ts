@@ -22,6 +22,7 @@ import { assertNoShortSecrets, createSanitizer, sanitizeDeep, sanitizeNoteText, 
 import { assertOutputOutsideSource, openSourceRoot, type SourceRoot } from "./source-root.js";
 import { calibrationPaths, DEFAULT_CALIBRATION_DIR, readJsonl, sha256Hex, writeJson, writeJsonl } from "./store.js";
 import type { CalibrationFinding, CalibrationItem, CodeFacts, NoteRecord } from "./types.js";
+import { Schema } from "effect"
 
 const SUMMARY_FILE = /^attempt-(\d+)\.runner_validation\.summary\.json$/;
 /** Raw patches name both sides by absolute path: `<…>/runner_validation/pre_worker_source/<file>` and `<…>/attempt-N.qa_current/<file>`. */
@@ -29,44 +30,48 @@ const RAW_ANCHOR = /^(?:.*\/)?runner_validation\/(?:pre_worker_source|attempt-\d
 const FILE_HEADER = /^(---|\+\+\+) (a|b)\/(.*?)\s*$/;
 const GIT_HEADER = /^diff --git a\/(.+?) b\/(.+?)\s*$/;
 
-export interface CheckpointRow {
-  id: string;
-  run_id: string;
-  worker_state_id: string;
-  attempt_index: number;
-  old_score: number | null;
-  new_score: number | null;
-  exact_match: number;
-  artifact_path: string | null;
-  metadata_json: string;
-}
+export const CheckpointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  attempt_index: Schema.mutableKey(Schema.Number),
+  old_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  new_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exact_match: Schema.mutableKey(Schema.Number),
+  artifact_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata_json: Schema.mutableKey(Schema.String)
+})
+export type CheckpointRow = typeof CheckpointRow.Type
 
-export interface HistoryDatasetStats {
-  summaries_scanned: number;
-  summaries_with_advisories: number;
+export const HistoryDatasetStats = Schema.Struct({
+  summaries_scanned: Schema.mutableKey(Schema.Number),
+  summaries_with_advisories: Schema.mutableKey(Schema.Number),
   /** Summaries that mention llm_review but are not valid JSON. */
-  summaries_unparseable: number;
-  findings: number;
-  unreadable_lines: number;
-  items: number;
-  checkpoints_matched: number;
-  checkpoints_unmatched: number;
-  notes: number;
-}
+  summaries_unparseable: Schema.mutableKey(Schema.Number),
+  findings: Schema.mutableKey(Schema.Number),
+  unreadable_lines: Schema.mutableKey(Schema.Number),
+  items: Schema.mutableKey(Schema.Number),
+  checkpoints_matched: Schema.mutableKey(Schema.Number),
+  checkpoints_unmatched: Schema.mutableKey(Schema.Number),
+  notes: Schema.mutableKey(Schema.Number)
+})
+export type HistoryDatasetStats = typeof HistoryDatasetStats.Type
 
+// TODO(port:S-STRUCT) HistoryDataset stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface HistoryDataset {
   items: CalibrationItem[];
   notes: NoteRecord[];
   stats: HistoryDatasetStats;
 }
 
-export interface CalibrationManifest {
-  schema: "advisory_calibration_manifest_v1";
-  game: string;
-  source_root: "<source-root>";
-  built_at: string;
-  counts: HistoryDatasetStats;
-}
+export const CalibrationManifest = Schema.Struct({
+  schema: Schema.mutableKey(Schema.Literal("advisory_calibration_manifest_v1")),
+  game: Schema.mutableKey(Schema.String),
+  source_root: Schema.mutableKey(Schema.Literal("<source-root>")),
+  built_at: Schema.mutableKey(Schema.String),
+  counts: Schema.mutableKey(HistoryDatasetStats)
+})
+export type CalibrationManifest = typeof CalibrationManifest.Type
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -206,13 +211,14 @@ export function codeFactsOfRow(row: Pick<CheckpointRow, "exact_match" | "old_sco
   return { exact: row.exact_match === 1, old_score: finiteOrNull(row.old_score), new_score: finiteOrNull(row.new_score) };
 }
 
-interface SummaryFile {
-  runId: string;
-  workerStateId: string;
-  attempt: number;
-  dir: string;
-  path: string;
-}
+const SummaryFile = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  attempt: Schema.mutableKey(Schema.Number),
+  dir: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.String)
+})
+type SummaryFile = typeof SummaryFile.Type
 
 function directories(path: string): string[] {
   try {
@@ -396,6 +402,7 @@ export function referencedNoteKeys(candidates: readonly CalibrationItem[], synth
   return keys;
 }
 
+// TODO(port:S-STRUCT) BuildDatasetResult stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface BuildDatasetResult {
   dir: string;
   manifest: CalibrationManifest;
@@ -403,6 +410,7 @@ export interface BuildDatasetResult {
   notes: NoteRecord[];
 }
 
+// TODO(port:A-FN): buildDatasetCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function buildDatasetCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<BuildDatasetResult> {
   assertKnownFlags(args, ["--source-root", "--game", "--dir"]);
   const source = openSourceRoot(requiredFlag(args, "--source-root"), stringFlag(args, "--game") ?? "melee");

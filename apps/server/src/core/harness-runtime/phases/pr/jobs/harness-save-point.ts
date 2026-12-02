@@ -8,18 +8,22 @@ import { withholdUnverifiedMeasures } from "@server/core/harness-runtime/phases/
 import { gameSteeringGate } from "@server/core/tools/steering-gate.js";
 import { steeringCompletionIndex } from "../checkpoint/completion-index.js";
 import { addSavePoint, type SavePointTrigger } from "../state";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) HarnessSavePointInput stays a TypeScript type: it uses the imported type SavePointTrigger.
 export interface HarnessSavePointInput {
   gameId: string; commandId: string; triggerKind: SavePointTrigger; label: string | null;
   reportPath: string; reportChangesPath: string; baseRef: string;
 }
 /** Outside the replay identity: the game's current configuration, not part of the command. */
-export interface HarnessSavePointOptions {
+export const HarnessSavePointOptions = Schema.Struct({
   /** The game's `matching.steeringGate`; omitted, the game's current configuration (`off` when unresolvable). */
-  steeringGate?: string | null;
-}
+  steeringGate: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type HarnessSavePointOptions = typeof HarnessSavePointOptions.Type
 function hash(text: string | Buffer): string { return createHash("sha256").update(text).digest("hex"); }
 function identity(input: Pick<HarnessSavePointInput, "gameId" | "commandId">): string { return `save-point-${hash(`${input.gameId}:${input.commandId}`)}`; }
+// TODO(port:A-FN): git: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function git(root: string, args: string[]): Promise<string> {
   const proc = Bun.spawn(["git", "-C", root, ...args], { stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -41,6 +45,7 @@ export function recordHarnessSavePointFailure(store: StateStore, input: { gameId
     return true;
   });
 }
+// TODO(port:A-FN): captureHarnessSavePoint: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Capture existing evidence only. Never builds, stages, commits, or changes accepted source. */
 export async function captureHarnessSavePoint(store: StateStore, input: HarnessSavePointInput, options: HarnessSavePointOptions = {}) {
   const state = getHarnessState(store.db, input.gameId);

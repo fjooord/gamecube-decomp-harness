@@ -6,6 +6,7 @@ import { CALIBRATION_ENGINES, type CalibrationEngine } from "./types.js";
 /** Flags that never take a value. */
 const SWITCHES = new Set(["--dry-run", "--write", "--all"]);
 
+// TODO(port:S-STRUCT) CalibrationArgs stays a TypeScript type: it uses the generic type `Map<string, string | true>`.
 export interface CalibrationArgs {
   command: string;
   flags: Map<string, string | true>;

@@ -32,21 +32,26 @@ import {
   verificationJudgements,
   type VerificationJudgement,
 } from "@server/core/harness-runtime/phases/running/epochs/certified-regression.js";
+import { Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
-export interface CliResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const CliResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type CliResult = typeof CliResult.Type
 
-export interface CodeIssuesResult {
-  status: "clean" | "issues" | "unavailable";
-  output: string;
-  files: string[];
-}
+export const CodeIssuesResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["clean", "issues", "unavailable"])),
+  output: Schema.mutableKey(Schema.String),
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type CodeIssuesResult = typeof CodeIssuesResult.Type
 
+// TODO(port:S-STRUCT) PrWorktreeGameContext stays a TypeScript type: it uses the imported type ToolPlatform.
 export interface PrWorktreeGameContext {
   handoffDir?: string;
   game: { baseRef?: string; kind?: string; gameId?: string; steeringGate?: string | null; matching?: { steeringGate?: string | null } } | null;
@@ -55,8 +60,10 @@ export interface PrWorktreeGameContext {
   toolPlatform?: ToolPlatform;
 }
 
-type WorkflowStatus = "started" | "completed" | "failed" | "skipped";
+const WorkflowStatus = Schema.Literals(["started", "completed", "failed", "skipped"])
+type WorkflowStatus = typeof WorkflowStatus.Type
 
+// TODO(port:S-STRUCT) WorkflowEventInput stays a TypeScript type: it uses the imported type GameEventTraceLinkage.
 interface WorkflowEventInput extends GameEventTraceLinkage {
   kind: "baseline";
   operation: string;
@@ -65,14 +72,16 @@ interface WorkflowEventInput extends GameEventTraceLinkage {
   metadata?: Record<string, unknown>;
 }
 
+// TODO(port:S-STRUCT) PrProductionWorkflowLinkage stays a TypeScript type: it uses the imported type GameEventTraceLinkage.
 export interface PrProductionWorkflowLinkage extends GameEventTraceLinkage {
   workflowId: string;
 }
 
-interface RunGitOptions {
-  check?: boolean;
-  failureHint?: string;
-}
+const RunGitOptions = Schema.Struct({
+  check: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  failureHint: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type RunGitOptions = typeof RunGitOptions.Type
 
 export interface PrWorktreeServiceDeps<Context extends PrWorktreeGameContext> {
   branchExists: (repoRoot: string, branch: string) => boolean;
@@ -298,6 +307,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     updatePrRecord,
   } = deps;
 
+  // TODO(port:A-CALLBACK): steeringReview: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /**
    * Match credit for a verification report, plus every shipped file that
    * carries a held function's edit. Without an active steering gate (Melee)
@@ -322,6 +332,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     let certifiedRepairs: Map<string, VerificationJudgement>;
     try {
       // Labels only (the rows stay blockers): landings proven to be in the shipped source ref.
+      // TODO(port:A-CALLBACK): isAncestor: convertible: no await or throw in try, no runner in reach, no returned Promise
       certifiedRepairs = await verificationJudgements({
         store: { db } as unknown as StateStore,
         gameId: game.gameId,
@@ -330,6 +341,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
         isAncestor: async (ancestor, descendant) => !ancestor.startsWith("-") && !descendant.startsWith("-")
           && (await runGit(paths.repoRoot, ["merge-base", "--is-ancestor", ancestor, descendant], { check: false })).exitCode === 0,
       });
+      // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
       holds = await branchSteeringHolds(
         { db, orm: createOrchestratorStateOrm(db), path, stateDir: paths.stateDir },
         { gameId: game.gameId, steeringGate },
@@ -364,6 +376,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     };
   }
 
+  // TODO(port:A-CALLBACK): rebuildProductionBaselineWithTrace: convertible: no await or throw in try, no runner in reach, no returned Promise
   async function rebuildProductionBaselineWithTrace(
     paths: Context,
     revalidateLease?: DispatchLeaseRevalidator,
@@ -436,6 +449,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     return status as unknown as JsonObject;
   }
 
+  // TODO(port:A-CALLBACK): rebuildProductionBaseline: it returns `rebuildProductionBaselineWithTrace(paths, rev...`, which may be a Promise
   async function rebuildProductionBaseline(
     paths: Context,
     revalidateLease?: DispatchLeaseRevalidator,
@@ -447,6 +461,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     return rebuildProductionBaselineWithTrace(paths, revalidateLease, traceLinkage);
   }
 
+  // TODO(port:A-CALLBACK): ensureOpenPrBaseline: it returns `rebuildProductionBaselineWithTrace(paths, rev...`, which may be a Promise
   async function ensureOpenPrBaseline(
     paths: Context,
     revalidateLease?: DispatchLeaseRevalidator,
@@ -472,6 +487,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     return rebuildProductionBaselineWithTrace(paths, revalidateLease, traceLinkage);
   }
 
+  // TODO(port:A-CALLBACK): verifyShipSet: it returns `writeStatus({ status: "nothing_to_ship", base...`, which may be a Promise
   async function verifyShipSet(
     paths: Context,
     baseline: JsonObject,
@@ -620,6 +636,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     return match ? match[1] : "";
   }
 
+  // TODO(port:A-CALLBACK): checkCodeIssues: it returns `deps.codeIssuesChecker(worktreeDir)`, which may be a Promise
   async function checkCodeIssues(worktreeDir: string): Promise<CodeIssuesResult> {
     if (deps.codeIssuesChecker) return deps.codeIssuesChecker(worktreeDir);
     if (remoteBuildsEnabled()) {
@@ -661,6 +678,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     return { status: "issues", output, files };
   }
 
+  // TODO(port:A-CALLBACK): verifyPrSliceInBaseline: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function verifyPrSliceInBaseline(params: { paths: Context; sourceRef?: string; baseSha: string; baselineWorktree: string; files: string[]; supportFiles?: string[]; patchPath: string; revalidateLease?: DispatchLeaseRevalidator }): Promise<{ issues: CodeIssuesResult; report: RegressionReport; validation: JsonObject }> {
     const allFiles = manifestFiles(params.files, params.supportFiles);
     const includeArgs = allFiles.map((file) => `--include=${file}`);
@@ -747,6 +765,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     return entries.sort();
   }
 
+  // TODO(port:A-CALLBACK): sliceValidationSummary: it uses `steeringReview` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   /** `files` is the slice's shipped manifest; a held function's edit in any of them rejects the slice. */
   async function sliceValidationSummary(report: RegressionReport, issues: CodeIssuesResult, paths: Context, sourceRef = "", files: string[] = []): Promise<JsonObject> {
     const { credit, heldFiles, certifiedRepairs } = await steeringReview(paths, report, sourceRef, files);
@@ -795,6 +814,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     );
   }
 
+  // TODO(port:A-CALLBACK): readyLocalPrSource: convertible: no await or throw in try, no runner in reach, no returned Promise
   async function readyLocalPrSource(params: { baseSha: string; branch: string; files: string[]; supportFiles?: string[]; record: JsonObject; repoRoot: string; stateDir: string }): Promise<JsonObject | null> {
     const local = asObject(params.record.local);
     const worktreePath = stringValue(local.worktreePath);
@@ -868,6 +888,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     };
   }
 
+  // TODO(port:A-CALLBACK): prepareLocalPrWorkspace: convertible: no await or throw in try, no runner in reach, no returned Promise
   async function prepareLocalPrWorkspace(params: {
     baseSha: string;
     branch: string;
@@ -939,6 +960,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     };
   }
 
+  // TODO(port:A-CALLBACK): publishPatchToFork: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function publishPatchToFork(params: { baseSha: string; branch: string; files: string[]; supportFiles?: string[]; patchPath: string; repoRoot: string; revalidateLease?: DispatchLeaseRevalidator; title: string }): Promise<void> {
     const allFiles = manifestFiles(params.files, params.supportFiles);
     const includeArgs = allFiles.map((file) => `--include=${file}`);
@@ -964,6 +986,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     }
   }
 
+  // TODO(port:A-CALLBACK): verifySupportMergeOrder: convertible: no await or throw in try, no runner in reach, no returned Promise
   async function verifySupportMergeOrder(params: {
     repoRoot: string;
     branch: string;

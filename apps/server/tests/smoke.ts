@@ -50,20 +50,25 @@ import { scoreOrPercent, scorePairLooksPercent } from "../../frontend/src/lib/fo
 import { loadTrustedReport } from "../src/core/validation/report/trusted-report.js";
 import { fetchServer } from "../src/server.js";
 import type { TargetCandidate } from "@server/core/shared/types";
+import { Schema } from "effect"
 
+// TODO(port:S-ALIAS) SqlBinding stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
 type SqlBinding = string | number | bigint | boolean | null | Uint8Array;
 
-interface CommandResult {
-  command: string[];
-  stdout: string;
-  stderr: string;
-}
+const CommandResult = Schema.Struct({
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+type CommandResult = typeof CommandResult.Type
 
-interface AssertionRecord {
-  name: string;
-  passed: boolean;
-}
+const AssertionRecord = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  passed: Schema.mutableKey(Schema.Boolean)
+})
+type AssertionRecord = typeof AssertionRecord.Type
 
+// TODO(port:S-STRUCT) SmokeWorkerResult stays a TypeScript type: it intersects `WorkerCycleResult`, which is not a struct of this file.
 type SmokeWorkerResult = WorkerCycleResult & Required<
   Pick<WorkerCycleResult, "workerOutput" | "workerSystemPrompt" | "workerUserPrompt">
 >;
@@ -87,6 +92,7 @@ function recordWorkerCheckpoint(store: StateStore, input: Omit<Parameters<typeof
   return recordWorkerCheckpointRaw(store, { ...input, authority: { host: "server-smoke" } });
 }
 
+// TODO(port:A-FN): runDryWorkerTask: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runDryWorkerTask(params: {
   commonFlags: string[];
   dispatchLeaseId: string;
@@ -197,6 +203,7 @@ async function runDryWorkerTask(params: {
   return result as SmokeWorkerResult;
 }
 
+// TODO(port:A-FN): runLoopWithFakeWorkerTasks: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runLoopWithFakeWorkerTasks(params: {
   args: Map<string, string | true>;
   globals: ReturnType<typeof parse>["globals"];
@@ -208,6 +215,7 @@ async function runLoopWithFakeWorkerTasks(params: {
   const originalCancel = LocalProcessExecutor.prototype.cancel;
   const tasks = new Map<string, { outcome: Promise<TaskOutcome>; state: TaskStatus["state"] }>();
 
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   LocalProcessExecutor.prototype.submit = async (task): Promise<TaskHandle> => {
     const handleId = crypto.randomUUID();
     const startedAt = new Date().toISOString();
@@ -223,6 +231,7 @@ async function runLoopWithFakeWorkerTasks(params: {
       }),
       state: "running",
     };
+    // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     record.outcome = (async (): Promise<TaskOutcome> => {
       try {
         const parsed = parse(task.command.slice(2));
@@ -255,11 +264,13 @@ async function runLoopWithFakeWorkerTasks(params: {
     tasks.set(handleId, record);
     return { executorId: "server-smoke", handleId, startedAt };
   };
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   LocalProcessExecutor.prototype.poll = async (handle): Promise<TaskStatus> => {
     const record = tasks.get(handle.handleId);
     if (!record) throw new Error(`Unknown server smoke task: ${handle.handleId}`);
     return { state: record.state };
   };
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   LocalProcessExecutor.prototype.collect = async (handle): Promise<TaskOutcome> => {
     const record = tasks.get(handle.handleId);
     if (!record) throw new Error(`Unknown server smoke task: ${handle.handleId}`);
@@ -269,6 +280,7 @@ async function runLoopWithFakeWorkerTasks(params: {
       tasks.delete(handle.handleId);
     }
   };
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   LocalProcessExecutor.prototype.cancel = async (handle): Promise<void> => {
     const record = tasks.get(handle.handleId);
     if (!record) return;
@@ -304,6 +316,7 @@ function assertSmoke(name: string, condition: unknown): void {
   if (!passed) throw new Error(`Smoke assertion failed: ${name}`);
 }
 
+// TODO(port:A-FN): runCli: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runCli(args: string[]): Promise<CommandResult> {
   const command = ["bun", "apps/server/src/job-runner.ts", ...args];
   const proc = Bun.spawn(command, {
@@ -430,6 +443,7 @@ function createLegacyAgentStateDb(path: string): void {
   }
 }
 
+// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function main(): Promise<void> {
   const parsedDefaultState = parse(["--repo-root", fixtureRoot, "status"]);
   assertSmoke("server job default state dir follows command cwd", parsedDefaultState.globals.stateDir === resolve(process.cwd(), ".decomp-orchestrator-state"));
@@ -1005,6 +1019,7 @@ async function main(): Promise<void> {
   );
   const checkpointSeedStore = openState(stateDir);
   try {
+    // TODO(port:A-CALLBACK): seedWorkerCheckpoint: convertible: no await or throw in try, no runner in reach, no returned Promise
     const seedWorkerCheckpoint = async (params: {
       key: string;
       unit: string;
@@ -1396,6 +1411,7 @@ async function main(): Promise<void> {
       "72",
     ]),
   );
+  // TODO(port:A-CALLBACK): callback: it returns `runLoopWithFakeWorkerTasks({ args: parsed.arg...`, which may be a Promise
   const triggerRun = await (async () => {
     const store = openState(triggerStateDir);
     let leaseId = "";

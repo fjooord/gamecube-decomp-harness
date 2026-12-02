@@ -14,23 +14,25 @@ import type {
   ProposalRecord,
   SplitFile,
 } from "./types.js";
+import { Schema } from "effect"
 
 /** Committed dataset location, relative to the harness repo root (same convention as `analysis/worker-audit-2026-09-01/`). */
 export const DEFAULT_CALIBRATION_DIR = "analysis/advisory-adjudication";
 
-export interface CalibrationPaths {
-  dir: string;
-  manifest: string;
-  candidates: string;
-  synthetic: string;
-  notes: string;
-  extractions: string;
-  proposals: string;
-  labels: string;
-  split: string;
-  runs: string;
-  reports: string;
-}
+export const CalibrationPaths = Schema.Struct({
+  dir: Schema.mutableKey(Schema.String),
+  manifest: Schema.mutableKey(Schema.String),
+  candidates: Schema.mutableKey(Schema.String),
+  synthetic: Schema.mutableKey(Schema.String),
+  notes: Schema.mutableKey(Schema.String),
+  extractions: Schema.mutableKey(Schema.String),
+  proposals: Schema.mutableKey(Schema.String),
+  labels: Schema.mutableKey(Schema.String),
+  split: Schema.mutableKey(Schema.String),
+  runs: Schema.mutableKey(Schema.String),
+  reports: Schema.mutableKey(Schema.String)
+})
+export type CalibrationPaths = typeof CalibrationPaths.Type
 
 export function calibrationPaths(dir: string): CalibrationPaths {
   return {
@@ -113,6 +115,7 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
+// TODO(port:S-STRUCT) CalibrationDataset stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface CalibrationDataset {
   paths: CalibrationPaths;
   /** Real items (`candidates.jsonl`) then synthetic items (`synthetic.jsonl`). */

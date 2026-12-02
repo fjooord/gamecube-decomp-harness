@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { Database } from "bun:sqlite";
 
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
+import { Schema } from "effect"
 
 const USAGE = "Usage: advisory-shadow-report [--run <id>] [--since <iso>] [--thresholds <file>]";
 /** `p` histogram bin width. */
@@ -14,108 +15,116 @@ const BIN_COUNT = Math.round(1 / SHADOW_REPORT_BIN_WIDTH);
 /** The reason `runPostReturnCheck` records when no post-return command is configured (worker-cycle.ts). */
 const POST_RETURN_NOT_CONFIGURED = "no --post-return-check-command configured";
 
-export interface ShadowReportFilters {
-  runId?: string;
+export const ShadowReportFilters = Schema.Struct({
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** ISO timestamp; checkpoints validated at or after it. */
-  since?: string;
-}
+  since: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ShadowReportFilters = typeof ShadowReportFilters.Type
 
 /**
  * An alternative threshold pair. With `model` it applies only to decisions
  * that model served; without it, to any decision whose served model is known.
  */
-export interface ShadowReportThresholds {
-  label: string;
-  passAt: number;
-  failAt: number;
-  model?: string;
-}
+export const ShadowReportThresholds = Schema.Struct({
+  label: Schema.mutableKey(Schema.String),
+  passAt: Schema.mutableKey(Schema.Number),
+  failAt: Schema.mutableKey(Schema.Number),
+  model: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ShadowReportThresholds = typeof ShadowReportThresholds.Type
 
-export interface ShadowWouldAccept {
-  label: string;
+export const ShadowWouldAccept = Schema.Struct({
+  label: Schema.mutableKey(Schema.String),
   /** "recorded": each adjudication's own thresholds (the configuration the lane ran with). */
-  source: "recorded" | "alternative";
-  passAt: number | null;
-  failAt: number | null;
+  source: Schema.mutableKey(Schema.Literals(["recorded", "alternative"])),
+  passAt: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  failAt: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** The served model the thresholds belong to; for "recorded", each adjudication's requested model. */
-  model: string | null;
+  model: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Adjudications with thresholds to evaluate. */
-  evaluated: number;
-  count: number;
-  rate: number | null;
+  evaluated: Schema.mutableKey(Schema.Number),
+  count: Schema.mutableKey(Schema.Number),
+  rate: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** Would-accepts whose post-return check never ran (a configured check could still reject them). */
-  unknown_post_return_check_not_run: number;
+  unknown_post_return_check_not_run: Schema.mutableKey(Schema.Number),
   /** Not counted: a threshold-bound decision has no served-model provenance. */
-  unknown_served_model: number;
+  unknown_served_model: Schema.mutableKey(Schema.Number),
   /** Not counted: a decision was served by a model these thresholds were not calibrated for. */
-  served_model_mismatch: number;
-}
+  served_model_mismatch: Schema.mutableKey(Schema.Number)
+})
+export type ShadowWouldAccept = typeof ShadowWouldAccept.Type
 
-export interface AdvisoryShadowReport {
-  schema: "advisory_shadow_report_v1";
-  filters: { run: string | null; since: string | null };
-  eligible: number;
-  adjudicated: number;
-  pending: number;
+export const AdvisoryShadowReport = Schema.Struct({
+  schema: Schema.mutableKey(Schema.Literal("advisory_shadow_report_v1")),
+  filters: Schema.mutableKey(Schema.Struct({ run: Schema.mutableKey(Schema.NullOr(Schema.String)), since: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
+  eligible: Schema.mutableKey(Schema.Number),
+  adjudicated: Schema.mutableKey(Schema.Number),
+  pending: Schema.mutableKey(Schema.Number),
   /**
    * Attempts whose run requested enforce but ran shadow (the thresholds are
    * not enforcement-qualified), by `downgraded_reason`, eligible or not.
    * Absent when there are none.
    */
-  enforce_downgraded?: { total: number; by_reason: Record<string, number> };
-  extraction: Record<"ok" | "error" | "skipped" | "unknown", number>;
-  verdicts: Record<"pass" | "fail" | "abstain" | "error" | "unknown", number>;
-  decisions: {
-    /** Warning advisories that reached a decision node. */
-    count: number;
-    abstain: number;
-    abstain_rate: number | null;
-    /** Abstained decisions by `abstain_reason`. */
-    abstain_reasons: Record<string, number>;
-    engine_error: number;
-    engine_error_rate: number | null;
-    /** Decisions by served model ("unknown" without provenance). */
-    served_models: Record<string, number>;
-    histogram: Array<{ from: number; to: number; count: number }>;
-  };
+  enforce_downgraded: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ total: Schema.mutableKey(Schema.Number), by_reason: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))) }))),
+  extraction: Schema.mutableKey(Schema.Record(Schema.Literals(["ok", "error", "skipped", "unknown"]), Schema.mutableKey(Schema.Number))),
+  verdicts: Schema.mutableKey(Schema.Record(Schema.Literals(["pass", "fail", "abstain", "error", "unknown"]), Schema.mutableKey(Schema.Number))),
+  decisions: Schema.mutableKey(Schema.Struct({
+  /** Warning advisories that reached a decision node. */
+  count: Schema.mutableKey(Schema.Number),
+  abstain: Schema.mutableKey(Schema.Number),
+  abstain_rate: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  /** Abstained decisions by `abstain_reason`. */
+  abstain_reasons: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  engine_error: Schema.mutableKey(Schema.Number),
+  engine_error_rate: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  /** Decisions by served model ("unknown" without provenance). */
+  served_models: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  histogram: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ from: Schema.mutableKey(Schema.Number), to: Schema.mutableKey(Schema.Number), count: Schema.mutableKey(Schema.Number) }))))
+})),
   /** Distinct thresholds recorded on the adjudications. */
-  recorded_thresholds: Array<{ passAt: number; failAt: number; qualification: string | null; count: number }>;
-  would_accept: ShadowWouldAccept[];
-}
+  recorded_thresholds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ passAt: Schema.mutableKey(Schema.Number), failAt: Schema.mutableKey(Schema.Number), qualification: Schema.mutableKey(Schema.NullOr(Schema.String)), count: Schema.mutableKey(Schema.Number) })))),
+  would_accept: Schema.mutableKey(Schema.mutable(Schema.Array(ShadowWouldAccept)))
+})
+export type AdvisoryShadowReport = typeof AdvisoryShadowReport.Type
 
-interface ShadowCheckpointRow {
-  id: string;
-  post_return_check: string | null;
-  post_return_meta: string | null;
-  adjudication: string | null;
-}
+const ShadowCheckpointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  post_return_check: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  post_return_meta: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  adjudication: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type ShadowCheckpointRow = typeof ShadowCheckpointRow.Type
 
-interface AdvisoryView {
-  severity: string | null;
-  result: string | null;
-  probability: number | null;
-  abstainReason: string | null;
+const AdvisoryView = Schema.Struct({
+  severity: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  result: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  probability: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  abstainReason: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** The model that answered the decision; null without provenance. */
-  servedModel: string | null;
+  servedModel: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** The decision node ran (an answer, an abstain, or an engine error). */
-  decided: boolean;
+  decided: Schema.mutableKey(Schema.Boolean),
   /** The outcome came from comparing `probability` with the thresholds, so other thresholds can change it. */
-  thresholdBound: boolean;
-  readableLine: boolean;
-}
+  thresholdBound: Schema.mutableKey(Schema.Boolean),
+  readableLine: Schema.mutableKey(Schema.Boolean)
+})
+type AdvisoryView = typeof AdvisoryView.Type
 
-interface AdjudicationView {
-  verdict: string | null;
-  extraction: string | null;
-  modelRequested: string | null;
-  thresholds: { passAt: number; failAt: number; qualification: string | null } | null;
-  advisories: AdvisoryView[];
-}
+const AdjudicationView = Schema.Struct({
+  verdict: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  extraction: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  modelRequested: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  thresholds: Schema.mutableKey(Schema.NullOr(Schema.Struct({ passAt: Schema.mutableKey(Schema.Number), failAt: Schema.mutableKey(Schema.Number), qualification: Schema.mutableKey(Schema.NullOr(Schema.String)) }))),
+  advisories: Schema.mutableKey(Schema.mutable(Schema.Array(AdvisoryView)))
+})
+type AdjudicationView = typeof AdjudicationView.Type
 
-interface CheckpointView {
-  postReturnNotRun: boolean;
-  adjudication: AdjudicationView | null;
-}
+const CheckpointView = Schema.Struct({
+  postReturnNotRun: Schema.mutableKey(Schema.Boolean),
+  adjudication: Schema.mutableKey(Schema.NullOr(AdjudicationView))
+})
+type CheckpointView = typeof CheckpointView.Type
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -187,7 +196,8 @@ function checkpointView(row: ShadowCheckpointRow): CheckpointView {
   };
 }
 
-type ThresholdOutcome = "accept" | "reject" | "unknown-served-model" | "served-model-mismatch";
+const ThresholdOutcome = Schema.Literals(["accept", "reject", "unknown-served-model", "served-model-mismatch"])
+type ThresholdOutcome = typeof ThresholdOutcome.Type
 
 /**
  * Enforce accepts a checkpoint only when extraction succeeded and every
@@ -407,6 +417,7 @@ function optionalString(args: Map<string, string | true>, name: string): string 
   return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
+// TODO(port:A-FN): advisoryShadowReport: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function advisoryShadowReport(
   globals: GlobalArgs,
   args: Map<string, string | true>,

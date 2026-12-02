@@ -21,6 +21,7 @@ import { fakeExtractCheckpointKnowledge } from "./fake-extractor.js";
 import { assertNoShortSecrets, createSanitizer, sanitizeDeep, sanitizeNoteText, type Sanitize } from "./sanitize.js";
 import { assertOutputOutsideSource, openSourceRoot, type SourceRoot } from "./source-root.js";
 import { sha256Hex } from "./store.js";
+import { Schema } from "effect"
 
 export const REPLAY_FIXTURE_FILES = [
   "findings.json",
@@ -34,33 +35,35 @@ export const MAX_FIXTURE_FILE_BYTES = 64 * 1024;
 /** The probability `--engine replay` answers when `--probability` is not given. */
 export const DEFAULT_FIXTURE_PROBABILITY = 0.9;
 
-export interface ReplayFixtureManifest {
-  schema: "advisory_replay_fixture_v1";
-  source: { game: string; run_id: string; worker_state_id: string; attempt: number; checkpoint_id: string; target_key: string | null };
+export const ReplayFixtureManifest = Schema.Struct({
+  schema: Schema.mutableKey(Schema.Literal("advisory_replay_fixture_v1")),
+  source: Schema.mutableKey(Schema.Struct({ game: Schema.mutableKey(Schema.String), run_id: Schema.mutableKey(Schema.String), worker_state_id: Schema.mutableKey(Schema.String), attempt: Schema.mutableKey(Schema.Number), checkpoint_id: Schema.mutableKey(Schema.String), target_key: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
   /** sha256 of each fixture file as written. */
-  files: Record<string, string>;
+  files: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
   /** sha256 of each source as read, before sanitizing (paths sanitized). */
-  sources: Record<string, { path: string; sha256: string }>;
-  trimmed: string[];
-  command: string;
-  frozen_at: string;
-  notes: string[];
-}
+  sources: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Struct({ path: Schema.mutableKey(Schema.String), sha256: Schema.mutableKey(Schema.String) })))),
+  trimmed: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  command: Schema.mutableKey(Schema.String),
+  frozen_at: Schema.mutableKey(Schema.String),
+  notes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type ReplayFixtureManifest = typeof ReplayFixtureManifest.Type
 
 /** Advisory ids as adjudicateAdvisories assigns them: A1, A2, … in finding order. */
 export function fixtureAdvisoryId(index: number): string {
   return `A${index + 1}`;
 }
 
-export interface FixtureProbabilityRow {
-  id: string;
-  rule_id: string;
-  file: string;
-  line: number;
-  probability: number;
-  served_model: null;
-  source: "fixture";
-}
+export const FixtureProbabilityRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  rule_id: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.Number),
+  probability: Schema.mutableKey(Schema.Number),
+  served_model: Schema.mutableKey(Schema.Null),
+  source: Schema.mutableKey(Schema.Literal("fixture"))
+})
+export type FixtureProbabilityRow = typeof FixtureProbabilityRow.Type
 
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
@@ -138,21 +141,23 @@ function normalizeRawPatchPaths(patch: string): string {
   return patch.replace(/^(---|\+\+\+) ([ab])\/.*?\/(?:pre_worker_source|attempt-\d+\.qa_current)\/(.*?)\t?$/gm, "$1 $2/$3");
 }
 
-interface CheckpointRow {
-  id: string;
-  run_id: string;
-  worker_state_id: string;
-  attempt_index: number;
-  old_score: number | null;
-  new_score: number | null;
-  delta: number | null;
-  exact_match: number;
-  qa_status: string | null;
-  validation_status: string;
-  artifact_path: string | null;
-  metadata_json: string;
-}
+const CheckpointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  attempt_index: Schema.mutableKey(Schema.Number),
+  old_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  new_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  delta: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exact_match: Schema.mutableKey(Schema.Number),
+  qa_status: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  validation_status: Schema.mutableKey(Schema.String),
+  artifact_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata_json: Schema.mutableKey(Schema.String)
+})
+type CheckpointRow = typeof CheckpointRow.Type
 
+// TODO(port:S-STRUCT) FreezeReplayOptions stays a TypeScript type: it uses the imported type SourceRoot.
 export interface FreezeReplayOptions {
   source: SourceRoot;
   runId: string;
@@ -321,6 +326,7 @@ export function freezeReplay(opts: FreezeReplayOptions): ReplayFixtureManifest {
   return manifest;
 }
 
+// TODO(port:A-FN): freezeReplayCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function freezeReplayCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ReplayFixtureManifest> {
   assertKnownFlags(args, ["--source-root", "--game", "--run", "--worker-state", "--attempt", "--out", "--probability"]);
   const attempt = integerFlag(args, "--attempt");

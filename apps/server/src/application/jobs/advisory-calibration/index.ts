@@ -28,6 +28,7 @@ export const ADVISORY_CALIBRATION_COMMANDS = [
   "replay",
 ] as const;
 
+// TODO(port:A-FN): advisoryCalibration: it awaits inside the operand of another await
 export async function advisoryCalibration(argv: readonly string[]): Promise<void> {
   const args = parseCalibrationArgs(argv);
   switch (args.command) {

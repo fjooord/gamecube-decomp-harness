@@ -36,6 +36,7 @@ const ENGINES = ["live", "fake"] as const;
 type Engine = (typeof ENGINES)[number];
 const FLAGS = new Set(["--dataset", "--out", "--engine", "--model", "--db", "--limit", "--fake-probability"]);
 
+// TODO(port:S-STRUCT) BehaviourReviewArgs stays a TypeScript type: it uses Engine, which stays a TypeScript type.
 export interface BehaviourReviewArgs {
   dataset: string;
   out: string;
@@ -76,6 +77,7 @@ export function parseBehaviourReviewArgs(argv: readonly string[], now: Date = ne
   };
 }
 
+// TODO(port:A-FN): steeringBehaviourReview: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function steeringBehaviourReview(argv: readonly string[], print: (line: string) => void = console.log): Promise<void> {
   const args = parseBehaviourReviewArgs(argv);
   const all = readBehaviourDataset(args.dataset);

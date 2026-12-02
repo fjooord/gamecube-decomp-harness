@@ -1,8 +1,11 @@
 import type { ActionProjection } from "@server/application/dashboard/read-model";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
+// TODO(port:S-STRUCT) KnowledgeActionProjection stays a TypeScript type: it intersects `Omit<ActionProjection, "action_id" | "subject_kind" | "confirmation_required">`, which is not a struct of this file.
 export type KnowledgeActionProjection = Omit<ActionProjection, "action_id" | "subject_kind" | "confirmation_required"> & {
   action_id: "knowledge.process";
   subject_kind: "game";
@@ -26,10 +29,12 @@ function commandResponse(action: KnowledgeActionProjection, result: unknown, err
   };
 }
 
+// TODO(port:A-FN): requestBody: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function requestBody(req: Request): Promise<JsonObject> {
   return (await req.json().catch(() => ({}))) as JsonObject;
 }
 
+// TODO(port:A-FN): handleKnowledgeApiRoute: it returns `deps.json({ error: "method not allowed" }, { ...`, which may be a Promise
 export async function handleKnowledgeApiRoute(req: Request, url: URL, deps: KnowledgeApiRouteDeps): Promise<Response | null> {
   if (url.pathname === "/api/knowledge/process") {
     if (req.method !== "POST") return deps.json({ error: "method not allowed" }, { status: 405 });

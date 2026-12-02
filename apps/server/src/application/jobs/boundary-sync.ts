@@ -11,6 +11,7 @@ import { booleanArg, syncMergePolicyArg, type GlobalArgs } from "@server/core/ga
 import { matchingSyncMergePolicy } from "@server/core/game-registry/resolver.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 
+// TODO(port:S-STRUCT) BoundarySyncDryRunState stays a TypeScript type: it uses the imported type BoundaryTargetState.
 interface BoundarySyncDryRunState {
   anchorSha: string;
   targets: BoundaryTargetState[];
@@ -71,6 +72,7 @@ export function loadBoundarySyncDryRunState(stateDir: string, gameId?: string, r
   }
 }
 
+// TODO(port:A-FN): boundarySync: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function boundarySync(
   globals: GlobalArgs,
   args: Map<string, string | true>,

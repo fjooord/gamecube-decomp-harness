@@ -3,6 +3,7 @@ import { resolveGame } from "@server/core/game-registry/resolver.js";
 import { validateHarnessSandbox } from "@server/core/harness-state/sandbox-validation.js";
 import { openState } from "@server/core/orchestrator-state";
 
+// TODO(port:A-FN): validateSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function validateSandbox(globals: GlobalArgs, _args: Map<string, string | true>): Promise<void> {
   if (!globals.game) throw new Error("validate-sandbox requires --game <id>");
   const game = globals.game;

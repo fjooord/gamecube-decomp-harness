@@ -5,8 +5,10 @@ import { getDispatchState } from "@server/core/harness-state/lease.js";
 import { withLiveUpstreamDrift, type UpstreamDrift } from "@server/core/harness-state/upstream-drift.js";
 import { runningProcessConfigurationConflicts } from "@server/core/harness-runtime/phases/running/process-command.js";
 import { retireHarnessRun } from "@server/core/harness-runtime/phases/running/retire-run.js";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 export interface HarnessControlDeps {
   openStore: (body: JsonObject) => StateStore;
   initializeRun: (body: JsonObject) => Promise<string>;
@@ -35,6 +37,7 @@ function conflictResponse(harness: HarnessState, conflicts: ReturnType<typeof ru
   }, { status: 409 });
 }
 
+// TODO(port:A-FN): handleHarnessApiRoute: it returns `Response.json({ error: "gameId and a nonnegat...`, which may be a Promise
 /** Desired state persists before process work; retries reconcile the existing run. */
 export async function handleHarnessApiRoute(req: Request, url: URL, deps: HarnessControlDeps): Promise<Response | null> {
   if (req.method === "GET" && ["/api/harness", "/api/harness/timeline"].includes(url.pathname)) {
@@ -87,6 +90,7 @@ export async function handleHarnessApiRoute(req: Request, url: URL, deps: Harnes
   }
 }
 
+// TODO(port:A-FN): reconcileDesiredHarnessRun: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Reconcile persisted intent after readiness, Sync completion, or server restart. */
 export async function reconcileDesiredHarnessRun(body: JsonObject, deps: HarnessControlDeps): Promise<Response> {
   let store: StateStore | undefined;
@@ -150,6 +154,7 @@ export async function reconcileDesiredHarnessRun(body: JsonObject, deps: Harness
   }
 }
 
+// TODO(port:A-FN): retireRunRoute: it returns `Response.json({ error: "gameId, commandId, ex...`, which may be a Promise
 /** Operator command: detach a settled Run so the next Run request creates a fresh one. */
 async function retireRunRoute(req: Request, deps: HarnessControlDeps): Promise<Response> {
   const body = await req.json().catch(() => null) as JsonObject | null;

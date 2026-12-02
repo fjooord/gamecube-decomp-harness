@@ -25,6 +25,7 @@ import { openCalibrationKernel, seededParentIds, type CalibrationKernel } from "
 import { callRequestId, nodePromptHash } from "./request-ids.js";
 import { appendJsonl, DEFAULT_CALIBRATION_DIR, justificationOf, loadDataset, sha256Hex, type CalibrationDataset } from "./store.js";
 import type { CalibrationItem, ProposalRecord, ProposedLabel } from "./types.js";
+import { Schema } from "effect"
 
 const LABEL_FUNCTION = "LabelAdvisoryJustification";
 const SYNTHESIZE_FUNCTION = "SynthesizeJustification";
@@ -39,13 +40,14 @@ const PROPOSED_LABELS: readonly ProposedLabel[] = ["justified", "unjustified", "
 /** What the fake labeller treats as a concrete matching reason. */
 const FAKE_EVIDENCE = /objdiff|register|offset|instruction|stack|checkdiff/i;
 
-export interface BootstrapSummary {
-  proposals: number;
-  synthetic: number;
+export const BootstrapSummary = Schema.Struct({
+  proposals: Schema.mutableKey(Schema.Number),
+  synthetic: Schema.mutableKey(Schema.Number),
   /** Model calls made (0 for replay). */
-  calls: number;
-  failed: number;
-}
+  calls: Schema.mutableKey(Schema.Number),
+  failed: Schema.mutableKey(Schema.Number)
+})
+export type BootstrapSummary = typeof BootstrapSummary.Type
 
 export function syntheticItemId(sourceId: string, quality: Quality): string {
   return `syn-${sha256Hex(`${sourceId}\n${quality}`).slice(0, 20)}`;
@@ -98,6 +100,7 @@ function fakeSynthesis(advisory: AdvisoryCase, quality: Quality): SynthesizedJus
   };
 }
 
+// TODO(port:A-FN): fakeRespond: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function fakeRespond() {
   const testing = await import("@agent-kernel/kernel/model-nodes/testing");
   return (request: FakeCallRequest<NodeCalls>) => {
@@ -124,6 +127,7 @@ function proposedLabel(proposal: AdvisoryLabelProposal | null | undefined): Prop
   return PROPOSED_LABELS.includes(label as ProposedLabel) ? (label as ProposedLabel) : null;
 }
 
+// TODO(port:A-FN): bootstrapLabelsCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function bootstrapLabelsCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<BootstrapSummary> {
   assertKnownFlags(args, ["--engine", "--dir", "--limit", "--synthesize", "--db"]);
   const engine = engineFlag(args);

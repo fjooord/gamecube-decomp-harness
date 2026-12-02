@@ -77,47 +77,21 @@ import {
   type BoundaryStepDetail,
   type BoundaryStepDetailQuery,
 } from "./boundary-step-detail.js";
+import { Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
-type WorkerStateOutcome =
-  | "running"
-  | "exact"
-  | "timeout_selected_checkpoint"
-  | "timeout_baseline"
-  | "claim_deadline"
-  | "attempt_budget_exhausted"
-  | "cold_attempt_budget_exhausted"
-  | "improvement_followup_budget_exhausted"
-  | "improvement_banked"
-  | "gate_failed_exact_followup_budget_exhausted"
-  | "accepted_or_no_repair_reasons"
-  | "dry_run"
-  | "recovered_requeued"
-  | "recovered_finished"
-  | "provider_outage"
-  | "provider_error"
-  | "worker_session_failed"
-  | "agent_tool_error"
-  | "validation_qa_lint_failed"
-  | "validation_build_failed"
-  | "validation_snapshot_unavailable"
-  | "validation_no_official_score_change"
-  | "validation_target_regressed"
-  | "validation_same_unit_regression"
-  /** Steering gate enforce rejected the worker's latest attempt: its match depended on behaviour-identical edits. */
-  | "validation_steering_located"
-  /** The edit-scope fence rejected the worker's latest attempt: it declared or filled in classes whose units are not decompiled. */
-  | "validation_edit_scope_rejected"
-  | "validation_failed"
-  | "validation_skipped"
-  | "cancelled"
-  | "finished"
-  | "unknown_error";
-type WorkerStateResult = "exact" | "improved" | "no_progress";
-type StopReason = "target_complete" | "stalled";
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
+const WorkerStateOutcome = Schema.Literals(["running", "exact", "timeout_selected_checkpoint", "timeout_baseline", "claim_deadline", "attempt_budget_exhausted", "cold_attempt_budget_exhausted", "improvement_followup_budget_exhausted", "improvement_banked", "gate_failed_exact_followup_budget_exhausted", "accepted_or_no_repair_reasons", "dry_run", "recovered_requeued", "recovered_finished", "provider_outage", "provider_error", "worker_session_failed", "agent_tool_error", "validation_qa_lint_failed", "validation_build_failed", "validation_snapshot_unavailable", "validation_no_official_score_change", "validation_target_regressed", "validation_same_unit_regression", "validation_steering_located", "validation_edit_scope_rejected", "validation_failed", "validation_skipped", "cancelled", "finished", "unknown_error"])
+type WorkerStateOutcome = typeof WorkerStateOutcome.Type
+const WorkerStateResult = Schema.Literals(["exact", "improved", "no_progress"])
+type WorkerStateResult = typeof WorkerStateResult.Type
+const StopReason = Schema.Literals(["target_complete", "stalled"])
+type StopReason = typeof StopReason.Type
 
+// TODO(port:S-ALIAS) DashboardGameContext stays a TypeScript type: it uses the imported type GameRuntimeContext.
 export type DashboardGameContext = GameRuntimeContext;
 
+// TODO(port:S-STRUCT) ActionProjection stays a TypeScript type: it uses the imported type SyncActionId.
 export interface ActionProjection {
   action_id:
     | "run.start"
@@ -135,32 +109,31 @@ export interface ActionProjection {
   confirmation_required: boolean;
 }
 
-export interface DashboardRunRecoveryPoint {
-  event_id: string;
-  sequence: number;
-  occurred_at: string;
-  recovery_reason: string | null;
-  cancelled_claim_ids: string[];
-  cancelled_operation_ids: string[];
-  resulting_status: string | null;
-}
+export const DashboardRunRecoveryPoint = Schema.Struct({
+  event_id: Schema.mutableKey(Schema.String),
+  sequence: Schema.mutableKey(Schema.Number),
+  occurred_at: Schema.mutableKey(Schema.String),
+  recovery_reason: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  cancelled_claim_ids: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  cancelled_operation_ids: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  resulting_status: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type DashboardRunRecoveryPoint = typeof DashboardRunRecoveryPoint.Type
 
-export interface DashboardProviderCircuit {
-  state: "open" | "closed";
-  status: "waiting_for_provider" | "available";
-  opened_at: string | null;
-  next_probe_at: string | null;
-  probe_interval_seconds: number | null;
-  outage_count: number | null;
-  provider: string | null;
-  model: string | null;
-  last_probe: {
-    at: string;
-    success: boolean | null;
-    error: string | null;
-  } | null;
-}
+export const DashboardProviderCircuit = Schema.Struct({
+  state: Schema.mutableKey(Schema.Literals(["open", "closed"])),
+  status: Schema.mutableKey(Schema.Literals(["waiting_for_provider", "available"])),
+  opened_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  next_probe_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  probe_interval_seconds: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  outage_count: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  provider: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  model: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  last_probe: Schema.mutableKey(Schema.NullOr(Schema.Struct({ at: Schema.mutableKey(Schema.String), success: Schema.mutableKey(Schema.NullOr(Schema.Boolean)), error: Schema.mutableKey(Schema.NullOr(Schema.String)) })))
+})
+export type DashboardProviderCircuit = typeof DashboardProviderCircuit.Type
 
+// TODO(port:S-STRUCT) DashboardRunSummary stays a TypeScript type: it uses the imported type RunStatus.
 export interface DashboardRunSummary {
   workflow_id: string;
   status: RunStatus;
@@ -183,6 +156,7 @@ export interface DashboardRunSummary {
   recovery_points: DashboardRunRecoveryPoint[];
 }
 
+// TODO(port:S-STRUCT) GameRunActionState stays a TypeScript type: it uses ActionProjection, which stays a TypeScript type.
 export interface GameRunActionState {
   availableActions: ActionProjection[];
   run: DashboardRunSummary | null;
@@ -200,6 +174,7 @@ export interface GameRunActionStateOptions {
   unverified?: CompletionIndexSource | null;
 }
 
+// TODO(port:S-STRUCT) DashboardSyncSummary stays a TypeScript type: it uses the imported type SyncStatus.
 export interface DashboardSyncSummary {
   workflow_id: string;
   status: SyncStatus;
@@ -256,27 +231,30 @@ export interface DashboardSyncSummary {
   };
 }
 
-interface DashboardKnowledgeJobCounts {
-  jobs_total: number;
-  jobs_succeeded: number;
-  jobs_failed: number;
-  jobs_processing: number;
-}
+const DashboardKnowledgeJobCounts = Schema.Struct({
+  jobs_total: Schema.mutableKey(Schema.Number),
+  jobs_succeeded: Schema.mutableKey(Schema.Number),
+  jobs_failed: Schema.mutableKey(Schema.Number),
+  jobs_processing: Schema.mutableKey(Schema.Number)
+})
+type DashboardKnowledgeJobCounts = typeof DashboardKnowledgeJobCounts.Type
 
-export interface DashboardKnowledgeIntakeSummary {
-  fetched_prs: number;
-  skipped_prs: number;
-  renames_applied: number;
-  tasks_enqueued: number;
-  lanes: string[];
-}
+export const DashboardKnowledgeIntakeSummary = Schema.Struct({
+  fetched_prs: Schema.mutableKey(Schema.Number),
+  skipped_prs: Schema.mutableKey(Schema.Number),
+  renames_applied: Schema.mutableKey(Schema.Number),
+  tasks_enqueued: Schema.mutableKey(Schema.Number),
+  lanes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type DashboardKnowledgeIntakeSummary = typeof DashboardKnowledgeIntakeSummary.Type
 
-export interface DashboardSyncPublication {
-  remote_application_id?: string;
-  prior_head: string;
-  new_head: string;
-  knowledge_intake: DashboardKnowledgeIntakeSummary | null;
-}
+export const DashboardSyncPublication = Schema.Struct({
+  remote_application_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  prior_head: Schema.mutableKey(Schema.String),
+  new_head: Schema.mutableKey(Schema.String),
+  knowledge_intake: Schema.mutableKey(Schema.NullOr(DashboardKnowledgeIntakeSummary))
+})
+export type DashboardSyncPublication = typeof DashboardSyncPublication.Type
 
 /**
  * Standing repo-sync posture for the harness.  Unlike
@@ -284,21 +262,24 @@ export interface DashboardSyncPublication {
  * active, and it only consults local git refs — fresh remote observation stays
  * behind the sync actions (refreshSyncUpstreamObservation).
  */
-export interface DashboardRepoSyncState {
-  head: string | null;
-  upstream_ref: string;
-  upstream_anchor: string | null;
-  local_upstream_sha: string | null;
-  behind_count: number | null;
-  last_synced_at: string | null;
-  needs_sync: boolean;
-}
+export const DashboardRepoSyncState = Schema.Struct({
+  head: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  upstream_ref: Schema.mutableKey(Schema.String),
+  upstream_anchor: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  local_upstream_sha: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  behind_count: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  last_synced_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  needs_sync: Schema.mutableKey(Schema.Boolean)
+})
+export type DashboardRepoSyncState = typeof DashboardRepoSyncState.Type
 
+// TODO(port:S-STRUCT) GameSyncActionState stays a TypeScript type: it uses ActionProjection, which stays a TypeScript type.
 export interface GameSyncActionState {
   availableActions: ActionProjection[];
   sync: DashboardSyncSummary | null;
 }
 
+// TODO(port:S-STRUCT) HarnessStateView stays a TypeScript type: it uses the imported type HarnessState.
 /** The server-owned, operator-facing game projection. */
 export interface HarnessStateView {
   state: HarnessState | null;
@@ -331,6 +312,7 @@ export interface HarnessStateView {
   available_actions: ActionProjection[];
 }
 
+// TODO(port:S-STRUCT) HarnessStateViewOptions stays a TypeScript type: it extends the generic type `Pick<GameRunActionStateOptions, "hasActiveProcess" | "now" | "unverified">`.
 export interface HarnessStateViewOptions extends Pick<GameRunActionStateOptions, "hasActiveProcess" | "now" | "unverified"> {
   /** Game checkout used for the local-only repo_sync git observation. */
   gameContext?: Pick<GameRuntimeContext, "game" | "repoRoot">;
@@ -3755,6 +3737,7 @@ function runScopedTrustedReport(report: JsonObject, runCreatedAt: string, report
   return report;
 }
 
+// TODO(port:A-FN): runDashboard: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runDashboard(paths: DashboardGameContext): Promise<JsonObject> {
   const { stateDir } = paths;
   const holds = unverifiedIndexForDashboard(stateDir, paths.game, paths.repoRoot);

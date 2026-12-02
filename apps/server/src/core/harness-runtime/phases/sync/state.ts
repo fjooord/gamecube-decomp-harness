@@ -23,26 +23,28 @@ import {
   type SyncTransitionInput,
   type SyncWorkflowEventType,
 } from "./types.js";
+import { Schema } from "effect"
 
-type SyncStateRow = {
-  sync_id: string;
-  game_id: string;
-  revision: number;
-  status: string;
-  trace_id: string;
-  caused_by_event_id: string;
-  blockers_json: string;
-  created_at: string;
-  updated_at: string;
-  latest_event_sequence: number;
-  intake_json: string;
-  staging_json: string | null;
-  pr_reconciliation_json: string;
-  publication_json: string | null;
-  blocked_origin_status: string | null;
-  validation_evidence_json: string | null;
-  resolved_conflict_paths_json: string;
-};
+const SyncStateRow = Schema.Struct({
+  sync_id: Schema.mutableKey(Schema.String),
+  game_id: Schema.mutableKey(Schema.String),
+  revision: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String),
+  trace_id: Schema.mutableKey(Schema.String),
+  caused_by_event_id: Schema.mutableKey(Schema.String),
+  blockers_json: Schema.mutableKey(Schema.String),
+  created_at: Schema.mutableKey(Schema.String),
+  updated_at: Schema.mutableKey(Schema.String),
+  latest_event_sequence: Schema.mutableKey(Schema.Number),
+  intake_json: Schema.mutableKey(Schema.String),
+  staging_json: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  pr_reconciliation_json: Schema.mutableKey(Schema.String),
+  publication_json: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  blocked_origin_status: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  validation_evidence_json: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  resolved_conflict_paths_json: Schema.mutableKey(Schema.String)
+})
+type SyncStateRow = typeof SyncStateRow.Type
 
 const TERMINAL_SYNC_STATUSES = new Set<SyncStatus>(["published", "cancelled"]);
 
@@ -905,6 +907,7 @@ function assertIntake(intake: SyncIntake): void {
   }
 }
 
+// TODO(port:S-STRUCT) SyncDiscordEventInput stays a TypeScript type: it intersects `| { eventType: "sync.discord_refresh_requested"; payload: Record<never, never> } | { eventType: "sync.discord_refresh_completed"; payload: { ok: boolean; detail: string; duration_ms: number; messages_pulled: number | null; }; }`, which is not a struct of this file.
 type SyncDiscordEventInput = {
   syncId: string;
   commandId: string;
@@ -975,6 +978,7 @@ function observationRefreshedPayload(
   };
 }
 
+// TODO(port:S-STRUCT) LegacySyncCreationInput stays a TypeScript type: it intersects `Omit<RecordSyncRequestedInput, "observationSourceIdentity">`, which is not a struct of this file.
 type LegacySyncCreationInput = Omit<RecordSyncRequestedInput, "observationSourceIdentity"> & {
   observationSourceIdentity?: undefined;
 };

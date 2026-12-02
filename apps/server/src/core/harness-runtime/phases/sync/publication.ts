@@ -30,31 +30,35 @@ import type {
   SyncState,
 } from "./types.js";
 import type { SyncEngineContext } from "./engine.js";
+import { Schema } from "effect"
 
-interface PushRecordRow {
-  push_id: string;
-  sync_id: string;
-  series_id: string;
-  branch: string;
-  remote_name: string;
-  expected_remote_head: string | null;
-  new_head: string;
-  revision: number;
-  status: "pending" | "pushing" | "pushed" | "failed";
-  attempt_count: number;
-  last_error: string | null;
-  caused_by_event_id: string;
-}
+const PushRecordRow = Schema.Struct({
+  push_id: Schema.mutableKey(Schema.String),
+  sync_id: Schema.mutableKey(Schema.String),
+  series_id: Schema.mutableKey(Schema.String),
+  branch: Schema.mutableKey(Schema.String),
+  remote_name: Schema.mutableKey(Schema.String),
+  expected_remote_head: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  new_head: Schema.mutableKey(Schema.String),
+  revision: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.Literals(["pending", "pushing", "pushed", "failed"])),
+  attempt_count: Schema.mutableKey(Schema.Number),
+  last_error: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  caused_by_event_id: Schema.mutableKey(Schema.String)
+})
+type PushRecordRow = typeof PushRecordRow.Type
 
-interface PlannedPush {
-  pushId: string;
-  seriesId: string;
-  branch: string;
-  remoteName: string;
-  expectedRemoteHead: string | null;
-  newHead: string;
-}
+const PlannedPush = Schema.Struct({
+  pushId: Schema.mutableKey(Schema.String),
+  seriesId: Schema.mutableKey(Schema.String),
+  branch: Schema.mutableKey(Schema.String),
+  remoteName: Schema.mutableKey(Schema.String),
+  expectedRemoteHead: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  newHead: Schema.mutableKey(Schema.String)
+})
+type PlannedPush = typeof PlannedPush.Type
 
+// TODO(port:S-STRUCT) BoundaryPlan stays a TypeScript type: it uses the imported type JsonObject.
 export interface BoundaryPlan {
   newHead: string;
   priorHead: string;
@@ -64,6 +68,7 @@ export interface BoundaryPlan {
   validationEvidence: JsonObject;
 }
 
+// TODO(port:S-STRUCT) PublicationWorktreeStates stays a TypeScript type: it uses the imported type RecursiveWorktreeState.
 interface PublicationWorktreeStates {
   schema_version: 1;
   prior: RecursiveWorktreeState;
@@ -82,6 +87,7 @@ export interface SyncPublicationContext extends SyncEngineContext {
   }) => Promise<JsonObject>;
 }
 
+// TODO(port:S-STRUCT) PublishSyncInput stays a TypeScript type: it uses SyncPublicationContext, which stays a TypeScript type.
 export interface PublishSyncInput {
   context: SyncPublicationContext;
   syncId: string;
@@ -92,6 +98,7 @@ export interface PublishSyncInput {
   actor?: EventActor;
 }
 
+// TODO(port:S-STRUCT) ContinueSyncPublicationInput stays a TypeScript type: it uses SyncPublicationContext, which stays a TypeScript type.
 export interface ContinueSyncPublicationInput {
   context: SyncPublicationContext;
   syncId: string;
@@ -101,6 +108,7 @@ export interface ContinueSyncPublicationInput {
   actor?: EventActor;
 }
 
+// TODO(port:S-STRUCT) PrepareSyncPublicationInput stays a TypeScript type: it uses PublishSyncInput, which stays a TypeScript type.
 export interface PrepareSyncPublicationInput extends PublishSyncInput {}
 
 function requiredText(value: string, label: string): string {
@@ -205,6 +213,7 @@ function revalidatePublicationLease(context: SyncPublicationContext, sync: SyncS
   return lease;
 }
 
+// TODO(port:A-FN): checkedGit: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkedGit(
   context: SyncPublicationContext,
   cwd: string,
@@ -251,6 +260,7 @@ function validationEvidence(db: Database, sync: SyncState): JsonObject {
   return sync.validation_evidence;
 }
 
+// TODO(port:A-FN): remoteBranchHead: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function remoteBranchHead(
   context: SyncPublicationContext,
   remoteName: string,
@@ -268,6 +278,7 @@ async function remoteBranchHead(
   return line?.trim().split(/\s+/)[0] ?? null;
 }
 
+// TODO(port:A-FN): plannedPushes: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function plannedPushes(context: SyncPublicationContext, sync: SyncState): Promise<PlannedPush[]> {
   if (sync.intake.knowledge_only) return [];
   const remoteName = context.prRemoteName ?? "fork";
@@ -302,6 +313,7 @@ function publicationHeads(context: SyncPublicationContext, sync: SyncState): Pic
   return { newHead, priorHead };
 }
 
+// TODO(port:A-FN): buildBoundaryPlan: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function buildBoundaryPlan(context: SyncPublicationContext, sync: SyncState): Promise<BoundaryPlan> {
   revalidatePublicationLease(context, sync);
   const { newHead, priorHead } = publicationHeads(context, sync);
@@ -329,6 +341,7 @@ function assertSameRecursiveLayout(prior: RecursiveWorktreeState, target: Recurs
   }
 }
 
+// TODO(port:A-FN): ensureRecursiveTargetObjects: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function ensureRecursiveTargetObjects(
   context: SyncPublicationContext,
   prior: RecursiveWorktreeState,
@@ -355,6 +368,7 @@ async function ensureRecursiveTargetObjects(
   }
 }
 
+// TODO(port:A-FN): buildPublicationWorktreeStates: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function buildPublicationWorktreeStates(
   context: SyncPublicationContext,
   sync: SyncState,
@@ -383,6 +397,7 @@ async function buildPublicationWorktreeStates(
   return { schema_version: 1, prior, target };
 }
 
+// TODO(port:A-FN): publicationTargetState: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function publicationTargetState(
   context: SyncPublicationContext,
   sync: SyncState,
@@ -399,6 +414,7 @@ async function publicationTargetState(
 }
 
 
+// TODO(port:A-FN): observedUpstream: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function observedUpstream(context: SyncPublicationContext, sync: SyncState): Promise<string> {
   revalidatePublicationLease(context, sync);
   const discovery = await fetchUpstreamAndFindMergedPrs(
@@ -451,6 +467,7 @@ function insertBoundaryRecords(
   }
 }
 
+// TODO(port:A-FN): repointSyncPublication: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function repointSyncPublication(
   context: SyncPublicationContext,
   syncId: string,
@@ -483,6 +500,7 @@ export async function repointSyncPublication(
   }
 }
 
+// TODO(port:A-FN): compensateHarnessHead: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function compensateHarnessHead(
   context: SyncPublicationContext,
   sync: SyncState,
@@ -608,6 +626,7 @@ function mergedPrNumbers(sync: SyncState): number[] {
   });
 }
 
+// TODO(port:A-FN): runPublicationKnowledgeIntake: it returns `context.runKnowledgeIntake({ checkoutRoot: co...`, which may be a Promise
 async function runPublicationKnowledgeIntake(
   context: SyncPublicationContext,
   sync: SyncState,
@@ -638,6 +657,7 @@ async function runPublicationKnowledgeIntake(
   });
 }
 
+// TODO(port:A-FN): commitSyncPublicationBoundary: it uses `runPublicationKnowledgeIntake` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function commitSyncPublicationBoundary(input: {
   context: SyncPublicationContext;
   syncId: string;
@@ -767,6 +787,7 @@ export function startSyncPublicationPush(input: {
   transitionPushRecord(input.context, sync, row, "pushing", input.commandId, undefined, input.actor);
 }
 
+// TODO(port:A-FN): executePush: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function executePush(
   context: SyncPublicationContext,
   sync: SyncState,
@@ -903,6 +924,7 @@ function anchorPublishedRemoteApplication(
   });
 }
 
+// TODO(port:A-FN): finalizePublication: it returns `immediateTransaction(context.store.db, () => ...`, which may be a Promise
 async function finalizePublication(
   context: SyncPublicationContext,
   sync: SyncState,
@@ -957,6 +979,7 @@ async function finalizePublication(
   });
 }
 
+// TODO(port:A-FN): continuePublishing: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function continuePublishing(
   input: ContinueSyncPublicationInput,
   initial: SyncState,
@@ -1002,6 +1025,7 @@ async function continuePublishing(
   return finalizePublication(input.context, sync, input.commandId, actor, causationId);
 }
 
+// TODO(port:A-FN): prepareSyncPublication: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Confirms the publication preflight before validated -> publishing. */
 export async function prepareSyncPublication(input: PrepareSyncPublicationInput): Promise<SyncState> {
   if (input.confirmed !== true) throw new Error("sync.publish requires explicit confirmation");
@@ -1045,6 +1069,7 @@ export async function prepareSyncPublication(input: PrepareSyncPublicationInput)
   });
 }
 
+// TODO(port:A-FN): reconcileInterruptedSyncPublication: it returns `continuePublishing({ context: input.context, ...`, which may be a Promise
 /**
  * Fresh-process reconciliation for raw or boundary-committed publishing.
  * Raw state restores the durable prior head and blocks. Committed state moves
@@ -1090,6 +1115,7 @@ export async function reconcileInterruptedSyncPublication(input: {
   );
 }
 
+// TODO(port:A-FN): publishSync: it returns `continuePublishing({ ...action, expectedRevis...`, which may be a Promise
 /** Confirm-gated operator entry point. Valid only from the validated resting state. */
 export async function publishSync(input: PublishSyncInput): Promise<SyncState> {
   const action = { ...input, actor: input.actor ?? "operator" };
@@ -1098,6 +1124,7 @@ export async function publishSync(input: PublishSyncInput): Promise<SyncState> {
   return continuePublishing({ ...action, expectedRevision: prepared.revision }, prepared);
 }
 
+// TODO(port:A-FN): continueSyncPublication: it returns `continuePublishing(input, sync)`, which may be a Promise
 /** Resumes a recovered/crashed publication while the durable status is publishing. */
 export async function continueSyncPublication(input: ContinueSyncPublicationInput): Promise<SyncState> {
   const sync = requireCurrentSync(input.context, input.syncId, input.expectedRevision);

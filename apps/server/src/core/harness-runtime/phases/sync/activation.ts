@@ -4,6 +4,7 @@ import { requireActiveLease } from "@server/core/harness-state/lease.js";
 import { getSyncState, transitionSync } from "./state.js";
 import type { SyncState } from "./types.js";
 
+// TODO(port:S-STRUCT) ActivateAcquiredSyncInput stays a TypeScript type: it uses the imported type EventActor.
 export interface ActivateAcquiredSyncInput {
   actor: EventActor;
   store: StateStore;

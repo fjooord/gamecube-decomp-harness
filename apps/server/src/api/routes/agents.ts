@@ -17,6 +17,7 @@ export interface AgentsApiRouteDeps {
   requestPaths: (url: URL, options: { useDefaultGame?: boolean }) => unknown;
 }
 
+// TODO(port:A-FN): handleAgentsApiRoute: it returns `deps.json({ error: "target must use <unit>:<s...`, which may be a Promise
 export async function handleAgentsApiRoute(url: URL, deps: AgentsApiRouteDeps): Promise<Response | null> {
   if (url.pathname !== "/api/kernel/agents") return null;
   const rawTarget = url.searchParams.get("target")?.trim();

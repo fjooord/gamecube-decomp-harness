@@ -10,6 +10,7 @@ import {
 import { targetKey, unitKeyedGet, withUnitKeys } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { branchSteeringHolds, steeringHoldLedger, type SteeringPrHoldReason } from "./steering-holds.js";
 
+// TODO(port:A-FN): steeringCompletionIndex: it returns `withUnitKeys(new Set(holds.map((hold) => targ...`, which may be a Promise
 /**
  * Targets with no completion credit at this checkout's HEAD: active
  * unverified matches and rollbacks without a later, landed gate certificate.
@@ -23,6 +24,7 @@ export async function steeringCompletionIndex(
   repoRoot: string,
 ): Promise<ReadonlySet<string> | undefined> {
   if (!game.gameId || !steeringGateActive(game.steeringGate)) return undefined;
+  // TODO(port:A-CALLBACK): branchSteeringHolds callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   const holds = await branchSteeringHolds(store, game, async (rev) => {
     if (!rev || rev.startsWith("-")) return false;
     return Bun.spawnSync(["git", "-C", repoRoot, "merge-base", "--is-ancestor", rev, "HEAD"],

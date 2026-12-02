@@ -56,6 +56,7 @@ function jobOwnsStorageMigrations(command: string): boolean {
   return command === "tick" || command === "run-loop";
 }
 
+// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   loadLocalEnv();
   loadCodecaineEnv();

@@ -17,6 +17,7 @@ import { landedContentProofBound } from "@server/core/harness-runtime/run-state/
 import { sqlPlaceholders, targetKey, targetKeyVariants, type UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import type { WorkerSteeringResult } from "@server/core/validation/steering/steering-check.js";
+import { Schema } from "effect"
 
 /**
  * Why a function's 100% may not ship in a PR on a steering-gated game,
@@ -49,24 +50,27 @@ import type { WorkerSteeringResult } from "@server/core/validation/steering/stee
  * (the run-state readers, `targetKeyVariants`, game-aware gate rows) and
  * every key is canonical (`targetKey`), so neither spelling misses a hold.
  */
-export type SteeringPrHoldReason = "unverified_match" | "steering_rollback";
+export const SteeringPrHoldReason = Schema.Literals(["unverified_match", "steering_rollback"])
+export type SteeringPrHoldReason = typeof SteeringPrHoldReason.Type
 
-export interface SteeringPrHold {
-  reason: SteeringPrHoldReason;
-  unit: string;
-  symbol: string;
-  detail: string;
+export const SteeringPrHold = Schema.Struct({
+  reason: Schema.mutableKey(SteeringPrHoldReason),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  detail: Schema.mutableKey(Schema.String),
   /** `steering_rollbacks.id` for a rollback hold. */
-  rollbackId?: number;
-  rollbackStatus?: string;
-}
+  rollbackId: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  rollbackStatus: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringPrHold = typeof SteeringPrHold.Type
 
 /** The checkpoint evidence a rollback hold is judged against. */
-export interface SteeringHoldCheckpoint {
-  validationTime: string;
+export const SteeringHoldCheckpoint = Schema.Struct({
+  validationTime: Schema.mutableKey(Schema.String),
   /** The checkpoint's runner validation (artifact or metadata copy): `steering` and `unverifiedTarget` are re-derived, never trusted as flags. */
-  runnerValidation: Record<string, unknown>;
-}
+  runnerValidation: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type SteeringHoldCheckpoint = typeof SteeringHoldCheckpoint.Type
 
 export interface SteeringPrHolds {
   active: boolean;
@@ -231,6 +235,7 @@ function rollbackIntegrationRevs(store: StateStore, gameId: string, rollback: St
   return revs;
 }
 
+// TODO(port:S-STRUCT) SteeringRollbackCertification stays a TypeScript type: it uses the imported type SteeringRollbackRecord.
 /** A function's latest rollback with every rev that would certify it (empty: none recorded). */
 export interface SteeringRollbackCertification {
   key: string;
@@ -265,6 +270,7 @@ export function steeringHoldLedger(
   return { unverified, rollbacks };
 }
 
+// TODO(port:A-FN): branchSteeringHolds: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The functions a branch publication may not present as matches: every
  * active `unverified_match`; every cleared one whose certifying revision

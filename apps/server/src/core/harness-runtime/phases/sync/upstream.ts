@@ -1,14 +1,29 @@
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import type { DispatchLeaseRevalidator } from "@server/core/harness-runtime/dispatch-guard";
-type JsonObject = Record<string, unknown>;
+import { Schema } from "effect"
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type GitDiscoveryDeps = { runGit: (cwd: string, args: string[], options?: {check?: boolean; failureHint?: string}) => Promise<{exitCode: number | null; stdout: string; stderr: string}> };
-interface GitDiscoveryPaths {game: {baseRef?: string} | null; repoRoot: string}
-interface GitSyncResult {afterRef: string; baseRef: string; beforeRef: string; branch: string; mergedPrs: number[]; steps: JsonObject[]}
+const GitDiscoveryPaths = Schema.Struct({
+  game: Schema.mutableKey(Schema.NullOr(Schema.Struct({ baseRef: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))),
+  repoRoot: Schema.mutableKey(Schema.String)
+})
+type GitDiscoveryPaths = typeof GitDiscoveryPaths.Type
+const GitSyncResult = Schema.Struct({
+  afterRef: Schema.mutableKey(Schema.String),
+  baseRef: Schema.mutableKey(Schema.String),
+  beforeRef: Schema.mutableKey(Schema.String),
+  branch: Schema.mutableKey(Schema.String),
+  mergedPrs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Number))),
+  steps: Schema.mutableKey(Schema.mutable(Schema.Array(JsonObject)))
+})
+type GitSyncResult = typeof GitSyncResult.Type
 const outputTail = (value: string, limit: number) => value.slice(-limit);
-export interface DiscoverUpstreamChangesOptions {
+export const DiscoverUpstreamChangesOptions = Schema.Struct({
   /** Use the sync intake boundary even when the remote-tracking ref was fetched earlier. */
-  upstreamFrom?: string;
-}
+  upstreamFrom: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type DiscoverUpstreamChangesOptions = typeof DiscoverUpstreamChangesOptions.Type
 
 export function parseBaseRef(baseRef: string): { branch: string; remote: string } {
   const slash = baseRef.indexOf("/");
@@ -29,6 +44,7 @@ export function mergedPullRequestNumbers(logText: string): number[] {
   return [...numbers].filter(Number.isFinite).sort((a, b) => a - b);
 }
 
+// TODO(port:A-FN): fetchUpstreamAndFindMergedPrs: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Fetches the configured upstream and identifies its complete change set.
  *

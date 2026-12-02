@@ -11,7 +11,9 @@ import type { WorkerNodeKernel } from "@server/infrastructure/kernel/nodes/node-
 
 import type { BehaviourHunk } from "./dataset.js";
 import { STEERING_BEHAVIOUR_QUESTION_ID, steeringBehaviourQuestions, type BehaviourThresholds, type SteeringBehaviourQuestions } from "./question.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) BehaviourState stays a TypeScript type: it mixes an index signature with named keys.
 /** The decision state Jev sees: code only, each side bounded like an advisory hunk. */
 export interface BehaviourState {
   [key: string]: string;
@@ -21,16 +23,17 @@ export interface BehaviourState {
   added: string;
 }
 
-export interface BehaviourAnswer {
+export const BehaviourAnswer = Schema.Struct({
   /** The question that was asked (always STEERING_BEHAVIOUR_QUESTION_ID from the production judge). */
-  questionId: string;
+  questionId: Schema.mutableKey(Schema.String),
   /** p(the added code behaves differently); null when the decision has no probability. */
-  probability: number | null;
+  probability: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** Why no probability (engine-error, refusal, ...). */
-  abstainReason?: string;
+  abstainReason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** The model that served the decision. */
-  servedModel: string;
-}
+  servedModel: Schema.mutableKey(Schema.String)
+})
+export type BehaviourAnswer = typeof BehaviourAnswer.Type
 
 export interface BehaviourJudge {
   /** The requested decision model. */
@@ -68,6 +71,7 @@ export function kernelBehaviourJudge(params: {
   thresholds: Pick<BehaviourThresholds, "passAt" | "failAt">;
 }): BehaviourJudge {
   const questions = steeringBehaviourQuestions(params.thresholds);
+  // TODO(port:A-CALLBACK): judge: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     model: params.model,
     async judge(hunk, state) {

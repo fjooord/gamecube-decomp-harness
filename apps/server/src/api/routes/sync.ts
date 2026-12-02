@@ -2,8 +2,10 @@ import type {
   SyncActionId,
   SyncActionProjection,
 } from "@server/core/harness-runtime/phases/sync/runtime.js";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
 export interface SyncApiRouteDeps {
@@ -16,6 +18,7 @@ export interface SyncApiRouteDeps {
   start: (body: JsonObject) => Promise<unknown>;
 }
 
+// TODO(port:A-FN): requestBody: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function requestBody(req: Request): Promise<JsonObject> {
   return (await req.json().catch(() => ({}))) as JsonObject;
 }
@@ -37,6 +40,7 @@ function routeAction(pathname: string): SyncActionId | null {
   return null;
 }
 
+// TODO(port:A-FN): handleSyncApiRoute: it returns `deps.json(commandResponse(action, null), { st...`, which may be a Promise
 export async function handleSyncApiRoute(
   req: Request,
   url: URL,

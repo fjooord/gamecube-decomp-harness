@@ -54,6 +54,7 @@ import {
 } from "./store.js";
 import type { CalibrationEngine, CalibrationItem, HumanLabel, ProbabilityRow, SplitFile } from "./types.js";
 
+// TODO(port:S-STRUCT) CalibrationReport stays a TypeScript type: it uses the imported type CalibrationEngine.
 export interface CalibrationReport {
   schema: "advisory_calibration_report_v1";
   model: string;
@@ -84,6 +85,7 @@ export interface CalibrationReport {
   qualificationReasons: string[];
 }
 
+// TODO(port:S-STRUCT) Scorable stays a TypeScript type: it uses the imported type CalibrationItem.
 /** An item that passed every filter except scoring. */
 interface Scorable {
   item: CalibrationItem;
@@ -281,6 +283,7 @@ export function isoStamp(date = new Date()): string {
   return date.toISOString().replaceAll(":", "-").replace(/\.\d+Z$/, "Z");
 }
 
+// TODO(port:A-FN): scoreWithKernel: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Scores items through a kernel: one decision per item on the adjudication's state and question. */
 async function scoreWithKernel(
   scorable: readonly Scorable[],
@@ -374,6 +377,7 @@ export function applyCalibrationToConfig(rawConfig: unknown, report: Calibration
   return next;
 }
 
+// TODO(port:A-FN): calibrateCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function calibrateCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<CalibrationReport> {
   assertKnownFlags(args, ["--engine", "--dir", "--dry-run", "--write", "--config", "--model", "--run", "--limit", "--db", "--max-false-accept-upper"]);
   const engine = engineFlag(args);

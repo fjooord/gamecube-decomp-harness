@@ -11,6 +11,7 @@ function parseTrigger(value: string): SavePointTrigger {
   throw new Error(`--trigger must be one of: ${SAVE_POINT_TRIGGERS.join(", ")}`);
 }
 
+// TODO(port:A-FN): savePoint: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function savePoint(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const store = openState(globals.stateDir);
   try {

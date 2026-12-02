@@ -28,6 +28,7 @@ function compactItem(item: {
   };
 }
 
+// TODO(port:A-FN): checkpointRun: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function checkpointRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const store = openState(globals.stateDir);
   try {

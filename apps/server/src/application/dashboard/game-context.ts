@@ -1,8 +1,10 @@
 import { resolve } from "node:path";
 import { listGames, gameToSummary, resolveGame, type GameRuntimeContext, type GameSummary, type ResolvedGame } from "@server/core/game-registry";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 export interface DashboardGameContextService {
   availableGames: () => GameSummary[];
@@ -12,11 +14,12 @@ export interface DashboardGameContextService {
   resolveDashboardGame: (input: JsonObject, options?: { useDefaultGame?: boolean }) => GameRuntimeContext;
 }
 
-export interface DashboardGameContextServiceDeps {
-  defaultRepoRoot: string;
-  defaultStateDir: string;
-  packageRoot: string;
-}
+export const DashboardGameContextServiceDeps = Schema.Struct({
+  defaultRepoRoot: Schema.mutableKey(Schema.String),
+  defaultStateDir: Schema.mutableKey(Schema.String),
+  packageRoot: Schema.mutableKey(Schema.String)
+})
+export type DashboardGameContextServiceDeps = typeof DashboardGameContextServiceDeps.Type
 
 function stringValue(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;

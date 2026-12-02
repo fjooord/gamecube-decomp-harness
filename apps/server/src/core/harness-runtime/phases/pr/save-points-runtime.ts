@@ -5,9 +5,12 @@ import { randomUUID } from "node:crypto";
 import type { GameRuntimeContext } from "@server/core/game-registry";
 import type { CliResult } from "@server/infrastructure/shell/ui-command-runner";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
+// TODO(port:S-STRUCT) BoundarySavePointResult stays a TypeScript type: it extends JsonObject, which is not a struct.
 export interface BoundarySavePointResult extends JsonObject {
   ok: boolean;
   savePointId: string | null;
@@ -64,6 +67,7 @@ export function createSavePointRuntime(deps: SavePointRuntimeDeps): SavePointRun
     finally { store.db.close(); }
   }
 
+  // TODO(port:A-CALLBACK): boundarySavePoint: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function boundarySavePoint(
     paths: GameRuntimeContext,
     trigger: string,
@@ -118,6 +122,7 @@ export function createSavePointRuntime(deps: SavePointRuntimeDeps): SavePointRun
     }
   }
 
+  // TODO(port:A-CALLBACK): createSavePoint: convertible: no await or throw in try, no runner in reach, no returned Promise
   async function createSavePoint(body: JsonObject): Promise<JsonObject> {
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
     const trigger = stringValue(body.trigger, "manual");

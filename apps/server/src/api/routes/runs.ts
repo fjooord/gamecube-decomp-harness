@@ -1,9 +1,12 @@
 import type { ActionProjection } from "@server/application/dashboard/read-model";
 import { isDesiredWorkerCount, MAX_DESIRED_WORKERS } from "@server/core/harness-runtime/run-state";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
-type RunActionId = "run.resume" | "run.hard_stop" | "run.cancel" | "run.recover";
+const RunActionId = Schema.Literals(["run.resume", "run.hard_stop", "run.cancel", "run.recover"])
+type RunActionId = typeof RunActionId.Type
 
 export interface RunsApiRouteDeps {
   cancelRun: (body: JsonObject) => unknown;
@@ -16,6 +19,7 @@ export interface RunsApiRouteDeps {
   setDesiredWorkers: (body: JsonObject) => unknown;
 }
 
+// TODO(port:A-FN): requestBody: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function requestBody(req: Request): Promise<JsonObject> {
   return (await req.json().catch(() => ({}))) as JsonObject;
 }
@@ -28,6 +32,7 @@ function commandResponse(action: ActionProjection, result: unknown, error?: stri
   };
 }
 
+// TODO(port:A-FN): runCommand: it returns `deps.json(commandResponse(action, null), { st...`, which may be a Promise
 async function runCommand(
   deps: RunsApiRouteDeps,
   body: JsonObject,
@@ -56,6 +61,7 @@ async function runCommand(
   }
 }
 
+// TODO(port:A-FN): handleRunsApiRoute: it returns `deps.json({ error: "run.force_release_lease r...`, which may be a Promise
 export async function handleRunsApiRoute(req: Request, url: URL, deps: RunsApiRouteDeps): Promise<Response | null> {
   if (req.method !== "POST") return null;
   if (url.pathname === "/api/run/force-release-lease") {

@@ -9,69 +9,62 @@ import {
   type SavePointRow,
   type StateStore,
 } from "@server/core/orchestrator-state";
+import { Schema } from "effect"
 
-export type SavePointTrigger =
-  | "manual"
-  | "init"
-  | "pause"
-  | "checkpoint"
-  | "qa"
-  | "ship"
-  | "sync"
-  | "fresh"
-  | "epoch"
-  | "baseline"
-  | "epoch_finish"
-  | "pr_sync";
+export const SavePointTrigger = Schema.Literals(["manual", "init", "pause", "checkpoint", "qa", "ship", "sync", "fresh", "epoch", "baseline", "epoch_finish", "pr_sync"])
+export type SavePointTrigger = typeof SavePointTrigger.Type
 
-export interface CampaignRecord {
-  id: string;
-  gameId: string | null;
-  branch: string | null;
-  baseRef: string;
-  createdAt: string;
-}
+export const CampaignRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  gameId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  branch: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  baseRef: Schema.mutableKey(Schema.String),
+  createdAt: Schema.mutableKey(Schema.String)
+})
+export type CampaignRecord = typeof CampaignRecord.Type
 
-export interface SavePointRecord {
-  id: string;
-  campaignId: string;
-  runId: string | null;
-  triggerKind: SavePointTrigger;
-  label: string | null;
-  commitSha: string | null;
-  branch: string | null;
-  baseRef: string | null;
-  baseSha: string | null;
-  worktreeDirty: boolean;
-  committed: boolean;
-  matchedCodePercent: number | null;
-  reportPath: string | null;
-  reportChangesPath: string | null;
-  boardSnapshotPath: string | null;
-  artifactDir: string | null;
-  payload: Record<string, unknown>;
-  createdAt: string;
-}
+export const SavePointRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  campaignId: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  triggerKind: Schema.mutableKey(SavePointTrigger),
+  label: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  commitSha: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  branch: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  baseRef: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  baseSha: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  worktreeDirty: Schema.mutableKey(Schema.Boolean),
+  committed: Schema.mutableKey(Schema.Boolean),
+  matchedCodePercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  reportPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  reportChangesPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  boardSnapshotPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  artifactDir: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  payload: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  createdAt: Schema.mutableKey(Schema.String)
+})
+export type SavePointRecord = typeof SavePointRecord.Type
 
-export interface SavePointInput {
-  id?: string;
-  campaignId: string;
-  runId?: string | null;
-  triggerKind: SavePointTrigger;
-  label?: string | null;
-  commitSha?: string | null;
-  branch?: string | null;
-  baseRef?: string | null;
-  baseSha?: string | null;
-  worktreeDirty?: boolean;
-  committed?: boolean;
-  matchedCodePercent?: number | null;
-  reportPath?: string | null;
-  reportChangesPath?: string | null;
-  boardSnapshotPath?: string | null;
-  artifactDir?: string | null;
-  payload?: Record<string, unknown>;
-}
+export const SavePointInput = Schema.Struct({
+  id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  campaignId: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  triggerKind: Schema.mutableKey(SavePointTrigger),
+  label: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  commitSha: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  branch: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  baseRef: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  baseSha: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  worktreeDirty: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  committed: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  matchedCodePercent: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number))),
+  reportPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  reportChangesPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  boardSnapshotPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  artifactDir: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  payload: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SavePointInput = typeof SavePointInput.Type
 
 function campaignFromRow(row: CampaignRow): CampaignRecord {
   return {

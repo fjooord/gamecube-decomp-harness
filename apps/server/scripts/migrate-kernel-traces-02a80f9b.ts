@@ -12,6 +12,7 @@ import {
   ensureKernelObservabilitySchema,
   openMeleeKernelDatabase,
 } from "../src/infrastructure/kernel/bridge/database.js";
+import { Schema } from "effect"
 
 const SESSION_SHORT_ID = "02a80f9b";
 const SESSION_ID = "02a80f9b-1045-481b-88cf-d32b7a673afe";
@@ -40,8 +41,10 @@ const STAGE_DIR = resolve(
     `/private/tmp/kernel-migrate-${SESSION_SHORT_ID}`,
 );
 
-type JsonRow = Record<string, unknown>;
+const JsonRow = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonRow = typeof JsonRow.Type
 
+// TODO(port:S-STRUCT) TableSpec stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 interface TableSpec {
   columns: readonly string[];
   jsonColumns: ReadonlySet<string>;
@@ -309,6 +312,7 @@ function countNewlines(bytes: Uint8Array): number {
   return count;
 }
 
+// TODO(port:A-FN): exportQuery: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function exportQuery(
   label: string,
   query: string,
@@ -370,6 +374,7 @@ async function exportQuery(
   return rows;
 }
 
+// TODO(port:A-FN): readRows: it is an async generator
 async function* readRows(path: string): AsyncGenerator<JsonRow> {
   const lines = createInterface({
     input: createReadStream(path),
@@ -380,6 +385,7 @@ async function* readRows(path: string): AsyncGenerator<JsonRow> {
   }
 }
 
+// TODO(port:A-FN): readAllRows: it uses `for await`
 async function readAllRows(path: string): Promise<JsonRow[]> {
   const rows: JsonRow[] = [];
   for await (const row of readRows(path)) rows.push(row);
@@ -495,6 +501,7 @@ function migrateRows(
   return completed;
 }
 
+// TODO(port:A-FN): migrateTraceEvents: it uses `for await`
 async function migrateTraceEvents(
   database: Database,
   path: string,
@@ -694,6 +701,7 @@ function bridgeContainerShape(row: Awaited<ReturnType<typeof getContainer>>): Js
   };
 }
 
+// TODO(port:A-FN): verifyBridgeRoundTrip: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function verifyBridgeRoundTrip(expected: JsonRow): Promise<void> {
   const handle = await openMeleeKernelDatabase({
     databasePath: SQLITE_PATH,
@@ -716,6 +724,7 @@ async function verifyBridgeRoundTrip(expected: JsonRow): Promise<void> {
   }
 }
 
+// TODO(port:A-FN): readSourceCounts: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function readSourceCounts(path: string): Promise<Record<TableName, number>> {
   const rows = await readAllRows(path);
   if (rows.length !== 1) {
@@ -726,6 +735,7 @@ async function readSourceCounts(path: string): Promise<Record<TableName, number>
   ) as Record<TableName, number>;
 }
 
+// TODO(port:A-FN): checkpointDatabase: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkpointDatabase(): Promise<void> {
   const database = new Database(SQLITE_PATH);
   try {
@@ -735,6 +745,7 @@ async function checkpointDatabase(): Promise<void> {
   }
 }
 
+// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function main(): Promise<void> {
   if (process.argv.includes("--help")) {
     printUsage();

@@ -14,25 +14,31 @@
 // side whose real members' human labels disagree is left out whole.
 import { clopperPearsonUpper } from "./statistics.js";
 import type { HumanLabel, SplitSide } from "./types.js";
+import { Schema } from "effect"
 
-export type Outcome = "accept" | "abstain" | "reject";
+export const Outcome = Schema.Literals(["accept", "abstain", "reject"])
+export type Outcome = typeof Outcome.Type
 
-export interface Matrix {
-  accept: number;
-  abstain: number;
-  reject: number;
-}
+export const Matrix = Schema.Struct({
+  accept: Schema.mutableKey(Schema.Number),
+  abstain: Schema.mutableKey(Schema.Number),
+  reject: Schema.mutableKey(Schema.Number)
+})
+export type Matrix = typeof Matrix.Type
 
-export interface LabelledMatrix {
-  justified: Matrix;
-  unjustified: Matrix;
-}
+export const LabelledMatrix = Schema.Struct({
+  justified: Schema.mutableKey(Matrix),
+  unjustified: Schema.mutableKey(Matrix)
+})
+export type LabelledMatrix = typeof LabelledMatrix.Type
 
-export interface Thresholds {
-  passAt: number;
-  failAt: number;
-}
+export const Thresholds = Schema.Struct({
+  passAt: Schema.mutableKey(Schema.Number),
+  failAt: Schema.mutableKey(Schema.Number)
+})
+export type Thresholds = typeof Thresholds.Type
 
+// TODO(port:S-STRUCT) EvaluationItem stays a TypeScript type: it uses the imported type SplitSide.
 export interface EvaluationItem {
   id: string;
   group: string;
@@ -44,37 +50,39 @@ export interface EvaluationItem {
   probability: number;
 }
 
-export interface SelectionResult {
-  items: number;
-  synthetic: number;
+export const SelectionResult = Schema.Struct({
+  items: Schema.mutableKey(Schema.Number),
+  synthetic: Schema.mutableKey(Schema.Number),
   /** Selection groups whose real members' human labels disagree: excluded from the sweep. */
-  conflictingGroups: string[];
-  thresholds: Thresholds | null;
-  trueAccepts: number;
-  falseAccepts: number;
-  abstains: number;
+  conflictingGroups: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  thresholds: Schema.mutableKey(Schema.NullOr(Thresholds)),
+  trueAccepts: Schema.mutableKey(Schema.Number),
+  falseAccepts: Schema.mutableKey(Schema.Number),
+  abstains: Schema.mutableKey(Schema.Number),
   /** Every selection item. */
-  matrix: LabelledMatrix;
+  matrix: Schema.mutableKey(LabelledMatrix),
   /** The synthetic items alone, reported separately. */
-  syntheticMatrix: LabelledMatrix;
-}
+  syntheticMatrix: Schema.mutableKey(LabelledMatrix)
+})
+export type SelectionResult = typeof SelectionResult.Type
 
-export interface HeldoutResult {
+export const HeldoutResult = Schema.Struct({
   /** Labelled, non-conflicting held-out groups. */
-  groups: number;
-  negativeGroups: number;
-  positiveGroups: number;
-  conflictingGroups: string[];
-  groupMatrix: LabelledMatrix | null;
-  itemMatrix: LabelledMatrix | null;
-  falseAccepts: number | null;
+  groups: Schema.mutableKey(Schema.Number),
+  negativeGroups: Schema.mutableKey(Schema.Number),
+  positiveGroups: Schema.mutableKey(Schema.Number),
+  conflictingGroups: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  groupMatrix: Schema.mutableKey(Schema.NullOr(LabelledMatrix)),
+  itemMatrix: Schema.mutableKey(Schema.NullOr(LabelledMatrix)),
+  falseAccepts: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** Accepted groups / groups. */
-  acceptRate: number | null;
+  acceptRate: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** Abstained groups / groups. */
-  abstainRate: number | null;
+  abstainRate: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** One-sided 95 % Clopper–Pearson upper bound on the false-accept rate over negative groups, rounded for display (qualify compares the exact bound). */
-  upper95: number | null;
-}
+  upper95: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type HeldoutResult = typeof HeldoutResult.Type
 
 /** Reported numbers are rounded to 6 decimals so reports are byte-stable. */
 export function round6(value: number): number {
@@ -224,16 +232,18 @@ export function evaluateHeldout(heldout: readonly EvaluationItem[], t: Threshold
   };
 }
 
-export interface QualificationBars {
-  minNegativeGroups: number;
-  minPositiveGroups: number;
-  maxFalseAcceptUpper: number;
-}
+export const QualificationBars = Schema.Struct({
+  minNegativeGroups: Schema.mutableKey(Schema.Number),
+  minPositiveGroups: Schema.mutableKey(Schema.Number),
+  maxFalseAcceptUpper: Schema.mutableKey(Schema.Number)
+})
+export type QualificationBars = typeof QualificationBars.Type
 
-export interface Qualification {
-  qualification: "exploratory" | "enforcement-qualified";
-  reasons: string[];
-}
+export const Qualification = Schema.Struct({
+  qualification: Schema.mutableKey(Schema.Literals(["exploratory", "enforcement-qualified"])),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type Qualification = typeof Qualification.Type
 
 /** `enforcement-qualified` only when every bar is met (plan §6.9); otherwise `exploratory` with every missed bar. */
 export function qualify(selection: SelectionResult, heldout: HeldoutResult, bars: QualificationBars, hashes: { labelSetHash: string | null; splitHash: string | null }): Qualification {

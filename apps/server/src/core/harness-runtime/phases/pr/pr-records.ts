@@ -1,18 +1,21 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
 export const PR_RECORDS_SCHEMA_VERSION = "harness_pr_records_v1";
 export const PR_RECORD_SCHEMA_VERSION = "harness_pr_record_v1";
 export const DEFAULT_PR_BATCH_LIMIT = 3;
 
-export interface PrRecordContext {
-  baseSha?: string;
-  runId?: string;
-  sourcePlan?: JsonObject;
-}
+export const PrRecordContext = Schema.Struct({
+  baseSha: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  sourcePlan: Schema.mutableKey(Schema.optionalKey(JsonObject))
+})
+export type PrRecordContext = typeof PrRecordContext.Type
 
 export interface PrRecordsServiceDeps {
   latestChildDirectory: (root: string) => string;

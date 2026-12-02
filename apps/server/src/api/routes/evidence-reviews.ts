@@ -1,8 +1,12 @@
-type JsonObject = Record<string, unknown>;
+import { Schema } from "effect"
+
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
 /** The statuses `GET /api/evidence-reviews?status=` accepts (`all` = every status). */
-export type EvidenceReviewStatusFilter = "open" | "approving" | "approved" | "rejected" | "all";
+export const EvidenceReviewStatusFilter = Schema.Literals(["open", "approving", "approved", "rejected", "all"])
+export type EvidenceReviewStatusFilter = typeof EvidenceReviewStatusFilter.Type
 
 /**
  * Evidence-review requests (worker-compiler-loop plan 3.1):
@@ -31,6 +35,7 @@ function isStatusFilter(value: string): value is EvidenceReviewStatusFilter {
   return value === "open" || value === "approving" || value === "approved" || value === "rejected" || value === "all";
 }
 
+// TODO(port:A-FN): handleEvidenceReviewsApiRoute: it returns `deps.json({ error: "gameId is required" }, { ...`, which may be a Promise
 export async function handleEvidenceReviewsApiRoute(req: Request, url: URL, deps: EvidenceReviewsApiRouteDeps): Promise<Response | null> {
   if (url.pathname === "/api/evidence-reviews" && req.method === "GET") {
     const gameId = url.searchParams.get("gameId")?.trim() ?? "";

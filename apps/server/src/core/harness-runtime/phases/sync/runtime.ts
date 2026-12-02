@@ -50,14 +50,12 @@ import {
   type SyncState,
   type SyncValidationResult,
 } from "./index.js";
+import { Schema } from "effect"
 
-export type SyncActionId =
-  | "sync.start"
-  | "sync.resolve_conflict"
-  | "sync.publish"
-  | "sync.cancel"
-  | "sync.recover";
+export const SyncActionId = Schema.Literals(["sync.start", "sync.resolve_conflict", "sync.publish", "sync.cancel", "sync.recover"])
+export type SyncActionId = typeof SyncActionId.Type
 
+// TODO(port:S-STRUCT) SyncActionProjection stays a TypeScript type: it uses the imported type Blocker.
 export interface SyncActionProjection {
   action_id: SyncActionId;
   subject_kind: "sync";
@@ -68,6 +66,7 @@ export interface SyncActionProjection {
   confirmation_required: boolean;
 }
 
+// TODO(port:S-STRUCT) SyncRuntimeGameContext stays a TypeScript type: it uses the imported type ResolvedGame.
 export interface SyncRuntimeGameContext {
   graphDbPath: string;
   game: ResolvedGame | null;
@@ -121,6 +120,7 @@ function syncMergePolicy(
   return value;
 }
 
+// TODO(port:S-STRUCT) SyncStartDecision stays a TypeScript type: it uses the imported type SyncState.
 export interface SyncStartDecision {
   queued: boolean;
   run_stopping: boolean;
@@ -414,6 +414,7 @@ function syncLeaseContext(
       throw new Error("Game configuration changed during Sync; restore the validated configuration to resume, or cancel before publication and start a new Sync. Publication already started must be recovered under its original configuration.");
     }
   };
+  // TODO(port:A-CALLBACK): runKnowledgeIntake: it uses `runKnowledgeIntake` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     store,
     stateDir: paths.stateDir,
@@ -523,6 +524,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     submitWorkflowEvent: deps.submitWorkflowEvent,
   });
 
+  // TODO(port:A-CALLBACK): emitSettledMilestone: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Files whichever terminal-ish milestone the sync actually landed on. */
   async function emitSettledMilestone(
     paths: SyncRuntimeGameContext,
@@ -559,6 +561,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     }
   }
 
+  // TODO(port:A-CALLBACK): ensureHarness: it returns `transitionHarnessState(store.db, { gameId, ex...`, which may be a Promise
   async function ensureHarness(paths: SyncRuntimeGameContext, store: StateStore, gameId: string) {
     const existing = getHarnessState(store.db, gameId);
     if (existing?.source.head) {
@@ -587,6 +590,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     });
   }
 
+  // TODO(port:A-CALLBACK): observe: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function observe(body: Record<string, unknown>): Promise<SyncState> {
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
     const gameId = requiredGameId(paths, body);
@@ -663,6 +667,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     }
   }
 
+  // TODO(port:A-CALLBACK): refreshObservation: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Production observation-path hook used by the dashboard refresh loop. */
   async function refreshObservation(body: Record<string, unknown>): Promise<SyncState | null> {
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
@@ -689,6 +694,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     }
   }
 
+  // TODO(port:A-CALLBACK): advance: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function advance(
     paths: SyncRuntimeGameContext,
     body: Record<string, unknown>,
@@ -774,6 +780,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     }
   }
 
+  // TODO(port:A-CALLBACK): start: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function start(body: Record<string, unknown>): Promise<SyncStartDecision> {
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
     const gameId = requiredGameId(paths, body);
@@ -880,6 +887,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     return decision;
   }
 
+  // TODO(port:A-CALLBACK): resolveConflict: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function resolveConflict(body: Record<string, unknown>): Promise<SyncState> {
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
     const gameId = requiredGameId(paths, body);
@@ -915,6 +923,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     }
   }
 
+  // TODO(port:A-CALLBACK): publish: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function publish(body: Record<string, unknown>): Promise<{ sync: SyncState; save_point: unknown | null }> {
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
     const gameId = requiredGameId(paths, body);
@@ -966,6 +975,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     }
   }
 
+  // TODO(port:A-CALLBACK): cancel: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function cancel(body: Record<string, unknown>): Promise<SyncState> {
     if (body.confirmed !== true) throw new Error("sync.cancel requires explicit confirmation");
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
@@ -991,6 +1001,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     }
   }
 
+  // TODO(port:A-CALLBACK): recover: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function recover(body: Record<string, unknown>): Promise<SyncState> {
     if (body.confirmed !== true) throw new Error("sync.recover requires explicit confirmation");
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
@@ -1120,6 +1131,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
     }
   }
 
+  // TODO(port:A-CALLBACK): reconcileStartup: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function reconcileStartup(body: Record<string, unknown> = {}): Promise<SyncState | null> {
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
     const gameId = paths.game?.gameId ?? text(body.gameId, text(body.game_id));

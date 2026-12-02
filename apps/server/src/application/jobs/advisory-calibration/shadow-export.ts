@@ -41,8 +41,10 @@ import type { CalibrationItem, CodeFacts, ExtractionRecord, NoteRecord, Probabil
 /** Abstains whose probability is not a model answer. */
 const NO_PROBABILITY_REASONS = new Set(["engine-error", "refusal"]);
 
+// TODO(port:S-STRUCT) ShadowCheckpointRow stays a TypeScript type: it intersects `Omit<CheckpointRow, "artifact_path">`, which is not a struct of this file.
 type ShadowCheckpointRow = Omit<CheckpointRow, "artifact_path"> & { target_key: string | null };
 
+// TODO(port:S-STRUCT) ShadowExport stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface ShadowExport {
   items: CalibrationItem[];
   notes: NoteRecord[];
@@ -248,6 +250,7 @@ export function collectShadowResults(opts: { source: SourceRoot; sanitize: Sanit
   };
 }
 
+// TODO(port:S-STRUCT) ShadowExportResult stays a TypeScript type: it uses ShadowExport, which stays a TypeScript type.
 export interface ShadowExportResult {
   dir: string;
   export: ShadowExport;
@@ -262,6 +265,7 @@ export function runFileStamp(date: Date = new Date()): string {
   return date.toISOString().replaceAll(":", "-").replace(/\.\d+Z$/, "Z");
 }
 
+// TODO(port:A-FN): shadowExportCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function shadowExportCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ShadowExportResult> {
   assertKnownFlags(args, ["--source-root", "--game", "--dir"]);
   const source = openSourceRoot(requiredFlag(args, "--source-root"), stringFlag(args, "--game") ?? "melee");

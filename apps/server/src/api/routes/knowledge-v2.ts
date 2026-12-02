@@ -9,6 +9,7 @@ import {
   openKnowledgeStore,
   type KnowledgeStore,
 } from "@server/core/knowledge-v2/storage/store";
+import { Schema } from "effect"
 
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
@@ -17,11 +18,13 @@ export interface KnowledgeV2ApiRouteDeps {
   openStore?: (gameId: string) => KnowledgeStore;
 }
 
-interface CountRow {
-  value: string;
-  count: number;
-}
+const CountRow = Schema.Struct({
+  value: Schema.mutableKey(Schema.String),
+  count: Schema.mutableKey(Schema.Number)
+})
+type CountRow = typeof CountRow.Type
 
+// TODO(port:S-STRUCT) TreeNode stays a TypeScript type: it refers to itself, and a recursive Schema needs Schema.suspend.
 interface TreeNode {
   name: string;
   path: string;
@@ -339,6 +342,7 @@ function search(store: KnowledgeStore, url: URL, json: JsonResponder): Response 
   return json({ hits });
 }
 
+// TODO(port:A-FN): handleKnowledgeV2ApiRoute: it returns `deps.json({ error: "method_not_allowed" }, { ...`, which may be a Promise
 export async function handleKnowledgeV2ApiRoute(
   req: Request,
   url: URL,

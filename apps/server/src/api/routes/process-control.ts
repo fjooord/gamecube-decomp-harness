@@ -1,6 +1,8 @@
 import type { ActionProjection } from "@server/application/dashboard/read-model";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
 export interface ProcessControlApiRouteDeps {
@@ -12,6 +14,7 @@ export interface ProcessControlApiRouteDeps {
   stopManaged: (body: JsonObject) => Promise<unknown>;
 }
 
+// TODO(port:A-FN): requestBody: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function requestBody(req: Request): Promise<JsonObject> {
   return (await req.json().catch(() => ({}))) as JsonObject;
 }
@@ -26,6 +29,7 @@ function blockersFromResult(result: unknown): ActionProjection["blocked_by"] | n
   return Array.isArray(blockedBy) ? blockedBy as ActionProjection["blocked_by"] : null;
 }
 
+// TODO(port:A-FN): startRun: it returns `deps.json(commandResponse(action, null), { st...`, which may be a Promise
 async function startRun(body: JsonObject, deps: ProcessControlApiRouteDeps): Promise<Response> {
   const action = deps.runActionProjection(body, "run.start");
   if (!action.enabled) return deps.json(commandResponse(action, null), { status: 409 });
@@ -43,6 +47,7 @@ async function startRun(body: JsonObject, deps: ProcessControlApiRouteDeps): Pro
   return deps.json(commandResponse(action, result), { status: response.status });
 }
 
+// TODO(port:A-FN): handleProcessControlApiRoute: it returns `deps.json(deps.processStatus(paths.stateDir, ...`, which may be a Promise
 export async function handleProcessControlApiRoute(req: Request, url: URL, deps: ProcessControlApiRouteDeps): Promise<Response | null> {
   if (url.pathname === "/api/process") {
     const paths = deps.requestPaths(url, { useDefaultGame: true });

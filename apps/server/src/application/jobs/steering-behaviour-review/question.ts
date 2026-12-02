@@ -5,6 +5,7 @@
 // its model-keyed thresholds (advisory-adjudication/config.json) are neither
 // read nor changed here. Changing the wording invalidates the thresholds.
 import type { BoolQuestion } from "@agent-kernel/kernel/model-nodes";
+import { Schema } from "effect"
 
 export const STEERING_BEHAVIOUR_QUESTION_ID = "steering_behaviour_change";
 
@@ -19,15 +20,17 @@ export const STEERING_BEHAVIOUR_QUESTION: Readonly<BoolQuestion> = Object.freeze
   }),
 });
 
-export type BehaviourQualification = "exploratory" | "enforcement-qualified";
+export const BehaviourQualification = Schema.Literals(["exploratory", "enforcement-qualified"])
+export type BehaviourQualification = typeof BehaviourQualification.Type
 
-export interface BehaviourThresholds {
+export const BehaviourThresholds = Schema.Struct({
   /** p(behaviour differs) at or above this: the hunk is "real". */
-  passAt: number;
+  passAt: Schema.mutableKey(Schema.Number),
   /** p(behaviour differs) at or below this: the hunk is "steering". Between the two: abstain. */
-  failAt: number;
-  qualification: BehaviourQualification;
-}
+  failAt: Schema.mutableKey(Schema.Number),
+  qualification: Schema.mutableKey(BehaviourQualification)
+})
+export type BehaviourThresholds = typeof BehaviourThresholds.Type
 
 /**
  * Thresholds keyed by question id, never by model: the job is shadow-only and
@@ -45,6 +48,7 @@ export function behaviourThresholdsFor(questionId: string = STEERING_BEHAVIOUR_Q
   return { ...entry };
 }
 
+// TODO(port:S-STRUCT) SteeringBehaviourQuestions stays a TypeScript type: it uses the imported type BoolQuestion.
 export type SteeringBehaviourQuestions = { [STEERING_BEHAVIOUR_QUESTION_ID]: BoolQuestion };
 
 /** The decide question set, carrying the question-keyed bars. */

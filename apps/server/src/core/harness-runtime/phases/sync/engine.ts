@@ -68,7 +68,9 @@ import type {
   SyncState,
   SyncStatus,
 } from "./types.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) SyncGameContext stays a TypeScript type: it uses the imported type GameSyncMergePolicy.
 interface SyncGameContext {
   baseRef?: string;
   steeringGate?: string | null;
@@ -83,7 +85,8 @@ interface SyncGameContext {
   symbolCheck?: GameSymbolCheckConfig | null;
 }
 
-type LooseJsonObject = Record<string, unknown>;
+const LooseJsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type LooseJsonObject = typeof LooseJsonObject.Type
 
 export interface SyncEngineContext {
   store: StateStore;
@@ -105,6 +108,7 @@ export interface SyncEngineContext {
   actor?: EventActor;
 }
 
+// TODO(port:A-FN): mergeStagedWorktree: it awaits inside the operand of another await
 async function mergeStagedWorktree(input: {
   context: SyncEngineContext;
   sync: SyncState;
@@ -136,6 +140,7 @@ async function mergeStagedWorktree(input: {
   return result;
 }
 
+// TODO(port:S-STRUCT) SyncValidationResult stays a TypeScript type: it uses the imported type JsonObject.
 export interface SyncValidationResult {
   result: "passed" | "failed";
   whatRan: JsonObject[];
@@ -155,12 +160,13 @@ export interface ValidateSyncInput {
   ) => Promise<SyncValidationResult>;
 }
 
-interface OpenPrSeries {
-  branch: string;
-  seriesId: string;
-  baseSha: string;
-  prNumber: number | null;
-}
+const OpenPrSeries = Schema.Struct({
+  branch: Schema.mutableKey(Schema.String),
+  seriesId: Schema.mutableKey(Schema.String),
+  baseSha: Schema.mutableKey(Schema.String),
+  prNumber: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+type OpenPrSeries = typeof OpenPrSeries.Type
 
 const OPEN_PR_STATUSES = new Set([
   "planned",
@@ -204,6 +210,7 @@ function reportVersion(reportPath: string): string {
   return reportIndex > 0 ? parts[reportIndex - 1]! : parts[1] || "GALE01";
 }
 
+// TODO(port:A-FN): loadSyncPolicyInputs: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function loadSyncPolicyInputs(
   context: SyncEngineContext,
   upstreamRevision: string,
@@ -291,6 +298,7 @@ function harnessHead(context: SyncEngineContext, sync: SyncState): string {
   return head;
 }
 
+// TODO(port:A-FN): gitText: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function gitText(
   context: SyncEngineContext,
   cwd: string,
@@ -304,10 +312,12 @@ async function gitText(
   return result.stdout.trim();
 }
 
+// TODO(port:A-FN): gitSucceeds: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function gitSucceeds(context: SyncEngineContext, cwd: string, args: string[]): Promise<boolean> {
   return (await runner(context)(cwd, args, { check: false })).exitCode === 0;
 }
 
+// TODO(port:A-FN): harnessSnapshot: it returns `captureRecursiveWorktreeState({ worktreePath:...`, which may be a Promise
 async function harnessSnapshot(context: SyncEngineContext): Promise<RecursiveWorktreeState> {
   return captureRecursiveWorktreeState({ worktreePath: context.harnessWorktreePath, runGit: runner(context) });
 }
@@ -393,6 +403,7 @@ function ensureStatus(sync: SyncState, allowed: SyncStatus[], operation: string)
   }
 }
 
+// TODO(port:A-FN): ensureHarnessStaging: it returns `transitionSync(context.store, sync.sync_id, {...`, which may be a Promise
 async function ensureHarnessStaging(
   context: SyncEngineContext,
   sync: SyncState,
@@ -457,6 +468,7 @@ async function ensureHarnessStaging(
   });
 }
 
+// TODO(port:A-FN): discoverUpstream: it returns `fetchUpstreamAndFindMergedPrs( { runGit: runn...`, which may be a Promise
 async function discoverUpstream(context: SyncEngineContext, sync: SyncState) {
   const guard = leaseGuard(context, sync);
   return fetchUpstreamAndFindMergedPrs(
@@ -486,6 +498,7 @@ function openPrSeriesFromRecords(payload: LooseJsonObject): OpenPrSeries[] {
   return [...byBranch.values()].sort((left, right) => left.branch.localeCompare(right.branch));
 }
 
+// TODO(port:A-FN): sourceHeadForSeries: it returns `gitText(context, context.repoRoot, ["rev-pars...`, which may be a Promise
 async function sourceHeadForSeries(
   context: SyncEngineContext,
   sync: SyncState,
@@ -507,6 +520,7 @@ async function sourceHeadForSeries(
   return gitText(context, context.repoRoot, ["rev-parse", "--verify", "FETCH_HEAD"], `Unable to resolve PR #${series.prNumber}`);
 }
 
+// TODO(port:A-FN): reconcilePrSeries: it uses `sourceHeadForSeries` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function reconcilePrSeries(
   context: SyncEngineContext,
   sync: SyncState,
@@ -639,6 +653,7 @@ function resolvedConflictPaths(staging: SyncStagingProgress): string[] {
   return [...paths].sort();
 }
 
+// TODO(port:A-FN): createSyncStagingWorkspace: it returns `ensureHarnessStaging(input.context, sync, inp...`, which may be a Promise
 export async function createSyncStagingWorkspace(input: {
   context: SyncEngineContext;
   syncId: string;
@@ -651,6 +666,7 @@ export async function createSyncStagingWorkspace(input: {
   return ensureHarnessStaging(input.context, sync, input.commandId);
 }
 
+// TODO(port:A-FN): inspectSyncStaging: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function inspectSyncStaging(input: {
   context: Pick<SyncEngineContext, "stateDir" | "runGit"> & Partial<Pick<SyncEngineContext, "store">>;
   syncId: string;
@@ -706,6 +722,7 @@ export function validateKnowledgeOnlySync(input: {
   });
 }
 
+// TODO(port:A-FN): reconcileSync: it returns `transitionSync(input.context.store, sync.sync...`, which may be a Promise
 export async function reconcileSync(input: {
   context: SyncEngineContext;
   syncId: string;
@@ -861,6 +878,7 @@ function operatorConflictPaths(staging: SyncStagingProgress): Array<{
   return groups;
 }
 
+// TODO(port:A-FN): pruneMootPrWorkspaces: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Drops staged PR workspaces whose series is no longer open.
  *
  * A sync can stay blocked on staged PR-series conflicts long enough for the
@@ -915,6 +933,7 @@ async function pruneMootPrWorkspaces(
   };
 }
 
+// TODO(port:A-FN): assertOperatorResolutionsHaveNoMarkers: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function assertOperatorResolutionsHaveNoMarkers(
   context: SyncEngineContext,
   staging: SyncStagingProgress,
@@ -932,6 +951,7 @@ async function assertOperatorResolutionsHaveNoMarkers(
   }
 }
 
+// TODO(port:A-FN): resolveSyncConflict: it returns `transitionSync(input.context.store, sync.sync...`, which may be a Promise
 export async function resolveSyncConflict(input: {
   context: SyncEngineContext;
   syncId: string;
@@ -1076,6 +1096,7 @@ export async function resolveSyncConflict(input: {
   });
 }
 
+// TODO(port:A-FN): syncValidationPolicy: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function syncValidationPolicy(
   staging: Pick<SyncStagingProgress, "harness_head_sha">,
   upstreamFrom: string,
@@ -1103,6 +1124,7 @@ export async function syncValidationPolicy(
   return { adoptUpstream, resetBaseline: adoptUpstream, localCommits };
 }
 
+// TODO(port:A-FN): defaultValidation: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function defaultValidation(
   worktreePath: string,
   context: SyncEngineContext,
@@ -1205,6 +1227,7 @@ async function defaultValidation(
   };
 }
 
+// TODO(port:A-FN): stagedFormatCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Upstream CI rejects unformatted sources, so a manual Sync must not publish
  * them silently. This only reports: the staged tree is never auto-formatted.
@@ -1238,6 +1261,7 @@ async function stagedFormatCheck(
   };
 }
 
+// TODO(port:A-FN): stagedSymbolCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Upstream CI rejects changed C++ units with map-symbol errors absent from the
  * merge base, so a manual Sync must not publish them. This only reports: the
@@ -1272,6 +1296,7 @@ async function stagedSymbolCheck(
   };
 }
 
+// TODO(port:A-FN): validateSync: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function validateSync(context: SyncEngineContext, input: ValidateSyncInput): Promise<SyncState> {
   let sync = currentSync(context, input.syncId, input.expectedRevision);
   ensureStatus(sync, ["validating"], "validateSync");
@@ -1366,6 +1391,7 @@ export async function validateSync(context: SyncEngineContext, input: ValidateSy
   return sync;
 }
 
+// TODO(port:A-FN): refreshSyncUpstreamObservation: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function refreshSyncUpstreamObservation(input: {
   context: SyncEngineContext;
   syncId: string;
@@ -1394,6 +1420,7 @@ export async function refreshSyncUpstreamObservation(input: {
   return { stale: true, sync, observedUpstream: discovery.afterRef };
 }
 
+// TODO(port:A-FN): cancelSync: it returns `immediateTransaction(input.context.store.db, ...`, which may be a Promise
 /** Reclaims only a crash-left ingest whose owner is proven dead and stale. */
 export async function cancelSync(input: {
   context: SyncEngineContext;
@@ -1458,6 +1485,7 @@ export function markSyncRecoveryRequired(input: {
   });
 }
 
+// TODO(port:A-FN): recoverSync: it returns `immediateTransaction(input.context.store.db, ...`, which may be a Promise
 export async function recoverSync(input: {
   context: SyncEngineContext;
   syncId: string;
@@ -1610,6 +1638,7 @@ export async function recoverSync(input: {
   });
 }
 
+// TODO(port:A-FN): extendStaleValidatedCandidate: it returns `transitionSync(context.store, sync.sync_id, {...`, which may be a Promise
 /** Extends a stale validated candidate onto the newly observed upstream tip.
  *
  * A busy upstream can move faster than validation completes; discarding the

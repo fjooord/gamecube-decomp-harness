@@ -18,6 +18,7 @@ import { advisoryFingerprint, fullFlaggedLineFromPatch } from "@server/core/vali
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
 import { LEGACY_HARNESS_ROOT } from "../source-root.js";
+import { Schema } from "effect"
 
 export const FIXTURE_GAME = "melee";
 export const JEV_MODEL = "typesafe/jev-1.13.0";
@@ -94,18 +95,19 @@ export const FIXTURE_CASES = {
   },
 } as const;
 
-export interface HistoryTreeOptions {
+export const HistoryTreeOptions = Schema.Struct({
   /** Default "melee". */
-  game?: string;
+  game: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /**
    * Leave every row in a non-empty `orchestrator.sqlite-wal` beside an
    * unflushed database (a writer that never checkpointed), with no `-shm`.
    * Default: WAL mode, checkpointed, so the WAL is empty (the real tree's state).
    */
-  unflushedWal?: boolean;
+  unflushedWal: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   /** Bytes of an extra file diff appended to the 4-cast attempt's `qa_diff.patch` (for size-limit tests). Default 0. */
-  castsPatchPadding?: number;
-}
+  castsPatchPadding: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type HistoryTreeOptions = typeof HistoryTreeOptions.Type
 
 export interface HistoryTree {
   root: string;
@@ -418,24 +420,26 @@ const SCHEMA = `
   );
 `;
 
-interface WorkerStateRow {
-  id: string;
-  runId: string;
-  targetKey: string;
-  artifactDir: string;
-}
+const WorkerStateRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  targetKey: Schema.mutableKey(Schema.String),
+  artifactDir: Schema.mutableKey(Schema.String)
+})
+type WorkerStateRow = typeof WorkerStateRow.Type
 
-interface CheckpointSeed {
-  id: string;
-  workerStateId: string;
-  runId: string;
-  attempt: number;
-  oldScore: number;
-  newScore: number;
-  exact: boolean;
-  artifactPath: string | null;
-  metadata: Record<string, unknown>;
-}
+const CheckpointSeed = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  attempt: Schema.mutableKey(Schema.Number),
+  oldScore: Schema.mutableKey(Schema.Number),
+  newScore: Schema.mutableKey(Schema.Number),
+  exact: Schema.mutableKey(Schema.Boolean),
+  artifactPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+type CheckpointSeed = typeof CheckpointSeed.Type
 
 function seedDatabase(db: Database, workerStates: WorkerStateRow[], checkpoints: CheckpointSeed[]): void {
   db.exec(SCHEMA);
@@ -848,6 +852,7 @@ export function fileManifest(root: string): Array<[string, number, number]> {
   return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
+// TODO(port:A-FN): expectUntouched: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Runs `run` and asserts nothing under `root` was created, removed, resized or touched. */
 export async function expectUntouched(root: string, run: () => unknown): Promise<void> {
   const before = fileManifest(root);

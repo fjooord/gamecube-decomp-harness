@@ -6,6 +6,7 @@ import { reconcileSyncStartup, serveServer } from "@server/infrastructure/http/s
 import { configureGlobalCompileJobserver, GLOBAL_COMPILE_SLOTS_ENV } from "@server/infrastructure/shell/global-compile-jobserver";
 import { loadLocalEnv } from "@server/infrastructure/env";
 
+// TODO(port:A-FN): main: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function main(): Promise<void> {
   // Sync validation and sandbox checks call Daytona in-process, so the server needs the same env as the job runner.
   loadLocalEnv();

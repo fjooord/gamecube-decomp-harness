@@ -9,17 +9,19 @@
 import { normalizeAdvisoryCode, normalizeAdvisoryPath } from "@server/core/validation/qa/advisory-fingerprint.js";
 
 import { sha256Hex } from "./store.js";
+import { Schema } from "effect"
 
 export function baseGroupKey(targetKey: string, ruleId: string, fullLine: string): string {
   return sha256Hex(`${targetKey}\n${ruleId}\n${normalizeAdvisoryCode(fullLine)}`);
 }
 
-interface GroupableItem {
-  id: string;
-  group_key: string;
-  worker_state_id: string;
-  finding: { rule_id: string; file: string };
-}
+const GroupableItem = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  group_key: Schema.mutableKey(Schema.String),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  finding: Schema.mutableKey(Schema.Struct({ rule_id: Schema.mutableKey(Schema.String), file: Schema.mutableKey(Schema.String) }))
+})
+type GroupableItem = typeof GroupableItem.Type
 
 function workerKey(item: GroupableItem): string {
   return `ws\n${item.worker_state_id}\n${item.finding.rule_id}\n${normalizeAdvisoryPath(item.finding.file)}`;
@@ -51,6 +53,7 @@ class UnionFind {
   }
 }
 
+// TODO(port:S-STRUCT) ItemGroups stays a TypeScript type: it uses the generic type `Map<string, string>`.
 export interface ItemGroups {
   /** Item id → merged group id (`grp-` + the first 16 hex digits of the smallest base group in it). */
   itemGroup: Map<string, string>;
