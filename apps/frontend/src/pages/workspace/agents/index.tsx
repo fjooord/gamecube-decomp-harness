@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AgentCatalogViewer } from "@agent-kernel/viewer-ui";
+import { AgentCatalogViewer } from "@codecaine-ai/agent-kernel-viewer-ui";
 import {
   PromptStyleSidebar,
   PROMPT_STYLE_SIDEBAR_DEFAULT_WIDTH,

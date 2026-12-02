@@ -4,7 +4,7 @@
 // answers; it records nothing outside the kernel database it was given.
 import { createHash } from "node:crypto";
 
-import type { DecisionOutcome } from "@agent-kernel/kernel/model-nodes";
+import type { DecisionOutcome } from "@codecaine-ai/agent-kernel/model-nodes";
 
 import { boundHunk } from "@server/core/agent-catalog/agents/running/worker/advisory-adjudication/state.js";
 import type { WorkerNodeKernel } from "@server/infrastructure/kernel/nodes/node-kernel.js";

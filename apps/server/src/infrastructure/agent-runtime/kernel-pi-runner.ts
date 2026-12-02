@@ -1,12 +1,12 @@
-import { TraceLevel, type EventData } from "@agent-kernel/protocol";
+import { TraceLevel, type EventData } from "@codecaine-ai/agent-kernel-protocol";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
   createBashToolDefinition,
   type BashOperations,
-} from "@agent-kernel/kernel/pi-sdk";
-import type { AgentContextResolver } from "@agent-kernel/kernel/context";
-import type { ParsedAgent } from "@agent-kernel/kernel/spawn-pipeline";
+} from "@codecaine-ai/agent-kernel/pi-sdk";
+import type { AgentContextResolver } from "@codecaine-ai/agent-kernel/context";
+import type { ParsedAgent } from "@codecaine-ai/agent-kernel/spawn-pipeline";
 import type { PiRunResult, RuntimeAgentRole } from "@server/core/shared/types";
 import type { PiRunOptions } from "@server/infrastructure/agent-runtime/runtime";
 import { buildAgentTools, type AgentToolRuntimeContext } from "@server/core/tools";

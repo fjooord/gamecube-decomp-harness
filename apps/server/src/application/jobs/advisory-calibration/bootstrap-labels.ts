@@ -9,7 +9,7 @@
 // Proposals only help the human reviewer; they never count as labels.
 import { resolve } from "node:path";
 
-import type { FakeCallRequest } from "@agent-kernel/kernel/model-nodes/testing";
+import type { FakeCallRequest } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 import type {
   AdvisoryCase,
   AdvisoryLabelProposal,
@@ -103,7 +103,7 @@ function fakeSynthesis(advisory: AdvisoryCase, quality: Quality): SynthesizedJus
 }
 
 const fakeRespond = Effect.gen(function* () {
-  const testing = yield* fromPromise(() => import("@agent-kernel/kernel/model-nodes/testing"));
+  const testing = yield* fromPromise(() => import("@codecaine-ai/agent-kernel/model-nodes/testing"));
   return (request: FakeCallRequest<NodeCalls>) => {
     if (request.name === LABEL_FUNCTION) {
       const [advisory] = request.args as [AdvisoryCase];

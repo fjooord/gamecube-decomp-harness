@@ -14,7 +14,7 @@ import {
 } from "@server/infrastructure/kernel/bridge/runtime";
 import { toKernelTraceSessionDetail } from "@server/infrastructure/kernel/bridge/read-api";
 import { meleeRootContainerId, meleeWorkerContainerId } from "@server/infrastructure/kernel/bridge/session-mapping";
-import type { KernelTraceSessionDetail } from "@agent-kernel/viewer-core";
+import type { KernelTraceSessionDetail } from "@codecaine-ai/agent-kernel-viewer-core";
 import {
   submitMeleeWorkflowTraceEventEffect,
   type MeleeWorkflowTraceStatus,

@@ -7,7 +7,7 @@ import {
   DefaultResourceLoader,
   SessionManager,
   SettingsManager,
-} from "@agent-kernel/kernel/pi-sdk";
+} from "@codecaine-ai/agent-kernel/pi-sdk";
 import { FakeSandboxProvider } from "@server/core/job-queue/sandbox.js";
 import { buildMeleeKernelToolFactories } from "./kernel-pi-runner.js";
 import {

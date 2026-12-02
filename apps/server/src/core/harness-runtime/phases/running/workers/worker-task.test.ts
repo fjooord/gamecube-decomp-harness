@@ -18,7 +18,7 @@ import {
 } from "@server/core/harness-runtime/run-state";
 import type { AdvisoryAdjudicationMode, GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import type { QaScanFinding, QaScanInvocation } from "@server/core/validation/qa";
-import { disableNetwork, fakeFailure, fakeOk } from "@agent-kernel/kernel/model-nodes/testing";
+import { disableNetwork, fakeFailure, fakeOk } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 import {
   QA_LINT_ADVISORY_REPAIR_INSTRUCTION_ENFORCE,
   QA_LINT_REPAIR_INSTRUCTION,

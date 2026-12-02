@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { defineContext } from "@agent-kernel/kernel/agent-definition";
-import type { LoaderDeclaration } from "@agent-kernel/kernel/context";
+import { defineContext } from "@codecaine-ai/agent-kernel/agent-definition";
+import type { LoaderDeclaration } from "@codecaine-ai/agent-kernel/context";
 import type { OrderingMode, StackFramePolicy, SteeringGateMode } from "@server/core/game-registry/resolver.js";
 import type { AdvisoryAdjudicationMode } from "@server/core/game-registry/runtime-options.js";
 import { gameOrdering, orderingActive } from "@server/core/tools/ordering.js";

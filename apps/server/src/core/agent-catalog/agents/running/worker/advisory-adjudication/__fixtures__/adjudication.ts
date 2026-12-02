@@ -16,8 +16,8 @@ import {
   type FakeClassifier,
   type FakeReply,
   type TempKernel,
-} from "@agent-kernel/kernel/model-nodes/testing";
-import type { CreateKernelConfig } from "@agent-kernel/kernel";
+} from "@codecaine-ai/agent-kernel/model-nodes/testing";
+import type { CreateKernelConfig } from "@codecaine-ai/agent-kernel";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 import type { NodeCalls } from "@server/infrastructure/kernel/nodes/node-kernel.js";
 

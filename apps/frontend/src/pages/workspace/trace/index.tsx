@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { type KernelTraceSessionDetail, type KernelTraceSessionSummary } from "@agent-kernel/viewer-core";
+import { type KernelTraceSessionDetail, type KernelTraceSessionSummary } from "@codecaine-ai/agent-kernel-viewer-core";
 import { fetchKernelStatus, fetchKernelTraceSessionDetail, fetchKernelTraceSessions } from "@/lib/api";
 import { asObject, text, type FormState } from "@/lib/format";
 import type { HarnessView } from "@/pages/workspace/_lib/types";

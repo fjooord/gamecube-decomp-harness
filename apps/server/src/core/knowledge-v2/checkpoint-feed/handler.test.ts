@@ -2,8 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { Database } from "bun:sqlite";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { updateAgentRunStatus } from "@agent-kernel/db";
-import { runTraceDoctor } from "@agent-kernel/kernel/doctor";
+import { updateAgentRunStatus } from "@codecaine-ai/agent-kernel-db";
+import { runTraceDoctor } from "@codecaine-ai/agent-kernel/doctor";
 import {
   createFakeCallEngine,
   createTempKernel,
@@ -15,7 +15,7 @@ import {
   untilAborted,
   type FakeCallResponse,
   type TempKernel,
-} from "@agent-kernel/kernel/model-nodes/testing";
+} from "@codecaine-ai/agent-kernel/model-nodes/testing";
 
 import type { ConfirmedCheckpointInput, ConfirmedCheckpointKnowledge } from "@server/generated/baml_client/types";
 import { claimJobByDedupeKey, enqueueJob, getJobByDedupeKey } from "@server/core/job-queue/kernel.js";

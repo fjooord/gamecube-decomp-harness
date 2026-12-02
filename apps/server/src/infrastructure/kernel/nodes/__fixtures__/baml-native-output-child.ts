@@ -8,8 +8,8 @@
 // MN_HTTP_URL (answers 500), MN_PARSE_URL (answers unparsable text),
 // MN_PROMPT_MARKER, MN_KEY_MARKER, MN_HEADER_MARKER.
 import * as baml from "@boundaryml/baml";
-import { bamlEngine } from "@agent-kernel/kernel/baml-engine";
-import type { CallEngine, PiTransport, ResolvedRoute } from "@agent-kernel/kernel/model-nodes";
+import { bamlEngine } from "@codecaine-ai/agent-kernel/baml-engine";
+import type { CallEngine, PiTransport, ResolvedRoute } from "@codecaine-ai/agent-kernel/model-nodes";
 import { b } from "@server/generated/baml_client";
 import { getBamlFiles } from "@server/generated/baml_client/inlinedbaml";
 

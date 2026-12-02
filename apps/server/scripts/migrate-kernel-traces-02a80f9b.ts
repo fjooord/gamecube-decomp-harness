@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { getContainer } from "@agent-kernel/db";
+import { getContainer } from "@codecaine-ai/agent-kernel-db";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
 import { once } from "node:events";

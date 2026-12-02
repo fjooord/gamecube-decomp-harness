@@ -10,7 +10,7 @@ import {
   truncateLine,
   type BashOperations,
   type ExtensionToolContext,
-} from "@agent-kernel/kernel/pi-sdk";
+} from "@codecaine-ai/agent-kernel/pi-sdk";
 import type { SandboxExecResult, SandboxHandle } from "@server/core/job-queue/sandbox.js";
 import type {
   RequestWriteSetWideningHandler,

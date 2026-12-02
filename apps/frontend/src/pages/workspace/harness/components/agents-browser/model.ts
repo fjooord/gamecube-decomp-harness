@@ -2,7 +2,7 @@ import type {
   KernelContainerSummary,
   KernelTraceSessionDetail,
   KernelTraceSessionSummary,
-} from "@agent-kernel/viewer-core";
+} from "@codecaine-ai/agent-kernel-viewer-core";
 
 import { reportsForEpoch } from "@/components/details-rail/_components/worker-reports/epoch-selector";
 import { workerStateKey } from "@/components/details-rail/_components/worker-reports";

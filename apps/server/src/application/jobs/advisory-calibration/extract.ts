@@ -5,7 +5,7 @@
 // a failed call records nothing, so a rerun resumes where the last one stopped.
 import { resolve } from "node:path";
 
-import type { FakeCallRequest } from "@agent-kernel/kernel/model-nodes/testing";
+import type { FakeCallRequest } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 import type { CheckpointKnowledge } from "@server/generated/baml_client/types";
 import { NODE_CALL_MANIFESTS, NODE_CALL_MODEL } from "@server/infrastructure/kernel/nodes/functions.js";
 import type { NodeCalls } from "@server/infrastructure/kernel/nodes/node-kernel.js";
@@ -53,7 +53,7 @@ function isCallError(error: unknown): error is Error & { runId: string; failure:
 }
 
 const fakeRespond = Effect.gen(function* () {
-  const testing = yield* fromPromise(() => import("@agent-kernel/kernel/model-nodes/testing"));
+  const testing = yield* fromPromise(() => import("@codecaine-ai/agent-kernel/model-nodes/testing"));
   return (request: FakeCallRequest<NodeCalls>) => {
     if (request.name !== EXTRACT_FUNCTION) {
       return testing.fakeFailure({ kind: "other", message: `extract does not call ${request.name}` });

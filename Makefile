@@ -64,8 +64,7 @@ help:
 	  '  WORKERS=$(WORKERS) AGENT_TIMEOUT_SECONDS=$(AGENT_TIMEOUT_SECONDS) GOAL=$(GOAL) DRY_RUN=$(DRY_RUN)'
 
 install:
-	@for p in db kernel protocol viewer-core viewer-shell viewer-ui; do (cd ../../codecaine/core/agent-kernel/packages/$$p && bun link >/dev/null); done
-	@(cd ../../codecaine/core/prompt-kit/packages/prompt-kit && bun link >/dev/null)
+	cd ../../codecaine/core && bun install
 	bun install
 
 check:

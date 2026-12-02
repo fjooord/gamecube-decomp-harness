@@ -5,7 +5,7 @@ import {
   traceEvents as kernelTraceEvents,
   type KernelDatabase,
   type NewContainer,
-} from "@agent-kernel/db";
+} from "@codecaine-ai/agent-kernel-db";
 import { and, eq, exists, like, not, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 

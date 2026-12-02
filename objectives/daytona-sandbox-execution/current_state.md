@@ -161,7 +161,7 @@ All gate criteria verified live (full narrative: examples/phase3/live_poc_report
   (examples/phase4/rebake_report.md). Decision 9's default stands as locked; melee local.game.json
   now points at the trimmed snapshot. Push cost dropped 909 s -> 50 s.
 - This worktree's full server suite reports the known qa-repair.test.ts 5-second timeout plus an
-  environmental boundary failure because root node_modules/@agent-kernel/kernel is absent; the
+  environmental boundary failure because root node_modules/@codecaine-ai/agent-kernel is absent; the
   app-level link exists, and the suite excluding those two tests passes 1,095/1,095.
 </risks_or_open_questions>
 

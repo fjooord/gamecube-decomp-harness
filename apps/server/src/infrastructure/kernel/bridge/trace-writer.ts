@@ -6,7 +6,7 @@ import {
   type EventData,
   type EventType,
   type TraceEvent,
-} from "@agent-kernel/protocol";
+} from "@codecaine-ai/agent-kernel-protocol";
 import { Effect } from "effect";
 import { fromPromise, Rejected, runPromise } from "@server/core/shared/run";
 

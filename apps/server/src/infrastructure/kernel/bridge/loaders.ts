@@ -5,7 +5,7 @@ import {
   type Loader,
   type LoaderCatalog,
   type LoaderResolveContext,
-} from "@agent-kernel/kernel/context/loaders";
+} from "@codecaine-ai/agent-kernel/context/loaders";
 
 export const MELEE_SESSION_CONTEXT_LOADER_KIND = "melee-session-context";
 export const MELEE_INLINE_CONTEXT_LOADER_KINDS = [

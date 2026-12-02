@@ -1,5 +1,16 @@
 {
   "lane": "effect",
+  "siblings": [
+    "codecaine/core",
+    "codecaine/core/agent-kernel",
+    "codecaine/core/annotations",
+    "codecaine/core/canvas",
+    "codecaine/core/design-system",
+    "codecaine/core/docs-system",
+    "codecaine/core/prompt-kit",
+    "codecaine/core/sequence",
+    "codecaine/core/trace-viewer"
+  ],
   "exclude": [
     "apps/server/src/core/shared/invariant.ts",
     "apps/server/src/infrastructure/env/*.test.ts",

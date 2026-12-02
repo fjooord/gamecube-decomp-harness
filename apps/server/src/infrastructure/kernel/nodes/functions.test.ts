@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 
-import { bamlEngine } from "@agent-kernel/kernel/baml-engine";
+import { bamlEngine } from "@codecaine-ai/agent-kernel/baml-engine";
 
 import { LABEL_ADVISORY_MODEL, NODE_CALL_MANIFESTS, NODE_CALL_MODEL } from "./functions";
 import type { NodeCalls } from "./node-kernel";

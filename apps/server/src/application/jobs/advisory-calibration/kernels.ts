@@ -13,10 +13,10 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import type { KernelDatabase } from "@agent-kernel/db";
-import type { CreateKernelConfig } from "@agent-kernel/kernel";
-import type { DoctorReport } from "@agent-kernel/kernel/doctor";
-import type { FakeCallRequest, FakeCallResponse, FakeClassifier, FakeScript } from "@agent-kernel/kernel/model-nodes/testing";
+import type { KernelDatabase } from "@codecaine-ai/agent-kernel-db";
+import type { CreateKernelConfig } from "@codecaine-ai/agent-kernel";
+import type { DoctorReport } from "@codecaine-ai/agent-kernel/doctor";
+import type { FakeCallRequest, FakeCallResponse, FakeClassifier, FakeScript } from "@codecaine-ai/agent-kernel/model-nodes/testing";
 
 import { MELEE_KERNEL_ID } from "@server/infrastructure/kernel/bridge/config.js";
 import { upsertMeleeContainer } from "@server/infrastructure/kernel/bridge/database.js";
@@ -140,8 +140,8 @@ export function seededParentIds(label: string, seed: string): ParentIds {
 
 const seedParent = (db: unknown, label: string, fixed?: ParentIds) => Effect.gen(function* () {
   const [{ setupPiSessionAndRun }, { getAgentRun, updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus }] = yield* fromPromise(() => Promise.all([
-    import("@agent-kernel/kernel/spawn-pipeline/session"),
-    import("@agent-kernel/db"),
+    import("@codecaine-ai/agent-kernel/spawn-pipeline/session"),
+    import("@codecaine-ai/agent-kernel-db"),
   ]));
   const containerId = fixed?.containerId ?? `melee:advisory-calibration-${label}-${randomUUID()}`;
   const now = new Date().toISOString();
@@ -180,7 +180,7 @@ const seedParent = (db: unknown, label: string, fixed?: ParentIds) => Effect.gen
 
 /** The seeded parent run, its session and its container reach a terminal status together. */
 const finishParent = (db: unknown, ids: ParentIds, outcome: ParentOutcome) => Effect.gen(function* () {
-  const { updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus } = yield* fromPromise(() => import("@agent-kernel/db"));
+  const { updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus } = yield* fromPromise(() => import("@codecaine-ai/agent-kernel-db"));
   const endedAt = new Date().toISOString();
   const kernelDb = db as KernelDatabase;
   yield* fromPromise(() => updateAgentRunStatus(kernelDb, ids.parentRunId, outcome, { endedAt }));
@@ -189,7 +189,7 @@ const finishParent = (db: unknown, ids: ParentIds, outcome: ParentOutcome) => Ef
 });
 
 const runDoctor = (db: unknown) => Effect.gen(function* () {
-  const { runTraceDoctor } = yield* fromPromise(() => import("@agent-kernel/kernel/doctor"));
+  const { runTraceDoctor } = yield* fromPromise(() => import("@codecaine-ai/agent-kernel/doctor"));
   return yield* fromPromise(() => runTraceDoctor(db as Parameters<typeof runTraceDoctor>[0]));
 });
 
@@ -212,8 +212,8 @@ interface FakeKernel {
 
 const openFakeKernel = (opts: CalibrationKernelOptions, dbPath: string): Effect.Effect<FakeKernel, Rejected> => Effect.gen(function* () {
   const [{ createKernel }, testing] = yield* fromPromise(() => Promise.all([
-    import("@agent-kernel/kernel"),
-    import("@agent-kernel/kernel/model-nodes/testing"),
+    import("@codecaine-ai/agent-kernel"),
+    import("@codecaine-ai/agent-kernel/model-nodes/testing"),
   ]));
   const runtime = yield* fromPromise(() => createMeleeKernelRuntime({ database: { databasePath: dbPath } }));
   const probability = opts.fake?.probability ?? (() => 0.5);

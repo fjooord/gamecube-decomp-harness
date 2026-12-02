@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runTraceDoctor } from "@agent-kernel/kernel/doctor";
+import { runTraceDoctor } from "@codecaine-ai/agent-kernel/doctor";
 
 import { MELEE_KERNEL_ID } from "../bridge/config.js";
 import { upsertMeleeContainer } from "../bridge/database.js";
@@ -89,9 +89,9 @@ describe("node kernel", () => {
     const staticValueImports = [...source.matchAll(/^import\s+(?!type\b)[^;]*?from\s+"([^"]+)"/gms)].map((match) => match[1]);
     expect(staticValueImports).toContain("../bridge/runtime.js");
     for (const specifier of staticValueImports) {
-      expect(specifier).not.toMatch(/^(@boundaryml\/baml|@server\/generated\/baml_client|@agent-kernel\/kernel)/);
+      expect(specifier).not.toMatch(/^(@boundaryml\/baml|@server\/generated\/baml_client|@codecaine-ai\/agent-kernel(?:$|\/))/);
     }
-    for (const lazy of ["@agent-kernel/kernel", "@agent-kernel/kernel/baml-engine", "@boundaryml/baml", "@server/generated/baml_client"]) {
+    for (const lazy of ["@codecaine-ai/agent-kernel", "@codecaine-ai/agent-kernel/baml-engine", "@boundaryml/baml", "@server/generated/baml_client"]) {
       expect(source).toContain(`import("${lazy}")`);
     }
   });

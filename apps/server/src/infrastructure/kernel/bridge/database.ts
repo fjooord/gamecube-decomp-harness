@@ -8,9 +8,9 @@ import {
   type NewContainer,
   type NewPiAgentSession,
   type PiAgentSession,
-} from "@agent-kernel/db";
-import * as schema from "@agent-kernel/db/schema";
-import type { TraceEvent } from "@agent-kernel/protocol";
+} from "@codecaine-ai/agent-kernel-db";
+import * as schema from "@codecaine-ai/agent-kernel-db/schema";
+import type { TraceEvent } from "@codecaine-ai/agent-kernel-protocol";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Config, Data, Effect, Option, Schema } from "effect"

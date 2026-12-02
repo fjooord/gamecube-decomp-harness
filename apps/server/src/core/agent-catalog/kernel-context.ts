@@ -1,4 +1,4 @@
-import type { AgentContextResolver, LoadedMap, LoaderDeclaration, SpawnContext } from "@agent-kernel/kernel/context";
+import type { AgentContextResolver, LoadedMap, LoaderDeclaration, SpawnContext } from "@codecaine-ai/agent-kernel/context";
 import type { PiPromptKernelContextInput } from "@server/core/shared/types/agents.js";
 import { Data, Effect } from "effect";
 import { runSync } from "@server/core/shared/run";

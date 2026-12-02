@@ -12,8 +12,8 @@ import type {
   NewContainer,
   PiAgentSessionWithEventCount,
   TraceEventRow as KernelTraceEventRow,
-} from "@agent-kernel/db";
-import { EventType, TraceLevel, TraceSource } from "@agent-kernel/protocol";
+} from "@codecaine-ai/agent-kernel-db";
+import { EventType, TraceLevel, TraceSource } from "@codecaine-ai/agent-kernel-protocol";
 
 import { createMeleeKernelBridgeConfig, MELEE_KERNEL_ID } from "./config.js";
 import { createMeleeKernel } from "./kernel.js";

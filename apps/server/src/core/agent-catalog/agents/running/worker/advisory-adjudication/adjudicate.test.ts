@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 
-import { disableNetwork, fakeOk } from "@agent-kernel/kernel/model-nodes/testing";
-import type { DecisionEngine, EngineRequest, EngineResult } from "@agent-kernel/kernel/model-nodes";
+import { disableNetwork, fakeOk } from "@codecaine-ai/agent-kernel/model-nodes/testing";
+import type { DecisionEngine, EngineRequest, EngineResult } from "@codecaine-ai/agent-kernel/model-nodes";
 import { advisoryFingerprint, fullFlaggedLineFromPatch } from "@server/core/validation/qa/advisory-fingerprint.js";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
