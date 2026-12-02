@@ -12,10 +12,10 @@
     "ignoreDeprecations": "6.0",
     "paths": {
       "@/*": [
-        "apps/frontend/src/*"
+        "./apps/frontend/src/*"
       ],
       "@server/*": [
-        "apps/server/src/*"
+        "./apps/server/src/*"
       ]
     },
     "jsx": "react-jsx"
