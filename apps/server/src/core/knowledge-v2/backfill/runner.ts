@@ -29,6 +29,7 @@ import {
   type KnowledgeStoreHandle,
 } from "../records/index.js";
 import { buildPassContext, type BackfillPassContext } from "./context.js";
+import { Schema } from "effect"
 
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_MS = 900_000;
@@ -49,22 +50,25 @@ export function librarianStandardsView(context: Record<string, unknown>): unknow
   };
 }
 
-export interface LibrarianPassEnvelope {
-  facts: unknown[];
-  links: unknown[];
-  entities: unknown[];
-  merges: unknown[];
-}
+export const LibrarianPassEnvelope = Schema.Struct({
+  facts: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown))),
+  links: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown))),
+  entities: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown))),
+  merges: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown)))
+})
+export type LibrarianPassEnvelope = typeof LibrarianPassEnvelope.Type
 
-export interface BackfillPassTimings {
-  startedAt: string;
-  endedAt: string;
-  contextMs: number;
-  modelMs: number;
-  applyMs: number;
-  wallMs: number;
-}
+export const BackfillPassTimings = Schema.Struct({
+  startedAt: Schema.mutableKey(Schema.String),
+  endedAt: Schema.mutableKey(Schema.String),
+  contextMs: Schema.mutableKey(Schema.Number),
+  modelMs: Schema.mutableKey(Schema.Number),
+  applyMs: Schema.mutableKey(Schema.Number),
+  wallMs: Schema.mutableKey(Schema.Number)
+})
+export type BackfillPassTimings = typeof BackfillPassTimings.Type
 
+// TODO(port:S-STRUCT) BackfillPassArtifact stays a TypeScript type: it uses `BackfillPassContext["target"]`, which has no exact Schema.
 export interface BackfillPassArtifact {
   run_id: string;
   target: BackfillPassContext["target"];
@@ -76,6 +80,7 @@ export interface BackfillPassArtifact {
   dry_run: boolean;
 }
 
+// TODO(port:S-STRUCT) BackfillPassResult stays a TypeScript type: it uses the imported type PrioritizedTargetRow.
 export interface BackfillPassResult {
   target: PrioritizedTargetRow;
   context: BackfillPassContext;
@@ -124,29 +129,31 @@ export interface BackfillRunOptions {
   clockMs?: () => number;
 }
 
-export interface BackfillDurationSummary {
-  min: number;
-  max: number;
-  mean: number;
-  p50: number;
-}
+export const BackfillDurationSummary = Schema.Struct({
+  min: Schema.mutableKey(Schema.Number),
+  max: Schema.mutableKey(Schema.Number),
+  mean: Schema.mutableKey(Schema.Number),
+  p50: Schema.mutableKey(Schema.Number)
+})
+export type BackfillDurationSummary = typeof BackfillDurationSummary.Type
 
-export interface BackfillSummary {
-  runId: string;
-  dryRun: boolean;
-  shard: { index: number; count: number } | null;
-  passesRun: number;
-  passesApplied: number;
-  itemsApplied: number;
-  itemsRejected: number;
-  itemsSkipped: number;
-  passesFailed: number;
-  targetsSkipped: number;
-  aborted: boolean;
-  stopped: boolean;
-  wallMs: number;
-  perPassMs: BackfillDurationSummary;
-}
+export const BackfillSummary = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  dryRun: Schema.mutableKey(Schema.Boolean),
+  shard: Schema.mutableKey(Schema.NullOr(Schema.Struct({ index: Schema.mutableKey(Schema.Number), count: Schema.mutableKey(Schema.Number) }))),
+  passesRun: Schema.mutableKey(Schema.Number),
+  passesApplied: Schema.mutableKey(Schema.Number),
+  itemsApplied: Schema.mutableKey(Schema.Number),
+  itemsRejected: Schema.mutableKey(Schema.Number),
+  itemsSkipped: Schema.mutableKey(Schema.Number),
+  passesFailed: Schema.mutableKey(Schema.Number),
+  targetsSkipped: Schema.mutableKey(Schema.Number),
+  aborted: Schema.mutableKey(Schema.Boolean),
+  stopped: Schema.mutableKey(Schema.Boolean),
+  wallMs: Schema.mutableKey(Schema.Number),
+  perPassMs: Schema.mutableKey(BackfillDurationSummary)
+})
+export type BackfillSummary = typeof BackfillSummary.Type
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -168,6 +175,7 @@ export function createBackfillRunLog(path: string): BackfillRunLog {
   return {
     append(entry): Promise<void> {
       const line = `${JSON.stringify(entry)}\n`;
+      // TODO(port:A-CALLBACK): then callback: convertible: no await or throw in try, no runner in reach, no returned Promise
       const result = tail.then(async () => {
         await mkdir(resolve(path, ".."), { recursive: true });
         await appendFile(path, line, "utf8");
@@ -214,6 +222,7 @@ function validateEnvelope(value: Record<string, unknown>): LibrarianPassEnvelope
   return value as unknown as LibrarianPassEnvelope;
 }
 
+// TODO(port:A-FN): modelProposal: it returns `modelProposal(target, context, { ...deps, tim...`, which may be a Promise
 async function modelProposal(
   target: PrioritizedTargetRow,
   context: BackfillPassContext,
@@ -347,6 +356,7 @@ function stampAppliedSubjects(
   }
 }
 
+// TODO(port:A-FN): runPass: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runPass(
   store: KnowledgeStoreHandle,
   target: PrioritizedTargetRow,
@@ -497,6 +507,7 @@ function durationSummary(values: number[]): BackfillDurationSummary {
   };
 }
 
+// TODO(port:A-FN): runBackfill: it uses `createBackfillRunLog` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function runBackfill(
   store: KnowledgeStoreHandle,
   options: BackfillRunOptions,
@@ -554,6 +565,7 @@ export async function runBackfill(
     return target;
   };
 
+  // TODO(port:A-CALLBACK): lane: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const lane = async (): Promise<void> => {
     for (;;) {
       const target = claim();

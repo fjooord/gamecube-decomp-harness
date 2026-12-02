@@ -26,39 +26,44 @@ import {
 } from "@server/core/model-node-work/lane.js";
 
 import { checkpointKnowledgeRetry, createCheckpointKnowledgeHandler } from "./handler.js";
+import { Schema } from "effect"
 
 export const CHECKPOINT_KNOWLEDGE_USAGE =
   "Usage: checkpoint-knowledge backfill --epochs <id>[,<id>...] [--cap <n>] [--enqueue-only]";
 
-export interface CheckpointKnowledgeBackfillOptions {
-  epochIds: string[];
-  cap: number;
-  enqueueOnly: boolean;
-}
+export const CheckpointKnowledgeBackfillOptions = Schema.Struct({
+  epochIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  cap: Schema.mutableKey(Schema.Number),
+  enqueueOnly: Schema.mutableKey(Schema.Boolean)
+})
+export type CheckpointKnowledgeBackfillOptions = typeof CheckpointKnowledgeBackfillOptions.Type
 
-export type EpochBackfillStatus = "settled" | "not-settled" | "unknown";
+export const EpochBackfillStatus = Schema.Literals(["settled", "not-settled", "unknown"])
+export type EpochBackfillStatus = typeof EpochBackfillStatus.Type
 
-export interface CheckpointKnowledgeBackfillReport {
-  schema: "checkpoint_knowledge_backfill_v1";
-  cap: number;
-  enqueue_only: boolean;
-  epochs: Array<{ id: string; status: EpochBackfillStatus; jobs: number }>;
-  enqueued: number;
-  jobs: Array<{
-    checkpoint_id: string;
-    epoch_id: string;
-    job_status: string;
-    /** The handler's outcome (`detail.status`) or the error a failed attempt left. */
-    outcome: string | null;
-  }>;
-}
+export const CheckpointKnowledgeBackfillReport = Schema.Struct({
+  schema: Schema.mutableKey(Schema.Literal("checkpoint_knowledge_backfill_v1")),
+  cap: Schema.mutableKey(Schema.Number),
+  enqueue_only: Schema.mutableKey(Schema.Boolean),
+  epochs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ id: Schema.mutableKey(Schema.String), status: Schema.mutableKey(EpochBackfillStatus), jobs: Schema.mutableKey(Schema.Number) })))),
+  enqueued: Schema.mutableKey(Schema.Number),
+  jobs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({
+  checkpoint_id: Schema.mutableKey(Schema.String),
+  epoch_id: Schema.mutableKey(Schema.String),
+  job_status: Schema.mutableKey(Schema.String),
+  /** The handler's outcome (`detail.status`) or the error a failed attempt left. */
+  outcome: Schema.mutableKey(Schema.NullOr(Schema.String))
+}))))
+})
+export type CheckpointKnowledgeBackfillReport = typeof CheckpointKnowledgeBackfillReport.Type
 
 /** How the backfill runs its jobs; the lease is renewed by heartbeat every `intervalMs` while a handler runs. */
-export interface BackfillRunOptions {
-  leaseMs?: number;
-  intervalMs?: number;
-  maxAttempts?: number;
-}
+export const BackfillRunOptions = Schema.Struct({
+  leaseMs: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  intervalMs: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  maxAttempts: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type BackfillRunOptions = typeof BackfillRunOptions.Type
 
 export const BACKFILL_RUN_DEFAULTS = Object.freeze({
   leaseMs: MODEL_NODE_LANE_DEFAULTS.leaseMs,
@@ -101,11 +106,12 @@ function epochStatus(store: StateStore, epochId: string): EpochBackfillStatus {
   return row.status === "completed" && row.closed_at && Number(row.saved) === 1 ? "settled" : "not-settled";
 }
 
-interface BackfillJobRow {
-  dedupe_key: string;
-  epoch_id: string;
-  status: string;
-}
+const BackfillJobRow = Schema.Struct({
+  dedupe_key: Schema.mutableKey(Schema.String),
+  epoch_id: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String)
+})
+type BackfillJobRow = typeof BackfillJobRow.Type
 
 function backfillJobs(store: StateStore, epochIds: readonly string[]): BackfillJobRow[] {
   return store.db.query<BackfillJobRow, [string]>(`
@@ -120,6 +126,7 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+// TODO(port:A-FN): runBackfillJobs: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Runs the jobs named by `dedupeKeys`, each claimable one once, through the
  * queue's inline consumer with concurrency 1: the claim is heartbeat while the
@@ -169,6 +176,7 @@ async function runBackfillJobs(
     markJobRunning: () => { throw new Error("checkpoint_knowledge jobs execute inline"); },
     heartbeatJob,
   };
+  // TODO(port:A-CALLBACK): handler: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const descriptor: JobKindDescriptor = {
     kind: "checkpoint_knowledge",
     concurrencyLimit: 1,
@@ -210,6 +218,7 @@ async function runBackfillJobs(
   return outcomes;
 }
 
+// TODO(port:A-FN): backfillCheckpointKnowledge: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Enqueues the named epochs' jobs (history included) and, unless
  * `enqueueOnly`, runs every claimable one of them. A job whose attempt throws
@@ -247,6 +256,7 @@ export async function backfillCheckpointKnowledge(
   };
 }
 
+// TODO(port:A-FN): checkpointKnowledge: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The `checkpoint-knowledge` server job. */
 export async function checkpointKnowledge(
   globals: GlobalArgs,

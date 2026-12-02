@@ -18,6 +18,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { resolveGame, type SteeringGateMode, type StackFramePolicy } from "../game-registry/resolver.js";
 import { gameSteeringGate, steeringGateActive } from "../tools/steering-gate.js";
+import { Schema } from "effect"
 
 /**
  * Agent-comment vocabulary. A copy of `AGENT_COMMENT_TERMS` in
@@ -51,19 +52,14 @@ export const AGENT_COMMENT_TERMS = [
 
 const AGENT_COMMENT_RE = new RegExp(AGENT_COMMENT_TERMS.join("|"), "i");
 
-export type StackTacticRule =
-  | "pad_stack"
-  | "padding_local"
-  | "frame_tactic"
-  | "alignment_trick"
-  | "inline_forcing"
-  | "frame_reorder"
-  | "agent_comment";
+export const StackTacticRule = Schema.Literals(["pad_stack", "padding_local", "frame_tactic", "alignment_trick", "inline_forcing", "frame_reorder", "agent_comment"])
+export type StackTacticRule = typeof StackTacticRule.Type
 
-export interface StackTacticFinding {
-  rule: StackTacticRule;
-  excerpt: string;
-}
+export const StackTacticFinding = Schema.Struct({
+  rule: Schema.mutableKey(StackTacticRule),
+  excerpt: Schema.mutableKey(Schema.String)
+})
+export type StackTacticFinding = typeof StackTacticFinding.Type
 
 /** One line carried next to filtered history so the agent knows why text is missing. */
 export const STACK_POLICY_NOTE =
@@ -164,12 +160,13 @@ function sentences(line: string): string[] {
   return line.split(/(?<=[.!?;])\s+(?=[A-Z`*(\-\d])/).filter((part) => part.trim() !== "");
 }
 
-interface Segment {
-  text: string;
-  rules: StackTacticRule[];
+const Segment = Schema.Struct({
+  text: Schema.mutableKey(Schema.String),
+  rules: Schema.mutableKey(Schema.mutable(Schema.Array(StackTacticRule))),
   /** Separator that followed the segment in the original text. */
-  sep: string;
-}
+  sep: Schema.mutableKey(Schema.String)
+})
+type Segment = typeof Segment.Type
 
 function segmentLine(rawLine: string, diff: boolean): Segment[] {
   const payload = diffPayload(rawLine, diff);
@@ -204,12 +201,13 @@ export function hasBannedStackTactic(text: string): boolean {
   return detectBannedStackTactics(text).length > 0;
 }
 
-export interface StackPolicyRedaction {
-  text: string;
-  findings: StackTacticFinding[];
+export const StackPolicyRedaction = Schema.Struct({
+  text: Schema.mutableKey(Schema.String),
+  findings: Schema.mutableKey(Schema.mutable(Schema.Array(StackTacticFinding))),
   /** True when nothing but redaction markers and whitespace is left. */
-  emptied: boolean;
-}
+  emptied: Schema.mutableKey(Schema.Boolean)
+})
+export type StackPolicyRedaction = typeof StackPolicyRedaction.Type
 
 /** Replace flagged lines (code) or sentences (prose) with one marker each run. */
 export function redactBannedStackTactics(text: string): StackPolicyRedaction {
@@ -332,12 +330,14 @@ export function stackPolicyQuarantined(storePath: string): boolean {
 // the original needs. It is relabelled in place so an agent reads it as a
 // probe, never as the fix.
 
-export type SteeringTacticRule = "steering_temp" | "steering_accessor" | "steering_form";
+export const SteeringTacticRule = Schema.Literals(["steering_temp", "steering_accessor", "steering_form"])
+export type SteeringTacticRule = typeof SteeringTacticRule.Type
 
-export interface SteeringTacticFinding {
-  rule: SteeringTacticRule;
-  excerpt: string;
-}
+export const SteeringTacticFinding = Schema.Struct({
+  rule: Schema.mutableKey(SteeringTacticRule),
+  excerpt: Schema.mutableKey(Schema.String)
+})
+export type SteeringTacticFinding = typeof SteeringTacticFinding.Type
 
 export const STEERING_PROBE_LABEL = "[diagnostic probe: shows what codegen the original needs; not a fix]";
 
@@ -373,11 +373,12 @@ function codeLineSteeringFindings(line: string): SteeringTacticRule[] {
   return [...rules];
 }
 
-interface SteeringSegment {
-  text: string;
-  rules: SteeringTacticRule[];
-  sep: string;
-}
+const SteeringSegment = Schema.Struct({
+  text: Schema.mutableKey(Schema.String),
+  rules: Schema.mutableKey(Schema.mutable(Schema.Array(SteeringTacticRule))),
+  sep: Schema.mutableKey(Schema.String)
+})
+type SteeringSegment = typeof SteeringSegment.Type
 
 function steeringSegments(rawLine: string, diff: boolean): SteeringSegment[] {
   const payload = diffPayload(rawLine, diff);
@@ -404,10 +405,11 @@ export function detectSteeringTactics(text: string): SteeringTacticFinding[] {
   return findings;
 }
 
-export interface SteeringRelabel {
-  text: string;
-  findings: SteeringTacticFinding[];
-}
+export const SteeringRelabel = Schema.Struct({
+  text: Schema.mutableKey(Schema.String),
+  findings: Schema.mutableKey(Schema.mutable(Schema.Array(SteeringTacticFinding)))
+})
+export type SteeringRelabel = typeof SteeringRelabel.Type
 
 /**
  * Append {@link STEERING_PROBE_LABEL} to every code line or prose sentence
@@ -435,6 +437,7 @@ export function relabelSteeringTactics(text: string): SteeringRelabel {
 
 // --- Composed knowledge policies ------------------------------------------------
 
+// TODO(port:S-STRUCT) KnowledgePolicy stays a TypeScript type: it uses the imported type StackFramePolicy.
 /** The two read-time knowledge policies of a game. */
 export interface KnowledgePolicy {
   stackFramePolicy: StackFramePolicy;
@@ -506,12 +509,13 @@ export function applySteeringPolicy<T>(value: T, mode: SteeringGateMode | undefi
   return relabelSteeringTacticsInPayload(value).value;
 }
 
-export interface KnowledgePolicyNotes {
-  stack_policy_note?: string;
-  stack_policy_redactions?: number;
-  steering_policy_note?: string;
-  steering_policy_relabels?: number;
-}
+export const KnowledgePolicyNotes = Schema.Struct({
+  stack_policy_note: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stack_policy_redactions: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  steering_policy_note: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  steering_policy_relabels: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type KnowledgePolicyNotes = typeof KnowledgePolicyNotes.Type
 
 /**
  * Apply a policy to a JSON payload: stack redaction, then steering relabel.

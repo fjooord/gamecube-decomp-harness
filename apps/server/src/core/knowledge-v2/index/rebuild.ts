@@ -16,6 +16,7 @@ import type { EmbeddingProvider } from "./embeddings/provider.js";
 
 const ALL_FTS_SOURCES: readonly FtsSource[] = ["discord", "wiki", "pr", "attempt"];
 
+// TODO(port:S-STRUCT) RebuildSearchIndexesOptions stays a TypeScript type: it uses the imported type FtsSource.
 export interface RebuildSearchIndexesOptions {
   fts?: boolean;
   embeddings?: boolean;
@@ -27,11 +28,13 @@ export interface RebuildSearchIndexesOptions {
   gameId?: string;
 }
 
+// TODO(port:S-STRUCT) RebuildSearchIndexesResult stays a TypeScript type: it uses the generic type `Partial<Record<FtsSource, number>>`.
 export interface RebuildSearchIndexesResult {
   fts?: Partial<Record<FtsSource, number>>;
   embeddings?: BuildEmbeddingIndexResult;
 }
 
+// TODO(port:A-FN): rebuildSearchIndexes: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function rebuildSearchIndexes(
   store: KnowledgeStore,
   indexDb: KnowledgeIndexDb,

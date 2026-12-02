@@ -7,7 +7,9 @@ import { configureConnection } from "./ddl.js";
 import { runKnowledgeStorageMigrations } from "./migrations/index.js";
 import { knowledgeV2Schema } from "./schema.js";
 import { withBusyRetry } from "./transaction.js";
+import { Schema } from "effect"
 
+// TODO(port:S-ALIAS) KnowledgeStoreOrm stays a TypeScript type: it uses the generic type `ReturnType<typeof createKnowledgeStoreOrm>`.
 export type KnowledgeStoreOrm = ReturnType<typeof createKnowledgeStoreOrm>;
 
 export interface KnowledgeStore {
@@ -17,9 +19,8 @@ export interface KnowledgeStore {
   close(): void;
 }
 
-export type OpenKnowledgeStoreOptions =
-  | { knowledgeRoot: string; gameId?: never }
-  | { gameId: string; knowledgeRoot?: never };
+export const OpenKnowledgeStoreOptions = Schema.Union([Schema.Struct({ knowledgeRoot: Schema.mutableKey(Schema.String), gameId: Schema.mutableKey(Schema.optionalKey(Schema.Never)) }), Schema.Struct({ gameId: Schema.mutableKey(Schema.String), knowledgeRoot: Schema.mutableKey(Schema.optionalKey(Schema.Never)) })])
+export type OpenKnowledgeStoreOptions = typeof OpenKnowledgeStoreOptions.Type
 
 export function createKnowledgeStoreOrm(db: Database) {
   return drizzle(db, { schema: knowledgeV2Schema });

@@ -40,6 +40,7 @@ import {
   type LibrarianTaskContext,
   type LibrarianTaskRow,
 } from "./context.js";
+import { Schema } from "effect"
 
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_MS = 900_000;
@@ -70,15 +71,17 @@ const PATHWAY_RANK: Record<LibrarianPathway, number> = {
   drift_recheck: 3,
 };
 
-export interface LibrarianPassTimings {
-  startedAt: string;
-  endedAt: string;
-  contextMs: number;
-  modelMs: number;
-  applyMs: number;
-  wallMs: number;
-}
+export const LibrarianPassTimings = Schema.Struct({
+  startedAt: Schema.mutableKey(Schema.String),
+  endedAt: Schema.mutableKey(Schema.String),
+  contextMs: Schema.mutableKey(Schema.Number),
+  modelMs: Schema.mutableKey(Schema.Number),
+  applyMs: Schema.mutableKey(Schema.Number),
+  wallMs: Schema.mutableKey(Schema.Number)
+})
+export type LibrarianPassTimings = typeof LibrarianPassTimings.Type
 
+// TODO(port:S-STRUCT) LibrarianPassArtifact stays a TypeScript type: it uses the imported type LibrarianTaskRow.
 export interface LibrarianPassArtifact {
   run_id: string;
   task: LibrarianTaskRow;
@@ -99,13 +102,17 @@ export interface LibrarianPassArtifact {
   warning?: string;
 }
 
-export type LibrarianDriftGateResult = "skipped" | "clean" | "released" | "warned";
-export type LibrarianValidationGateResult = "clean" | "retried" | "warned";
+export const LibrarianDriftGateResult = Schema.Literals(["skipped", "clean", "released", "warned"])
+export type LibrarianDriftGateResult = typeof LibrarianDriftGateResult.Type
+export const LibrarianValidationGateResult = Schema.Literals(["clean", "retried", "warned"])
+export type LibrarianValidationGateResult = typeof LibrarianValidationGateResult.Type
 
+// TODO(port:S-ALIAS) LibrarianValidationRejection stays a TypeScript type: it uses the generic type `Pick<Extract<ApplyItemResult, { action: "rejected" }>, "index" | "itemKind" | "item" | "reason" | "message">`.
 export type LibrarianValidationRejection =
   | Pick<Extract<ApplyItemResult, { action: "rejected" }>, "index" | "itemKind" | "item" | "reason" | "message">
   | ApplyReport["envelope_rejections"][number];
 
+// TODO(port:S-STRUCT) LibrarianRemainingDrift stays a TypeScript type: it intersects `| { target_id: string } | { entity_id: string }`, which is not a struct of this file.
 export type LibrarianRemainingDrift = (
   | { target_id: string }
   | { entity_id: string }
@@ -114,6 +121,7 @@ export type LibrarianRemainingDrift = (
   unresolvable: number;
 };
 
+// TODO(port:S-STRUCT) LibrarianPassResult stays a TypeScript type: it uses the imported type LibrarianTaskRow.
 export interface LibrarianPassResult {
   task: LibrarianTaskRow;
   context: LibrarianTaskContext;
@@ -171,13 +179,15 @@ export interface LibrarianRunOptions {
   clockMs?: () => number;
 }
 
-export interface LibrarianDurationSummary {
-  min: number;
-  max: number;
-  mean: number;
-  p50: number;
-}
+export const LibrarianDurationSummary = Schema.Struct({
+  min: Schema.mutableKey(Schema.Number),
+  max: Schema.mutableKey(Schema.Number),
+  mean: Schema.mutableKey(Schema.Number),
+  p50: Schema.mutableKey(Schema.Number)
+})
+export type LibrarianDurationSummary = typeof LibrarianDurationSummary.Type
 
+// TODO(port:S-STRUCT) LibrarianSummary stays a TypeScript type: it uses the imported type LibrarianPathway.
 export interface LibrarianSummary {
   runId: string;
   dryRun: boolean;
@@ -224,6 +234,7 @@ export function createLibrarianRunLog(path: string): LibrarianRunLog {
   return {
     append(entry): Promise<void> {
       const line = `${JSON.stringify(entry)}\n`;
+      // TODO(port:A-CALLBACK): then callback: convertible: no await or throw in try, no runner in reach, no returned Promise
       const result = tail.then(async () => {
         await mkdir(resolve(path, ".."), { recursive: true });
         await appendFile(path, line, "utf8");
@@ -276,6 +287,7 @@ function contextFailure(context: LibrarianTaskContext): string | null {
   return null;
 }
 
+// TODO(port:A-FN): modelProposal: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function modelProposal(
   task: LibrarianTaskRow,
   context: LibrarianTaskContext,
@@ -530,12 +542,13 @@ function remainingDriftAfterPass(
   });
 }
 
-interface RetryPayloadState {
-  taskPayload: unknown;
-  driftAttempts: number;
-  failureCount: number;
-  lastError?: string;
-}
+const RetryPayloadState = Schema.Struct({
+  taskPayload: Schema.mutableKey(Schema.Unknown),
+  driftAttempts: Schema.mutableKey(Schema.Number),
+  failureCount: Schema.mutableKey(Schema.Number),
+  lastError: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type RetryPayloadState = typeof RetryPayloadState.Type
 
 function retryPayloadState(payload: string): RetryPayloadState {
   let parsed: unknown;
@@ -627,6 +640,7 @@ function persistTaskFailure(
   return failureCount;
 }
 
+// TODO(port:A-FN): runLibrarianPass: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runLibrarianPass(
   store: KnowledgeStoreHandle,
   task: LibrarianTaskRow,
@@ -862,6 +876,7 @@ export async function runLibrarianPass(
   }
 }
 
+// TODO(port:S-STRUCT) ClaimResult stays a TypeScript type: it uses the imported type LibrarianTaskRow.
 interface ClaimResult {
   task: LibrarianTaskRow;
   split?: {
@@ -1229,6 +1244,7 @@ function durationSummary(values: number[]): LibrarianDurationSummary {
   };
 }
 
+// TODO(port:A-FN): runLibrarianConsumer: it uses `runLibrarianPass` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function runLibrarianConsumer(
   store: KnowledgeStoreHandle,
   options: LibrarianRunOptions,
@@ -1278,6 +1294,7 @@ export async function runLibrarianConsumer(
   let followUpsEnqueued = 0;
   const passDurations: number[] = [];
 
+  // TODO(port:A-CALLBACK): claim: it uses `append` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   const claim = async (): Promise<LibrarianTaskRow | undefined> => {
     for (;;) {
       if (aborted || stopped) return undefined;
@@ -1387,6 +1404,7 @@ export async function runLibrarianConsumer(
     }
   };
 
+  // TODO(port:A-CALLBACK): lane: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const lane = async (): Promise<void> => {
     for (;;) {
       const task = await claim();

@@ -36,22 +36,26 @@ import {
   type KnowledgeRecord,
   type TargetLedgerEntry,
 } from "../views/index.js";
+import { Schema } from "effect"
 
+// TODO(port:S-ALIAS) BackfillMechanicalEntityKind stays a TypeScript type: it uses the generic type `Extract< EntityKind, "translation_unit" | "struct" | "struct_field" | "parameter" >`.
 export type BackfillMechanicalEntityKind = Extract<
   EntityKind,
   "translation_unit" | "struct" | "struct_field" | "parameter"
 >;
 
-export interface BackfillTargetStatus {
-  target_id: string;
-  match_pct: number;
-  linked: boolean;
-  size: number | null;
-  content_hash: string | null;
-  report_revision: string;
-  updated_at: string;
-}
+export const BackfillTargetStatus = Schema.Struct({
+  target_id: Schema.mutableKey(Schema.String),
+  match_pct: Schema.mutableKey(Schema.Number),
+  linked: Schema.mutableKey(Schema.Boolean),
+  size: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  content_hash: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  report_revision: Schema.mutableKey(Schema.String),
+  updated_at: Schema.mutableKey(Schema.String)
+})
+export type BackfillTargetStatus = typeof BackfillTargetStatus.Type
 
+// TODO(port:S-STRUCT) BackfillPassTarget stays a TypeScript type: it uses `PrioritizedTargetRow["kind"]`, which has no exact Schema.
 export interface BackfillPassTarget {
   id: string;
   kind: PrioritizedTargetRow["kind"];
@@ -70,6 +74,7 @@ export interface BackfillPassTarget {
   unit_named_ratio: number;
 }
 
+// TODO(port:S-STRUCT) BackfillUnitContext stays a TypeScript type: it uses the imported type Kv2UnitSummary.
 export interface BackfillUnitContext {
   status: "ok";
   unit: Kv2UnitSummary;
@@ -80,6 +85,7 @@ export interface BackfillUnitContext {
   truncated: boolean;
 }
 
+// TODO(port:S-STRUCT) BackfillMechanicalEntity stays a TypeScript type: it uses BackfillMechanicalEntityKind, which stays a TypeScript type.
 export interface BackfillMechanicalEntity {
   id: string;
   kind: BackfillMechanicalEntityKind;
@@ -89,6 +95,7 @@ export interface BackfillMechanicalEntity {
   merged_into_id: string | null;
 }
 
+// TODO(port:S-STRUCT) BackfillGroupedLedger stays a TypeScript type: it uses the imported type Outcome.
 export interface BackfillGroupedLedger {
   runs: Array<{
     id: string;
@@ -124,35 +131,32 @@ export interface BackfillGroupedLedger {
   }>;
 }
 
-export type BackfillSourceSpan =
-  | { locator: string; text: string; truncated: boolean }
-  | { locator: null; reason: string };
+export const BackfillSourceSpan = Schema.Union([Schema.Struct({ locator: Schema.mutableKey(Schema.String), text: Schema.mutableKey(Schema.String), truncated: Schema.mutableKey(Schema.Boolean) }), Schema.Struct({ locator: Schema.mutableKey(Schema.Null), reason: Schema.mutableKey(Schema.String) })])
+export type BackfillSourceSpan = typeof BackfillSourceSpan.Type
 
-export interface BackfillAnalogEntry {
-  stable_key: string;
-  relation: "opseq_analog" | "caller" | "callee";
-  score: number | null;
-  match_pct: number | null;
-  has_facts: boolean;
-}
+export const BackfillAnalogEntry = Schema.Struct({
+  stable_key: Schema.mutableKey(Schema.String),
+  relation: Schema.mutableKey(Schema.Literals(["opseq_analog", "caller", "callee"])),
+  score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  match_pct: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  has_facts: Schema.mutableKey(Schema.Boolean)
+})
+export type BackfillAnalogEntry = typeof BackfillAnalogEntry.Type
 
-export type BackfillAnalogs =
-  | {
-    opseq_analogs: BackfillAnalogEntry[];
-    callers: BackfillAnalogEntry[];
-    callees: BackfillAnalogEntry[];
-  }
-  | { unavailable: true; reason: string };
+export const BackfillAnalogs = Schema.Union([Schema.Struct({ opseq_analogs: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))), callers: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))), callees: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))) }), Schema.Struct({ unavailable: Schema.mutableKey(Schema.Literal(true)), reason: Schema.mutableKey(Schema.String) })])
+export type BackfillAnalogs = typeof BackfillAnalogs.Type
 
-export interface BackfillTargetMaterial {
-  source: BackfillSourceSpan;
-  analogs: BackfillAnalogs;
-}
+export const BackfillTargetMaterial = Schema.Struct({
+  source: Schema.mutableKey(BackfillSourceSpan),
+  analogs: Schema.mutableKey(BackfillAnalogs)
+})
+export type BackfillTargetMaterial = typeof BackfillTargetMaterial.Type
 
 export type BackfillRelatedFunctions = (
   query: RelatedFunctionsQuery,
 ) => RelatedFunctionsResult;
 
+// TODO(port:S-STRUCT) BackfillContextOptions stays a TypeScript type: it uses BackfillRelatedFunctions, which stays a TypeScript type.
 export interface BackfillContextOptions {
   checkoutRoot?: string;
   checkoutRev?: string;
@@ -160,6 +164,7 @@ export interface BackfillContextOptions {
   relatedFunctions?: BackfillRelatedFunctions;
 }
 
+// TODO(port:S-ALIAS) BackfillFillOutSubject stays a TypeScript type: it uses BackfillMechanicalEntityKind, which stays a TypeScript type.
 /** One entry of the ordered fill-out loop: linked entities first, the target last. */
 export type BackfillFillOutSubject =
   | {
@@ -181,6 +186,7 @@ export type BackfillFillOutSubject =
     record: KnowledgeRecord;
   };
 
+// TODO(port:S-STRUCT) BackfillSupportingSubject stays a TypeScript type: it uses the imported type KnowledgeRecord.
 /** A connected curated subject: context to read, not owed facts. */
 export interface BackfillSupportingSubject {
   kind: "game_concept" | "pattern";
@@ -188,11 +194,13 @@ export interface BackfillSupportingSubject {
   record: KnowledgeRecord;
 }
 
-export interface BackfillApplyScope {
-  targetStableKeys: string[];
-  entityLocators: string[];
-}
+export const BackfillApplyScope = Schema.Struct({
+  targetStableKeys: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  entityLocators: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type BackfillApplyScope = typeof BackfillApplyScope.Type
 
+// TODO(port:S-STRUCT) BackfillPassContext stays a TypeScript type: it uses BackfillPassTarget, which stays a TypeScript type.
 export interface BackfillPassContext {
   target: BackfillPassTarget;
   ledger: TargetLedgerEntry[];
@@ -205,6 +213,7 @@ export interface BackfillPassContext {
   scope: BackfillApplyScope;
 }
 
+// TODO(port:S-STRUCT) TargetRow stays a TypeScript type: it uses `PrioritizedTargetRow["kind"]`, which has no exact Schema.
 export interface TargetRow {
   id: string;
   kind: PrioritizedTargetRow["kind"];
@@ -218,16 +227,18 @@ export interface TargetRow {
   report_revision: string;
 }
 
-interface TargetStatusRow {
-  target_id: string;
-  match_pct: number;
-  linked: number;
-  size: number | null;
-  content_hash: string | null;
-  report_revision: string;
-  updated_at: string;
-}
+const TargetStatusRow = Schema.Struct({
+  target_id: Schema.mutableKey(Schema.String),
+  match_pct: Schema.mutableKey(Schema.Number),
+  linked: Schema.mutableKey(Schema.Number),
+  size: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  content_hash: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  report_revision: Schema.mutableKey(Schema.String),
+  updated_at: Schema.mutableKey(Schema.String)
+})
+type TargetStatusRow = typeof TargetStatusRow.Type
 
+// TODO(port:S-STRUCT) UnitPullRequestRow stays a TypeScript type: it uses the imported type Outcome.
 interface UnitPullRequestRow {
   id: string;
   pr_ref: string;
@@ -482,11 +493,12 @@ export function sourceSpan(
   }
 }
 
-interface AnalogStatusRow {
-  stable_key: string;
-  match_pct: number | null;
-  fact_count: number;
-}
+const AnalogStatusRow = Schema.Struct({
+  stable_key: Schema.mutableKey(Schema.String),
+  match_pct: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  fact_count: Schema.mutableKey(Schema.Number)
+})
+type AnalogStatusRow = typeof AnalogStatusRow.Type
 
 /** Resolve graph analogs and enrich them with stored target status. */
 export function analogsForTarget(

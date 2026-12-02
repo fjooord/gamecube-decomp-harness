@@ -12,6 +12,7 @@ import { immediateTransaction } from "../storage/transaction.js";
 import { slugify, taskId } from "./common.js";
 import type { LaneOptions, WikiImportResult } from "./types.js";
 
+// TODO(port:S-STRUCT) WikiImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface WikiImportOptions extends LaneOptions {
   dataRoot: string;
 }

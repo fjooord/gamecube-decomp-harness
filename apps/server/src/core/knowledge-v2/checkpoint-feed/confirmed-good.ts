@@ -18,11 +18,14 @@ import {
   type ReportRow,
   type ValidatedReportChanges,
 } from "./report-schema.js";
+import { Schema } from "effect"
 
 /** "bisect" when the confirmation pass ran for the checkpoint's epoch (rule 5), else "epoch-settled". */
-export type ConfirmationSource = "bisect" | "epoch-settled";
+export const ConfirmationSource = Schema.Literals(["bisect", "epoch-settled"])
+export type ConfirmationSource = typeof ConfirmationSource.Type
 /** Rules 1–5 of §6.8; 6: the target is not held by the steering gate at the checkpoint's revision. */
-export type ConfirmedGoodRule = 1 | 2 | 3 | 4 | 5 | 6;
+export const ConfirmedGoodRule = Schema.Literals([1, 2, 3, 4, 5, 6])
+export type ConfirmedGoodRule = typeof ConfirmedGoodRule.Type
 
 /** Why rule 6 refused a checkpoint (recorded as the verdict's reason). */
 export const HELD_UNVERIFIED_MATCH = "held: unverified match";
@@ -30,33 +33,36 @@ export const HELD_STEERING_ROLLBACK = "held: steering rollback";
 export const HELD_STEERING_UNKNOWN = "held: steering state unreadable";
 export const HELD_UNCERTIFIED_RESTORATION = "held: uncertified restoration";
 
-export interface CheckpointTarget {
+export const CheckpointTarget = Schema.Struct({
   /** `unit::function`, as the epoch target names it. */
-  key: string;
-  unit: string;
-  function: string;
-  sourcePath: string | null;
-}
+  key: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  function: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type CheckpointTarget = typeof CheckpointTarget.Type
 
-export interface ConfirmedCheckpoint {
-  checkpointId: string;
-  integrationId: string;
-  epochId: string;
-  runId: string;
-  workerStateId: string;
-  integratedRev: string;
-  savePointId: string;
-  savePointCommit: string;
-  reportChangesPath: string;
-  reportChangesSha256: string;
-  confirmation: ConfirmationSource;
-  target: CheckpointTarget;
-  scores: { old: number | null; new: number | null; exact: boolean };
-  patchPath: string | null;
-  runnerSummaryPath: string | null;
-  metadata: Record<string, unknown>;
-}
+export const ConfirmedCheckpoint = Schema.Struct({
+  checkpointId: Schema.mutableKey(Schema.String),
+  integrationId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  integratedRev: Schema.mutableKey(Schema.String),
+  savePointId: Schema.mutableKey(Schema.String),
+  savePointCommit: Schema.mutableKey(Schema.String),
+  reportChangesPath: Schema.mutableKey(Schema.String),
+  reportChangesSha256: Schema.mutableKey(Schema.String),
+  confirmation: Schema.mutableKey(ConfirmationSource),
+  target: Schema.mutableKey(CheckpointTarget),
+  scores: Schema.mutableKey(Schema.Struct({ old: Schema.mutableKey(Schema.NullOr(Schema.Number)), new: Schema.mutableKey(Schema.NullOr(Schema.Number)), exact: Schema.mutableKey(Schema.Boolean) })),
+  patchPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  runnerSummaryPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type ConfirmedCheckpoint = typeof ConfirmedCheckpoint.Type
 
+// TODO(port:S-ALIAS) ConfirmedGoodVerdict stays a TypeScript type: it uses the imported type JsonObject.
 export type ConfirmedGoodVerdict =
   | { confirmed: true; checkpoint: ConfirmedCheckpoint }
   | { confirmed: false; rule: ConfirmedGoodRule; reason: string; detail?: JsonObject };
@@ -79,6 +85,7 @@ export interface ConfirmedGoodDeps {
 
 // ── rule 4: the frozen report ─────────────────────────────────────────────────
 
+// TODO(port:S-ALIAS) RegressionEvidence stays a TypeScript type: it uses the imported type ValidatedReportChanges.
 export type RegressionEvidence =
   | { status: "ok"; path: string; sha256: string; report: ValidatedReportChanges }
   | { status: "evidence-missing"; path: string | null; error: string }
@@ -88,6 +95,7 @@ export function sha256Hex(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+// TODO(port:A-FN): readRegressionEvidence: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Reads, hashes and validates the frozen `report_changes.json` of one epoch. */
 export async function readRegressionEvidence(path: string | null): Promise<RegressionEvidence> {
   if (!path) return { status: "evidence-missing", path: null, error: "the save point records no report_changes_path" };
@@ -110,20 +118,19 @@ export async function readRegressionEvidence(path: string | null): Promise<Regre
     : { status: "evidence-invalid", path, sha256, issues: validation.issues };
 }
 
-export interface MetricDecrease {
-  kind: "unit" | "section" | "function";
-  row: string;
+export const MetricDecrease = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literals(["unit", "section", "function"])),
+  row: Schema.mutableKey(Schema.String),
   /** A quality metric, or "row" when a row present in `from` is missing from `to`. */
-  metric: string;
-  from: string;
+  metric: Schema.mutableKey(Schema.String),
+  from: Schema.mutableKey(Schema.String),
   /** Null when the metric (or the whole row) is absent from `to`. */
-  to: string | null;
-}
+  to: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type MetricDecrease = typeof MetricDecrease.Type
 
-export type TargetClassification =
-  | { status: "no-decrease" }
-  | { status: "decrease"; decreases: MetricDecrease[] }
-  | { status: "unit-missing" };
+export const TargetClassification = Schema.Union([Schema.Struct({ status: Schema.mutableKey(Schema.Literal("no-decrease")) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("decrease")), decreases: Schema.mutableKey(Schema.mutable(Schema.Array(MetricDecrease))) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("unit-missing")) })])
+export type TargetClassification = typeof TargetClassification.Type
 
 /** Quality byte counts; `size` is not a quality metric and is never compared. */
 const QUALITY_BYTES = ["matched_code", "matched_data"] as const;
@@ -185,6 +192,7 @@ export function classifyTarget(report: ValidatedReportChanges, target: { unit: s
 
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 
+// TODO(port:A-FN): gitIsAncestor: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** `git merge-base --is-ancestor`: true on exit 0, false on exit 1, null otherwise (unknown commit, no repo). */
 export async function gitIsAncestor(repoRoot: string, ancestor: string, descendant: string): Promise<boolean | null> {
   if (!COMMIT_SHA.test(ancestor) || !COMMIT_SHA.test(descendant)) return null;
@@ -202,42 +210,46 @@ export async function gitIsAncestor(repoRoot: string, ancestor: string, descenda
 
 // ── the evaluation ────────────────────────────────────────────────────────────
 
-interface CheckpointRow {
-  id: string;
-  run_id: string;
-  worker_state_id: string;
-  old_score: number | null;
-  new_score: number | null;
-  exact_match: number;
-  validation_state: string;
-  patch_path: string | null;
-  artifact_path: string | null;
-  metadata_json: string;
-  et_target_key: string | null;
-  et_unit: string | null;
-  et_symbol: string | null;
-  source_path: string | null;
-  ws_target_key: string | null;
-}
+const CheckpointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  old_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  new_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exact_match: Schema.mutableKey(Schema.Number),
+  validation_state: Schema.mutableKey(Schema.String),
+  patch_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  artifact_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata_json: Schema.mutableKey(Schema.String),
+  et_target_key: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  et_unit: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  et_symbol: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  source_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  ws_target_key: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type CheckpointRow = typeof CheckpointRow.Type
 
-interface IntegrationRow {
-  id: string;
-  epoch_id: string;
-  status: string;
-  target_key: string | null;
-  metadata_json: string;
-}
+const IntegrationRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  epoch_id: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String),
+  target_key: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata_json: Schema.mutableKey(Schema.String)
+})
+type IntegrationRow = typeof IntegrationRow.Type
 
-interface EpochRow {
-  status: string;
-  closed_at: string | null;
-}
+const EpochRow = Schema.Struct({
+  status: Schema.mutableKey(Schema.String),
+  closed_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type EpochRow = typeof EpochRow.Type
 
-interface SavePointRow {
-  id: string;
-  commit_sha: string | null;
-  report_changes_path: string | null;
-}
+const SavePointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  commit_sha: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  report_changes_path: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type SavePointRow = typeof SavePointRow.Type
 
 function jsonObject(text: string | null | undefined): Record<string, unknown> {
   if (!text) return {};
@@ -257,21 +269,24 @@ function confirmationState(metadata: Record<string, unknown>): string | null {
 }
 
 /** "not-run" covers both a disabled pass and one that only waited for a rolling baseline. */
-export type ConfirmationPassStatus = "ran" | "not-run" | "unknown";
+export const ConfirmationPassStatus = Schema.Literals(["ran", "not-run", "unknown"])
+export type ConfirmationPassStatus = typeof ConfirmationPassStatus.Type
 
-export interface ConfirmationPassRecord {
-  status: ConfirmationPassStatus;
+export const ConfirmationPassRecord = Schema.Struct({
+  status: Schema.mutableKey(ConfirmationPassStatus),
   /** The record that decided it; null when nothing was recorded. */
-  source: "save-point" | "progress" | "settled-evidence" | null;
-}
+  source: Schema.mutableKey(Schema.NullOr(Schema.Literals(["save-point", "progress", "settled-evidence"])))
+})
+export type ConfirmationPassRecord = typeof ConfirmationPassRecord.Type
 
-interface ConfirmationEvidenceRow {
-  save_point_status: string | null;
-  progress_ran: number;
-  progress_skipped: number;
-  settled_ran: number;
-  settled_without_pass: number;
-}
+const ConfirmationEvidenceRow = Schema.Struct({
+  save_point_status: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  progress_ran: Schema.mutableKey(Schema.Number),
+  progress_skipped: Schema.mutableKey(Schema.Number),
+  settled_ran: Schema.mutableKey(Schema.Number),
+  settled_without_pass: Schema.mutableKey(Schema.Number)
+})
+type ConfirmationEvidenceRow = typeof ConfirmationEvidenceRow.Type
 
 /**
  * What the epoch's settlement recorded about the confirmation pass:
@@ -337,6 +352,7 @@ function notConfirmed(rule: ConfirmedGoodRule, reason: string, detail?: JsonObje
   return { confirmed: false, rule, reason, ...(detail ? { detail } : {}) };
 }
 
+// TODO(port:A-FN): evaluateConfirmedGood: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Evaluates rules 1–5 of §6.8 for one checkpoint. Reads stored rows only, so
  * fresh and reconciled settlements look the same and Sync is never consulted.

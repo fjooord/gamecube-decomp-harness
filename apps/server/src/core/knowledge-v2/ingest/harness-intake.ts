@@ -24,6 +24,7 @@ import type {
   PrImportResult,
   ReconcileResult,
 } from "./types.js";
+import { Schema } from "effect"
 
 export const KNOWLEDGE_INTAKE_SYNC_LANES = ["reconcile", "prs", "discord", "attempts"] as const;
 
@@ -48,6 +49,7 @@ export interface RunKnowledgeIntakeInput {
   log: (message: string) => void;
 }
 
+// TODO(port:S-STRUCT) KnowledgeIntakeIngestResult stays a TypeScript type: it uses the imported type ReconcileResult.
 export interface KnowledgeIntakeIngestResult {
   reconcile?: ReconcileResult;
   reanchor?: ReanchorSummary;
@@ -56,6 +58,7 @@ export interface KnowledgeIntakeIngestResult {
   attempts?: AttemptsImportResult;
 }
 
+// TODO(port:S-STRUCT) KnowledgeIntakeResult stays a TypeScript type: it uses KnowledgeIntakeIngestResult, which stays a TypeScript type.
 export interface KnowledgeIntakeResult {
   fetched_prs: number[];
   skipped_prs: number[];
@@ -84,12 +87,14 @@ function defaultOrchestratorDbPath(knowledgeRoot: string): string {
   return runtimePath;
 }
 
-interface ProcessResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
+const ProcessResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+type ProcessResult = typeof ProcessResult.Type
 
+// TODO(port:A-FN): runProcess: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runProcess(command: readonly string[]): Promise<ProcessResult> {
   const process = Bun.spawn([...command], { stdout: "pipe", stderr: "pipe" });
   const [exitCode, stdout, stderr] = await Promise.all([
@@ -100,6 +105,7 @@ async function runProcess(command: readonly string[]): Promise<ProcessResult> {
   return { exitCode, stdout, stderr };
 }
 
+// TODO(port:A-FN): checkoutHead: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkoutHead(checkoutRoot: string): Promise<string> {
   const result = await runProcess(["git", "-C", checkoutRoot, "rev-parse", "--short", "HEAD"]);
   if (result.exitCode !== 0) {
@@ -110,6 +116,7 @@ async function checkoutHead(checkoutRoot: string): Promise<string> {
   return result.stdout.trim();
 }
 
+// TODO(port:A-FN): runFetch: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runFetch(command: readonly string[]): Promise<void> {
   const result = await runProcess(command);
   if (result.exitCode !== 0) {
@@ -131,20 +138,22 @@ const defaultDependencies: KnowledgeIntakeDependencies = {
   attempts: (store, options) => importAttempts(store, options),
 };
 
-interface RepairPrMetadata {
-  number?: unknown;
-  title?: unknown;
-  merge_commit_sha?: unknown;
-}
+const RepairPrMetadata = Schema.Struct({
+  number: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  title: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  merge_commit_sha: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+type RepairPrMetadata = typeof RepairPrMetadata.Type
 
-interface RepairedChangedFile {
-  pr: number;
-  title: string;
-  file: string;
-  added: number;
-  deleted: number;
-  hunks: number;
-}
+const RepairedChangedFile = Schema.Struct({
+  pr: Schema.mutableKey(Schema.Number),
+  title: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  added: Schema.mutableKey(Schema.Number),
+  deleted: Schema.mutableKey(Schema.Number),
+  hunks: Schema.mutableKey(Schema.Number)
+})
+type RepairedChangedFile = typeof RepairedChangedFile.Type
 
 function archivedPrNumbersAboveWatermark(prsRoot: string, watermark: string | null): number[] {
   if (!existsSync(prsRoot)) return [];
@@ -201,6 +210,7 @@ function parseNumstat(
   return files;
 }
 
+// TODO(port:A-FN): repairPrArchives: it uses `runProcess` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function repairPrArchives(options: {
   prsRoot: string;
   checkoutRoot: string;
@@ -292,6 +302,7 @@ function laneLog(lane: KnowledgeIntakeLane, result: ReconcileResult | PrImportRe
   return `[knowledge-intake] ${lane}: inserted=${counts.inserted} skipped=${counts.skipped} tasks_enqueued=${counts.tasksEnqueued}`;
 }
 
+// TODO(port:A-FN): runKnowledgeIntake: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Fetches missing merged PR archives, then imports the requested V2 sync lanes.
  * `expectedHead` identifies the checkout revision that produced `reportPath`.

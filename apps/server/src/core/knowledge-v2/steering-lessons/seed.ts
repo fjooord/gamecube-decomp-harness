@@ -33,6 +33,7 @@ import {
   type KnowledgeStoreHandle,
 } from "../records/index.js";
 import { openKnowledgeStore } from "../storage/store.js";
+import { Schema } from "effect"
 
 export const STEERING_LESSONS_RELATIVE_PATH = "knowledge/sources/injectable/steering_lessons/lessons.jsonl";
 export const STEERING_LESSON_LOCATOR_PREFIX = "steering-lesson:";
@@ -43,6 +44,7 @@ export const REVIEW_RULING_LOCATOR_PREFIX = "review-ruling:";
 const OUTCOMES = ["real", "mixed", "loop_confirmed"] as const;
 export type SteeringLessonOutcome = (typeof OUTCOMES)[number];
 
+// TODO(port:S-STRUCT) SteeringLesson stays a TypeScript type: it uses SteeringLessonOutcome, which stays a TypeScript type.
 export interface SteeringLesson {
   id: string;
   function: string;
@@ -123,19 +125,22 @@ function citationLocator(lesson: SteeringLesson): string {
   return `pr://sms-pr189-split-${lesson.pr.replace(/[^\w.-]/g, "_")}`;
 }
 
-export type SteeringLessonAction = "admit" | "update" | "unchanged";
+export const SteeringLessonAction = Schema.Literals(["admit", "update", "unchanged"])
+export type SteeringLessonAction = typeof SteeringLessonAction.Type
 
-export interface SteeringLessonSeedRow {
-  id: string;
-  locator: string;
-  action: SteeringLessonAction;
-  linkedTargets: string[];
-}
+export const SteeringLessonSeedRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  locator: Schema.mutableKey(Schema.String),
+  action: Schema.mutableKey(SteeringLessonAction),
+  linkedTargets: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type SteeringLessonSeedRow = typeof SteeringLessonSeedRow.Type
 
-export interface SteeringLessonSeedResult {
-  applied: boolean;
-  rows: SteeringLessonSeedRow[];
-}
+export const SteeringLessonSeedResult = Schema.Struct({
+  applied: Schema.mutableKey(Schema.Boolean),
+  rows: Schema.mutableKey(Schema.mutable(Schema.Array(SteeringLessonSeedRow)))
+})
+export type SteeringLessonSeedResult = typeof SteeringLessonSeedResult.Type
 
 const FACT_RATIONALE = "Curated steering lesson: the steering edits are diagnostic probes that show what codegen the original needs; only the real cause is a fix.";
 
@@ -204,11 +209,13 @@ export function seedSteeringLessons(
   return { applied: options.apply, rows };
 }
 
+// TODO(port:S-STRUCT) ReviewRulingExample stays a TypeScript type: it mixes an index signature with named keys.
 export interface ReviewRulingExample {
   file?: string;
   [key: string]: unknown;
 }
 
+// TODO(port:S-STRUCT) ReviewRuling stays a TypeScript type: it uses ReviewRulingExample, which stays a TypeScript type.
 export interface ReviewRuling {
   id: string;
   date: string;

@@ -4,21 +4,24 @@ import { Database } from "bun:sqlite";
 
 import { getHarnessState } from "@server/core/harness-state/state.js";
 import { resolveGame } from "@server/core/game-registry/resolver.js";
+import { Schema } from "effect"
 
-export interface ResolveKnowledgeCheckoutOptions {
-  gameId: string;
-  orchestratorRoot?: string;
-  stateDir?: string;
-  explicitCheckoutRoot?: string;
-  explicitReportPath?: string;
-}
+export const ResolveKnowledgeCheckoutOptions = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  orchestratorRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stateDir: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  explicitCheckoutRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  explicitReportPath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ResolveKnowledgeCheckoutOptions = typeof ResolveKnowledgeCheckoutOptions.Type
 
-export interface KnowledgeCheckout {
-  checkoutRoot: string;
-  reportPath: string;
-  headRevision: string;
-  source: "explicit" | "harness" | "configured";
-}
+export const KnowledgeCheckout = Schema.Struct({
+  checkoutRoot: Schema.mutableKey(Schema.String),
+  reportPath: Schema.mutableKey(Schema.String),
+  headRevision: Schema.mutableKey(Schema.String),
+  source: Schema.mutableKey(Schema.Literals(["explicit", "harness", "configured"]))
+})
+export type KnowledgeCheckout = typeof KnowledgeCheckout.Type
 
 function harnessWorktree(stateDir: string, gameId: string): string | undefined {
   const databasePath = resolve(stateDir, "orchestrator.sqlite");

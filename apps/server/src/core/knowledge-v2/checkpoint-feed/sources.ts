@@ -11,6 +11,7 @@ import { isAdvisoryFinding, normalizeAdvisoryPath } from "@server/core/validatio
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
 import { sha256Hex, type ConfirmedCheckpoint } from "./confirmed-good.js";
+import { Schema } from "effect"
 
 /** The raw note handed to the extraction (§6.8 `ConfirmedCheckpointInput.note`). */
 export const NOTE_CHAR_LIMIT = 12_000;
@@ -21,17 +22,19 @@ export const HUNKS_BYTE_LIMIT = 16 * 1024;
 /** A hunk that does not fit the remaining budget is cut to fit only when at least this much remains. */
 const MIN_PARTIAL_HUNK_BYTES = 1_024;
 
-export interface SourceDigests {
-  note_sha256: string;
+export const SourceDigests = Schema.Struct({
+  note_sha256: Schema.mutableKey(Schema.String),
   /** Canonical JSON of `metadata.agent_note`; null when the note did not parse. */
-  agent_note_sha256: string | null;
-  patch_sha256: string;
-  runner_summary_sha256: string;
-  report_changes_sha256: string;
+  agent_note_sha256: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patch_sha256: Schema.mutableKey(Schema.String),
+  runner_summary_sha256: Schema.mutableKey(Schema.String),
+  report_changes_sha256: Schema.mutableKey(Schema.String),
   /** Canonical JSON of `metadata.llm_review_adjudication`; null when none was recorded. */
-  adjudication_sha256: string | null;
-}
+  adjudication_sha256: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SourceDigests = typeof SourceDigests.Type
 
+// TODO(port:S-STRUCT) CheckpointSources stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface CheckpointSources {
   noteText: string;
   patchText: string;
@@ -41,6 +44,7 @@ export interface CheckpointSources {
   digests: SourceDigests;
 }
 
+// TODO(port:S-ALIAS) SourceAssembly stays a TypeScript type: it uses CheckpointSources, which stays a TypeScript type.
 export type SourceAssembly =
   | { status: "ok"; sources: CheckpointSources }
   | { status: "evidence-missing"; missing: string[] }
@@ -71,10 +75,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-interface FileSource {
-  name: "note" | "patch" | "runner_summary" | "report_changes";
-  path: string | null;
-}
+const FileSource = Schema.Struct({
+  name: Schema.mutableKey(Schema.Literals(["note", "patch", "runner_summary", "report_changes"])),
+  path: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type FileSource = typeof FileSource.Type
 
 function fileSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): FileSource[] {
   const at = (path: string | null) => (path ? resolve(repoRoot, path) : null);
@@ -86,11 +91,14 @@ function fileSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): FileSou
   ];
 }
 
+// TODO(port:S-ALIAS) ReadFiles stays a TypeScript type: it uses `FileSource["name"]`, which has no exact Schema.
 type ReadFiles = { ok: true; bytes: Record<FileSource["name"], Buffer> } | { ok: false; missing: string[] };
 
+// TODO(port:A-FN): readFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function readFiles(sources: FileSource[]): Promise<ReadFiles> {
   const missing: string[] = [];
   const bytes: Partial<Record<FileSource["name"], Buffer>> = {};
+  // TODO(port:A-CALLBACK): map callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   await Promise.all(sources.map(async (source) => {
     if (!source.path) {
       missing.push(source.name);
@@ -141,6 +149,7 @@ export function runnerSummaryAdvisories(summary: unknown): QaScanFinding[] | nul
   return advisories;
 }
 
+// TODO(port:A-FN): assembleSources: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Reads and digests every source of a confirmed checkpoint. A missing or
  * unreadable file is `evidence-missing`; a runner summary that is not JSON or
@@ -170,6 +179,7 @@ export async function assembleSources(checkpoint: ConfirmedCheckpoint, repoRoot:
   };
 }
 
+// TODO(port:A-FN): currentDigests: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Digests the same sources again: the files from disk and the note and
  * adjudication from the checkpoint's current metadata. Null when a file can
@@ -199,10 +209,11 @@ export function boundedNote(text: string): string {
   return `${text.slice(0, NOTE_HEAD_CHARS)}${marker(omitted)}${text.slice(text.length - tailChars)}`;
 }
 
-interface PatchHunk {
-  file: string;
-  lines: string[];
-}
+const PatchHunk = Schema.Struct({
+  file: Schema.mutableKey(Schema.String),
+  lines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type PatchHunk = typeof PatchHunk.Type
 
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 

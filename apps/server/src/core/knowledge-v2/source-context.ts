@@ -4,13 +4,16 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { resolveKnowledgeCheckout } from "./checkout.js";
 import { parseLocator } from "./locator.js";
 import { formatSourceView, renderSourceView, sourceViewForText, sourceViewStartLine, SOURCE_VIEW_MAX_BYTES, type SourceName } from "./source-view.js";
+import { Schema } from "effect"
 
-export interface SourceContextFile {
-  path: string;
-  source: string;
-  symbol?: string;
-}
+export const SourceContextFile = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  source: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SourceContextFile = typeof SourceContextFile.Type
 
+// TODO(port:S-STRUCT) LibrarianSourceContextOptions stays a TypeScript type: it uses the imported type SourceName.
 export interface LibrarianSourceContextOptions {
   game?: { gameId?: string };
   stateDir?: string;

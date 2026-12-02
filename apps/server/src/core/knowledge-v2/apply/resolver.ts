@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { resolvePrComment } from "../ingest/prs.js";
 import { parseLocator } from "../locator.js";
 import type { KnowledgeStoreHandle, SourceKind } from "../records/index.js";
+import { Schema } from "effect"
 
-export type CodeFileReadResult =
-  | { ok: true; lines: string[] }
-  | { ok: false; reason: "code_revision_unresolvable" };
+export const CodeFileReadResult = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), lines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(Schema.Literal("code_revision_unresolvable")) })])
+export type CodeFileReadResult = typeof CodeFileReadResult.Type
 
 export interface CodeFileCache {
   read(revision: string, path: string): CodeFileReadResult;
@@ -19,6 +19,7 @@ export type CodeFileSpawnSync = (
   options: { stdout: "pipe"; stderr: "pipe" },
 ) => { exitCode: number; stdout: { toString(): string } };
 
+// TODO(port:S-STRUCT) CodeFileCacheDependencies stays a TypeScript type: it uses CodeFileSpawnSync, which stays a TypeScript type.
 export interface CodeFileCacheDependencies {
   spawnSync?: CodeFileSpawnSync;
   limit?: number;
@@ -117,30 +118,24 @@ export function createCodeFileCache(
   };
 }
 
+// TODO(port:S-STRUCT) CitationInput stays a TypeScript type: it uses the imported type SourceKind.
 export interface CitationInput {
   kind: SourceKind;
   locator: string;
 }
 
+// TODO(port:S-STRUCT) CitationResolveOptions stays a TypeScript type: it uses CodeFileCache, which stays a TypeScript type.
 export interface CitationResolveOptions {
   checkoutRoot: string;
   prsRoot?: string;
   codeFileCache?: CodeFileCache;
 }
 
-export type CitationResolutionReason =
-  | "malformed_locator"
-  | "kind_locator_mismatch"
-  | "unresolved_locator"
-  | "pr_comment_not_found"
-  | "pr_comments_unavailable"
-  | "submission_not_found"
-  | "code_revision_unresolvable"
-  | "code_span_out_of_range";
+export const CitationResolutionReason = Schema.Literals(["malformed_locator", "kind_locator_mismatch", "unresolved_locator", "pr_comment_not_found", "pr_comments_unavailable", "submission_not_found", "code_revision_unresolvable", "code_span_out_of_range"])
+export type CitationResolutionReason = typeof CitationResolutionReason.Type
 
-export type CitationResolution =
-  | { ok: true; digest: string | null }
-  | { ok: false; reason: CitationResolutionReason; lineCount?: number };
+export const CitationResolution = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), digest: Schema.mutableKey(Schema.NullOr(Schema.String)) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(CitationResolutionReason), lineCount: Schema.mutableKey(Schema.optionalKey(Schema.Number)) })])
+export type CitationResolution = typeof CitationResolution.Type
 
 function exists(
   store: KnowledgeStoreHandle,

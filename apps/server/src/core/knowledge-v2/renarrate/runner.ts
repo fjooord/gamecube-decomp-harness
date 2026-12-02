@@ -21,54 +21,62 @@ import {
 } from "../summarizer-job/index.js";
 import { buildTranscriptPacket } from "../summarizer-job/transcript.js";
 import { immediateTransaction } from "../storage/transaction.js";
+import { Schema } from "effect"
 
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_SECONDS = 600;
 
-export type RenarrateOutcome = "match" | "improvement" | "no_change" | "error";
-export type RenarrateSkipReason = "already_narrated" | "no_worker_state" | "no_transcript" | "model_failure";
+export const RenarrateOutcome = Schema.Literals(["match", "improvement", "no_change", "error"])
+export type RenarrateOutcome = typeof RenarrateOutcome.Type
+export const RenarrateSkipReason = Schema.Literals(["already_narrated", "no_worker_state", "no_transcript", "model_failure"])
+export type RenarrateSkipReason = typeof RenarrateSkipReason.Type
 
-export interface RenarratePopulationRow {
-  id: string;
-  target_id: string;
-  worker_state_id: string;
-  run_id: string | null;
-  goal: string;
-  baseline: string;
-  final_outcome: RenarrateOutcome;
-  error_type: string | null;
-  integration: string | null;
-  started_at: string;
-  ended_at: string | null;
-  closed_at: string;
-  target_stable_key: string;
-}
+export const RenarratePopulationRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  target_id: Schema.mutableKey(Schema.String),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  goal: Schema.mutableKey(Schema.String),
+  baseline: Schema.mutableKey(Schema.String),
+  final_outcome: Schema.mutableKey(RenarrateOutcome),
+  error_type: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  integration: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  started_at: Schema.mutableKey(Schema.String),
+  ended_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  closed_at: Schema.mutableKey(Schema.String),
+  target_stable_key: Schema.mutableKey(Schema.String)
+})
+export type RenarratePopulationRow = typeof RenarratePopulationRow.Type
 
-export interface StoredSubmissionRow {
-  id: string;
-  seq: number;
-  description: string;
-  hypothesis: string | null;
-  score: number;
-  submitted_at: string;
-  runtime_ref: string | null;
-}
+export const StoredSubmissionRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  seq: Schema.mutableKey(Schema.Number),
+  description: Schema.mutableKey(Schema.String),
+  hypothesis: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  score: Schema.mutableKey(Schema.Number),
+  submitted_at: Schema.mutableKey(Schema.String),
+  runtime_ref: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type StoredSubmissionRow = typeof StoredSubmissionRow.Type
 
-export interface RenarrateWouldUpdate {
-  id: string;
-  seq: number;
-  description: string;
-}
+export const RenarrateWouldUpdate = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  seq: Schema.mutableKey(Schema.Number),
+  description: Schema.mutableKey(Schema.String)
+})
+export type RenarrateWouldUpdate = typeof RenarrateWouldUpdate.Type
 
-export interface RenarratePassTimings {
-  startedAt: string;
-  endedAt: string;
-  contextMs: number;
-  modelMs: number;
-  writeMs: number;
-  wallMs: number;
-}
+export const RenarratePassTimings = Schema.Struct({
+  startedAt: Schema.mutableKey(Schema.String),
+  endedAt: Schema.mutableKey(Schema.String),
+  contextMs: Schema.mutableKey(Schema.Number),
+  modelMs: Schema.mutableKey(Schema.Number),
+  writeMs: Schema.mutableKey(Schema.Number),
+  wallMs: Schema.mutableKey(Schema.Number)
+})
+export type RenarratePassTimings = typeof RenarratePassTimings.Type
 
+// TODO(port:S-STRUCT) RenarratePassArtifact stays a TypeScript type: it uses the imported type WorkerSummaryNarrative.
 export interface RenarratePassArtifact {
   worker_run_id: string;
   worker_state_id: string;
@@ -85,6 +93,7 @@ export interface RenarratePassArtifact {
   dry_run: boolean;
 }
 
+// TODO(port:S-STRUCT) RenarratePassResult stays a TypeScript type: it uses RenarratePassArtifact, which stays a TypeScript type.
 export interface RenarratePassResult {
   artifact: RenarratePassArtifact;
   artifactPath: string;
@@ -107,13 +116,15 @@ export interface RenarrateRunOptions {
   clockMs?: () => number;
 }
 
-export interface RenarrateDurationSummary {
-  min: number;
-  max: number;
-  mean: number;
-  p50: number;
-}
+export const RenarrateDurationSummary = Schema.Struct({
+  min: Schema.mutableKey(Schema.Number),
+  max: Schema.mutableKey(Schema.Number),
+  mean: Schema.mutableKey(Schema.Number),
+  p50: Schema.mutableKey(Schema.Number)
+})
+export type RenarrateDurationSummary = typeof RenarrateDurationSummary.Type
 
+// TODO(port:S-STRUCT) RenarrateSummary stays a TypeScript type: it uses a record key `RenarrateSkipReason`.
 export interface RenarrateSummary {
   runId: string;
   dryRun: boolean;
@@ -189,6 +200,7 @@ function updateRows(submissions: StoredSubmissionRow[], narrative: WorkerSummary
   });
 }
 
+// TODO(port:A-FN): modelNarrative: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function modelNarrative(
   row: RenarratePopulationRow,
   submissions: StoredSubmissionRow[],
@@ -293,6 +305,7 @@ function timings(
   return { startedAt, endedAt: now(), contextMs, modelMs, writeMs, wallMs: clockMs() - startedMs };
 }
 
+// TODO(port:A-FN): runRenarratePass: it returns `finish({ worker_run_id: row.id, worker_state_...`, which may be a Promise
 export async function runRenarratePass(
   store: KnowledgeStoreHandle,
   row: RenarratePopulationRow,
@@ -309,6 +322,7 @@ export async function runRenarratePass(
   let writeMs = 0;
   let submissions: StoredSubmissionRow[] = [];
   const target = { id: row.target_id, stable_key: row.target_stable_key };
+  // TODO(port:A-CALLBACK): finish: convertible: no await or throw in try, no runner in reach, no returned Promise
   const finish = async (artifact: RenarratePassArtifact): Promise<RenarratePassResult> => {
     await mkdir(directory, { recursive: true });
     await writeFile(artifactPath, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
@@ -439,6 +453,7 @@ function durationSummary(values: number[]): RenarrateDurationSummary {
   return { min: sorted[0]!, max: sorted.at(-1)!, mean: total / sorted.length, p50: sorted[Math.floor((sorted.length - 1) / 2)]! };
 }
 
+// TODO(port:A-FN): runRenarrate: it uses `runRenarratePass` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function runRenarrate(
   store: KnowledgeStoreHandle,
   options: RenarrateRunOptions,
@@ -468,6 +483,7 @@ export async function runRenarrate(
     nextIndex += 1;
     return row;
   };
+  // TODO(port:A-CALLBACK): lane: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const lane = async (): Promise<void> => {
     for (;;) {
       const row = claim();

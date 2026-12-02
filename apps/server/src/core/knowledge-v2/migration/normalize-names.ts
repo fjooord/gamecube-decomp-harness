@@ -3,20 +3,30 @@ import { writeFileSync } from "node:fs";
 import type { Database } from "bun:sqlite";
 import { inferredNameProblem } from "../naming.js";
 import { immediateTransaction } from "../storage/transaction.js";
+import { Schema } from "effect"
 
-export interface NameCleanupItem {
-  id: string;
-  expected: { value: string; rationale: string; updatedAt: string; confidence: number };
-  action: "write" | "clear";
-  value: string;
-  reason: string;
-}
+export const NameCleanupItem = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  expected: Schema.mutableKey(Schema.Struct({ value: Schema.mutableKey(Schema.String), rationale: Schema.mutableKey(Schema.String), updatedAt: Schema.mutableKey(Schema.String), confidence: Schema.mutableKey(Schema.Number) })),
+  action: Schema.mutableKey(Schema.Literals(["write", "clear"])),
+  value: Schema.mutableKey(Schema.String),
+  reason: Schema.mutableKey(Schema.String)
+})
+export type NameCleanupItem = typeof NameCleanupItem.Type
 
-interface NameRow {
-  id: string; value: string; rationale: string; updated_at: string; confidence: number;
-  target_id: string | null; entity_id: string | null;
-  target_kind: "function" | "data" | null; symbol: string | null; entity_kind: string | null;
-}
+const NameRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  value: Schema.mutableKey(Schema.String),
+  rationale: Schema.mutableKey(Schema.String),
+  updated_at: Schema.mutableKey(Schema.String),
+  confidence: Schema.mutableKey(Schema.Number),
+  target_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  entity_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  target_kind: Schema.mutableKey(Schema.NullOr(Schema.Literals(["function", "data"]))),
+  symbol: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  entity_kind: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type NameRow = typeof NameRow.Type
 
 export function normalizeKnowledgeNames(db: Database, plan: readonly NameCleanupItem[], options: {
   apply?: boolean;

@@ -11,7 +11,9 @@ import {
   runLibrarianConsumer,
 } from "./consumer.js";
 import type { LibrarianPathway } from "./context.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) LibrarianCliArgs stays a TypeScript type: it uses the imported type LibrarianPathway.
 export interface LibrarianCliArgs {
   runId: string;
   stop: boolean;
@@ -26,6 +28,7 @@ export interface LibrarianCliArgs {
   checkoutRoot?: string;
 }
 
+// TODO(port:S-STRUCT) LibrarianStatus stays a TypeScript type: it uses the imported type LibrarianPathway.
 export interface LibrarianStatus {
   runId: string;
   logPath: string;
@@ -42,6 +45,7 @@ export interface LibrarianStatus {
   indexedEntities: number;
 }
 
+// TODO(port:S-STRUCT) QueueCountRow stays a TypeScript type: it uses the imported type LibrarianPathway.
 interface QueueCountRow {
   pathway: LibrarianPathway;
   queued: number;
@@ -49,10 +53,11 @@ interface QueueCountRow {
   done: number;
 }
 
-interface SubjectIndexCounts {
-  targets: number;
-  entities: number;
-}
+const SubjectIndexCounts = Schema.Struct({
+  targets: Schema.mutableKey(Schema.Number),
+  entities: Schema.mutableKey(Schema.Number)
+})
+type SubjectIndexCounts = typeof SubjectIndexCounts.Type
 
 export function parseLibrarianArgs(args: Map<string, string | true>): LibrarianCliArgs {
   const runId = requiredStringArg(args, "--run-id");
@@ -79,6 +84,7 @@ export function parseLibrarianArgs(args: Map<string, string | true>): LibrarianC
   };
 }
 
+// TODO(port:A-FN): kg2Librarian: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function kg2Librarian(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const parsed = parseLibrarianArgs(args);
   const stopFile = librarianStopFile(globals.stateDir, parsed.runId);

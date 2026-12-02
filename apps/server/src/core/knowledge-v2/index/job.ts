@@ -25,6 +25,7 @@ import {
 
 const FTS_SOURCES = ["discord", "wiki", "pr", "attempt"] as const;
 
+// TODO(port:A-FN): kg2Index: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function kg2Index(
   globals: GlobalArgs,
   args: Map<string, string | true>,
@@ -102,6 +103,7 @@ export async function kg2Index(
   }
 }
 
+// TODO(port:S-STRUCT) BuildIndexesOptions stays a TypeScript type: it uses the imported type PrArchive.
 interface BuildIndexesOptions {
   prArchive: PrArchive;
   fts: boolean;
@@ -112,6 +114,7 @@ interface BuildIndexesOptions {
   gameId?: string;
 }
 
+// TODO(port:A-FN): buildIndexesIncrementally: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function buildIndexesIncrementally(
   store: KnowledgeStore,
   indexDb: KnowledgeIndexDb,

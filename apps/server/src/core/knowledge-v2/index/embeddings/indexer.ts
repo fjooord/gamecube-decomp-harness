@@ -9,7 +9,9 @@ import {
   type PrDiscussionSource,
 } from "./chunker.js";
 import type { EmbeddingProvider } from "./provider.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) BuildEmbeddingIndexOptions stays a TypeScript type: it uses the imported type EmbeddingKind.
 export interface BuildEmbeddingIndexOptions {
   kinds?: EmbeddingKind[];
   allWikiRevisions?: boolean;
@@ -17,29 +19,33 @@ export interface BuildEmbeddingIndexOptions {
   rebuild?: boolean;
 }
 
-export interface BuildEmbeddingIndexResult {
-  embedded: number;
-  skipped: number;
-  skippedEmpty: number;
-  byKind: Record<string, { embedded: number; skipped: number; skippedEmpty: number }>;
-}
+export const BuildEmbeddingIndexResult = Schema.Struct({
+  embedded: Schema.mutableKey(Schema.Number),
+  skipped: Schema.mutableKey(Schema.Number),
+  skippedEmpty: Schema.mutableKey(Schema.Number),
+  byKind: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Struct({ embedded: Schema.mutableKey(Schema.Number), skipped: Schema.mutableKey(Schema.Number), skippedEmpty: Schema.mutableKey(Schema.Number) }))))
+})
+export type BuildEmbeddingIndexResult = typeof BuildEmbeddingIndexResult.Type
 
-export interface VectorHit {
-  locator: string;
-  score: number;
-  text: string;
-}
+export const VectorHit = Schema.Struct({
+  locator: Schema.mutableKey(Schema.String),
+  score: Schema.mutableKey(Schema.Number),
+  text: Schema.mutableKey(Schema.String)
+})
+export type VectorHit = typeof VectorHit.Type
 
 const EMPTY_PR_ARCHIVE: PrDiscussionSource = {
   getPr: () => undefined,
   getDiscussionBodies: () => [],
 };
 
+// TODO(port:S-STRUCT) PendingChunk stays a TypeScript type: it uses the imported type EmbeddingChunk.
 interface PendingChunk {
   chunk: EmbeddingChunk;
   textHash: string;
 }
 
+// TODO(port:A-FN): buildEmbeddingIndex: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function buildEmbeddingIndex(
   store: KnowledgeStore,
   indexDb: KnowledgeIndexDb,
@@ -111,6 +117,7 @@ export async function buildEmbeddingIndex(
   return result;
 }
 
+// TODO(port:A-FN): embedQuery: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function embedQuery(provider: EmbeddingProvider, text: string): Promise<Float32Array> {
   if (!isEmbeddableText(text)) throw new Error("Embedding query text must not be empty");
   const vectors = await provider.embed([text]);
@@ -118,6 +125,7 @@ export async function embedQuery(provider: EmbeddingProvider, text: string): Pro
   return vectors[0];
 }
 
+// TODO(port:A-FN): searchVector: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function searchVector(
   indexDb: KnowledgeIndexDb,
   source: EmbeddingKind,

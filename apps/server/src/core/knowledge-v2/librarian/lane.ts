@@ -46,6 +46,7 @@ export function startLibrarianConsumerLane(
     });
   };
 
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const loopPromise = (async () => {
     while (!stopped) {
       if (options.shouldClaim?.() === false) {
@@ -86,6 +87,7 @@ export function startLibrarianConsumerLane(
     }
   })();
 
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (stopOptions = {}) => {
     stopped = true;
     controller.abort();

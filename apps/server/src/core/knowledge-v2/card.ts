@@ -19,118 +19,111 @@ import {
   type SubjectIdentity,
   type TargetLedgerEntry,
 } from "./views/index.js";
+import { Schema } from "effect"
 
-export type V2CardBudget = "full" | "compact" | "minimal";
+export const V2CardBudget = Schema.Literals(["full", "compact", "minimal"])
+export type V2CardBudget = typeof V2CardBudget.Type
 
-interface V2TargetSummary {
-  kind: string;
-  unit: string;
-  symbol: string | null;
-  source_path: string | null;
-  identity_status: string;
-}
+const V2TargetSummary = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  source_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  identity_status: Schema.mutableKey(Schema.String)
+})
+type V2TargetSummary = typeof V2TargetSummary.Type
 
-interface V2LedgerRun {
-  final_outcome: "match" | "improvement" | "no_change" | "error";
-  integration: "integrated" | "conflicted" | null;
-  submission_count: number;
-  best_score: number;
-}
+const V2LedgerRun = Schema.Struct({
+  final_outcome: Schema.mutableKey(Schema.Literals(["match", "improvement", "no_change", "error"])),
+  integration: Schema.mutableKey(Schema.NullOr(Schema.Literals(["integrated", "conflicted"]))),
+  submission_count: Schema.mutableKey(Schema.Number),
+  best_score: Schema.mutableKey(Schema.Number)
+})
+type V2LedgerRun = typeof V2LedgerRun.Type
 
-type V2LedgerEntry =
-  | {
-      type: "event";
-      kind: "regression" | "note";
-      cause: "merge_conflict" | "upstream_change" | null;
-      summary: string;
-      regression?: true;
-    }
-  | {
-      type: "submission";
-      seq: number;
-      description: string;
-      score: number;
-      run_outcome: "match" | "improvement" | "no_change" | "error";
-      integration: "integrated" | "conflicted" | null;
-      conflict_paths?: string[];
-    }
-  | {
-      type: "pull_request";
-      pr_ref: string;
-      outcome: "match" | "improvement" | "no_change" | "error";
-      attribution: "target" | "unit";
-      summary: string;
-    };
+const V2LedgerEntry = Schema.Union([Schema.Struct({ type: Schema.mutableKey(Schema.Literal("event")), kind: Schema.mutableKey(Schema.Literals(["regression", "note"])), cause: Schema.mutableKey(Schema.NullOr(Schema.Literals(["merge_conflict", "upstream_change"]))), summary: Schema.mutableKey(Schema.String), regression: Schema.mutableKey(Schema.optionalKey(Schema.Literal(true))) }), Schema.Struct({ type: Schema.mutableKey(Schema.Literal("submission")), seq: Schema.mutableKey(Schema.Number), description: Schema.mutableKey(Schema.String), score: Schema.mutableKey(Schema.Number), run_outcome: Schema.mutableKey(Schema.Literals(["match", "improvement", "no_change", "error"])), integration: Schema.mutableKey(Schema.NullOr(Schema.Literals(["integrated", "conflicted"]))), conflict_paths: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))) }), Schema.Struct({ type: Schema.mutableKey(Schema.Literal("pull_request")), pr_ref: Schema.mutableKey(Schema.String), outcome: Schema.mutableKey(Schema.Literals(["match", "improvement", "no_change", "error"])), attribution: Schema.mutableKey(Schema.Literals(["target", "unit"])), summary: Schema.mutableKey(Schema.String) })])
+type V2LedgerEntry = typeof V2LedgerEntry.Type
 
-interface V2TargetStatus {
-  match_pct: number;
-  linked: boolean;
-  size: number | null;
-}
+const V2TargetStatus = Schema.Struct({
+  match_pct: Schema.mutableKey(Schema.Number),
+  linked: Schema.mutableKey(Schema.Boolean),
+  size: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+type V2TargetStatus = typeof V2TargetStatus.Type
 
-interface V2FactSummary {
-  value: string;
-  rationale: string;
-  confidence: number;
-  evidence?: { kind: string; locator: string; why: string };
-}
+const V2FactSummary = Schema.Struct({
+  value: Schema.mutableKey(Schema.String),
+  rationale: Schema.mutableKey(Schema.String),
+  confidence: Schema.mutableKey(Schema.Number),
+  evidence: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ kind: Schema.mutableKey(Schema.String), locator: Schema.mutableKey(Schema.String), why: Schema.mutableKey(Schema.String) })))
+})
+type V2FactSummary = typeof V2FactSummary.Type
 
-interface V2LinkedFactSummary {
-  type: string;
-  value: string;
-  confidence: number;
-}
+const V2LinkedFactSummary = Schema.Struct({
+  type: Schema.mutableKey(Schema.String),
+  value: Schema.mutableKey(Schema.String),
+  confidence: Schema.mutableKey(Schema.Number)
+})
+type V2LinkedFactSummary = typeof V2LinkedFactSummary.Type
 
-interface V2TargetLinkSubject {
-  kind: string;
-  stable_key: string;
-  symbol: string | null;
-}
+const V2TargetLinkSubject = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  stable_key: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type V2TargetLinkSubject = typeof V2TargetLinkSubject.Type
 
-interface V2EntityLinkSubject {
-  kind: string;
-  locator: string;
-}
+const V2EntityLinkSubject = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  locator: Schema.mutableKey(Schema.String)
+})
+type V2EntityLinkSubject = typeof V2EntityLinkSubject.Type
 
-interface V2LinkSummary {
-  role: string;
-  why: string;
-  direction: "outgoing" | "incoming";
-  other: V2TargetLinkSubject | V2EntityLinkSubject;
-  facts: V2LinkedFactSummary[];
-}
+const V2LinkSummary = Schema.Struct({
+  role: Schema.mutableKey(Schema.String),
+  why: Schema.mutableKey(Schema.String),
+  direction: Schema.mutableKey(Schema.Literals(["outgoing", "incoming"])),
+  other: Schema.mutableKey(Schema.Union([V2TargetLinkSubject, V2EntityLinkSubject])),
+  facts: Schema.mutableKey(Schema.mutable(Schema.Array(V2LinkedFactSummary)))
+})
+type V2LinkSummary = typeof V2LinkSummary.Type
 
-interface V2CardLedger {
+const V2CardLedger = Schema.Struct({
   /** Latest merge context is mandatory even when ordinary history is trimmed. */
-  recovery?: { cause: "merge_conflict" | "upstream_change"; summary: string; refs: Array<{ refKind: string; refId: string }> };
-  regression_count?: number;
-  runs: V2LedgerRun[];
-  entries: V2LedgerEntry[];
-}
+  recovery: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ cause: Schema.mutableKey(Schema.Literals(["merge_conflict", "upstream_change"])), summary: Schema.mutableKey(Schema.String), refs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ refKind: Schema.mutableKey(Schema.String), refId: Schema.mutableKey(Schema.String) })))) }))),
+  regression_count: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  runs: Schema.mutableKey(Schema.mutable(Schema.Array(V2LedgerRun))),
+  entries: Schema.mutableKey(Schema.mutable(Schema.Array(V2LedgerEntry)))
+})
+type V2CardLedger = typeof V2CardLedger.Type
 
+// TODO(port:S-STRUCT) V2CardFacts stays a TypeScript type: it uses the generic type `Partial<Record<string, V2FactSummary>>`.
 interface V2CardFacts {
   naming_note: string;
   by_type: Partial<Record<string, V2FactSummary>>;
 }
 
-interface V2PriorRun {
-  outcome: "match" | "improvement" | "no_change" | "error";
-  integration: "integrated" | "conflicted" | null;
-  baseline_score: number | null;
-  best_score: number | null;
-  closed_at: string;
-  summary: string;
-  observations: Array<{ observation: string; reusable_when: string }>;
-  unresolved_diagnosis?: string;
-}
+const V2PriorRun = Schema.Struct({
+  outcome: Schema.mutableKey(Schema.Literals(["match", "improvement", "no_change", "error"])),
+  integration: Schema.mutableKey(Schema.NullOr(Schema.Literals(["integrated", "conflicted"]))),
+  baseline_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  best_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  closed_at: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  observations: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ observation: Schema.mutableKey(Schema.String), reusable_when: Schema.mutableKey(Schema.String) })))),
+  unresolved_diagnosis: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type V2PriorRun = typeof V2PriorRun.Type
 
-interface V2AcceptedPr {
-  pr_ref: string;
-  attribution: "target" | "unit";
-  summary: string;
-  locator: string;
-}
+const V2AcceptedPr = Schema.Struct({
+  pr_ref: Schema.mutableKey(Schema.String),
+  attribution: Schema.mutableKey(Schema.Literals(["target", "unit"])),
+  summary: Schema.mutableKey(Schema.String),
+  locator: Schema.mutableKey(Schema.String)
+})
+type V2AcceptedPr = typeof V2AcceptedPr.Type
 
+// TODO(port:S-STRUCT) V2TargetCard stays a TypeScript type: it uses V2CardFacts, which stays a TypeScript type.
 export interface V2TargetCard {
   stable_key: string;
   target: V2TargetSummary;
@@ -147,20 +140,22 @@ export interface V2TargetCard {
   accepted_prs: V2AcceptedPr[];
 }
 
-interface TargetRow {
-  id: string;
-  kind: string;
-  unit: string;
-  symbol: string | null;
-  unit_entity_id: string;
-  identity_status: string;
-}
+const TargetRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  unit_entity_id: Schema.mutableKey(Schema.String),
+  identity_status: Schema.mutableKey(Schema.String)
+})
+type TargetRow = typeof TargetRow.Type
 
-interface TargetStatusRow {
-  match_pct: number;
-  linked: number | boolean;
-  size: number | null;
-}
+const TargetStatusRow = Schema.Struct({
+  match_pct: Schema.mutableKey(Schema.Number),
+  linked: Schema.mutableKey(Schema.Union([Schema.Number, Schema.Boolean])),
+  size: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+type TargetStatusRow = typeof TargetStatusRow.Type
 
 const CARD_NAMING_NOTE =
   "The target.symbol column is the only name a worker may write into source. inferred_name facts are guesses, not canonical names.";
@@ -171,6 +166,7 @@ const BUDGET_CAPS: Record<V2CardBudget, { ledgerEntries: number; links: number; 
   minimal: { ledgerEntries: 3, links: 2, linkedFacts: 0, priorRuns: 1, acceptedPrs: 1, chars: 1_500 },
 };
 
+// TODO(port:S-ALIAS) V2TargetCardOptions stays a TypeScript type: it uses the generic type `Partial<KnowledgePolicy>`.
 /**
  * `stackFramePolicy: stop_at_frame` redacts banned stack-frame tactics from
  * every narrative field; a steering gate other than `off` labels steering
@@ -381,6 +377,7 @@ function bestEvidence(fact: KnowledgeFact): V2FactSummary["evidence"] | undefine
   return evidence && { kind: evidence.kind, locator: evidence.locator, why: truncate(evidence.why, 200) };
 }
 
+// TODO(port:S-STRUCT) PriorRunRow stays a TypeScript type: it uses `V2PriorRun["outcome"]`, which has no exact Schema.
 interface PriorRunRow {
   id: string;
   baseline: string;
@@ -446,12 +443,13 @@ function parseObservations(value: string | null): V2PriorRun["observations"] {
   }
 }
 
-interface AcceptedPrRow {
-  id: string;
-  pr_ref: string;
-  summary: string;
-  attribution: "target" | "unit";
-}
+const AcceptedPrRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  pr_ref: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  attribution: Schema.mutableKey(Schema.Literals(["target", "unit"]))
+})
+type AcceptedPrRow = typeof AcceptedPrRow.Type
 
 function buildAcceptedPrs(
   store: KnowledgeStoreHandle,

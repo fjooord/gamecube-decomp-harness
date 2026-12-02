@@ -1,42 +1,46 @@
-export type LocatorKind = "discord" | "pr" | "wiki" | "attempt" | "code";
+import { Schema } from "effect"
 
-export interface DiscordLocator {
-	kind: "discord";
-	messageId: string;
-}
+export const LocatorKind = Schema.Literals(["discord", "pr", "wiki", "attempt", "code"])
+export type LocatorKind = typeof LocatorKind.Type
 
-export interface PullRequestLocator {
-	kind: "pr";
-	pullRequestId: string;
-  commentNumber?: number;
-}
+export const DiscordLocator = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("discord")),
+  messageId: Schema.mutableKey(Schema.String)
+})
+export type DiscordLocator = typeof DiscordLocator.Type
 
-export interface WikiLocator {
-	kind: "wiki";
-	sectionId: string;
-}
+export const PullRequestLocator = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("pr")),
+  pullRequestId: Schema.mutableKey(Schema.String),
+  commentNumber: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type PullRequestLocator = typeof PullRequestLocator.Type
 
-export interface AttemptLocator {
-	kind: "attempt";
-	runId: string;
-  submissionSequence?: number;
-  transcriptSpan?: string;
-}
+export const WikiLocator = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("wiki")),
+  sectionId: Schema.mutableKey(Schema.String)
+})
+export type WikiLocator = typeof WikiLocator.Type
 
-export interface CodeLocator {
-	kind: "code";
-	revision: string;
-	path: string;
-	startLine: number;
-	endLine: number;
-}
+export const AttemptLocator = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("attempt")),
+  runId: Schema.mutableKey(Schema.String),
+  submissionSequence: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  transcriptSpan: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type AttemptLocator = typeof AttemptLocator.Type
 
-export type Locator =
-	| DiscordLocator
-	| PullRequestLocator
-	| WikiLocator
-	| AttemptLocator
-	| CodeLocator;
+export const CodeLocator = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("code")),
+  revision: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.String),
+  startLine: Schema.mutableKey(Schema.Number),
+  endLine: Schema.mutableKey(Schema.Number)
+})
+export type CodeLocator = typeof CodeLocator.Type
+
+export const Locator = Schema.Union([DiscordLocator, PullRequestLocator, WikiLocator, AttemptLocator, CodeLocator])
+export type Locator = typeof Locator.Type
 
 const SEGMENT = "[^\\s/?#]+";
 const DECIMAL = "(?:0|[1-9]\\d*)";

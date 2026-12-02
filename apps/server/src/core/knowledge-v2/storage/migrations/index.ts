@@ -9,6 +9,7 @@ import { eventNoteCauseMigration } from "./006-event-note-cause.js";
 import { checkpointConfirmedPathwayMigration } from "./007-checkpoint-confirmed-pathway.js";
 import { SCHEMA_MIGRATIONS_DDL } from "./ddl.js";
 import type { KnowledgeStorageMigration } from "./types.js";
+import { Schema } from "effect"
 
 export type { KnowledgeStorageMigration } from "./types.js";
 
@@ -22,10 +23,11 @@ export const knowledgeStorageMigrations: readonly KnowledgeStorageMigration[] = 
   checkpointConfirmedPathwayMigration,
 ]);
 
-interface AppliedMigrationRow {
-  version: number;
-  name: string;
-}
+const AppliedMigrationRow = Schema.Struct({
+  version: Schema.mutableKey(Schema.Number),
+  name: Schema.mutableKey(Schema.String)
+})
+type AppliedMigrationRow = typeof AppliedMigrationRow.Type
 
 function readAppliedMigrations(db: Database): AppliedMigrationRow[] {
   return db

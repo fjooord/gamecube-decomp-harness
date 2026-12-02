@@ -3,28 +3,33 @@ import { join } from "node:path";
 import type { KnowledgeStoreHandle } from "../records/index.js";
 import { insertEntitiesIfMissing, type EntityRowInput } from "../records/index.js";
 import type { EntityExtractResult, LaneOptions } from "./types.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) EntityExtractOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface EntityExtractOptions extends LaneOptions {
   reportPath: string;
   checkoutRoot: string;
 }
 
-interface ParsedStruct {
-  name: string;
-  fields: string[];
-}
+const ParsedStruct = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  fields: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type ParsedStruct = typeof ParsedStruct.Type
 
-interface ReportUnit {
-  name?: string;
-  metadata?: { source_path?: string };
-  functions?: Array<{ name?: string }>;
-}
+const ReportUnit = Schema.Struct({
+  name: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ source_path: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))),
+  functions: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))))
+})
+type ReportUnit = typeof ReportUnit.Type
 
-interface ParsedParameter {
-  name: string;
-  declaredType: string;
-  abiSlot: string;
-}
+const ParsedParameter = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  declaredType: Schema.mutableKey(Schema.String),
+  abiSlot: Schema.mutableKey(Schema.String)
+})
+type ParsedParameter = typeof ParsedParameter.Type
 
 function headerPaths(root: string): string[] {
   const paths: string[] = [];

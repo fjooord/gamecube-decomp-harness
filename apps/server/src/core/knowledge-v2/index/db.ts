@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { Database } from "bun:sqlite";
 import { gameKnowledgeRoot, knowledgeIndexPath } from "../../knowledge/paths.js";
 import { configureConnection } from "../storage/ddl.js";
+import { Schema } from "effect"
 
 export const KNOWLEDGE_INDEX_DB_FILENAME = "knowledge-index.sqlite";
 
@@ -12,11 +13,11 @@ export interface KnowledgeIndexDb {
   close(): void;
 }
 
-export type OpenKnowledgeIndexDbOptions =
-  | { knowledgeRoot: string; gameId?: never }
-  | { gameId: string; knowledgeRoot?: never };
+export const OpenKnowledgeIndexDbOptions = Schema.Union([Schema.Struct({ knowledgeRoot: Schema.mutableKey(Schema.String), gameId: Schema.mutableKey(Schema.optionalKey(Schema.Never)) }), Schema.Struct({ gameId: Schema.mutableKey(Schema.String), knowledgeRoot: Schema.mutableKey(Schema.optionalKey(Schema.Never)) })])
+export type OpenKnowledgeIndexDbOptions = typeof OpenKnowledgeIndexDbOptions.Type
 
-export type FtsSource = "discord" | "wiki" | "pr" | "attempt";
+export const FtsSource = Schema.Literals(["discord", "wiki", "pr", "attempt"])
+export type FtsSource = typeof FtsSource.Type
 
 export const FTS_TABLE_BY_SOURCE: Record<FtsSource, string> = {
   discord: "discord_fts",

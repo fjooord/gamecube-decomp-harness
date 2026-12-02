@@ -7,6 +7,7 @@ import { runRenarrate, type RenarrateOutcome } from "./runner.js";
 
 const OUTCOMES = new Set<RenarrateOutcome>(["match", "improvement", "no_change", "error"]);
 
+// TODO(port:A-FN): kg2Renarrate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function kg2Renarrate(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const runId = new Date().toISOString().replace(/[:.]/g, "-");
   const limit = optionalNonNegativeInteger(args, "--limit");

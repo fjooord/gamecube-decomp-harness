@@ -10,9 +10,12 @@ import { enqueueIndexTask, type SubjectRef } from "../records/index.js";
 import { immediateTransaction, openKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
 import { flagCodeDrift } from "./flagger.js";
 import { reanchorCodeDrift } from "./reanchor.js";
+import { Schema } from "effect"
 
-type DriftStatus = "unchanged" | "drifted" | "unresolvable";
+const DriftStatus = Schema.Literals(["unchanged", "drifted", "unresolvable"])
+type DriftStatus = typeof DriftStatus.Type
 
+// TODO(port:S-STRUCT) DriftScanSummary stays a TypeScript type: it uses a record key `DriftStatus`.
 export interface DriftScanSummary {
   scanned: number;
   flagged: number;
@@ -21,23 +24,27 @@ export interface DriftScanSummary {
   by_status: Record<DriftStatus, number>;
 }
 
-interface SubjectRow {
-  target_id: string | null;
-  entity_id: string | null;
-}
+const SubjectRow = Schema.Struct({
+  target_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  entity_id: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type SubjectRow = typeof SubjectRow.Type
 
-interface UnitRef {
-  unit: string;
-  unitEntityId: string;
-}
+const UnitRef = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  unitEntityId: Schema.mutableKey(Schema.String)
+})
+type UnitRef = typeof UnitRef.Type
 
-interface DriftTaskSubject {
-  target_id?: string;
-  entity_id?: string;
-  drifted: number;
-  unresolvable: number;
-}
+const DriftTaskSubject = Schema.Struct({
+  target_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  entity_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  drifted: Schema.mutableKey(Schema.Number),
+  unresolvable: Schema.mutableKey(Schema.Number)
+})
+type DriftTaskSubject = typeof DriftTaskSubject.Type
 
+// TODO(port:A-FN): kg2DriftScan: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kg2DriftScan(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const explicitRoot = optionalStringArg(args, "--knowledge-root");
   if (explicitRoot === undefined && isTestRunner()) {
@@ -71,6 +78,7 @@ export async function kg2DriftScan(globals: GlobalArgs, args: Map<string, string
   }
 }
 
+// TODO(port:A-FN): kg2DriftReanchor: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kg2DriftReanchor(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const explicitRoot = optionalStringArg(args, "--knowledge-root");
   if (explicitRoot === undefined && isTestRunner()) {

@@ -9,23 +9,27 @@ import {
 } from "../index/db.js";
 import { openKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
 import { runBackfill } from "./runner.js";
+import { Schema } from "effect"
 
-interface BackfillStatus {
-  runId: string;
-  logPath: string;
-  passesLogged: number;
-  passesCompleted: number;
-  passesFailed: number;
-  malformedLogLines: number;
-  indexedTargets: number;
-  indexedEntities: number;
-}
+const BackfillStatus = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  logPath: Schema.mutableKey(Schema.String),
+  passesLogged: Schema.mutableKey(Schema.Number),
+  passesCompleted: Schema.mutableKey(Schema.Number),
+  passesFailed: Schema.mutableKey(Schema.Number),
+  malformedLogLines: Schema.mutableKey(Schema.Number),
+  indexedTargets: Schema.mutableKey(Schema.Number),
+  indexedEntities: Schema.mutableKey(Schema.Number)
+})
+type BackfillStatus = typeof BackfillStatus.Type
 
-interface SubjectIndexCounts {
-  targets: number;
-  entities: number;
-}
+const SubjectIndexCounts = Schema.Struct({
+  targets: Schema.mutableKey(Schema.Number),
+  entities: Schema.mutableKey(Schema.Number)
+})
+type SubjectIndexCounts = typeof SubjectIndexCounts.Type
 
+// TODO(port:A-FN): kg2Backfill: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function kg2Backfill(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const runId = requiredStringArg(args, "--run-id");
   const stopFile = resolve(globals.stateDir, "knowledge_v2", "backfill", `${runId}.stop`);

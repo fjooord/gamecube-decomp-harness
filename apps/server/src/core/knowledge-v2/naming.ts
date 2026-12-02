@@ -1,9 +1,12 @@
+import { Schema } from "effect"
+
 /** Direct inferred-name values shared by librarian validation and maintenance. */
-export interface NamingSubject {
-  targetKind?: "function" | "data";
-  symbol?: string | null;
-  entityKind?: string;
-}
+export const NamingSubject = Schema.Struct({
+  targetKind: Schema.mutableKey(Schema.optionalKey(Schema.Literals(["function", "data"]))),
+  symbol: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  entityKind: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type NamingSubject = typeof NamingSubject.Type
 
 const C_KEYWORDS = new Set("auto break case char const continue default do double else enum extern float for goto if int long register return short signed sizeof static struct switch typedef union unsigned void volatile while inline restrict _Bool _Complex _Imaginary".split(" "));
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;

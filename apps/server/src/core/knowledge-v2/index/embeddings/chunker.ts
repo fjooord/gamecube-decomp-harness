@@ -1,19 +1,23 @@
 import { formatLocator } from "../../locator.js";
 import type { KnowledgeStore } from "../../storage/store.js";
+import { Schema } from "effect"
 
-export type EmbeddingKind = "discord" | "wiki" | "pr";
+export const EmbeddingKind = Schema.Literals(["discord", "wiki", "pr"])
+export type EmbeddingKind = typeof EmbeddingKind.Type
 
-export interface EmbeddingChunk {
-  kind: EmbeddingKind;
-  locator: string;
-  chunkSeq: number;
-  text: string;
-}
+export const EmbeddingChunk = Schema.Struct({
+  kind: Schema.mutableKey(EmbeddingKind),
+  locator: Schema.mutableKey(Schema.String),
+  chunkSeq: Schema.mutableKey(Schema.Number),
+  text: Schema.mutableKey(Schema.String)
+})
+export type EmbeddingChunk = typeof EmbeddingChunk.Type
 
-export interface PartitionedEmbeddingChunks {
-  chunks: EmbeddingChunk[];
-  skippedEmpty: number;
-}
+export const PartitionedEmbeddingChunks = Schema.Struct({
+  chunks: Schema.mutableKey(Schema.mutable(Schema.Array(EmbeddingChunk))),
+  skippedEmpty: Schema.mutableKey(Schema.Number)
+})
+export type PartitionedEmbeddingChunks = typeof PartitionedEmbeddingChunks.Type
 
 export interface PrDiscussionSource {
   getPr(prRef: string): { title?: string; body?: string } | undefined;
@@ -31,13 +35,14 @@ export function partitionEmbeddableChunks(chunks: EmbeddingChunk[]): Partitioned
   return { chunks: embeddable, skippedEmpty: chunks.length - embeddable.length };
 }
 
-interface DiscordRow {
-  id: string;
-  channel: string;
-  posted_at: string;
-  content: string;
-  thread_id: string | null;
-}
+const DiscordRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  channel: Schema.mutableKey(Schema.String),
+  posted_at: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String),
+  thread_id: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type DiscordRow = typeof DiscordRow.Type
 
 export function chunkDiscord(store: KnowledgeStore): EmbeddingChunk[] {
   return chunkDiscordWithCounts(store).chunks;
@@ -78,10 +83,11 @@ function chunkDiscordWithCounts(store: KnowledgeStore): PartitionedEmbeddingChun
   return partitionEmbeddableChunks(chunks);
 }
 
-interface WikiRow {
-  id: string;
-  content: string;
-}
+const WikiRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+type WikiRow = typeof WikiRow.Type
 
 function splitWikiContent(content: string): string[] {
   if (content.length <= WIKI_CHUNK_MAX_CHARS) return [content];
@@ -145,11 +151,12 @@ function chunkWikiWithCounts(
   return partitionEmbeddableChunks(chunks);
 }
 
-interface PullRequestRow {
-  id: string;
-  pr_ref: string;
-  summary: string;
-}
+const PullRequestRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  pr_ref: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String)
+})
+type PullRequestRow = typeof PullRequestRow.Type
 
 export function chunkPr(store: KnowledgeStore, archive: PrDiscussionSource): EmbeddingChunk[] {
   return chunkPrWithCounts(store, archive).chunks;

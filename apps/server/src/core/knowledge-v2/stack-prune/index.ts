@@ -17,7 +17,9 @@ import {
   type StackTacticFinding,
   type StackTacticRule,
 } from "../stack-policy-filter.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) StackPruneItem stays a TypeScript type: it uses the imported type StackTacticRule.
 export interface StackPruneItem {
   store: string;
   table: string;
@@ -29,6 +31,7 @@ export interface StackPruneItem {
   note?: string;
 }
 
+// TODO(port:S-STRUCT) StackPruneStoreReport stays a TypeScript type: it uses the generic type `Partial<Record<StackTacticRule, number>>`.
 export interface StackPruneStoreReport {
   store: string;
   path: string;
@@ -43,16 +46,17 @@ export interface StackPruneStoreReport {
   items: StackPruneItem[];
 }
 
-export interface StackPruneOptions {
+export const StackPruneOptions = Schema.Struct({
   /** `games/<id>` root holding `knowledge/` and `runtime/`. */
-  gameRoot: string;
+  gameRoot: Schema.mutableKey(Schema.String),
   /** Override `<gameRoot>/runtime/state`. */
-  stateDir?: string;
+  stateDir: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Skip the ~1 GB raw diff-line archive. */
-  skipDiffLines?: boolean;
+  skipDiffLines: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   /** Keep at most this many items per store in memory (counts stay exact). */
-  maxItemsPerStore?: number;
-}
+  maxItemsPerStore: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type StackPruneOptions = typeof StackPruneOptions.Type
 
 const DEFAULT_MAX_ITEMS = 5_000;
 
@@ -134,11 +138,12 @@ function scanKnowledgeStore(path: string, maxItems: number): StackPruneStoreRepo
   return scan.report;
 }
 
-interface PrIndexRow {
-  number: number;
-  state?: string;
-  mergedAt?: string | null;
-}
+const PrIndexRow = Schema.Struct({
+  number: Schema.mutableKey(Schema.Number),
+  state: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  mergedAt: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+type PrIndexRow = typeof PrIndexRow.Type
 
 function prStates(pastPrsData: string): Map<number, "merged" | "closed" | "open"> {
   const states = new Map<number, "merged" | "closed" | "open">();
@@ -173,6 +178,7 @@ function scanPrTextCorpus(pastPrsData: string, states: Map<number, string>, maxI
   return scan.report;
 }
 
+// TODO(port:A-FN): scanDiffLines: it uses `for await`
 async function scanDiffLines(pastPrsData: string, states: Map<number, string>, maxItems: number): Promise<StackPruneStoreReport> {
   const path = resolve(pastPrsData, "aggregate/diff_lines.jsonl");
   const scan = new StoreScan("past_prs added diff lines", path, "raw archive; feeds graph past_prs chunks and corpus stats, not read by agents directly", maxItems);
@@ -298,6 +304,7 @@ function scanIndex(path: string, maxItems: number): StackPruneStoreReport {
   return scan.report;
 }
 
+// TODO(port:A-FN): scanStackPolicyStores: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function scanStackPolicyStores(options: StackPruneOptions): Promise<StackPruneStoreReport[]> {
   const knowledge = resolve(options.gameRoot, "knowledge");
   const stateDir = options.stateDir ?? resolve(options.gameRoot, "runtime/state");
@@ -318,11 +325,12 @@ export async function scanStackPolicyStores(options: StackPruneOptions): Promise
 /** Stores whose flagged items `apply` marks; derived indexes and the raw diff archive are rebuilt or left alone. */
 const MARKED_STORES = new Set(["knowledge-v2 store", "past_prs text corpus", "legacy knowledge graph", "worker checkpoint notes"]);
 
-export interface StackPruneApplyResult {
-  ledgerPath: string;
-  marked: number;
-  alreadyMarked: number;
-}
+export const StackPruneApplyResult = Schema.Struct({
+  ledgerPath: Schema.mutableKey(Schema.String),
+  marked: Schema.mutableKey(Schema.Number),
+  alreadyMarked: Schema.mutableKey(Schema.Number)
+})
+export type StackPruneApplyResult = typeof StackPruneApplyResult.Type
 
 /** Append a superseded mark per flagged item to the game's quarantine ledger; idempotent. */
 export function applyStackPolicyMarks(gameRoot: string, reports: StackPruneStoreReport[], now = new Date()): StackPruneApplyResult {

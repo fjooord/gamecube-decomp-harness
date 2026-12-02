@@ -42,6 +42,7 @@ import {
   extractionInput,
 } from "./payload.js";
 import { assembleSources, canonicalJson, changedSources, currentDigests, type SourceDigests } from "./sources.js";
+import { Schema } from "effect"
 
 export const EXTRACTION_FUNCTION = "ExtractConfirmedCheckpointKnowledge" as const;
 /**
@@ -61,6 +62,7 @@ export const CHECKPOINT_KNOWLEDGE_RESULT_KEY = "checkpoint_knowledge";
  */
 export const CHECKPOINT_KNOWLEDGE_BINDING_KEY = "checkpoint_knowledge_extraction";
 
+// TODO(port:S-STRUCT) ExtractionBinding stays a TypeScript type: it uses the imported type SourceDigests.
 export interface ExtractionBinding {
   request_id: string;
   input_sha256: string;
@@ -130,11 +132,12 @@ export interface CheckpointKnowledgeHandlerDeps {
   now?: () => string;
 }
 
-interface SubmissionRow {
-  worker_run_id: string;
-  seq: number;
-  id: string;
-}
+const SubmissionRow = Schema.Struct({
+  worker_run_id: Schema.mutableKey(Schema.String),
+  seq: Schema.mutableKey(Schema.Number),
+  id: Schema.mutableKey(Schema.String)
+})
+type SubmissionRow = typeof SubmissionRow.Type
 
 function isUnderTestRunner(): boolean {
   return process.env.NODE_ENV === "test"
@@ -166,6 +169,7 @@ function defaultKnowledgeStore(gameId: string): KnowledgeStore {
 }
 
 function defaultCallContainer(globals: GlobalArgs, store: StateStore) {
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (job: JobRecord, checkpoint: ConfirmedCheckpoint): Promise<string> => {
     const runtime = await getDefaultMeleeKernelRuntime({ database: { stateDir: globals.stateDir } });
     if (!runtime) throw new Error("checkpoint_knowledge: kernel runtime unavailable");
@@ -311,6 +315,7 @@ export function createCheckpointKnowledgeHandler(
   const now = deps.now ?? (() => new Date().toISOString());
   const requestedModel = NODE_CALL_MANIFESTS[EXTRACTION_FUNCTION].model ?? NODE_CALL_MODEL;
 
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (job: JobRecord, ctx: ModelNodeHandlerContext): Promise<JobResult> => {
     const checkpointId = typeof job.payload.checkpointId === "string" ? job.payload.checkpointId : "";
     if (!checkpointId) return { resultRef: null, detail: { status: "skipped", reason: "invalid-payload" } };

@@ -7,52 +7,57 @@ import { parser } from "@lezer/cpp";
 import type { SyntaxNode } from "@lezer/common";
 import { gameKnowledgeRoot, knowledgeStorePath } from "../knowledge/paths.js";
 import { inferredNameProblem } from "./naming.js";
+import { Schema } from "effect"
 
-export interface SourceName {
-  symbol: string;
-  stable_key: string;
-  source_path: string;
-  value: string | null;
-  confidence: number | null;
-  fact_id: string | null;
-  updated_at: string | null;
-}
+export const SourceName = Schema.Struct({
+  symbol: Schema.mutableKey(Schema.String),
+  stable_key: Schema.mutableKey(Schema.String),
+  source_path: Schema.mutableKey(Schema.String),
+  value: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  confidence: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  fact_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  updated_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SourceName = typeof SourceName.Type
 
-export interface SourceViewOptions {
-  path: string;
-  source: string;
-  names: readonly SourceName[];
-  startLine?: number;
-  maxLines?: number;
-  maxChars?: number;
-  knowledgeStatus?: string;
-}
+export const SourceViewOptions = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  source: Schema.mutableKey(Schema.String),
+  names: Schema.mutableKey(Schema.Array(SourceName)),
+  startLine: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  maxLines: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  maxChars: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  knowledgeStatus: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SourceViewOptions = typeof SourceViewOptions.Type
 
-export interface SourceViewSymbol {
-  canonical: string;
-  proposed: string | null;
-  confidence: number | null;
-  subject: string | null;
-  fact_id: string | null;
-  fact_updated_at: string | null;
-  status: string;
-}
+export const SourceViewSymbol = Schema.Struct({
+  canonical: Schema.mutableKey(Schema.String),
+  proposed: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  confidence: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  subject: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  fact_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  fact_updated_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  status: Schema.mutableKey(Schema.String)
+})
+export type SourceViewSymbol = typeof SourceViewSymbol.Type
 
-export interface SourceView {
-  status: "ok" | "line_out_of_range" | "line_too_long" | "file_too_large";
-  path: string;
-  source_sha256: string;
-  start_line: number;
-  end_line: number;
-  total_lines: number;
-  next_line: number | null;
-  content: string;
-  substitutions: number;
-  symbols: SourceViewSymbol[];
-  symbols_omitted: number;
-  parse_errors: number;
-  knowledge_status: string;
-}
+export const SourceView = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["ok", "line_out_of_range", "line_too_long", "file_too_large"])),
+  path: Schema.mutableKey(Schema.String),
+  source_sha256: Schema.mutableKey(Schema.String),
+  start_line: Schema.mutableKey(Schema.Number),
+  end_line: Schema.mutableKey(Schema.Number),
+  total_lines: Schema.mutableKey(Schema.Number),
+  next_line: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  content: Schema.mutableKey(Schema.String),
+  substitutions: Schema.mutableKey(Schema.Number),
+  symbols: Schema.mutableKey(Schema.mutable(Schema.Array(SourceViewSymbol))),
+  symbols_omitted: Schema.mutableKey(Schema.Number),
+  parse_errors: Schema.mutableKey(Schema.Number),
+  knowledge_status: Schema.mutableKey(Schema.String)
+})
+export type SourceView = typeof SourceView.Type
 
 export const SOURCE_VIEW_MAX_BYTES = 2_000_000;
 const DEFAULT_CHARS = 32_000;

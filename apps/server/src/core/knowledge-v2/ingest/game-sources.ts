@@ -29,6 +29,7 @@ export interface GameSourcePipelineOptions {
   acquisitionAdapters?: Record<string, NonNullable<SourceAdapter["acquisition"]>>;
   runCommand?: (command: string[], cwd: string) => Promise<void>;
 }
+// TODO(port:A-FN): runGameSourcePipeline: it returns `runSourcePipeline({ ...options, sources, adap...`, which may be a Promise
 /** Captures local mirrors immutably, imports archival records, and builds local FTS.
  * Network refresh and semantic curation are separate adapter capabilities.
  */
@@ -56,6 +57,9 @@ export async function runGameSourcePipeline(options: GameSourcePipelineOptions) 
     const key = `${source.configuration.adapter}@${source.configuration.adapter_version}`;
     const supported = { pr: "github-prs@1", discord: "discord-cli@1", wiki: "mediawiki@1" };
     if (key !== supported[source.identity.kind] && key !== "local-mirror@1") continue;
+    // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+    // TODO(port:A-CALLBACK): import: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+    // TODO(port:A-CALLBACK): search_index: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     adapters[key] = {
       acquisition: options.acquisitionAdapters?.[key] ?? (async ({ source }) => {
         const root = configuredSourcePath(options.gameRoot, source, "capture_root");
@@ -157,6 +161,7 @@ export async function runGameSourcePipeline(options: GameSourcePipelineOptions) 
   return runSourcePipeline({ ...options, sources, adapters });
 }
 
+// TODO(port:A-FN): runSourceCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runSourceCommand(command: string[], cwd: string): Promise<void> {
   const child = Bun.spawn(command, { cwd, stdout: "ignore", stderr: "pipe" });
   const timer = setTimeout(() => child.kill("SIGKILL"), 30 * 60 * 1000);

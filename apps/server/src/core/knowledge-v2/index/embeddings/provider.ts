@@ -8,6 +8,7 @@ export interface EmbeddingProvider {
   embed(texts: readonly string[]): Promise<Float32Array[]>;
 }
 
+// TODO(port:S-STRUCT) OpenAiEmbeddingProviderOptions stays a TypeScript type: it uses `typeof fetch`, which has no exact Schema.
 export interface OpenAiEmbeddingProviderOptions {
   model?: string;
   apiKey?: string;
@@ -60,6 +61,7 @@ export function createOpenAiEmbeddingProvider(
   const maxRetries = nonNegativeInteger(options.maxRetries ?? 5, "maxRetries");
   const fetchImpl = options.fetchImpl ?? fetch;
 
+  // TODO(port:A-CALLBACK): embed: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     model,
     async embed(texts: readonly string[]): Promise<Float32Array[]> {
@@ -78,6 +80,7 @@ export function createOpenAiEmbeddingProvider(
 
       const output = new Array<Float32Array>(texts.length);
       let nextBatch = 0;
+      // TODO(port:A-CALLBACK): worker: it sits inside a ported function, and a runner must not run inside an Effect
       async function worker(): Promise<void> {
         while (nextBatch < batches.length) {
           const batch = batches[nextBatch++];
@@ -94,6 +97,7 @@ export function createOpenAiEmbeddingProvider(
         }
       }
 
+      // TODO(port:A-CALLBACK): requestBatch: it sits inside a ported function, and a runner must not run inside an Effect
       async function requestBatch(batch: readonly string[], key: string): Promise<Float32Array[]> {
         for (let attempt = 0; ; attempt += 1) {
           const response = await fetchImpl(endpoint, {
@@ -145,6 +149,7 @@ export function createFakeEmbeddingProvider(
   positiveInteger(dim, "dim");
   const encoder = new TextEncoder();
 
+  // TODO(port:A-CALLBACK): embed: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     model,
     async embed(texts: readonly string[]): Promise<Float32Array[]> {

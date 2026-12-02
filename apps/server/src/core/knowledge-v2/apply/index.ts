@@ -26,6 +26,7 @@ import {
   resolveCitation,
   type CodeFileCache,
 } from "./resolver.js";
+import { Schema } from "effect"
 
 export interface SharedGate {
   run<T>(operation: () => T | Promise<T>): Promise<T>;
@@ -59,8 +60,10 @@ export interface ApplyOptions {
   now?: () => string;
 }
 
-export type ApplyItemKind = "fact" | "link" | "entity" | "merge" | "follow_up";
-export type ApplyAction = "applied" | "rejected" | "skipped";
+export const ApplyItemKind = Schema.Literals(["fact", "link", "entity", "merge", "follow_up"])
+export type ApplyItemKind = typeof ApplyItemKind.Type
+export const ApplyAction = Schema.Literals(["applied", "rejected", "skipped"])
+export type ApplyAction = typeof ApplyAction.Type
 
 export const APPLY_REJECT_REASONS = [
   "ambiguous_entity_locator", "ambiguous_target", "code_revision_unresolvable",
@@ -74,17 +77,18 @@ export const APPLY_REJECT_REASONS = [
 ] as const;
 export type ApplyRejectReason = typeof APPLY_REJECT_REASONS[number];
 
-export interface RejectionMessageContext {
-  key?: string;
-  item?: unknown;
-  subject?: string;
-  writableSubjects?: string[];
-  locator?: string;
-  revision?: string;
-  headRevision?: string;
-  lineCount?: number;
-  prNumber?: string;
-}
+export const RejectionMessageContext = Schema.Struct({
+  key: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  item: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  subject: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  writableSubjects: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  locator: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  revision: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  headRevision: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  lineCount: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  prNumber: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type RejectionMessageContext = typeof RejectionMessageContext.Type
 
 const locatorGrammars = "discord://message/<id>, pr://<n>[/comment/<i>], wiki://<section-id>, attempt://run/<run-id>[/submission/<n>][/transcript/<span>], or code://<revision>/<path>#L<start>-L<end>";
 const shown = (value: string | undefined, fallback = "the supplied value"): string => value ?? fallback;
@@ -120,12 +124,14 @@ export const REJECTION_MESSAGES: Record<ApplyRejectReason, (context: RejectionMe
   unresolved_subject: ({ subject }) => `Subject ${shown(subject)} does not resolve to a known target or entity. Use an existing target_stable_key or entity_locator.`,
 };
 
-interface ApplyItemResultBase {
-  index: number;
-  itemKind: ApplyItemKind;
-  item: unknown;
-}
+const ApplyItemResultBase = Schema.Struct({
+  index: Schema.mutableKey(Schema.Number),
+  itemKind: Schema.mutableKey(ApplyItemKind),
+  item: Schema.mutableKey(Schema.Unknown)
+})
+type ApplyItemResultBase = typeof ApplyItemResultBase.Type
 
+// TODO(port:S-STRUCT) ApplyItemResult stays a TypeScript type: it intersects `| { action: "rejected"; reason: ApplyRejectReason; message: string; note?: never; subject?: never } | { action: "skipped"; reason: string; message?: never; note?: never; subject?: never } | { action: "applied"; reason?: never; message?: never; note?: string; subject?: ({ targetId: string; targetStableKey: string } | { entityId: string; entityLocator: string }); }`, which is not a struct of this file.
 export type ApplyItemResult = ApplyItemResultBase & (
   | { action: "rejected"; reason: ApplyRejectReason; message: string; note?: never; subject?: never }
   | { action: "skipped"; reason: string; message?: never; note?: never; subject?: never }
@@ -138,6 +144,7 @@ export type ApplyItemResult = ApplyItemResultBase & (
   }
 );
 
+// TODO(port:S-STRUCT) ApplyReport stays a TypeScript type: it uses ApplyItemResult, which stays a TypeScript type.
 export interface ApplyReport {
   startedAt: string;
   dryRun: boolean;
@@ -156,17 +163,21 @@ export interface ApplyReport {
   };
 }
 
-type EntityKind = "translation_unit" | "struct" | "struct_field" | "parameter" | "game_concept" | "pattern";
-type CuratedEntityKind = "game_concept" | "pattern";
+const EntityKind = Schema.Literals(["translation_unit", "struct", "struct_field", "parameter", "game_concept", "pattern"])
+type EntityKind = typeof EntityKind.Type
+const CuratedEntityKind = Schema.Literals(["game_concept", "pattern"])
+type CuratedEntityKind = typeof CuratedEntityKind.Type
 
-interface EntityRow {
-  id: string;
-  kind: EntityKind;
-  locator: string;
-  identity_status: "active" | "merged" | "retired";
-  merged_into_id: string | null;
-}
+const EntityRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(EntityKind),
+  locator: Schema.mutableKey(Schema.String),
+  identity_status: Schema.mutableKey(Schema.Literals(["active", "merged", "retired"])),
+  merged_into_id: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type EntityRow = typeof EntityRow.Type
 
+// TODO(port:S-STRUCT) ResolvedSubject stays a TypeScript type: it uses the imported type SubjectRef.
 interface ResolvedSubject {
   ref: SubjectRef;
   targetStableKey?: string;
@@ -180,6 +191,7 @@ interface ResolvedSubject {
 
 type Resolution<T> = { ok: true; value: T } | { ok: false; reason: ApplyRejectReason };
 
+// TODO(port:S-STRUCT) ValidFact stays a TypeScript type: it uses the imported type FactType.
 interface ValidFact {
   subject: Record<string, unknown>;
   type: FactType;
@@ -190,6 +202,7 @@ interface ValidFact {
   evidence: Array<{ kind: SourceKind; locator: string; why: string }>;
 }
 
+// TODO(port:S-STRUCT) ValidLink stays a TypeScript type: it uses the imported type SourceKind.
 interface ValidLink {
   from: Record<string, unknown>;
   to: Record<string, unknown>;
@@ -199,28 +212,32 @@ interface ValidLink {
   locator: string;
 }
 
-interface ValidEntity {
-  kind: CuratedEntityKind;
-  locator: string;
-  note: string;
-}
+const ValidEntity = Schema.Struct({
+  kind: Schema.mutableKey(CuratedEntityKind),
+  locator: Schema.mutableKey(Schema.String),
+  note: Schema.mutableKey(Schema.String)
+})
+type ValidEntity = typeof ValidEntity.Type
 
-interface ValidMerge {
-  loserLocator: string;
-  winnerLocator: string;
-  why: string;
-}
+const ValidMerge = Schema.Struct({
+  loserLocator: Schema.mutableKey(Schema.String),
+  winnerLocator: Schema.mutableKey(Schema.String),
+  why: Schema.mutableKey(Schema.String)
+})
+type ValidMerge = typeof ValidMerge.Type
 
-interface ValidFollowUp {
-  subject: Record<string, unknown>;
-  why: string;
-}
+const ValidFollowUp = Schema.Struct({
+  subject: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  why: Schema.mutableKey(Schema.String)
+})
+type ValidFollowUp = typeof ValidFollowUp.Type
 
-interface IndexedItem {
-  index: number;
-  itemKind: ApplyItemKind;
-  item: unknown;
-}
+const IndexedItem = Schema.Struct({
+  index: Schema.mutableKey(Schema.Number),
+  itemKind: Schema.mutableKey(ApplyItemKind),
+  item: Schema.mutableKey(Schema.Unknown)
+})
+type IndexedItem = typeof IndexedItem.Type
 
 const FACT_TYPES = new Set<string>([
   "purpose",
@@ -511,7 +528,8 @@ function subjectIsInScope(subject: ResolvedSubject, options: ApplyOptions): bool
     || (subject.entityLocator !== undefined && options.scope.entityLocators.includes(subject.entityLocator));
 }
 
-type RequiredCitationResult = { ok: true } | { ok: false; reason: string };
+const RequiredCitationResult = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(Schema.String) })])
+type RequiredCitationResult = typeof RequiredCitationResult.Type
 
 function subjectTerms(store: KnowledgeStoreHandle, subject: ResolvedSubject): string[] {
   if (subject.ref.targetId !== undefined) {
@@ -588,6 +606,7 @@ function checkRequiredCitation(
   return { ok: false, reason: "irrelevant_pr_citation" };
 }
 
+// TODO(port:A-FN): applyEntityItem: it returns `options.sharedWriteGate.run(() => { const set...`, which may be a Promise
 async function applyEntityItem(
   store: KnowledgeStoreHandle,
   item: IndexedItem,
@@ -636,6 +655,7 @@ async function applyEntityItem(
   });
 }
 
+// TODO(port:A-FN): applyFactItem: it returns `perform(subject.value)`, which may be a Promise
 async function applyFactItem(
   store: KnowledgeStoreHandle,
   item: IndexedItem,
@@ -735,6 +755,7 @@ async function applyFactItem(
   });
 }
 
+// TODO(port:A-FN): applyLinkItem: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function applyLinkItem(
   store: KnowledgeStoreHandle,
   item: IndexedItem,
@@ -823,6 +844,7 @@ async function applyLinkItem(
   return inserted ? applied(item) : skipped(item, "duplicate");
 }
 
+// TODO(port:A-FN): applyMergeItem: it returns `options.sharedWriteGate.run(() => { const los...`, which may be a Promise
 async function applyMergeItem(
   store: KnowledgeStoreHandle,
   item: IndexedItem,
@@ -845,6 +867,7 @@ async function applyMergeItem(
   });
 }
 
+// TODO(port:A-FN): applyFollowUpItem: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function applyFollowUpItem(
   store: KnowledgeStoreHandle,
   item: IndexedItem,
@@ -897,6 +920,7 @@ function envelopeItems(proposal: Record<string, unknown>): {
   };
 }
 
+// TODO(port:A-FN): applyLibrarianPass: it uses `applyFollowUpItem` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function applyLibrarianPass(
   store: KnowledgeStoreHandle,
   proposal: unknown,
@@ -928,6 +952,7 @@ export async function applyLibrarianPass(
   const pendingLinks = new Set<string>();
   const acceptedFollowUpSubjects = new Set<string>();
 
+  // TODO(port:A-CALLBACK): runItem: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const runItem = async (item: IndexedItem, operation: () => Promise<ApplyItemResult>): Promise<void> => {
     try {
       results.set(item.index, await operation());

@@ -53,34 +53,34 @@ import {
   targetLedger,
   type KnowledgeRecord,
 } from "../views/index.js";
+import { Schema } from "effect"
 
-export type LibrarianPathway =
-  | "run_closed"
-  | "pr_imported"
-  | "regression"
-  | "archival_ingest"
-  | "drift_recheck"
-  | "checkpoint_confirmed";
+export const LibrarianPathway = Schema.Literals(["run_closed", "pr_imported", "regression", "archival_ingest", "drift_recheck", "checkpoint_confirmed"])
+export type LibrarianPathway = typeof LibrarianPathway.Type
 
-export interface LibrarianTaskRow {
-  id: string;
-  pathway: LibrarianPathway;
-  payload: string;
-  enqueued_at: string;
-  started_at: string | null;
-  done_at: string | null;
-}
+export const LibrarianTaskRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  pathway: Schema.mutableKey(LibrarianPathway),
+  payload: Schema.mutableKey(Schema.String),
+  enqueued_at: Schema.mutableKey(Schema.String),
+  started_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  done_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type LibrarianTaskRow = typeof LibrarianTaskRow.Type
 
+// TODO(port:S-STRUCT) LibrarianContextOptions stays a TypeScript type: it uses the imported type BackfillContextOptions.
 export interface LibrarianContextOptions extends BackfillContextOptions {
   prsRoot?: string;
   messageSliceLimit?: number;
   sectionSliceLimit?: number;
 }
 
+// TODO(port:S-STRUCT) LibrarianBuildOptions stays a TypeScript type: it uses LibrarianContextOptions, which stays a TypeScript type.
 interface LibrarianBuildOptions extends LibrarianContextOptions {
   codeFileCache: CodeFileCache;
 }
 
+// TODO(port:S-ALIAS) LibrarianTouchedSubject stays a TypeScript type: it uses the imported type KnowledgeRecord.
 export type LibrarianTouchedSubject =
   | {
     order: number;
@@ -103,6 +103,7 @@ export type LibrarianTouchedSubject =
     material?: BackfillTargetMaterial;
   };
 
+// TODO(port:S-STRUCT) LibrarianTaskContext stays a TypeScript type: it uses LibrarianTouchedSubject, which stays a TypeScript type.
 export interface LibrarianTaskContext {
   head_revision: string;
   drift_gate: boolean;
@@ -123,6 +124,7 @@ export interface LibrarianTaskContext {
   };
 }
 
+// TODO(port:S-ALIAS) LibrarianSupportingSubject stays a TypeScript type: it uses the imported type BackfillSupportingSubject.
 export type LibrarianSupportingSubject = BackfillSupportingSubject | {
   kind: "translation_unit";
   entity_locator: string;
@@ -130,15 +132,8 @@ export type LibrarianSupportingSubject = BackfillSupportingSubject | {
   material: BackfillUnitContext;
 };
 
-export type LibrarianSlicePayload =
-  | {
-    source: "discord";
-    channel_id: string;
-    from_id: string;
-    to_id: string;
-    count: number;
-  }
-  | { source: "wiki"; pages: string[] };
+export const LibrarianSlicePayload = Schema.Union([Schema.Struct({ source: Schema.mutableKey(Schema.Literal("discord")), channel_id: Schema.mutableKey(Schema.String), from_id: Schema.mutableKey(Schema.String), to_id: Schema.mutableKey(Schema.String), count: Schema.mutableKey(Schema.Number) }), Schema.Struct({ source: Schema.mutableKey(Schema.Literal("wiki")), pages: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))) })])
+export type LibrarianSlicePayload = typeof LibrarianSlicePayload.Type
 
 export const DISCORD_SLICE_LIMIT = 40;
 export const WIKI_SLICE_LIMIT = 20;
@@ -146,6 +141,7 @@ export const CHECKPOINT_CONFIRMED_SCHEMA = "checkpoint_confirmed_v1";
 /** Struct, field, and global subjects named by a confirmed checkpoint's type facts that join the touched list. */
 export const CHECKPOINT_FACT_SUBJECT_LIMIT = 8;
 
+// TODO(port:S-STRUCT) WorkerRunRow stays a TypeScript type: it uses the imported type Outcome.
 interface WorkerRunRow {
   id: string;
   target_id: string;
@@ -160,34 +156,40 @@ interface WorkerRunRow {
   closed_at: string;
 }
 
-interface SubmissionRow {
-  seq: number;
-  score: number;
-  description: string;
-  hypothesis: string | null;
-  submitted_at: string;
-}
+const SubmissionRow = Schema.Struct({
+  seq: Schema.mutableKey(Schema.Number),
+  score: Schema.mutableKey(Schema.Number),
+  description: Schema.mutableKey(Schema.String),
+  hypothesis: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  submitted_at: Schema.mutableKey(Schema.String)
+})
+type SubmissionRow = typeof SubmissionRow.Type
 
-interface CheckpointSubmissionRow extends SubmissionRow {
-  id: string;
-  runtime_ref: string | null;
-}
+const CheckpointSubmissionRow = Schema.Struct({
+  ...SubmissionRow.fields,
+  id: Schema.mutableKey(Schema.String),
+  runtime_ref: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type CheckpointSubmissionRow = typeof CheckpointSubmissionRow.Type
 
-interface CheckpointConfirmedPayload {
-  checkpointId: string;
-  workerRunId: string;
-  submissionId: string | null;
-  submissionSeq: number;
-  facts: Record<string, unknown>[];
-  keptAdvisories: Record<string, unknown>[];
-  raw: Record<string, unknown>;
-}
+const CheckpointConfirmedPayload = Schema.Struct({
+  checkpointId: Schema.mutableKey(Schema.String),
+  workerRunId: Schema.mutableKey(Schema.String),
+  submissionId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  submissionSeq: Schema.mutableKey(Schema.Number),
+  facts: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  keptAdvisories: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  raw: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+type CheckpointConfirmedPayload = typeof CheckpointConfirmedPayload.Type
 
+// TODO(port:S-ALIAS) CheckpointFactSubject stays a TypeScript type: it uses the imported type EntityKind.
 type CheckpointFactSubject =
   | { subject: string; entity_locator: string; entity_kind: EntityKind }
   | { subject: string; target_stable_key: string }
   | { subject: string; unresolved: "not_found" | "ambiguous" | "not_an_identifier" | "subject_cap" };
 
+// TODO(port:S-STRUCT) PullRequestRow stays a TypeScript type: it uses the imported type Outcome.
 interface PullRequestRow {
   id: string;
   target_id: string | null;
@@ -198,12 +200,14 @@ interface PullRequestRow {
   merged_at: string;
 }
 
+// TODO(port:S-STRUCT) EntityRow stays a TypeScript type: it uses the imported type EntityKind.
 interface EntityRow {
   id: string;
   kind: EntityKind;
   locator: string;
 }
 
+// TODO(port:S-STRUCT) EventRow stays a TypeScript type: it uses the imported type EventKind.
 interface EventRow {
   id: string;
   target_id: string;
@@ -213,49 +217,56 @@ interface EventRow {
   created_at: string;
 }
 
+// TODO(port:S-STRUCT) EventRefRow stays a TypeScript type: it uses the imported type EventRefKind.
 interface EventRefRow {
   ref_kind: EventRefKind;
   ref_id: string;
 }
 
-interface DiscordRow {
-  id: string;
-  author: string;
-  posted_at: string;
-  content: string;
-}
+const DiscordRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  author: Schema.mutableKey(Schema.String),
+  posted_at: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+type DiscordRow = typeof DiscordRow.Type
 
-interface WikiRow {
-  id: string;
-  page: string;
-  section: string;
-  content: string;
-}
+const WikiRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  page: Schema.mutableKey(Schema.String),
+  section: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+type WikiRow = typeof WikiRow.Type
 
+// TODO(port:S-STRUCT) MentionTargetRow stays a TypeScript type: it uses the imported type TargetRow.
 interface MentionTargetRow extends TargetRow {
   unit_locator: string;
 }
 
-interface MentionDescriptor {
-  subject: "target" | "entity";
-  token: string;
-  token_class: "symbol" | "address" | "basename";
-  rule: "full_symbol" | "full_entity" | "qualified_field" | "hex_address";
-  target_id?: string;
-  stable_key?: string;
-  entity_id?: string;
-  entity_locator?: string;
-}
+const MentionDescriptor = Schema.Struct({
+  subject: Schema.mutableKey(Schema.Literals(["target", "entity"])),
+  token: Schema.mutableKey(Schema.String),
+  token_class: Schema.mutableKey(Schema.Literals(["symbol", "address", "basename"])),
+  rule: Schema.mutableKey(Schema.Literals(["full_symbol", "full_entity", "qualified_field", "hex_address"])),
+  target_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stable_key: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  entity_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  entity_locator: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type MentionDescriptor = typeof MentionDescriptor.Type
 
-interface MentionEntry {
-  subject: "target" | "entity";
-  stable_key?: string;
-  entity_locator?: string;
-  token: string;
-  token_class: "symbol" | "address" | "basename";
-  rule: "full_symbol" | "full_entity" | "qualified_field" | "hex_address";
-}
+const MentionEntry = Schema.Struct({
+  subject: Schema.mutableKey(Schema.Literals(["target", "entity"])),
+  stable_key: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  entity_locator: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  token: Schema.mutableKey(Schema.String),
+  token_class: Schema.mutableKey(Schema.Literals(["symbol", "address", "basename"])),
+  rule: Schema.mutableKey(Schema.Literals(["full_symbol", "full_entity", "qualified_field", "hex_address"]))
+})
+type MentionEntry = typeof MentionEntry.Type
 
+// TODO(port:S-STRUCT) BuiltPathwayContext stays a TypeScript type: it uses LibrarianTouchedSubject, which stays a TypeScript type.
 interface BuiltPathwayContext {
   object: unknown;
   touched: LibrarianTouchedSubject[];

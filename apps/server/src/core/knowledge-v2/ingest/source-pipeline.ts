@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Schema } from "effect"
 
 export const SOURCE_STAGES = ["acquisition", "import", "search_index", "curation"] as const;
 export type SourceStage = typeof SOURCE_STAGES[number];
+// TODO(port:S-STRUCT) SourceDefinition stays a TypeScript type: it uses SourceStage, which stays a TypeScript type.
 export interface SourceDefinition {
   identity: { game_id: string; source_id: string; kind: "pr" | "discord" | "wiki"; upstream: string };
   configuration: {
@@ -17,19 +19,22 @@ export interface SourceDefinition {
     reason?: string;
   };
 }
-export interface SourceCapture {
-  acquisition_origin?: "local_mirror" | "upstream";
-  upstream_refreshed?: boolean;
-  manifest: string;
-  content_hashes: Record<string, string>;
-  revisions: string[];
-  cursor: Record<string, unknown>;
-}
-export interface SourceStageState {
-  status: "pending" | "running" | "complete" | "failed" | "unavailable";
-  counts?: Record<string, number>;
-  reason?: string;
-}
+export const SourceCapture = Schema.Struct({
+  acquisition_origin: Schema.mutableKey(Schema.optionalKey(Schema.Literals(["local_mirror", "upstream"]))),
+  upstream_refreshed: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  manifest: Schema.mutableKey(Schema.String),
+  content_hashes: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  revisions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  cursor: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type SourceCapture = typeof SourceCapture.Type
+export const SourceStageState = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["pending", "running", "complete", "failed", "unavailable"])),
+  counts: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number)))),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SourceStageState = typeof SourceStageState.Type
+// TODO(port:S-STRUCT) SourceState stays a TypeScript type: it uses `SourceDefinition["identity"]`, which has no exact Schema.
 export interface SourceState {
   identity: SourceDefinition["identity"];
   configuration_hash: string;
@@ -39,12 +44,13 @@ export interface SourceState {
   readiness: "pending" | "ready" | "disabled" | "unavailable" | "blocked";
   reason?: string;
 }
-export interface SourceStageResult {
-  status: "complete" | "pending" | "unavailable";
-  counts?: Record<string, number>;
-  reason?: string;
-  capture?: SourceCapture;
-}
+export const SourceStageResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["complete", "pending", "unavailable"])),
+  counts: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number)))),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  capture: Schema.mutableKey(Schema.optionalKey(SourceCapture))
+})
+export type SourceStageResult = typeof SourceStageResult.Type
 export interface SourceStageContext {
   source: SourceDefinition;
   capture?: SourceCapture;
@@ -54,6 +60,7 @@ export interface SourceStageContext {
   checkpoint(capture: SourceCapture): void;
 }
 export type SourceAdapter = Partial<Record<SourceStage, (context: SourceStageContext) => Promise<SourceStageResult>>>;
+// TODO(port:S-STRUCT) SourcePipelineOptions stays a TypeScript type: it uses SourceDefinition, which stays a TypeScript type.
 export interface SourcePipelineOptions {
   gameId: string;
   stateRoot: string;
@@ -116,6 +123,7 @@ function publish(path: string, state: SourceState): void {
   renameSync(`${path}.tmp`, path);
 }
 
+// TODO(port:A-FN): runSourcePipeline: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** No acquisition is implicit: the configured, versioned adapter owns every stage. */
 export async function runSourcePipeline(options: SourcePipelineOptions): Promise<{ ready: boolean; sources: SourceState[] }> {
   validateSourceDefinitions(options.gameId, options.sources);

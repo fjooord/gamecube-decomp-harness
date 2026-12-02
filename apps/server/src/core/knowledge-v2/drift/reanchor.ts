@@ -5,9 +5,12 @@ import { formatLocator, parseLocator, type CodeLocator } from "../locator.js";
 import type { KnowledgeStoreHandle, SubjectRef } from "../records/index.js";
 import { immediateTransaction } from "../storage/store.js";
 import { flagCodeDrift, type DriftEvidenceStatus } from "./flagger.js";
+import { Schema } from "effect"
 
-type LibrarianReason = "content_changed" | "path_gone";
+const LibrarianReason = Schema.Literals(["content_changed", "path_gone"])
+type LibrarianReason = typeof LibrarianReason.Type
 
+// TODO(port:S-STRUCT) ReanchorSummary stays a TypeScript type: it uses a record key `LibrarianReason`.
 export interface ReanchorSummary {
   scanned: number;
   reanchored: number;
@@ -23,6 +26,7 @@ export interface ReanchorSummary {
   };
 }
 
+// TODO(port:S-STRUCT) ReanchorCodeDriftOptions stays a TypeScript type: it uses the imported type CodeFileCache.
 export interface ReanchorCodeDriftOptions {
   checkoutRoot: string;
   headRevision: string;
@@ -31,22 +35,24 @@ export interface ReanchorCodeDriftOptions {
   codeFileCache?: CodeFileCache;
 }
 
-interface EvidenceRow {
-  evidence_id: string;
-  locator: string;
-  target_id: string | null;
-  entity_id: string | null;
-  unit_key: string;
-}
+const EvidenceRow = Schema.Struct({
+  evidence_id: Schema.mutableKey(Schema.String),
+  locator: Schema.mutableKey(Schema.String),
+  target_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  entity_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  unit_key: Schema.mutableKey(Schema.String)
+})
+type EvidenceRow = typeof EvidenceRow.Type
 
-interface Match {
-  path: string;
-  startLine: number;
-  endLine: number;
-  span: string;
-  moved: boolean;
-  shifted: boolean;
-}
+const Match = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  startLine: Schema.mutableKey(Schema.Number),
+  endLine: Schema.mutableKey(Schema.Number),
+  span: Schema.mutableKey(Schema.String),
+  moved: Schema.mutableKey(Schema.Boolean),
+  shifted: Schema.mutableKey(Schema.Boolean)
+})
+type Match = typeof Match.Type
 
 const emptyStatuses = (): Record<DriftEvidenceStatus, number> => ({
   unchanged: 0,
@@ -92,10 +98,11 @@ function unitMoves(store: KnowledgeStoreHandle): Map<string, string> {
   return new Map(rows.map((row) => [row.old_path, row.new_path]));
 }
 
-interface TargetUnitPathRow {
-  current_path: string;
-  old_path: string | null;
-}
+const TargetUnitPathRow = Schema.Struct({
+  current_path: Schema.mutableKey(Schema.String),
+  old_path: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type TargetUnitPathRow = typeof TargetUnitPathRow.Type
 
 function targetUnitPaths(store: KnowledgeStoreHandle, targetId: string): TargetUnitPathRow[] {
   return store.db.query<TargetUnitPathRow, [string]>(`
@@ -109,7 +116,9 @@ function targetUnitPaths(store: KnowledgeStoreHandle, targetId: string): TargetU
   `).all(targetId);
 }
 
+// TODO(port:S-ALIAS) ReadableCodeFile stays a TypeScript type: it uses the generic type `Extract<ReturnType<CodeFileCache["read"]>, { ok: true }>`.
 type ReadableCodeFile = Extract<ReturnType<CodeFileCache["read"]>, { ok: true }>;
+// TODO(port:S-ALIAS) LineIndex stays a TypeScript type: it uses the generic type `Map<string, number[]>`.
 type LineIndex = Map<string, number[]>;
 
 const lineIndexes = new WeakMap<ReadableCodeFile, [LineIndex | undefined, LineIndex | undefined]>();

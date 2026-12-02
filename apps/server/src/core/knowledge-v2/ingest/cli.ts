@@ -13,14 +13,17 @@ import { importPrs } from "./prs.js";
 import { reconcileReport } from "./reconcile.js";
 import { importWiki } from "./wiki.js";
 import { configuredSourcePath, loadGameSources, sourceConfigPath } from "./source-config.js";
+import { Schema } from "effect"
 
 const INGEST_LANES = ["discord", "wiki", "prs", "attempts", "reconcile", "entities", "sync", "bootstrap", "all"] as const;
 type IngestLane = (typeof INGEST_LANES)[number];
+// TODO(port:S-ALIAS) IndividualIngestLane stays a TypeScript type: it uses the generic type `Exclude<IngestLane, "sync" | "bootstrap" | "all">`.
 type IndividualIngestLane = Exclude<IngestLane, "sync" | "bootstrap" | "all">;
 const SYNC_LANES: readonly IndividualIngestLane[] = ["reconcile", "prs", "discord", "attempts"];
 const RESET_SOURCES = ["wiki"] as const;
 type ResetSource = (typeof RESET_SOURCES)[number];
 
+// TODO(port:S-STRUCT) ResetResult stays a TypeScript type: it uses ResetSource, which stays a TypeScript type.
 interface ResetResult {
   source: ResetSource;
   wikiSections: number;
@@ -28,16 +31,18 @@ interface ResetResult {
   indexTasks: number;
 }
 
-export interface IngestPaths {
-  discordRawRoot: string;
-  discordChannelsConfigPath: string;
-  wikiDataRoot: string;
-  prsRoot: string;
-  reportPath: string;
-  checkoutRoot: string;
-  orchestratorDbPath: string;
-}
+export const IngestPaths = Schema.Struct({
+  discordRawRoot: Schema.mutableKey(Schema.String),
+  discordChannelsConfigPath: Schema.mutableKey(Schema.String),
+  wikiDataRoot: Schema.mutableKey(Schema.String),
+  prsRoot: Schema.mutableKey(Schema.String),
+  reportPath: Schema.mutableKey(Schema.String),
+  checkoutRoot: Schema.mutableKey(Schema.String),
+  orchestratorDbPath: Schema.mutableKey(Schema.String)
+})
+export type IngestPaths = typeof IngestPaths.Type
 
+// TODO(port:S-ALIAS) IngestSourcePaths stays a TypeScript type: it uses the generic type `Omit<IngestPaths, "reportPath" | "checkoutRoot">`.
 export type IngestSourcePaths = Omit<IngestPaths, "reportPath" | "checkoutRoot">;
 
 export function resolveIngestPaths(knowledgeRoot: string): IngestSourcePaths {
@@ -96,6 +101,7 @@ function resetWikiSource(store: ReturnType<typeof openKnowledgeStore>, dryRun: b
   });
 }
 
+// TODO(port:A-FN): kg2Ingest: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kg2Ingest(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   if (
     !args.has("--knowledge-root")

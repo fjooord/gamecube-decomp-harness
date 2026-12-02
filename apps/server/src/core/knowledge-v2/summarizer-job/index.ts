@@ -41,6 +41,7 @@ import { advanceWatermark, enqueueIndexTask, insertRunNarrative, insertWorkerRun
 import { immediateTransaction } from "../storage/transaction.js";
 import { openKnowledgeStore as realOpenKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
 import { buildTranscriptPacket } from "./transcript.js";
+import { Schema } from "effect"
 
 const KIND = "worker_summary" as const;
 const CONCURRENCY_LIMIT = 16;
@@ -49,21 +50,23 @@ const DEFAULT_STOP_MAX_WAIT_MS = 15_000;
 const DEFAULT_TIMEOUT_SECONDS = 600;
 const MAX_ATTEMPTS = 5;
 
-interface WorkerSource {
-  worker_state_id: string;
-  run_id: string;
-  lifecycle_status: string;
-  ended_at: string | null;
-  game_id: string | null;
-  trace_id: string | null;
-  caused_by_event_id: string | null;
-}
+const WorkerSource = Schema.Struct({
+  worker_state_id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String),
+  lifecycle_status: Schema.mutableKey(Schema.String),
+  ended_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  game_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  trace_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  caused_by_event_id: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type WorkerSource = typeof WorkerSource.Type
 
-interface NarrativeSubmission {
-  submission_id: string;
-  approach: string;
-  outcome_reasoning: string;
-}
+const NarrativeSubmission = Schema.Struct({
+  submission_id: Schema.mutableKey(Schema.String),
+  approach: Schema.mutableKey(Schema.String),
+  outcome_reasoning: Schema.mutableKey(Schema.String)
+})
+type NarrativeSubmission = typeof NarrativeSubmission.Type
 
 function hasTable(db: Database, name: string): boolean {
   return db.query<{ present: number }, [string]>(
@@ -71,11 +74,12 @@ function hasTable(db: Database, name: string): boolean {
   ).get(name) !== null;
 }
 
-export interface WorkerSummaryNarrative {
-  run: { summary: string };
-  submissions: NarrativeSubmission[];
-  notable_observations: Array<{ observation: string; reusable_when: string }>;
-}
+export const WorkerSummaryNarrative = Schema.Struct({
+  run: Schema.mutableKey(Schema.Struct({ summary: Schema.mutableKey(Schema.String) })),
+  submissions: Schema.mutableKey(Schema.mutable(Schema.Array(NarrativeSubmission))),
+  notable_observations: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ observation: Schema.mutableKey(Schema.String), reusable_when: Schema.mutableKey(Schema.String) }))))
+})
+export type WorkerSummaryNarrative = typeof WorkerSummaryNarrative.Type
 
 export interface WorkerSummaryHandlerDeps {
   globals: GlobalArgs;
@@ -229,6 +233,7 @@ function defaultStore(globals: GlobalArgs): KnowledgeStore {
   return realOpenKnowledgeStore({ gameId: globals.game?.gameId ?? globals.gameId ?? "melee" });
 }
 
+// TODO(port:A-FN): handleWorkerSummaryJob: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function handleWorkerSummaryJob(
   orchestratorStore: StateStore,
   job: JobRecord,
@@ -420,6 +425,7 @@ export function startWorkerSummaryProcessor(
     shouldClaim: options.shouldClaim,
     onFatalError: options.onFatalError,
   });
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (stopOptions = {}) => {
     const stopping = consumer.stop();
     const maxWaitMs = stopOptions.maxWaitMs ?? DEFAULT_STOP_MAX_WAIT_MS;

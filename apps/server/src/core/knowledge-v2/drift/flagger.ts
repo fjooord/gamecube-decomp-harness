@@ -10,9 +10,12 @@ import {
   type CodeFileCache,
 } from "../apply/resolver.js";
 import { resolveKnowledgeCheckout } from "../checkout.js";
+import { Schema } from "effect"
 
-export type DriftEvidenceStatus = "unchanged" | "drifted" | "unresolvable";
+export const DriftEvidenceStatus = Schema.Literals(["unchanged", "drifted", "unresolvable"])
+export type DriftEvidenceStatus = typeof DriftEvidenceStatus.Type
 
+// TODO(port:S-STRUCT) DriftEvidenceEntry stays a TypeScript type: it uses the imported type FactType.
 export interface DriftEvidenceEntry {
   fact_id: string;
   fact_type: FactType;
@@ -23,6 +26,7 @@ export interface DriftEvidenceEntry {
   head_locator?: string;
 }
 
+// TODO(port:S-STRUCT) DriftReport stays a TypeScript type: it uses the imported type SubjectRef.
 export interface DriftReport {
   subject: SubjectRef;
   head_revision: string;
@@ -31,6 +35,7 @@ export interface DriftReport {
   unresolvable_count: number;
 }
 
+// TODO(port:S-STRUCT) FlagCodeDriftOptions stays a TypeScript type: it uses the imported type SubjectRef.
 export interface FlagCodeDriftOptions {
   subject: SubjectRef;
   checkoutRoot?: string;
@@ -40,6 +45,7 @@ export interface FlagCodeDriftOptions {
   codeFileCache?: CodeFileCache;
 }
 
+// TODO(port:S-STRUCT) CodeEvidenceRow stays a TypeScript type: it uses the imported type FactType.
 interface CodeEvidenceRow {
   fact_id: string;
   fact_type: FactType;

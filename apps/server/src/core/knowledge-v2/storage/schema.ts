@@ -1,28 +1,45 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, primaryKey, real, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { Schema } from "effect"
 
-export type TargetKind = "function" | "data";
-export type TargetIdentityStatus = "current" | "moved" | "unresolved" | "retired";
-export type EntityKind = "translation_unit" | "struct" | "struct_field" | "parameter" | "game_concept" | "pattern";
-export type EntityIdentityStatus = "active" | "merged" | "retired";
-export type SourceKind = "pr" | "discord" | "attempt" | "wiki" | "code";
-export type FactType = "purpose" | "inferred_name" | "inferred_type" | "data_flow" | "state_behavior" | "game_mapping";
-export type Outcome = "match" | "improvement" | "no_change" | "error";
-export type WorkerErrorType = "build_failure" | "tool_failure" | "timeout" | "worker_crash";
-export type Integration = "integrated" | "conflicted";
-export type NarrativeProducer = "live" | "backfill";
-export interface IntegrationDetail {
-  status: string;
-  disposition: string | null;
-  conflict_paths: string[];
-  failure_reasons: string[];
-  resolved_at: string | null;
-}
-export type EventKind = "regression" | "note";
-export type EventCause = "merge_conflict" | "upstream_change";
-export type EventRefKind = "worker_run" | "epoch" | "pr" | "commit";
-export type WatermarkSource = "pr" | "discord" | "wiki" | "attempt";
-export type IndexPathway = "run_closed" | "pr_imported" | "regression" | "archival_ingest" | "drift_recheck" | "checkpoint_confirmed";
+export const TargetKind = Schema.Literals(["function", "data"])
+export type TargetKind = typeof TargetKind.Type
+export const TargetIdentityStatus = Schema.Literals(["current", "moved", "unresolved", "retired"])
+export type TargetIdentityStatus = typeof TargetIdentityStatus.Type
+export const EntityKind = Schema.Literals(["translation_unit", "struct", "struct_field", "parameter", "game_concept", "pattern"])
+export type EntityKind = typeof EntityKind.Type
+export const EntityIdentityStatus = Schema.Literals(["active", "merged", "retired"])
+export type EntityIdentityStatus = typeof EntityIdentityStatus.Type
+export const SourceKind = Schema.Literals(["pr", "discord", "attempt", "wiki", "code"])
+export type SourceKind = typeof SourceKind.Type
+export const FactType = Schema.Literals(["purpose", "inferred_name", "inferred_type", "data_flow", "state_behavior", "game_mapping"])
+export type FactType = typeof FactType.Type
+export const Outcome = Schema.Literals(["match", "improvement", "no_change", "error"])
+export type Outcome = typeof Outcome.Type
+export const WorkerErrorType = Schema.Literals(["build_failure", "tool_failure", "timeout", "worker_crash"])
+export type WorkerErrorType = typeof WorkerErrorType.Type
+export const Integration = Schema.Literals(["integrated", "conflicted"])
+export type Integration = typeof Integration.Type
+export const NarrativeProducer = Schema.Literals(["live", "backfill"])
+export type NarrativeProducer = typeof NarrativeProducer.Type
+export const IntegrationDetail = Schema.Struct({
+  status: Schema.mutableKey(Schema.String),
+  disposition: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  conflict_paths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  failure_reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  resolved_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type IntegrationDetail = typeof IntegrationDetail.Type
+export const EventKind = Schema.Literals(["regression", "note"])
+export type EventKind = typeof EventKind.Type
+export const EventCause = Schema.Literals(["merge_conflict", "upstream_change"])
+export type EventCause = typeof EventCause.Type
+export const EventRefKind = Schema.Literals(["worker_run", "epoch", "pr", "commit"])
+export type EventRefKind = typeof EventRefKind.Type
+export const WatermarkSource = Schema.Literals(["pr", "discord", "wiki", "attempt"])
+export type WatermarkSource = typeof WatermarkSource.Type
+export const IndexPathway = Schema.Literals(["run_closed", "pr_imported", "regression", "archival_ingest", "drift_recheck", "checkpoint_confirmed"])
+export type IndexPathway = typeof IndexPathway.Type
 
 export const targets = sqliteTable(
   "target",

@@ -31,6 +31,7 @@ function args(argv: string[]): Map<string, string | true> {
   return out;
 }
 
+// TODO(port:A-FN): main: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function main(): Promise<void> {
   const parsed = args(process.argv.slice(2));
   const gameId = typeof parsed.get("--game") === "string" ? String(parsed.get("--game")) : "sms";

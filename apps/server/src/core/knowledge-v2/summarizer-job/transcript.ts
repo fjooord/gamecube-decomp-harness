@@ -1,4 +1,5 @@
 import { readFile as defaultReadFile } from "node:fs/promises";
+import { Schema } from "effect"
 
 const DEFAULT_MAX_BYTES = 400_000;
 const TOOL_RESULT_TEXT_LIMIT = 300;
@@ -6,26 +7,29 @@ const USER_TEXT_LIMIT = 2_000;
 const CUSTOM_MESSAGE_LIMIT = 2_000;
 const UNPARSEABLE_LINE_LIMIT = 500;
 
-export interface TranscriptCondenseOptions {
-  maxBytes?: number;
-  toolResultTextLimit?: number;
-  userTextLimit?: number;
-  customMessageLimit?: number;
-  unparseableLineLimit?: number;
-}
+export const TranscriptCondenseOptions = Schema.Struct({
+  maxBytes: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  toolResultTextLimit: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  userTextLimit: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  customMessageLimit: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  unparseableLineLimit: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type TranscriptCondenseOptions = typeof TranscriptCondenseOptions.Type
 
-export interface TranscriptPacketRow {
-  kind: string;
-  session_id: string;
-  path: string | null;
-  exists: boolean;
-}
+export const TranscriptPacketRow = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  session_id: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  exists: Schema.mutableKey(Schema.Boolean)
+})
+export type TranscriptPacketRow = typeof TranscriptPacketRow.Type
 
 type ReadTranscriptFile = (path: string, encoding: "utf8") => Promise<string>;
 
-interface CondensedLine {
-  text: string;
-}
+const CondensedLine = Schema.Struct({
+  text: Schema.mutableKey(Schema.String)
+})
+type CondensedLine = typeof CondensedLine.Type
 
 function byteLength(value: string): number {
   return Buffer.byteLength(value, "utf8");
@@ -187,6 +191,7 @@ function distributeBudgets(sizes: number[], maxBytes: number): number[] {
   return budgets;
 }
 
+// TODO(port:A-FN): buildTranscriptPacket: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function buildTranscriptPacket<T extends TranscriptPacketRow>(
   transcripts: readonly T[],
   readFileOrOptions: ReadTranscriptFile | TranscriptCondenseOptions = defaultReadFile,
@@ -194,6 +199,7 @@ export async function buildTranscriptPacket<T extends TranscriptPacketRow>(
 ): Promise<Array<T & { content: string | null }>> {
   const readFile = typeof readFileOrOptions === "function" ? readFileOrOptions : defaultReadFile;
   const resolvedOptions = typeof readFileOrOptions === "function" ? options : readFileOrOptions;
+  // TODO(port:A-CALLBACK): map callback: it sits inside a ported function, and a runner must not run inside an Effect
   const contents = await Promise.all(transcripts.map(async (row) => {
     if (!row.exists || !row.path) return null;
     const raw = await readFile(row.path, "utf8");

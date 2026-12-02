@@ -11,87 +11,98 @@ import {
 import { immediateTransaction } from "../storage/transaction.js";
 import { shortHash, slugify, taskId } from "./common.js";
 import type { LaneOptions, PrImportResult } from "./types.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) PrImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface PrImportOptions extends LaneOptions {
   prsRoot: string;
   sourceIdentity?: { game_id: string; source_id: string; kind: "pr"; upstream: string };
   reattribute?: boolean;
 }
 
+// TODO(port:S-STRUCT) ImportPrsResult stays a TypeScript type: it intersects `PrImportResult`, which is not a struct of this file.
 export type ImportPrsResult = PrImportResult & {
   prsSkippedNotMerged: number;
 };
 
-export interface BotReportRow {
-  unit: string;
-  function: string;
-  bytes: string;
-  bytesValue: number;
-  before: string;
-  after: string;
-  beforePct: number;
-  afterPct: number;
-  sectionLabel: string;
-}
+export const BotReportRow = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  function: Schema.mutableKey(Schema.String),
+  bytes: Schema.mutableKey(Schema.String),
+  bytesValue: Schema.mutableKey(Schema.Number),
+  before: Schema.mutableKey(Schema.String),
+  after: Schema.mutableKey(Schema.String),
+  beforePct: Schema.mutableKey(Schema.Number),
+  afterPct: Schema.mutableKey(Schema.Number),
+  sectionLabel: Schema.mutableKey(Schema.String)
+})
+export type BotReportRow = typeof BotReportRow.Type
 
-interface CountsFile {
-  number: number;
-  title: string;
-  state: string;
-  mergedAt: string | null;
-}
+const CountsFile = Schema.Struct({
+  number: Schema.mutableKey(Schema.Number),
+  title: Schema.mutableKey(Schema.String),
+  state: Schema.mutableKey(Schema.String),
+  mergedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type CountsFile = typeof CountsFile.Type
 
-interface RawPrFile {
-  number?: number;
-  title?: string;
-  state?: string;
-  merged?: boolean;
-  merged_at?: string | null;
-  mergedAt?: string | null;
-  user?: { login?: string } | null;
-  author?: { login?: string } | null;
-  html_url?: string;
-  url?: string;
-}
+const RawPrFile = Schema.Struct({
+  number: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  title: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  state: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  merged: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  merged_at: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  mergedAt: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  user: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Struct({ login: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))),
+  author: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Struct({ login: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))),
+  html_url: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  url: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type RawPrFile = typeof RawPrFile.Type
 
-interface PrMetadata {
-  number: number;
-  title: string;
-  state: string;
-  mergedAt: string | null;
-  author: string | null;
-  url: string | null;
-  merged: boolean;
-}
+const PrMetadata = Schema.Struct({
+  number: Schema.mutableKey(Schema.Number),
+  title: Schema.mutableKey(Schema.String),
+  state: Schema.mutableKey(Schema.String),
+  mergedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  author: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  url: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  merged: Schema.mutableKey(Schema.Boolean)
+})
+type PrMetadata = typeof PrMetadata.Type
 
-interface ChangedFile {
-  file: string;
-  added: number;
-  deleted: number;
-  hunks: number;
-}
+const ChangedFile = Schema.Struct({
+  file: Schema.mutableKey(Schema.String),
+  added: Schema.mutableKey(Schema.Number),
+  deleted: Schema.mutableKey(Schema.Number),
+  hunks: Schema.mutableKey(Schema.Number)
+})
+type ChangedFile = typeof ChangedFile.Type
 
-interface UnitEntity {
-  id: string;
-  unit: string;
-  stable_key: string;
-}
+const UnitEntity = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  stable_key: Schema.mutableKey(Schema.String)
+})
+type UnitEntity = typeof UnitEntity.Type
 
-interface WorkTarget {
-  id: string;
-  stable_key: string;
-}
+const WorkTarget = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  stable_key: Schema.mutableKey(Schema.String)
+})
+type WorkTarget = typeof WorkTarget.Type
 
-interface TextCorpusEntry {
-  title?: string;
-  kind: string;
-  author: string;
-  created_at: string;
-  body: string;
-  path?: string;
-  line?: string;
-  diff_hunk?: string;
-}
+const TextCorpusEntry = Schema.Struct({
+  title: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  kind: Schema.mutableKey(Schema.String),
+  author: Schema.mutableKey(Schema.String),
+  created_at: Schema.mutableKey(Schema.String),
+  body: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  diff_hunk: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type TextCorpusEntry = typeof TextCorpusEntry.Type
 
 function readJsonLines<T>(path: string): T[] {
   if (!existsSync(path)) return [];
@@ -397,17 +408,18 @@ export function importPrs(store: KnowledgeStoreHandle, options: PrImportOptions)
   };
 }
 
-export interface ResolvedPrComment {
-  locator: string;
-  title?: string;
-  kind: string;
-  author: string;
-  createdAt: string;
-  body: string;
-  path?: string;
-  line?: string;
-  diffHunk?: string;
-}
+export const ResolvedPrComment = Schema.Struct({
+  locator: Schema.mutableKey(Schema.String),
+  title: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  kind: Schema.mutableKey(Schema.String),
+  author: Schema.mutableKey(Schema.String),
+  createdAt: Schema.mutableKey(Schema.String),
+  body: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  diffHunk: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ResolvedPrComment = typeof ResolvedPrComment.Type
 
 export function listPrComments(prsRoot: string, prNumber: number): ResolvedPrComment[] {
   const directory = findPrDirectories(prsRoot).find((candidate) => candidate.number === prNumber);
