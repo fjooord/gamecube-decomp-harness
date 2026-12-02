@@ -4,6 +4,7 @@ import { EXACT_SCORE } from "@server/core/validation/objdiff/constants.js";
 import { evaluatePrPromotion, renderRegressionMarkdown, type RegressionReport, type RegressionReportSummary, type ReportEntry } from "@server/core/validation/objdiff/report.js";
 import { completionIndexUnknown, isUnverifiedTarget, type UnverifiedIndex } from "./candidates.js";
 import { asArray, asObject, numberValue, stringValue, type JsonObject } from "./json.js";
+import { Schema } from "effect"
 
 /**
  * Progress metrics with `unverified_match` functions withheld.
@@ -42,6 +43,7 @@ export interface RevisionCompletionIndex {
   at(rev: string | null | undefined): UnverifiedIndex;
 }
 
+// TODO(port:S-ALIAS) CompletionIndexSource stays a TypeScript type: it uses the imported type UnverifiedIndex.
 /** A plain index (the same keys for every revision) or a revision-aware one. */
 export type CompletionIndexSource = UnverifiedIndex | RevisionCompletionIndex;
 
@@ -56,39 +58,43 @@ export function completionIndexAt(source: CompletionIndexSource | null | undefin
   return isRevisionCompletionIndex(source) ? source.at(rev) : source;
 }
 
-export interface UnverifiedMeasures {
+export const UnverifiedMeasures = Schema.Struct({
   /** Exact unverified functions withheld from the matched counts: the "100% but unverified" count. */
-  unverified_functions: number;
+  unverified_functions: Schema.mutableKey(Schema.Number),
   /** Their bytes. */
-  unverified_code: number;
+  unverified_code: Schema.mutableKey(Schema.Number),
   /** Their share of the total code: the "100% but unverified" figure next to matched code (null without a total). */
-  unverified_code_percent: number | null;
+  unverified_code_percent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** Every active unverified function in the report, any score. */
-  unverified_targets: number;
+  unverified_targets: Schema.mutableKey(Schema.Number),
   /** Fuzzy match withheld (percent of the total code), all active unverified functions (null without a total). */
-  unverified_fuzzy_percent: number | null;
+  unverified_fuzzy_percent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** Complete units withheld because they hold an active unverified function (any score). */
-  unverified_complete_units: number;
-}
+  unverified_complete_units: Schema.mutableKey(Schema.Number)
+})
+export type UnverifiedMeasures = typeof UnverifiedMeasures.Type
 
+// TODO(port:S-STRUCT) WithheldMeasures stays a TypeScript type: it intersects `BoardMeasures`, which is not a struct of this file.
 export type WithheldMeasures = BoardMeasures & JsonObject;
 
+// TODO(port:S-STRUCT) WithheldUnverifiedReport stays a TypeScript type: it uses WithheldMeasures, which stays a TypeScript type.
 export interface WithheldUnverifiedReport {
   measures: WithheldMeasures;
   /** Unit name -> that unit's measures with the same withholding (only units that report measures). */
   units: Map<string, WithheldMeasures>;
 }
 
-interface Withheld {
-  functions: number;
-  code: number;
-  targets: number;
+const Withheld = Schema.Struct({
+  functions: Schema.mutableKey(Schema.Number),
+  code: Schema.mutableKey(Schema.Number),
+  targets: Schema.mutableKey(Schema.Number),
   /** Sum of fuzzy * size over withheld functions. */
-  fuzzyWeight: number;
-  completeUnits: number;
-  completeCode: number;
-  completeData: number;
-}
+  fuzzyWeight: Schema.mutableKey(Schema.Number),
+  completeUnits: Schema.mutableKey(Schema.Number),
+  completeCode: Schema.mutableKey(Schema.Number),
+  completeData: Schema.mutableKey(Schema.Number)
+})
+type Withheld = typeof Withheld.Type
 
 function emptyWithheld(): Withheld {
   return { functions: 0, code: 0, targets: 0, fuzzyWeight: 0, completeUnits: 0, completeCode: 0, completeData: 0 };
@@ -298,6 +304,7 @@ function readReport(reportPath: string | null | undefined): JsonObject | null {
   }
 }
 
+// TODO(port:S-STRUCT) UnverifiedReportEntry stays a TypeScript type: it intersects `ReportEntry`, which is not a struct of this file.
 /** A function the regression report's progress view withheld: still `unverified_match`. */
 export type UnverifiedReportEntry = ReportEntry & { verification: "unverified_match" };
 

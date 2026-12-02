@@ -15,6 +15,7 @@ function readJson(path: string): JsonObject {
   return JSON.parse(readFileSync(path, "utf8")) as JsonObject;
 }
 
+// TODO(port:S-STRUCT) LoadBoardSnapshotOptions stays a TypeScript type: it uses the imported type BoardReadinessOptions.
 export interface LoadBoardSnapshotOptions extends BoardReadinessOptions {
   codeGraphFunctionsIndexPath?: string;
   reportPath?: string;

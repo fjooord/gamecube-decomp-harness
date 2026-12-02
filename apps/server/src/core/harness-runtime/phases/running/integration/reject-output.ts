@@ -7,6 +7,7 @@ import {
 } from "@server/core/harness-runtime/run-state";
 import { immediateTransaction, now } from "@server/core/orchestrator-state";
 
+// TODO(port:S-STRUCT) RejectWorkerOutputIntegrationInput stays a TypeScript type: it uses the imported type WorkerOutputIntegrationRecord.
 export interface RejectWorkerOutputIntegrationInput {
   outcome: WorkerOutputIntegrationRecord;
   disposition: string;
@@ -23,6 +24,7 @@ export interface RejectWorkerOutputIntegrationInput {
   eventPayload?: Record<string, unknown>;
 }
 
+// TODO(port:S-STRUCT) RejectWorkerOutputIntegrationResult stays a TypeScript type: it uses the imported type WorkerOutputIntegrationRecord.
 export interface RejectWorkerOutputIntegrationResult {
   updated: WorkerOutputIntegrationRecord;
   resolvedAt: string;

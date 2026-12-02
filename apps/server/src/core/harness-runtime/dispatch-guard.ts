@@ -13,11 +13,13 @@ import {
 } from "@server/core/harness-state";
 import { newSpanId } from "@server/core/harness-state/events.js";
 import { openState } from "@server/core/orchestrator-state";
+import { Schema } from "effect"
 
-export interface DispatchGuardContext {
-  game?: { gameId: string } | null;
-  stateDir: string;
-}
+export const DispatchGuardContext = Schema.Struct({
+  game: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Struct({ gameId: Schema.mutableKey(Schema.String) })))),
+  stateDir: Schema.mutableKey(Schema.String)
+})
+export type DispatchGuardContext = typeof DispatchGuardContext.Type
 
 export interface DispatchGuardInput {
   actor?: EventActor;
@@ -49,6 +51,7 @@ function gameIdFor(context: DispatchGuardContext, input: DispatchGuardInput): st
   return gameId;
 }
 
+// TODO(port:A-FN): withDispatchLease: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Runs one checkout-mutating workflow section under the canonical dispatch
  * lease. Acquisition, fencing, and release all go through harness-state's

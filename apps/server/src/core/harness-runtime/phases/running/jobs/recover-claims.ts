@@ -20,7 +20,9 @@ import { processWorkerOutputIntegrationQueue, type WorkerOutputIntegrationApplyR
 import { editScopePolicyFromGame } from "@server/core/validation/edit-scope/edit-scope.js";
 import { booleanArg, stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import type { RunBlocker } from "@server/core/shared/types";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) RecoverClaimsResult stays a TypeScript type: it uses the imported type WorkerOutputIntegrationApplyResult.
 export interface RecoverClaimsResult {
   runId: string;
   force: boolean;
@@ -32,6 +34,7 @@ export interface RecoverClaimsResult {
   skippedActiveClaims: Record<string, unknown>[];
 }
 
+// TODO(port:S-STRUCT) RecoverActiveClaimsParams stays a TypeScript type: it uses the imported type GlobalArgs.
 export interface RecoverActiveClaimsParams {
   globals: GlobalArgs;
   store: StateStore;
@@ -46,22 +49,24 @@ export interface RecoverActiveClaimsParams {
   processIntegrations?: boolean;
 }
 
-export interface RecoveryJournalRecord {
-  recoveryId: string;
-  runId: string;
-  action: "run.recover" | "run.hard_stop";
-  commandId: string;
-  correlationId: string;
-  recoveryReason: string;
-  expectedRunRevision: number;
-  cancelledClaimIds: string[];
-  cancelledOperationIds: [];
-  status: "prepared" | "completed";
-  causedByEventId: string | null;
-  createdAt: string;
-  completedAt: string | null;
-}
+export const RecoveryJournalRecord = Schema.Struct({
+  recoveryId: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  action: Schema.mutableKey(Schema.Literals(["run.recover", "run.hard_stop"])),
+  commandId: Schema.mutableKey(Schema.String),
+  correlationId: Schema.mutableKey(Schema.String),
+  recoveryReason: Schema.mutableKey(Schema.String),
+  expectedRunRevision: Schema.mutableKey(Schema.Number),
+  cancelledClaimIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  cancelledOperationIds: Schema.mutableKey(Schema.mutable(Schema.Tuple([]))),
+  status: Schema.mutableKey(Schema.Literals(["prepared", "completed"])),
+  causedByEventId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  createdAt: Schema.mutableKey(Schema.String),
+  completedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type RecoveryJournalRecord = typeof RecoveryJournalRecord.Type
 
+// TODO(port:S-STRUCT) PreparedRecoveryClaim stays a TypeScript type: it uses the imported type ActiveClaimRecord.
 interface PreparedRecoveryClaim {
   claim: ActiveClaimRecord;
   executionEvidence: boolean;
@@ -70,12 +75,14 @@ interface PreparedRecoveryClaim {
   summaryPath: string;
 }
 
+// TODO(port:S-STRUCT) PreparedRunClaimRecovery stays a TypeScript type: it uses PreparedRecoveryClaim, which stays a TypeScript type.
 export interface PreparedRunClaimRecovery {
   journal: RecoveryJournalRecord;
   claims: PreparedRecoveryClaim[];
   scannedActiveClaims: number;
 }
 
+// TODO(port:S-STRUCT) PrepareRunClaimRecoveryParams stays a TypeScript type: it uses RecoverActiveClaimsParams, which stays a TypeScript type.
 export interface PrepareRunClaimRecoveryParams extends RecoverActiveClaimsParams {
   action: RecoveryJournalRecord["action"];
   commandId: string;
@@ -172,6 +179,7 @@ function recoverySummaryForClaim(store: StateStore, claimId: string): Record<str
   }
 }
 
+// TODO(port:A-FN): prepareRunClaimRecovery: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Persists the complete cancelled-subject set before writing recovery files.
  * A prepared row is resumed after a crash and remains the attribution source.
@@ -441,6 +449,7 @@ export function completeRunRecoveryJournal(
   return recoveryJournalById(store, input.recoveryId);
 }
 
+// TODO(port:A-FN): recoverActiveClaims: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function recoverActiveClaims(params: RecoverActiveClaimsParams): Promise<RecoverClaimsResult> {
   const preparedJournal = params.store.db
     .query("SELECT recovery_id, action FROM run_recovery_journal WHERE run_id = ? AND status = 'prepared'")
@@ -611,6 +620,7 @@ export async function recoverActiveClaims(params: RecoverActiveClaimsParams): Pr
   };
 }
 
+// TODO(port:A-FN): writeRecoverySummary: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeRecoverySummary(params: {
   claim: ActiveClaimRecord;
   globals: GlobalArgs;
@@ -653,6 +663,7 @@ async function writeRecoverySummary(params: {
   return summaryPath;
 }
 
+// TODO(port:A-FN): recoverClaims: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function recoverClaims(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const store = openState(globals.stateDir);
   try {

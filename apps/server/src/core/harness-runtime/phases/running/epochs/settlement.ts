@@ -55,6 +55,7 @@ import { BUILD_FIXER_TIMEOUT_MS, runCodexBuildFixer, type BuildFixerResult } fro
 import { asBoundaryStepError, PhaseTracker, stepFailureCheckpoint } from "./step-failure.js";
 import { baselineSourcePath, prepareEpochBaseline, writeBaselineSource } from "./epoch-baseline.js";
 import { readinessBoardFields } from "../scheduler/readiness.js";
+import { Schema } from "effect"
 
 /** Paths never staged by an epoch commit: the nested orchestrator repo and generated state. */
 const EPOCH_COMMIT_EXCLUDES = ["decomp-orchestrator", ".decomp-orchestrator-state", ...ORCHESTRATOR_SCRATCH_EXCLUDES];
@@ -122,36 +123,42 @@ export interface EpochSettlementOptions {
   };
 }
 
-export interface BoundaryBuildFixerInput {
-  worktreeDir: string;
-  failure: string;
-  timeoutMs: number;
-}
+export const BoundaryBuildFixerInput = Schema.Struct({
+  worktreeDir: Schema.mutableKey(Schema.String),
+  failure: Schema.mutableKey(Schema.String),
+  timeoutMs: Schema.mutableKey(Schema.Number)
+})
+export type BoundaryBuildFixerInput = typeof BoundaryBuildFixerInput.Type
 
+// TODO(port:S-ALIAS) BoundaryBuildFixerResult stays a TypeScript type: it uses the imported type BuildFixerResult.
 export type BoundaryBuildFixerResult = BuildFixerResult;
 
-export interface BoundaryBuildFixerBaseline {
-  readonly clean: true;
-}
+export const BoundaryBuildFixerBaseline = Schema.Struct({
+  clean: Schema.Literal(true)
+})
+export type BoundaryBuildFixerBaseline = typeof BoundaryBuildFixerBaseline.Type
 
-export interface BoundaryDeferredFinding {
-  reason: "boundary_regression_deferred" | "boundary_qa_deferred" | "boundary_qa_adjudicated";
-  unit?: string;
-  symbol?: string;
-  sourcePath?: string;
-  detail: string;
+export const BoundaryDeferredFinding = Schema.Struct({
+  reason: Schema.mutableKey(Schema.Literals(["boundary_regression_deferred", "boundary_qa_deferred", "boundary_qa_adjudicated"])),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  symbol: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  detail: Schema.mutableKey(Schema.String),
   /** Acceptance evidence; present only on `boundary_qa_adjudicated` (informational, nothing to re-admit). */
-  adjudication?: BoundaryAdvisoryAdjudication;
-}
+  adjudication: Schema.mutableKey(Schema.optionalKey(Schema.suspend(() => BoundaryAdvisoryAdjudication)))
+})
+export type BoundaryDeferredFinding = typeof BoundaryDeferredFinding.Type
 
-export interface BoundaryAdvisoryAdjudication {
-  ruleId: string;
-  file: string;
+export const BoundaryAdvisoryAdjudication = Schema.Struct({
+  ruleId: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
   /** af2 fingerprint of the complete flagged line. */
-  fingerprint: string;
-  checkpointIds: string[];
-}
+  fingerprint: Schema.mutableKey(Schema.String),
+  checkpointIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type BoundaryAdvisoryAdjudication = typeof BoundaryAdvisoryAdjudication.Type
 
+// TODO(port:S-STRUCT) EpochQaGateSummary stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface EpochQaGateSummary {
   exitCode: number;
   status: string;
@@ -166,21 +173,24 @@ export interface EpochQaGateSummary {
   adjudicated?: AcceptedAdvisoryResolution["exempt"];
 }
 
-export interface EpochRegressionSummary {
-  brokenMatches: number;
-  fuzzyRegressions: number;
-  metricRegressions: number;
-  regressedFunctions: number;
-  regressedSections: number;
-}
+export const EpochRegressionSummary = Schema.Struct({
+  brokenMatches: Schema.mutableKey(Schema.Number),
+  fuzzyRegressions: Schema.mutableKey(Schema.Number),
+  metricRegressions: Schema.mutableKey(Schema.Number),
+  regressedFunctions: Schema.mutableKey(Schema.Number),
+  regressedSections: Schema.mutableKey(Schema.Number)
+})
+export type EpochRegressionSummary = typeof EpochRegressionSummary.Type
 
-export interface EpochRepairResult {
-  paused: boolean;
-  planned: number;
-  reasons: string[];
-  requeued: number;
-}
+export const EpochRepairResult = Schema.Struct({
+  paused: Schema.mutableKey(Schema.Boolean),
+  planned: Schema.mutableKey(Schema.Number),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  requeued: Schema.mutableKey(Schema.Number)
+})
+export type EpochRepairResult = typeof EpochRepairResult.Type
 
+// TODO(port:S-STRUCT) EpochSettlementResult stays a TypeScript type: it uses the imported type ConfirmationPassResult.
 export interface EpochSettlementResult {
   artifactDir: string;
   buildSteps: {
@@ -216,11 +226,13 @@ export interface EpochSettlementResult {
   worktreeDir: string;
 }
 
-interface GitResult {
-  ok: boolean;
-  text: string;
-}
+const GitResult = Schema.Struct({
+  ok: Schema.mutableKey(Schema.Boolean),
+  text: Schema.mutableKey(Schema.String)
+})
+type GitResult = typeof GitResult.Type
 
+// TODO(port:A-FN): git: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function git(cwd: string, args: string[]): Promise<GitResult> {
   const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -235,6 +247,7 @@ function pathspecExcludes(paths: string[]): string[] {
   return paths.map((path) => `:(exclude)${path}`);
 }
 
+// TODO(port:A-FN): commitEpochSnapshot: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Commit residual changes except in-flight worker files. Accepted worker
  * output is committed per-accept by the integration queue, so this snapshot
@@ -340,6 +353,7 @@ export async function commitEpochSnapshot(params: {
   return { commitSha: head.ok ? head.text : null, committed: true, warning: null };
 }
 
+// TODO(port:A-FN): ensureEpochWorktree: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The epoch worktree is a persistent sibling checkout used for checkpoint
  * builds. It trails the live tree by one epoch, so its ninja state makes each
@@ -401,6 +415,7 @@ function linkMissingTree(sourceDir: string, targetDir: string): number {
   return linked;
 }
 
+// TODO(port:A-FN): runConfigure: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runConfigure(worktreeDir: string, command: string): Promise<void> {
   if (!command.trim() || remoteBuildsEnabled()) return; // Remote report task configures its own workspace.
   // Non-login shell on purpose: a login shell re-sources /etc/profile and can
@@ -413,12 +428,14 @@ async function runConfigure(worktreeDir: string, command: string): Promise<void>
   }
 }
 
+// TODO(port:A-FN): runLinkCompleteUnitsCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runLinkCompleteUnitsCheck(input: { cwd: string; configureCommand: string; okTarget: string }): Promise<LinkCompleteUnitsCheckResult> {
   const command = `${input.configureCommand} && ninja ${shellQuote(input.okTarget)}`;
   const { stdout, stderr, exitCode } = await runBuildCommand(input.cwd, ["/bin/sh", "-c", command]);
   return { exitCode, output: [stdout.trim(), stderr.trim()].filter(Boolean).join("\n").slice(-4000) };
 }
 
+// TODO(port:A-FN): seedEpochWibo: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function seedEpochWibo(worktreeDir: string, stateDir: string, toolPlatform: ToolPlatform): Promise<boolean> {
   if (remoteBuildsEnabled()) return true; // Wibo is supplied by the Linux snapshot.
   const source = resolveStateToolArtifact({ stateDir, name: "wibo", platform: toolPlatform });
@@ -446,6 +463,7 @@ function readJsonObject(path: string): Record<string, unknown> {
   return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
 }
 
+// TODO(port:A-FN): progressView: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The epoch's progress view: the report's measures and regression report with
  * a steering-gated game's active unverified and rollback-held functions withheld (not
@@ -513,6 +531,7 @@ function regressionSourcePaths(report: RegressionReport, reportPath: string): st
     .filter((path): path is string => Boolean(path));
 }
 
+// TODO(port:A-FN): restoreProbePatches: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function restoreProbePatches(worktreeDir: string, removed: ConfirmationCandidate[], revalidateLease: () => void): Promise<void> {
   for (const candidate of [...removed].reverse()) {
     if (!candidate.patchPath) continue;
@@ -522,6 +541,7 @@ async function restoreProbePatches(worktreeDir: string, removed: ConfirmationCan
   }
 }
 
+// TODO(port:A-FN): probeWithoutCandidates: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function probeWithoutCandidates(params: {
   candidates: ConfirmationCandidate[];
   reportPath: string;
@@ -557,6 +577,7 @@ async function probeWithoutCandidates(params: {
   }
 }
 
+// TODO(port:A-FN): revertConfirmationCandidate: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function revertConfirmationCandidate(repoRoot: string, candidate: ConfirmationCandidate, revalidateLease: () => void): Promise<{ ok: boolean; revision?: string | null; error?: string }> {
   if (!candidate.patchPath || !existsSync(candidate.patchPath)) {
     return { ok: false, error: `patch is missing: ${candidate.patchPath ?? "(none)"}` };
@@ -601,6 +622,7 @@ function isSectionRow(entry: ReportEntry): boolean {
   return entry.itemName.startsWith(".");
 }
 
+// TODO(port:S-STRUCT) RegressionRepairPlan stays a TypeScript type: it uses the imported type TargetCandidate.
 export interface RegressionRepairPlan {
   paused: boolean;
   reasons: string[];
@@ -661,6 +683,7 @@ function runHasAcceptedAdvisories(store: StateStore, runId: string): boolean {
   }
 }
 
+// TODO(port:A-FN): epochQaGateSummary: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * The epoch QA observability summary for one scan of the settled head. The
  * raw scanner verdict is kept as is. When the settlement's run has accepted
@@ -792,6 +815,7 @@ function compactSteps(result: ReportRunResult): EpochSettlementResult["buildStep
   }));
 }
 
+// TODO(port:A-FN): runCodexBoundaryBuildFixer: it returns `runCodexBuildFixer({ worktreeDir: input.workt...`, which may be a Promise
 export async function runCodexBoundaryBuildFixer(input: BoundaryBuildFixerInput): Promise<BoundaryBuildFixerResult> {
   const prompt = [
     "Fix only the mechanical build break described below in this epoch worktree.",
@@ -804,6 +828,7 @@ export async function runCodexBoundaryBuildFixer(input: BoundaryBuildFixerInput)
   return runCodexBuildFixer({ worktreeDir: input.worktreeDir, prompt, timeoutMs: input.timeoutMs });
 }
 
+// TODO(port:A-FN): prepareBoundaryBuildFixer: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function prepareBoundaryBuildFixer(worktreeDir: string): Promise<BoundaryBuildFixerBaseline> {
   const status = await git(worktreeDir, ["status", "--porcelain", "--untracked-files=all", "--", ...BUILD_FIXER_PATHSPEC]);
   if (!status.ok) throw new Error(`boundary build-fixer baseline check failed: ${status.text}`);
@@ -813,6 +838,7 @@ export async function prepareBoundaryBuildFixer(worktreeDir: string): Promise<Bo
   return { clean: true };
 }
 
+// TODO(port:A-FN): runReportBuildWithFixer: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runReportBuildWithFixer<T>(input: {
   enabled: boolean;
   runReport: () => Promise<T>;
@@ -859,6 +885,7 @@ function stateDirRelativeToRepo(repoRoot: string, stateDir: string): string | nu
   return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : null;
 }
 
+// TODO(port:S-STRUCT) EpochProgressParams stays a TypeScript type: it intersects `Record<string, unknown>`, which is not a struct of this file.
 type EpochProgressParams = {
   label: string | null;
   message: string;
@@ -885,6 +912,7 @@ function epochProgress(
   });
 }
 
+// TODO(port:A-FN): runLinkCompleteUnitsStep: it uses `runLinkCompleteUnitsCheck` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function runLinkCompleteUnitsStep(input: {
   store: StateStore;
   runId: string;
@@ -950,6 +978,7 @@ export async function runLinkCompleteUnitsStep(input: {
   return linked.completeUnits;
 }
 
+// TODO(port:A-FN): propagateBoundaryBuildFixer: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function propagateBoundaryBuildFixer(input: {
   store: StateStore;
   runId: string;
@@ -995,6 +1024,7 @@ export async function propagateBoundaryBuildFixer(input: {
   input.revalidateLease();
   const check = await git(input.repoRoot, ["apply", "--3way", "--check", patchPath]);
   if (!check.ok) fail(`boundary build-fixer patch does not apply cleanly: ${check.text}`);
+  // TODO(port:A-CALLBACK): restoreHarnessFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
   const restoreHarnessFiles = async (): Promise<void> => {
     const reset = await git(input.repoRoot, ["reset", "--", ...files]);
     const checkout = await git(input.repoRoot, ["checkout", "--", ...files]);
@@ -1037,6 +1067,7 @@ export async function propagateBoundaryBuildFixer(input: {
   return { commitSha: head.text, files, patchPath };
 }
 
+// TODO(port:A-FN): discardBoundaryBuildFixer: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function discardBoundaryBuildFixer(
   worktreeDir: string,
   revalidateLease: () => void,
@@ -1057,6 +1088,7 @@ export async function discardBoundaryBuildFixer(
   }
 }
 
+// TODO(port:A-FN): runPreCommitAutofixStep: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function runPreCommitAutofixStep(input: {
   store: StateStore;
   runId: string;
@@ -1089,6 +1121,7 @@ export async function runPreCommitAutofixStep(input: {
   return autofix;
 }
 
+// TODO(port:A-FN): submitEpochWorkflowEvent: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function submitEpochWorkflowEvent(input: {
   store: StateStore;
   gameId?: string | null;
@@ -1128,6 +1161,7 @@ async function submitEpochWorkflowEvent(input: {
   }
 }
 
+// TODO(port:A-FN): runEpochSettlement: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * One epoch checkpoint: commit validated work (excluding in-flight worker
  * files), rebuild the full objdiff report in the trailing worktree, publish
@@ -1185,6 +1219,7 @@ export async function runEpochSettlement(store: StateStore, runId: string, repoR
   }
 }
 
+// TODO(port:A-FN): runEpochSettlementInner: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runEpochSettlementInner(store: StateStore, runId: string, repoRoot: string, stateDir: string, options: EpochSettlementOptions): Promise<EpochSettlementResult> {
   const label = options.label ?? null;
   const artifactDir = resolve(stateDir, "epochs", artifactTimestamp());
@@ -1211,6 +1246,7 @@ async function runEpochSettlementInner(store: StateStore, runId: string, repoRoo
   }
 }
 
+// TODO(port:A-FN): runEpochSettlementInnerTracked: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runEpochSettlementInnerTracked(
   store: StateStore,
   runId: string,
@@ -1410,6 +1446,10 @@ async function runEpochSettlementInnerTracked(
     toolPlatform,
   });
   let fixerBaseline: BoundaryBuildFixerBaseline | undefined;
+  // TODO(port:A-CALLBACK): runFixer: it returns `(options.runBoundaryBuildFixer ?? runCodexBou...`, which may be a Promise
+  // TODO(port:A-CALLBACK): onFixerEvent: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+  // TODO(port:A-CALLBACK): onFixerRetrySucceeded: it uses `propagateBoundaryBuildFixer` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  // TODO(port:A-CALLBACK): onFixerRetryFailed: convertible: no await or throw in try, no runner in reach, no returned Promise
   let buildResult = await runReportBuildWithFixer({
     enabled: options.boundaryBuildFixerEnabled ?? true,
     runReport,
@@ -1500,6 +1540,7 @@ async function runEpochSettlementInnerTracked(
   // against its certified baseline, never its uncertified score (an accepted
   // certified repair is no regression; a drop below it still is). Every
   // consumer below (confirmation, readmission, progress view) reads this.
+  // TODO(port:A-CALLBACK): judgeRegressions: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const judgeRegressions = async (report: RegressionReport, changesPath: string): Promise<RegressionReport> => {
     if (!options.gameId || !steeringGateActive(options.steeringGate ?? "off")) return report;
     // The raw changes carry the sizes that attribute a unit, section or global drop to a repair (unreadable: nothing is attributed).

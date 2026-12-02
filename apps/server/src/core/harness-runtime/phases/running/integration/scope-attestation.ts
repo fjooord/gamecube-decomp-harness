@@ -9,6 +9,7 @@ import {
   type EditScopeOrderingPolicy,
   type EditScopeResult,
 } from "@server/core/validation/edit-scope/edit-scope.js";
+import { Schema } from "effect"
 
 /**
  * Sandbox scope attestation (scale fix S11), advisory only. The worker ran
@@ -38,6 +39,7 @@ import {
 
 export const EDIT_SCOPE_ATTESTATION_KEY = "edit_scope_attestation";
 
+// TODO(port:S-STRUCT) EditScopeAttestation stays a TypeScript type: it uses `EditScopeInputs["files"]`, which has no exact Schema.
 export interface EditScopeAttestation {
   version: 1;
   /** Full claim base revision the sandbox classified against. */
@@ -122,9 +124,8 @@ function readAttestation(value: unknown): EditScopeAttestation | null {
   return record as unknown as EditScopeAttestation;
 }
 
-export type AttestationCheck =
-  | { ok: true; headRev: string; baseRev: string; changedPaths: string[]; durationMs: number }
-  | { ok: false; reason: string; durationMs: number };
+export const AttestationCheck = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), headRev: Schema.mutableKey(Schema.String), baseRev: Schema.mutableKey(Schema.String), changedPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), durationMs: Schema.mutableKey(Schema.Number) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(Schema.String), durationMs: Schema.mutableKey(Schema.Number) })])
+export type AttestationCheck = typeof AttestationCheck.Type
 
 function filesKey(rows: EditScopeInputs["files"]): string {
   return JSON.stringify([...rows]
@@ -132,6 +133,7 @@ function filesKey(rows: EditScopeInputs["files"]): string {
     .map((row) => [row.path, row.before_blob ?? null, row.after_blob ?? null]));
 }
 
+// TODO(port:A-FN): verifyEditScopeAttestation: it returns `fail(params.attestation == null ? "no sandbox...`, which may be a Promise
 /**
  * Whether a checkpoint's attestation was made over exactly the inputs the
  * host check sees at the current HEAD (see the module comment); `ok` never
@@ -158,6 +160,7 @@ export async function verifyEditScopeAttestation(params: {
     return fail(`the sandbox checked target unit ${attestation.target_unit ?? "(none)"}, not ${params.targetUnit ?? "(none)"}`);
   }
   const env = { GIT_INDEX_FILE: resolve(params.dir, "attest-index") };
+  // TODO(port:A-CALLBACK): git: convertible: no await or throw in try, no runner in reach, no returned Promise
   const git = async (args: string[], label: string, withIndex = false): Promise<string> => {
     const result = await params.commandRunner(params.repoRoot, ["git", ...args], withIndex ? { env } : undefined);
     if (result.exitCode !== 0) throw new Error(`${label} exited ${result.exitCode}: ${(result.stderr || result.stdout).trim().slice(-300)}`);

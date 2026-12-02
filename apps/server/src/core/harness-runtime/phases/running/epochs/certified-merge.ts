@@ -11,6 +11,7 @@ import {
   type ApplyScoreMergePolicyInput,
   type PolicyMergeFileLog,
 } from "./policy-merge.js";
+import { Schema } from "effect"
 
 /**
  * The certified sync rule (`matching.syncMergePolicy: "certified"`, SMS), the
@@ -40,13 +41,15 @@ import {
  * the file's differing functions in the message.
  */
 
-export type SyncCertificationStatus = "certified" | "unverified" | "rollback_held" | "uncertified" | "never_gated";
+export const SyncCertificationStatus = Schema.Literals(["certified", "unverified", "rollback_held", "uncertified", "never_gated"])
+export type SyncCertificationStatus = typeof SyncCertificationStatus.Type
 
-export interface SyncCertification {
-  status: SyncCertificationStatus;
+export const SyncCertification = Schema.Struct({
+  status: Schema.mutableKey(SyncCertificationStatus),
   /** The latest steering verdict when one exists (`pass`, `unresolved`, `gate_pass`, ...). */
-  verdict: string | null;
-}
+  verdict: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SyncCertification = typeof SyncCertification.Type
 
 /**
  * Certification of one report function (report unit, mangled symbol) at our
@@ -60,64 +63,56 @@ export const NO_SYNC_CERTIFICATION: SyncCertificationLookup = () => ({ status: "
 
 export const UNCERTIFIED_DISPLACED_REASON = "uncertified ours displaced by upstream";
 
-export type CertifiedDecisionCategory = "ours_only_change" | "upstream_only_change" | "both_changed" | "header_hunks";
+export const CertifiedDecisionCategory = Schema.Literals(["ours_only_change", "upstream_only_change", "both_changed", "header_hunks"])
+export type CertifiedDecisionCategory = typeof CertifiedDecisionCategory.Type
 
-export type CertifiedDecisionResult = "ours" | "upstream" | "merged" | "dropped";
+export const CertifiedDecisionResult = Schema.Literals(["ours", "upstream", "merged", "dropped"])
+export type CertifiedDecisionResult = typeof CertifiedDecisionResult.Type
 
-export type CertifiedDecisionReason =
-  | "certified_ours_higher"
-  | "uncertified_ours_displaced"
-  | "upstream_not_lower"
-  | "ours_fabricated_stub"
-  | "score_missing"
-  | "ours_only_change"
-  | "ours_only_change_upstream_higher"
-  | "upstream_only_change"
-  | "parents_identical"
-  | "upstream_only"
-  | "ours_only_addition"
-  | "upstream_removed"
-  | "outside_conflict"
-  | "header_hunk_upstream";
+export const CertifiedDecisionReason = Schema.Literals(["certified_ours_higher", "uncertified_ours_displaced", "upstream_not_lower", "ours_fabricated_stub", "score_missing", "ours_only_change", "ours_only_change_upstream_higher", "upstream_only_change", "parents_identical", "upstream_only", "ours_only_addition", "upstream_removed", "outside_conflict", "header_hunk_upstream"])
+export type CertifiedDecisionReason = typeof CertifiedDecisionReason.Type
 
-export interface CertifiedSymbolEvidence {
-  unit: string;
-  symbol: string;
-  oursScore: number | null;
-  upstreamScore: number | null;
-  certification: SyncCertification;
-}
+export const CertifiedSymbolEvidence = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  oursScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  upstreamScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  certification: Schema.mutableKey(SyncCertification)
+})
+export type CertifiedSymbolEvidence = typeof CertifiedSymbolEvidence.Type
 
 /** One row of the sync's decision record (`function-decisions.tsv`). */
-export interface CertifiedFunctionDecision {
-  path: string;
+export const CertifiedFunctionDecision = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
   /** Source-level key: qualified name and parameter count (`TAnimalBase::perform/2`). */
-  function: string;
-  category: CertifiedDecisionCategory;
+  function: Schema.mutableKey(Schema.String),
+  category: Schema.mutableKey(CertifiedDecisionCategory),
   /** The text the merged file holds for the function. */
-  result: CertifiedDecisionResult;
-  reason: CertifiedDecisionReason;
+  result: Schema.mutableKey(CertifiedDecisionResult),
+  reason: Schema.mutableKey(CertifiedDecisionReason),
   /** Overlapped by a conflicting hunk. The rule also decides functions both sides changed elsewhere in the file (`certifiedRuleDecided`). */
-  inConflict: boolean;
-  symbols: CertifiedSymbolEvidence[];
+  inConflict: Schema.mutableKey(Schema.Boolean),
+  symbols: Schema.mutableKey(Schema.mutable(Schema.Array(CertifiedSymbolEvidence))),
   /** Ours scored higher but was not certified: an open target, requeued by the boundary. */
-  displaced: boolean;
-  note: string;
-}
+  displaced: Schema.mutableKey(Schema.Boolean),
+  note: Schema.mutableKey(Schema.String)
+})
+export type CertifiedFunctionDecision = typeof CertifiedFunctionDecision.Type
 
 // ---------------------------------------------------------------------------
 // Source blocks (port of fslib.blocks): top-level brace blocks of C/C++ with a
 // function-like header. Namespaces and `extern "C"` are transparent.
 
-interface SourceBlock {
-  start: number;
+const SourceBlock = Schema.Struct({
+  start: Schema.mutableKey(Schema.Number),
   /** Exclusive line index. */
-  end: number;
-  header: string;
-  key: string;
+  end: Schema.mutableKey(Schema.Number),
+  header: Schema.mutableKey(Schema.String),
+  key: Schema.mutableKey(Schema.String),
   /** Its lexical scope: enclosing namespaces and preprocessor branches (`namespace JGeometry>if VERSION == 0`); part of its key. */
-  scope: string;
-}
+  scope: Schema.mutableKey(Schema.String)
+})
+type SourceBlock = typeof SourceBlock.Type
 
 /**
  * One line without comments, twice over: `masked` blanks string and char
@@ -298,15 +293,16 @@ export function signatureNameAndArity(key: string): { name: string; arity: numbe
 }
 
 /** A top-level brace block the rule does not map to a function: class bodies, data, operators. */
-interface UnmappedBlock {
-  start: number;
-  end: number;
-  header: string;
-  key: string;
-  scope: string;
+const UnmappedBlock = Schema.Struct({
+  start: Schema.mutableKey(Schema.Number),
+  end: Schema.mutableKey(Schema.Number),
+  header: Schema.mutableKey(Schema.String),
+  key: Schema.mutableKey(Schema.String),
+  scope: Schema.mutableKey(Schema.String),
   /** Holds executable code (a function body: inline members, an operator). */
-  codeBearing: boolean;
-}
+  codeBearing: Schema.mutableKey(Schema.Boolean)
+})
+type UnmappedBlock = typeof UnmappedBlock.Type
 
 function innerCodeBearing(lines: string[], start: number, end: number): boolean {
   const state = { blockComment: false };
@@ -504,13 +500,14 @@ export function unmappedCodeConflicts(input: {
 
 const isMark = (line: string, mark: string) => line === mark || line.startsWith(`${mark} `);
 
-interface ResolvedConflicts {
-  lines: string[];
+const ResolvedConflicts = Schema.Struct({
+  lines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Line ranges in `lines` the upstream side of each hunk occupies. */
-  ranges: Array<[number, number]>;
-  oursTexts: string[][];
-  error: string | null;
-}
+  ranges: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number]))))),
+  oursTexts: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.mutable(Schema.Array(Schema.String))))),
+  error: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type ResolvedConflicts = typeof ResolvedConflicts.Type
 
 /** Every hunk resolved to upstream's side (what `git merge -X theirs` writes for the file). */
 function resolveConflictsToUpstream(text: string): ResolvedConflicts {
@@ -544,12 +541,13 @@ function resolveConflictsToUpstream(text: string): ResolvedConflicts {
 // ---------------------------------------------------------------------------
 // Report evidence: source keys to objdiff symbols (mangled), via demangled names.
 
-interface ReportFunctionRow {
-  unit: string;
-  symbol: string;
-  demangled: string | null;
-  score: number;
-}
+const ReportFunctionRow = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  demangled: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  score: Schema.mutableKey(Schema.Number)
+})
+type ReportFunctionRow = typeof ReportFunctionRow.Type
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -619,11 +617,12 @@ function rowsForKey(rows: ReportFunctionRow[], key: string): { rows: ReportFunct
 // ---------------------------------------------------------------------------
 // The rule.
 
-interface SideDecision {
-  side: "ours" | "upstream" | "drop";
-  reason: CertifiedDecisionReason;
-  displaced: boolean;
-}
+const SideDecision = Schema.Struct({
+  side: Schema.mutableKey(Schema.Literals(["ours", "upstream", "drop"])),
+  reason: Schema.mutableKey(CertifiedDecisionReason),
+  displaced: Schema.mutableKey(Schema.Boolean)
+})
+type SideDecision = typeof SideDecision.Type
 
 /** Empty or comment-only body: never a real decompilation. */
 export function isFabricatedStub(functionText: string): boolean {
@@ -663,13 +662,14 @@ export interface CertifiedFileInput {
   ambiguity?: (key: string) => string | null;
 }
 
-export interface CertifiedFileResult {
-  text: string;
-  hunks: number;
-  decisions: CertifiedFunctionDecision[];
+export const CertifiedFileResult = Schema.Struct({
+  text: Schema.mutableKey(Schema.String),
+  hunks: Schema.mutableKey(Schema.Number),
+  decisions: Schema.mutableKey(Schema.mutable(Schema.Array(CertifiedFunctionDecision))),
   /** Function boundaries could not be resolved: the file needs an operator. */
-  error: string | null;
-}
+  error: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type CertifiedFileResult = typeof CertifiedFileResult.Type
 
 function joined(lines: string[], block: SourceBlock | undefined): string | null {
   return block ? lines.slice(block.start, block.end).join("\n") : null;
@@ -853,6 +853,7 @@ export function spliceCertifiedFile(input: CertifiedFileInput): CertifiedFileRes
 const SOURCE_FILE = /\.(?:c|cc|cpp|cxx|C)$/;
 const HEADER_FILE = /\.(?:h|hh|hpp|hxx|inc|inl)$/i;
 
+// TODO(port:S-STRUCT) ApplyCertifiedMergePolicyInput stays a TypeScript type: it uses the imported type ApplyScoreMergePolicyInput.
 export interface ApplyCertifiedMergePolicyInput extends ApplyScoreMergePolicyInput {
   certification: SyncCertificationLookup;
   /**
@@ -863,12 +864,14 @@ export interface ApplyCertifiedMergePolicyInput extends ApplyScoreMergePolicyInp
   unresolvable?: "throw" | "leave_unmerged";
 }
 
+// TODO(port:S-STRUCT) ApplyCertifiedMergePolicyResult stays a TypeScript type: it uses the imported type PolicyMergeFileLog.
 export interface ApplyCertifiedMergePolicyResult {
   files: PolicyMergeFileLog[];
   rewrittenPaths: string[];
   decisions: CertifiedFunctionDecision[];
 }
 
+// TODO(port:A-FN): conflictMergeTree: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** `git merge-tree --write-tree` of ours and upstream: conflicted files keep their markers. Null when git cannot. */
 async function conflictMergeTree(input: ApplyCertifiedMergePolicyInput): Promise<string | null> {
   const result = await input.runGit(input.worktreePath, ["merge-tree", "--write-tree", "--no-messages", input.oursRevision, input.upstreamRevision]);
@@ -877,6 +880,7 @@ async function conflictMergeTree(input: ApplyCertifiedMergePolicyInput): Promise
   return /^[0-9a-f]{40,64}$/.test(tree) ? tree : null;
 }
 
+// TODO(port:A-FN): mergeFileText: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Fallback when the merge tree has no copy of the path (an older git, a rename): `git merge-file`. */
 async function mergeFileText(
   input: ApplyCertifiedMergePolicyInput,
@@ -932,6 +936,7 @@ function certifiedFileMessage(path: string, hunks: number, decisions: CertifiedF
     + (displaced.length > 0 ? ` displaced=[${displaced.join(", ")}]` : "");
 }
 
+// TODO(port:A-FN): applyCertifiedMergePolicy: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Applies the certified rule to every path both sides changed, during a `--no-commit` merge. */
 export async function applyCertifiedMergePolicy(input: ApplyCertifiedMergePolicyInput): Promise<ApplyCertifiedMergePolicyResult> {
   // The hunks `git merge` itself conflicts on (ort, histogram diff): the merge in
@@ -943,6 +948,7 @@ export async function applyCertifiedMergePolicy(input: ApplyCertifiedMergePolicy
   const log = (path: string, message: string, extra: Partial<PolicyMergeFileLog> = {}): void => {
     files.push({ path, message, result: null, wholeFileFallbackReason: null, upstreamReportFallbackReason: input.reports.upstreamReportFallbackReason, ...extra });
   };
+  // TODO(port:A-CALLBACK): toOperator: it sits inside a ported function, and a runner must not run inside an Effect
   /** The operator path: left unmerged with its certification (operator sync), else the merge stops. */
   const toOperator = async (path: string, detail: string): Promise<void> => {
     const summary = certificationSummary(input, path);

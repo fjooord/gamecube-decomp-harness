@@ -50,6 +50,7 @@ import {
   type ReadinessRunner,
 } from "./readiness.js";
 
+// TODO(port:S-STRUCT) SchedulerTickResult stays a TypeScript type: it uses the imported type EpochProgressSummary.
 export interface SchedulerTickResult {
   runId: string;
   status?: "no_unhandled_events" | "readiness_blocked_only";
@@ -72,6 +73,7 @@ export interface SchedulerTickResult {
   dryRun?: boolean;
 }
 
+// TODO(port:S-STRUCT) SchedulerEpochEnsureResult stays a TypeScript type: it uses the imported type SchedulerEpochRecord.
 export interface SchedulerEpochEnsureResult {
   epoch: SchedulerEpochRecord;
   admission?: EpochAdmissionResult;
@@ -79,6 +81,7 @@ export interface SchedulerEpochEnsureResult {
   progress: EpochProgressSummary;
 }
 
+// TODO(port:S-STRUCT) ReadinessBlockedOnlyResult stays a TypeScript type: it uses the imported type BlockedCandidate.
 /**
  * Admission found only readiness-blocked candidates. Returned BEFORE
  * `startSchedulerEpoch`: no epoch exists, so no settlement may run. Callers
@@ -90,6 +93,7 @@ export interface ReadinessBlockedOnlyResult {
   readiness: BoardReadinessSummary | null;
 }
 
+// TODO(port:S-ALIAS) SchedulerEpochEnsureOutcome stays a TypeScript type: it uses SchedulerEpochEnsureResult, which stays a TypeScript type.
 export type SchedulerEpochEnsureOutcome = SchedulerEpochEnsureResult | ReadinessBlockedOnlyResult;
 
 export function isReadinessBlockedOnly(result: SchedulerEpochEnsureOutcome | null | undefined): result is ReadinessBlockedOnlyResult {
@@ -102,6 +106,7 @@ export function schedulerAdmissionPending(store: StateStore, runId: string): boo
   return !epoch || schedulerEpochProgress(store, epoch.id).admitted === 0;
 }
 
+// TODO(port:A-FN): readinessForAdmission: it returns `prepareEpochReadiness({ globals: params.globa...`, which may be a Promise
 /**
  * Loads readiness for the next admission when it can happen (async, before
  * the admission transaction). Undefined for games without active ordering
@@ -233,6 +238,7 @@ function assertFreshBoardReport(params: Pick<EnsureSchedulerEpochParams, "global
   }
 }
 
+// TODO(port:S-STRUCT) EnsureSchedulerEpochParams stays a TypeScript type: it uses the imported type SchedulerEpochConfig.
 export interface EnsureSchedulerEpochParams {
   /** Prepare membership without changing paused intent or acquiring worker authority. */
   prepareOnly?: boolean;
@@ -326,6 +332,7 @@ export function ensureSchedulerEpochFromBoard(params: EnsureSchedulerEpochParams
   })();
 }
 
+// TODO(port:A-FN): runSchedulerTick: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runSchedulerTick(
   globals: GlobalArgs,
   args: Map<string, string | true>,
@@ -412,6 +419,7 @@ export async function runSchedulerTick(
   }
 }
 
+// TODO(port:A-FN): tick: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function tick(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   console.log(JSON.stringify(await runSchedulerTick(globals, args), null, 2));
 }

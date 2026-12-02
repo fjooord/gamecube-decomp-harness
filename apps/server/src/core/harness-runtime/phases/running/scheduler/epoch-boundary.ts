@@ -75,6 +75,7 @@ import {
 import type { GlobalArgs, SyncMergePolicy, WriteSetIntegrationFlags } from "@server/core/game-registry/runtime-options.js";
 import { matchingSyncMergePolicy } from "@server/core/game-registry/resolver.js";
 import { syncCertificationReader } from "@server/core/harness-runtime/phases/running/epochs/sync-certification.js";
+import { Schema } from "effect"
 
 export type KnowledgeProgressReporter = (
   store: StateStore,
@@ -90,6 +91,7 @@ type EnsureSchedulerEpochFromBoard = typeof ensureSchedulerEpochFromBoardDefault
 type RunBoundarySync = (input: { params: EpochBoundaryParams; epochResult: EpochSettlementResult }) => Promise<BoundarySyncResult | undefined>;
 type ProductionRunBoundarySync = typeof runBoundarySyncDefault;
 type CloseSchedulerEpochWithEvidence = typeof closeSchedulerEpochWithEvidence;
+// TODO(port:S-STRUCT) BoundaryBreakageDeferral stays a TypeScript type: it uses the imported type MasterBreakageGateResult.
 export interface BoundaryBreakageDeferral {
   gameId: string;
   harnessId: string | null;
@@ -97,6 +99,7 @@ export interface BoundaryBreakageDeferral {
 }
 type WriteBoundaryBreakageDeferrals = (input: BoundaryBreakageDeferral) => void | Promise<void>;
 
+// TODO(port:S-STRUCT) BoundaryKnowledgeEvent stays a TypeScript type: it uses the imported type EventRefInput.
 export interface BoundaryKnowledgeEvent {
   id: string;
   stableKey?: string;
@@ -107,9 +110,10 @@ export interface BoundaryKnowledgeEvent {
   refs: EventRefInput[];
 }
 
-interface BoundaryKnowledgeTarget {
-  id: string;
-}
+const BoundaryKnowledgeTarget = Schema.Struct({
+  id: Schema.mutableKey(Schema.String)
+})
+type BoundaryKnowledgeTarget = typeof BoundaryKnowledgeTarget.Type
 
 export interface EpochBoundaryDependencies {
   reconcilePendingIntegrationAttempt?: ReconcilePendingIntegrationAttempt;
@@ -137,6 +141,7 @@ export interface EpochBoundaryDependencies {
   now?: () => Date;
 }
 
+// TODO(port:S-STRUCT) EpochBoundaryParams stays a TypeScript type: it uses the imported type StateStore.
 export interface EpochBoundaryParams {
   store: StateStore;
   globals: GlobalArgs;
@@ -176,6 +181,7 @@ export interface EpochBoundaryParams {
   dependencies?: EpochBoundaryDependencies;
 }
 
+// TODO(port:S-STRUCT) EpochBoundaryOutcome stays a TypeScript type: it uses the imported type EpochSettlementResult.
 export interface EpochBoundaryOutcome {
   ok: boolean;
   error?: string;
@@ -190,6 +196,7 @@ export interface EpochBoundaryOutcome {
   terminal?: boolean;
 }
 
+// TODO(port:A-FN): completionMeasuresAt: it returns `withholdUnverifiedMeasures(parsed, await stee...`, which may be a Promise
 /**
  * The report's measures as Sync publishes them: steering-gated games withhold
  * active `unverified_match` and uncertified rollback functions from the done counts. The save point's
@@ -200,6 +207,7 @@ async function completionMeasuresAt(store: StateStore, game: GlobalArgs["game"],
   return withholdUnverifiedMeasures(parsed, await steeringCompletionIndex(store, { gameId, steeringGate: game?.matching?.steeringGate }, repoRoot)) as Record<string, unknown>;
 }
 
+// TODO(port:A-FN): boundaryGitOutput: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function boundaryGitOutput(repoRoot: string, args: string[]): Promise<string> {
   const proc = Bun.spawn(["git", "-C", repoRoot, ...args], { stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([
@@ -322,6 +330,7 @@ function writeBoundaryFindingsDefault(
   writeBoundaryKnowledgeEvents(gameId, findings.map((finding) => boundaryFindingKnowledgeEvent(harnessId, upstreamSha, finding)));
 }
 
+// TODO(port:A-FN): productionBoundarySync: it returns `runBoundarySync({ repoRoot: params.globals.re...`, which may be a Promise
 async function productionBoundarySync(
   params: EpochBoundaryParams,
   boundaryAttempt: number | null,
@@ -349,6 +358,10 @@ async function productionBoundarySync(
   const runBoundarySync = params.dependencies?.productionRunBoundarySync ?? runBoundarySyncDefault;
   const forceReportRun = params.dependencies?.forceReportRun ?? forceReportRunDefault;
   const runKnowledgeIntake = params.dependencies?.runKnowledgeIntake ?? runKnowledgeIntakeDefault;
+  // TODO(port:A-CALLBACK): prepareMergeReport: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): ingestMergedUpstream: it uses `boundaryGitOutput` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  // TODO(port:A-CALLBACK): rebuildKnowledgeGraph: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): recomputeReport: convertible: no await or throw in try, no runner in reach, no returned Promise
   return runBoundarySync({
     repoRoot: params.globals.repoRoot,
     stateDir: params.globals.stateDir,
@@ -637,6 +650,7 @@ function scopeRefusedPublishEvent(publish: HarnessDraftPrPublishResult, base: Re
   };
 }
 
+// TODO(port:A-FN): publicationUnusedChecks: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * UNUSED evidence for the publication scope check (ordering active only; off
  * returns nothing so publication stays as it was). Resolves the head being
@@ -704,6 +718,7 @@ function hasPrSyncSavePoint(store: StateStore, runId: string, epochId: string, b
   ).get(runId, epochId, boundaryAttempt));
 }
 
+// TODO(port:S-STRUCT) BoundaryProgressEvent stays a TypeScript type: it mixes an index signature with named keys.
 interface BoundaryProgressEvent {
   label: string | null;
   message: string;
@@ -746,6 +761,7 @@ function holdBoundarySync(params: EpochBoundaryParams, held: { boundaryAttempt: 
   console.error(`[run-loop] epoch ${epochOrdinal}: settled; holding before boundary Sync (operator hold)`);
 }
 
+// TODO(port:A-FN): runEpochBoundary: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runEpochBoundary(params: EpochBoundaryParams): Promise<EpochBoundaryOutcome> {
   const {
     store,

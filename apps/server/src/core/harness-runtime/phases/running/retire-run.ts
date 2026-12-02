@@ -5,6 +5,7 @@ import { getNonTerminalSyncForGame } from "@server/core/harness-runtime/phases/s
 import { activeClaimsForRun, getRun, transitionRun, type StateStore } from "@server/core/harness-runtime/run-state";
 import type { RunRecord } from "@server/core/shared/types";
 
+// TODO(port:S-STRUCT) RetireHarnessRunInput stays a TypeScript type: it uses the imported type StateStore.
 export interface RetireHarnessRunInput {
   store: StateStore;
   gameId: string;
@@ -16,6 +17,7 @@ export interface RetireHarnessRunInput {
   processActive: boolean;
 }
 
+// TODO(port:S-STRUCT) RetireHarnessRunResult stays a TypeScript type: it uses the imported type HarnessState.
 export interface RetireHarnessRunResult {
   harness: HarnessState;
   run: RunRecord;

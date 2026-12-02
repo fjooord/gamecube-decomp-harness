@@ -44,6 +44,7 @@ function landedCertificateRevisions(store: StateStore, gameId: string, unit: str
   return landedCertificates(store, gameId, { unit, symbol }).filter((landed) => landed.kind === "gate_pass").map((landed) => landed.integratedRev);
 }
 
+// TODO(port:A-FN): syncCertificationReader: it returns `NO_SYNC_CERTIFICATION`, which may be a Promise
 /**
  * Certification of our functions at the pinned ours revision (by default the
  * checkout's HEAD when the reader is built, before the merge). Only a fresh

@@ -8,6 +8,7 @@ import {
 } from "@server/core/harness-runtime/run-state";
 import { providerOutageReason } from "@server/core/harness-runtime/run-state/infrastructure-failure.js";
 import { createManagedProcessController } from "@server/infrastructure/process-control/managed-process-controller.js";
+import { Schema } from "effect"
 
 export interface RequeueTargetsInput {
   cappedByProviderOutage: boolean;
@@ -20,24 +21,19 @@ export interface RequeueTargetsInput {
   targetKeys: string[];
 }
 
-export interface RequeueTargetsResult {
-  schema_version: "requeue_targets_v1";
-  epoch_id: string;
-  epoch_status: string;
-  reason: string;
-  requeued: Array<{
-    epoch_target_id: string;
-    target_key: string;
-    job_id: string;
-    infra_failure_count_before: number;
-    infra_failure_count_after: number;
-  }>;
-  run_id: string;
-  selected_target_count: number;
-  status: "deferred" | "requeued";
-  target_keys: string[];
-  message: string;
-}
+export const RequeueTargetsResult = Schema.Struct({
+  schema_version: Schema.mutableKey(Schema.Literal("requeue_targets_v1")),
+  epoch_id: Schema.mutableKey(Schema.String),
+  epoch_status: Schema.mutableKey(Schema.String),
+  reason: Schema.mutableKey(Schema.String),
+  requeued: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ epoch_target_id: Schema.mutableKey(Schema.String), target_key: Schema.mutableKey(Schema.String), job_id: Schema.mutableKey(Schema.String), infra_failure_count_before: Schema.mutableKey(Schema.Number), infra_failure_count_after: Schema.mutableKey(Schema.Number) })))),
+  run_id: Schema.mutableKey(Schema.String),
+  selected_target_count: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.Literals(["deferred", "requeued"])),
+  target_keys: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  message: Schema.mutableKey(Schema.String)
+})
+export type RequeueTargetsResult = typeof RequeueTargetsResult.Type
 
 function assertNoLiveRunLease(input: RequeueTargetsInput, gameId: string): void {
   const lease = getDispatchState(input.store, gameId)?.active_workflow ?? null;
@@ -174,6 +170,7 @@ export function targetKeysFromArgv(argv: string[]): string[] {
   return targetKeys;
 }
 
+// TODO(port:A-FN): requeueTargets: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function requeueTargets(
   globals: GlobalArgs,
   args: Map<string, string | true>,

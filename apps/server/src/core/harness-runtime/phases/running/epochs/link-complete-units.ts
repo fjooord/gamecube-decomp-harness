@@ -1,20 +1,25 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { Schema } from "effect"
 
-export interface LinkCompleteUnitsResult {
-  completeUnits: string[];
-  flippedUnits: string[];
-  missingUnits: string[];
-}
+export const LinkCompleteUnitsResult = Schema.Struct({
+  completeUnits: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  flippedUnits: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  missingUnits: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type LinkCompleteUnitsResult = typeof LinkCompleteUnitsResult.Type
 
-export interface LinkCompleteUnitsCheckResult {
-  exitCode: number;
-  output: string;
-}
+export const LinkCompleteUnitsCheckResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  output: Schema.mutableKey(Schema.String)
+})
+export type LinkCompleteUnitsCheckResult = typeof LinkCompleteUnitsCheckResult.Type
 
-export interface VerifiedLinkCompleteUnitsResult extends LinkCompleteUnitsResult {
-  check: LinkCompleteUnitsCheckResult | null;
-  status: "kept" | "reverted" | "unchanged";
-}
+export const VerifiedLinkCompleteUnitsResult = Schema.Struct({
+  ...LinkCompleteUnitsResult.fields,
+  check: Schema.mutableKey(Schema.NullOr(LinkCompleteUnitsCheckResult)),
+  status: Schema.mutableKey(Schema.Literals(["kept", "reverted", "unchanged"]))
+})
+export type VerifiedLinkCompleteUnitsResult = typeof VerifiedLinkCompleteUnitsResult.Type
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -75,6 +80,7 @@ export function linkCompleteUnitsInConfigure(configure: string, completeUnits: s
   return { configure: updated, completeUnits: [...new Set(completeUnits)].sort(), flippedUnits, missingUnits };
 }
 
+// TODO(port:A-FN): linkCompleteUnitsFromReport: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function linkCompleteUnitsFromReport(input: {
   configurePath: string;
   reportPath: string;

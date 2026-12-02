@@ -3,6 +3,7 @@ import { getHarnessState } from "@server/core/harness-state/state.js";
 import { openState, setRunBoundarySyncHoldLive } from "@server/core/harness-runtime/run-state";
 import { stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 
+// TODO(port:A-FN): setBoundarySyncHold: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * `set-boundary-sync-hold --game <id> [--run <id>] --hold on|off`: when on, the next
  * epoch boundary records its save point, then parks the harness paused before Sync.

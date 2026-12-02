@@ -10,8 +10,10 @@ import { isBlockingWorkerOutputIntegrationStatus } from "@server/core/harness-ru
 import { rejectWorkerOutputIntegrationRecord } from "@server/core/harness-runtime/phases/running/integration/reject-output.js";
 import { immediateTransaction } from "@server/core/orchestrator-state";
 import { createManagedProcessController } from "@server/infrastructure/process-control/managed-process-controller.js";
+import { Schema } from "effect"
 
-export type IntegrationResolutionChoice = "reject";
+export const IntegrationResolutionChoice = Schema.Literal("reject")
+export type IntegrationResolutionChoice = typeof IntegrationResolutionChoice.Type
 
 export interface ResolveWorkerOutputIntegrationInput {
   choice: IntegrationResolutionChoice;
@@ -23,22 +25,23 @@ export interface ResolveWorkerOutputIntegrationInput {
   store: StateStore;
 }
 
-export interface ResolveWorkerOutputIntegrationResult {
-  schema_version: "worker_output_integration_resolution_v1";
-  choice: IntegrationResolutionChoice;
-  run_id: string;
-  outcome_id: string;
-  target_key: string | null;
-  checkpoint_id: string;
-  previous_status: string;
-  status: "rejected";
-  disposition: "operator_rejected";
-  resolved_at: string;
-  event_id: string;
-  checkpoint_selected: false;
-  target_remains_open: true;
-  message: string;
-}
+export const ResolveWorkerOutputIntegrationResult = Schema.Struct({
+  schema_version: Schema.mutableKey(Schema.Literal("worker_output_integration_resolution_v1")),
+  choice: Schema.mutableKey(IntegrationResolutionChoice),
+  run_id: Schema.mutableKey(Schema.String),
+  outcome_id: Schema.mutableKey(Schema.String),
+  target_key: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  checkpoint_id: Schema.mutableKey(Schema.String),
+  previous_status: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.Literal("rejected")),
+  disposition: Schema.mutableKey(Schema.Literal("operator_rejected")),
+  resolved_at: Schema.mutableKey(Schema.String),
+  event_id: Schema.mutableKey(Schema.String),
+  checkpoint_selected: Schema.mutableKey(Schema.Literal(false)),
+  target_remains_open: Schema.mutableKey(Schema.Literal(true)),
+  message: Schema.mutableKey(Schema.String)
+})
+export type ResolveWorkerOutputIntegrationResult = typeof ResolveWorkerOutputIntegrationResult.Type
 
 function assertNoLiveRunLease(input: ResolveWorkerOutputIntegrationInput, gameId: string): void {
   const lease = getDispatchState(input.store, gameId)?.active_workflow ?? null;
@@ -108,6 +111,7 @@ export function resolveWorkerOutputIntegration(input: ResolveWorkerOutputIntegra
   });
 }
 
+// TODO(port:A-FN): resolveIntegration: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function resolveIntegration(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const runId = stringArg(args, "--run-id", "").trim();
   const outcomeId = stringArg(args, "--outcome-id", "").trim();

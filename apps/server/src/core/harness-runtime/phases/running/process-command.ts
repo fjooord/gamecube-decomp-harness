@@ -1,39 +1,41 @@
 import type { Blocker } from "@server/core/harness-state";
 import type { RunInputs } from "@server/core/shared/types";
+import { Schema } from "effect"
 
-export interface RunningProcessCommandBody {
-  agentTimeoutSeconds?: unknown;
-  commandId?: unknown;
-  confirmed?: unknown;
-  dryRunAgents?: unknown;
-  epochConfigureCommand?: unknown;
-  epochTargetCap?: unknown;
-  goalKind?: unknown;
-  goalValue?: unknown;
-  graphDbPath?: unknown;
-  maxWorkers?: unknown;
-  model?: unknown;
-  processName?: unknown;
-  gameId?: unknown;
-  provider?: unknown;
-  sandboxProfile?: unknown;
-  reason?: unknown;
-  repoRoot?: unknown;
-  runId?: unknown;
-  stateDir?: unknown;
-  thinkingLevel?: unknown;
-  usePathOverrides?: unknown;
-  workerConfigureCommand?: unknown;
-}
+export const RunningProcessCommandBody = Schema.Struct({
+  agentTimeoutSeconds: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  commandId: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  confirmed: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  dryRunAgents: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  epochConfigureCommand: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  epochTargetCap: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  goalKind: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  goalValue: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  graphDbPath: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  maxWorkers: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  model: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  processName: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  provider: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  sandboxProfile: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  repoRoot: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  stateDir: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  thinkingLevel: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  usePathOverrides: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  workerConfigureCommand: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+export type RunningProcessCommandBody = typeof RunningProcessCommandBody.Type
 
-export interface RunningProcessGameDefaults {
-  dashboard?: {
-    agentTimeoutSeconds?: unknown;
-  };
-  processName?: unknown;
-  gameId?: string;
-}
+export const RunningProcessGameDefaults = Schema.Struct({
+  dashboard: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ agentTimeoutSeconds: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)) }))),
+  processName: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type RunningProcessGameDefaults = typeof RunningProcessGameDefaults.Type
 
+// TODO(port:S-STRUCT) RunningProcessCommandInput stays a TypeScript type: it uses the imported type RunInputs.
 export interface RunningProcessCommandInput {
   body: RunningProcessCommandBody;
   graphDbPath: string;
@@ -46,16 +48,18 @@ export interface RunningProcessCommandInput {
   stateDir: string;
 }
 
-export interface RunningProcessCommandPlan {
-  command: string[];
-  graphDbPath: string;
-  maxWorkers: number;
-  name: string;
-  repoRoot: string;
-  runId: string;
-  stateDir: string;
-}
+export const RunningProcessCommandPlan = Schema.Struct({
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  graphDbPath: Schema.mutableKey(Schema.String),
+  maxWorkers: Schema.mutableKey(Schema.Number),
+  name: Schema.mutableKey(Schema.String),
+  repoRoot: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  stateDir: Schema.mutableKey(Schema.String)
+})
+export type RunningProcessCommandPlan = typeof RunningProcessCommandPlan.Type
 
+// TODO(port:S-STRUCT) RunningProcessConfigurationConflict stays a TypeScript type: it uses the imported type Blocker.
 export interface RunningProcessConfigurationConflict {
   blocker: Blocker;
   field: RunningProcessPolicyField;

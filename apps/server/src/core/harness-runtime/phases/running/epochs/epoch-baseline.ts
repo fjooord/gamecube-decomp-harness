@@ -3,6 +3,7 @@ import { copyFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { getHarnessState } from "@server/core/harness-state/state.js";
 import type { StateStore } from "@server/core/orchestrator-state";
+import { Schema } from "effect"
 
 /**
  * The epoch worktree persists across runs and Syncs, so its rolling
@@ -13,17 +14,16 @@ import type { StateStore } from "@server/core/orchestrator-state";
  */
 export const BASELINE_SOURCE_FILE = "baseline.source.json";
 
-interface BaselineSource {
-  version: 1;
-  commit_sha: string;
-  report_path: string | null;
-  recorded_at: string;
-}
+const BaselineSource = Schema.Struct({
+  version: Schema.mutableKey(Schema.Literal(1)),
+  commit_sha: Schema.mutableKey(Schema.String),
+  report_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  recorded_at: Schema.mutableKey(Schema.String)
+})
+type BaselineSource = typeof BaselineSource.Type
 
-export type EpochBaselineDecision =
-  | { status: "verified"; startHead: string; resetBaseline: false }
-  | { status: "seeded"; startHead: string; resetBaseline: false; seededFrom: string; savePointId: string; staleCommit: string | null }
-  | { status: "unverified"; startHead: string | null; resetBaseline: true; reason: string; staleCommit: string | null };
+export const EpochBaselineDecision = Schema.Union([Schema.Struct({ status: Schema.mutableKey(Schema.Literal("verified")), startHead: Schema.mutableKey(Schema.String), resetBaseline: Schema.mutableKey(Schema.Literal(false)) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("seeded")), startHead: Schema.mutableKey(Schema.String), resetBaseline: Schema.mutableKey(Schema.Literal(false)), seededFrom: Schema.mutableKey(Schema.String), savePointId: Schema.mutableKey(Schema.String), staleCommit: Schema.mutableKey(Schema.NullOr(Schema.String)) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("unverified")), startHead: Schema.mutableKey(Schema.NullOr(Schema.String)), resetBaseline: Schema.mutableKey(Schema.Literal(true)), reason: Schema.mutableKey(Schema.String), staleCommit: Schema.mutableKey(Schema.NullOr(Schema.String)) })])
+export type EpochBaselineDecision = typeof EpochBaselineDecision.Type
 
 export function baselineSourcePath(baselinePath: string): string {
   return resolve(dirname(baselinePath), BASELINE_SOURCE_FILE);
@@ -38,6 +38,7 @@ export function readBaselineSourceCommit(baselinePath: string): string | null {
   }
 }
 
+// TODO(port:A-FN): writeBaselineSource: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function writeBaselineSource(baselinePath: string, commitSha: string, reportPath: string | null): Promise<void> {
   const value: BaselineSource = { version: 1, commit_sha: commitSha, report_path: reportPath, recorded_at: new Date().toISOString() };
   await writeFile(baselineSourcePath(baselinePath), `${JSON.stringify(value, null, 2)}\n`);
@@ -86,6 +87,7 @@ export function acceptedReportForCommit(store: StateStore, stateDir: string, com
   return null;
 }
 
+// TODO(port:A-FN): prepareEpochBaseline: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Make `baselinePath` hold the report of the commit the epoch started from.
  * Keeps a baseline whose recorded commit already matches, otherwise seeds it

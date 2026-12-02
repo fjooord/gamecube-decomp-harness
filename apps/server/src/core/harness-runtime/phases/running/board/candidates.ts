@@ -3,9 +3,11 @@ import { isRecordedStackOnly } from "@server/core/harness-runtime/run-state/stac
 import { unitKeyedHas, unitKeyNormalizer } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { asArray, asObject, numberValue, stringValue, type JsonObject } from "./json.js";
 
+// TODO(port:S-ALIAS) StackOnlyIndex stays a TypeScript type: it uses the generic type `ReadonlyMap<string, number | null>`.
 /** `unit::symbol` -> recorded score of functions done up to the stack frame (stop_at_frame games only). */
 export type StackOnlyIndex = ReadonlyMap<string, number | null>;
 
+// TODO(port:S-ALIAS) UnverifiedIndex stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 /** `unit::symbol` keys of functions in the `unverified_match` state (steering-gated games only). */
 export type UnverifiedIndex = ReadonlySet<string> | ReadonlyMap<string, unknown>;
 

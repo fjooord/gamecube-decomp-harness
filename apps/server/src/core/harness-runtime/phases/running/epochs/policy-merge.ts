@@ -3,57 +3,47 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EXACT_SCORE, objdiffRowScore } from "@server/core/validation/objdiff/constants.js";
 import type { CertifiedFunctionDecision } from "./certified-merge.js";
+import { Schema } from "effect"
 
-export type PolicyMergeSide = "ours" | "upstream";
+export const PolicyMergeSide = Schema.Literals(["ours", "upstream"])
+export type PolicyMergeSide = typeof PolicyMergeSide.Type
 
-export type PolicyMergeScoreMode = "reports" | "upstream-diff-fallback";
+export const PolicyMergeScoreMode = Schema.Literals(["reports", "upstream-diff-fallback"])
+export type PolicyMergeScoreMode = typeof PolicyMergeScoreMode.Type
 
+// TODO(port:S-ALIAS) FunctionScoreMap stays a TypeScript type: it uses the generic type `Readonly<Record<string, number | null | undefined>>`.
 export type FunctionScoreMap = Readonly<Record<string, number | null | undefined>>;
 
-export type FunctionMergeReason =
-  | "unchanged"
-  | "parents_identical"
-  | "upstream_exact"
-  | "ours_exact"
-  | "upstream_higher_score"
-  | "ours_higher_score"
-  | "score_tie_upstream"
-  | "score_missing"
-  | "upstream_report_fallback_upstream_changed"
-  | "upstream_report_fallback_keep_ours";
+export const FunctionMergeReason = Schema.Literals(["unchanged", "parents_identical", "upstream_exact", "ours_exact", "upstream_higher_score", "ours_higher_score", "score_tie_upstream", "score_missing", "upstream_report_fallback_upstream_changed", "upstream_report_fallback_keep_ours"])
+export type FunctionMergeReason = typeof FunctionMergeReason.Type
 
-export interface FunctionMergeDecision {
-  functionName: string;
+export const FunctionMergeDecision = Schema.Struct({
+  functionName: Schema.mutableKey(Schema.String),
   /** The side written to the result. A whole-file fallback can override policySide. */
-  side: PolicyMergeSide;
+  side: Schema.mutableKey(PolicyMergeSide),
   /** The function policy's preferred side before any whole-file fallback. */
-  policySide: PolicyMergeSide | null;
-  reason: FunctionMergeReason;
-  contested: boolean;
-  oursChanged: boolean;
-  upstreamChanged: boolean;
-  oursScore: number | null;
-  upstreamScore: number | null;
-  upstreamReportFallback: boolean;
-}
+  policySide: Schema.mutableKey(Schema.NullOr(PolicyMergeSide)),
+  reason: Schema.mutableKey(FunctionMergeReason),
+  contested: Schema.mutableKey(Schema.Boolean),
+  oursChanged: Schema.mutableKey(Schema.Boolean),
+  upstreamChanged: Schema.mutableKey(Schema.Boolean),
+  oursScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  upstreamScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  upstreamReportFallback: Schema.mutableKey(Schema.Boolean)
+})
+export type FunctionMergeDecision = typeof FunctionMergeDecision.Type
 
-export interface PolicyMergeFallback {
-  side: PolicyMergeSide;
-  reason:
-    | "function_alignment"
-    | "context_ownership"
-    | "c_parse"
-    | "missing_scores"
-    | "no_functions"
-    | "majority_fallback_upstream_protected"
-    | "majority_fallback_ours_protected"
-    | "majority_fallback_conflicting_protected";
-  detail: string;
-  contestedVotes: { ours: number; upstream: number };
-  unresolvedFunctions: string[];
-  lostProtectedFunctions: string[];
-}
+export const PolicyMergeFallback = Schema.Struct({
+  side: Schema.mutableKey(PolicyMergeSide),
+  reason: Schema.mutableKey(Schema.Literals(["function_alignment", "context_ownership", "c_parse", "missing_scores", "no_functions", "majority_fallback_upstream_protected", "majority_fallback_ours_protected", "majority_fallback_conflicting_protected"])),
+  detail: Schema.mutableKey(Schema.String),
+  contestedVotes: Schema.mutableKey(Schema.Struct({ ours: Schema.mutableKey(Schema.Number), upstream: Schema.mutableKey(Schema.Number) })),
+  unresolvedFunctions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  lostProtectedFunctions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type PolicyMergeFallback = typeof PolicyMergeFallback.Type
 
+// TODO(port:S-STRUCT) PolicyMergeInput stays a TypeScript type: it uses FunctionScoreMap, which stays a TypeScript type.
 export interface PolicyMergeInput {
   path: string;
   baseText: string;
@@ -69,35 +59,39 @@ export interface PolicyMergeInput {
   scoreMode?: PolicyMergeScoreMode;
 }
 
-export interface PolicyMergeResult {
-  path: string;
-  text: string;
-  fileTouch: "unchanged" | "ours_only" | "upstream_only" | "both";
-  strategy: "ours_whole" | "upstream_whole" | "reconstructed" | "majority_fallback";
-  scoreMode: PolicyMergeScoreMode;
-  decisions: FunctionMergeDecision[];
-  fallback: PolicyMergeFallback | null;
-  droppedUnreferencedHelpers?: string[];
-}
+export const PolicyMergeResult = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  text: Schema.mutableKey(Schema.String),
+  fileTouch: Schema.mutableKey(Schema.Literals(["unchanged", "ours_only", "upstream_only", "both"])),
+  strategy: Schema.mutableKey(Schema.Literals(["ours_whole", "upstream_whole", "reconstructed", "majority_fallback"])),
+  scoreMode: Schema.mutableKey(PolicyMergeScoreMode),
+  decisions: Schema.mutableKey(Schema.mutable(Schema.Array(FunctionMergeDecision))),
+  fallback: Schema.mutableKey(Schema.NullOr(PolicyMergeFallback)),
+  droppedUnreferencedHelpers: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))))
+})
+export type PolicyMergeResult = typeof PolicyMergeResult.Type
 
-export interface PolicyMergeGitResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const PolicyMergeGitResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type PolicyMergeGitResult = typeof PolicyMergeGitResult.Type
 
 export type PolicyMergeGitRunner = (
   worktreePath: string,
   args: string[],
 ) => Promise<PolicyMergeGitResult>;
 
-export interface PolicyMergeReports {
-  ours: unknown;
-  upstream: unknown;
-  scoreMode: PolicyMergeScoreMode;
-  upstreamReportFallbackReason: string | null;
-}
+export const PolicyMergeReports = Schema.Struct({
+  ours: Schema.mutableKey(Schema.Unknown),
+  upstream: Schema.mutableKey(Schema.Unknown),
+  scoreMode: Schema.mutableKey(PolicyMergeScoreMode),
+  upstreamReportFallbackReason: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type PolicyMergeReports = typeof PolicyMergeReports.Type
 
+// TODO(port:S-STRUCT) PolicyMergeFileLog stays a TypeScript type: it uses the imported type CertifiedFunctionDecision.
 export interface PolicyMergeFileLog {
   path: string;
   message: string;
@@ -112,6 +106,7 @@ export interface PolicyMergeFileLog {
   operatorCertification?: string;
 }
 
+// TODO(port:S-STRUCT) ApplyScoreMergePolicyInput stays a TypeScript type: it uses PolicyMergeGitRunner, which stays a TypeScript type.
 export interface ApplyScoreMergePolicyInput {
   worktreePath: string;
   baseRevision: string;
@@ -123,38 +118,45 @@ export interface ApplyScoreMergePolicyInput {
   runGit: PolicyMergeGitRunner;
 }
 
+// TODO(port:S-STRUCT) ApplyScoreMergePolicyResult stays a TypeScript type: it uses PolicyMergeFileLog, which stays a TypeScript type.
 export interface ApplyScoreMergePolicyResult {
   files: PolicyMergeFileLog[];
   rewrittenPaths: string[];
 }
 
-interface CFunctionSpan {
-  name: string;
-  spliceStart: number;
-  start: number;
-  end: number;
-}
+const CFunctionSpan = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  spliceStart: Schema.mutableKey(Schema.Number),
+  start: Schema.mutableKey(Schema.Number),
+  end: Schema.mutableKey(Schema.Number)
+})
+type CFunctionSpan = typeof CFunctionSpan.Type
 
-interface ParsedCFile {
-  functions: CFunctionSpan[];
-  errors: string[];
-}
+const ParsedCFile = Schema.Struct({
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(CFunctionSpan))),
+  errors: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type ParsedCFile = typeof ParsedCFile.Type
 
+// TODO(port:S-STRUCT) PendingDecision stays a TypeScript type: it extends the generic type `Omit<FunctionMergeDecision, "side">`.
 interface PendingDecision extends Omit<FunctionMergeDecision, "side"> {
   side: PolicyMergeSide | null;
 }
 
-interface SelectedFunction {
-  name: string;
-  side: PolicyMergeSide;
-  span: CFunctionSpan;
-}
+const SelectedFunction = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  side: Schema.mutableKey(PolicyMergeSide),
+  span: Schema.mutableKey(CFunctionSpan)
+})
+type SelectedFunction = typeof SelectedFunction.Type
 
-interface RequiredHelperFailure {
-  side: PolicyMergeSide;
-  helperNames: string[];
-}
+const RequiredHelperFailure = Schema.Struct({
+  side: Schema.mutableKey(PolicyMergeSide),
+  helperNames: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type RequiredHelperFailure = typeof RequiredHelperFailure.Type
 
+// TODO(port:S-ALIAS) UnalignedReconstruction stays a TypeScript type: it uses the generic type `Map<string, PolicyMergeSide>`.
 type UnalignedReconstruction = {
   kind: "success";
   text: string;
@@ -1105,6 +1107,7 @@ function gitOutput(result: PolicyMergeGitResult): string {
   return (result.stderr || result.stdout || "no output").trim();
 }
 
+// TODO(port:A-FN): checkedPolicyGit: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkedPolicyGit(
   runGit: PolicyMergeGitRunner,
   worktreePath: string,
@@ -1116,6 +1119,7 @@ async function checkedPolicyGit(
   return result.stdout.trim();
 }
 
+// TODO(port:A-FN): gitFileText: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function gitFileText(
   runGit: PolicyMergeGitRunner,
   worktreePath: string,
@@ -1162,6 +1166,7 @@ export function policyMergeFileMessage(entry: Omit<PolicyMergeFileLog, "message"
   return `${entry.path}: ours=[${functions("ours")}] upstream=[${functions("upstream")}] strategy=${entry.result.strategy}${fallback}${fallbackDetail}${lostProtected}${droppedHelpers}${reportFallback}`;
 }
 
+// TODO(port:A-FN): takeUpstreamFileWhole: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function takeUpstreamFileWhole(
   runGit: PolicyMergeGitRunner,
   worktreePath: string,
@@ -1186,6 +1191,7 @@ export async function takeUpstreamFileWhole(
   );
 }
 
+// TODO(port:A-FN): mergeNonCContestedFile: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Resolves a contested path the C function policy cannot parse (C++ sources,
  * headers, data) with a line-based three-way merge. Upstream is taken whole
@@ -1285,6 +1291,7 @@ export function policyContestedPaths(input: {
   return input.upstreamChangedFiles.filter((path) => localFiles.has(path));
 }
 
+// TODO(port:A-FN): applyScoreMergePolicy: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Applies the score policy to every path changed on both sides of a merge. */
 export async function applyScoreMergePolicy(
   input: ApplyScoreMergePolicyInput,

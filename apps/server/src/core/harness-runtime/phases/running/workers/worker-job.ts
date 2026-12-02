@@ -67,6 +67,7 @@ import { resolveRegisteredTool } from "@server/core/tools/resolver.js";
 import { ASM_WINDOW_INDEX_FILES, ASM_WINDOW_SEARCH_TOOL_ID } from "@server/core/tools/wrappers/asm-window-search.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 
+// TODO(port:S-STRUCT) WorkerJobRunContext stays a TypeScript type: it uses the imported type StateStore.
 export interface WorkerJobRunContext {
   store: StateStore;
   globals: GlobalArgs;
@@ -244,6 +245,7 @@ export function buildWorkerTask(
   deps: WorkerJobDeps = {},
 ): JobKindDescriptor["execution"] extends never ? never : (job: JobRecord, handlerCtx: { store: StateStore; token: import("@server/core/job-queue/types.js").ClaimToken }) => Promise<TaskSpec> {
   let defaultSandboxProvider: SandboxProvider | undefined;
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (job, handlerCtx) => {
     const workerStateId = payloadString(job, "worker_state_id");
     const targetClaimId = payloadString(job, "target_claim_id");
@@ -497,6 +499,7 @@ export function workerJobDescriptor(
   deps: WorkerJobDeps = {},
 ): JobKindDescriptor {
   const sandboxDeletionFired = new Set<string>();
+  // TODO(port:A-CALLBACK): onTaskFailure: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     kind: "worker",
     concurrencyLimit: ctx.concurrencyLimit,
@@ -559,6 +562,7 @@ export function workerJobDescriptor(
   };
 }
 
+// TODO(port:A-FN): reapWorkerJobs: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function reapWorkerJobs(
   store: StateStore,
   ctx: WorkerJobRunContext,

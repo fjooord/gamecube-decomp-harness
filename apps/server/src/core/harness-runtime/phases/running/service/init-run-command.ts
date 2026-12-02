@@ -1,6 +1,8 @@
 import type { GameRuntimeContext, ResolvedGame } from "@server/core/game-registry";
 import { runningScheduling } from "../process-command.js";
-type JsonObject = Record<string, unknown>;
+import { Schema } from "effect"
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 const stringValue = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
 const numberValue = (value: unknown, fallback = 0) => Number.isFinite(Number(value)) && value != null ? Number(value) : fallback;
 const boolValue = (value: unknown) => value === true || value === "true";

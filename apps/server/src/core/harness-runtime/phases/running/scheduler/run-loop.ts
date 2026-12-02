@@ -84,20 +84,23 @@ import { recoverActiveClaims } from "@server/core/harness-runtime/phases/running
 import { workerTtlSeconds } from "@server/core/harness-runtime/phases/running/worker-ttl.js";
 import { runEpochBoundary } from "./epoch-boundary.js";
 import { probeWorkerProvider, type ProviderProbeResult } from "@server/infrastructure/agent-runtime/provider-probe.js";
+import { Schema } from "effect"
 
-interface WorkerResultSummary {
-  workerStateId: string;
-  lifecycleStatus: string;
-  bestCheckpointId: string | null;
-  exact: boolean;
-  error?: string;
-  errorKind?: string;
-}
+const WorkerResultSummary = Schema.Struct({
+  workerStateId: Schema.mutableKey(Schema.String),
+  lifecycleStatus: Schema.mutableKey(Schema.String),
+  bestCheckpointId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  exact: Schema.mutableKey(Schema.Boolean),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  errorKind: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type WorkerResultSummary = typeof WorkerResultSummary.Type
 
-interface WorkerError {
-  workerId: string;
-  error: string;
-}
+const WorkerError = Schema.Struct({
+  workerId: Schema.mutableKey(Schema.String),
+  error: Schema.mutableKey(Schema.String)
+})
+type WorkerError = typeof WorkerError.Type
 
 export function workerJobClaimRecoveryFilters(job: JobRecord): {
   claimIdFilter: string | undefined;
@@ -109,38 +112,44 @@ export function workerJobClaimRecoveryFilters(job: JobRecord): {
   };
 }
 
-interface KnowledgeMaintenanceError {
-  error: string;
-}
+const KnowledgeMaintenanceError = Schema.Struct({
+  error: Schema.mutableKey(Schema.String)
+})
+type KnowledgeMaintenanceError = typeof KnowledgeMaintenanceError.Type
 
-interface EpochError {
-  error: string;
-}
+const EpochError = Schema.Struct({
+  error: Schema.mutableKey(Schema.String)
+})
+type EpochError = typeof EpochError.Type
 
-interface TargetPressureSnapshot {
-  admittedTargets: number;
-  activeWorkers: number;
-  maxWorkers: number;
-  openSlots: number;
-  runningWorkers: number;
-  schedulableTargets: number;
-}
+const TargetPressureSnapshot = Schema.Struct({
+  admittedTargets: Schema.mutableKey(Schema.Number),
+  activeWorkers: Schema.mutableKey(Schema.Number),
+  maxWorkers: Schema.mutableKey(Schema.Number),
+  openSlots: Schema.mutableKey(Schema.Number),
+  runningWorkers: Schema.mutableKey(Schema.Number),
+  schedulableTargets: Schema.mutableKey(Schema.Number)
+})
+type TargetPressureSnapshot = typeof TargetPressureSnapshot.Type
 
-interface BoundaryErrorEpoch {
-  id: string;
-  ordinal: number;
-  admitted: number;
-  finished: number;
-  attemptCount: number;
-  nextAttemptAt: string | null;
-  terminal: boolean;
-}
+const BoundaryErrorEpoch = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.Number),
+  admitted: Schema.mutableKey(Schema.Number),
+  finished: Schema.mutableKey(Schema.Number),
+  attemptCount: Schema.mutableKey(Schema.Number),
+  nextAttemptAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  terminal: Schema.mutableKey(Schema.Boolean)
+})
+type BoundaryErrorEpoch = typeof BoundaryErrorEpoch.Type
 
-export interface BoundaryRetryLogState {
-  deadline: string;
-  phase: "waiting" | "due";
-}
+export const BoundaryRetryLogState = Schema.Struct({
+  deadline: Schema.mutableKey(Schema.String),
+  phase: Schema.mutableKey(Schema.Literals(["waiting", "due"]))
+})
+export type BoundaryRetryLogState = typeof BoundaryRetryLogState.Type
 
+// TODO(port:S-STRUCT) RunLoopResult stays a TypeScript type: it uses the imported type EpochProgressSummary.
 export interface RunLoopResult {
   runId: string;
   mode: "run_loop";
@@ -175,6 +184,7 @@ export interface RunLoopResult {
   };
 }
 
+// TODO(port:S-ALIAS) TriggerAgentResult stays a TypeScript type: it uses RunLoopResult, which stays a TypeScript type.
 export type TriggerAgentResult = RunLoopResult;
 
 export interface RunLoopDeps {
@@ -204,7 +214,8 @@ export function providerCircuitConfigFromArgs(args: Map<string, string | true>) 
   };
 }
 
-type ProviderCircuitEvent = "provider_circuit_opened" | "provider_probe" | "provider_circuit_closed";
+const ProviderCircuitEvent = Schema.Literals(["provider_circuit_opened", "provider_probe", "provider_circuit_closed"])
+type ProviderCircuitEvent = typeof ProviderCircuitEvent.Type
 
 export function createProviderCircuitBreaker(
   config: ReturnType<typeof providerCircuitConfigFromArgs>,
@@ -231,6 +242,7 @@ export function createProviderCircuitBreaker(
     threshold: config.threshold,
     window_seconds: config.windowSeconds,
   });
+  // TODO(port:A-CALLBACK): probeIfDue: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return {
     isOpen: () => openedAt !== null,
     snapshot,
@@ -583,6 +595,7 @@ function integrationRetryDue(store: StateStore, runId: string): boolean {
   );
 }
 
+// TODO(port:A-FN): waitForRestingTrigger: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function waitForRestingTrigger(
   idleSleepMs: number,
   extras: Array<Promise<void> | null> = [],
@@ -694,6 +707,7 @@ function schedulerTickArgs(
   ]);
 }
 
+// TODO(port:A-FN): runRunLoop: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runRunLoop(
   globals: GlobalArgs,
   args: Map<string, string | true>,
@@ -1555,6 +1569,7 @@ export async function runRunLoop(
   }
 }
 
+// TODO(port:A-FN): runLoop: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runLoop(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const leaseId = stringArg(args, "--lease-id", "").trim();
   let stoppedReason = "error";

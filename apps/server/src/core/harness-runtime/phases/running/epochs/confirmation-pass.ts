@@ -1,26 +1,30 @@
 import { immediateTransaction, type StateStore } from "@server/core/orchestrator-state";
 import { addEvent } from "@server/core/harness-runtime/run-state/events.js";
 import { integrationClearedBy, restoreUnverifiedMatchesClearedBy } from "@server/core/harness-runtime/run-state/unverified-matches.js";
+import { Schema } from "effect"
 
-export type ValidationState = "tentative" | "confirmed" | "regressed";
+export const ValidationState = Schema.Literals(["tentative", "confirmed", "regressed"])
+export type ValidationState = typeof ValidationState.Type
 
-export interface ConfirmationCandidate {
-  integrationId: string;
-  checkpointId: string | null;
-  targetClaimId: string;
-  patchPath: string | null;
-  writeSet: string[];
-  metadata: Record<string, unknown>;
-  createdAt: string;
-  widened: boolean;
-}
+export const ConfirmationCandidate = Schema.Struct({
+  integrationId: Schema.mutableKey(Schema.String),
+  checkpointId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  targetClaimId: Schema.mutableKey(Schema.String),
+  patchPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  writeSet: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  createdAt: Schema.mutableKey(Schema.String),
+  widened: Schema.mutableKey(Schema.Boolean)
+})
+export type ConfirmationCandidate = typeof ConfirmationCandidate.Type
 
-export interface ConfirmationGlobalVerdict {
-  clean: boolean;
-  buildId: string;
-  reportPath: string;
-  regressionPaths: string[];
-}
+export const ConfirmationGlobalVerdict = Schema.Struct({
+  clean: Schema.mutableKey(Schema.Boolean),
+  buildId: Schema.mutableKey(Schema.String),
+  reportPath: Schema.mutableKey(Schema.String),
+  regressionPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type ConfirmationGlobalVerdict = typeof ConfirmationGlobalVerdict.Type
 
 export interface ConfirmationPassDeps {
   /** Run the same global comparison with the named candidates removed. */
@@ -30,15 +34,16 @@ export interface ConfirmationPassDeps {
   now?: () => string;
 }
 
-export interface ConfirmationPassResult {
-  status: "disabled" | "no_tentatives" | "confirmed" | "regressed" | "unattributed";
-  confirmedIds: string[];
-  regressedId: string | null;
-  remainingTentativeIds: string[];
-  requiresBoundaryRecheck: boolean;
-  probes: string[][];
-  reasons: string[];
-}
+export const ConfirmationPassResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["disabled", "no_tentatives", "confirmed", "regressed", "unattributed"])),
+  confirmedIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  regressedId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  remainingTentativeIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  requiresBoundaryRecheck: Schema.mutableKey(Schema.Boolean),
+  probes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.mutable(Schema.Array(Schema.String))))),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type ConfirmationPassResult = typeof ConfirmationPassResult.Type
 
 export function isCleanGlobalRegression(report: {
   regressions: readonly unknown[];
@@ -131,6 +136,7 @@ export function rankConfirmationCandidates(candidates: ConfirmationCandidate[], 
   });
 }
 
+// TODO(port:A-FN): attributeRegressionByRevertBisect: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * One-guilty-item revert bisect. Consumer/file-overlap hints only influence
  * order; the supplied global probe is always the decider. The final singleton
@@ -210,6 +216,7 @@ function writeValidationState(params: {
   }
 }
 
+// TODO(port:A-FN): runConfirmationPass: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function runConfirmationPass(params: {
   enabled: boolean;
   store: StateStore;

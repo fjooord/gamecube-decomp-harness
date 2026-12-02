@@ -1,3 +1,7 @@
+// TODO(port:S-STRUCT) PhaseProgressEvent stays a TypeScript type: it mixes an index signature with named keys.
+import { Schema } from "effect"
+
+// TODO(port:S-STRUCT) PhaseProgressEvent stays a TypeScript type: it mixes an index signature with named keys.
 export interface PhaseProgressEvent {
   phase: string;
   status: string;
@@ -38,15 +42,17 @@ export class PhaseTracker<T extends PhaseProgressEvent = PhaseProgressEvent> {
   }
 }
 
-export interface BoundaryStepFailureMetadata {
-  phase: string;
-  exitCode?: number;
-  stdoutTail?: string;
-  stderrTail?: string;
-  logPaths?: string[];
-  artifactDir?: string;
-}
+export const BoundaryStepFailureMetadata = Schema.Struct({
+  phase: Schema.mutableKey(Schema.String),
+  exitCode: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  stdoutTail: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stderrTail: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  logPaths: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  artifactDir: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type BoundaryStepFailureMetadata = typeof BoundaryStepFailureMetadata.Type
 
+// TODO(port:S-STRUCT) BoundaryStepErrorLike stays a TypeScript type: it uses the type Error, which has no Schema here.
 export interface BoundaryStepErrorLike extends Error, BoundaryStepFailureMetadata {}
 
 export class BoundaryStepError extends Error implements BoundaryStepFailureMetadata {
@@ -131,15 +137,16 @@ export function asBoundaryStepError(
   });
 }
 
-export interface StepFailureCheckpoint {
-  message: string;
-  error: string;
-  exit_code?: number;
-  stdout_tail?: string;
-  stderr_tail?: string;
-  log_paths?: string[];
-  artifact_dir?: string;
-}
+export const StepFailureCheckpoint = Schema.Struct({
+  message: Schema.mutableKey(Schema.String),
+  error: Schema.mutableKey(Schema.String),
+  exit_code: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  stdout_tail: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stderr_tail: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  log_paths: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  artifact_dir: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type StepFailureCheckpoint = typeof StepFailureCheckpoint.Type
 
 /** Builds the fixed projection payload for a failed epoch or boundary step. */
 export function stepFailureCheckpoint(error: unknown, artifactDir?: string): StepFailureCheckpoint {

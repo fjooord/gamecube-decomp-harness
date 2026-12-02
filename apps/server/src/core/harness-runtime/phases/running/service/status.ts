@@ -2,6 +2,7 @@ import { gameToSummary } from "@server/core/game-registry";
 import { openState, statusSnapshot } from "@server/core/harness-runtime/run-state";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 
+// TODO(port:A-FN): status: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function status(globals: GlobalArgs): Promise<void> {
   const store = openState(globals.stateDir);
   try {

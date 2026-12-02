@@ -54,6 +54,7 @@ import {
 } from "@server/core/harness-runtime/run-state";
 import { claimNextJob, completeJob, failJob } from "@server/core/job-queue/kernel.js";
 import { requireLease } from "@server/core/harness-state";
+import { Schema } from "effect"
 
 type CommandRunner = typeof runCommand;
 
@@ -62,6 +63,7 @@ function revalidateIntegrationLease(store: StateStore, leaseId: string): void {
   requireLease(store, leaseId);
 }
 
+// TODO(port:S-STRUCT) WorkerOutputIntegrationApplyResult stays a TypeScript type: it uses the imported type WorkerOutputIntegrationStatus.
 export interface WorkerOutputIntegrationApplyResult {
   id: string;
   status: WorkerOutputIntegrationStatus;
@@ -75,6 +77,7 @@ export interface WorkerOutputIntegrationApplyResult {
   integratedRev: string | null;
 }
 
+// TODO(port:S-STRUCT) WorkerOutputIntegrationQueueResult stays a TypeScript type: it uses WorkerOutputIntegrationApplyResult, which stays a TypeScript type.
 export interface WorkerOutputIntegrationQueueResult {
   processed: WorkerOutputIntegrationApplyResult[];
   queueSummary: Record<string, unknown>;
@@ -82,16 +85,17 @@ export interface WorkerOutputIntegrationQueueResult {
   headRev: string | null;
 }
 
-interface ApplyArtifacts {
-  artifactDir: string;
-  summaryPath: string;
-  itemPath: string;
-  queueSummaryPath: string;
-  checkStdoutPath: string;
-  checkStderrPath: string;
-  applyStdoutPath: string;
-  applyStderrPath: string;
-}
+const ApplyArtifacts = Schema.Struct({
+  artifactDir: Schema.mutableKey(Schema.String),
+  summaryPath: Schema.mutableKey(Schema.String),
+  itemPath: Schema.mutableKey(Schema.String),
+  queueSummaryPath: Schema.mutableKey(Schema.String),
+  checkStdoutPath: Schema.mutableKey(Schema.String),
+  checkStderrPath: Schema.mutableKey(Schema.String),
+  applyStdoutPath: Schema.mutableKey(Schema.String),
+  applyStderrPath: Schema.mutableKey(Schema.String)
+})
+type ApplyArtifacts = typeof ApplyArtifacts.Type
 
 function outputTail(text: string, maxChars = 2000): string {
   return text.length <= maxChars ? text : text.slice(-maxChars);
@@ -249,10 +253,12 @@ function conflictItem(params: {
   };
 }
 
+// TODO(port:A-FN): writeSummary: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeSummary(path: string, result: WorkerOutputIntegrationApplyResult, extra: Record<string, unknown> = {}): Promise<void> {
   await writeFile(path, `${JSON.stringify({ ...result, ...extra }, null, 2)}\n`);
 }
 
+// TODO(port:A-FN): updateAndSummarize: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function updateAndSummarize(
   store: StateStore,
   record: WorkerOutputIntegrationRecord,
@@ -313,6 +319,7 @@ function markTentative(store: StateStore, record: WorkerOutputIntegrationRecord)
   }
 }
 
+// TODO(port:A-FN): compensateAppliedPatch: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function compensateAppliedPatch(params: {
   commandRunner: CommandRunner;
   leaseId: string;
@@ -333,6 +340,7 @@ async function compensateAppliedPatch(params: {
   return failures;
 }
 
+// TODO(port:A-FN): contentCapturedByHead: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Detects the stage/commit race where another commit (a resolver commit or a
  * boundary `add -A` sweep) captured the applied content first: the working
@@ -348,6 +356,7 @@ async function contentCapturedByHead(commandRunner: CommandRunner, repoRoot: str
   return head.exitCode === 0 && head.stdout.trim() ? head.stdout.trim() : null;
 }
 
+// TODO(port:A-FN): patchPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Paths touched by a patch, from `git apply --numstat` (covers empty write sets). */
 async function patchPaths(commandRunner: CommandRunner, repoRoot: string, patchPath: string): Promise<string[]> {
   const numstat = await commandRunner(repoRoot, ["git", "apply", "--numstat", patchPath]);
@@ -415,6 +424,7 @@ function integratedUnverifiedCertification(record: WorkerOutputIntegrationRecord
   return record.targetKey !== null && canonicalTargetKey(game, record.targetKey) === targetKey(game, certification.unit, certification.symbol) ? certification : null;
 }
 
+// TODO(port:A-FN): unverifiedFreshnessBeforeApply: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Before `git apply`, for a checkpoint that would clear its target's
  * `unverified_match` row: whether the row's source file on disk is still the
@@ -440,6 +450,7 @@ async function unverifiedFreshnessBeforeApply(params: {
   }
 }
 
+// TODO(port:A-FN): clearCertifiedUnverifiedMatch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function clearCertifiedUnverifiedMatch(params: {
   store: StateStore;
   commandRunner: CommandRunner;
@@ -497,13 +508,15 @@ async function clearCertifiedUnverifiedMatch(params: {
   }
 }
 
-interface IntegrationContentBeforeApply {
-  target_key: string | null;
-  source_path: string | null;
-  claim_base_rev: string | null;
-  reason?: string;
-}
+const IntegrationContentBeforeApply = Schema.Struct({
+  target_key: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  source_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  claim_base_rev: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type IntegrationContentBeforeApply = typeof IntegrationContentBeforeApply.Type
 
+// TODO(port:A-FN): integrationContentBeforeApply: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Whole-file evidence for every landing, including rollback-only targets without an unverified certification. */
 async function integrationContentBeforeApply(params: {
   store: StateStore;
@@ -535,6 +548,7 @@ async function integrationContentBeforeApply(params: {
   }
 }
 
+// TODO(port:A-FN): integratedContentFreshness: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * A failed proof is metadata only: the patch already landed and must remain
  * accepted. Fresh needs both the target source unchanged since the claim base
@@ -570,6 +584,7 @@ async function integratedContentFreshness(params: {
   }
 }
 
+// TODO(port:A-FN): integratedSourceFreshness: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function integratedSourceFreshness(params: {
   beforeApply: IntegrationContentBeforeApply;
   preApplyRev: string;
@@ -596,6 +611,7 @@ async function integratedSourceFreshness(params: {
   }
 }
 
+// TODO(port:A-FN): commitAppliedPatch: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function commitAppliedPatch(params: {
   commandRunner: CommandRunner;
   leaseId: string;
@@ -647,6 +663,7 @@ async function commitAppliedPatch(params: {
   return { preApplyRev: before.stdout.trim(), integratedRev: after.stdout.trim() };
 }
 
+// TODO(port:A-FN): handleApplyConflict: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function handleApplyConflict(params: {
   artifacts: ApplyArtifacts;
   command: string[];
@@ -705,6 +722,7 @@ function integrationTargetUnit(store: StateStore, record: WorkerOutputIntegratio
   return typeof unit === "string" && unit ? unit : null;
 }
 
+// TODO(port:S-STRUCT) WorkerOutputIntegrationScopeOptions stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
 /** Integration-gate inputs for the order-and-scope fence (plan v3 section 5). */
 export interface WorkerOutputIntegrationScopeOptions {
   /** The game's ordering policy; null (or mode off) never runs the checker. */
@@ -735,6 +753,7 @@ function storedOrderingMode(snapshot: Record<string, unknown> | null | undefined
   return typeof snapshot?.ordering_mode === "string" ? snapshot.ordering_mode : null;
 }
 
+// TODO(port:S-STRUCT) RunOrderingResolution stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
 export interface RunOrderingResolution {
   policy: EditScopeOrderingPolicy | null;
   /** Why the policy is unknown (`ordering_unresolved: ...`), else null. */
@@ -763,6 +782,7 @@ export function runOrderingPolicy(store: StateStore, runId: string): RunOrdering
   }
 }
 
+// TODO(port:S-STRUCT) IntegrationScopeCheck stays a TypeScript type: it uses the imported type EditScopeResult.
 interface IntegrationScopeCheck {
   result: EditScopeResult;
   headRev: string | null;
@@ -780,6 +800,7 @@ function failedScopeResult(mode: EditScopeOrderingPolicy["mode"], error: string,
   return { mode, report: null, error, durationMs: Date.now() - started };
 }
 
+// TODO(port:A-FN): buildIntegrationOverlay: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Post-apply texts of the patch's changed files over the current HEAD,
  * mirrored by repo-relative path under `<dir>/overlay` (the layout
@@ -798,6 +819,7 @@ async function buildIntegrationOverlay(params: {
   const overlayDir = resolve(params.dir, "overlay");
   await mkdir(overlayDir, { recursive: true });
   const env = { GIT_INDEX_FILE: resolve(params.dir, "index") };
+  // TODO(port:A-CALLBACK): run: it sits inside a ported function, and a runner must not run inside an Effect
   const run = async (command: string[], label: string) => {
     const result = await params.commandRunner(params.repoRoot, command, { env });
     if (result.exitCode !== 0) throw new Error(`${label} exited ${result.exitCode}: ${outputTail(result.stderr || result.stdout, 600)}`);
@@ -827,6 +849,7 @@ async function buildIntegrationOverlay(params: {
   return { headRev, overlayDir, changedPaths, deletedPaths };
 }
 
+// TODO(port:A-FN): runIntegrationScopeGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Classifies the actual patch over the current HEAD (`edit_scope.py check
  * --overlay-dir`), with the checkpoint's bound UNUSED evidence. Runs under the
@@ -862,6 +885,7 @@ async function runIntegrationScopeGate(params: {
   // (the patch's post-apply texts over HEAD), whatever HEAD moved by.
   const deleted = new Set(overlay.deletedPaths);
   const patched = new Set(overlay.changedPaths);
+  // TODO(port:A-CALLBACK): readText: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const readText = async (path: string): Promise<string | null> => {
     if (deleted.has(path)) return null;
     if (patched.has(path)) {
@@ -950,6 +974,7 @@ function integrationScopeRecord(check: IntegrationScopeCheck): Record<string, un
   };
 }
 
+// TODO(port:A-FN): rejectOutOfScope: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Enforce: terminal `rejected` / `rejected_out_of_scope`, atomically with the
  * checkpoint deselection, before anything touches the index or working tree.
@@ -1047,6 +1072,7 @@ function alreadyRejectedResult(record: WorkerOutputIntegrationRecord): WorkerOut
   };
 }
 
+// TODO(port:A-FN): applyClaimedWorkerOutput: it returns `handleApplyConflict({ artifacts, command: ["c...`, which may be a Promise
 async function applyClaimedWorkerOutput(params: {
   commandRunner: CommandRunner;
   dryRun: boolean;
@@ -1275,6 +1301,7 @@ async function applyClaimedWorkerOutput(params: {
   return result;
 }
 
+// TODO(port:A-FN): processWorkerOutputIntegrationQueue: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function processWorkerOutputIntegrationQueue(params: {
   commandRunner?: CommandRunner;
   dryRun: boolean;

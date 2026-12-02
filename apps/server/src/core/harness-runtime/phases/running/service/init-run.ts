@@ -12,6 +12,7 @@ import { gameOrdering } from "@server/core/tools/ordering.js";
 import { boardReadinessOptions } from "../scheduler/readiness.js";
 import { readinessForAdmission } from "../scheduler/tick.js";
 
+// TODO(port:A-FN): initRun: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function initRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const store = openState(globals.stateDir);
   try {

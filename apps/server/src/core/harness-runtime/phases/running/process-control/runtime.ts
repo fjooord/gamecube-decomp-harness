@@ -19,16 +19,20 @@ import {
 import { activateRun, reconcileRunLeaseState } from "@server/core/harness-runtime/phases/running/run-control.js";
 import type { GameSummary, ResolvedGame } from "@server/core/game-registry";
 import type { RunRecord } from "@server/core/shared/types";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
-export interface CliResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const CliResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type CliResult = typeof CliResult.Type
 
+// TODO(port:S-STRUCT) ProcessControlGameContext stays a TypeScript type: it uses the imported type ResolvedGame.
 export interface ProcessControlGameContext {
   graphDbPath: string;
   game: ResolvedGame | null;
@@ -47,6 +51,7 @@ export interface ProcessControlRuntimeDeps {
   serverJobPath: string;
 }
 
+// TODO(port:S-STRUCT) RunningProcessCommandWithGame stays a TypeScript type: it uses the imported type RunningProcessCommandPlan.
 export interface RunningProcessCommandWithGame extends RunningProcessCommandPlan {
   game: ResolvedGame | null;
   run: RunRecord | null;
@@ -109,6 +114,8 @@ export function createProcessControlRuntime(deps: ProcessControlRuntimeDeps): {
   startManagedProcess: (body: JsonObject) => Promise<Response>;
   stopManaged: (body: JsonObject) => Promise<JsonObject>;
 } {
+  // TODO(port:A-CALLBACK): stopManaged: it returns `deps.processController.stop({ name, game: pat...`, which may be a Promise
+  // TODO(port:A-CALLBACK): startManagedProcess: it returns `deps.json({ error: "No run found. Initialize ...`, which may be a Promise
   return {
     async stopManaged(body): Promise<JsonObject> {
       const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });

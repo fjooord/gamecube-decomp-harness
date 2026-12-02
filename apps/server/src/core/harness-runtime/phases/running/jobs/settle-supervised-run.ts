@@ -12,6 +12,7 @@ import { recoverActiveClaims } from "./recover-claims.js";
 
 const IN_FLIGHT_WORKER_JOB_STATUSES = new Set(["claimed", "running"]);
 
+// TODO(port:A-FN): recoverOrphanedRunLoopClaims: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function recoverOrphanedRunLoopClaims(params: {
   globals: GlobalArgs;
   leaseId: string;
@@ -48,6 +49,7 @@ async function recoverOrphanedRunLoopClaims(params: {
   }
 }
 
+// TODO(port:A-FN): settleRunOnExit: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function settleRunOnExit(params: {
   globals: GlobalArgs;
   args: Map<string, string | true>;
@@ -115,6 +117,8 @@ export async function settleRunOnExit(params: {
       repoRoot: controlGame?.repoRoot ?? globals.repoRoot,
       stateDir: globals.stateDir,
     };
+    // TODO(port:A-CALLBACK): runGit: convertible: no await or throw in try, no runner in reach, no returned Promise
+    // TODO(port:A-CALLBACK): stopManaged: convertible: no await or throw in try, no runner in reach, no returned Promise
     const syncRuntime = createSyncRuntime({
       packageRoot: packageRoot(),
       mergePolicy: syncMergePolicyArg(args),

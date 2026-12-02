@@ -3,6 +3,7 @@ import { getHarnessState } from "@server/core/harness-state/state.js";
 import { isDesiredWorkerCount, MAX_DESIRED_WORKERS, openState, setRunDesiredWorkersLive } from "@server/core/harness-runtime/run-state";
 import { stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 
+// TODO(port:A-FN): setDesiredWorkers: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * `set-desired-workers --game <id> [--run <id>] --workers <n>`: the live worker-count
  * control as its own process. The run defaults to the game's current Run; a live

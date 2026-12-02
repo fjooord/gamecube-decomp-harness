@@ -27,6 +27,7 @@ import {
   type ReadinessIndex,
   type ReadinessSummaryCounts,
 } from "../board/readiness.js";
+import { Schema } from "effect"
 
 export type { BoardReadinessOptions, ReadinessIdentity, ReadinessIndex } from "../board/readiness.js";
 
@@ -42,16 +43,10 @@ export type { BoardReadinessOptions, ReadinessIdentity, ReadinessIndex } from ".
 export const READINESS_TOOLPACK_PATH = "_impl/gamecube/tools/readiness.py";
 export const READINESS_TIMEOUT_MS = 120_000;
 
-export type ReadinessFailureKind =
-  | "missing_objects"
-  | "missing_map"
-  | "bad_rev"
-  | "timeout"
-  | "malformed"
-  | "identity_mismatch"
-  | "tool_failed"
-  | "no_revision";
+export const ReadinessFailureKind = Schema.Literals(["missing_objects", "missing_map", "bad_rev", "timeout", "malformed", "identity_mismatch", "tool_failed", "no_revision"])
+export type ReadinessFailureKind = typeof ReadinessFailureKind.Type
 
+// TODO(port:S-ALIAS) ReadinessLoad stays a TypeScript type: it uses the imported type ReadinessIndex.
 export type ReadinessLoad =
   | { ok: true; index: ReadinessIndex; cached?: boolean }
   | { ok: false; error: string; kind: ReadinessFailureKind };
@@ -60,6 +55,7 @@ export type ReadinessRunner = (args: string[], options: { timeoutMs: number }) =
 
 /** Runs `readiness.py` with python3 on the host checkout. */
 export function hostReadinessRunner(scriptPath: string = defaultReadinessScript(), cwd?: string): ReadinessRunner {
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (args, options) => {
     try {
       return await runCommand(cwd ?? process.cwd(), ["python3", scriptPath, ...args], { timeoutMs: options.timeoutMs });
@@ -141,9 +137,14 @@ export function readinessPolicyHash(policy: unknown): string {
   return createHash("sha256").update(pythonCanonicalJson(policy ?? {})).digest("hex").slice(0, 16);
 }
 
+// TODO(port:S-ALIAS) IdentityProbe stays a TypeScript type: it uses the imported type ReadinessIdentity.
 type IdentityProbe = { ok: true; identity: ReadinessIdentity } | { ok: false; kind: ReadinessFailureKind; error: string };
 
-interface ObjdiffUnit { name: string; target_path: string }
+const ObjdiffUnit = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  target_path: Schema.mutableKey(Schema.String)
+})
+type ObjdiffUnit = typeof ObjdiffUnit.Type
 
 function objdiffUnits(repo: string): ObjdiffUnit[] | null {
   try {
@@ -289,6 +290,7 @@ function toolFailure(result: CommandResult): ReadinessLoad {
   return failure("tool_failed", `exit ${result.exitCode}: ${(result.stderr || result.stdout).trim().slice(0, 500) || "no output"}`);
 }
 
+// TODO(port:A-FN): withTimeout: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function withTimeout(promise: Promise<CommandResult>, timeoutMs: number): Promise<CommandResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<CommandResult>((resolveTimeout) => {
@@ -301,6 +303,7 @@ async function withTimeout(promise: Promise<CommandResult>, timeoutMs: number): 
   }
 }
 
+// TODO(port:S-STRUCT) LoadReadinessParams stays a TypeScript type: it uses the generic type `Pick<GlobalArgs, "repoRoot" | "stateDir" | "game">`.
 export interface LoadReadinessParams {
   globals: Pick<GlobalArgs, "repoRoot" | "stateDir" | "game">;
   /** The epoch-start revision. */
@@ -311,6 +314,7 @@ export interface LoadReadinessParams {
   ordering?: GameOrderingConfig | null;
 }
 
+// TODO(port:A-FN): loadReadinessForEpoch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Loads the readiness index for one revision. Never throws: missing objects
  * or map, bad revision, timeout, malformed output and a response for another
@@ -335,6 +339,7 @@ export async function loadReadinessForEpoch(params: LoadReadinessParams): Promis
   const failed = failureCache.get(key);
   if (failed && Date.now() - failed.at < READINESS_FAILURE_TTL_MS) return failed.load;
 
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   const load = (async (): Promise<ReadinessLoad> => {
     const timeoutMs = params.timeoutMs ?? READINESS_TIMEOUT_MS;
     const runner = params.runner ?? hostReadinessRunner(defaultReadinessScript(), expected.repo);
@@ -375,6 +380,7 @@ export async function loadReadinessForEpoch(params: LoadReadinessParams): Promis
   }
 }
 
+// TODO(port:S-STRUCT) EpochReadiness stays a TypeScript type: it uses ReadinessLoad, which stays a TypeScript type.
 /** One epoch's readiness: the game's ordering mode plus the load at the epoch-start revision. */
 export interface EpochReadiness {
   mode: "shadow" | "enforce";
@@ -393,6 +399,7 @@ export interface PrepareEpochReadinessParams extends Omit<LoadReadinessParams, "
   currentRev?: () => string | null | undefined;
 }
 
+// TODO(port:A-FN): prepareEpochReadiness: it uses `loadReadinessForEpoch` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /**
  * Readiness for the next admission, or undefined when the game has no active
  * ordering (Melee, `off`): those games keep their admission unchanged.
@@ -429,6 +436,7 @@ export function readinessRevision(repoRoot: string): string | null {
   return result.exitCode === 0 ? result.stdout.toString().trim() || null : null;
 }
 
+// TODO(port:S-STRUCT) ReadinessTargetRow stays a TypeScript type: it uses `BlockedCandidate["reason"]`, which has no exact Schema.
 /** A not-ready target as the readiness artifact and dashboard carry it. */
 export interface ReadinessTargetRow {
   key: string;

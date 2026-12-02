@@ -1,19 +1,23 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { Schema } from "effect"
 
-export interface BuildFixerResult {
-  exitCode: number | null;
-  timedOut: boolean;
-  output: string;
-}
+export const BuildFixerResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  timedOut: Schema.mutableKey(Schema.Boolean),
+  output: Schema.mutableKey(Schema.String)
+})
+export type BuildFixerResult = typeof BuildFixerResult.Type
 
 export const BUILD_FIXER_TIMEOUT_MS = 5 * 60_000;
 
-export interface CapturedBuildFixerPatch {
-  patchSize: number;
-  hunkCount: number;
-}
+export const CapturedBuildFixerPatch = Schema.Struct({
+  patchSize: Schema.mutableKey(Schema.Number),
+  hunkCount: Schema.mutableKey(Schema.Number)
+})
+export type CapturedBuildFixerPatch = typeof CapturedBuildFixerPatch.Type
 
+// TODO(port:A-FN): captureBuildFixerPatch: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Captures Git's patch bytes without passing them through a text-normalizing command helper. */
 export async function captureBuildFixerPatch(input: {
   worktreeDir: string;
@@ -59,6 +63,7 @@ export async function captureBuildFixerPatch(input: {
   return { patchSize: patch.byteLength, hunkCount };
 }
 
+// TODO(port:A-FN): runCodexBuildFixer: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Runs one bounded Codex edit attempt in the supplied worktree. */
 export async function runCodexBuildFixer(input: {
   worktreeDir: string;

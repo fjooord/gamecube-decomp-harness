@@ -36,20 +36,23 @@ import {
   type PolicyMergeFileLog,
   type PolicyMergeReports,
 } from "./policy-merge.js";
+import { Schema } from "effect"
 
 export const BOUNDARY_OVERRIDE_VERDICT = "overridden_by_upstream_requeued" as const;
 const BUILD_FIXER_PATHSPEC = [".", ":(exclude)build", ":(exclude,glob)**/build/**"];
 
-export interface BoundaryTargetState {
-  epochTargetId?: string;
-  targetKey: string;
-  sourcePath: string;
-  unit?: string | null;
-  symbol?: string | null;
-  priorKind: "match" | "improvement" | null;
-  priorScore: number | null;
-}
+export const BoundaryTargetState = Schema.Struct({
+  epochTargetId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  targetKey: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  symbol: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  priorKind: Schema.mutableKey(Schema.NullOr(Schema.Literals(["match", "improvement"]))),
+  priorScore: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type BoundaryTargetState = typeof BoundaryTargetState.Type
 
+// TODO(port:S-STRUCT) BoundaryDisplacement stays a TypeScript type: it uses `typeof BOUNDARY_OVERRIDE_VERDICT`, which has no exact Schema.
 export interface BoundaryDisplacement {
   priorHeadSha?: string;
   resultingHeadSha?: string;
@@ -67,6 +70,7 @@ export interface BoundaryDisplacement {
   reason?: string;
 }
 
+// TODO(port:S-STRUCT) BoundarySyncPlan stays a TypeScript type: it uses BoundaryDisplacement, which stays a TypeScript type.
 export interface BoundarySyncPlan {
   schemaVersion: 1;
   dryRun: boolean;
@@ -85,11 +89,12 @@ export interface BoundarySyncPlan {
   upstreamDrift?: UpstreamDrift;
 }
 
-export interface BoundaryGitResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
+export const BoundaryGitResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type BoundaryGitResult = typeof BoundaryGitResult.Type
 
 export type BoundaryGitRunner = (repoRoot: string, args: string[]) => Promise<BoundaryGitResult>;
 
@@ -163,6 +168,7 @@ export interface BoundarySyncInput {
   onUpstreamDrift?: (drift: UpstreamDrift) => Promise<void> | void;
 }
 
+// TODO(port:S-STRUCT) BoundarySymbolCheckEventDetail stays a TypeScript type: it uses the imported type SymbolCheckResult.
 export interface BoundarySymbolCheckEventDetail {
   files: string[];
   baselineRevision: string;
@@ -170,13 +176,15 @@ export interface BoundarySymbolCheckEventDetail {
   reasons?: string[];
 }
 
-export interface BoundaryFormatEventDetail {
-  files: string[];
-  version?: string | null;
-  changedFiles?: string[];
-  commitSha?: string;
-}
+export const BoundaryFormatEventDetail = Schema.Struct({
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  version: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  changedFiles: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  commitSha: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type BoundaryFormatEventDetail = typeof BoundaryFormatEventDetail.Type
 
+// TODO(port:S-ALIAS) BoundaryPolicyFileLog stays a TypeScript type: it uses the imported type PolicyMergeFileLog.
 export type BoundaryPolicyFileLog = PolicyMergeFileLog;
 
 function boundaryBuildFixerPrompt(failure: unknown, anchorBefore: string, anchorAfter: string): string {
@@ -192,6 +200,7 @@ function boundaryBuildFixerPrompt(failure: unknown, anchorBefore: string, anchor
   ].join("\n\n");
 }
 
+// TODO(port:A-FN): boundaryBuildFixerFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function boundaryBuildFixerFiles(runGit: BoundaryGitRunner, repoRoot: string): Promise<string[]> {
   const untracked = await checkedGit(runGit, repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer untracked file capture");
   const untrackedFiles = untracked.split("\0").filter(Boolean).sort();
@@ -204,12 +213,14 @@ async function boundaryBuildFixerFiles(runGit: BoundaryGitRunner, repoRoot: stri
   return files;
 }
 
+// TODO(port:A-FN): commitBoundaryBuildFixerDiff: it returns `checkedGit(runGit, repoRoot, ["rev-parse", "H...`, which may be a Promise
 async function commitBoundaryBuildFixerDiff(runGit: BoundaryGitRunner, repoRoot: string, files: string[]): Promise<string> {
   await checkedGit(runGit, repoRoot, ["add", "--", ...files], "build-fixer staging");
   await checkedGit(runGit, repoRoot, ["commit", "--no-verify", "-m", `boundary sync build-fixer: ${files.join(", ")}`, "--", ...files], "build-fixer commit");
   return checkedGit(runGit, repoRoot, ["rev-parse", "HEAD"], "build-fixer HEAD resolution");
 }
 
+// TODO(port:A-FN): discardBoundaryBuildFixerDiff: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function discardBoundaryBuildFixerDiff(runGit: BoundaryGitRunner, repoRoot: string): Promise<void> {
   await checkedGit(runGit, repoRoot, ["reset", "--hard", "HEAD"], "build-fixer tracked cleanup");
   const untracked = await checkedGit(runGit, repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer untracked cleanup scan");
@@ -219,15 +230,18 @@ async function discardBoundaryBuildFixerDiff(runGit: BoundaryGitRunner, repoRoot
   }
 }
 
+// TODO(port:A-FN): prepareBoundaryBuildFixerDiff: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function prepareBoundaryBuildFixerDiff(runGit: BoundaryGitRunner, repoRoot: string): Promise<void> {
   const status = await checkedGit(runGit, repoRoot, ["status", "--porcelain", "--untracked-files=all", "--", ...BUILD_FIXER_PATHSPEC], "build-fixer baseline check");
   if (status.trim()) throw new Error(`boundary sync build-fixer requires a clean worktree before editing: ${status}`);
 }
 
+// TODO(port:A-FN): defaultFormatApply: it returns `executeBuildTask<ClangFormatApplyResult>(inpu...`, which may be a Promise
 async function defaultFormatApply(input: { repoRoot: string; files: string[] }): Promise<ClangFormatApplyResult> {
   return executeBuildTask<ClangFormatApplyResult>(input.repoRoot, { kind: "format-apply", input: { paths: input.files } });
 }
 
+// TODO(port:A-FN): formatBoundaryHead: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Formats every source changed since the accepted upstream anchor with the
  * sandbox's pinned clang-format and commits the result, so the head the
@@ -271,10 +285,12 @@ async function formatBoundaryHead(input: BoundarySyncInput, runGit: BoundaryGitR
   return headSha;
 }
 
+// TODO(port:A-FN): defaultSymbolCheck: it returns `executeBuildTask<SymbolCheckResult>(input.rep...`, which may be a Promise
 async function defaultSymbolCheck(input: { repoRoot: string; files: string[]; baselineRevision: string }, config: GameSymbolCheckConfig, version: string): Promise<SymbolCheckResult> {
   return executeBuildTask<SymbolCheckResult>(input.repoRoot, { kind: "symbol-check", input: { paths: input.files, baselineRevision: input.baselineRevision, script: config.script, map: config.map, version } });
 }
 
+// TODO(port:A-FN): checkBoundarySymbols: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Upstream CI rejects a changed C++ unit whose map-symbol errors are not
  * already present at the merge base, so the boundary refuses to accept a head
@@ -301,6 +317,7 @@ async function checkBoundarySymbols(input: BoundarySyncInput, runGit: BoundaryGi
   }
 }
 
+// TODO(port:S-STRUCT) BoundarySyncResult stays a TypeScript type: it uses BoundarySyncPlan, which stays a TypeScript type.
 export interface BoundarySyncResult {
   plan: BoundarySyncPlan;
   /** Whether this invocation changed source HEAD; evidence can complete with false. */
@@ -313,6 +330,7 @@ export interface BoundarySyncResult {
   decisionRecordPath?: string | null;
 }
 
+// TODO(port:A-FN): defaultGit: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function defaultGit(repoRoot: string, args: string[]): Promise<BoundaryGitResult> {
   const proc = Bun.spawn(["git", "-C", repoRoot, ...args], { stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([
@@ -327,6 +345,7 @@ function output(result: BoundaryGitResult): string {
   return (result.stderr || result.stdout || "no output").trim();
 }
 
+// TODO(port:A-FN): checkedGit: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkedGit(runGit: BoundaryGitRunner, repoRoot: string, args: string[], operation: string): Promise<string> {
   const result = await runGit(repoRoot, args);
   if (result.exitCode !== 0) throw new Error(`boundary sync ${operation} failed: ${output(result)}`);
@@ -337,6 +356,7 @@ function lines(value: string): string[] {
   return [...new Set(value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))].sort();
 }
 
+// TODO(port:A-FN): readJsonFile: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function readJsonFile(path: string): Promise<unknown> {
   return JSON.parse(await readFile(path, "utf8"));
 }
@@ -347,6 +367,7 @@ function reportVersion(reportRelPath: string): string {
   return reportIndex > 0 ? parts[reportIndex - 1]! : parts[1] || "GALE01";
 }
 
+// TODO(port:A-FN): preparePolicyReports: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function preparePolicyReports(input: BoundarySyncInput, upstreamHeadSha: string): Promise<PolicyMergeReports> {
   const reportRelPath = input.reportRelPath ?? "build/GALE01/report.json";
   await input.prepareMergeReport?.();
@@ -463,6 +484,7 @@ export function withCertifiedDisplacements(
   return [...byKey.values()].sort((left, right) => left.targetKey.localeCompare(right.targetKey));
 }
 
+// TODO(port:A-FN): readMergedReport: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function readMergedReport(input: BoundarySyncInput): Promise<unknown> {
   if (!input.reportRelPath) return undefined;
   try {
@@ -484,6 +506,7 @@ function decisionRecordPaths(input: BoundarySyncInput, plan: BoundarySyncPlan): 
   return { dir, tsv: resolve(dir, "function-decisions.tsv"), json: resolve(dir, "function-decisions.json") };
 }
 
+// TODO(port:A-FN): readDecisionRecord: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The decisions of the record written at the merge, or null when none was. */
 async function readDecisionRecord(input: BoundarySyncInput, plan: BoundarySyncPlan): Promise<CertifiedFunctionDecision[] | null> {
   const paths = decisionRecordPaths(input, plan);
@@ -497,6 +520,7 @@ async function readDecisionRecord(input: BoundarySyncInput, plan: BoundarySyncPl
   }
 }
 
+// TODO(port:A-FN): writeDecisionRecord: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeDecisionRecord(
   input: BoundarySyncInput,
   plan: BoundarySyncPlan,
@@ -557,6 +581,7 @@ function sourcePathForIntegration(targetKey: string, changedFiles: string[], enr
   throw new Error(`Boundary recovery cannot resolve source for ${targetKey}; changed files: ${normalized.join(", ")}`);
 }
 
+// TODO(port:A-FN): discoverBranchTargets: it uses `runGit` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function discoverBranchTargets(input: {
   runGit: BoundaryGitRunner;
   repoRoot: string;
@@ -622,6 +647,7 @@ export function detectBoundaryDisplacements(input: {
     .sort((left, right) => left.targetKey.localeCompare(right.targetKey));
 }
 
+// TODO(port:A-FN): planBoundarySync: it uses `checkedGit` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /**
  * Fetches the remote and computes the complete reconciliation plan. It does
  * not change the checked-out branch, state store, ledger, reports, or anchor.
@@ -637,6 +663,7 @@ export async function planBoundarySync(input: Omit<BoundarySyncInput, "hooks">):
     checkedGit(runGit, input.repoRoot, ["rev-parse", upstreamRef], "upstream HEAD resolution"),
   ]);
   const drifted = input.anchorSha !== upstreamHeadSha;
+  // TODO(port:A-CALLBACK): runGit: it returns `runGit(root, args)`, which may be a Promise
   const upstreamDrift = await computeUpstreamDrift({
     repoRoot: input.repoRoot, upstreamRef, acceptedUpstream: input.anchorSha, upstreamHead: upstreamHeadSha,
     runGit: async (root, args) => runGit(root, args),
@@ -688,6 +715,7 @@ export async function planBoundarySync(input: Omit<BoundarySyncInput, "hooks">):
   };
 }
 
+// TODO(port:A-FN): runBoundarySync: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runBoundarySync(input: BoundarySyncInput): Promise<BoundarySyncResult> {
   const runGit = input.runGit ?? defaultGit;
   // Keep the pre-merge report across process exits and post-merge failures. A

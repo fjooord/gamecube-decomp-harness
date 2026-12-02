@@ -13,9 +13,12 @@ import {
   recoverRun,
   RunControlConfirmationRequiredError,
 } from "./run-control.js";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
+// TODO(port:S-STRUCT) RunControlGameContext stays a TypeScript type: it uses the imported type ResolvedGame.
 export interface RunControlGameContext {
   graphDbPath: string;
   game: ResolvedGame | null;
@@ -93,6 +96,8 @@ export function createRunControlRuntime(deps: RunControlRuntimeDeps): {
   hardStop: (body: JsonObject) => Promise<JsonObject>;
   recover: (body: JsonObject) => Promise<JsonObject>;
 } {
+  // TODO(port:A-CALLBACK): hardStop: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+  // TODO(port:A-CALLBACK): recover: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return {
     forceReleaseLease(body): JsonObject {
       requireConfirmed(body, "run.force_release_lease");

@@ -29,7 +29,9 @@ import {
 } from "@server/core/harness-runtime/run-state";
 import { activateAcquiredSync } from "@server/core/harness-runtime/phases/sync/activation.js";
 import type { RunBlocker, RunRecord } from "@server/core/shared/types";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) ConfirmedRunControlInput stays a TypeScript type: it uses the imported type StateStore.
 interface ConfirmedRunControlInput {
   commandId?: string;
   confirmed: boolean;
@@ -39,6 +41,7 @@ interface ConfirmedRunControlInput {
   store: StateStore;
 }
 
+// TODO(port:S-STRUCT) SettlingRunControlInput stays a TypeScript type: it uses ConfirmedRunControlInput, which stays a TypeScript type.
 interface SettlingRunControlInput extends ConfirmedRunControlInput {
   globals: GlobalArgs;
   processIntegrations?: boolean;
@@ -50,46 +53,58 @@ export interface RecoverRunInput extends SettlingRunControlInput {
   now?: Date | number | string;
 }
 
-export type ProcessLiveness = "live" | "not_live" | "unknown";
-export type RunDispatchLeaseStaleness = "stale" | "not_stale" | "process_liveness_unknown";
+export const ProcessLiveness = Schema.Literals(["live", "not_live", "unknown"])
+export type ProcessLiveness = typeof ProcessLiveness.Type
+export const RunDispatchLeaseStaleness = Schema.Literals(["stale", "not_stale", "process_liveness_unknown"])
+export type RunDispatchLeaseStaleness = typeof RunDispatchLeaseStaleness.Type
 export const FORCE_RELEASE_HEARTBEAT_FRESH_MS = 10_000;
 
+// TODO(port:S-ALIAS) HardStopRunInput stays a TypeScript type: it uses SettlingRunControlInput, which stays a TypeScript type.
 export type HardStopRunInput = SettlingRunControlInput;
+// TODO(port:S-ALIAS) CancelRunInput stays a TypeScript type: it uses ConfirmedRunControlInput, which stays a TypeScript type.
 export type CancelRunInput = ConfirmedRunControlInput;
 
+// TODO(port:S-STRUCT) RunActionInput stays a TypeScript type: it extends the generic type `Omit<ConfirmedRunControlInput, "confirmed">`.
 export interface RunActionInput extends Omit<ConfirmedRunControlInput, "confirmed"> {
   actor?: "guardian" | "operator" | "runner";
 }
 
+// TODO(port:S-STRUCT) SettleStoppedRunInput stays a TypeScript type: it uses RunActionInput, which stays a TypeScript type.
 export interface SettleStoppedRunInput extends RunActionInput {
   leaseId?: string;
 }
 
+// TODO(port:S-STRUCT) ActivateRunInput stays a TypeScript type: it uses RunActionInput, which stays a TypeScript type.
 export interface ActivateRunInput extends RunActionInput {
   gameId?: string;
 }
 
+// TODO(port:S-STRUCT) SettledRunControlResult stays a TypeScript type: it uses the imported type RunRecord.
 export interface SettledRunControlResult {
   cancelledClaimIds: string[];
   cancelledOperationIds: [];
   run: RunRecord;
 }
 
+// TODO(port:S-STRUCT) RecoverRunResult stays a TypeScript type: it uses SettledRunControlResult, which stays a TypeScript type.
 export interface RecoverRunResult extends SettledRunControlResult {
   dispatchLeaseRecovered: boolean;
   recoveryReason: string;
 }
 
+// TODO(port:S-STRUCT) HardStopRunResult stays a TypeScript type: it uses SettledRunControlResult, which stays a TypeScript type.
 export interface HardStopRunResult extends SettledRunControlResult {
   dispatchLeaseRecovered: boolean;
 }
 
+// TODO(port:S-STRUCT) StoppedRunSettlementResult stays a TypeScript type: it uses the imported type RunRecord.
 export interface StoppedRunSettlementResult {
   leaseId: string | null;
   run: RunRecord;
   settled: boolean;
 }
 
+// TODO(port:S-STRUCT) RunLeaseReconciliation stays a TypeScript type: it uses the imported type RunRecord.
 export interface RunLeaseReconciliation {
   action: "released_unexpected_lease" | "paused_lease_free_run";
   message: string;
@@ -484,6 +499,7 @@ export function isStaleRunDispatchLease(input: {
   return runDispatchLeaseStaleness(input) === "stale";
 }
 
+// TODO(port:A-FN): prepareSettlingRunClaims: it returns `prepareRunClaimRecovery({ action, commandId: ...`, which may be a Promise
 async function prepareSettlingRunClaims(
   input: SettlingRunControlInput,
   run: RunRecord,
@@ -530,6 +546,7 @@ function recoverHeldLease(
   return dispatchReleaseEventId(input.store, recovered.state.caused_by_event_id);
 }
 
+// TODO(port:A-FN): recoverRun: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Reconciles durable boundaries, settles orphaned claims, breaks a stale run
  * lease when present, then records the recovery point as the final operation.
@@ -702,6 +719,7 @@ export async function recoverRun(input: RecoverRunInput): Promise<RecoverRunResu
   };
 }
 
+// TODO(port:A-FN): hardStopRun: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Force-settles in-flight claims and returns an active run to paused. */
 export async function hardStopRun(input: HardStopRunInput): Promise<HardStopRunResult> {
   requireConfirmation(input.confirmed, "run.hard_stop");

@@ -17,6 +17,7 @@ import {
   type OrderingMode,
   type PrScopeSummary,
 } from "@server/core/validation/edit-scope/edit-scope.js";
+import { Schema } from "effect"
 
 export const HARNESS_DRAFT_PR_ARTIFACT_TYPE = "harness_draft_pr";
 export const HARNESS_DRAFT_PR_ARTIFACT_KEY = "current";
@@ -27,14 +28,16 @@ Please use this to improve upon other matches and whatnot for your work.
 
 **Note for users and AI agents:** Please mention this PR when pulling from it so there is a canonical record and maintainers know that any work came from this PR and are careful so slop code does not get merged in.`;
 
-export interface HarnessDraftPrCommandResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const HarnessDraftPrCommandResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type HarnessDraftPrCommandResult = typeof HarnessDraftPrCommandResult.Type
 
 export type HarnessDraftPrCommandRunner = (cwd: string, command: string[]) => Promise<HarnessDraftPrCommandResult>;
 
+// TODO(port:S-STRUCT) HarnessDraftPrPublishInput stays a TypeScript type: it uses the imported type EditScopeOrderingPolicy.
 export interface HarnessDraftPrPublishInput {
   baseRef?: string | null;
   body?: string;
@@ -72,12 +75,14 @@ export interface HarnessDraftPrPublishInput {
   unusedChecksStale?: string[] | null;
 }
 
+// TODO(port:S-STRUCT) HarnessDraftPrPublishDeps stays a TypeScript type: it uses HarnessDraftPrCommandRunner, which stays a TypeScript type.
 export interface HarnessDraftPrPublishDeps {
   runCommand?: HarnessDraftPrCommandRunner;
   /** Runs `edit_scope.py pr`; defaults to the host toolpack copy. */
   editScopeRunner?: EditScopeRunner;
 }
 
+// TODO(port:S-STRUCT) HarnessDraftPrScopeCheck stays a TypeScript type: it uses the imported type PrScopeSummary.
 /** The PR scope check bound to the exact SHA it covered (and that was, or would have been, pushed). */
 export interface HarnessDraftPrScopeCheck extends PrScopeSummary {
   mode: OrderingMode;
@@ -88,6 +93,7 @@ export interface HarnessDraftPrScopeCheck extends PrScopeSummary {
   durationMs: number;
 }
 
+// TODO(port:S-STRUCT) HarnessDraftPrPublishResult stays a TypeScript type: it uses HarnessDraftPrScopeCheck, which stays a TypeScript type.
 export interface HarnessDraftPrPublishResult {
   baseBranch: string;
   baseRef: string;
@@ -123,12 +129,13 @@ export interface HarnessDraftPrPublishResult {
   url?: string | null;
 }
 
-interface GithubPull {
-  draft: boolean | null;
-  number: number | null;
-  state: string;
-  url: string | null;
-}
+const GithubPull = Schema.Struct({
+  draft: Schema.mutableKey(Schema.NullOr(Schema.Boolean)),
+  number: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  state: Schema.mutableKey(Schema.String),
+  url: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type GithubPull = typeof GithubPull.Type
 
 function outputTail(text: string, maxLength = 1500): string {
   if (text.length <= maxLength) return text;
@@ -205,12 +212,14 @@ function steeringHoldsBodySection(holds: readonly SteeringPrHold[]): string {
   ].join("\n");
 }
 
+// TODO(port:A-FN): defaultRunCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function defaultRunCommand(cwd: string, command: string[]): Promise<HarnessDraftPrCommandResult> {
   const proc = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { exitCode, stdout, stderr };
 }
 
+// TODO(port:A-FN): runChecked: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runChecked(
   runCommand: HarnessDraftPrCommandRunner,
   cwd: string,
@@ -224,6 +233,7 @@ async function runChecked(
   return result;
 }
 
+// TODO(port:A-FN): findOpenPullRequest: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function findOpenPullRequest(
   runCommand: HarnessDraftPrCommandRunner,
   repoRoot: string,
@@ -246,6 +256,7 @@ async function findOpenPullRequest(
   };
 }
 
+// TODO(port:A-FN): writeDefaultPrBody: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeDefaultPrBody(stateDir: string, runId: string, body: string): Promise<string> {
   const dir = resolve(stateDir, "harness_draft_pr", runId);
   await mkdir(dir, { recursive: true });
@@ -267,6 +278,7 @@ function recordPublication(input: HarnessDraftPrPublishInput, result: HarnessDra
   return result;
 }
 
+// TODO(port:A-FN): publishHarnessDraftPrInner: it uses `runCommand` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function publishHarnessDraftPrInner(
   input: HarnessDraftPrPublishInput,
   deps: HarnessDraftPrPublishDeps & { runCommand: HarnessDraftPrCommandRunner },
@@ -378,6 +390,7 @@ async function publishHarnessDraftPrInner(
     "push cycle branch",
   );
   let pull = await findOpenPullRequest(runCommand, input.repoRoot, repoSlug, forkOwner, branch);
+  // TODO(port:A-CALLBACK): branchSteeringHolds callback: it uses `runCommand` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   const holds = await branchSteeringHolds(
     input.store,
     { gameId: input.gameId, steeringGate: input.steeringGate !== undefined ? input.steeringGate : gameSteeringGate({ gameId: input.gameId }) },
@@ -434,6 +447,7 @@ async function publishHarnessDraftPrInner(
   });
 }
 
+// TODO(port:A-FN): publishHarnessDraftPr: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function publishHarnessDraftPr(
   input: HarnessDraftPrPublishInput,
   deps: HarnessDraftPrPublishDeps = {},

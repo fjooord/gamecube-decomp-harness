@@ -4,6 +4,7 @@ import { getRun, openState } from "@server/core/harness-runtime/run-state";
 import { stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { ensureSchedulerEpochFromBoard, readinessForAdmission, schedulerEpochConfigFromArgs } from "../scheduler/tick.js";
 
+// TODO(port:A-FN): prepareEpoch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Seed the accepted report's queue while leaving execution paused. Never dispatch workers. */
 export async function prepareEpoch(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   if (!globals.game) throw new Error("prepare-epoch requires --game <id>");

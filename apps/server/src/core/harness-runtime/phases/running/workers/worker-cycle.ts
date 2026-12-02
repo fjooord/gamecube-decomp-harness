@@ -180,7 +180,9 @@ import {
   createSandboxFileToolDefinitions,
   sandboxBashOperations,
 } from "@server/infrastructure/agent-runtime/sandbox-agent-tools.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) WorkerCycleResult stays a TypeScript type: it uses `SandboxSleepStats & { enabled: boolean; debounceMs: number }`, which has no exact Schema.
 export interface WorkerCycleResult {
   runId: string;
   claimId: string;
@@ -210,6 +212,7 @@ export interface WorkerCycleResult {
   };
 }
 
+// TODO(port:S-STRUCT) WorkerAttemptEvaluation stays a TypeScript type: it uses the imported type PiRunResult.
 interface WorkerAttemptEvaluation {
   result: PiRunResult;
   agentNote: Record<string, unknown> | null;
@@ -223,12 +226,14 @@ interface WorkerAttemptEvaluation {
   repairFeedbackPath?: string;
 }
 
-interface WorkerErrorClassification {
-  kind: string;
-  summary: string;
-  reasons: string[];
-}
+const WorkerErrorClassification = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type WorkerErrorClassification = typeof WorkerErrorClassification.Type
 
+// TODO(port:S-STRUCT) PostReturnCheckValidation stays a TypeScript type: it intersects `WorkerRunnerValidation`, which is not a struct of this file.
 type PostReturnCheckValidation = WorkerRunnerValidation & { status: "passed" | "failed" | "skipped" };
 
 function shellQuote(value: string): string {
@@ -400,8 +405,10 @@ export function isReworkErrorKind(kind: string): boolean {
 // records make that visible to the worker (repair reason), to QA (snapshot
 // extension), and to telemetry (checkpoint metadata) sizing a future
 // write-set-widening design.
+// TODO(port:S-ALIAS) OutOfWriteSetCategory stays a TypeScript type: it uses the generic type `Exclude<WriteSetCategory, "target-source">`.
 export type OutOfWriteSetCategory = Exclude<WriteSetCategory, "target-source">;
 
+// TODO(port:S-STRUCT) OutOfWriteSetChange stays a TypeScript type: it uses OutOfWriteSetCategory, which stays a TypeScript type.
 export interface OutOfWriteSetChange {
   path: string;
   category: OutOfWriteSetCategory;
@@ -447,6 +454,7 @@ export function outOfWriteSetRepairReason(changes: OutOfWriteSetChange[]): strin
   );
 }
 
+// TODO(port:S-STRUCT) ParsedWorkerWideningRequest stays a TypeScript type: it uses the imported type WideningRequest.
 export interface ParsedWorkerWideningRequest {
   request: WideningRequest | null;
   error?: string;
@@ -478,6 +486,7 @@ function safeRepoRelativePath(repoRoot: string, path: string): string | null {
   return relativePath && !relativePath.startsWith("..") && !isAbsolute(relativePath) ? resolved : null;
 }
 
+// TODO(port:A-FN): headerDeclaresEvidenceSymbol: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function headerDeclaresEvidenceSymbol(
   repoRoot: string,
   request: WideningRequest,
@@ -680,6 +689,7 @@ const WORKER_PI_SESSION_RETRYABLE_PATTERNS = [
   /\b50[234]\b/,
 ] as const;
 
+// TODO(port:S-STRUCT) WorkerPiContextRetryDecision stays a TypeScript type: it uses `typeof WORKER_PI_CONTEXT_RETRY_POLICY.mode`, which has no exact Schema.
 export interface WorkerPiContextRetryDecision {
   policy: typeof WORKER_PI_CONTEXT_RETRY_POLICY.mode;
   shouldRetry: boolean;
@@ -694,6 +704,7 @@ export interface WorkerPiContextRetryDecision {
   budgets: readonly WorkerPromptContextBudget[];
 }
 
+// TODO(port:S-STRUCT) WorkerPiSessionRetryDecision stays a TypeScript type: it uses `typeof WORKER_PI_SESSION_RETRY_POLICY.mode`, which has no exact Schema.
 export interface WorkerPiSessionRetryDecision {
   policy: typeof WORKER_PI_SESSION_RETRY_POLICY.mode;
   shouldRetry: boolean;
@@ -875,6 +886,7 @@ export function workerFacingRepairRequest(repairRequest: Record<string, unknown>
   return sanitizeWorkerRepairValue(repairRequest) as Record<string, unknown>;
 }
 
+// TODO(port:A-FN): buildRepairRequestInlineArtifacts: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function buildRepairRequestInlineArtifacts(params: {
   agentOutputPath: string;
   returnGatePath: string;
@@ -905,6 +917,7 @@ export async function buildRepairRequestInlineArtifacts(params: {
   return artifacts;
 }
 
+// TODO(port:S-STRUCT) WorkerContinuationDecision stays a TypeScript type: it uses `typeof WORKER_ATTEMPT_BUDGET_POLICY.mode`, which has no exact Schema.
 export interface WorkerContinuationDecision {
   policy: typeof WORKER_ATTEMPT_BUDGET_POLICY.mode;
   shouldContinue: boolean;
@@ -924,6 +937,7 @@ export interface WorkerContinuationDecision {
   latestReasons: string[];
 }
 
+// TODO(port:S-ALIAS) WorkerContinuationCheckpoint stays a TypeScript type: it uses the generic type `Pick<WorkerCheckpointRecord, "attemptIndex" | "exactMatch" | "hardGatesPassed" | "selectable" | "newScore">`.
 type WorkerContinuationCheckpoint = Pick<WorkerCheckpointRecord, "attemptIndex" | "exactMatch" | "hardGatesPassed" | "selectable" | "newScore">;
 
 function orderedContinuationCheckpoints(checkpoints: WorkerContinuationCheckpoint[], attemptIndex: number): WorkerContinuationCheckpoint[] {
@@ -1131,6 +1145,7 @@ function renderPostReturnCheckCommand(
   return template.replace(/\{([a-z_]+)\}/g, (match, key: string) => replacements[key] ?? match);
 }
 
+// TODO(port:A-FN): captureWriteSetDiff: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function captureWriteSetDiff(workspaceExec: WorkspaceExec, writeSet: string[], outputPath: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const result = await captureWorkspaceGitDiff(workspaceExec, writeSet, outputPath);
   if (result.stderr) await writeFile(`${outputPath}.stderr.txt`, result.stderr);
@@ -1140,6 +1155,7 @@ async function captureWriteSetDiff(workspaceExec: WorkspaceExec, writeSet: strin
 // Full-worktree changed-path list (tracked files, matching the `git diff`
 // patch-capture view). Compared against the write set, this is what exposes
 // edits that patch capture would silently drop.
+// TODO(port:A-FN): captureWorktreeChangedPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function captureWorktreeChangedPaths(workspaceExec: WorkspaceExec, outputPath: string): Promise<string[]> {
   const result = await workspaceExec.exec(["git", "diff", "--name-only"]);
   await writeFile(outputPath, result.stdout);
@@ -1150,6 +1166,7 @@ async function captureWorktreeChangedPaths(workspaceExec: WorkspaceExec, outputP
     .filter(Boolean);
 }
 
+// TODO(port:A-FN): runPostReturnCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runPostReturnCheck(params: {
   commandTemplate: string;
   dryRun: boolean;
@@ -1279,6 +1296,7 @@ export const MWCC_DEBUG_COMPILER_PROBE_COMMAND = [
 ] as const;
 export const MWCC_DEBUG_COMPILER_PROBE_TIMEOUT_MS = 10_000;
 
+// TODO(port:A-FN): probeMwccDebugCompilerProvisioned: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Probe the worker sandbox once for the instrumented compiler used by live MWCC-debug tools. */
 export async function probeMwccDebugCompilerProvisioned(
   sandboxHandle: SandboxHandle,
@@ -1297,6 +1315,7 @@ export async function probeMwccDebugCompilerProvisioned(
 
 export const WORKER_CANONICAL_TOOL_PATH_PROBE_TIMEOUT_MS = 10_000;
 
+// TODO(port:A-FN): probeExistingWorkerCanonicalToolPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function probeExistingWorkerCanonicalToolPaths(
   sandboxHandle: SandboxHandle,
   workerRepoRoot: string,
@@ -1329,6 +1348,7 @@ export async function probeExistingWorkerCanonicalToolPaths(
   );
 }
 
+// TODO(port:A-FN): integrateWorkerDiff: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function integrateWorkerDiff(params: {
   integrationRepoRoot: string;
   outputDir: string;
@@ -1399,6 +1419,7 @@ function mergeRunnerValidation(changeValidation: WorkerChangeValidation, postRet
   return { ...changeValidation, postReturnCheck: postReturnCheckSummary };
 }
 
+// TODO(port:S-STRUCT) WorkerAdvisoryMode stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface WorkerAdvisoryMode {
   requested: AdvisoryAdjudicationMode;
   /** What the worker runs: enforce without enforcement-qualified thresholds runs as shadow. */
@@ -1430,6 +1451,7 @@ export function resolveWorkerAdvisoryMode(
   return { requested, ...effectiveMode(requested, resolved), config: resolved };
 }
 
+// TODO(port:S-STRUCT) WorkerAdvisoryCandidateInput stays a TypeScript type: it uses WorkerAdvisoryMode, which stays a TypeScript type.
 interface WorkerAdvisoryCandidateInput {
   mode: WorkerAdvisoryMode;
   validation: WorkerChangeValidation;
@@ -1465,6 +1487,7 @@ function workerLlmReviewCandidate(input: WorkerAdvisoryCandidateInput): LlmRevie
   });
 }
 
+// TODO(port:S-STRUCT) DeferredAdvisoryOutcome stays a TypeScript type: it uses the imported type WorkerChangeValidation.
 interface DeferredAdvisoryOutcome {
   /** What the post-return check sees: passed only when adjudication accepted every advisory. */
   validation: WorkerChangeValidation;
@@ -1474,6 +1497,7 @@ interface DeferredAdvisoryOutcome {
   patchText: string | null;
 }
 
+// TODO(port:A-FN): readAdvisoryPatch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Enforce only: the attempt's QA patch when its scan flagged advisories, or null when unreadable. */
 async function readAdvisoryPatch(validation: WorkerChangeValidation): Promise<string | null> {
   const scanPath = validation.qaLint?.scanPath;
@@ -1492,6 +1516,7 @@ function abortedBy(signal: AbortSignal): Promise<null> {
   });
 }
 
+// TODO(port:A-FN): adjudicateDeferredAdvisories: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Enforce inline (plan §6.6): adjudicates an attempt's deferred advisory-only
  * QA findings within the claim deadline budget, before the post-return
@@ -1661,6 +1686,7 @@ function clampSummary(text: string, maxChars = 400): string {
   return trimmed.length <= maxChars ? trimmed : `${trimmed.slice(0, maxChars)}…`;
 }
 
+// TODO(port:S-STRUCT) WorkerTaskFileBase stays a TypeScript type: it uses the imported type ClaimToken.
 interface WorkerTaskFileBase {
   version: 1;
   run_id: string;
@@ -1682,6 +1708,7 @@ interface WorkerTaskFileBase {
   advisory_adjudication: AdvisoryAdjudicationMode;
 }
 
+// TODO(port:S-STRUCT) WorkerTaskFile stays a TypeScript type: it uses WorkerTaskFileBase, which stays a TypeScript type.
 interface WorkerTaskFile extends WorkerTaskFileBase {
   execution_class: "sandbox";
   sandbox_id: string;
@@ -1695,6 +1722,7 @@ function requiredTaskString(value: unknown, field: string): string {
   return value;
 }
 
+// TODO(port:A-FN): readWorkerTaskFile: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function readWorkerTaskFile(args: Map<string, string | true>): Promise<WorkerTaskFile> {
   const taskFile = stringArg(args, "--task-file", "").trim();
   if (!taskFile) throw new Error("worker-task requires --task-file");
@@ -1822,6 +1850,7 @@ function disabledSandboxSleepStats(): SandboxSleepStats {
   };
 }
 
+// TODO(port:A-FN): runWorkerCycleFromTask: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runWorkerCycleFromTask(
   globals: GlobalArgs,
   args: Map<string, string | true>,
@@ -1854,6 +1883,7 @@ export async function runWorkerCycleFromTask(
     const sandboxHandle: SandboxHandle = sleepController ?? rawSandboxHandle;
     let finalizeSleepPromise: Promise<SandboxSleepStats> | null = null;
     const finalizeSandboxSleep = (): Promise<SandboxSleepStats> => {
+      // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
       finalizeSleepPromise ??= (async () => {
         await sleepController?.close();
         const stats = sleepController?.stats() ?? disabledSandboxSleepStats();
@@ -1935,6 +1965,7 @@ export async function runWorkerCycleFromTask(
   }
 }
 
+// TODO(port:A-FN): executeClaimedWorker: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function executeClaimedWorker(params: {
   store: StateStore;
   globals: GlobalArgs;
@@ -2026,6 +2057,7 @@ async function executeClaimedWorker(params: {
     const editScopePolicy = ordering && orderingActive(ordering.mode) ? { ...ordering, mode: ordering.mode } : null;
     // Widening rung 3 never widens a header that defines a not-ready class (enforce);
     // shadow approves as before and records `wouldDeny` on the decision.
+    // TODO(port:A-CALLBACK): readHeader: convertible: no await or throw in try, no runner in reach, no returned Promise
     const headerReadiness = editScopePolicy
       ? {
           mode: editScopePolicy.mode,
@@ -2461,6 +2493,7 @@ async function executeClaimedWorker(params: {
             targetSourceText = null;
           }
         }
+        // TODO(port:A-CALLBACK): onProcessed: convertible: no await or throw in try, no runner in reach, no returned Promise
         const requestWriteSetWidening = createRequestWriteSetWideningHandler({
           store,
           runId,
@@ -3765,6 +3798,7 @@ function numericValue(value: unknown): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
+// TODO(port:A-FN): workerTask: it uses `runWorkerCycleFromTask` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function workerTask(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   console.log(JSON.stringify(await runWorkerCycleFromTask(globals, args), null, 2));
 }
