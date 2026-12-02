@@ -14,9 +14,12 @@ import {
 } from "@server/core/knowledge/standards-files";
 import type { GameSummary, ResolvedGame } from "@server/core/game-registry";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
+// TODO(port:S-STRUCT) StandardsFileRecord stays a TypeScript type: it mixes an index signature with named keys.
 export interface StandardsFileRecord {
   schema_version: string;
   id: string;
@@ -41,12 +44,14 @@ export interface StandardsFileRecord {
   [key: string]: unknown;
 }
 
+// TODO(port:S-STRUCT) ScopedStandardsFileRecord stays a TypeScript type: it uses StandardsFileRecord, which stays a TypeScript type.
 /** A standards record plus the root scope (game or composed global) it was read from. */
 export interface ScopedStandardsFileRecord {
   record: StandardsFileRecord;
   scope: StandardsScope;
 }
 
+// TODO(port:S-STRUCT) StandardExampleFileRecord stays a TypeScript type: it mixes an index signature with named keys.
 export interface StandardExampleFileRecord {
   schema_version: string;
   id: string;
@@ -61,24 +66,25 @@ export interface StandardExampleFileRecord {
   [key: string]: unknown;
 }
 
-export interface StandardEdit {
-  id: string;
-  title?: unknown;
-  summary?: unknown;
-  status?: unknown;
-  family?: unknown;
-  disposition?: unknown;
-  severity?: unknown;
-  qaEnforcement?: unknown;
-  workerFacing?: unknown;
-  retiredInto?: unknown;
-  qaRuleIds?: unknown;
-  examplePolicy?: unknown;
-  preferredRepairs?: unknown;
-  do?: unknown;
-  doNot?: unknown;
-  evidenceRefs?: unknown;
-}
+export const StandardEdit = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  title: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  summary: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  status: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  family: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  disposition: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  severity: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  qaEnforcement: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  workerFacing: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  retiredInto: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  qaRuleIds: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  examplePolicy: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  preferredRepairs: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  do: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  doNot: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  evidenceRefs: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+export type StandardEdit = typeof StandardEdit.Type
 
 export interface StandardsService {
   applyStandardEdit: (edit: unknown, game?: ResolvedGame | null) => JsonObject;

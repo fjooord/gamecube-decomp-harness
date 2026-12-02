@@ -2,17 +2,21 @@ import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { immediateTransaction } from "../orchestrator-state/storage/transaction.js";
 import type { Blocker } from "./types.js";
+import { Schema } from "effect"
 
-export type ReadinessStatus = "pending" | "ready" | "blocked";
+export const ReadinessStatus = Schema.Literals(["pending", "ready", "blocked"])
+export type ReadinessStatus = typeof ReadinessStatus.Type
 /** Non-blocking operator information (upstream drift, ...); never gates admission. */
-export interface HarnessNotice {
-  code: string;
-  message: string;
-  source_kind: string;
-  source_id: string;
-  observed_at: string;
-  detail?: Record<string, unknown>;
-}
+export const HarnessNotice = Schema.Struct({
+  code: Schema.mutableKey(Schema.String),
+  message: Schema.mutableKey(Schema.String),
+  source_kind: Schema.mutableKey(Schema.String),
+  source_id: Schema.mutableKey(Schema.String),
+  observed_at: Schema.mutableKey(Schema.String),
+  detail: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type HarnessNotice = typeof HarnessNotice.Type
+// TODO(port:S-STRUCT) HarnessState stays a TypeScript type: it uses the imported type Blocker.
 export interface HarnessState {
   identity: { game_id: string; harness_id: string; revision: number };
   source: { worktree: string; head: string | null; upstream_revision: string | null; configuration_revision: string };
@@ -21,23 +25,33 @@ export interface HarnessState {
   history: { run_id: string | null; epoch_id: string | null; sync_id: string | null; timeline_cursor: number; save_point_id: string | null };
   notices: HarnessNotice[];
 }
-export interface HarnessBoundary {
-  eventId: string;
-  kind: "sandbox_validated" | "initial_sync_accepted" | "epoch_completed" | "sync_completed" | "remote_application" | "epoch_prepared" | "epoch_admitted" | "pause_requested" | "resumed" | "recovered" | "failed" | "save_point" | "upstream_drift" | "operator" | "legacy";
-  outcome: string;
-  runId?: string | null;
-  epochId?: string | null;
-  syncId?: string | null;
-  source?: Record<string, unknown>;
-  evidence?: Record<string, unknown>;
-  recovery?: Record<string, unknown> | null;
-}
-export interface HarnessTimelineEntry extends HarnessBoundary {
-  identity: { game_id: string; harness_id: string; event_id: string; order: number; occurred_at: string; command_id: string };
-}
-export interface InitializeHarnessStateInput {
-  gameId: string; harnessId?: string; worktree: string; configurationRevision: string; commandId: string; now?: string;
-}
+export const HarnessBoundary = Schema.Struct({
+  eventId: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["sandbox_validated", "initial_sync_accepted", "epoch_completed", "sync_completed", "remote_application", "epoch_prepared", "epoch_admitted", "pause_requested", "resumed", "recovered", "failed", "save_point", "upstream_drift", "operator", "legacy"])),
+  outcome: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  epochId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  syncId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  source: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  evidence: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  recovery: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))))
+})
+export type HarnessBoundary = typeof HarnessBoundary.Type
+export const HarnessTimelineEntry = Schema.Struct({
+  ...HarnessBoundary.fields,
+  identity: Schema.mutableKey(Schema.Struct({ game_id: Schema.mutableKey(Schema.String), harness_id: Schema.mutableKey(Schema.String), event_id: Schema.mutableKey(Schema.String), order: Schema.mutableKey(Schema.Number), occurred_at: Schema.mutableKey(Schema.String), command_id: Schema.mutableKey(Schema.String) }))
+})
+export type HarnessTimelineEntry = typeof HarnessTimelineEntry.Type
+export const InitializeHarnessStateInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  harnessId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  worktree: Schema.mutableKey(Schema.String),
+  configurationRevision: Schema.mutableKey(Schema.String),
+  commandId: Schema.mutableKey(Schema.String),
+  now: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type InitializeHarnessStateInput = typeof InitializeHarnessStateInput.Type
+// TODO(port:S-STRUCT) TransitionHarnessStateInput stays a TypeScript type: it uses the generic type `Partial<HarnessState["source"]>`.
 export interface TransitionHarnessStateInput {
   gameId: string; expectedRevision: number; commandId: string; now?: string;
   patch: { source?: Partial<HarnessState["source"]>; execution?: Partial<HarnessState["execution"]>; readiness?: Partial<HarnessState["readiness"]>; history?: Partial<Omit<HarnessState["history"], "timeline_cursor">>; notices?: HarnessNotice[] };

@@ -4,44 +4,50 @@ import { gameRoot } from "../../paths.js";
 import type { GraphEdge, GraphFact, GraphRecords, SearchChunk } from "../types.js";
 import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, shortHash, stableJson, stringValue, truncate } from "../util.js";
 import { functionEntityId } from "./code-graph.js";
+import { Schema } from "effect"
 
 export const SIBLINGS_SOURCE_ID = "siblings";
 
 const DEFAULT_MAX_GROUP_SIZE = 12;
 const MAX_SIBLINGS_IN_PAYLOAD = 12;
 
-export interface BuildSiblingGraphRecordsOptions {
-  rulesPath?: string;
-  maxGroupSize?: number;
-}
+export const BuildSiblingGraphRecordsOptions = Schema.Struct({
+  rulesPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  maxGroupSize: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type BuildSiblingGraphRecordsOptions = typeof BuildSiblingGraphRecordsOptions.Type
 
-interface CurrentFunction {
-  entityId: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  address: string;
-  fuzzy: number;
-  status: string;
-}
+const CurrentFunction = Schema.Struct({
+  entityId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String),
+  fuzzy: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String)
+})
+type CurrentFunction = typeof CurrentFunction.Type
 
-interface SiblingFamily {
-  family: string;
-  prefix: string;
-  wikiTitles: string[];
-}
+const SiblingFamily = Schema.Struct({
+  family: Schema.mutableKey(Schema.String),
+  prefix: Schema.mutableKey(Schema.String),
+  wikiTitles: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type SiblingFamily = typeof SiblingFamily.Type
 
-interface FamilyFunction {
-  fn: CurrentFunction;
-  family: SiblingFamily;
-  stem: string;
-}
+const FamilyFunction = Schema.Struct({
+  fn: Schema.mutableKey(CurrentFunction),
+  family: Schema.mutableKey(SiblingFamily),
+  stem: Schema.mutableKey(Schema.String)
+})
+type FamilyFunction = typeof FamilyFunction.Type
 
-interface SiblingForFunction {
-  source: FamilyFunction;
-  sibling: FamilyFunction;
-  clonePair: boolean;
-}
+const SiblingForFunction = Schema.Struct({
+  source: Schema.mutableKey(FamilyFunction),
+  sibling: Schema.mutableKey(FamilyFunction),
+  clonePair: Schema.mutableKey(Schema.Boolean)
+})
+type SiblingForFunction = typeof SiblingForFunction.Type
 
 export function buildSiblingGraphRecords(
   repoRoot: string,

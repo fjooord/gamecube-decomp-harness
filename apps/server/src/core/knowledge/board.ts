@@ -5,6 +5,7 @@ import type { BoardSnapshot } from "@server/core/shared/types";
 import { codeGraphFunctionsIndexPath } from "./paths.js";
 import type { GameValidationDefaults } from "../game-registry/resolver.js";
 
+// TODO(port:S-STRUCT) LoadKnowledgeBoardSnapshotOptions stays a TypeScript type: it uses the imported type GameValidationDefaults.
 export interface LoadKnowledgeBoardSnapshotOptions {
   graphDbPath?: string;
   validation?: GameValidationDefaults;

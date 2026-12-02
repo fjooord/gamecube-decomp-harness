@@ -5,7 +5,9 @@ import { EXACT_SCORE } from "../../../validation/objdiff/constants.js";
 import { targetKeyVariants, type UnitKeyGame } from "../../../harness-runtime/run-state/unit-key.js";
 import type { GraphEdge, GraphEntity, GraphFact, GraphRecords, SearchChunk } from "../types.js";
 import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJsonl, shortHash, stableJson, stringValue } from "../util.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) FunctionRecord stays a TypeScript type: it uses `typeof UNVERIFIED_MATCH_VERIFICATION`, which has no exact Schema.
 interface FunctionRecord {
   unit: string;
   sourcePath: string;
@@ -18,6 +20,7 @@ interface FunctionRecord {
   verification?: typeof UNVERIFIED_MATCH_VERIFICATION;
 }
 
+// TODO(port:S-STRUCT) FileRecord stays a TypeScript type: it uses the generic type `Set<string>`.
 interface FileRecord {
   sourcePath: string;
   units: Set<string>;
@@ -31,11 +34,13 @@ interface FileRecord {
 export const UNVERIFIED_MATCH_VERIFICATION = "unverified_match";
 
 /** A function with an active `unverified_match` row (run-state/unverified-matches.ts). */
-export interface UnverifiedFunctionRef {
-  unit: string;
-  symbol: string;
-}
+export const UnverifiedFunctionRef = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String)
+})
+export type UnverifiedFunctionRef = typeof UnverifiedFunctionRef.Type
 
+// TODO(port:S-STRUCT) CodeGraphOptions stays a TypeScript type: it uses the imported type UnitKeyGame.
 export interface CodeGraphOptions {
   reportPath?: string;
   /**

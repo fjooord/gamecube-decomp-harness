@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
 import { scaleTimeout } from "../timeout-scale.js";
 import { boundToolPayload, boundedToolPayloadCharacters } from "../runtime/bounded-json.js";
+import { Schema } from "effect"
 
 const PROBE_TIMEOUT_MS = 10_000;
 const COMPARE_TIMEOUT_MS = 60_000;
@@ -28,6 +29,7 @@ const SOURCE_DIRS = new Set(["src", "include", "libs"]);
 const SOURCE_SUFFIX = /\.(c|cpp|cp|cxx|h|hpp|hh|inc|inl)$/i;
 const REV_PATTERN = /^[A-Za-z0-9._\/~^-]{1,200}$/;
 
+// TODO(port:S-STRUCT) SandboxMwccAllocInput stays a TypeScript type: it uses the imported type SandboxHandle.
 interface SandboxMwccAllocInput {
   sandboxHandle: SandboxHandle;
   workspaceRoot: string;
@@ -36,15 +38,16 @@ interface SandboxMwccAllocInput {
   timeoutScale?: number;
 }
 
-interface ParsedSnapshotArgs {
-  unit: string;
-  functionName: string;
-  capture: string;
+const ParsedSnapshotArgs = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  functionName: Schema.mutableKey(Schema.String),
+  capture: Schema.mutableKey(Schema.String),
   /** The backend that will serve the capture (never "auto"). */
-  backend: "native" | "qemu";
-  timeoutSeconds: number;
-  traceDetail?: string;
-}
+  backend: Schema.mutableKey(Schema.Literals(["native", "qemu"])),
+  timeoutSeconds: Schema.mutableKey(Schema.Number),
+  traceDetail: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type ParsedSnapshotArgs = typeof ParsedSnapshotArgs.Type
 
 /** The backend serving a capture under --backend, or why it cannot. Mirrors api/native_backend.choose_backend. */
 export function chooseMwccAllocBackend(capture: string, requested: string): { backend: "native" | "qemu" } | { reason: string } {
@@ -56,10 +59,11 @@ export function chooseMwccAllocBackend(capture: string, requested: string): { ba
     : { backend: "qemu" };
 }
 
-interface ParsedCompareArgs {
-  before: string;
-  after: string;
-}
+const ParsedCompareArgs = Schema.Struct({
+  before: Schema.mutableKey(Schema.String),
+  after: Schema.mutableKey(Schema.String)
+})
+type ParsedCompareArgs = typeof ParsedCompareArgs.Type
 
 function toolError(
   operation: string,
@@ -168,6 +172,7 @@ function parseCompareArgs(args: string[], operation: string): ParsedCompareArgs 
   return { before, after };
 }
 
+// TODO(port:A-FN): executeJsonTool: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function executeJsonTool(input: {
   sandboxHandle: SandboxHandle;
   workspaceRoot: string;
@@ -234,6 +239,7 @@ async function executeJsonTool(input: {
   }
 }
 
+// TODO(port:A-FN): runSandboxMwccAllocSnapshot: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Run an MWCC allocator capture inside the worker sandbox. The result names the backend used. */
 export async function runSandboxMwccAllocSnapshot(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
   const operation = "tool:mwcc_alloc:snapshot.py";
@@ -270,6 +276,7 @@ export async function runSandboxMwccAllocSnapshot(input: SandboxMwccAllocInput):
   return { ...result, backend: parsed.backend };
 }
 
+// TODO(port:A-FN): runSandboxMwccAllocCompare: it returns `executeJsonTool({ sandboxHandle: input.sandbo...`, which may be a Promise
 /** Compare two MWCC coloring snapshots inside the worker sandbox. */
 export async function runSandboxMwccAllocCompare(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
   const operation = "tool:mwcc_alloc:compare.py";
@@ -292,11 +299,12 @@ export async function runSandboxMwccAllocCompare(input: SandboxMwccAllocInput): 
   });
 }
 
-interface ParsedCompareSourcesArgs {
-  args: string[];
-  manifests: Array<{ flag: "--a" | "--b"; json: string }>;
-  timeoutSeconds: number;
-}
+const ParsedCompareSourcesArgs = Schema.Struct({
+  args: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  manifests: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ flag: Schema.mutableKey(Schema.Literals(["--a", "--b"])), json: Schema.mutableKey(Schema.String) })))),
+  timeoutSeconds: Schema.mutableKey(Schema.Number)
+})
+type ParsedCompareSourcesArgs = typeof ParsedCompareSourcesArgs.Type
 
 /** Why a source-variant spec is unusable, or null. Python re-checks against the real checkout. */
 function variantSpecError(spec: string): string | null {
@@ -389,6 +397,7 @@ export function validateMwccAllocCompareSourcesArgs(args: string[]): string[] | 
   return isToolError(parsed) ? parsed : args;
 }
 
+// TODO(port:A-FN): runSandboxMwccAllocCompareSources: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Compare MWCC's decisions for one function between two source variants, in the worker sandbox. */
 export async function runSandboxMwccAllocCompareSources(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
   const operation = "tool:mwcc_alloc:compare_sources.py";
@@ -481,6 +490,7 @@ export function validateMwccAllocAnalyzeArgs(args: string[]): string[] | Record<
   return args;
 }
 
+// TODO(port:A-FN): runSandboxMwccAllocAnalyze: it returns `executeJsonTool({ sandboxHandle: input.sandbo...`, which may be a Promise
 /** Analyze retained compiler evidence without running the compiler. */
 export async function runSandboxMwccAllocAnalyze(input: SandboxMwccAllocInput): Promise<Record<string, unknown>> {
   const parsed = validateMwccAllocAnalyzeArgs(input.args);
@@ -512,12 +522,13 @@ const SNAPSHOT_KEEP = [
 ];
 const KEPT_STRING_CHARACTERS = 1_200;
 
-interface BoundPlan {
-  keep: string[];
+const BoundPlan = Schema.Struct({
+  keep: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Lists of the parsed result cut first, in order; each reports `<name>_omitted`. */
-  lists: string[];
-  hint: string;
-}
+  lists: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  hint: Schema.mutableKey(Schema.String)
+})
+type BoundPlan = typeof BoundPlan.Type
 
 const PLANS: Record<string, BoundPlan> = {
   mwcc_alloc_compare_sources: {

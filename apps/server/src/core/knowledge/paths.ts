@@ -2,16 +2,19 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gameLayoutPath, readGameConfigWithLocal } from "../game-registry/config.js";
+import { Schema } from "effect"
 
-interface SourceRegistryEntry {
-  id: string;
-  path?: string;
-  active?: boolean;
-}
+const SourceRegistryEntry = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  active: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+type SourceRegistryEntry = typeof SourceRegistryEntry.Type
 
-interface SourceRegistryFile {
-  sources?: Array<string | SourceRegistryEntry>;
-}
+const SourceRegistryFile = Schema.Struct({
+  sources: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Union([Schema.String, SourceRegistryEntry])))))
+})
+type SourceRegistryFile = typeof SourceRegistryFile.Type
 
 export function packageRoot(): string {
   return fileURLToPath(new URL("../../../../..", import.meta.url));

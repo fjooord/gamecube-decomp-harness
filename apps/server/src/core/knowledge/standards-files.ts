@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { globalSourceStorageRoot, packageRoot } from "./paths.js";
+import { Schema } from "effect"
 
 /**
  * Slice-file access for the decomp_standards source.
@@ -21,12 +22,14 @@ import { globalSourceStorageRoot, packageRoot } from "./paths.js";
  * an empty standards dir (Melee does) and inherit the global set unchanged.
  */
 
-export type StandardsScope = "game" | "global";
+export const StandardsScope = Schema.Literals(["game", "global"])
+export type StandardsScope = typeof StandardsScope.Type
 
-export interface StandardsRoot {
-  scope: StandardsScope;
-  root: string;
-}
+export const StandardsRoot = Schema.Struct({
+  scope: Schema.mutableKey(StandardsScope),
+  root: Schema.mutableKey(Schema.String)
+})
+export type StandardsRoot = typeof StandardsRoot.Type
 
 export interface SliceJsonlRecord<T> {
   record: T;
@@ -65,11 +68,12 @@ export function standardsRoots(gameSlicesRoot: string): StandardsRoot[] {
   return roots;
 }
 
-interface OrderManifest {
-  families?: unknown[];
-  standards?: unknown[];
-  examples?: unknown[];
-}
+const OrderManifest = Schema.Struct({
+  families: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Unknown)))),
+  standards: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Unknown)))),
+  examples: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Unknown))))
+})
+type OrderManifest = typeof OrderManifest.Type
 
 export function standardsSlicesRoot(storageRoot: string): string {
   return resolve(storageRoot, "standards");

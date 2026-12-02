@@ -14,6 +14,7 @@ export const ORDERING_MODE_ENV = "ORCH_ORDERING_MODE";
 /** Env var carrying the ordering policy as JSON: `{"gatedPaths": [...], "scope": {...}}`. */
 export const ORDERING_POLICY_ENV = "ORCH_ORDERING_POLICY";
 
+// TODO(port:S-ALIAS) GameOrderingSource stays a TypeScript type: it uses the generic type `Pick<ResolvedGame, "matching" | "ordering">`.
 export type GameOrderingSource =
   | Pick<ResolvedGame, "matching" | "ordering">
   | Pick<RunGameMetadata, "gameId" | "descriptorPath">

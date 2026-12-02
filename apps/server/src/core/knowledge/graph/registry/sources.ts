@@ -17,6 +17,7 @@ import type {
   ToolRegistryObject,
 } from "../types.js";
 
+// TODO(port:S-STRUCT) RegistryFile stays a TypeScript type: it uses the imported type SourceRegistryEntry.
 interface RegistryFile {
   sources?: SourceRegistryEntry[];
   tools?: ToolRegistryEntry[];

@@ -1,47 +1,37 @@
 import type { GraphEdgeType, GraphEntityPayload, GraphEntityType, GraphFactPayload, GraphFactType, GraphStatus } from "./payloads.js";
+import { Schema } from "effect"
 
-export type SourceKind = "code_graph" | "pr_corpus" | "document" | "csv_corpus" | "external_mirror" | "tool_evidence";
+export const SourceKind = Schema.Literals(["code_graph", "pr_corpus", "document", "csv_corpus", "external_mirror", "tool_evidence"])
+export type SourceKind = typeof SourceKind.Type
 
-export type TrustTier = "canonical" | "local" | "reference" | "historical" | "external_hint" | "tool_evidence";
+export const TrustTier = Schema.Literals(["canonical", "local", "reference", "historical", "external_hint", "tool_evidence"])
+export type TrustTier = typeof TrustTier.Type
 
-export type SourceSection = "injectable" | "rag_search" | "code_context";
+export const SourceSection = Schema.Literals(["injectable", "rag_search", "code_context"])
+export type SourceSection = typeof SourceSection.Type
 
-export type SourceAccessMode =
-  | "address_lookup"
-  | "editability"
-  | "file_card"
-  | "file_edges"
-  | "global_injection"
-  | "graph_search"
-  | "instruction_lookup"
-  | "offset_lookup"
-  | "path_scoped_injection"
-  | "proposal_listing"
-  | "refreshable_corpus"
-  | "resolve_for_path"
-  | "review_risks"
-  | "source_search"
-  | "symbol_lookup"
-  | "topic_lookup"
-  | "worker_bootstrap";
+export const SourceAccessMode = Schema.Literals(["address_lookup", "editability", "file_card", "file_edges", "global_injection", "graph_search", "instruction_lookup", "offset_lookup", "path_scoped_injection", "proposal_listing", "refreshable_corpus", "resolve_for_path", "review_risks", "source_search", "symbol_lookup", "topic_lookup", "worker_bootstrap"])
+export type SourceAccessMode = typeof SourceAccessMode.Type
 
-export interface SourceDescriptor {
-  id: string;
-  kind: SourceKind;
-  title: string;
-  trust_tier: TrustTier;
-  freshness: "current_checkout" | "generated" | "snapshot" | "refreshable" | "live";
-  section?: SourceSection;
-  access_modes?: SourceAccessMode[];
-  active?: boolean;
-  path?: string;
-  data_paths: string[];
-  index_outputs: string[];
-  commands: Record<string, string>;
-  capabilities?: string[];
-  description?: string;
-}
+export const SourceDescriptor = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(SourceKind),
+  title: Schema.mutableKey(Schema.String),
+  trust_tier: Schema.mutableKey(TrustTier),
+  freshness: Schema.mutableKey(Schema.Literals(["current_checkout", "generated", "snapshot", "refreshable", "live"])),
+  section: Schema.mutableKey(Schema.optionalKey(SourceSection)),
+  access_modes: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(SourceAccessMode)))),
+  active: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  path: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  data_paths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  index_outputs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  commands: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  capabilities: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  description: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SourceDescriptor = typeof SourceDescriptor.Type
 
+// TODO(port:S-STRUCT) SourceRegistryObject stays a TypeScript type: it mixes an index signature with named keys.
 export interface SourceRegistryObject {
   id: string;
   path?: string;
@@ -52,21 +42,24 @@ export interface SourceRegistryObject {
   [key: string]: unknown;
 }
 
+// TODO(port:S-ALIAS) SourceRegistryEntry stays a TypeScript type: it uses SourceRegistryObject, which stays a TypeScript type.
 export type SourceRegistryEntry = string | SourceRegistryObject;
 
-export interface ToolDescriptor {
-  id: string;
-  title: string;
-  trust_tier: TrustTier;
-  commands: Record<string, string>;
-  capabilities?: string[];
-  category?: string;
-  description?: string;
-  path?: string;
-  process_role?: string;
-  usage?: Record<string, unknown>;
-}
+export const ToolDescriptor = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  title: Schema.mutableKey(Schema.String),
+  trust_tier: Schema.mutableKey(TrustTier),
+  commands: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  capabilities: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  category: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  description: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  path: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  process_role: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  usage: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type ToolDescriptor = typeof ToolDescriptor.Type
 
+// TODO(port:S-STRUCT) ToolRegistryObject stays a TypeScript type: it mixes an index signature with named keys.
 export interface ToolRegistryObject {
   id: string;
   path?: string;
@@ -76,6 +69,7 @@ export interface ToolRegistryObject {
   [key: string]: unknown;
 }
 
+// TODO(port:S-ALIAS) ToolRegistryEntry stays a TypeScript type: it uses ToolRegistryObject, which stays a TypeScript type.
 export type ToolRegistryEntry = string | ToolRegistryObject;
 
 export interface GraphEntity<TType extends GraphEntityType = GraphEntityType> {
@@ -98,6 +92,7 @@ export interface GraphFact<TType extends GraphFactType = GraphFactType> {
   status?: GraphStatus;
 }
 
+// TODO(port:S-STRUCT) GraphEdge stays a TypeScript type: it uses the imported type GraphEdgeType.
 export interface GraphEdge {
   id: string;
   fromEntityId: string;
@@ -109,17 +104,19 @@ export interface GraphEdge {
   status?: GraphStatus;
 }
 
-export interface SearchChunk {
-  id: string;
-  sourceVersionId: string;
-  sourceId: string;
-  entityId?: string;
-  title: string;
-  text: string;
-  evidenceRef: string;
-  payload: Record<string, unknown>;
-}
+export const SearchChunk = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  sourceVersionId: Schema.mutableKey(Schema.String),
+  sourceId: Schema.mutableKey(Schema.String),
+  entityId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  title: Schema.mutableKey(Schema.String),
+  text: Schema.mutableKey(Schema.String),
+  evidenceRef: Schema.mutableKey(Schema.String),
+  payload: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type SearchChunk = typeof SearchChunk.Type
 
+// TODO(port:S-STRUCT) GraphRecords stays a TypeScript type: it uses GraphEntity, which stays a TypeScript type.
 export interface GraphRecords {
   sourceVersion: {
     id: string;
@@ -133,57 +130,47 @@ export interface GraphRecords {
   chunks: SearchChunk[];
 }
 
-export interface FileGraphCard {
-  entity_id: string;
-  source_path: string;
-  editability: {
-    mode: "editable" | "read_only_complete" | "locked" | "blocked" | "unknown";
-    reason: string;
-  };
-  match_status: Record<string, unknown>;
-  units: Array<Record<string, unknown>>;
-  functions: Array<Record<string, unknown>>;
-  pr_history: {
-    touching_prs: Array<Record<string, unknown>>;
-    review_risks: Array<Record<string, unknown>>;
-    tactics: Array<Record<string, unknown>>;
-  };
-  resource_hits: Array<Record<string, unknown>>;
-  mismatch_patterns: Array<Record<string, unknown>>;
-  tool_hits: Array<Record<string, unknown>>;
-  callers: Array<Record<string, unknown>>;
-  callees: Array<Record<string, unknown>>;
-  data_references: Array<Record<string, unknown>>;
-}
+export const FileGraphCard = Schema.Struct({
+  entity_id: Schema.mutableKey(Schema.String),
+  source_path: Schema.mutableKey(Schema.String),
+  editability: Schema.mutableKey(Schema.Struct({ mode: Schema.mutableKey(Schema.Literals(["editable", "read_only_complete", "locked", "blocked", "unknown"])), reason: Schema.mutableKey(Schema.String) })),
+  match_status: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  pr_history: Schema.mutableKey(Schema.Struct({ touching_prs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), review_risks: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), tactics: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))) })),
+  resource_hits: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  mismatch_patterns: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  tool_hits: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  callers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  callees: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  data_references: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))))
+})
+export type FileGraphCard = typeof FileGraphCard.Type
 
-export interface RelatedFunctionsQuery {
-  sourcePath?: string;
-  unit?: string;
-  symbol?: string;
-  entityId?: string;
-  limit?: number;
-}
+export const RelatedFunctionsQuery = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  symbol: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  entityId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  limit: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type RelatedFunctionsQuery = typeof RelatedFunctionsQuery.Type
 
-export interface RelatedFunctionsResult {
-  query: Record<string, unknown>;
-  resolved_function_count: number;
-  functions: Array<{
-    entity_id: string;
-    function: Record<string, unknown>;
-    opseq_analogs: Array<Record<string, unknown>>;
-    callers: Array<Record<string, unknown>>;
-    callees: Array<Record<string, unknown>>;
-    data_references: Array<Record<string, unknown>>;
-  }>;
-}
+export const RelatedFunctionsResult = Schema.Struct({
+  query: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  resolved_function_count: Schema.mutableKey(Schema.Number),
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ entity_id: Schema.mutableKey(Schema.String), function: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))), opseq_analogs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), callers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), callees: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), data_references: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))) }))))
+})
+export type RelatedFunctionsResult = typeof RelatedFunctionsResult.Type
 
-export interface SearchResult {
-  source_id: string;
-  result_id: string;
-  title: string;
-  snippet: string;
-  evidence_ref: string;
-  entity_id?: string;
-  confidence: number;
-  trust_tier: TrustTier;
-}
+export const SearchResult = Schema.Struct({
+  source_id: Schema.mutableKey(Schema.String),
+  result_id: Schema.mutableKey(Schema.String),
+  title: Schema.mutableKey(Schema.String),
+  snippet: Schema.mutableKey(Schema.String),
+  evidence_ref: Schema.mutableKey(Schema.String),
+  entity_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  confidence: Schema.mutableKey(Schema.Number),
+  trust_tier: Schema.mutableKey(TrustTier)
+})
+export type SearchResult = typeof SearchResult.Type

@@ -9,6 +9,7 @@ import { runWorkspaceToolApi, sandboxPrerequisiteMissing, sandboxProbe, sandboxT
 /** A `--text` snippet larger than this travels as a sandbox file (Linux caps one argv string at 128 KiB). */
 export const REVIEW_LINT_TEXT_ARG_MAX_BYTES = 96 * 1024;
 
+// TODO(port:A-FN): runSandboxReviewLintScan: it returns `sandboxPrerequisiteMissing(resolved.toolId, `...`, which may be a Promise
 /**
  * review_lint `scan.py` in the worker sandbox: file calls read the claim's
  * sandbox checkout, text calls pass the snippet as an argument (or, when

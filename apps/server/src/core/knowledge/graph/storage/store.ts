@@ -6,8 +6,10 @@ import { ensureParentDir } from "../util.js";
 import { ensureKnowledgeGraphSqlSchema } from "./ddl.js";
 import { knowledgeGraphSchema } from "./schema.js";
 
+// TODO(port:S-ALIAS) KnowledgeGraphOrm stays a TypeScript type: it uses the generic type `ReturnType<typeof createKnowledgeGraphOrm>`.
 export type KnowledgeGraphOrm = ReturnType<typeof createKnowledgeGraphOrm>;
 
+// TODO(port:S-STRUCT) KnowledgeGraphStore stays a TypeScript type: it uses the imported type Database.
 export interface KnowledgeGraphStore {
   path: string;
   db: Database;

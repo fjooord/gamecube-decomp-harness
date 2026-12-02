@@ -3,7 +3,9 @@ import { casRunEnvelope, immediateTransaction, now as currentTime, type StateSto
 import { appendGameEvent, eventSpan, newSpanId, type JsonObject, type EventActor } from "./events.js";
 import { quietGit } from "../harness-runtime/phases/pr/pr-sync.js";
 import { getHarnessState, transitionHarnessState } from "./state.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) RecordEpochCompletedInput stays a TypeScript type: it uses the imported type EventActor.
 export interface RecordEpochCompletedInput {
   gameId?: string;
   epochId: string;
@@ -18,6 +20,7 @@ export interface RecordEpochCompletedInput {
   scoreDelta?: number | null;
   payload?: JsonObject;
 }
+// TODO(port:S-STRUCT) EpochIntegrationEntry stays a TypeScript type: it uses the imported type JsonObject.
 export interface EpochIntegrationEntry {
   id: number;
   harnessId: string;
@@ -26,7 +29,14 @@ export interface EpochIntegrationEntry {
   payload: JsonObject;
   caused_by_event_id: string;
 }
-type EpochBoundaryRunRow = { id: string; game_id: string | null; game_repo_root: string | null; revision: number; trace_id: string | null };
+const EpochBoundaryRunRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  game_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  game_repo_root: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  revision: Schema.mutableKey(Schema.Number),
+  trace_id: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type EpochBoundaryRunRow = typeof EpochBoundaryRunRow.Type
 function requiredText(value: string, label: string): string {
   const text = value.trim();
   if (!text) throw new Error(`${label} is required`);

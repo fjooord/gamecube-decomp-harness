@@ -13,6 +13,7 @@ export const ASM_WINDOW_INDEX_FILES = [
 /** Sandbox data root (ORCH_TOOL_SHARED_DATA_ROOT under `runWorkspaceToolApi`); provisioning syncs the index here. */
 export const SANDBOX_ASM_WINDOW_DATA_ROOT = `/opt/tool-data/${ASM_WINDOW_SEARCH_TOOL_ID}`;
 
+// TODO(port:A-FN): runSandboxAsmWindowSearch: it returns `sandboxPrerequisiteMissing(params.resolved.to...`, which may be a Promise
 /**
  * asm_window_search in the worker sandbox, against the index provisioning
  * synced (or the image baked) under SANDBOX_ASM_WINDOW_DATA_ROOT. Without

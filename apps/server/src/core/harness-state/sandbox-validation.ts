@@ -38,6 +38,7 @@ export function sandboxReportProjection(text: string): string {
   return JSON.stringify(rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 }
 
+// TODO(port:A-FN): validateHarnessSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function validateHarnessSandbox(input: {
   store: StateStore; game: ResolvedGame; profile?: string;
   provider?: SandboxProvider;
@@ -77,7 +78,9 @@ export async function validateHarnessSandbox(input: {
   const provider = input.provider ?? new DaytonaSandboxProvider();
   const heartbeat = setInterval(() => { try { heartbeatDispatch(store, { gameId, leaseId }); } catch {} }, 30_000);
   const evidence: Record<string, unknown> = { operation, game_id: gameId, head, configuration_revision: config, sandbox: profile, report_path: reportRelative, started_at: new Date().toISOString(), status: "pending" };
+  // TODO(port:A-CALLBACK): persist: convertible: no await or throw in try, no runner in reach, no returned Promise
   const persist = async () => { await mkdir(resolve(evidencePath, ".."), { recursive: true }); await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`); };
+  // TODO(port:A-CALLBACK): verifyHost: convertible: no await or throw in try, no runner in reach, no returned Promise
   const verifyHost = async () => {
     const actual = await runCommand(initial.source.worktree, ["git", "rev-parse", "HEAD"]);
     const dirty = await runCommand(initial.source.worktree, ["git", "status", "--porcelain", "--untracked-files=no"]);

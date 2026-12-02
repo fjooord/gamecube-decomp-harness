@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
+import { Schema } from "effect"
 
 /**
  * m2c_decompile's sandbox argument contract and image probe. decompile.py
@@ -60,11 +61,12 @@ const SAFE_VALUE_EXTRA_ARGS = new Map<string, (value: string) => boolean>([
   ["--void-field-type", (value) => TYPE_OVERRIDE_PATTERN.test(value)],
 ]);
 
-interface ParsedM2cApiArgs {
-  input: string;
-  extraArgs: string[];
-  timeoutMs: number;
-}
+const ParsedM2cApiArgs = Schema.Struct({
+  input: Schema.mutableKey(Schema.String),
+  extraArgs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  timeoutMs: Schema.mutableKey(Schema.Number)
+})
+type ParsedM2cApiArgs = typeof ParsedM2cApiArgs.Type
 
 function toolError(
   status: string,

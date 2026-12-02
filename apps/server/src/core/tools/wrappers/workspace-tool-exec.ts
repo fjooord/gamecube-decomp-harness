@@ -54,6 +54,7 @@ export function workspaceToolTimeoutMs(args: string[], scale = 1): number {
   return Math.min(MAX_TIMEOUT_MS, Math.max(scaleTimeout(120_000, scale, MAX_TIMEOUT_MS), (seconds + 180) * 1_000));
 }
 
+// TODO(port:A-FN): toolpackReady: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function toolpackReady(sandboxHandle: SandboxHandle, toolpackId: string): Promise<boolean> {
   const cached = readyToolpacks.get(sandboxHandle.sandboxId);
   if (cached?.has(toolpackId)) return true;
@@ -89,6 +90,7 @@ export function sandboxProbe(sandboxHandle: SandboxHandle, command: string[]): P
   return probe;
 }
 
+// TODO(port:A-FN): sandboxDirectoryExists: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Whether `path` is a directory in the sandbox (cached per sandbox handle). */
 export async function sandboxDirectoryExists(sandboxHandle: SandboxHandle, path: string): Promise<boolean> {
   return (await sandboxProbe(sandboxHandle, ["test", "-d", path])).exitCode === 0;
@@ -118,6 +120,7 @@ export function sandboxToolCacheRoot(toolId: string): string {
   return `/tmp/tool-cache/${toolId}`;
 }
 
+// TODO(port:A-FN): realCodeEvidenceSandboxArgs: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * `real_code_evidence.py` arguments for an in-sandbox run, or a
  * prerequisite-missing result. The sandbox repo is the claim's checkout (the
@@ -133,6 +136,7 @@ export async function realCodeEvidenceSandboxArgs(
   return { args: [...args, "--refs-root", SANDBOX_JSYSTEM_REFS_ROOT] };
 }
 
+// TODO(port:A-FN): runWorkspaceToolApi: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function runWorkspaceToolApi(params: {
   sandboxHandle: SandboxHandle;
   resolved: ResolvedRegisteredTool;

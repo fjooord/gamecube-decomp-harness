@@ -16,6 +16,7 @@ with path.open('rb') as f: data=f.read(int(sys.argv[3])+1)
 if len(data)>int(sys.argv[3]): raise ValueError('file_too_large')
 print(json.dumps({'source':data.decode('utf-8')}))`;
 
+// TODO(port:A-FN): readSourceViewFile: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function readSourceViewFile(context: AgentToolRuntimeContext, path: string): Promise<{ path: string; source: string }> {
   const root = context.role === "worker" ? context.cwd : context.knowledgeCheckoutRoot ?? resolveKnowledgeCheckout({
     gameId: context.game?.gameId ?? "melee", stateDir: context.stateDir,
@@ -47,6 +48,7 @@ export const sourceViewToolRegistration: AgentToolRegistration = {
   allowedRoles: ["worker", "librarian"],
   capabilities: ["knowledge_v2", "source_reading"],
   create(context) {
+    // TODO(port:A-CALLBACK): execute: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     return {
       name: "knowledge_render_file", label: "Read With Proposed Names",
       description: "Read a current C/C++ source or header file using proposed KB function names. Reads the worker sandbox when present. Returns a bounded reading view with original line numbers, a content hash, and canonical-to-proposed symbol mappings. Use it to understand behavior and notice missing or inconsistent operations. It does not edit files or establish that guessed names are correct. Read canonical source before patching; use canonical symbols in compiler tools and citations.",

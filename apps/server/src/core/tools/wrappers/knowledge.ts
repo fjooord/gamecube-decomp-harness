@@ -9,6 +9,7 @@ import {
   knowledgePolicyActive,
   knowledgePolicyForGame,
 } from "@server/core/knowledge-v2/stack-policy-filter.js";
+import { Schema } from "effect"
 
 const sourceContextToolRoles = [
   "worker",
@@ -49,14 +50,15 @@ const relatedFunctionsParameters = {
   additionalProperties: false,
 };
 
-interface SourceSearchDefinition {
-  id: string;
-  sourceId: string;
-  label: string;
-  purpose: string;
-  description: string;
-  guidance: string;
-}
+const SourceSearchDefinition = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  sourceId: Schema.mutableKey(Schema.String),
+  label: Schema.mutableKey(Schema.String),
+  purpose: Schema.mutableKey(Schema.String),
+  description: Schema.mutableKey(Schema.String),
+  guidance: Schema.mutableKey(Schema.String)
+})
+type SourceSearchDefinition = typeof SourceSearchDefinition.Type
 
 /** Graph sources that describe the live code; only history chunks are policy-filtered. */
 const LIVE_CODE_GRAPH_SOURCES = new Set(["code_graph", "ghidra_xrefs", "opseq_similarity"]);
@@ -91,6 +93,7 @@ function sourceSearchTool(definition: SourceSearchDefinition): AgentToolRegistra
     allowedRoles: [...sourceContextToolRoles],
     capabilities: ["knowledge_source_search", definition.sourceId],
     create(context) {
+      // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult(definition.id, { status: "miss...`, which may be a Promise
       return {
         name: definition.id,
         label: definition.label,
@@ -121,6 +124,7 @@ export const codeGraphFileCardToolRegistration: AgentToolRegistration = {
   allowedRoles: [...sourceContextToolRoles],
   capabilities: ["code_graph", "file_card", "target_context"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("code_graph_file_card", boundT...`, which may be a Promise
     return {
       name: "code_graph_file_card",
       label: "Code Graph File Card",
@@ -159,6 +163,7 @@ export const knowledgeGraphSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: [...sourceContextToolRoles],
   capabilities: ["knowledge_graph", "all_source_search"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("knowledge_graph_search", { st...`, which may be a Promise
     return {
       name: "knowledge_graph_search",
       label: "Knowledge Graph Search",
@@ -186,6 +191,7 @@ export const graphRelatedFunctionsToolRegistration: AgentToolRegistration = {
   allowedRoles: [...sourceContextToolRoles],
   capabilities: ["knowledge_graph", "opseq_similarity", "call_graph", "function_relationships"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("graph_related_functions", bou...`, which may be a Promise
     return {
       name: "graph_related_functions",
       label: "Graph Related Functions",

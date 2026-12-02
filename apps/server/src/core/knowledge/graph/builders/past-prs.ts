@@ -5,6 +5,7 @@ import { fileEntityId } from "./code-graph.js";
 import type { GraphEdge, GraphEntity, GraphFact, GraphRecords, SearchChunk } from "../types.js";
 import { arrayValue, filesFingerprint, numberValue, objectValue, readJsonlLazy, shortHash, stringValue, truncate } from "../util.js";
 
+// TODO(port:S-STRUCT) FileRollup stays a TypeScript type: it uses the generic type `Map<number, { pr: number; title: string; added: number; deleted: number; hunks: number }>`.
 interface FileRollup {
   sourcePath: string;
   prs: Map<number, { pr: number; title: string; added: number; deleted: number; hunks: number }>;

@@ -26,6 +26,7 @@ import {
   defaultReconcileToolProfile,
   defaultWorkerToolProfile,
 } from "./defaults.js";
+import { Schema } from "effect"
 
 export {
   codeGraphWorkerToolProfile,
@@ -111,13 +112,14 @@ function xmlAttribute(value: unknown): string {
     .replace(/>/g, "&gt;");
 }
 
-interface AvailableToolRow {
-  name: string;
-  label: string;
-  provider: string;
-  type: string;
-  useWhen: string;
-}
+const AvailableToolRow = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  label: Schema.mutableKey(Schema.String),
+  provider: Schema.mutableKey(Schema.String),
+  type: Schema.mutableKey(Schema.String),
+  useWhen: Schema.mutableKey(Schema.String)
+})
+type AvailableToolRow = typeof AvailableToolRow.Type
 
 function availableToolRows(
   context: AgentToolRuntimeContext,

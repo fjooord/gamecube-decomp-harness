@@ -4,70 +4,79 @@ import { gameRoot, gameSharedToolDataRoot } from "../../paths.js";
 import type { GraphEdge, GraphFact, GraphRecords, SearchChunk } from "../types.js";
 import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJsonl, shortHash, stableJson, stringValue, truncate } from "../util.js";
 import { functionEntityId } from "./code-graph.js";
+import { Schema } from "effect"
 
 export const CALL_GRAPH_SOURCE_ID = "call_graph";
 
 const DEFAULT_MAX_PEERS_PER_FUNCTION = 12;
 const MAX_PROFILE_PEERS = 12;
 
-export interface BuildCallGraphEdgeRecordsOptions {
-  indexesRoot?: string;
-  maxPeersPerFunction?: number;
-}
+export const BuildCallGraphEdgeRecordsOptions = Schema.Struct({
+  indexesRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  maxPeersPerFunction: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type BuildCallGraphEdgeRecordsOptions = typeof BuildCallGraphEdgeRecordsOptions.Type
 
-interface CurrentFunction {
-  entityId: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  address: string;
-  fuzzy: number;
-  status: string;
-}
+const CurrentFunction = Schema.Struct({
+  entityId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String),
+  fuzzy: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String)
+})
+type CurrentFunction = typeof CurrentFunction.Type
 
+// TODO(port:S-STRUCT) FunctionIndex stays a TypeScript type: it uses the generic type `Map<string, CurrentFunction>`.
 interface FunctionIndex {
   byEntityId: Map<string, CurrentFunction>;
   byUnitSymbol: Map<string, CurrentFunction>;
   bySymbol: Map<string, CurrentFunction[]>;
 }
 
-interface CallObservation {
-  caller: CurrentFunction;
-  calleeSymbol: string;
-  callee: CurrentFunction | null;
-  count: number;
-  evidenceRef: string;
-}
+const CallObservation = Schema.Struct({
+  caller: Schema.mutableKey(CurrentFunction),
+  calleeSymbol: Schema.mutableKey(Schema.String),
+  callee: Schema.mutableKey(Schema.NullOr(CurrentFunction)),
+  count: Schema.mutableKey(Schema.Number),
+  evidenceRef: Schema.mutableKey(Schema.String)
+})
+type CallObservation = typeof CallObservation.Type
 
-interface DataRefObservation {
-  caller: CurrentFunction;
-  refSymbol: string;
-  refKind: string;
-  target: CurrentFunction | null;
-  count: number;
-  evidenceRef: string;
-}
+const DataRefObservation = Schema.Struct({
+  caller: Schema.mutableKey(CurrentFunction),
+  refSymbol: Schema.mutableKey(Schema.String),
+  refKind: Schema.mutableKey(Schema.String),
+  target: Schema.mutableKey(Schema.NullOr(CurrentFunction)),
+  count: Schema.mutableKey(Schema.Number),
+  evidenceRef: Schema.mutableKey(Schema.String)
+})
+type DataRefObservation = typeof DataRefObservation.Type
 
-interface PeerSummary {
-  symbol: string;
-  unit?: string;
-  source_path?: string;
-  count: number;
-  resolved: boolean;
-}
+const PeerSummary = Schema.Struct({
+  symbol: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  source_path: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  count: Schema.mutableKey(Schema.Number),
+  resolved: Schema.mutableKey(Schema.Boolean)
+})
+type PeerSummary = typeof PeerSummary.Type
 
-interface DataRefSummary {
-  symbol: string;
-  ref_kind: string;
-  count: number;
-}
+const DataRefSummary = Schema.Struct({
+  symbol: Schema.mutableKey(Schema.String),
+  ref_kind: Schema.mutableKey(Schema.String),
+  count: Schema.mutableKey(Schema.Number)
+})
+type DataRefSummary = typeof DataRefSummary.Type
 
-interface EdgeEvidence {
-  fromEntityId: string;
-  toEntityId: string;
-  count: number;
-  evidenceRef: string;
-}
+const EdgeEvidence = Schema.Struct({
+  fromEntityId: Schema.mutableKey(Schema.String),
+  toEntityId: Schema.mutableKey(Schema.String),
+  count: Schema.mutableKey(Schema.Number),
+  evidenceRef: Schema.mutableKey(Schema.String)
+})
+type EdgeEvidence = typeof EdgeEvidence.Type
 
 export function buildCallGraphEdgeRecords(
   repoRoot: string,

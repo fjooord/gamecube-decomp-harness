@@ -14,11 +14,16 @@ import { applyKnowledgePolicies } from "@server/core/knowledge-v2/stack-policy-f
 import { boundedLimit, jsonToolResult } from "../runtime/results.js";
 import type { AgentToolRegistration, AgentToolRuntimeContext, PiToolDefinition } from "../types.js";
 import { sourceViewToolRegistration } from "./source-view.js";
+import { Schema } from "effect"
 
-type SearchMode = "keyword" | "vector" | "hybrid";
-type AttemptOutcome = "match" | "improvement" | "no_change" | "error";
-type EntityKind = "translation_unit" | "struct" | "struct_field" | "parameter" | "game_concept" | "pattern";
+const SearchMode = Schema.Literals(["keyword", "vector", "hybrid"])
+type SearchMode = typeof SearchMode.Type
+const AttemptOutcome = Schema.Literals(["match", "improvement", "no_change", "error"])
+type AttemptOutcome = typeof AttemptOutcome.Type
+const EntityKind = Schema.Literals(["translation_unit", "struct", "struct_field", "parameter", "game_concept", "pattern"])
+type EntityKind = typeof EntityKind.Type
 
+// TODO(port:S-STRUCT) KnowledgeV2Handles stays a TypeScript type: it uses the imported type KnowledgeStore.
 interface KnowledgeV2Handles {
   store: KnowledgeStore;
   indexDb: KnowledgeIndexDb;
@@ -165,6 +170,7 @@ function entityKind(value: unknown): EntityKind | undefined {
     : undefined;
 }
 
+// TODO(port:A-FN): withKnowledgeV2Handles: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function withKnowledgeV2Handles<T extends object>(
   context: AgentToolRuntimeContext,
   invoke: (handles: KnowledgeV2Handles) => Promise<T> | T,
@@ -200,6 +206,7 @@ export const kv2DiscordSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "discord_search", "source_evidence"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("discord_search", { ...payload })`, which may be a Promise
     return {
       name: "discord_search",
       label: "Discord Search",
@@ -231,6 +238,7 @@ export const kv2WikiSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "wiki_search", "source_evidence"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("wiki_search", { ...payload })`, which may be a Promise
     return {
       name: "wiki_search",
       label: "Wiki Search",
@@ -259,6 +267,7 @@ export const kv2PrSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "pull_request_search", "source_evidence"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("pr_search", { ...payload })`, which may be a Promise
     return {
       name: "pr_search",
       label: "PR Search",
@@ -268,6 +277,7 @@ export const kv2PrSearchToolRegistration: AgentToolRegistration = {
       parameters: prSearchParameters,
       executionMode: "parallel",
       async execute(_toolCallId, params) {
+        // TODO(port:A-CALLBACK): withKnowledgeV2Handles callback: it returns `applyKnowledgePolicies(handles.gameId, await ...`, which may be a Promise
         const payload = await withKnowledgeV2Handles(context, async (handles) => applyKnowledgePolicies(handles.gameId, await kv2PrSearch(handles, {
           query: String(params.query ?? "").trim(),
           limit: boundedLimit(params.limit, 10),
@@ -286,6 +296,7 @@ export const kv2AttemptSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "attempt_search", "worker_history"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("attempt_search", { ...payload })`, which may be a Promise
     return {
       name: "attempt_search",
       label: "Attempt Search",
@@ -314,6 +325,7 @@ export const kv2SubjectRecordToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "subject_record", "target_history"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("knowledge_record", { ...paylo...`, which may be a Promise
     return {
       name: "knowledge_record",
       label: "Knowledge Record",
@@ -340,6 +352,7 @@ export const kv2EntityLookupToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian"],
   capabilities: ["knowledge_v2", "entity_lookup", "identity_resolution"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("entity_lookup", { ...payload })`, which may be a Promise
     return {
       name: "entity_lookup",
       label: "Entity Lookup",
@@ -367,6 +380,7 @@ export const kv2ResolveLocatorToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "locator_resolution", "source_evidence"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("resolve_locator", { ...payloa...`, which may be a Promise
     return {
       name: "resolve_locator",
       label: "Resolve Locator",
@@ -395,6 +409,7 @@ export const kv2UnitContextToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian"],
   capabilities: ["knowledge_v2", "unit_context", "pull_request_history"],
   create(context): PiToolDefinition {
+    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("unit_context", { ...payload })`, which may be a Promise
     return {
       name: "unit_context",
       label: "Unit Context",

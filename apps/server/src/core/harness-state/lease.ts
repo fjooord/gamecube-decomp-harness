@@ -26,19 +26,22 @@ import type {
   RequestDispatchInput,
   TransitionContext,
 } from "./types.js";
+import { Schema } from "effect"
 
-type DispatchStateRow = {
-  game_id: string;
-  revision: number;
-  active_workflow_json: string | null;
-  queued_requests_json: string;
-  blockers_json: string;
-  trace_id: string;
-  caused_by_event_id: string | null;
-  created_at: string;
-  updated_at: string;
-};
+const DispatchStateRow = Schema.Struct({
+  game_id: Schema.mutableKey(Schema.String),
+  revision: Schema.mutableKey(Schema.Number),
+  active_workflow_json: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  queued_requests_json: Schema.mutableKey(Schema.String),
+  blockers_json: Schema.mutableKey(Schema.String),
+  trace_id: Schema.mutableKey(Schema.String),
+  caused_by_event_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  created_at: Schema.mutableKey(Schema.String),
+  updated_at: Schema.mutableKey(Schema.String)
+})
+type DispatchStateRow = typeof DispatchStateRow.Type
 
+// TODO(port:S-STRUCT) StatePatch stays a TypeScript type: it uses the imported type DispatchLease.
 type StatePatch = {
   activeWorkflow: DispatchLease | null;
   queuedRequests?: QueuedDispatchRequest[];
@@ -227,6 +230,7 @@ function requestedPayload(input: RequestDispatchInput, holder: DispatchLease | n
   };
 }
 
+// TODO(port:S-ALIAS) DispatchRequestProvenance stays a TypeScript type: it uses the generic type `Pick< QueuedDispatchRequest, "requested_by" | "request_command_id" | "request_root_span_id" | "request_event_id" >`.
 type DispatchRequestProvenance = Pick<
   QueuedDispatchRequest,
   "requested_by" | "request_command_id" | "request_root_span_id" | "request_event_id"
@@ -355,11 +359,12 @@ function assertWorkflowCorrelation(context: TransitionContext, workflowId: strin
   }
 }
 
-type DurableWorkflowTraceRow = {
-  workflow_id: string;
-  game_id: string | null;
-  trace_id: string | null;
-};
+const DurableWorkflowTraceRow = Schema.Struct({
+  workflow_id: Schema.mutableKey(Schema.String),
+  game_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  trace_id: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type DurableWorkflowTraceRow = typeof DurableWorkflowTraceRow.Type
 
 function durableWorkflowTrace(
   db: Database,
@@ -399,6 +404,7 @@ function canonicalJson(value: JsonValue): string {
   return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key]!)}`).join(",")}}`;
 }
 
+// TODO(port:S-STRUCT) HandoffSnapshot stays a TypeScript type: it uses the imported type JsonObject.
 interface HandoffSnapshot {
   contentHash: string;
   contentJson: string;

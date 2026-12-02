@@ -4,19 +4,22 @@ import { agentSharedStateEnrichmentPath, knowledgeCuratorEnrichmentPath } from "
 import { fileEntityId, functionEntityId } from "./code-graph.js";
 import type { GraphEdge, GraphEntity, GraphFact, GraphRecords, SearchChunk, TrustTier } from "../types.js";
 import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJsonlLazy, shortHash, stableJson, stringValue, truncate } from "../util.js";
+import { Schema } from "effect"
 
 const SOURCE_ID = "mismatch_patterns";
 const FILE_MENTION_RE = /(?:^|[\s`"'(])((?:src|include|asm|config)\/[A-Za-z0-9_./+@-]+)\b/g;
 
-interface PatternDefinition {
-  id: string;
-  title: string;
-  category: string;
-  symptoms: string[];
-  tactics: string[];
-  terms: string[];
-}
+const PatternDefinition = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  title: Schema.mutableKey(Schema.String),
+  category: Schema.mutableKey(Schema.String),
+  symptoms: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  tactics: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  terms: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type PatternDefinition = typeof PatternDefinition.Type
 
+// TODO(port:S-STRUCT) PatternEvidence stays a TypeScript type: it uses the imported type TrustTier.
 interface PatternEvidence {
   id: string;
   kind: string;
@@ -31,18 +34,20 @@ interface PatternEvidence {
   trustTier: TrustTier;
 }
 
-interface CurrentFunction {
-  entityId: string;
-  fileEntityId?: string;
-  sourcePath?: string;
-  symbol: string;
-  unit: string;
-}
+const CurrentFunction = Schema.Struct({
+  entityId: Schema.mutableKey(Schema.String),
+  fileEntityId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  symbol: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String)
+})
+type CurrentFunction = typeof CurrentFunction.Type
 
-export interface BuildMismatchPatternGraphRecordsOptions {
-  agentStateEnrichmentPath?: string;
-  knowledgeCuratorEnrichmentPath?: string;
-}
+export const BuildMismatchPatternGraphRecordsOptions = Schema.Struct({
+  agentStateEnrichmentPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  knowledgeCuratorEnrichmentPath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type BuildMismatchPatternGraphRecordsOptions = typeof BuildMismatchPatternGraphRecordsOptions.Type
 
 const PATTERNS: PatternDefinition[] = [
   {

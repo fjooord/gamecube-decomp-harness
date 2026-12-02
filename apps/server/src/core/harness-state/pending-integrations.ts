@@ -6,43 +6,46 @@ import {
 } from "@server/core/orchestrator-state";
 import { quietGit } from "@server/core/harness-runtime/phases/pr/pr-sync.js";
 import { recordEpochCompletedInTransaction } from "./epoch-integration.js";
+import { Schema } from "effect"
 
-export interface PendingIntegrationRecord {
-  runId: string;
-  epochId: string;
-  branch: string;
-  parentSha: string;
-  messageMarker: string;
-  createdAt: string;
-  attempt: number;
-  status: "prepared" | "failed";
-  failureReason: string | null;
-  failedAt: string | null;
-}
+export const PendingIntegrationRecord = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  branch: Schema.mutableKey(Schema.String),
+  parentSha: Schema.mutableKey(Schema.String),
+  messageMarker: Schema.mutableKey(Schema.String),
+  createdAt: Schema.mutableKey(Schema.String),
+  attempt: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.Literals(["prepared", "failed"])),
+  failureReason: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  failedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type PendingIntegrationRecord = typeof PendingIntegrationRecord.Type
 
-export interface PreparePendingIntegrationInput {
-  runId: string;
-  epochId: string;
-  branch: string;
-  parentSha: string;
-  createdAt?: string;
-}
+export const PreparePendingIntegrationInput = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  branch: Schema.mutableKey(Schema.String),
+  parentSha: Schema.mutableKey(Schema.String),
+  createdAt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type PreparePendingIntegrationInput = typeof PreparePendingIntegrationInput.Type
 
-export interface ReconciledPendingIntegration {
-  runId: string;
-  epochId: string;
-  commitSha: string;
-  attempt: number;
-}
+export const ReconciledPendingIntegration = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  commitSha: Schema.mutableKey(Schema.String),
+  attempt: Schema.mutableKey(Schema.Number)
+})
+export type ReconciledPendingIntegration = typeof ReconciledPendingIntegration.Type
 
-export interface PendingIntegrationReconciliationResult {
-  completed: ReconciledPendingIntegration[];
-}
+export const PendingIntegrationReconciliationResult = Schema.Struct({
+  completed: Schema.mutableKey(Schema.mutable(Schema.Array(ReconciledPendingIntegration)))
+})
+export type PendingIntegrationReconciliationResult = typeof PendingIntegrationReconciliationResult.Type
 
-export type PendingIntegrationRetryState =
-  | { status: "none" }
-  | { status: "failed"; pending: PendingIntegrationRecord }
-  | { status: "completed"; completed: ReconciledPendingIntegration };
+export const PendingIntegrationRetryState = Schema.Union([Schema.Struct({ status: Schema.mutableKey(Schema.Literal("none")) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("failed")), pending: Schema.mutableKey(PendingIntegrationRecord) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("completed")), completed: Schema.mutableKey(ReconciledPendingIntegration) })])
+export type PendingIntegrationRetryState = typeof PendingIntegrationRetryState.Type
 
 function requiredIdentity(value: string, label: string): string {
   const normalized = value.trim();

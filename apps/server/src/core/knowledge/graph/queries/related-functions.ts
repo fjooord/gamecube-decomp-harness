@@ -5,15 +5,17 @@ import { graphFactPayload, graphPayload } from "../payloads.js";
 import { graphEdges, graphEntities, graphFacts } from "../storage/schema.js";
 import type { RelatedFunctionsQuery, RelatedFunctionsResult } from "../types.js";
 import { arrayValue, objectValue, stringValue } from "../util.js";
+import { Schema } from "effect"
 
-interface FunctionEvidence {
-  entity_id: string;
-  function: Record<string, unknown>;
-  opseq_analogs: Array<Record<string, unknown>>;
-  callers: Array<Record<string, unknown>>;
-  callees: Array<Record<string, unknown>>;
-  data_references: Array<Record<string, unknown>>;
-}
+const FunctionEvidence = Schema.Struct({
+  entity_id: Schema.mutableKey(Schema.String),
+  function: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  opseq_analogs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  callers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  callees: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))),
+  data_references: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))))
+})
+type FunctionEvidence = typeof FunctionEvidence.Type
 
 /** Resolve one or more functions and return their graph-owned analog and call relationships. */
 export function relatedFunctions(store: KnowledgeGraphStore, query: RelatedFunctionsQuery): RelatedFunctionsResult {
@@ -133,15 +135,16 @@ function resolveFunctionEntityIds(store: KnowledgeGraphStore, query: RelatedFunc
   return [];
 }
 
-interface RelationshipEdge {
-  from: string;
-  to: string;
-  type: string;
-  weight: number;
-  evidenceRef: string;
-  fromPayload?: Record<string, unknown>;
-  toPayload?: Record<string, unknown>;
-}
+const RelationshipEdge = Schema.Struct({
+  from: Schema.mutableKey(Schema.String),
+  to: Schema.mutableKey(Schema.String),
+  type: Schema.mutableKey(Schema.String),
+  weight: Schema.mutableKey(Schema.Number),
+  evidenceRef: Schema.mutableKey(Schema.String),
+  fromPayload: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  toPayload: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+type RelationshipEdge = typeof RelationshipEdge.Type
 
 function relationshipEdges(store: KnowledgeGraphStore, entityIds: string[]): RelationshipEdge[] {
   const rows = store.orm

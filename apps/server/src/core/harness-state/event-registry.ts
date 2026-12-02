@@ -1,4 +1,5 @@
 import type { EventActor, JsonObject, JsonValue } from "./events.js";
+import { Schema } from "effect"
 
 /**
  * Canonical event-subject vocabulary. Dispatch blocked facts retain the active
@@ -19,29 +20,19 @@ export const GAME_EVENT_SUBJECT_KINDS = Object.freeze([
 ] as const);
 
 export type GameEventSubjectKind = (typeof GAME_EVENT_SUBJECT_KINDS)[number];
-export type GameEventClassification =
-  | "status_transition"
-  | "progress"
-  | "lifecycle"
-  | "recovery"
-  | "coordination";
-export type GameEventPayloadType =
-  | "string"
-  | "number"
-  | "integer"
-  | "boolean"
-  | "object"
-  | "array"
-  | "string[]"
-  | "number[]"
-  | "object[]";
+export const GameEventClassification = Schema.Literals(["status_transition", "progress", "lifecycle", "recovery", "coordination"])
+export type GameEventClassification = typeof GameEventClassification.Type
+export const GameEventPayloadType = Schema.Literals(["string", "number", "integer", "boolean", "object", "array", "string[]", "number[]", "object[]"])
+export type GameEventPayloadType = typeof GameEventPayloadType.Type
 
-export interface GameEventPayloadField {
-  readonly type: GameEventPayloadType;
-  readonly required: boolean;
-  readonly nullable: boolean;
-}
+export const GameEventPayloadField = Schema.Struct({
+  type: GameEventPayloadType,
+  required: Schema.Boolean,
+  nullable: Schema.Boolean
+})
+export type GameEventPayloadField = typeof GameEventPayloadField.Type
 
+// TODO(port:S-STRUCT) GameEventContract stays a TypeScript type: it uses GameEventSubjectKind, which stays a TypeScript type.
 export interface GameEventContract {
   readonly schemaVersion: number;
   readonly subjectKinds: readonly GameEventSubjectKind[];

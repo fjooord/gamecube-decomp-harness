@@ -12,6 +12,7 @@ const BUILD_TIMEOUT_MS = 120_000;
 const MAX_BUILD_TIMEOUT_MS = 1_800_000;
 const MODES = new Set(["dups", "near", "unions", "casts", "summary"]);
 
+// TODO(port:S-STRUCT) SandboxTypeLayoutLookupInput stays a TypeScript type: it uses the imported type SandboxHandle.
 export interface SandboxTypeLayoutLookupInput {
   sandboxHandle: SandboxHandle;
   resolved: ResolvedRegisteredTool;
@@ -127,6 +128,7 @@ function runnerFailed(payload: Record<string, unknown>): boolean {
   return parsed?.success === false || parsed?.status === "error";
 }
 
+// TODO(port:A-FN): runSandboxTypeLayoutLookup: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * type_layout_lookup entirely in the worker sandbox: query the image's shared
  * index (`/opt/tool-data/type_layout_lookup`, ORCH_TOOL_SHARED_DATA_ROOT), then
@@ -166,6 +168,7 @@ export async function runSandboxTypeLayoutLookup(input: SandboxTypeLayoutLookupI
     if (clang.exitCode !== 0 || !clangPath) return sandboxPrerequisiteMissing(resolved.toolId, "clang", resolvedTool);
 
     const layout = await resolveSandboxProjectLayout(sandboxHandle, workspaceRoot);
+    // TODO(port:A-CALLBACK): buildIndex: it returns `withTool(buildFailure( "sandbox_runner", Stri...`, which may be a Promise
     const buildIndex = async (ctxPath: string, outRoot: string, queryArgs: string[], lang: "c" | "c++" = "c") => {
       const built = await run("build_type_index.py", [
         "--ctx",
@@ -189,6 +192,7 @@ export async function runSandboxTypeLayoutLookup(input: SandboxTypeLayoutLookupI
       }
       return run("layout_lookup.py", queryArgs);
     };
+    // TODO(port:A-CALLBACK): generateContext: it returns `generated.exitCode === 0 ? null : withTool(bu...`, which may be a Promise
     const generateContext = async (command: string[]) => {
       const generated = await sandboxHandle.exec(
         command,

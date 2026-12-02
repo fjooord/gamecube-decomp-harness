@@ -1,20 +1,23 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { gameLayoutPath } from "../game-registry/config.js";
+import { Schema } from "effect"
 
 export const TOOL_PLATFORMS = ["darwin-x86_64", "linux-i686", "linux-x86_64"] as const;
 
 export type ToolPlatform = (typeof TOOL_PLATFORMS)[number];
 
-export interface ToolPlatformResolutionOptions {
+export const ToolPlatformResolutionOptions = Schema.Struct({
   /** Explicit execution target. ORCH_TOOL_PLATFORM overrides this for test runs. */
-  targetPlatform?: string | null;
+  targetPlatform: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Injectable environment override; undefined reads process.env. */
-  override?: string | null;
-  hostPlatform?: string;
-  hostArch?: string;
-}
+  override: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  hostPlatform: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  hostArch: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ToolPlatformResolutionOptions = typeof ToolPlatformResolutionOptions.Type
 
+// TODO(port:S-STRUCT) StateToolArtifactOptions stays a TypeScript type: it uses ToolPlatform, which stays a TypeScript type.
 export interface StateToolArtifactOptions {
   stateDir: string;
   gameDir?: string;

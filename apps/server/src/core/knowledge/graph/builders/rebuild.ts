@@ -29,6 +29,7 @@ const STATIC_GRAPH_SOURCES = [
   "siblings",
 ];
 
+// TODO(port:S-STRUCT) RebuildKnowledgeGraphOptions stays a TypeScript type: it uses the imported type UnverifiedFunctionRef.
 export interface RebuildKnowledgeGraphOptions {
   repoRoot: string;
   dbPath?: string;

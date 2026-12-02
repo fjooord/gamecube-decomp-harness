@@ -3,6 +3,7 @@ import type { SearchResult } from "../types.js";
 import { truncate } from "../util.js";
 import type { KnowledgeGraphStore } from "./store.js";
 
+// TODO(port:S-STRUCT) SearchRow stays a TypeScript type: it uses `SearchResult["trust_tier"]`, which has no exact Schema.
 interface SearchRow {
   id: string;
   source_id: string;

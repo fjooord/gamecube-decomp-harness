@@ -4,47 +4,55 @@ import {
   traceEvents as kernelTraceEvents,
 } from "@agent-kernel/db";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { Schema } from "effect"
 
 // The linked package resolves its own Drizzle installation. Erase that private
 // type identity at this query adapter boundary while retaining its live tables.
 const containers = kernelContainers as any;
 const traceEvents = kernelTraceEvents as any;
 
-export interface GameEventTraceLinkage {
-  correlationId: string;
-  gameEventId: string;
-  causedByEventId: string | null;
-}
+export const GameEventTraceLinkage = Schema.Struct({
+  correlationId: Schema.mutableKey(Schema.String),
+  gameEventId: Schema.mutableKey(Schema.String),
+  causedByEventId: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type GameEventTraceLinkage = typeof GameEventTraceLinkage.Type
 
-export interface KernelTraceDeepLinkDto {
-  app_session_id: string;
-  container_id: string;
-  kernel_event_id: string;
-  href: string;
-}
+export const KernelTraceDeepLinkDto = Schema.Struct({
+  app_session_id: Schema.mutableKey(Schema.String),
+  container_id: Schema.mutableKey(Schema.String),
+  kernel_event_id: Schema.mutableKey(Schema.String),
+  href: Schema.mutableKey(Schema.String)
+})
+export type KernelTraceDeepLinkDto = typeof KernelTraceDeepLinkDto.Type
 
-export interface GameEventKernelTraceProjection extends KernelTraceDeepLinkDto {
-  event_id: string;
-}
+export const GameEventKernelTraceProjection = Schema.Struct({
+  ...KernelTraceDeepLinkDto.fields,
+  event_id: Schema.mutableKey(Schema.String)
+})
+export type GameEventKernelTraceProjection = typeof GameEventKernelTraceProjection.Type
 
 /** Internal E3 linkage shape before it crosses the E2 response boundary. */
-export interface KernelTraceLinkage {
-  game_event_id: string;
-  app_session_id: string;
-  container_id: string;
-  kernel_event_id: string;
-  trace_url: string;
-}
+export const KernelTraceLinkage = Schema.Struct({
+  game_event_id: Schema.mutableKey(Schema.String),
+  app_session_id: Schema.mutableKey(Schema.String),
+  container_id: Schema.mutableKey(Schema.String),
+  kernel_event_id: Schema.mutableKey(Schema.String),
+  trace_url: Schema.mutableKey(Schema.String)
+})
+export type KernelTraceLinkage = typeof KernelTraceLinkage.Type
 
 /** Kernel read-API event fields normalized at the infrastructure boundary. */
-export interface KernelTraceEventObservation {
-  app_session_id: string;
-  container_id: string;
-  event_data: unknown;
-  kernel_event_id: string;
-  trace_url: string;
-}
+export const KernelTraceEventObservation = Schema.Struct({
+  app_session_id: Schema.mutableKey(Schema.String),
+  container_id: Schema.mutableKey(Schema.String),
+  event_data: Schema.mutableKey(Schema.Unknown),
+  kernel_event_id: Schema.mutableKey(Schema.String),
+  trace_url: Schema.mutableKey(Schema.String)
+})
+export type KernelTraceEventObservation = typeof KernelTraceEventObservation.Type
 
+// TODO(port:S-ALIAS) KernelTraceLinkageIndex stays a TypeScript type: it uses the generic type `ReadonlyMap< string, readonly KernelTraceDeepLinkDto[] >`.
 export type KernelTraceLinkageIndex = ReadonlyMap<
   string,
   readonly KernelTraceDeepLinkDto[]
@@ -54,7 +62,8 @@ export type KernelTraceLinkageReader = (
   gameEventIds: readonly string[],
 ) => Promise<readonly KernelTraceLinkage[]>;
 
-export type KernelTraceDatabase = any;
+export const KernelTraceDatabase = Schema.Any
+export type KernelTraceDatabase = typeof KernelTraceDatabase.Type
 
 export class KernelTraceReadError extends Error {
   readonly cause: unknown;
@@ -179,6 +188,7 @@ export function buildGameKernelTraceQuery(
     .orderBy(traceEvents.timestamp, traceEvents.eventId);
 }
 
+// TODO(port:A-FN): readKernelTraceLinkagesFromConfiguredReader: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Keeps optional telemetry optional, but makes configured reader failures explicit. */
 export async function readKernelTraceLinkagesFromConfiguredReader<TReader>(
   databaseUrl: string | null,
@@ -376,6 +386,7 @@ export function enrichGameEventReconstruction<
   } as EnrichedGameEventReconstruction<TReconstruction>;
 }
 
+// TODO(port:A-FN): enrichGameEventReconstructionFromKernelReader: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Reads optional telemetry through an injected port, then applies the E2 projection. */
 export async function enrichGameEventReconstructionFromKernelReader<
   TReconstruction extends { events: readonly { event_id: string }[] },

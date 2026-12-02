@@ -41,6 +41,7 @@ export function registeredToolIds(context: ToolRuntimeContext = {}): Set<string>
   return registeredToolIdsForContext(context);
 }
 
+// TODO(port:A-FN): runSourceApi: it returns `commandToolPayload({ operation: `source:${sou...`, which may be a Promise
 /** Run a source-local API script with fixed arguments. */
 export async function runSourceApi(sourceId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
   if (!registeredSourceIds().has(sourceId)) {
@@ -64,11 +65,13 @@ export async function runSourceApi(sourceId: string, scriptName: string, args: s
   return commandToolPayload({ operation: `source:${sourceId}:${scriptName}`, command, cwd, ...result });
 }
 
+// TODO(port:A-FN): runKnowledgeToolApi: it returns `runKnowledgeToolApiForContext({}, toolId, scr...`, which may be a Promise
 /** Run a registered tool API script with fixed arguments. */
 export async function runKnowledgeToolApi(toolId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
   return runKnowledgeToolApiForContext({}, toolId, scriptName, args);
 }
 
+// TODO(port:A-FN): runKnowledgeToolApiForContext: it returns `runRegisteredToolApi(context, toolId, scriptN...`, which may be a Promise
 /** Run a registered tool API script with game/worktree-scoped runtime context. */
 export async function runKnowledgeToolApiForContext(
   context: ToolRuntimeContext,

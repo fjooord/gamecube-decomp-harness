@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
+import { Schema } from "effect"
 
 const LAYOUT_PROBE_TIMEOUT_MS = 10_000;
 
@@ -119,22 +120,24 @@ print(json.dumps({
 }))
 `.trim();
 
-export interface SandboxProjectUnit {
-  name: string;
-  basePath: string | null;
-  targetPath: string | null;
-  sourcePath: string | null;
-}
+export const SandboxProjectUnit = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  basePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  targetPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  sourcePath: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SandboxProjectUnit = typeof SandboxProjectUnit.Type
 
-export interface SandboxProjectLayout {
-  version: string;
-  reportPath: string;
-  objectRoot: string;
-  asmRoot: string;
-  contextScript: string | null;
-  includePaths: string[];
-  units: SandboxProjectUnit[];
-}
+export const SandboxProjectLayout = Schema.Struct({
+  version: Schema.mutableKey(Schema.String),
+  reportPath: Schema.mutableKey(Schema.String),
+  objectRoot: Schema.mutableKey(Schema.String),
+  asmRoot: Schema.mutableKey(Schema.String),
+  contextScript: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  includePaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(SandboxProjectUnit)))
+})
+export type SandboxProjectLayout = typeof SandboxProjectLayout.Type
 
 function recordValue(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -187,6 +190,7 @@ function parseLayout(stdout: string): SandboxProjectLayout {
   return { version, reportPath, objectRoot, asmRoot, contextScript, includePaths, units };
 }
 
+// TODO(port:A-FN): resolveSandboxProjectLayout: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function resolveSandboxProjectLayout(
   handle: SandboxHandle,
   workspaceRoot: string,

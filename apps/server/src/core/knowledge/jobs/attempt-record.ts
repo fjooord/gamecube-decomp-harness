@@ -5,7 +5,9 @@ import { buildAttemptRecord, type AttemptCheckpointRow, type AttemptWorkerStateR
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { addPiSession, type StateStore } from "@server/core/harness-runtime/run-state";
 import { runMeleeKernelPiAgent as runPiAgent } from "@server/infrastructure/agent-runtime/kernel-pi-runner";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) AttemptRecordWorkerStateRow stays a TypeScript type: it uses the imported type AttemptWorkerStateRow.
 export interface AttemptRecordWorkerStateRow extends AttemptWorkerStateRow {
   run_id: string;
   epoch_id: string;
@@ -20,6 +22,7 @@ export interface AttemptRecordWorkerStateRow extends AttemptWorkerStateRow {
   error_summary: string | null;
 }
 
+// TODO(port:S-STRUCT) AttemptRecordCheckpointRow stays a TypeScript type: it uses the imported type AttemptCheckpointRow.
 export interface AttemptRecordCheckpointRow extends AttemptCheckpointRow {
   kind: "checkpoint";
   hard_gates_passed: number | boolean;
@@ -31,20 +34,23 @@ export interface AttemptRecordCheckpointRow extends AttemptCheckpointRow {
   metadata_json: string;
 }
 
-interface PiSessionTranscriptRow {
-  session_id: string;
-  session_file: string | null;
-  role: string;
-  status: string;
-}
+const PiSessionTranscriptRow = Schema.Struct({
+  session_id: Schema.mutableKey(Schema.String),
+  session_file: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  role: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String)
+})
+type PiSessionTranscriptRow = typeof PiSessionTranscriptRow.Type
 
-export interface AttemptRecordTranscript {
-  kind: "transcript_span";
-  session_id: string;
-  path: string | null;
-  exists: boolean;
-}
+export const AttemptRecordTranscript = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("transcript_span")),
+  session_id: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  exists: Schema.mutableKey(Schema.Boolean)
+})
+export type AttemptRecordTranscript = typeof AttemptRecordTranscript.Type
 
+// TODO(port:S-STRUCT) AttemptRecordWorkerCondenseInput stays a TypeScript type: it uses `Record<string, unknown> & AttemptWorkerStateRow`, which has no exact Schema.
 export interface AttemptRecordWorkerCondenseInput {
   worker_state: Record<string, unknown> & AttemptWorkerStateRow;
   checkpoints: AttemptRecordCheckpointRow[];

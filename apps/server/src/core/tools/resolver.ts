@@ -20,6 +20,7 @@ import { toolTimeoutScale } from "./timeout-scale.js";
 import { gameStackFramePolicy, STACK_FRAME_POLICY_ENV } from "./stack-frame-policy.js";
 import { gameSteeringGate, STEERING_GATE_ENV, steeringGateActive } from "./steering-gate.js";
 import { gameOrdering, orderingToolEnv } from "./ordering.js";
+import { Schema } from "effect"
 
 export { SANDBOX_TOOLPACK_ROOT } from "./wrappers/workspace-tool-exec.js";
 
@@ -37,6 +38,7 @@ const WORKSPACE_SURFACED_SCRIPTS: Record<string, "*" | readonly string[]> = {
 /** Env var naming the host game checkout for host-executed tools (never a sandbox path). */
 export const GAME_HOST_REPO_ROOT_ENV = "ORCH_GAME_HOST_REPO_ROOT";
 
+// TODO(port:S-STRUCT) ToolRuntimeContext stays a TypeScript type: it uses the imported type RunGameMetadata.
 export interface ToolRuntimeContext {
   game?: RunGameMetadata;
   repoRoot?: string;
@@ -56,30 +58,34 @@ export interface ToolRuntimeContext {
   timeoutScale?: number;
 }
 
+// TODO(port:S-STRUCT) RegisteredToolApiDependencies stays a TypeScript type: it uses `typeof runCommand`, which has no exact Schema.
 export interface RegisteredToolApiDependencies {
   runCommand?: typeof runCommand;
 }
 
-export interface GameToolConfig {
-  toolpacks?: string[];
-  bindingsRoot?: string;
-  toolsRoot?: string;
-  reportPath?: string;
-  sharedDataRoot?: string;
-  worktreeCacheRoot?: string;
-}
+export const GameToolConfig = Schema.Struct({
+  toolpacks: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  bindingsRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  toolsRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  reportPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  sharedDataRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  worktreeCacheRoot: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type GameToolConfig = typeof GameToolConfig.Type
 
-export interface GameToolBinding {
-  tool?: string;
-  enabled?: boolean;
-  implementation?: string;
-  sharedDataRoot?: string;
-  worktreeCacheRoot?: string;
-  overrideToolRoot?: string;
-  overrideApiRoot?: string;
-  env?: Record<string, string>;
-}
+export const GameToolBinding = Schema.Struct({
+  tool: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  enabled: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  implementation: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  sharedDataRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  worktreeCacheRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  overrideToolRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  overrideApiRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))))
+})
+export type GameToolBinding = typeof GameToolBinding.Type
 
+// TODO(port:S-STRUCT) ToolpackToolEntry stays a TypeScript type: it mixes an index signature with named keys.
 export interface ToolpackToolEntry {
   id: string;
   path?: string;
@@ -89,6 +95,7 @@ export interface ToolpackToolEntry {
   [key: string]: unknown;
 }
 
+// TODO(port:S-STRUCT) ResolvedRegisteredTool stays a TypeScript type: it uses ToolpackToolEntry, which stays a TypeScript type.
 export interface ResolvedRegisteredTool {
   toolId: string;
   toolpackId: string;
@@ -112,22 +119,25 @@ export interface ResolvedRegisteredTool {
   registryEntry: ToolpackToolEntry;
 }
 
+// TODO(port:S-STRUCT) ToolRegistryFile stays a TypeScript type: it uses ToolpackToolEntry, which stays a TypeScript type.
 interface ToolRegistryFile {
   tools?: Array<string | ToolpackToolEntry>;
 }
 
+// TODO(port:S-STRUCT) ToolpackFile stays a TypeScript type: it uses ToolpackToolEntry, which stays a TypeScript type.
 interface ToolpackFile {
   tools?: Array<string | ToolpackToolEntry>;
 }
 
-interface GameRuntimePaths {
-  gameId: string;
-  gameDir: string;
-  repoRoot: string;
-  hostRepoRoot: string;
-  stateDir: string;
-  descriptorPath: string;
-}
+const GameRuntimePaths = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  gameDir: Schema.mutableKey(Schema.String),
+  repoRoot: Schema.mutableKey(Schema.String),
+  hostRepoRoot: Schema.mutableKey(Schema.String),
+  stateDir: Schema.mutableKey(Schema.String),
+  descriptorPath: Schema.mutableKey(Schema.String)
+})
+type GameRuntimePaths = typeof GameRuntimePaths.Type
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -371,6 +381,7 @@ export function resolveRegisteredTool(context: ToolRuntimeContext, toolId: strin
   };
 }
 
+// TODO(port:A-FN): runRegisteredToolApi: it returns `sandboxPrerequisiteMissing(toolId, routed.mis...`, which may be a Promise
 export async function runRegisteredToolApi(
   context: ToolRuntimeContext,
   toolId: string,

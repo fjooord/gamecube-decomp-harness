@@ -53,6 +53,7 @@ function withToolTelemetry(tool: PiToolDefinition, context: AgentToolRuntimeCont
   const workerLogDir = context.workerLogDir;
   if (!workerLogDir) return tool;
   const execute = tool.execute.bind(tool);
+  // TODO(port:A-CALLBACK): execute: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return {
     ...tool,
     async execute(toolCallId, params, signal, onUpdate, ctx) {

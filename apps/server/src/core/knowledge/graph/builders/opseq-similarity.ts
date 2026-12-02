@@ -5,6 +5,7 @@ import type { GraphEdge, GraphFact, GraphRecords, SearchChunk } from "../types.j
 import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJsonl, shortHash, stableJson, stringValue, truncate } from "../util.js";
 import { functionEntityId, UNVERIFIED_MATCH_VERIFICATION, unverifiedKeySet, verificationKey, type UnverifiedFunctionRef } from "./code-graph.js";
 import type { UnitKeyGame } from "../../../harness-runtime/run-state/unit-key.js";
+import { Schema } from "effect"
 
 export const OPSEQ_SIMILARITY_SOURCE_ID = "opseq_similarity";
 
@@ -13,6 +14,7 @@ const NEIGHBOR_INDEX_FILES = ["opcode_neighbors.jsonl", "neighbors.jsonl"] as co
 const DEFAULT_MAX_ANALOGS_PER_FUNCTION = 12;
 const SEARCH_ANALOG_LIMIT = 5;
 
+// TODO(port:S-STRUCT) BuildOpseqSimilarityGraphRecordsOptions stays a TypeScript type: it uses the imported type UnverifiedFunctionRef.
 export interface BuildOpseqSimilarityGraphRecordsOptions {
   reportPath?: string;
   indexesRoot?: string;
@@ -23,16 +25,18 @@ export interface BuildOpseqSimilarityGraphRecordsOptions {
   game?: UnitKeyGame;
 }
 
-interface CurrentFunction {
-  entityId: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  address: string;
-  fuzzy: number;
-  status: string;
-}
+const CurrentFunction = Schema.Struct({
+  entityId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.String),
+  fuzzy: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String)
+})
+type CurrentFunction = typeof CurrentFunction.Type
 
+// TODO(port:S-STRUCT) FunctionIndex stays a TypeScript type: it uses the generic type `Map<string, CurrentFunction>`.
 interface FunctionIndex {
   byEntityId: Map<string, CurrentFunction>;
   byUnitSymbol: Map<string, CurrentFunction>;
@@ -41,23 +45,25 @@ interface FunctionIndex {
   bySymbol: Map<string, CurrentFunction[]>;
 }
 
-interface AnalogEvidence {
-  left: CurrentFunction;
-  right: CurrentFunction;
-  score: number;
-  exact: boolean;
-  method: string;
-  evidenceRef: string;
-}
+const AnalogEvidence = Schema.Struct({
+  left: Schema.mutableKey(CurrentFunction),
+  right: Schema.mutableKey(CurrentFunction),
+  score: Schema.mutableKey(Schema.Number),
+  exact: Schema.mutableKey(Schema.Boolean),
+  method: Schema.mutableKey(Schema.String),
+  evidenceRef: Schema.mutableKey(Schema.String)
+})
+type AnalogEvidence = typeof AnalogEvidence.Type
 
-interface AnalogForFunction {
-  source: CurrentFunction;
-  analog: CurrentFunction;
-  score: number;
-  exact: boolean;
-  evidenceRef: string;
-  method: string;
-}
+const AnalogForFunction = Schema.Struct({
+  source: Schema.mutableKey(CurrentFunction),
+  analog: Schema.mutableKey(CurrentFunction),
+  score: Schema.mutableKey(Schema.Number),
+  exact: Schema.mutableKey(Schema.Boolean),
+  evidenceRef: Schema.mutableKey(Schema.String),
+  method: Schema.mutableKey(Schema.String)
+})
+type AnalogForFunction = typeof AnalogForFunction.Type
 
 export function buildOpseqSimilarityGraphRecords(
   repoRoot: string,

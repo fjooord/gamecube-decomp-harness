@@ -4,6 +4,7 @@ import { canonicalHarnessSessionId } from "@server/core/harness-state/session.js
 import { openState } from "@server/core/orchestrator-state";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 
+// TODO(port:S-STRUCT) KnowledgeHarnessSessionInput stays a TypeScript type: it uses the imported type GlobalArgs.
 export interface KnowledgeHarnessSessionInput {
   globals: GlobalArgs;
   /** Explicit game id when the CLI invocation did not hydrate globals.game. */

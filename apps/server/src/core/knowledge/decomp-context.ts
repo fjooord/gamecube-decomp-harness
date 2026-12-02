@@ -9,8 +9,10 @@ import {
   type StandardsRoot,
   type StandardsScope,
 } from "./standards-files.js";
+import { Schema } from "effect"
 
-type JsonRecord = Record<string, unknown>;
+const JsonRecord = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonRecord = typeof JsonRecord.Type
 
 const FINAL_AUTHORITY =
   "Current source, headers, symbols, splits, assembly, objdiff, and regression output outrank global standards.";
@@ -24,17 +26,20 @@ function globalSourceScriptCommand(sourceId: string, ...parts: string[]): string
   return `python3 ${packageRelativePath(resolve(globalSourceRoot(sourceId), ...parts))}`;
 }
 
+// TODO(port:S-STRUCT) StandardExampleSelector stays a TypeScript type: it uses the generic type `Iterable<string>`.
 export interface StandardExampleSelector {
   standardIds?: Iterable<string>;
   qaRuleIds?: Iterable<string>;
   limit?: number;
 }
 
-export interface StandardsSelection {
-  gameId?: string;
-  knowledgeRoot?: string;
-}
+export const StandardsSelection = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  knowledgeRoot: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type StandardsSelection = typeof StandardsSelection.Type
 
+// TODO(port:S-STRUCT) StandardsPromptOptions stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface StandardsPromptOptions {
   /** Shadow and enforce point kept advisories at the `kept_advisories` note field; omitted renders `off`, today's text. */
   advisoryAdjudication?: AdvisoryAdjudicationMode;
@@ -74,6 +79,7 @@ export function hasGameScopedStandards(selection: StandardsSelection = {}): bool
   return loadScopedStandards(selection).some((item) => item.scope === "game");
 }
 
+// TODO(port:S-STRUCT) ScopedStandard stays a TypeScript type: it uses the imported type StandardsScope.
 interface ScopedStandard {
   record: JsonRecord;
   scope: StandardsScope;

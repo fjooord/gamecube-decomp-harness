@@ -35,38 +35,42 @@ import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import type { UnverifiedFunctionRef } from "@server/core/knowledge/graph/builders/code-graph.js";
 import type { UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { booleanArg, numberArg, stringArg } from "@server/core/game-registry/runtime-options.js";
+import { Schema } from "effect"
 
-export interface SpawnSummary {
-  tool?: string;
-  command: string[];
-  exit_code: number;
-  stdout: string;
-  stderr: string;
-  skipped?: boolean;
-  failed?: boolean;
-  reason?: string;
-  error?: string;
-  repo_root?: string;
-  fallback_reason?: string;
-  duration_ms?: number;
-}
+export const SpawnSummary = Schema.Struct({
+  tool: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  exit_code: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String),
+  skipped: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  failed: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  repo_root: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  fallback_reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  duration_ms: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type SpawnSummary = typeof SpawnSummary.Type
 
-export interface KnowledgeMaintenanceProgressEvent {
-  stage: string;
-  status: "started" | "finished" | "skipped" | "error";
-  tool?: string;
-  command?: string[];
-  repo_root?: string;
-  reason?: string;
-  exit_code?: number;
-  duration_ms?: number;
-  summary?: Record<string, unknown>;
-  error?: string;
-  created_at: string;
-}
+export const KnowledgeMaintenanceProgressEvent = Schema.Struct({
+  stage: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.Literals(["started", "finished", "skipped", "error"])),
+  tool: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  command: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  repo_root: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  exit_code: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  duration_ms: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  summary: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  created_at: Schema.mutableKey(Schema.String)
+})
+export type KnowledgeMaintenanceProgressEvent = typeof KnowledgeMaintenanceProgressEvent.Type
 
 export type KnowledgeMaintenanceProgress = (event: KnowledgeMaintenanceProgressEvent) => void | Promise<void>;
 
+// TODO(port:S-STRUCT) KnowledgeMaintenanceOptions stays a TypeScript type: it uses KnowledgeMaintenanceProgress, which stays a TypeScript type.
 export interface KnowledgeMaintenanceOptions {
   progress?: KnowledgeMaintenanceProgress;
   stateStore?: StateStore;
@@ -96,6 +100,7 @@ function summarizeProgressResult(value: unknown): Record<string, unknown> | unde
   return Object.keys(summary).length > 0 ? summary : undefined;
 }
 
+// TODO(port:A-FN): reportKnowledgeProgress: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function reportKnowledgeProgress(options: KnowledgeMaintenanceOptions | undefined, event: Omit<KnowledgeMaintenanceProgressEvent, "created_at">): Promise<void> {
   const payload = { ...event, created_at: new Date().toISOString() };
   const detail = [payload.tool ? `tool=${payload.tool}` : "", payload.reason ? `reason=${payload.reason}` : "", payload.exit_code !== undefined ? `exit=${payload.exit_code}` : ""]
@@ -105,6 +110,7 @@ async function reportKnowledgeProgress(options: KnowledgeMaintenanceOptions | un
   await options?.progress?.(payload);
 }
 
+// TODO(port:A-FN): runKnowledgeStep: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runKnowledgeStep<T>(
   options: KnowledgeMaintenanceOptions | undefined,
   stage: string,
@@ -138,6 +144,7 @@ async function runKnowledgeStep<T>(
   }
 }
 
+// TODO(port:A-FN): kgSources: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kgSources(): Promise<void> {
   console.log(
     JSON.stringify(
@@ -152,6 +159,7 @@ export async function kgSources(): Promise<void> {
   );
 }
 
+// TODO(port:A-FN): kgStatus: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kgStatus(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const dbPath = stringArg(args, "--graph-db", globals.graphDbPath ?? resourceGraphDbPath());
   const exists = graphDbExists(dbPath);
@@ -187,6 +195,7 @@ export async function kgStatus(globals: GlobalArgs, args: Map<string, string | t
   console.log(JSON.stringify(payload, null, 2));
 }
 
+// TODO(port:A-FN): kgSmoke: it uses `toolStatus` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function kgSmoke(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const dbPath = await ensureGraphReady(globals, args);
   const store = openKnowledgeGraph(dbPath);
@@ -245,6 +254,7 @@ function pathStatusListReady(value: unknown): boolean {
   return value.every((item) => Boolean((item as Record<string, unknown>).exists));
 }
 
+// TODO(port:A-FN): kgRebuildGraph: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kgRebuildGraph(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const dbPath = stringArg(args, "--graph-db", globals.graphDbPath ?? resourceGraphDbPath());
   const sources = sourceListArg(args);
@@ -263,6 +273,7 @@ export async function kgRebuildGraph(globals: GlobalArgs, args: Map<string, stri
   console.log(JSON.stringify(payload, null, 2));
 }
 
+// TODO(port:A-FN): runKnowledgeGraphRebuild: it returns `(options.rebuildGraph ?? rebuildKnowledgeGrap...`, which may be a Promise
 export async function runKnowledgeGraphRebuild(
   globals: GlobalArgs,
   args: Map<string, string | true>,
@@ -330,6 +341,7 @@ export async function runKnowledgeGraphRebuild(
   }
 }
 
+// TODO(port:A-FN): kgImportAgentState: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kgImportAgentState(args: Map<string, string | true>): Promise<void> {
   const inputPath = stringArg(args, "--input", "agent_state-shared.db");
   const outputPath = stringArg(args, "--output", agentSharedStateEnrichmentPath());
@@ -337,6 +349,7 @@ export async function kgImportAgentState(args: Map<string, string | true>): Prom
   console.log(JSON.stringify(payload, null, 2));
 }
 
+// TODO(port:A-FN): runKnowledgeMaintenance: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runKnowledgeMaintenance(globals: GlobalArgs, args: Map<string, string | true>, options: KnowledgeMaintenanceOptions = {}): Promise<Record<string, unknown>> {
   const repoRoot = knowledgeRepoRoot(globals);
   await reportKnowledgeProgress(options, { stage: "knowledge_maintenance", status: "started", repo_root: repoRoot });
@@ -410,6 +423,7 @@ export function knowledgeRunnerPlan(): Array<{ toolId: string; script: string; t
   });
 }
 
+// TODO(port:A-FN): executeToolRunner: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function executeToolRunner(params: {
   toolId: string;
   command: string[];
@@ -467,6 +481,7 @@ export async function executeToolRunner(params: {
   }
 }
 
+// TODO(port:A-FN): runToolRunners: it returns `Promise.all( runners.map(async ({ toolId, scr...`, which may be a Promise
 async function runToolRunners(context: ToolRuntimeContext, options: KnowledgeMaintenanceOptions = {}): Promise<SpawnSummary[]> {
   const configuredRunners = knowledgeRunnerPlan();
   const runnerListFallbackReason = configuredRunners.length === 0 ? "tool_registry_has_no_knowledge_runners" : undefined;
@@ -478,6 +493,7 @@ async function runToolRunners(context: ToolRuntimeContext, options: KnowledgeMai
         { toolId: "mismatch_db", script: "analyze_objdiff_mismatches.py" },
         // No mwcc_debug probe: it runs mwcceppc.exe under Wine, and the host never runs the compiler.
       ];
+  // TODO(port:A-CALLBACK): map callback: it returns `runKnowledgeStep(options, "tool_runner", { to...`, which may be a Promise
   return Promise.all(
     runners.map(async ({ toolId, script: scriptName, timeoutMs }) => {
       const resolved = resolveRegisteredTool(context, toolId);
@@ -485,6 +501,7 @@ async function runToolRunners(context: ToolRuntimeContext, options: KnowledgeMai
       const repoRoot = repo.repoRoot;
       const fallbackReason = [repo.fallbackReason, runnerListFallbackReason].filter(Boolean).join("; ") || undefined;
       const command = ["python3", resolve(resolved.toolRoot, "runners", scriptName), "--repo-root", repoRoot];
+      // TODO(port:A-CALLBACK): runKnowledgeStep callback: it returns `executeToolRunner({ toolId, command, cwd: pac...`, which may be a Promise
       return runKnowledgeStep(options, "tool_runner", { tool: toolId, command, repo_root: repoRoot, reason: fallbackReason }, async () => {
         if (resolved.enabled === false) {
           return { tool: toolId, command, exit_code: 0, stdout: "", stderr: "", skipped: true, reason: "tool_binding_disabled", repo_root: repoRoot };
@@ -527,11 +544,13 @@ function toolBlocksOnFailure(toolId: string): boolean {
   return tool?.blocks_on_failure === true || tool?.blocksOnFailure === true;
 }
 
+// TODO(port:A-FN): runToolIndexes: it returns `runKnowledgeStep(options, "tool_index_build",...`, which may be a Promise
 async function runToolIndexes(context: ToolRuntimeContext, options: KnowledgeMaintenanceOptions = {}): Promise<SpawnSummary> {
   const repoRoot = context.repoRoot ?? "";
   const resolved = resolveRegisteredTool(context, "ghidra");
   const script = resolve(toolsRoot(), "build_tool_indexes.py");
   const command = ["python3", script, "--repo-root", repoRoot];
+  // TODO(port:A-CALLBACK): runKnowledgeStep callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return runKnowledgeStep(options, "tool_index_build", { command, repo_root: repoRoot }, async () => {
   const proc = Bun.spawn(command, {
     cwd: packageRoot(),
@@ -545,10 +564,12 @@ async function runToolIndexes(context: ToolRuntimeContext, options: KnowledgeMai
   });
 }
 
+// TODO(port:A-FN): kgMaintain: it uses `runKnowledgeMaintenance` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function kgMaintain(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   console.log(JSON.stringify(await runKnowledgeMaintenance(globals, args), null, 2));
 }
 
+// TODO(port:A-FN): kgSearch: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kgSearch(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const dbPath = await ensureGraphReady(globals, args);
   const query = stringArg(args, "--query", "");
@@ -568,6 +589,7 @@ export async function kgSearch(globals: GlobalArgs, args: Map<string, string | t
   }
 }
 
+// TODO(port:A-FN): kgFileCard: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function kgFileCard(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const dbPath = await ensureGraphReady(globals, args);
   const sourcePath = stringArg(args, "--source", "");
@@ -580,6 +602,7 @@ export async function kgFileCard(globals: GlobalArgs, args: Map<string, string |
   }
 }
 
+// TODO(port:A-FN): ensureGraphReady: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function ensureGraphReady(globals: GlobalArgs, args: Map<string, string | true>): Promise<string> {
   const dbPath = stringArg(args, "--graph-db", globals.graphDbPath ?? resourceGraphDbPath());
   const shouldRebuild = booleanArg(args, "--rebuild") || !graphDbExists(dbPath);
@@ -610,6 +633,7 @@ function knowledgeToolContext(globals: GlobalArgs): ToolRuntimeContext {
   };
 }
 
+// TODO(port:A-FN): runPrPostmortemIndex: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runPrPostmortemIndex(globals: GlobalArgs, args: Map<string, string | true>): Promise<SpawnSummary> {
   const script = resolve(sourceRoot("past_prs"), "commands/build_pr_postmortems.py");
   const dumpRoot = stringArg(args, "--dump-root", sourceDataRoot("past_prs"));
@@ -689,6 +713,7 @@ function countRows(store: ReturnType<typeof openKnowledgeGraph>, sql: string, ..
   return Number(row.count ?? 0);
 }
 
+// TODO(port:A-FN): toolStatus: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function toolStatus(tool: { id: string; commands?: Record<string, string> }, context: ToolRuntimeContext): Promise<Record<string, unknown>> {
   const resolved = resolveRegisteredTool(context, tool.id);
   const repo = toolRunnerRepoRoot(context, tool.id);

@@ -4,12 +4,15 @@ import { openState, type StateStore } from "@server/core/harness-runtime/run-sta
 import { knowledgeCuratorEnrichmentPath, pastPrsRoot } from "./paths.js";
 import type { TrustTier } from "./graph/types.js";
 import { arrayValue, ensureParentDir, numberValue, objectValue, readJsonl, shortHash, stringValue, truncate } from "./graph/util.js";
+import { Schema } from "effect"
 
 export const KNOWLEDGE_CURATOR_ENRICHMENT_ID = "curator_enrichment";
 export const KNOWLEDGE_CURATOR_SCHEMA_VERSION = "knowledge_curator_enrichment_v1";
 
-export type CuratedKnowledgeKind = "worker_lesson" | "pr_lesson" | "source_update_proposal";
+export const CuratedKnowledgeKind = Schema.Literals(["worker_lesson", "pr_lesson", "source_update_proposal"])
+export type CuratedKnowledgeKind = typeof CuratedKnowledgeKind.Type
 
+// TODO(port:S-STRUCT) CuratedKnowledgeRecord stays a TypeScript type: it uses `typeof KNOWLEDGE_CURATOR_SCHEMA_VERSION`, which has no exact Schema.
 export interface CuratedKnowledgeRecord {
   schema_version: typeof KNOWLEDGE_CURATOR_SCHEMA_VERSION;
   id: string;
@@ -27,6 +30,7 @@ export interface CuratedKnowledgeRecord {
   payload: Record<string, unknown>;
 }
 
+// TODO(port:S-STRUCT) CurateKnowledgeOptions stays a TypeScript type: it uses the imported type StateStore.
 export interface CurateKnowledgeOptions {
   repoRoot: string;
   stateDir: string;
@@ -38,20 +42,22 @@ export interface CurateKnowledgeOptions {
   includeStalled?: boolean;
 }
 
-export interface CurateKnowledgeResult {
-  output_path: string;
-  records_written: number;
-  worker_lessons: number;
-  pr_lessons: number;
-  source_update_proposals: number;
-  skipped_worker_states: number;
-}
+export const CurateKnowledgeResult = Schema.Struct({
+  output_path: Schema.mutableKey(Schema.String),
+  records_written: Schema.mutableKey(Schema.Number),
+  worker_lessons: Schema.mutableKey(Schema.Number),
+  pr_lessons: Schema.mutableKey(Schema.Number),
+  source_update_proposals: Schema.mutableKey(Schema.Number),
+  skipped_worker_states: Schema.mutableKey(Schema.Number)
+})
+export type CurateKnowledgeResult = typeof CurateKnowledgeResult.Type
 
-export interface AppendCuratedKnowledgeRecordsResult {
-  output_path: string;
-  records_written: number;
-  appended_records: number;
-}
+export const AppendCuratedKnowledgeRecordsResult = Schema.Struct({
+  output_path: Schema.mutableKey(Schema.String),
+  records_written: Schema.mutableKey(Schema.Number),
+  appended_records: Schema.mutableKey(Schema.Number)
+})
+export type AppendCuratedKnowledgeRecordsResult = typeof AppendCuratedKnowledgeRecordsResult.Type
 
 export function classifySourceUpdateProposal(input: {
   title?: string;
@@ -72,7 +78,8 @@ export function classifySourceUpdateProposal(input: {
   };
 }
 
-type WorkerStateLessonRow = Record<string, unknown>;
+const WorkerStateLessonRow = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type WorkerStateLessonRow = typeof WorkerStateLessonRow.Type
 
 export function curateKnowledgeEnrichments(options: CurateKnowledgeOptions): CurateKnowledgeResult {
   const outputPath = resolve(options.outputPath ?? knowledgeCuratorEnrichmentPath());

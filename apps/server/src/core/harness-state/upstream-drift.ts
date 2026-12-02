@@ -6,22 +6,32 @@
  */
 import type { Database } from "bun:sqlite";
 import { getHarnessState, transitionHarnessState, type HarnessNotice, type HarnessState } from "./state.js";
+import { Schema } from "effect"
 
 export const UPSTREAM_DRIFT_NOTICE_CODE = "upstream_drift";
 
-export interface UpstreamDriftCommit { sha: string; subject: string }
+export const UpstreamDriftCommit = Schema.Struct({
+  sha: Schema.mutableKey(Schema.String),
+  subject: Schema.mutableKey(Schema.String)
+})
+export type UpstreamDriftCommit = typeof UpstreamDriftCommit.Type
 
-export interface UpstreamDrift {
-  upstream_ref: string;
-  upstream_head: string;
-  accepted_upstream: string;
-  upstream_ahead_by: number;
-  oldest: UpstreamDriftCommit | null;
-  newest: UpstreamDriftCommit | null;
-  observed_at: string;
-}
+export const UpstreamDrift = Schema.Struct({
+  upstream_ref: Schema.mutableKey(Schema.String),
+  upstream_head: Schema.mutableKey(Schema.String),
+  accepted_upstream: Schema.mutableKey(Schema.String),
+  upstream_ahead_by: Schema.mutableKey(Schema.Number),
+  oldest: Schema.mutableKey(Schema.NullOr(UpstreamDriftCommit)),
+  newest: Schema.mutableKey(Schema.NullOr(UpstreamDriftCommit)),
+  observed_at: Schema.mutableKey(Schema.String)
+})
+export type UpstreamDrift = typeof UpstreamDrift.Type
 
-interface GitOutput { exitCode: number | null; stdout: string }
+const GitOutput = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String)
+})
+type GitOutput = typeof GitOutput.Type
 type GitRunner = (repoRoot: string, args: string[]) => Promise<GitOutput>;
 
 function commitRow(line: string | undefined): UpstreamDriftCommit | null {
@@ -49,6 +59,7 @@ export function upstreamDriftFromGit(input: {
   };
 }
 
+// TODO(port:A-FN): computeUpstreamDrift: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Compares the accepted upstream with the local upstream ref (already fetched
  * by the caller; nothing here touches the network). Null when either side is

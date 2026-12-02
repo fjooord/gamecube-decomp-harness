@@ -1,16 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { validateRegisteredGameEvent } from "./event-registry.js";
+import { Schema } from "effect"
 
-export type JsonPrimitive = boolean | null | number | string;
+export const JsonPrimitive = Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number, Schema.String]))
+export type JsonPrimitive = typeof JsonPrimitive.Type
+// TODO(port:S-ALIAS) JsonValue stays a TypeScript type: it refers to itself, and a recursive Schema needs Schema.suspend.
 export type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
+// TODO(port:S-STRUCT) JsonObject stays a TypeScript type: it uses JsonValue, which stays a TypeScript type.
 export interface JsonObject {
   [key: string]: JsonValue;
 }
 
-export type EventActor = "operator" | "runner" | "agent" | "guardian" | "external_observer";
-export type GameEventActor = EventActor;
+export const EventActor = Schema.Literals(["operator", "runner", "agent", "guardian", "external_observer"])
+export type EventActor = typeof EventActor.Type
+export const GameEventActor = EventActor
+export type GameEventActor = typeof GameEventActor.Type
 
+// TODO(port:S-STRUCT) GameEventEnvelope stays a TypeScript type: it uses JsonObject, which stays a TypeScript type.
 export interface GameEventEnvelope {
   eventType: string;
   schemaVersion?: number;
@@ -27,8 +34,10 @@ export interface GameEventEnvelope {
   payload?: JsonObject;
 }
 
+// TODO(port:S-ALIAS) GameEventInput stays a TypeScript type: it uses GameEventEnvelope, which stays a TypeScript type.
 export type GameEventInput = GameEventEnvelope;
 
+// TODO(port:S-STRUCT) GameEventRecord stays a TypeScript type: it uses JsonObject, which stays a TypeScript type.
 export interface GameEventRecord {
   eventId: string;
   sequence: number;
@@ -47,17 +56,20 @@ export interface GameEventRecord {
   payload: JsonObject;
 }
 
-export interface AppendedGameEvent {
-  eventId: string;
-  sequence: number;
-}
+export const AppendedGameEvent = Schema.Struct({
+  eventId: Schema.mutableKey(Schema.String),
+  sequence: Schema.mutableKey(Schema.Number)
+})
+export type AppendedGameEvent = typeof AppendedGameEvent.Type
 
-export interface GameEventListOptions {
-  gameId?: string;
-  afterSequence?: number;
-  limit?: number;
-}
+export const GameEventListOptions = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  afterSequence: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  limit: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameEventListOptions = typeof GameEventListOptions.Type
 
+// TODO(port:S-ALIAS) SqlBinding stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
 type SqlBinding = bigint | boolean | null | number | string | Uint8Array;
 
 function eventId(): string {

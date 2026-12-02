@@ -1,5 +1,6 @@
 import type { JsonObject } from "./events.js";
 
+// TODO(port:S-ALIAS) DeferredSavePointEvidence stays a TypeScript type: it uses the imported type JsonObject.
 export type DeferredSavePointEvidence =
   | {
       status: "recorded";

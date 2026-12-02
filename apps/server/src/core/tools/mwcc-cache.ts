@@ -8,11 +8,13 @@ export const MWCC_CACHE_MODES = ["off", "verify", "on"] as const;
 
 export type MwccCacheMode = (typeof MWCC_CACHE_MODES)[number];
 
+// TODO(port:S-STRUCT) MwccCacheSettings stays a TypeScript type: it uses MwccCacheMode, which stays a TypeScript type.
 export interface MwccCacheSettings {
   cacheDir: string;
   mode: MwccCacheMode;
 }
 
+// TODO(port:S-STRUCT) MwccCacheInstallOptions stays a TypeScript type: it uses MwccCacheSettings, which stays a TypeScript type.
 interface MwccCacheInstallOptions {
   installerPath?: string;
   pythonCommand?: string;
@@ -20,6 +22,7 @@ interface MwccCacheInstallOptions {
   shimPath?: string;
 }
 
+// TODO(port:S-STRUCT) MwccCacheWrapperOptions stays a TypeScript type: it uses MwccCacheSettings, which stays a TypeScript type.
 interface MwccCacheWrapperOptions extends MwccCacheSettings {
   pythonCommand?: string;
   realWiboPath: string;

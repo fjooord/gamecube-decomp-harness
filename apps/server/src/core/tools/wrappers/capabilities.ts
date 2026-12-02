@@ -15,6 +15,7 @@ import { boundMwccAllocResult, mwccAllocManifestJson, validateMwccAllocAnalyzeAr
 import { mwccDebugCompilerProvisioned } from "./mwcc-debug-capability.js";
 import { scaleTimeout, toolTimeoutScale } from "../timeout-scale.js";
 import { boundUnusedStubTestResult, unusedStubTestArgs } from "./unused-stub-test.js";
+import { Schema } from "effect"
 
 const evidenceToolRoles = [
   "worker",
@@ -31,6 +32,7 @@ export const requestWriteSetWideningToolRegistration: AgentToolRegistration = {
   allowedRoles: ["worker"],
   capabilities: ["write_set", "write_set_widening", "claim_authority"],
   create(context) {
+    // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
     return createRequestWriteSetWideningToolDefinition(
       context.requestWriteSetWidening ?? (async () => {
         throw new Error("request_write_set_widening is unavailable without an active claim-authorized handler");
@@ -49,15 +51,16 @@ const lookupParameters = {
   additionalProperties: false,
 };
 
-interface SpecializedToolDefinition {
-  id: string;
-  toolId: string;
-  scriptName: string;
-  label: string;
-  purpose: string;
-  description: string;
-  guidance: string;
-}
+const SpecializedToolDefinition = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  toolId: Schema.mutableKey(Schema.String),
+  scriptName: Schema.mutableKey(Schema.String),
+  label: Schema.mutableKey(Schema.String),
+  purpose: Schema.mutableKey(Schema.String),
+  description: Schema.mutableKey(Schema.String),
+  guidance: Schema.mutableKey(Schema.String)
+})
+type SpecializedToolDefinition = typeof SpecializedToolDefinition.Type
 
 interface KnowledgeApiToolDefinition {
   id: string;
@@ -140,6 +143,7 @@ function specializedTool(definition: SpecializedToolDefinition): AgentToolRegist
     allowedRoles: [...evidenceToolRoles],
     capabilities: ["registered_tool_api", definition.toolId],
     create(context) {
+      // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult(definition.id, { status: "miss...`, which may be a Promise
       return {
         name: definition.id,
         label: definition.label,
@@ -169,6 +173,7 @@ function knowledgeApiTool(definition: KnowledgeApiToolDefinition): AgentToolRegi
     allowedRoles: [...evidenceToolRoles],
     capabilities: ["registered_tool_api", definition.toolId],
     create(context) {
+      // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult(definition.id, args)`, which may be a Promise
       return {
         name: definition.id,
         label: definition.label,

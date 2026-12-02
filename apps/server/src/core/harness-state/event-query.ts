@@ -5,6 +5,7 @@ import {
 } from "./event-registry.js";
 import type { JsonObject, JsonValue, GameEventActor } from "./events.js";
 import type { GameEventKernelTraceProjection } from "./kernel-links.js";
+import { Schema } from "effect"
 
 export const DEFAULT_EVENT_QUERY_LIMIT = 50;
 export const MAX_EVENT_QUERY_LIMIT = 200;
@@ -31,11 +32,13 @@ export class GameEventPayloadError extends Error {
   }
 }
 
+// TODO(port:S-STRUCT) GameEventSubjectFilter stays a TypeScript type: it uses the imported type GameEventSubjectKind.
 export interface GameEventSubjectFilter {
   kind: GameEventSubjectKind;
   id: string;
 }
 
+// TODO(port:S-STRUCT) GameEventQueryInput stays a TypeScript type: it uses GameEventSubjectFilter, which stays a TypeScript type.
 export interface GameEventQueryInput {
   gameId: string;
   correlationId?: string;
@@ -47,6 +50,7 @@ export interface GameEventQueryInput {
   limit?: number;
 }
 
+// TODO(port:S-STRUCT) GameEventDescendingQueryInput stays a TypeScript type: it uses GameEventSubjectFilter, which stays a TypeScript type.
 export interface GameEventDescendingQueryInput {
   gameId: string;
   correlationId?: string;
@@ -56,11 +60,13 @@ export interface GameEventDescendingQueryInput {
   limit?: number;
 }
 
-export interface GameEventReconstructionPageOptions {
-  afterSequence?: number;
-  limit?: number;
-}
+export const GameEventReconstructionPageOptions = Schema.Struct({
+  afterSequence: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  limit: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameEventReconstructionPageOptions = typeof GameEventReconstructionPageOptions.Type
 
+// TODO(port:S-STRUCT) GameEventDto stays a TypeScript type: it uses the imported type GameEventSubjectKind.
 export interface GameEventDto {
   event_id: string;
   sequence: number;
@@ -79,32 +85,37 @@ export interface GameEventDto {
   payload_summary: JsonObject;
 }
 
+// TODO(port:S-STRUCT) GameEventQueryPage stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
 export interface GameEventQueryPage {
   events: GameEventDto[];
   has_more: boolean;
   next_after_sequence: number | null;
 }
 
+// TODO(port:S-STRUCT) GameEventDescendingQueryPage stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
 export interface GameEventDescendingQueryPage {
   events: GameEventDto[];
   has_more: boolean;
   next_before_sequence: number | null;
 }
 
-export interface GameEventCorrelationWorkflow {
-  kind: "run" | "sync" | "cycle";
-  id: string;
-}
+export const GameEventCorrelationWorkflow = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literals(["run", "sync", "cycle"])),
+  id: Schema.mutableKey(Schema.String)
+})
+export type GameEventCorrelationWorkflow = typeof GameEventCorrelationWorkflow.Type
 
-export interface GameEventCorrelationSummary {
-  correlation_id: string;
-  event_count: number;
-  first_sequence: number;
-  last_sequence: number;
-  latest_occurred_at: string;
-  workflow: GameEventCorrelationWorkflow | null;
-}
+export const GameEventCorrelationSummary = Schema.Struct({
+  correlation_id: Schema.mutableKey(Schema.String),
+  event_count: Schema.mutableKey(Schema.Number),
+  first_sequence: Schema.mutableKey(Schema.Number),
+  last_sequence: Schema.mutableKey(Schema.Number),
+  latest_occurred_at: Schema.mutableKey(Schema.String),
+  workflow: Schema.mutableKey(Schema.NullOr(GameEventCorrelationWorkflow))
+})
+export type GameEventCorrelationSummary = typeof GameEventCorrelationSummary.Type
 
+// TODO(port:S-STRUCT) GameEventCauseEvent stays a TypeScript type: it uses the imported type GameEventSubjectKind.
 export interface GameEventCauseEvent {
   kind: "event";
   event_id: string;
@@ -115,17 +126,21 @@ export interface GameEventCauseEvent {
   subject_id: string;
 }
 
-export interface GameEventCauseCommand {
-  kind: "command";
-  command_id: string;
-}
+export const GameEventCauseCommand = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("command")),
+  command_id: Schema.mutableKey(Schema.String)
+})
+export type GameEventCauseCommand = typeof GameEventCauseCommand.Type
 
+// TODO(port:S-ALIAS) GameEventCause stays a TypeScript type: it uses GameEventCauseEvent, which stays a TypeScript type.
 export type GameEventCause = GameEventCauseEvent | GameEventCauseCommand;
 
+// TODO(port:S-STRUCT) ReconstructedGameEvent stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
 export interface ReconstructedGameEvent extends GameEventDto {
   caused_by: GameEventCause;
 }
 
+// TODO(port:S-STRUCT) GameEventReconstruction stays a TypeScript type: it uses ReconstructedGameEvent, which stays a TypeScript type.
 export interface GameEventReconstruction {
   game_id: string;
   correlation_id: string;
@@ -135,8 +150,10 @@ export interface GameEventReconstruction {
   kernel_traces: GameEventKernelTraceProjection[];
 }
 
+// TODO(port:S-ALIAS) SqlBinding stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
 type SqlBinding = bigint | boolean | null | number | string | Uint8Array;
-type GameEventRow = Record<string, unknown>;
+const GameEventRow = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type GameEventRow = typeof GameEventRow.Type
 
 const EVENT_COLUMNS = `
   sequence, event_id, event_type, schema_version, game_id,
@@ -171,10 +188,11 @@ const CREDENTIAL_VALUE = /(?:\bbearer\s+\S+|\bgh[pousr]_[A-Za-z0-9]{20,}|\bsk-[A
 const FILESYSTEM_VALUE = /(?:^|[\s"'(=])(?:~[\\/]|[A-Za-z]:[\\/]|\\\\|\.\.[\\/]|\/(?!\/)[A-Za-z0-9._~-]+(?:[\\/][^\s"'<>]*)*)/i;
 const serializedSizeEncoder = new TextEncoder();
 
-interface SummaryBudget {
-  entries: number;
-  truncated: boolean;
-}
+const SummaryBudget = Schema.Struct({
+  entries: Schema.mutableKey(Schema.Number),
+  truncated: Schema.mutableKey(Schema.Boolean)
+})
+type SummaryBudget = typeof SummaryBudget.Type
 
 function normalizedSummaryKey(key: string): string {
   return key
@@ -397,6 +415,7 @@ function validateDescendingQuery(input: GameEventDescendingQueryInput): number {
   return validatedLimit(input.limit);
 }
 
+// TODO(port:S-STRUCT) FilteredRowsInput stays a TypeScript type: it intersects `GameEventQueryInput`, which is not a struct of this file.
 type FilteredRowsInput = GameEventQueryInput & { beforeSequence?: number };
 
 function subjectClause(
