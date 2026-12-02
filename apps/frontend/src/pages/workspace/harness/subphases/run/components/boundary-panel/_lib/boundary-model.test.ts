@@ -19,7 +19,7 @@ describe("boundary model", () => {
   it("maps every canonical step label and formats fixed durations", () => {
     const rows = stepRows(attempt({ steps: keys.map((key) => step(key, { state: "done", durationMs: 62_000 })) }));
     expect(rows.map((row) => row.label)).toEqual(["Integration drain", "Snapshot commit", "Worktree prepare", "Configure", "Report build", "Report read", "Confirmation pass", "QA scan", "Report publish", "Regression repair", "Save point", "Boundary sync", "Master breakage gate", "CI parity gate", "Pre-commit gate", "Draft PR publish", "Knowledge maintenance", "Typed close", "Next-epoch admission"]);
-    expect(rows[0].duration).toBe("1m 2s");
+    expect(rows[0]?.duration).toBe("1m 2s");
   });
 
   it("derives attempt, reconciled, and error presentation", () => {
@@ -41,7 +41,7 @@ describe("boundary model", () => {
     const expansion = expansionForStep(step("boundary_sync", { payload: { anchor_before: "aaa", anchor_after: "bbb", merge_commit_sha: "ccc", displaced_count: 15, displaced } }));
     expect(expansion?.facts).toEqual([["Anchor", "aaa → bbb"], ["Merge SHA", "ccc"], ["Displaced", "15"]]);
     expect(expansion?.sections[0]).toMatchObject({ label: "Displaced targets", remaining: 3 });
-    expect(expansion?.sections[0].values).toHaveLength(12);
+    expect(expansion?.sections[0]?.values).toHaveLength(12);
   });
 
   it("caps gate reasons and QA errors independently", () => {
@@ -69,8 +69,8 @@ describe("boundary model", () => {
   it("uses the latest step timestamp when an attempt has no finished timestamp", () => {
     const first = attempt({ steps: [step("configure", { startedAt: "2026-08-27T12:00:05Z", finishedAt: "2026-08-27T12:00:20Z" }), step("report_build", { startedAt: "2026-08-27T12:00:30Z" })] });
     const model = boundaryPanelModel(dashboard({ current: view({ attempts: [first, attempt({ attempt: 2 })] }), recent: [] }));
-    expect(model?.priorAttempts[0].duration).toBe("30s");
-    expect(boundaryPanelModel(dashboard({ current: view({ attempts: [attempt({ steps: [] }), attempt({ attempt: 2 })] }), recent: [] }))?.priorAttempts[0].duration).toBe("—");
+    expect(model?.priorAttempts[0]?.duration).toBe("30s");
+    expect(boundaryPanelModel(dashboard({ current: view({ attempts: [attempt({ steps: [] }), attempt({ attempt: 2 })] }), recent: [] }))?.priorAttempts[0]?.duration).toBe("—");
   });
 
   it("formats scheduled, exhausted, and default retry messages", () => {
@@ -86,7 +86,7 @@ describe("boundary model", () => {
     const failed = attempt({ finishedAt: "2026-08-27T12:01:00Z", steps: [step("link_complete_units", { state: "failed" })], error: "link failed" });
     const model = boundaryPanelModel(dashboard({ current: view({ epochStatus: "error", attempts: [failed, attempt({ attempt: 2 })] }), recent: [] }));
     expect(model?.priorAttempts[0]).toMatchObject({ failedStep: "link_complete_units", failedStepLabel: "Link complete units", error: "link failed", startedAt: failed.startedAt, finishedAt: failed.finishedAt });
-    expect(model?.priorAttempts[0].rows[0].label).toBe("Link complete units");
+    expect(model?.priorAttempts[0]?.rows[0]?.label).toBe("Link complete units");
   });
 
   it("summarizes recent boundary attempts, failure, error, and total duration", () => {

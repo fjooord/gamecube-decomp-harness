@@ -44,10 +44,10 @@ describe("score tier pane rows", () => {
   });
 
   it("shows row score and upstream state from the projection", () => {
-    expect(rowScore(confirmedMatchRows(dashboard)[0])).toBe("100%");
-    expect(rowScore(confirmedImprovementRows(dashboard)[0])).toBe("+2.500 pp");
-    expect(rowUpstreamState(confirmedMatchRows(dashboard)[0])).toBe("In branch");
-    expect(rowUpstreamState(confirmedImprovementRows(dashboard)[0])).toBe("In upstream");
+    expect(rowScore(confirmedMatchRows(dashboard)[0] ?? {})).toBe("100%");
+    expect(rowScore(confirmedImprovementRows(dashboard)[0] ?? {})).toBe("+2.500 pp");
+    expect(rowUpstreamState(confirmedMatchRows(dashboard)[0] ?? {})).toBe("In branch");
+    expect(rowUpstreamState(confirmedImprovementRows(dashboard)[0] ?? {})).toBe("In upstream");
   });
 
   it("uses plain harness evidence empty messages", () => {

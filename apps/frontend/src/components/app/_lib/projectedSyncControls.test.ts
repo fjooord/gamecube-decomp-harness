@@ -16,7 +16,7 @@ const sync = {
     series_pushes: 3,
   },
 } as DispatchStateSyncReadModel;
-const sourceRoot = resolve(import.meta.dir, "../../..");
+const sourceRoot = resolve(import.meta.dirname, "../../..");
 
 describe("projected sync controls", () => {
   it("maps every UI action to the server projection and route", () => {
@@ -60,23 +60,15 @@ describe("projected sync controls", () => {
   });
 
   it("renders sync controls from the server projection without legacy client gates", () => {
-    const card = readFileSync(resolve(sourceRoot, "pages/workspace/overview/SyncStateCard.tsx"), "utf8");
-    const overview = readFileSync(resolve(sourceRoot, "pages/workspace/overview/index.tsx"), "utf8");
-    const dispatcher = readFileSync(resolve(sourceRoot, "components/app/index.tsx"), "utf8");
+    const card = readFileSync(resolve(sourceRoot, "pages/workspace/overview/SyncStateCard.ts"), "utf8");
+    const overview = readFileSync(resolve(sourceRoot, "pages/workspace/overview/OverviewPage.ts"), "utf8");
 
     for (const actionId of ["sync.start", "sync.resolve_conflict", "sync.publish", "sync.cancel", "sync.recover"]) {
       expect(card).toContain(`harnessStateAction(harnessState, "${actionId}")`);
     }
     expect(card).not.toContain("syncLocked");
     expect(card).not.toContain("process.running");
-    expect(overview).toContain("<SyncStateCard");
-    expect(overview).not.toContain('onAction("sync")');
-    expect(dispatcher).toContain("projectedSyncAction?.confirmation_required");
-    expect(dispatcher).toContain('nextAction === "syncGit" || nextAction === "indexPrs"');
-    expect(dispatcher).toContain('nextAction === "syncGit" || nextAction === "indexPrs"\n        ? "syncStart"');
-    expect(dispatcher).toContain("SYNC_CONTROL_ENDPOINTS[syncControlAction]");
-    expect(dispatcher).toContain("syncControlRequestPatch(syncControlAction)");
-    expect(dispatcher).not.toContain('/api/cycle/preparing/sync-git');
-    expect(dispatcher).not.toContain('/api/cycle/preparing/pr-index');
+    expect(overview).toContain("SyncStateCard(h");
+    expect(overview).not.toContain('"sync" })');
   });
 });

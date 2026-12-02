@@ -19,7 +19,7 @@ export const STEP_GLYPHS: Record<BoundaryStepState, { className: string; glyph: 
   skipped: { className: "text-dim", glyph: "–" }, pending: { className: "text-dim", glyph: "·" },
 };
 
-export interface ExpansionSection { label: string; values: string[]; remaining: number }
+interface ExpansionSection { label: string; values: string[]; remaining: number }
 export interface BoundaryStepRow extends BoundaryStep {
   label: string;
   duration: string;
@@ -149,8 +149,8 @@ export function selectBoundaryView(dashboard: Dashboard | null): BoundaryView | 
 
 export function boundaryPanelModel(dashboard: Dashboard | null, schedulerBoundary = false): BoundaryPanelModel | null {
   const view = selectBoundaryView(dashboard);
-  if (!view || view.attempts.length === 0) return null;
-  const attempt = view.attempts[view.attempts.length - 1];
+  const attempt = view?.attempts.at(-1);
+  if (!view || !attempt) return null;
   const detailedView = view as ViewWithDetail;
   const detailedAttempt = attempt as AttemptWithDetail;
   const error = attempt.error ?? detailedView.error ?? null;

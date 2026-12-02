@@ -1,7 +1,7 @@
 import type { Dashboard, JsonObject, ReadinessTargetRow } from "@/lib/format";
 
 /** A readiness row (blocked or shadow would-block) in the queue tab's row shape. */
-export function readinessQueueRow(row: ReadinessTargetRow): JsonObject {
+function readinessQueueRow(row: ReadinessTargetRow): JsonObject {
   return {
     epochTargetId: `readiness:${row.key}`,
     unit: row.unit,

@@ -3,7 +3,7 @@ import {
   type KernelTraceSessionDetail,
   type KernelTraceSessionListResponse,
 } from "@codecaine-ai/agent-kernel-viewer-core";
-import type { AgentViewerDefinition } from "@codecaine-ai/agent-kernel-viewer-ui";
+import type { AgentViewerDefinition } from "@codecaine-ai/agent-kernel-viewer-ui/effect";
 import type { BoundaryStepDetail } from "./boundary-step-detail-types";
 import type {
   Dashboard,

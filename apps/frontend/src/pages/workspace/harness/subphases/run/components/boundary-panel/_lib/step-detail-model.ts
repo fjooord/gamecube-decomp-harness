@@ -29,7 +29,7 @@ export function eventSummary(event: BoundaryStepDetailEvent): string {
     parts.push(event.payload.status);
   }
   if (typeof event.payload.message === "string" && event.payload.message) {
-    parts.push(event.payload.message.split(/\r?\n/, 1)[0]);
+    parts.push(event.payload.message.split(/\r?\n/, 1)[0] ?? "");
   }
   return parts.join(" · ");
 }

@@ -27,7 +27,8 @@ describe("chartModel", () => {
 
     expect(model.marks.map((mark) => mark.kind)).toEqual(["baseline", "epoch_finish", "pr_sync"]);
     expect(model.marks.map((mark) => mark.matched)).toEqual([90.81, 91.02, 91.08]);
-    expect(model.linePoints).toContain(`${model.marks[1].x},${model.marks[0].y} ${model.marks[1].x},${model.marks[1].y}`);
+    const [first, second] = model.marks;
+    expect(model.linePoints).toContain(`${second?.x},${first?.y} ${second?.x},${second?.y}`);
   });
 
   it("does not change when the active run is restaged", () => {

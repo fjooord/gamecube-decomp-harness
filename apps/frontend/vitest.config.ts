@@ -8,5 +8,7 @@ export default defineConfig({
   },
   test: {
     include: ["src/**/*.test.ts"],
+    // Bun runs vitest on dev-01, which has no Node. Bun cannot start vitest's fork workers.
+    pool: "threads",
   },
 });
