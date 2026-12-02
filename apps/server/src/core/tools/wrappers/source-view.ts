@@ -1,8 +1,10 @@
 /** Read the worker's current sandbox file, then apply a host-side read-only KB projection. */
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, relative, resolve } from "node:path";
-import { resolveKnowledgeCheckout } from "@server/core/knowledge-v2/checkout.js";
-import { formatSourceView, SOURCE_VIEW_MAX_BYTES, sourceViewForText } from "@server/core/knowledge-v2/source-view.js";
+import { type KnowledgeCheckoutError, resolveKnowledgeCheckoutEffect } from "@server/core/knowledge-v2/checkout.js";
+import type { GameConfigError } from "@server/core/game-registry/errors.js";
+import type { HarnessStateError } from "@server/core/harness-state/state.js";
+import { formatSourceView, SOURCE_VIEW_MAX_BYTES, sourceViewForTextEffect } from "@server/core/knowledge-v2/source-view.js";
 import type { AgentToolRegistration, AgentToolRuntimeContext } from "../types.js";
 import { jsonToolResult } from "../runtime/results.js";
 import { Data, Effect } from "effect";
@@ -27,11 +29,11 @@ const refused = (message: string) => new SourceViewReadError({ message });
 export const readSourceViewFileEffect = (
   context: AgentToolRuntimeContext,
   path: string,
-): Effect.Effect<{ path: string; source: string }, SourceViewReadError | Rejected> => Effect.gen(function* () {
-  const root = context.role === "worker" ? context.cwd : context.knowledgeCheckoutRoot ?? (yield* fromSync(() => resolveKnowledgeCheckout({
+): Effect.Effect<{ path: string; source: string }, SourceViewReadError | KnowledgeCheckoutError | GameConfigError | HarnessStateError | Rejected> => Effect.gen(function* () {
+  const root = context.role === "worker" ? context.cwd : context.knowledgeCheckoutRoot ?? (yield* resolveKnowledgeCheckoutEffect({
     gameId: context.game?.gameId ?? "melee",
     ...(context.stateDir === undefined ? {} : { stateDir: context.stateDir }),
-  }))).checkoutRoot;
+  })).checkoutRoot;
   const resolved = resolve(root, path);
   const rel = relative(root, resolved);
   if (!path || !rel || rel === ".." || rel.startsWith("../") || isAbsolute(rel) || path.includes("\0")) return yield* refused("path_outside_checkout");
@@ -83,11 +85,11 @@ export const sourceViewToolRegistration: AgentToolRegistration = {
         Effect.gen(function* () {
           const file = yield* readSourceViewFileEffect(context, String(params.path ?? ""));
           const gameId = context.game?.gameId;
-          const view = yield* fromSync(() => sourceViewForText(file.path, file.source, {
+          const view = yield* sourceViewForTextEffect(file.path, file.source, {
             ...(gameId === undefined ? {} : { gameId }),
             ...(typeof params.start_line === "number" ? { startLine: params.start_line } : {}),
             ...(typeof params.max_lines === "number" ? { maxLines: params.max_lines } : {}),
-          }));
+          });
           return jsonToolResult("knowledge_render_file", {
             status: view.status, path: view.path, source_sha256: view.source_sha256,
             start_line: view.start_line, end_line: view.end_line, next_line: view.next_line,

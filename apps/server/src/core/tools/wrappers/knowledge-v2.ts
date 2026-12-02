@@ -1,21 +1,21 @@
 import {
   kv2AttemptSearch,
-  kv2DiscordSearch,
+  kv2DiscordSearchEffect,
   kv2EntityLookup,
-  kv2PrSearch,
+  kv2PrSearchEffect,
   kv2ResolveLocator,
   kv2SubjectRecord,
   kv2UnitContext,
-  kv2WikiSearch,
+  kv2WikiSearchEffect,
 } from "@server/core/knowledge-v2/tools.js";
-import { openKnowledgeIndexDb, type KnowledgeIndexDb } from "@server/core/knowledge-v2/index/db.js";
-import { openKnowledgeStore, type KnowledgeStore } from "@server/core/knowledge-v2/storage/store.js";
+import { openKnowledgeIndexDbEffect, type KnowledgeIndexDb } from "@server/core/knowledge-v2/index/db.js";
+import { openKnowledgeStoreEffect, type KnowledgeStore } from "@server/core/knowledge-v2/storage/store.js";
 import { applyKnowledgePolicies } from "@server/core/knowledge-v2/stack-policy-filter.js";
 import { boundedLimit, jsonToolResult } from "../runtime/results.js";
 import type { AgentToolRegistration, AgentToolRuntimeContext, PiToolDefinition } from "../types.js";
 import { sourceViewToolRegistration } from "./source-view.js";
 import { Effect, Schema } from "effect"
-import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run"
+import { fromSync, runPromise } from "@server/core/shared/run"
 
 const SearchMode = Schema.Literals(["keyword", "vector", "hybrid"])
 type SearchMode = typeof SearchMode.Type
@@ -178,15 +178,15 @@ function present<K extends string, V>(key: K, value: V | undefined): Partial<Rec
 }
 
 /** Opens the game's knowledge store and index, runs `invoke` on them, and closes both (index first) however it ends. */
-function withKnowledgeV2Handles<T extends object>(
+function withKnowledgeV2Handles<T extends object, E>(
   context: AgentToolRuntimeContext,
-  invoke: (handles: KnowledgeV2Handles) => Effect.Effect<T, Rejected>,
-): Effect.Effect<T, Rejected> {
+  invoke: (handles: KnowledgeV2Handles) => Effect.Effect<T, E>,
+) {
   const gameId = context.game?.gameId ?? "melee";
   return Effect.acquireUseRelease(
-    fromSync(() => openKnowledgeStore({ gameId })),
+    openKnowledgeStoreEffect({ gameId }),
     (store) => Effect.acquireUseRelease(
-      fromSync(() => openKnowledgeIndexDb({ gameId })),
+      openKnowledgeIndexDbEffect({ gameId }),
       (indexDb) => invoke({
         store,
         indexDb,
@@ -201,10 +201,10 @@ function withKnowledgeV2Handles<T extends object>(
 }
 
 /** Runs one knowledge-v2 tool call for Pi: its payload, rendered as the tool's JSON result. */
-function runKnowledgeV2Tool<T extends object>(
+function runKnowledgeV2Tool<T extends object, E>(
   tool: string,
   context: AgentToolRuntimeContext,
-  invoke: (handles: KnowledgeV2Handles) => Effect.Effect<T, Rejected>,
+  invoke: (handles: KnowledgeV2Handles) => Effect.Effect<T, E>,
 ) {
   return runPromise(withKnowledgeV2Handles(context, invoke).pipe(Effect.map((payload) => {
     const fields: Record<string, unknown> = Object.fromEntries(Object.entries(payload));
@@ -233,7 +233,7 @@ export const kv2DiscordSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use keyword search first unless semantic matching is needed; resolve a locator before citing material you have not read."],
       parameters: discordSearchParameters,
       executionMode: "parallel",
-      execute: (_toolCallId, params) => runKnowledgeV2Tool("discord_search", context, (handles) => fromPromise(() => kv2DiscordSearch(handles, {
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("discord_search", context, (handles) => kv2DiscordSearchEffect(handles, {
         query: String(params.query ?? "").trim(),
         ...present("channel", optionalString(params.channel)),
         ...present("author", optionalString(params.author)),
@@ -241,7 +241,7 @@ export const kv2DiscordSearchToolRegistration: AgentToolRegistration = {
         ...present("before", optionalString(params.before)),
         limit: boundedLimit(params.limit, 12),
         ...present("mode", searchMode(params.mode)),
-      }))),
+      })),
     };
   },
 };
@@ -261,12 +261,12 @@ export const kv2WikiSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use this for game-mechanics evidence, then resolve the section locator before citing text you have not read."],
       parameters: wikiSearchParameters,
       executionMode: "parallel",
-      execute: (_toolCallId, params) => runKnowledgeV2Tool("wiki_search", context, (handles) => fromPromise(() => kv2WikiSearch(handles, {
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("wiki_search", context, (handles) => kv2WikiSearchEffect(handles, {
         query: String(params.query ?? "").trim(),
         ...present("page", optionalString(params.page)),
         limit: boundedLimit(params.limit, 8),
         ...present("mode", searchMode(params.mode)),
-      }))),
+      })),
     };
   },
 };
@@ -286,11 +286,11 @@ export const kv2PrSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use this for accepted tactics, rejected work, naming evidence, and review history; resolve locators before quoting details."],
       parameters: prSearchParameters,
       executionMode: "parallel",
-      execute: (_toolCallId, params) => runKnowledgeV2Tool("pr_search", context, (handles) => fromPromise(() => kv2PrSearch(handles, {
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("pr_search", context, (handles) => kv2PrSearchEffect(handles, {
         query: String(params.query ?? "").trim(),
         limit: boundedLimit(params.limit, 10),
         ...present("mode", searchMode(params.mode)),
-      })).pipe(Effect.flatMap((found) => fromSync(() => applyKnowledgePolicies(handles.gameId, found))))),
+      }).pipe(Effect.flatMap((found) => fromSync(() => applyKnowledgePolicies(handles.gameId, found))))),
     };
   },
 };
