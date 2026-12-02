@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import { isGameBuildCommand, remoteBuildsEnabled, runBuildCommand } from "@server/core/validation/build/execution.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 
 export const CliResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -26,46 +27,66 @@ export function outputTail(textValue: string, maxLength = 2000): string {
   return `...${textValue.slice(textValue.length - maxLength)}`;
 }
 
+/** A checked git command exited non-zero. */
+export class GitCommandError extends Data.TaggedError("GitCommandError")<{ readonly message: string; readonly result: CliResult }> {}
+
+/** Run a child, streaming its output to the UI log, and resolve when it closes. */
+const spawnCli = (command: string[], cwd: string) =>
+  fromPromise(
+    () =>
+      new Promise<CliResult>((resolveResult) => {
+        const child = spawn(command[0] ?? "bun", command.slice(1), {
+          cwd,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        const stdoutChunks: string[] = [];
+        const stderrChunks: string[] = [];
+        child.stdout?.setEncoding("utf8");
+        child.stdout?.on("data", (chunk) => {
+          const value = String(chunk);
+          stdoutChunks.push(value);
+          uiLog("stdout", value);
+        });
+        child.stderr?.setEncoding("utf8");
+        child.stderr?.on("data", (chunk) => {
+          const value = String(chunk);
+          stderrChunks.push(value);
+          uiLog("stderr", value);
+        });
+        child.on("close", (exitCode) => resolveResult({ exitCode, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") }));
+      }),
+  );
+
 export function createUiCommandRunner(deps: UiCommandRunnerDeps): UiCommandRunner {
-  // TODO(port:A-CALLBACK): runCli: convertible: no await or throw in try, no runner in reach, no returned Promise
-  async function runCli(command: string[], cwd = deps.packageRoot): Promise<CliResult> {
-    if (remoteBuildsEnabled() && isGameBuildCommand(command)) {
-      const result = await runBuildCommand(cwd, command);
+  const runCliEffect = Effect.fn("runCli")(function* (command: string[], cwd: string = deps.packageRoot) {
+    // core/validation (a later slice) owns the remote game build.
+    if (yield* fromSync(() => remoteBuildsEnabled() && isGameBuildCommand(command))) {
+      const result: CliResult = yield* fromPromise(() => runBuildCommand(cwd, command));
       if (result.stdout) uiLog("stdout", result.stdout);
       if (result.stderr) uiLog("stderr", result.stderr);
       return result;
     }
-    const child = spawn(command[0] ?? "bun", command.slice(1), {
-      cwd,
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdoutChunks: string[] = [];
-    const stderrChunks: string[] = [];
-    child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk) => {
-      const value = String(chunk);
-      stdoutChunks.push(value);
-      uiLog("stdout", value);
-    });
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", (chunk) => {
-      const value = String(chunk);
-      stderrChunks.push(value);
-      uiLog("stderr", value);
-    });
-    const exitCode = await new Promise<number | null>((resolveExit) => child.on("close", (code) => resolveExit(code)));
-    return { exitCode, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") };
-  }
+    return yield* spawnCli(command, cwd);
+  });
 
-  // TODO(port:A-CALLBACK): runGit: it uses `runCli` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-  async function runGit(repoRoot: string, args: string[], options: { check?: boolean; failureHint?: string } = {}): Promise<CliResult> {
-    const result = await runCli(["git", ...args], repoRoot);
+  const runGitEffect = Effect.fn("runGit")(function* (
+    repoRoot: string,
+    args: string[],
+    options: { check?: boolean; failureHint?: string } = {},
+  ) {
+    const result = yield* runCliEffect(["git", ...args], repoRoot);
     if (options.check !== false && result.exitCode !== 0) {
-      throw new Error(`${options.failureHint ?? `git ${args.join(" ")} failed`} (${result.exitCode}): ${outputTail(result.stderr || result.stdout, 4000)}`);
+      return yield* new GitCommandError({
+        message: `${options.failureHint ?? `git ${args.join(" ")} failed`} (${result.exitCode}): ${outputTail(result.stderr || result.stdout, 4000)}`,
+        result,
+      });
     }
     return result;
-  }
+  });
 
-  return { outputTail, runCli, runGit };
+  return {
+    outputTail,
+    runCli: (command, cwd) => runPromise(runCliEffect(command, cwd)),
+    runGit: (repoRoot, args, options) => runPromise(runGitEffect(repoRoot, args, options)),
+  };
 }

@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect";
+import { fromPromise, runPromise, runSync } from "@server/core/shared/run";
 
 export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 export type JsonObject = typeof JsonObject.Type
@@ -25,23 +26,22 @@ export const ManagedProcessGame = Schema.Struct({
 })
 export type ManagedProcessGame = typeof ManagedProcessGame.Type
 
-// TODO(port:S-STRUCT) ManagedProcess stays a TypeScript type: it uses the imported type ChildProcess.
 export interface ManagedProcess {
   child: ChildProcess;
   command: string[];
-  endedAt?: string;
-  envOverrides?: JsonObject;
-  exitCode?: number | null;
-  graphDbPath?: string;
+  endedAt?: string | undefined;
+  envOverrides?: JsonObject | undefined;
+  exitCode?: number | null | undefined;
+  graphDbPath?: string | undefined;
   name: string;
   pid: number;
   pidFilePath: string;
-  game?: JsonObject | null;
-  repoRoot?: string;
-  signal?: NodeJS.Signals | null;
+  game?: JsonObject | null | undefined;
+  repoRoot?: string | undefined;
+  signal?: NodeJS.Signals | null | undefined;
   startedAt: string;
   state: "running" | "stopping" | "exited";
-  stateDir?: string;
+  stateDir?: string | undefined;
   stderrPath: string;
   stdoutPath: string;
 }
@@ -113,18 +113,39 @@ function processGroupAlive(pid: number): boolean {
   }
 }
 
+/** A liveness probe (kill 0) failed for a reason other than "no such process", such as EPERM. */
+export class ProcessProbeError extends Data.TaggedError("ProcessProbeError")<{ readonly message: string; readonly cause: unknown }> {}
+
+const errnoCode = (error: unknown): string | undefined =>
+  typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
+
+/** True when a signal-0 probe reaches the target; false when no such process exists. */
+const probe = (target: number) =>
+  Effect.try({
+    try: () => process.kill(target, 0),
+    catch: (cause) => new ProcessProbeError({ message: cause instanceof Error ? cause.message : String(cause), cause }),
+  }).pipe(
+    Effect.catchTag("ProcessProbeError", (error) =>
+      errnoCode(error.cause) === "ESRCH" ? Effect.succeed(false) : Effect.fail(error)),
+  );
+
 function processGroupProvablyAlive(pid: number): boolean {
-  const probe = (target: number): boolean => {
-    try {
-      process.kill(target, 0);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
-      throw error;
-    }
-  };
-  return probe(-pid) || probe(pid);
+  return runSync(
+    Effect.gen(function* () {
+      return (yield* probe(-pid)) || (yield* probe(pid));
+    }),
+  );
 }
+
+/** Send a signal to a process group; a failure is logged, never raised (the group may be gone). */
+const signalGroup = (pid: number, signal: NodeJS.Signals, onSent?: string) =>
+  Effect.try({
+    try: () => process.kill(-pid, signal),
+    catch: (cause) => new ProcessProbeError({ message: cause instanceof Error ? cause.message : String(cause), cause }),
+  }).pipe(
+    Effect.tap(() => Effect.sync(() => (onSent ? uiLog("ui", onSent) : undefined))),
+    Effect.catchTag("ProcessProbeError", (error) => Effect.sync(() => uiLog("stderr", `${signal} failed: ${error.message}`))),
+  );
 
 function waitForProcessGroupExit(pid: number, timeoutMs: number): Promise<boolean> {
   const started = Date.now();
@@ -352,70 +373,54 @@ export class ManagedProcessController {
     return proc;
   }
 
-  // TODO(port:A-CALLBACK): stop: convertible: no await or throw in try, no runner in reach, no returned Promise
-  async stop(input: StopManagedInput): Promise<JsonObject> {
-    const { name, game, recoveryCommand, runCommand, stateDir } = input;
-    let stopped = false;
-
-    if (this.managed && this.managed.state !== "exited") {
-      this.managed.state = "stopping";
-      this.writeProcessFile(this.managed);
-      uiLog("ui", "stop requested");
-      if (this.managed.pid) {
-        try {
-          process.kill(-this.managed.pid, "SIGTERM");
-        } catch (error) {
-          uiLog("stderr", `SIGTERM failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
-      const graceful = await waitForExit(this.managed, GRACEFUL_STOP_TIMEOUT_MS);
-      if (!graceful && this.managed.pid) {
-        try {
-          process.kill(-this.managed.pid, "SIGKILL");
-          uiLog("ui", "sent SIGKILL to process group");
-        } catch (error) {
-          uiLog("stderr", `SIGKILL failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
-        await waitForExit(this.managed, 2000);
-      }
-      stopped = true;
-    } else {
-      const saved = this.savedProcessRecords(stateDir).find((record) => stringValue(record.name) === name);
-      const pid = intValue(saved?.pid, 0, 0);
-      if (!pid || saved?.alive !== true) return { stopped: false, reason: "not_running", process: this.status({ operation: null, game, stateDir }) };
-      this.updateSavedProcessFile(stateDir, name, { state: "stopping", pid });
-      uiLog("ui", `stop requested for saved process ${name} pid=${pid}`);
-      try {
-        process.kill(-pid, "SIGTERM");
-      } catch (error) {
-        uiLog("stderr", `SIGTERM failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      let exited = await waitForProcessGroupExit(pid, GRACEFUL_STOP_TIMEOUT_MS);
-      let signal = "SIGTERM";
-      if (!exited) {
-        try {
-          process.kill(-pid, "SIGKILL");
-          uiLog("ui", `sent SIGKILL to saved process group ${pid}`);
-        } catch (error) {
-          uiLog("stderr", `SIGKILL failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
-        signal = "SIGKILL";
-        exited = await waitForProcessGroupExit(pid, 2000);
-      }
-      const endedAt = exited ? new Date().toISOString() : null;
-      this.updateSavedProcessFile(stateDir, name, { state: exited ? "exited" : "stopping", endedAt, signal });
-      stopped = true;
-    }
-
-    let recovery: JsonObject | null = null;
-    if (recoveryCommand && input.recoverClaims !== false) {
-      const result = await runCommand(recoveryCommand);
-      recovery = { command: recoveryCommand, ...result };
-      uiLog("ui", `recover-claims exit=${result.exitCode}`);
-    }
-    return { stopped, recovery, process: this.status({ operation: null, game, stateDir }) };
+  stop(input: StopManagedInput): Promise<JsonObject> {
+    return runPromise(this.stopEffect(input));
   }
 
+  private stopEffect(input: StopManagedInput) {
+    const controller = this;
+    return Effect.gen(function* () {
+      const { name, game, recoveryCommand, runCommand, stateDir } = input;
+      const managed = controller.managed;
+      if (managed && managed.state !== "exited") {
+        managed.state = "stopping";
+        controller.writeProcessFile(managed);
+        uiLog("ui", "stop requested");
+        if (managed.pid) yield* signalGroup(managed.pid, "SIGTERM");
+        const graceful = yield* fromPromise(() => waitForExit(managed, GRACEFUL_STOP_TIMEOUT_MS));
+        if (!graceful && managed.pid) {
+          yield* signalGroup(managed.pid, "SIGKILL", "sent SIGKILL to process group");
+          yield* fromPromise(() => waitForExit(managed, 2000));
+        }
+      } else {
+        const saved = controller.savedProcessRecords(stateDir).find((record) => stringValue(record.name) === name);
+        const pid = intValue(saved?.pid, 0, 0);
+        if (!pid || saved?.alive !== true) {
+          return { stopped: false, reason: "not_running", process: controller.status({ operation: null, game, stateDir }) } satisfies JsonObject;
+        }
+        controller.updateSavedProcessFile(stateDir, name, { state: "stopping", pid });
+        uiLog("ui", `stop requested for saved process ${name} pid=${pid}`);
+        yield* signalGroup(pid, "SIGTERM");
+        let exited = yield* fromPromise(() => waitForProcessGroupExit(pid, GRACEFUL_STOP_TIMEOUT_MS));
+        let signal = "SIGTERM";
+        if (!exited) {
+          yield* signalGroup(pid, "SIGKILL", `sent SIGKILL to saved process group ${pid}`);
+          signal = "SIGKILL";
+          exited = yield* fromPromise(() => waitForProcessGroupExit(pid, 2000));
+        }
+        const endedAt = exited ? new Date().toISOString() : null;
+        controller.updateSavedProcessFile(stateDir, name, { state: exited ? "exited" : "stopping", endedAt, signal });
+      }
+
+      let recovery: JsonObject | null = null;
+      if (recoveryCommand && input.recoverClaims !== false) {
+        const result = yield* fromPromise(() => runCommand(recoveryCommand));
+        recovery = { command: recoveryCommand, ...result };
+        uiLog("ui", `recover-claims exit=${result.exitCode}`);
+      }
+      return { stopped: true, recovery, process: controller.status({ operation: null, game, stateDir }) } satisfies JsonObject;
+    });
+  }
 }
 
 export function createManagedProcessController(deps: ManagedProcessControllerDeps): ManagedProcessController {

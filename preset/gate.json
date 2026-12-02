@@ -4,6 +4,7 @@
     "apps/server/src/core/shared/invariant.ts",
     "apps/server/src/infrastructure/env/*.test.ts",
     "apps/server/src/infrastructure/env/local.ts",
+    "apps/server/src/infrastructure/shell/global-compile-jobserver.ts",
     "apps/server/src/generated",
     "apps/server/src/core/knowledge",
     "apps/server/src/core/tools",
@@ -58,6 +59,7 @@
     "docs": "The root unit, ported in slice s8 of batch 1.9",
     "ai_docs": "The root unit, ported or excluded in slice s8 of batch 1.9",
     "apps/server/src/infrastructure/env/local.ts": "The dotenv loader: it writes config/local.env into process.env, the one writer of the process environment, which spawned agents inherit and Config reads back",
-    "apps/server/src/infrastructure/env/*.test.ts": "Tests of the dotenv loader: they set and read process.env to check what the loader wrote"
+    "apps/server/src/infrastructure/env/*.test.ts": "Tests of the dotenv loader: they set and read process.env to check what the loader wrote",
+    "apps/server/src/infrastructure/shell/global-compile-jobserver.ts": "The global Ninja wrapper and jobserver daemon: the module copies itself to /tmp and runs there as a standalone ninja executable, so it may import only node: builtins (no effect, no repo modules)"
   }
 }

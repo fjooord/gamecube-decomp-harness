@@ -21,7 +21,6 @@ import {
 import { basename, delimiter, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
-import { Schema } from "effect"
 
 export const GLOBAL_COMPILE_SLOTS_ENV = "ORCH_GLOBAL_COMPILE_SLOTS";
 export const DEFAULT_GLOBAL_COMPILE_SLOTS = 10;
@@ -33,37 +32,33 @@ const NINJA_WRAPPER_BIN_ENV = "ORCH_GLOBAL_NINJA_WRAPPER_BIN";
 const MAX_GLOBAL_COMPILE_SLOTS = 256;
 const START_TIMEOUT_MS = 5_000;
 
-export const GlobalCompileJobserverPaths = Schema.Struct({
-  binDir: Schema.mutableKey(Schema.String),
-  fifoPath: Schema.mutableKey(Schema.String),
-  lockPath: Schema.mutableKey(Schema.String),
-  rootDir: Schema.mutableKey(Schema.String),
-  statePath: Schema.mutableKey(Schema.String),
-  wrapperPath: Schema.mutableKey(Schema.String)
-})
-export type GlobalCompileJobserverPaths = typeof GlobalCompileJobserverPaths.Type
+export interface GlobalCompileJobserverPaths {
+  binDir: string;
+  fifoPath: string;
+  lockPath: string;
+  rootDir: string;
+  statePath: string;
+  wrapperPath: string;
+}
 
-const JobserverState = Schema.Struct({
-  fifoPath: Schema.mutableKey(Schema.String),
-  pid: Schema.mutableKey(Schema.Number),
-  realNinjaPath: Schema.mutableKey(Schema.String),
-  slots: Schema.mutableKey(Schema.Number),
-  startedAt: Schema.mutableKey(Schema.String)
-})
-type JobserverState = typeof JobserverState.Type
+interface JobserverState {
+  fifoPath: string;
+  pid: number;
+  realNinjaPath: string;
+  slots: number;
+  startedAt: string;
+}
 
-// TODO(port:S-STRUCT) ConfigureGlobalCompileJobserverOptions stays a TypeScript type: it uses the type NodeJS.ProcessEnv, which has no Schema here.
 export interface ConfigureGlobalCompileJobserverOptions {
   env?: NodeJS.ProcessEnv;
   localEnvPath?: string;
 }
 
-export const ConfigureGlobalCompileJobserverResult = Schema.Struct({
-  enabled: Schema.mutableKey(Schema.Boolean),
-  fifoPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  slots: Schema.mutableKey(Schema.optionalKey(Schema.Number))
-})
-export type ConfigureGlobalCompileJobserverResult = typeof ConfigureGlobalCompileJobserverResult.Type
+export interface ConfigureGlobalCompileJobserverResult {
+  enabled: boolean;
+  fifoPath?: string;
+  slots?: number;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
@@ -126,7 +121,7 @@ function pathWithoutWrapper(currentPath: string | undefined, binDir: string): st
 }
 
 export function globalCompileEnvironment(params: {
-  currentPath?: string;
+  currentPath?: string | undefined;
   paths: GlobalCompileJobserverPaths;
   realNinjaPath: string;
   slots: number;
@@ -278,7 +273,6 @@ function resolveRealNinja(env: NodeJS.ProcessEnv, paths: GlobalCompileJobserverP
   return ninjaPath;
 }
 
-// TODO(port:A-FN): ensureJobserverDaemon: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function ensureJobserverDaemon(paths: GlobalCompileJobserverPaths, slots: number, realNinjaPath: string): Promise<JobserverState> {
   mkdirSync(paths.rootDir, { recursive: true, mode: 0o700 });
   chmodSync(paths.rootDir, 0o700);
@@ -332,7 +326,6 @@ async function ensureJobserverDaemon(paths: GlobalCompileJobserverPaths, slots: 
   throw new Error(`Timed out after ${START_TIMEOUT_MS}ms starting the global compile jobserver at ${paths.fifoPath}`);
 }
 
-// TODO(port:A-FN): configureGlobalCompileJobserver: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function configureGlobalCompileJobserver(
   options: ConfigureGlobalCompileJobserverOptions = {},
 ): Promise<ConfigureGlobalCompileJobserverResult> {
@@ -359,7 +352,6 @@ function writeJobserverState(paths: GlobalCompileJobserverPaths, state: Jobserve
   renameSync(temporaryPath, paths.statePath);
 }
 
-// TODO(port:A-FN): runJobserverDaemon: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runJobserverDaemon(slots: number, realNinjaPath: string): Promise<number> {
   const paths = globalCompileJobserverPaths();
   mkdirSync(paths.rootDir, { recursive: true, mode: 0o700 });
@@ -397,7 +389,6 @@ async function runJobserverDaemon(slots: number, realNinjaPath: string): Promise
   return 0;
 }
 
-// TODO(port:A-FN): acquireWrapperToken: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function acquireWrapperToken(fifoPath: string, statePath: string): Promise<{ fd: number; token: Buffer }> {
   const fd = openSync(fifoPath, constants.O_RDWR | constants.O_NONBLOCK);
   const token = Buffer.alloc(1);
@@ -428,7 +419,6 @@ function signalExitCode(signal: NodeJS.Signals | null): number {
   return signal ? 128 + (numbers[signal] ?? 1) : 1;
 }
 
-// TODO(port:A-FN): runNinjaWrapper: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runNinjaWrapper(args: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const paths = globalCompileJobserverPaths();
   const statePath = env[JOBSERVER_STATE_ENV] ?? paths.statePath;
@@ -465,7 +455,6 @@ async function runNinjaWrapper(args: string[], env: NodeJS.ProcessEnv = process.
   }
 }
 
-// TODO(port:A-FN): executableMain: it returns `runNinjaWrapper(process.argv.slice(2))`, which may be a Promise
 async function executableMain(): Promise<number> {
   if (basename(process.argv[1] ?? "") === "ninja") return runNinjaWrapper(process.argv.slice(2));
   if (process.argv[2] === "__daemon") {
