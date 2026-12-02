@@ -9,7 +9,9 @@ import type {
 } from "@server/core/job-queue/types.js";
 import { isStateStoreClosedError, now, type StateStore } from "@server/core/orchestrator-state";
 import { ensureModelNodeLaneState, type ModelNodeJobKind } from "./catch-up.js";
-import { Schema } from "effect"
+import { Data, Duration, Effect, Option, Schema } from "effect";
+import { fromPromise, fromSync, Rejected, runPromise, runSync } from "@server/core/shared/run";
+import { invariant } from "@server/core/shared/invariant";
 
 export const MODEL_NODE_LANE_DEFAULTS = Object.freeze({
   concurrency: 4,
@@ -34,10 +36,13 @@ export interface ModelNodeHandlerContext {
 }
 
 /** Settles an execution the lane gave up on at shutdown; its claim was already released. */
-export class ModelNodeLaneAbandonedError extends Error {
+export class ModelNodeLaneAbandonedError extends Data.TaggedError("ModelNodeLaneAbandonedError")<{
+  readonly message: string;
+  readonly kind: ModelNodeJobKind;
+  readonly jobId: string;
+}> {
   constructor(kind: ModelNodeJobKind, jobId: string) {
-    super(`${kind} lane abandoned ${jobId} at shutdown`);
-    this.name = "ModelNodeLaneAbandonedError";
+    super({ message: `${kind} lane abandoned ${jobId} at shutdown`, kind, jobId });
   }
 }
 
@@ -75,18 +80,18 @@ export interface ModelNodeLaneOptions {
   handler: ModelNodeJobHandler | null;
   /** SQL-only enqueue of items without a job; runs at start and every `catchUpEveryMs`. Returns jobs enqueued. */
   catchUp: () => number;
-  concurrency?: number;
-  leaseMs?: number;
-  maxAttempts?: number;
+  concurrency?: number | undefined;
+  leaseMs?: number | undefined;
+  maxAttempts?: number | undefined;
   /** Per-error retry for handler failures; absent or null keeps the default for every error. */
-  retry?: ModelNodeRetryPolicy;
-  catchUpEveryMs?: number;
-  intervalMs?: number;
-  shouldClaim?: () => boolean;
-  now?: () => string;
-  onFatalError?: ModelNodeFatalErrorHandler;
-  onShutdownAbandoned?: (count: number) => void;
-  log?: (message: string) => void;
+  retry?: ModelNodeRetryPolicy | undefined;
+  catchUpEveryMs?: number | undefined;
+  intervalMs?: number | undefined;
+  shouldClaim?: (() => boolean) | undefined;
+  now?: (() => string) | undefined;
+  onFatalError?: ModelNodeFatalErrorHandler | undefined;
+  onShutdownAbandoned?: ((count: number) => void) | undefined;
+  log?: ((message: string) => void) | undefined;
 }
 
 export interface ModelNodeLane {
@@ -127,7 +132,10 @@ function kernelOps(maxAttempts: number, retryDecisions: Map<string, ModelNodeRet
       const attempts = getJob(store, token.jobId)?.attempts ?? 0;
       return failJob(store, token, error, { ...input, terminal: Boolean(input.terminal) || attempts >= maxAttempts });
     },
-    markJobRunning: () => { throw new Error("model-node jobs execute inline"); },
+    // The consumer marks only external executions as running; model-node jobs run inline.
+    markJobRunning: () => {
+      invariant(false, "model-node jobs execute inline");
+    },
     heartbeatJob,
   };
 }
@@ -170,27 +178,44 @@ export function startModelNodeLane(options: ModelNodeLaneOptions): ModelNodeLane
   const abandoned = new Set<string>();
 
   const execute = (job: JobRecord, ctx: { store: StateStore; token: ClaimToken }): Promise<JobResult> => {
-    const ensureClaim = (): void => {
-      if (abandoned.has(job.jobId)) throw new ModelNodeLaneAbandonedError(kind, job.jobId);
-      verifyClaimToken(store, ctx.token, at());
-    };
+    // A handler calls this synchronously before each write; it throws the
+    // abandonment or the claim-token failure, as the handler contract says.
+    const ensureClaim = (): void =>
+      runSync(
+        Effect.gen(function* () {
+          if (abandoned.has(job.jobId)) return yield* new ModelNodeLaneAbandonedError(kind, job.jobId);
+          yield* fromSync(() => verifyClaimToken(store, ctx.token, at()));
+        }),
+      );
     retryDecisions.delete(job.jobId);
-    return new Promise<JobResult>((resolve, reject) => {
+    // Settles with the handler, or with the abandonment when shutdown gives up on it.
+    const settled = new Promise<JobResult>((resolve, reject) => {
       executions.set(job.jobId, { token: ctx.token, abandon: reject });
       Promise.resolve()
         .then(() => handler!(job, { ...ctx, signal: abort.signal, ensureClaim }))
         .then(resolve, reject);
-    }).catch((cause: unknown) => {
-      // The consumer records this failure next; an abandoned claim was already released with the default.
-      let decision: ModelNodeRetryDecision | null = null;
-      try {
-        decision = abandoned.has(job.jobId) ? null : options.retry?.(job, cause) ?? null;
-      } catch (policyCause) {
-        log(`[model-node-lane] ${kind} retry policy failed for ${job.jobId}: ${errorMessage(policyCause)}`);
-      }
-      if (decision) retryDecisions.set(job.jobId, decision);
-      throw cause;
-    }).finally(() => { executions.delete(job.jobId); });
+    });
+    // The retry policy's decision for this failure; a policy that throws keeps the default.
+    const decide = (cause: unknown) =>
+      abandoned.has(job.jobId)
+        ? Effect.succeed(null)
+        : fromSync(() => options.retry?.(job, cause) ?? null).pipe(
+            Effect.catchTag("Rejected", (policy) =>
+              Effect.sync(() => {
+                log(`[model-node-lane] ${kind} retry policy failed for ${job.jobId}: ${errorMessage(policy.cause)}`);
+                return null;
+              })),
+          );
+    return runPromise(
+      fromPromise(() => settled).pipe(
+        // The consumer records this failure next; an abandoned claim was already released with the default.
+        Effect.tapError((failure: Rejected) =>
+          decide(failure.cause).pipe(
+            Effect.tap((decision) => Effect.sync(() => (decision ? retryDecisions.set(job.jobId, decision) : undefined))),
+          )),
+        Effect.ensuring(Effect.sync(() => executions.delete(job.jobId))),
+      ),
+    );
   };
 
   /**
@@ -227,43 +252,34 @@ export function startModelNodeLane(options: ModelNodeLaneOptions): ModelNodeLane
     intervalMs: options.intervalMs ?? MODEL_NODE_LANE_DEFAULTS.intervalMs,
     actor: "runner",
     now: at,
-    shouldClaim: options.shouldClaim,
-    onFatalError: options.onFatalError,
+    ...(options.shouldClaim === undefined ? {} : { shouldClaim: options.shouldClaim }),
+    ...(options.onFatalError === undefined ? {} : { onFatalError: options.onFatalError }),
   });
   catchUpTimer = setInterval(catchUp, options.catchUpEveryMs ?? MODEL_NODE_LANE_DEFAULTS.catchUpEveryMs);
   catchUpTimer.unref?.();
 
-  // TODO(port:A-CALLBACK): stop: it uses `stop` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  const stopEffect = Effect.fn("ModelNodeLane.stop")(function* (stopOptions: { maxWaitMs?: number | undefined }) {
+    if (catchUpTimer) clearInterval(catchUpTimer);
+    catchUpTimer = null;
+    if (!consumer) return;
+    const stopping = consumer.stop();
+    const maxWaitMs = stopOptions.maxWaitMs ?? MODEL_NODE_LANE_DEFAULTS.stopMaxWaitMs;
+    const outcome = yield* fromPromise(() => stopping).pipe(Effect.timeoutOption(Duration.millis(maxWaitMs)));
+    if (Option.isSome(outcome)) return;
+    abort.abort(new Error(`${kind} lane stopped`));
+    const released = abandonExecutions();
+    log(`[model-node-lane] ${kind} shutdown abandoned ${released} in-flight job(s) after ${maxWaitMs}ms`);
+    options.onShutdownAbandoned?.(released);
+    // The abandoned executions are settled now, so the consumer drains at once.
+    yield* fromPromise(() => stopping).pipe(Effect.ignore, Effect.timeoutOption(Duration.seconds(1)));
+  });
+
   return {
     kind,
     enabledSince,
     claiming: consumer !== null,
     catchUp,
     inFlight: () => consumer?.inFlight() ?? 0,
-    stop: async (stopOptions = {}) => {
-      if (catchUpTimer) clearInterval(catchUpTimer);
-      catchUpTimer = null;
-      if (!consumer) return;
-      const stopping = consumer.stop();
-      const maxWaitMs = stopOptions.maxWaitMs ?? MODEL_NODE_LANE_DEFAULTS.stopMaxWaitMs;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const deadline = Symbol("model-node-lane-stop-deadline");
-      const outcome = await Promise.race([
-        stopping,
-        new Promise<typeof deadline>((resolveDeadline) => { timer = setTimeout(() => resolveDeadline(deadline), maxWaitMs); }),
-      ]).finally(() => { if (timer) clearTimeout(timer); });
-      if (outcome === deadline) {
-        abort.abort(new Error(`${kind} lane stopped`));
-        const released = abandonExecutions();
-        log(`[model-node-lane] ${kind} shutdown abandoned ${released} in-flight job(s) after ${maxWaitMs}ms`);
-        options.onShutdownAbandoned?.(released);
-        // The abandoned executions are settled now, so the consumer drains at once.
-        let drainTimer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([
-          stopping.catch(() => {}),
-          new Promise<void>((resolveDrain) => { drainTimer = setTimeout(resolveDrain, 1_000); }),
-        ]).finally(() => { if (drainTimer) clearTimeout(drainTimer); });
-      }
-    },
+    stop: (stopOptions = {}) => runPromise(stopEffect(stopOptions)),
   };
 }

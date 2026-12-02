@@ -185,7 +185,7 @@ interface CheckpointSeed {
   eligible?: boolean;
   notePath?: string | null;
   patchPath?: string | null;
-  kernel?: { run_id: string; container_id: string; pi_session_id: string } | null;
+  kernel?: { run_id: string; container_id: string; pi_session_id: string } | null | undefined;
 }
 
 function writeEvidence(dir: string): { notePath: string; patchPath: string } {

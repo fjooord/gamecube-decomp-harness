@@ -22,7 +22,8 @@ import type { StateStore } from "@server/core/orchestrator-state";
 import { getNodeKernel, type WorkerNodeKernel } from "@server/infrastructure/kernel/nodes/node-kernel.js";
 
 import type { ModelNodeHandlerContext, ModelNodeJobHandler } from "../lane.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 
 /** Kernel request ids derive from it, so a retried job replays finished nodes instead of re-paying (§6.5). */
 export function adjudicationRequestIdPrefix(checkpointId: string): string {
@@ -79,17 +80,14 @@ function shadowCandidate(raw: string | null): LlmReviewCandidate | null {
   return candidate as LlmReviewCandidate;
 }
 
-// TODO(port:A-FN): readEvidence: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-/** Reads one evidence file; unreadable or unnamed evidence is a null text, never a throw. */
-async function readEvidence(repoRoot: string, path: string | null | undefined): Promise<Evidence> {
-  if (typeof path !== "string" || !path) return { text: null, sha256: null };
-  try {
-    const bytes = await readFile(resolve(repoRoot, path));
-    return { text: bytes.toString("utf8"), sha256: createHash("sha256").update(bytes).digest("hex") };
-  } catch {
-    return { text: null, sha256: null };
-  }
-}
+/** Reads one evidence file; unreadable or unnamed evidence is a null text, never a failure. */
+const readEvidence = (repoRoot: string, path: string | null | undefined): Effect.Effect<Evidence> => {
+  if (typeof path !== "string" || !path) return Effect.succeed({ text: null, sha256: null });
+  return fromPromise(() => readFile(resolve(repoRoot, path))).pipe(
+    Effect.map((bytes): Evidence => ({ text: bytes.toString("utf8"), sha256: createHash("sha256").update(bytes).digest("hex") })),
+    Effect.orElseSucceed((): Evidence => ({ text: null, sha256: null })),
+  );
+};
 
 /** One atomic json_set (§6.3); write-once, so a replayed job never overwrites a recorded result. */
 function recordAdjudication(store: StateStore, checkpointId: string, result: AdvisoryAdjudication): boolean {
@@ -117,10 +115,17 @@ function summary(result: AdvisoryAdjudication, written: boolean): JsonObject {
   };
 }
 
-function throwIfAborted(signal: AbortSignal, checkpointId: string): void {
-  // Thrown, not recorded: the job retries after the lease and the kernel replays the nodes that finished.
-  if (signal.aborted) throw new Error(`checkpoint_adjudication ${checkpointId}: lane stopped before the result was recorded`);
-}
+/**
+ * An infrastructure failure of the handler (a stopping lane, a retryable
+ * engine result). It fails the job, not its record: the queue backs off and
+ * retries, and the kernel replays the nodes that finished.
+ */
+export class AdjudicationRetryableError extends Data.TaggedError("AdjudicationRetryableError")<{ readonly message: string }> {}
+
+const failIfAborted = (signal: AbortSignal, checkpointId: string) =>
+  signal.aborted
+    ? Effect.fail(new AdjudicationRetryableError({ message: `checkpoint_adjudication ${checkpointId}: lane stopped before the result was recorded` }))
+    : Effect.void;
 
 /**
  * Factory for the `checkpoint_adjudication` lane (§6.3, §6.4). Engine
@@ -134,8 +139,7 @@ export function createAdjudicationHandler(globals: GlobalArgs, deps: Adjudicatio
   const nodeKernel = deps.nodeKernel ?? (() => getNodeKernel({ stateDir: globals.stateDir }));
   const adjudicate = deps.adjudicate ?? adjudicateAdvisories;
 
-  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
-  return async (job: JobRecord, ctx: ModelNodeHandlerContext): Promise<JobResult> => {
+  const handle = Effect.fn("checkpointAdjudication")(function* (job: JobRecord, ctx: ModelNodeHandlerContext) {
     const checkpointId = typeof job.payload.checkpointId === "string" ? job.payload.checkpointId : "";
     if (!checkpointId) return done(null, { status: "skipped", reason: "invalid-payload" });
     // Defensive: dry-run lanes construct no handler. Dry-run agents make no model calls either way.
@@ -146,18 +150,19 @@ export function createAdjudicationHandler(globals: GlobalArgs, deps: Adjudicatio
     if (row.adjudication !== null) return done(checkpointId, { status: "skipped", reason: "already-adjudicated" });
     const candidate = shadowCandidate(row.candidate);
     if (!candidate) return done(checkpointId, { status: "skipped", reason: "not-eligible" });
-    throwIfAborted(ctx.signal, checkpointId);
+    yield* failIfAborted(ctx.signal, checkpointId);
 
-    const [note, patch] = await Promise.all([
-      readEvidence(globals.repoRoot, candidate.agent_output_path),
-      readEvidence(globals.repoRoot, candidate.scan_path),
-    ]);
+    const [note, patch] = yield* Effect.all(
+      [readEvidence(globals.repoRoot, candidate.agent_output_path), readEvidence(globals.repoRoot, candidate.scan_path)],
+      { concurrency: "unbounded" },
+    );
     // A null kernel and missing evidence are the core's to classify: no node call either way,
     // a retryable result for the kernel, a recorded evidence-missing result for the files.
     // A kernel that fails to start is an unavailable one (retried); its message never reaches the queue.
-    const kernel = await nodeKernel().catch(() => null);
+    const kernel = yield* fromPromise(() => nodeKernel()).pipe(Effect.orElseSucceed(() => null));
     // Only fixed error codes reach metadata, the job's retry error, and logs (§4.7).
-    const adjudicated = sanitizeAdjudicationRecord(await adjudicate({
+    // core/agent-catalog (a later slice) owns the engine; a rejection is the old throw.
+    const adjudicated = sanitizeAdjudicationRecord(yield* fromPromise(() => adjudicate({
       kernel,
       candidate,
       noteText: note.text,
@@ -166,19 +171,22 @@ export function createAdjudicationHandler(globals: GlobalArgs, deps: Adjudicatio
       requestIdPrefix: adjudicationRequestIdPrefix(checkpointId),
       // The digests of the exact bytes this handler read.
       sources: { note_sha256: note.sha256, patch_sha256: patch.sha256 },
-    }));
-    throwIfAborted(ctx.signal, checkpointId);
+    })));
+    yield* failIfAborted(ctx.signal, checkpointId);
     // Infrastructure (no node kernel, kernel write failure, unexpected exception) is retried, not recorded.
     // A requestId that already names a different request (invalid-request) is recorded, not retried:
     // the same job would mismatch forever.
     if (adjudicated.retryable) {
-      throw new Error(`checkpoint_adjudication ${checkpointId}: ${adjudicated.error ?? "retryable adjudication failure"}`);
+      return yield* new AdjudicationRetryableError({
+        message: `checkpoint_adjudication ${checkpointId}: ${adjudicated.error ?? "retryable adjudication failure"}`,
+      });
     }
     // Shadow never applies.
     const result: AdvisoryAdjudication = { ...adjudicated, applied: false };
     // A handler that outlived its claim (released at shutdown, lease lost) throws here and writes nothing.
-    ctx.ensureClaim();
+    yield* fromSync(() => ctx.ensureClaim());
     const written = recordAdjudication(ctx.store, checkpointId, result);
     return done(checkpointId, summary(result, written));
-  };
+  });
+  return (job: JobRecord, ctx: ModelNodeHandlerContext): Promise<JobResult> => runPromise(handle(job, ctx));
 }
