@@ -22,6 +22,7 @@ import { getDefaultMeleeKernelRuntime } from "../bridge/runtime.js";
 import { NODE_CALL_MANIFESTS, NODE_CALL_MODEL } from "./functions.js";
 
 export type NodeCalls = typeof b;
+// TODO(port:S-ALIAS) WorkerNodeKernel stays a TypeScript type: it uses the generic type `Pick<KernelInstance<unknown, NodeCalls>, "call" | "decide" | "step" | "gate">`.
 export type WorkerNodeKernel = Pick<KernelInstance<unknown, NodeCalls>, "call" | "decide" | "step" | "gate">;
 
 /** Pinned Jev release for decisions (owner D4/O8). */
@@ -59,6 +60,7 @@ const nodeKernelLogger: KernelLogger = {
 
 let nodeKernelPromise: Promise<KernelInstance<unknown, NodeCalls> | null> | null = null;
 
+// TODO(port:A-FN): createNodeKernel: it returns `createKernel<unknown, NodeCalls>({ id: MELEE_...`, which may be a Promise
 async function createNodeKernel(stateDir: string): Promise<KernelInstance<unknown, NodeCalls> | null> {
   const runtime = await getDefaultMeleeKernelRuntime({ database: { stateDir } });
   if (!runtime) return null;
@@ -112,6 +114,7 @@ export function getNodeKernel({ stateDir }: { stateDir: string }): Promise<Worke
   return nodeKernelPromise;
 }
 
+// TODO(port:A-FN): closeNodeKernel: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Flushes and drops the node kernel; a no-op that loads nothing when none was
  * created. Call before closeDefaultMeleeKernelRuntime(), which closes the

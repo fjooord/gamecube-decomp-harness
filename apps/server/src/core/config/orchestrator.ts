@@ -1,13 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Schema } from "effect"
 
 export const DEFAULT_STATE_DIR_NAME = "runtime/state";
 
-export interface OrchestratorConfig {
-  schemaVersion: 1;
+export const OrchestratorConfig = Schema.Struct({
+  schemaVersion: Schema.mutableKey(Schema.Literal(1)),
   /** Optional explicit location; relative paths resolve against the orchestrator root. */
-  stateDir?: string;
-}
+  stateDir: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type OrchestratorConfig = typeof OrchestratorConfig.Type
 
 export function readOrchestratorConfig(root: string): OrchestratorConfig {
   const path = resolve(root, "config/orchestrator.json");

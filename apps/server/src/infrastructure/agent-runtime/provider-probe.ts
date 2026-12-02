@@ -2,12 +2,15 @@ import { ModelRuntime } from "@agent-kernel/kernel/pi-sdk";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadLocalEnv } from "@server/infrastructure/env";
+import { Schema } from "effect"
 
-export interface ProviderProbeResult {
-  success: boolean;
-  error?: string;
-}
+export const ProviderProbeResult = Schema.Struct({
+  success: Schema.mutableKey(Schema.Boolean),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ProviderProbeResult = typeof ProviderProbeResult.Type
 
+// TODO(port:A-FN): probeWorkerProvider: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** One tool-free request using the same Pi auth/model configuration as workers. */
 export async function probeWorkerProvider(
   options: { provider: string; model: string; timeoutMs?: number; signal?: AbortSignal },
@@ -23,6 +26,7 @@ export async function probeWorkerProvider(
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
     const request = (async () => {
       const runtime = await (deps.createRuntime ?? ModelRuntime.create)({
         authPath: join(agentDir, "auth.json"),

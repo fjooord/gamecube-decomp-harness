@@ -16,6 +16,7 @@ import type {
   RequestWriteSetWideningHandler,
   RequestWriteSetWideningInput,
 } from "@server/core/harness-runtime/run-state/write-set-widening.js";
+import { Schema } from "effect"
 
 export const DEFAULT_SANDBOX_BASH_TIMEOUT_MS = 30 * 60 * 1_000;
 export const DEFAULT_SANDBOX_FILE_TOOL_TIMEOUT_MS = 60 * 1_000;
@@ -85,6 +86,7 @@ function bashTimeoutMs(timeoutSeconds: number | undefined): number {
   return timeoutMs;
 }
 
+// TODO(port:A-FN): execWithAbort: it returns `handle.exec(command, opts)`, which may be a Promise
 async function execWithAbort(
   handle: SandboxHandle,
   command: string[],
@@ -118,6 +120,7 @@ export function sandboxBashOperations(
   handle: SandboxHandle,
   workspaceRoot: string,
 ): BashOperations {
+  // TODO(port:A-CALLBACK): exec: it uses `execWithAbort` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     async exec(command, cwd, { onData, signal, timeout, env }) {
       const result = await execWithAbort(
@@ -140,6 +143,8 @@ export function sandboxBashOperations(
 }
 
 function sandboxReadOperations(handle: SandboxHandle) {
+  // TODO(port:A-CALLBACK): access: it uses `readFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  // TODO(port:A-CALLBACK): readFile: it uses `readFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     async access(absolutePath: string): Promise<void> {
       await handle.readFile(absolutePath);
@@ -151,6 +156,9 @@ function sandboxReadOperations(handle: SandboxHandle) {
 }
 
 function sandboxEditOperations(handle: SandboxHandle) {
+  // TODO(port:A-CALLBACK): access: it uses `readFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  // TODO(port:A-CALLBACK): readFile: it uses `readFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  // TODO(port:A-CALLBACK): writeFile: it uses `writeFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     async access(absolutePath: string): Promise<void> {
       await handle.readFile(absolutePath);
@@ -202,6 +210,7 @@ export function createSandboxEditToolDefinition(handle: SandboxHandle, workspace
   }), root);
 }
 
+// TODO(port:A-FN): sandboxPathKind: it uses `execWithAbort` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function sandboxPathKind(
   handle: SandboxHandle,
   absolutePath: string,
@@ -219,11 +228,12 @@ async function sandboxPathKind(
   return result.stdout.trim().length > 0 ? "directory" : "file";
 }
 
-interface RipgrepMatch {
-  filePath: string;
-  lineNumber: number;
-  lineText: string;
-}
+const RipgrepMatch = Schema.Struct({
+  filePath: Schema.mutableKey(Schema.String),
+  lineNumber: Schema.mutableKey(Schema.Number),
+  lineText: Schema.mutableKey(Schema.String)
+})
+type RipgrepMatch = typeof RipgrepMatch.Type
 
 function parseRipgrepMatches(stdout: string, cwd: string, limit: number): RipgrepMatch[] {
   const matches: RipgrepMatch[] = [];
@@ -258,6 +268,7 @@ function grepDisplayPath(filePath: string, searchPath: string, isDirectory: bool
   return relativePath && !relativePath.startsWith("..") ? relativePath : filePath;
 }
 
+// TODO(port:A-FN): formatGrepMatch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function formatGrepMatch(
   handle: SandboxHandle,
   match: RipgrepMatch,
@@ -295,6 +306,7 @@ async function formatGrepMatch(
 export function createSandboxGrepToolDefinition(handle: SandboxHandle, workspaceRoot: string) {
   const root = normalizedWorkspaceRoot(workspaceRoot);
   const base = createGrepToolDefinition(root);
+  // TODO(port:A-CALLBACK): execute: it uses `glob` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   const definition: typeof base = {
     ...base,
     async execute(_toolCallId, params, signal) {
@@ -373,6 +385,8 @@ export function createSandboxGrepToolDefinition(handle: SandboxHandle, workspace
 
 export function createSandboxGlobToolDefinition(handle: SandboxHandle, workspaceRoot: string) {
   const root = normalizedWorkspaceRoot(workspaceRoot);
+  // TODO(port:A-CALLBACK): exists: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+  // TODO(port:A-CALLBACK): glob: it uses `exec` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   const base = createFindToolDefinition(root, {
     operations: {
       async exists(absolutePath) {
@@ -433,6 +447,7 @@ export function createSandboxFileToolDefinitions(handle: SandboxHandle, workspac
 export function createRequestWriteSetWideningToolDefinition(
   handler: RequestWriteSetWideningHandler,
 ) {
+  // TODO(port:A-CALLBACK): execute: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     name: "request_write_set_widening",
     label: "Request Write-Set Widening",

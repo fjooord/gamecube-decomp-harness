@@ -82,6 +82,7 @@ export function workerCommand(
   return command;
 }
 
+// TODO(port:A-FN): runWorkerProcess: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runWorkerProcess(
   globals: GlobalArgs,
   params: {
@@ -119,6 +120,7 @@ export async function runWorkerProcess(
   }
 }
 
+// TODO(port:S-STRUCT) LocalEntry stays a TypeScript type: it uses the generic type `ReturnType<typeof Bun.spawn>`.
 interface LocalEntry {
   proc: ReturnType<typeof Bun.spawn>;
   stdout: Promise<string>;
@@ -158,6 +160,7 @@ export class LocalProcessExecutor implements WorkerExecutor {
     this.#deadProcessCollectDeadlineMs = options.deadProcessCollectDeadlineMs ?? 100;
   }
 
+  // TODO(port:A-CALLBACK): LocalProcessExecutor.submit: convertible: no await or throw in try, no runner in reach, no returned Promise
   async submit(task: TaskSpec): Promise<TaskHandle> {
     const handleId = randomUUID();
     const startedAt = new Date().toISOString();
@@ -179,6 +182,7 @@ export class LocalProcessExecutor implements WorkerExecutor {
     return { executorId: "local-process", handleId, pid: proc.pid, startedAt };
   }
 
+  // TODO(port:A-CALLBACK): LocalProcessExecutor.poll: convertible: no await or throw in try, no runner in reach, no returned Promise
   async poll(handle: TaskHandle): Promise<TaskStatus> {
     const entry = this.#entry(handle);
     if (entry.proc.exitCode != null) return { state: "exited" };
@@ -189,6 +193,7 @@ export class LocalProcessExecutor implements WorkerExecutor {
     return { state: "running" };
   }
 
+  // TODO(port:A-CALLBACK): LocalProcessExecutor.collect: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async collect(handle: TaskHandle): Promise<TaskOutcome> {
     const entry = this.#entry(handle);
     try {
@@ -217,6 +222,7 @@ export class LocalProcessExecutor implements WorkerExecutor {
     }
   }
 
+  // TODO(port:A-CALLBACK): LocalProcessExecutor.cancel: convertible: no await or throw in try, no runner in reach, no returned Promise
   async cancel(handle: TaskHandle): Promise<void> {
     const entry = this.#entry(handle);
     entry.cancelled = true;

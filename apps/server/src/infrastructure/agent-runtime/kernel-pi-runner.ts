@@ -34,6 +34,7 @@ import {
 } from "@server/infrastructure/kernel/bridge/runtime";
 import type { MeleeTraceWriter } from "@server/infrastructure/kernel/bridge/trace-writer";
 import { runPiAgent } from "./runtime/pi-agent.js";
+import { Schema } from "effect"
 
 export const MELEE_AGENT_SPAWN_STARTED_EVENT = "melee:agent_spawn_started";
 export const MELEE_AGENT_SPAWN_COMPLETED_EVENT = "melee:agent_spawn_completed";
@@ -41,7 +42,8 @@ export const MELEE_AGENT_SPAWN_FAILED_EVENT = "melee:agent_spawn_failed";
 
 const CHILD_REAPER_GRACE_MS = 5_000;
 
-type ChildReaperSignal = "SIGTERM" | "SIGKILL";
+const ChildReaperSignal = Schema.Literals(["SIGTERM", "SIGKILL"])
+type ChildReaperSignal = typeof ChildReaperSignal.Type
 type ChildReaperKill = (pid: number, signal: ChildReaperSignal) => unknown;
 
 export interface PiChildProcessReaper {
@@ -204,16 +206,19 @@ function trackedBashOperations(): BashOperations {
   };
 }
 
-export type MeleeKernelSpawnStrategy = "auto" | "kernel";
+export const MeleeKernelSpawnStrategy = Schema.Literals(["auto", "kernel"])
+export type MeleeKernelSpawnStrategy = typeof MeleeKernelSpawnStrategy.Type
 
-export interface MeleeKernelAgentCatalogEntry {
-  name: string;
-  model?: string;
-  tools?: string[];
-  disallowedTools?: string[];
-  thinking?: string | null;
-}
+export const MeleeKernelAgentCatalogEntry = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  model: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  tools: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  disallowedTools: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  thinking: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type MeleeKernelAgentCatalogEntry = typeof MeleeKernelAgentCatalogEntry.Type
 
+// TODO(port:S-STRUCT) KernelPromptBundleConversion stays a TypeScript type: it uses the imported type ParsedAgent.
 export interface KernelPromptBundleConversion {
   parsed: ParsedAgent;
   userPrompt: string;
@@ -230,9 +235,11 @@ export type ConvertMeleeKernelPromptBundle = (
   bundle: PiRunOptions["prompt"],
 ) => KernelPromptBundleConversion;
 
+// TODO(port:S-STRUCT) MeleeKernelSpawnTraceWriter stays a TypeScript type: it intersects `Pick<MeleeTraceWriter, "submitAppEvent">`, which is not a struct of this file.
 export type MeleeKernelSpawnTraceWriter =
   Pick<MeleeTraceWriter, "submitAppEvent"> &
   Partial<Pick<MeleeTraceWriter, "submit">>;
+// TODO(port:S-STRUCT) MeleeKernelSpawnRuntime stays a TypeScript type: it uses the generic type `Pick<MeleeKernelRuntime["config"], "markerConfig" | "piSessionsDir">`.
 export interface MeleeKernelSpawnRuntime {
   config?: Pick<MeleeKernelRuntime["config"], "markerConfig" | "piSessionsDir">;
   db?: unknown;
@@ -240,6 +247,7 @@ export interface MeleeKernelSpawnRuntime {
   upsertSpawnContainers?: MeleeKernelRuntime["upsertSpawnContainers"];
 }
 
+// TODO(port:S-STRUCT) MeleeKernelPiRunOptions stays a TypeScript type: it uses the imported type PiRunOptions.
 export interface MeleeKernelPiRunOptions extends PiRunOptions {
   catalogAgentId?: KernelAgentId;
   autoInitializeKernelRuntime?: boolean;
@@ -252,6 +260,7 @@ export interface MeleeKernelPiRunOptions extends PiRunOptions {
 
 export type PiRunAgentPort = (options: PiRunOptions) => Promise<PiRunResult>;
 
+// TODO(port:S-STRUCT) CreateMeleeKernelPiAgentRunnerOptions stays a TypeScript type: it uses the imported type BuildMeleeKernelToolFactories.
 export interface CreateMeleeKernelPiAgentRunnerOptions {
   buildToolFactories?: BuildMeleeKernelToolFactories;
   createKernelSpawnAgent?: KernelSpawnAgentFactoryPort;
@@ -385,6 +394,7 @@ function kernelSessionBindingEntries(
   ];
 }
 
+// TODO(port:A-FN): submitSpawnEvent: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function submitSpawnEvent(
   traceWriter: MeleeKernelSpawnTraceWriter | undefined,
   context: MeleeKernelSpawnContext,
@@ -405,6 +415,7 @@ async function submitSpawnEvent(
 
 let runtimeStepWarningShown = false;
 
+// TODO(port:A-FN): runRuntimeStep: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runRuntimeStep(
   label: string,
   required: boolean,
@@ -439,6 +450,7 @@ function directUserPromptForContextSpawn(
 export function createMeleeKernelPiAgentRunner(
   deps: CreateMeleeKernelPiAgentRunnerOptions = {},
 ): (options: MeleeKernelPiRunOptions) => Promise<PiRunResult> {
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   const runPiAgent =
     deps.runPiAgent ??
     (async () => {
@@ -447,6 +459,7 @@ export function createMeleeKernelPiAgentRunner(
   const resolveKernelAgent = deps.resolveKernelAgent ?? defaultKernelAgent;
   const convertPromptBundle = deps.toKernelParsedAgentFromBundle ?? defaultParsedAgentFromBundle;
 
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async function runMeleeKernelPiAgent(
     options: MeleeKernelPiRunOptions,
   ): Promise<PiRunResult> {
@@ -511,6 +524,7 @@ export function createMeleeKernelPiAgentRunner(
       throw new Error("Kernel createSpawnAgent strategy requires runtime.config.piSessionsDir");
     }
 
+    // TODO(port:A-CALLBACK): callback: it returns `runPiAgent({ ...piOptions, customSessionEntri...`, which may be a Promise
     const kernel = createMeleeKernel<PiRunResult>({
       spawnAgent: useKernelCreateSpawnAgent
         ? createMeleeKernelSpawnAgent({

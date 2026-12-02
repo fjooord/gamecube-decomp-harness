@@ -38,6 +38,7 @@ function route(baseUrl: string): ResolvedRoute {
 }
 
 // For the Pi path: a model reply that echoes every marker and does not parse.
+// TODO(port:A-CALLBACK): complete: convertible: no await or throw in try, no runner in reach, no returned Promise
 const echoingTransport: PiTransport = {
   async complete() {
     return {
@@ -59,6 +60,7 @@ const echoingTransport: PiTransport = {
   },
 };
 
+// TODO(port:A-FN): invoke: it uses `echoingTransport` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function invoke(engine: CallEngine<NodeCalls>, baseUrl: string) {
   const outcome = await engine.invoke({
     name: "ContractProbe",

@@ -5,36 +5,44 @@ import {
   type AppendedGameEvent,
   type JsonObject,
 } from "@server/core/harness-state/events.js";
+import { Schema } from "effect"
 
-export type SandboxEventActor = "operator" | "runner";
-export type SandboxDeleteReason = "settlement" | "reap" | "reconciliation" | "provision_failure" | "retry_reprovision";
+export const SandboxEventActor = Schema.Literals(["operator", "runner"])
+export type SandboxEventActor = typeof SandboxEventActor.Type
+export const SandboxDeleteReason = Schema.Literals(["settlement", "reap", "reconciliation", "provision_failure", "retry_reprovision"])
+export type SandboxDeleteReason = typeof SandboxDeleteReason.Type
 
-interface SandboxEventContext {
-  gameId: string;
-  sandboxId: string;
-  correlationId: string;
-  causationId: string;
-  traceId: string;
-  actor?: SandboxEventActor;
-  occurredAt?: string;
-  parentSpanId?: string | null;
-}
+const SandboxEventContext = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  sandboxId: Schema.mutableKey(Schema.String),
+  correlationId: Schema.mutableKey(Schema.String),
+  causationId: Schema.mutableKey(Schema.String),
+  traceId: Schema.mutableKey(Schema.String),
+  actor: Schema.mutableKey(Schema.optionalKey(SandboxEventActor)),
+  occurredAt: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  parentSpanId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+type SandboxEventContext = typeof SandboxEventContext.Type
 
-export interface SandboxCreatedEventInput extends SandboxEventContext {
-  snapshot: string;
-  cpu: number;
-  memoryGiB: number;
-  diskGiB: number;
-  jobId: string;
-  claimId: string;
-  workerStateId: string;
-}
+export const SandboxCreatedEventInput = Schema.Struct({
+  ...SandboxEventContext.fields,
+  snapshot: Schema.mutableKey(Schema.String),
+  cpu: Schema.mutableKey(Schema.Number),
+  memoryGiB: Schema.mutableKey(Schema.Number),
+  diskGiB: Schema.mutableKey(Schema.Number),
+  jobId: Schema.mutableKey(Schema.String),
+  claimId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String)
+})
+export type SandboxCreatedEventInput = typeof SandboxCreatedEventInput.Type
 
-export interface SandboxDeletedEventInput extends SandboxEventContext {
-  reason: SandboxDeleteReason;
-  jobId?: string;
-  claimId?: string;
-}
+export const SandboxDeletedEventInput = Schema.Struct({
+  ...SandboxEventContext.fields,
+  reason: Schema.mutableKey(SandboxDeleteReason),
+  jobId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  claimId: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SandboxDeletedEventInput = typeof SandboxDeletedEventInput.Type
 
 function appendSandboxEvent(
   store: StateStore,

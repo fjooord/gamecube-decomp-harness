@@ -86,6 +86,7 @@ export interface CreateMeleeKernelRuntimeOptions {
   resolveIdentity?: KernelTraceIdentityResolver;
 }
 
+// TODO(port:S-STRUCT) GetDefaultMeleeKernelRuntimeOptions stays a TypeScript type: it extends the generic type `Omit<CreateMeleeKernelRuntimeOptions, "database">`.
 export interface GetDefaultMeleeKernelRuntimeOptions
   extends Omit<CreateMeleeKernelRuntimeOptions, "database"> {
   database?: OpenMeleeKernelDatabaseOptions & {
@@ -104,6 +105,7 @@ function dedupeContainers(containers: NewContainer[]): NewContainer[] {
   return [...byId.values()];
 }
 
+// TODO(port:A-FN): upsertMeleeSpawnContextContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function upsertMeleeSpawnContextContainers({
   context,
   db,
@@ -144,6 +146,7 @@ export async function upsertMeleeSpawnContextContainers({
   }
 }
 
+// TODO(port:A-FN): resolveMeleeKernelTraceIdentity: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function resolveMeleeKernelTraceIdentity(
   db: unknown,
   id: string,
@@ -185,6 +188,7 @@ export function createDbMeleeKernelTraceRowsLister(
   db: unknown,
   _config: MeleeKernelBridgeConfig,
 ): KernelTraceRowsLister {
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (query) => {
     const limit = Math.min(Math.max(query.limit ?? 100, 1), 500);
     const roots: Array<{ id: string; metadata: Record<string, unknown> }> = await (db as any)
@@ -217,10 +221,12 @@ export function createDbMeleeKernelTraceRowsLister(
   };
 }
 
+// TODO(port:A-FN): createMeleeKernelRuntime: it uses `createDbMeleeKernelTraceRowsLister` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function createMeleeKernelRuntime(
   options: CreateMeleeKernelRuntimeOptions = {},
 ): Promise<MeleeKernelRuntime> {
   const config = createMeleeKernelBridgeConfig(options.config);
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   const handle: Pick<MeleeKernelDatabaseHandle, "databaseUrl" | "close"> & {
     db: unknown;
     databasePath: string | null;
@@ -280,6 +286,7 @@ export async function createMeleeKernelRuntime(
 let defaultRuntimePromise: Promise<MeleeKernelRuntime | null> | null = null;
 let defaultRuntimeWarningShown = false;
 
+// TODO(port:A-FN): createDefaultMeleeKernelRuntimeWithRetry: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** One retry after a short jittered pause for transient SQLite lock errors. */
 async function createDefaultMeleeKernelRuntimeWithRetry(
   options: GetDefaultMeleeKernelRuntimeOptions,
@@ -296,6 +303,7 @@ async function createDefaultMeleeKernelRuntimeWithRetry(
   }
 }
 
+// TODO(port:A-FN): getDefaultMeleeKernelRuntime: it returns `createMeleeKernelRuntime(options)`, which may be a Promise
 export async function getDefaultMeleeKernelRuntime(
   options: GetDefaultMeleeKernelRuntimeOptions = {},
 ): Promise<MeleeKernelRuntime | null> {
@@ -339,6 +347,7 @@ export function resetDefaultMeleeKernelRuntimeForTests(): void {
   defaultRuntimeWarningShown = false;
 }
 
+// TODO(port:A-FN): closeDefaultMeleeKernelRuntime: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function closeDefaultMeleeKernelRuntime(): Promise<void> {
   const runtimePromise = defaultRuntimePromise;
   defaultRuntimePromise = null;

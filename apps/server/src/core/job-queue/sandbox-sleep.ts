@@ -1,4 +1,5 @@
 import type { SandboxExecResult, SandboxHandle } from "./sandbox.js";
+import { Schema } from "effect"
 
 export interface SandboxSleepOptions {
   debounceMs: number;
@@ -8,27 +9,23 @@ export interface SandboxSleepOptions {
   transitionRetryDelaysMs?: readonly number[];
 }
 
-export interface SandboxSleepStats {
-  stopCount: number;
-  startCount: number;
-  stoppedMs: number;
-  stopFailures: number;
-  startFailures: number;
-  lastTransitionAt: number;
-}
+export const SandboxSleepStats = Schema.Struct({
+  stopCount: Schema.mutableKey(Schema.Number),
+  startCount: Schema.mutableKey(Schema.Number),
+  stoppedMs: Schema.mutableKey(Schema.Number),
+  stopFailures: Schema.mutableKey(Schema.Number),
+  startFailures: Schema.mutableKey(Schema.Number),
+  lastTransitionAt: Schema.mutableKey(Schema.Number)
+})
+export type SandboxSleepStats = typeof SandboxSleepStats.Type
 
 export interface SleepingSandboxHandle extends SandboxHandle {
   close(): Promise<void>;
   stats(): SandboxSleepStats;
 }
 
-type SandboxSleepState =
-  | "started"
-  | "stopPending"
-  | "stopping"
-  | "stopped"
-  | "starting"
-  | "closed";
+const SandboxSleepState = Schema.Literals(["started", "stopPending", "stopping", "stopped", "starting", "closed"])
+type SandboxSleepState = typeof SandboxSleepState.Type
 
 const START_RETRY_DELAY_MS = 25;
 // A stop can still be settling on Daytona's side when the next operation wakes the
@@ -126,6 +123,7 @@ class SandboxSleepController {
       this.debounceTimer = undefined;
     }
     this.setState("stopping");
+    // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     const transition = (async () => {
       try {
         await this.handle.stop();
@@ -160,6 +158,7 @@ class SandboxSleepController {
       this.stoppedAt = undefined;
     }
     this.setState("starting", at);
+    // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     const transition = (async () => {
       let lastError: unknown;
       let transitionWaits = 0;
@@ -199,6 +198,7 @@ class SandboxSleepController {
     return transition;
   }
 
+  // TODO(port:A-CALLBACK): SandboxSleepController.ensureStarted: it uses `beginStart` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   private async ensureStarted(): Promise<void> {
     this.cancelPendingStop();
     while (true) {
@@ -232,6 +232,7 @@ class SandboxSleepController {
     this.armPendingStop();
   }
 
+  // TODO(port:A-CALLBACK): SandboxSleepController.operation: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   private async operation<T>(run: () => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt += 1) {
       this.assertOpen();
@@ -270,6 +271,7 @@ class SandboxSleepController {
     return new Promise((resolve) => this.idleWaiters.add(resolve));
   }
 
+  // TODO(port:A-CALLBACK): SandboxSleepController.stop: it uses `beginStop` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async stop(): Promise<void> {
     this.assertOpen();
     this.cancelPendingStop();
@@ -301,6 +303,7 @@ class SandboxSleepController {
     }
   }
 
+  // TODO(port:A-CALLBACK): SandboxSleepController.start: it uses `cancelPendingStop` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async start(): Promise<void> {
     this.assertOpen();
     this.cancelPendingStop();
@@ -335,6 +338,7 @@ class SandboxSleepController {
     if (this.state === "closed") return Promise.resolve();
     this.closeRequested = true;
     this.cancelPendingStop();
+    // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
     this.closePromise = (async () => {
       const transition = this.transitionPromise;
       if (transition) await transition.catch(() => undefined);

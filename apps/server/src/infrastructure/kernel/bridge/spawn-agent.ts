@@ -34,11 +34,13 @@ import type {
   MeleeKernelSpawnOptions,
 } from "./kernel.js";
 import { createMeleeLoaderCatalog } from "./loaders.js";
+import { Schema } from "effect"
 
 export type BuildMeleeKernelToolFactories = (
   piOptions: PiRunOptions,
 ) => ExtensionFactory[];
 
+// TODO(port:S-STRUCT) MeleeKernelPipelineSpawnOptions stays a TypeScript type: it uses the imported type KernelSpawnOptions.
 export interface MeleeKernelPipelineSpawnOptions extends KernelSpawnOptions {
   /**
    * Compatibility metadata retained in the harness marker while the app moves
@@ -77,6 +79,7 @@ export type KernelTraceWriterSinkLike = {
   submit?: (event: TraceEvent) => unknown;
 };
 
+// TODO(port:S-STRUCT) MeleeCreateSpawnAgentRuntime stays a TypeScript type: it uses the generic type `Pick<MeleeKernelBridgeConfig, "markerConfig" | "piSessionsDir">`.
 export interface MeleeCreateSpawnAgentRuntime {
   db: unknown;
   config: Pick<MeleeKernelBridgeConfig, "markerConfig" | "piSessionsDir">;
@@ -177,6 +180,7 @@ function traceWriterSink(
   };
 }
 
+// TODO(port:A-FN): writeOutput: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeOutput(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, text);
@@ -357,10 +361,11 @@ const RUNTIME_CONTEXT_RESOLVERS_SYMBOL = Symbol.for(
   "melee-decomp-orchestrator.kernel-runtime-context-resolvers",
 );
 
-interface RuntimeCatalog {
-  root: string;
-  resolverToken?: string;
-}
+const RuntimeCatalog = Schema.Struct({
+  root: Schema.mutableKey(Schema.String),
+  resolverToken: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type RuntimeCatalog = typeof RuntimeCatalog.Type
 
 function runtimeContextResolvers(): Map<string, AgentContextResolver> {
   const globals = globalThis as unknown as Record<symbol, unknown>;
@@ -371,6 +376,7 @@ function runtimeContextResolvers(): Map<string, AgentContextResolver> {
   return created;
 }
 
+// TODO(port:A-FN): writeRuntimeCatalog: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeRuntimeCatalog(
   parsedAgent: ParsedAgent,
   contextResolver: AgentContextResolver | null,
@@ -446,6 +452,7 @@ function liveKernelLogger(
 }
 
 const defaultCreateSpawnAgent: KernelSpawnAgentFactoryPort = (adapters) => {
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (name, prompt, ctx, opts = {}) => {
     const parsedAgent = adapters.loadAgent(name, opts);
     const contextResolver = await adapters.loadAgentResolver(name);
@@ -491,6 +498,7 @@ export function createMeleeKernelSpawnAgent(
   const createSpawnAgent = options.createSpawnAgent ?? defaultCreateSpawnAgent;
   const createSpawnContext = options.createSpawnContext ?? defaultCreateSpawnContext;
 
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async function spawnWithKernelCreateSpawnAgent(
     name,
     prompt,
@@ -516,6 +524,7 @@ export function createMeleeKernelSpawnAgent(
       options.piOptions,
       spawnOptions,
     );
+    // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
     const adapters: MeleeCreateSpawnAgentAdapters = {
       loadAgent(agentName) {
         if (agentName !== name) {

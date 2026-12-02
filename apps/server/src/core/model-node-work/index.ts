@@ -21,6 +21,7 @@ import {
 } from "./lane.js";
 import { createAdjudicationHandler } from "./handlers/adjudication.js";
 import { checkpointKnowledgeRetry, createCheckpointKnowledgeHandler } from "@server/core/knowledge-v2/checkpoint-feed/handler.js";
+import { Schema } from "effect"
 
 export {
   CATCH_UP_BATCH_SIZE,
@@ -44,6 +45,7 @@ export {
   type ModelNodeLaneOptions,
 } from "./lane.js";
 
+// TODO(port:S-ALIAS) ModelNodeHandlers stays a TypeScript type: it uses the imported type ModelNodeJobKind.
 /** A null handler means the kind enqueues durable jobs but never claims them. */
 export type ModelNodeHandlers = Record<ModelNodeJobKind, ModelNodeJobHandler | null>;
 
@@ -71,14 +73,15 @@ export function defaultModelNodeHandlers(globals: GlobalArgs): ModelNodeHandlers
   };
 }
 
-export interface ModelNodeLanesConfig {
+export const ModelNodeLanesConfig = Schema.Struct({
   /** Run the `checkpoint_adjudication` lane. */
-  adjudication: boolean;
+  adjudication: Schema.mutableKey(Schema.Boolean),
   /** Run the `checkpoint_knowledge` lane. */
-  knowledge: boolean;
+  knowledge: Schema.mutableKey(Schema.Boolean),
   /** Most `checkpoint_knowledge` jobs per settled epoch. */
-  knowledgeCap?: number;
-}
+  knowledgeCap: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type ModelNodeLanesConfig = typeof ModelNodeLanesConfig.Type
 
 export interface ModelNodeLanes {
   /** Kinds that enqueue (the run's flags). */
@@ -158,6 +161,7 @@ export function startModelNodeLanes(params: StartModelNodeLanesParams): ModelNod
     }
   };
 
+  // TODO(port:A-CALLBACK): stop: it uses `stop` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     kinds,
     claimingKinds: lanes.filter((lane) => lane.claiming).map((lane) => lane.kind),

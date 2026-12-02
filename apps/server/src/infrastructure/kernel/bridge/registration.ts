@@ -4,6 +4,7 @@ import {
   type MeleeKernelBridgeConfig,
 } from "./config.js";
 
+// TODO(port:S-STRUCT) NewKernelRegistration stays a TypeScript type: it uses `MeleeKernelBridgeConfig["markerConfig"]`, which has no exact Schema.
 export interface NewKernelRegistration {
   kernelId: string;
   displayName: string;
@@ -16,6 +17,7 @@ export interface NewKernelRegistration {
   metadata: Record<string, unknown>;
 }
 
+// TODO(port:S-STRUCT) KernelRegistration stays a TypeScript type: it uses NewKernelRegistration, which stays a TypeScript type.
 export interface KernelRegistration extends NewKernelRegistration {
   registeredAt: string;
   lastSeenAt: string;
@@ -28,6 +30,7 @@ export type KernelRegistrationUpsertPort = (
   data: NewKernelRegistration,
 ) => Promise<KernelRegistration>;
 
+// TODO(port:A-FN): snapshotKernelRegistration: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function snapshotKernelRegistration(
   _db: unknown,
   data: NewKernelRegistration,
@@ -61,12 +64,14 @@ export function buildMeleeKernelRegistration(
   };
 }
 
+// TODO(port:S-STRUCT) UpsertMeleeKernelRegistrationOptions stays a TypeScript type: it uses the imported type CreateMeleeKernelBridgeConfigInput.
 export interface UpsertMeleeKernelRegistrationOptions {
   db: unknown;
   config?: CreateMeleeKernelBridgeConfigInput | MeleeKernelBridgeConfig;
   upsert?: KernelRegistrationUpsertPort;
 }
 
+// TODO(port:A-FN): upsertMeleeKernelRegistration: it returns `upsert(db, buildMeleeKernelRegistration(resol...`, which may be a Promise
 export async function upsertMeleeKernelRegistration({
   db,
   config,

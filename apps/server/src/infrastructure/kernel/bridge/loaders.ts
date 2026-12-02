@@ -27,6 +27,7 @@ export const MELEE_INLINE_CONTEXT_LOADER_KINDS = [
   "qa-repair-queue-summary",
 ] as const;
 
+// TODO(port:S-STRUCT) MeleeSessionContextLoaderDeclaration stays a TypeScript type: it mixes an index signature with named keys.
 export interface MeleeSessionContextLoaderDeclaration {
   kind: typeof MELEE_SESSION_CONTEXT_LOADER_KIND;
   label?: string;
@@ -35,6 +36,7 @@ export interface MeleeSessionContextLoaderDeclaration {
 
 export type MeleeInlineContextLoaderKind = (typeof MELEE_INLINE_CONTEXT_LOADER_KINDS)[number];
 
+// TODO(port:S-STRUCT) MeleeInlineContextLoaderDeclaration stays a TypeScript type: it mixes an index signature with named keys.
 export interface MeleeInlineContextLoaderDeclaration {
   kind: MeleeInlineContextLoaderKind;
   ref?: string;
@@ -43,6 +45,7 @@ export interface MeleeInlineContextLoaderDeclaration {
   [key: string]: unknown;
 }
 
+// TODO(port:S-STRUCT) CreateMeleeLoaderCatalogOptions stays a TypeScript type: it uses the imported type CreateDefaultCatalogOptions.
 export interface CreateMeleeLoaderCatalogOptions extends CreateDefaultCatalogOptions {
   includeSessionContextLoader?: boolean;
   includeInlineContextLoaders?: boolean;
@@ -65,6 +68,7 @@ function renderSessionContext(ctx: LoaderResolveContext): string {
 }
 
 export function createMeleeSessionContextLoader(): Loader<MeleeSessionContextLoaderDeclaration> {
+  // TODO(port:A-CALLBACK): resolve: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     kind: MELEE_SESSION_CONTEXT_LOADER_KIND,
     async resolve(_decl, ctx) {
@@ -82,6 +86,7 @@ export function createMeleeSessionContextLoader(): Loader<MeleeSessionContextLoa
 export function createMeleeInlineContextLoader(
   kind: MeleeInlineContextLoaderKind,
 ): Loader<MeleeInlineContextLoaderDeclaration> {
+  // TODO(port:A-CALLBACK): resolve: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     kind,
     async resolve(decl) {

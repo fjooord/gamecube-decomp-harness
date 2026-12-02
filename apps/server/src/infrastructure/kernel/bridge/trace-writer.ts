@@ -17,6 +17,7 @@ export interface CreateMeleeTraceWriterOptions {
   newEventId?: () => string;
 }
 
+// TODO(port:S-STRUCT) AppTraceEventInput stays a TypeScript type: it uses the imported type EventType.
 export interface AppTraceEventInput {
   appSessionId: string;
   containerId?: string;
@@ -65,6 +66,7 @@ export class MeleeTraceWriter {
     };
   }
 
+  // TODO(port:A-CALLBACK): MeleeTraceWriter.submit: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async submit(events: TraceEvent | TraceEvent[]): Promise<number> {
     const batch = Array.isArray(events) ? events : [events];
     const insert = this.insertBatch(batch);
@@ -76,6 +78,7 @@ export class MeleeTraceWriter {
     }
   }
 
+  // TODO(port:A-CALLBACK): MeleeTraceWriter.flush: convertible: no await or throw in try, no runner in reach, no returned Promise
   async flush(): Promise<void> {
     const results = await Promise.allSettled(this.outstandingInserts);
     const failed = results.find(
@@ -84,6 +87,7 @@ export class MeleeTraceWriter {
     if (failed) throw failed.reason;
   }
 
+  // TODO(port:A-CALLBACK): MeleeTraceWriter.submitAppEvent: convertible: no await or throw in try, no runner in reach, no returned Promise
   async submitAppEvent(input: AppTraceEventInput): Promise<TraceEvent> {
     const event = this.createAppEvent(input);
     await this.submit(event);

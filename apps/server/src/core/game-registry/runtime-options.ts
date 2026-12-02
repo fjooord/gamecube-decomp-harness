@@ -4,7 +4,9 @@ import { resolveGame, type ResolvedGame } from "./resolver.js";
 import type { RunGameMetadata } from "@server/core/shared/types";
 import { DEFAULT_PI_MODEL, DEFAULT_PI_PROVIDER, DEFAULT_PI_THINKING_LEVEL } from "./runtime-defaults.js";
 import { resolveOrchestratorLayout } from "../config/orchestrator.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) GlobalArgs stays a TypeScript type: it uses the imported type ResolvedGame.
 export interface GlobalArgs {
   repoRoot: string;
   stateDir: string;
@@ -19,6 +21,7 @@ export interface GlobalArgs {
   sandboxProfile?: string;
 }
 
+// TODO(port:S-STRUCT) ParsedArgs stays a TypeScript type: it uses GlobalArgs, which stays a TypeScript type.
 export interface ParsedArgs {
   command: string;
   globals: GlobalArgs;
@@ -37,6 +40,7 @@ export const DEFAULT_WRITE_SET_WIDENING_MODE: WriteSetWideningMode = "header";
 export const SYNC_MERGE_POLICIES = ["score", "theirs"] as const;
 export type SyncMergePolicy = (typeof SYNC_MERGE_POLICIES)[number];
 
+// TODO(port:S-STRUCT) WriteSetIntegrationFlags stays a TypeScript type: it uses WriteSetWideningMode, which stays a TypeScript type.
 export interface WriteSetIntegrationFlags {
   /** The highest write-set widening rung enabled for the run. */
   writeSetWidening: WriteSetWideningMode;
@@ -61,6 +65,7 @@ export const CHECKPOINT_KNOWLEDGE_FEED_ENV = "ORCH_CHECKPOINT_KNOWLEDGE_FEED";
 export const DEFAULT_CHECKPOINT_KNOWLEDGE_CAP = 50;
 const MODEL_NODE_FLAGS = ["--advisory-adjudication", "--checkpoint-knowledge-feed", "--checkpoint-knowledge-cap"] as const;
 
+// TODO(port:S-STRUCT) ModelNodeFlags stays a TypeScript type: it uses AdvisoryAdjudicationMode, which stays a TypeScript type.
 export interface ModelNodeFlags {
   /** Threaded to workers through the task file; the feed flags stay in the run-loop process. */
   advisoryAdjudication: AdvisoryAdjudicationMode;
@@ -250,7 +255,8 @@ export function writeSetIntegrationFlags(args: Map<string, string | true>): Writ
   return { writeSetWidening: writeSetWideningArg(args) };
 }
 
-type EnvSource = Record<string, string | undefined>;
+const EnvSource = Schema.Record(Schema.String, Schema.mutableKey(Schema.UndefinedOr(Schema.String)))
+type EnvSource = typeof EnvSource.Type
 
 // Error messages name the source and the allowed modes, never the rejected value.
 function modeValue<T extends string>(raw: unknown, modes: readonly T[], source: string): T {

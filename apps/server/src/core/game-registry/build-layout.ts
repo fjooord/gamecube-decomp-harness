@@ -1,22 +1,27 @@
+import { Schema } from "effect"
+
 /** Upstream CI formatting policy; unset when the game's CI does not enforce clang-format. */
-export interface GameFormattingConfig {
+export const GameFormattingConfig = Schema.Struct({
   /** Exact clang-format version upstream CI pins (also baked into the game's sandbox image). */
-  clangFormatVersion: string;
-}
+  clangFormatVersion: Schema.mutableKey(Schema.String)
+})
+export type GameFormattingConfig = typeof GameFormattingConfig.Type
 
 /** Upstream CI map-symbol validation; unset when the game has no linker-map validator. */
-export interface GameSymbolCheckConfig {
+export const GameSymbolCheckConfig = Schema.Struct({
   /** Checkout-relative CI driver, e.g. `tools/check-changed-symbol-order.py`; the sandbox runs the checkout's own copy. */
-  script: string;
+  script: Schema.mutableKey(Schema.String),
   /** Checkout-relative linker map the validator reads, e.g. `orig/GMSJ01/files/mario.MAP`; baked into the sandbox image. */
-  map: string;
-}
+  map: Schema.mutableKey(Schema.String)
+})
+export type GameSymbolCheckConfig = typeof GameSymbolCheckConfig.Type
 
-export interface GameBuildValidation {
-  reportPath?: string;
-  formatting?: GameFormattingConfig | null;
-  symbolCheck?: GameSymbolCheckConfig | null;
-}
+export const GameBuildValidation = Schema.Struct({
+  reportPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  formatting: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(GameFormattingConfig))),
+  symbolCheck: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(GameSymbolCheckConfig)))
+})
+export type GameBuildValidation = typeof GameBuildValidation.Type
 
 export interface GameBuildLayout {
   version: string;

@@ -4,18 +4,20 @@ import { emitSandboxDeletedEvent } from "./sandbox-events.js";
 import { getJob } from "./kernel.js";
 import type { SandboxDeleteReason, SandboxProvider } from "./sandbox.js";
 import type { JobRecord } from "./types.js";
+import { Schema } from "effect"
 
 export type SandboxLifecycleWarning = (message: string, error?: unknown) => void;
 
-interface SandboxDeletionContext {
-  gameId: string;
-  sandboxId: string;
-  correlationId: string;
-  causationId: string;
-  traceId: string;
-  jobId?: string;
-  claimId?: string;
-}
+const SandboxDeletionContext = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  sandboxId: Schema.mutableKey(Schema.String),
+  correlationId: Schema.mutableKey(Schema.String),
+  causationId: Schema.mutableKey(Schema.String),
+  traceId: Schema.mutableKey(Schema.String),
+  jobId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  claimId: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type SandboxDeletionContext = typeof SandboxDeletionContext.Type
 
 export interface SandboxLifecycleDeps {
   sandboxProvider?: SandboxProvider;
@@ -24,14 +26,15 @@ export interface SandboxLifecycleDeps {
   settlementDeleteTimeoutMs?: number;
 }
 
-export interface SandboxReconciliationResult {
-  scanned: number;
-  kept: number;
-  deleted: number;
-  failed: number;
+export const SandboxReconciliationResult = Schema.Struct({
+  scanned: Schema.mutableKey(Schema.Number),
+  kept: Schema.mutableKey(Schema.Number),
+  deleted: Schema.mutableKey(Schema.Number),
+  failed: Schema.mutableKey(Schema.Number),
   /** Failed creates' quota holds: released (allocations confirmed gone), still held, or expired (reported). */
-  held_allocations?: { released: string[]; held: string[]; expired: string[] };
-}
+  held_allocations: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ released: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), held: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), expired: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))) })))
+})
+export type SandboxReconciliationResult = typeof SandboxReconciliationResult.Type
 
 function nonempty(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
@@ -76,6 +79,7 @@ function delay(milliseconds: number): Promise<void> {
 
 class SettlementDeleteTimeoutError extends Error {}
 
+// TODO(port:A-FN): beforeDeadline: it returns `work`, which may be a Promise
 async function beforeDeadline<T>(work: Promise<T>, deadline: number | undefined): Promise<T> {
   if (deadline === undefined) return work;
   const remaining = deadline - Date.now();
@@ -93,6 +97,7 @@ async function beforeDeadline<T>(work: Promise<T>, deadline: number | undefined)
   }
 }
 
+// TODO(port:A-FN): deleteSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function deleteSandbox(
   store: StateStore,
   context: SandboxDeletionContext,
@@ -152,6 +157,7 @@ async function deleteSandbox(
   }
 }
 
+// TODO(port:A-FN): deleteSandboxForJob: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function deleteSandboxForJob(
   store: StateStore,
   job: JobRecord,
@@ -173,6 +179,7 @@ export async function deleteSandboxForJob(
   return result === "deleted";
 }
 
+// TODO(port:A-FN): deleteSandboxForRetryReprovision: it returns `deleteSandbox(store, { gameId: job.gameId, sa...`, which may be a Promise
 export async function deleteSandboxForRetryReprovision(
   store: StateStore,
   job: JobRecord,
@@ -226,6 +233,7 @@ function isLiveSandbox(
   return hasActiveClaim(store, claimId) ? { job, claimId } : null;
 }
 
+// TODO(port:A-FN): reconcileSandboxes: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function reconcileSandboxes(
   store: StateStore,
   input: { gameId: string; at?: string },
@@ -241,6 +249,7 @@ export async function reconcileSandboxes(
   return holds && (holds.released.length || holds.held.length || holds.expired.length) ? { ...scan, held_allocations: holds } : scan;
 }
 
+// TODO(port:A-FN): reconcileLabelledSandboxes: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function reconcileLabelledSandboxes(
   store: StateStore,
   input: { gameId: string; at?: string },

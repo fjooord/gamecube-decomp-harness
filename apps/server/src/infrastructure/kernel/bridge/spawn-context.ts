@@ -10,41 +10,32 @@ import {
   type MeleeContainerKind,
   type MeleeCycleRef,
 } from "./session-mapping.js";
+import { Schema } from "effect"
 
-export type MeleeKernelSpawnContainerKind =
-  | "run"
-  | "worker"
-  | "worker-integration"
-  | "postmortem"
-  | "intake-postmortem"
-  | "intake-knowledge"
-  | "knowledge-curation"
-  | "pr"
-  | "pr-split"
-  | "pr-review"
-  | "pr-repair"
-  | "reconcile";
+export const MeleeKernelSpawnContainerKind = Schema.Literals(["run", "worker", "worker-integration", "postmortem", "intake-postmortem", "intake-knowledge", "knowledge-curation", "pr", "pr-split", "pr-review", "pr-repair", "reconcile"])
+export type MeleeKernelSpawnContainerKind = typeof MeleeKernelSpawnContainerKind.Type
 
-export interface MeleeKernelSpawnContextInput {
-  kind: MeleeKernelSpawnContainerKind;
-  gameId?: string | null;
-  sessionId?: string | null;
-  runId?: string | null;
-  epochId?: string | number | null;
-  claimId?: string | null;
-  itemId?: string | null;
-  targetId?: string | null;
-  prId?: string | null;
-  reviewId?: string | null;
-  repairId?: string | null;
+export const MeleeKernelSpawnContextInput = Schema.Struct({
+  kind: Schema.mutableKey(MeleeKernelSpawnContainerKind),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  sessionId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  epochId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Union([Schema.String, Schema.Number])))),
+  claimId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  itemId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  targetId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  prId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  reviewId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  repairId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Names one knowledge job so two jobs never land on the same container. */
-  jobId?: string | null;
+  jobId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Human label for a knowledge job ("Curator review", "Backfill", ...). */
-  jobKind?: string | null;
-  phase?: string | null;
-  workingDir?: string | null;
-  metadata?: Record<string, unknown>;
-}
+  jobKind: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  phase: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  workingDir: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type MeleeKernelSpawnContextInput = typeof MeleeKernelSpawnContextInput.Type
 
 const DEFAULT_GAME_ID = "melee";
 const MANUAL_SESSION_ID = "manual";

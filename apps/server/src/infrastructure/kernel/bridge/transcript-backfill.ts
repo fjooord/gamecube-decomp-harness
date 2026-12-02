@@ -19,6 +19,7 @@ import {
 import { eq } from "drizzle-orm";
 
 import { MELEE_KERNEL_MARKER_CONFIG } from "./config.js";
+import { Schema } from "effect"
 
 // The linked package owns a separate Drizzle declaration. Keep its private
 // type identity out of this narrow storage adapter.
@@ -28,29 +29,31 @@ const piAgentSessions = kernelPiAgentSessions as any;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MELEE_AGENT_RUN_NAMESPACE = "56de4ed7-1d44-47ff-8f3b-c5e1b9071f25";
 
-export interface MeleeTranscriptBackfillRootSummary {
-  root: string;
-  files: number;
-  eventsInserted: number;
-  eventsSkipped: number;
-  piSessionsInserted: number;
-  piSessionsSkipped: number;
-  agentRunsInserted: number;
-  agentRunsSkipped: number;
-  warnings: string[];
-}
+export const MeleeTranscriptBackfillRootSummary = Schema.Struct({
+  root: Schema.mutableKey(Schema.String),
+  files: Schema.mutableKey(Schema.Number),
+  eventsInserted: Schema.mutableKey(Schema.Number),
+  eventsSkipped: Schema.mutableKey(Schema.Number),
+  piSessionsInserted: Schema.mutableKey(Schema.Number),
+  piSessionsSkipped: Schema.mutableKey(Schema.Number),
+  agentRunsInserted: Schema.mutableKey(Schema.Number),
+  agentRunsSkipped: Schema.mutableKey(Schema.Number),
+  warnings: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type MeleeTranscriptBackfillRootSummary = typeof MeleeTranscriptBackfillRootSummary.Type
 
-export interface MeleeTranscriptBackfillSummary {
-  files: number;
-  eventsInserted: number;
-  eventsSkipped: number;
-  piSessionsInserted: number;
-  piSessionsSkipped: number;
-  agentRunsInserted: number;
-  agentRunsSkipped: number;
-  dryRun: boolean;
-  roots: MeleeTranscriptBackfillRootSummary[];
-}
+export const MeleeTranscriptBackfillSummary = Schema.Struct({
+  files: Schema.mutableKey(Schema.Number),
+  eventsInserted: Schema.mutableKey(Schema.Number),
+  eventsSkipped: Schema.mutableKey(Schema.Number),
+  piSessionsInserted: Schema.mutableKey(Schema.Number),
+  piSessionsSkipped: Schema.mutableKey(Schema.Number),
+  agentRunsInserted: Schema.mutableKey(Schema.Number),
+  agentRunsSkipped: Schema.mutableKey(Schema.Number),
+  dryRun: Schema.mutableKey(Schema.Boolean),
+  roots: Schema.mutableKey(Schema.mutable(Schema.Array(MeleeTranscriptBackfillRootSummary)))
+})
+export type MeleeTranscriptBackfillSummary = typeof MeleeTranscriptBackfillSummary.Type
 
 export interface MeleeTranscriptBackfillIdentityStore {
   hasPiSession(db: unknown, id: string): Promise<boolean>;
@@ -72,6 +75,7 @@ export interface RunMeleeTranscriptBackfillOptions {
   };
 }
 
+// TODO(port:S-STRUCT) RecoveredIdentity stays a TypeScript type: it uses the imported type NewPiAgentSession.
 interface RecoveredIdentity {
   piSession: NewPiAgentSession;
   agentRun: NewAgentRun;
@@ -110,6 +114,7 @@ function findLastEvent(
   return undefined;
 }
 
+// TODO(port:A-FN): enumerateJsonl: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function enumerateJsonl(root: string): Promise<string[]> {
   const files: string[] = [];
   const pending = [root];
@@ -210,6 +215,10 @@ function recoverIdentity(events: PiEvent[]): RecoveredIdentity | null {
   };
 }
 
+// TODO(port:A-CALLBACK): hasPiSession: convertible: no await or throw in try, no runner in reach, no returned Promise
+// TODO(port:A-CALLBACK): hasAgentRun: convertible: no await or throw in try, no runner in reach, no returned Promise
+// TODO(port:A-CALLBACK): insertPiSession: convertible: no await or throw in try, no runner in reach, no returned Promise
+// TODO(port:A-CALLBACK): insertAgentRun: convertible: no await or throw in try, no runner in reach, no returned Promise
 const defaultIdentityStore: MeleeTranscriptBackfillIdentityStore = {
   async hasPiSession(db, id) {
     const rows = await (db as any).select({ id: piAgentSessions.id })
@@ -233,6 +242,7 @@ const defaultIdentityStore: MeleeTranscriptBackfillIdentityStore = {
   },
 };
 
+// TODO(port:A-FN): dryRunBackfill: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function dryRunBackfill(files: string[]): Promise<BackfillSummary> {
   const summary: BackfillSummary = {
     filesProcessed: 0,
@@ -259,13 +269,16 @@ async function dryRunBackfill(files: string[]): Promise<BackfillSummary> {
   return summary;
 }
 
+// TODO(port:A-FN): runMeleeTranscriptBackfill: it uses `dryRunBackfill` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function runMeleeTranscriptBackfill(
   options: RunMeleeTranscriptBackfillOptions,
 ): Promise<MeleeTranscriptBackfillSummary> {
   const identityStore = options.ports?.identityStore ?? defaultIdentityStore;
   const backfill = options.ports?.backfill ?? runBackfill;
+  // TODO(port:A-CALLBACK): map callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   const rootFiles = await Promise.all(options.roots.map(async (root) => ({ root, files: await enumerateJsonl(root) })));
 
+  // TODO(port:A-CALLBACK): map callback: it uses `insertAgentRun` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   const roots = await Promise.all(rootFiles.map(async ({ root, files }) => {
     options.log?.(`Backfilling ${files.length} transcript(s) under ${root}`);
     const eventSummary = options.dryRun
@@ -283,6 +296,7 @@ export async function runMeleeTranscriptBackfill(
         });
 
     const counts = { piSessionsInserted: 0, piSessionsSkipped: 0, agentRunsInserted: 0, agentRunsSkipped: 0 };
+    // TODO(port:A-CALLBACK): map callback: it uses `insertAgentRun` where the rule cannot yield an Effect, and a runner must not run inside an Effect
     await Promise.all(files.map(async (file) => {
       const { events } = await readJsonlFile(file);
       const identity = recoverIdentity(events);

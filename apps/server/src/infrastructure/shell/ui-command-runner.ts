@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import { isGameBuildCommand, remoteBuildsEnabled, runBuildCommand } from "@server/core/validation/build/execution.js";
+import { Schema } from "effect"
 
-export interface CliResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const CliResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type CliResult = typeof CliResult.Type
 
 export interface UiCommandRunner {
   outputTail: (textValue: string, maxLength?: number) => string;
@@ -14,9 +16,10 @@ export interface UiCommandRunner {
   runGit: (repoRoot: string, args: string[], options?: { check?: boolean; failureHint?: string }) => Promise<CliResult>;
 }
 
-export interface UiCommandRunnerDeps {
-  packageRoot: string;
-}
+export const UiCommandRunnerDeps = Schema.Struct({
+  packageRoot: Schema.mutableKey(Schema.String)
+})
+export type UiCommandRunnerDeps = typeof UiCommandRunnerDeps.Type
 
 export function outputTail(textValue: string, maxLength = 2000): string {
   if (textValue.length <= maxLength) return textValue;
@@ -24,6 +27,7 @@ export function outputTail(textValue: string, maxLength = 2000): string {
 }
 
 export function createUiCommandRunner(deps: UiCommandRunnerDeps): UiCommandRunner {
+  // TODO(port:A-CALLBACK): runCli: convertible: no await or throw in try, no runner in reach, no returned Promise
   async function runCli(command: string[], cwd = deps.packageRoot): Promise<CliResult> {
     if (remoteBuildsEnabled() && isGameBuildCommand(command)) {
       const result = await runBuildCommand(cwd, command);
@@ -54,6 +58,7 @@ export function createUiCommandRunner(deps: UiCommandRunnerDeps): UiCommandRunne
     return { exitCode, stdout: stdoutChunks.join(""), stderr: stderrChunks.join("") };
   }
 
+  // TODO(port:A-CALLBACK): runGit: it uses `runCli` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async function runGit(repoRoot: string, args: string[], options: { check?: boolean; failureHint?: string } = {}): Promise<CliResult> {
     const result = await runCli(["git", ...args], repoRoot);
     if (options.check !== false && result.exitCode !== 0) {

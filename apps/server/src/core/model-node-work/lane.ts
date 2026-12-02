@@ -9,6 +9,7 @@ import type {
 } from "@server/core/job-queue/types.js";
 import { isStateStoreClosedError, now, type StateStore } from "@server/core/orchestrator-state";
 import { ensureModelNodeLaneState, type ModelNodeJobKind } from "./catch-up.js";
+import { Schema } from "effect"
 
 export const MODEL_NODE_LANE_DEFAULTS = Object.freeze({
   concurrency: 4,
@@ -51,10 +52,11 @@ export type ModelNodeJobHandler = (job: JobRecord, ctx: ModelNodeHandlerContext)
 export type ModelNodeFatalErrorHandler = (cause: unknown, context: { job: JobRecord | null; operation: string }) => void;
 
 /** How one failed attempt is retried: `terminal: false` keeps retrying past `maxAttempts`. */
-export interface ModelNodeRetryDecision {
-  backoffMs: number;
-  terminal: boolean;
-}
+export const ModelNodeRetryDecision = Schema.Struct({
+  backoffMs: Schema.mutableKey(Schema.Number),
+  terminal: Schema.mutableKey(Schema.Boolean)
+})
+export type ModelNodeRetryDecision = typeof ModelNodeRetryDecision.Type
 
 /**
  * A kind's own retry for the errors it recognizes; null leaves the lane's
@@ -231,6 +233,7 @@ export function startModelNodeLane(options: ModelNodeLaneOptions): ModelNodeLane
   catchUpTimer = setInterval(catchUp, options.catchUpEveryMs ?? MODEL_NODE_LANE_DEFAULTS.catchUpEveryMs);
   catchUpTimer.unref?.();
 
+  // TODO(port:A-CALLBACK): stop: it uses `stop` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     kind,
     enabledSince,

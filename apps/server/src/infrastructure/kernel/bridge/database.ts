@@ -13,6 +13,7 @@ import * as schema from "@agent-kernel/db/schema";
 import type { TraceEvent } from "@agent-kernel/protocol";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Schema } from "effect"
 
 // The linked Agent Kernel source owns a second physical Drizzle declaration.
 // Keep that type identity contained at this adapter boundary.
@@ -30,17 +31,18 @@ export const DEFAULT_AGENT_KERNEL_DATABASE_URL = pathToFileURL(
   DEFAULT_AGENT_KERNEL_DB_PATH,
 ).href;
 
-export interface OpenMeleeKernelDatabaseOptions {
-  databasePath?: string | null;
-  stateDir?: string | null;
-  env?: Record<string, string | undefined>;
+export const OpenMeleeKernelDatabaseOptions = Schema.Struct({
+  databasePath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  stateDir: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.UndefinedOr(Schema.String))))),
   /** Compatibility input. Only file: URLs are accepted. */
-  databaseUrl?: string | null;
+  databaseUrl: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Former Postgres option retained so existing callers still compile. */
-  maxConnections?: number;
+  maxConnections: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
   /** Former Postgres option retained so existing callers still compile. */
-  suppressNotices?: boolean;
-}
+  suppressNotices: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type OpenMeleeKernelDatabaseOptions = typeof OpenMeleeKernelDatabaseOptions.Type
 
 export interface MeleeKernelDatabaseHandle {
   db: MeleeKernelDatabase;
@@ -49,6 +51,7 @@ export interface MeleeKernelDatabaseHandle {
   close: () => Promise<void>;
 }
 
+// TODO(port:S-ALIAS) MeleeKernelDatabase stays a TypeScript type: it uses the imported type KernelDatabase.
 export type MeleeKernelDatabase = KernelDatabase;
 
 function meleeDb(db: unknown): MeleeKernelDatabase {
@@ -103,10 +106,12 @@ export function meleeKernelRuntimeRequiredFromEnv(
   return /^(1|true|yes)$/i.test(env.ORCH_AGENT_KERNEL_REQUIRED ?? "");
 }
 
+// TODO(port:A-FN): ensureKernelObservabilitySchema: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function ensureKernelObservabilitySchema(db: unknown): Promise<void> {
   await ensureAgentKernelObservabilitySchema(meleeDb(db));
 }
 
+// TODO(port:A-FN): upsertMeleeContainer: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function upsertMeleeContainer(
   db: unknown,
   input: NewContainer,
@@ -143,6 +148,7 @@ export async function upsertMeleeContainer(
   return row as Container;
 }
 
+// TODO(port:A-FN): insertMeleeTraceEventsBatch: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function insertMeleeTraceEventsBatch(
   db: unknown,
   events: TraceEvent[],
@@ -171,6 +177,7 @@ export async function insertMeleeTraceEventsBatch(
   return inserted.length;
 }
 
+// TODO(port:A-FN): upsertMeleePiAgentSession: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function upsertMeleePiAgentSession(
   db: unknown,
   data: NewPiAgentSession,
@@ -199,6 +206,7 @@ export async function upsertMeleePiAgentSession(
   return row as PiAgentSession;
 }
 
+// TODO(port:A-FN): upsertMeleeAgentRun: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function upsertMeleeAgentRun(
   db: unknown,
   data: NewAgentRun,
@@ -234,12 +242,14 @@ export async function upsertMeleeAgentRun(
   return row as AgentRun;
 }
 
+// TODO(port:A-FN): openMeleeKernelDatabase: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function openMeleeKernelDatabase(
   options: OpenMeleeKernelDatabaseOptions = {},
 ): Promise<MeleeKernelDatabaseHandle> {
   const databasePath = resolveMeleeKernelDatabasePath(options);
   const handle = openKernelDatabase({ path: databasePath });
   handle.db.run("PRAGMA busy_timeout = 30000");
+  // TODO(port:A-CALLBACK): close: it returns `handle.close()`, which may be a Promise
   return {
     db: handle.db,
     databasePath: handle.path,

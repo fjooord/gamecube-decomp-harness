@@ -12,15 +12,26 @@ import {
   type SandboxCreatedEventInput,
 } from "./sandbox-events.js";
 import type { SandboxHandle, SandboxProvider, SandboxResourceClass } from "./sandbox.js";
+import { Schema } from "effect"
 
-export interface WorkerReportArtifactSource { relativePath: string; sourcePath: string }
-export interface ProvisionCommandResult { exitCode: number; stdout: string; stderr: string }
+export const WorkerReportArtifactSource = Schema.Struct({
+  relativePath: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String)
+})
+export type WorkerReportArtifactSource = typeof WorkerReportArtifactSource.Type
+export const ProvisionCommandResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type ProvisionCommandResult = typeof ProvisionCommandResult.Type
 export type ProvisionCommandRunner = (cwd: string, command: string[], options?: { timeoutMs?: number }) => Promise<ProvisionCommandResult>;
 
 const SETUP_TIMEOUT_MS = 20 * 60 * 1000;
 const TOOLPACK_SETUP_TIMEOUT_MS = 180_000;
 const SANDBOX_BUNDLE_PATH = "/tmp/melee-claim-seed.bundle";
 
+// TODO(port:A-FN): defaultRunner: its variable has a type annotation that types the parameters
 const defaultRunner: ProvisionCommandRunner = async (cwd, command, options) => runCommand(cwd, command, options);
 const outputTail = (text: string, maxChars = 2000) => text.length <= maxChars ? text : text.slice(-maxChars);
 
@@ -36,6 +47,7 @@ function excludedToolpackPath(path: string): boolean {
     || normalized.endsWith(".pyc");
 }
 
+// TODO(port:A-FN): payloadFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function payloadFiles(root: string, directory = root): Promise<string[]> {
   const entries = await readdir(directory, { withFileTypes: true });
   const files: string[] = [];
@@ -47,6 +59,7 @@ async function payloadFiles(root: string, directory = root): Promise<string[]> {
   return files;
 }
 
+// TODO(port:A-FN): toolpackContentStamp: it returns `createHash("sha256").update(listing).digest("...`, which may be a Promise
 async function toolpackContentStamp(payloadRoot: string): Promise<string> {
   const files = (await payloadFiles(payloadRoot)).filter((file) => file !== "./.ready");
   files.sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
@@ -59,21 +72,23 @@ async function toolpackContentStamp(payloadRoot: string): Promise<string> {
 }
 
 /** One stamped payload file: its payload-relative path and the host file holding its bytes. */
-interface StampedFile {
-  relativePath: string;
-  sourcePath: string;
-  size: number;
-  mtimeMs: number;
+const StampedFile = Schema.Struct({
+  relativePath: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  size: Schema.mutableKey(Schema.Number),
+  mtimeMs: Schema.mutableKey(Schema.Number),
   /** Changes on every content write, even one that restores the mtime. */
-  ctimeMs: number;
-  ino: number;
-  dev: number;
-}
+  ctimeMs: Schema.mutableKey(Schema.Number),
+  ino: Schema.mutableKey(Schema.Number),
+  dev: Schema.mutableKey(Schema.Number)
+})
+type StampedFile = typeof StampedFile.Type
 
 function stampedFile(relativePath: string, sourcePath: string, info: { size: number; mtimeMs: number; ctimeMs: number; ino: number; dev: number }): StampedFile {
   return { relativePath, sourcePath, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino, dev: info.dev };
 }
 
+// TODO(port:A-FN): stampedFilesContentStamp: it returns `createHash("sha256").update(listing).digest("...`, which may be a Promise
 /**
  * The `.ready` stamp over host files, byte-identical to `toolpackContentStamp`
  * (and `sandbox-image/build_image_bundle.sh`): sha256 of the sorted
@@ -107,6 +122,7 @@ function stampedFilesFingerprint(files: StampedFile[]): string {
 /** In-process stamp memo: a tree whose listing fingerprint is unchanged is not hashed again. */
 const stampMemo = new Map<string, { fingerprint: string; stamp: string }>();
 
+// TODO(port:A-FN): memoizedContentStamp: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function memoizedContentStamp(key: string, files: StampedFile[]): Promise<string> {
   const fingerprint = stampedFilesFingerprint(files);
   const cached = stampMemo.get(key);
@@ -116,6 +132,7 @@ async function memoizedContentStamp(key: string, files: StampedFile[]): Promise<
   return stamp;
 }
 
+// TODO(port:A-FN): hostToolpackFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The toolpack's payload files as `ensureSandboxToolpack` copies them (same exclusions, regular files only). */
 async function hostToolpackFiles(root: string, directory = root): Promise<StampedFile[]> {
   const files: StampedFile[] = [];
@@ -132,6 +149,7 @@ async function hostToolpackFiles(root: string, directory = root): Promise<Stampe
   return files;
 }
 
+// TODO(port:A-FN): checkedToolpackExec: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkedToolpackExec(sandbox: SandboxHandle, command: string[], label: string): Promise<void> {
   const result = await sandbox.exec(command, { timeoutMs: TOOLPACK_SETUP_TIMEOUT_MS });
   if (result.exitCode !== 0) {
@@ -139,6 +157,7 @@ async function checkedToolpackExec(sandbox: SandboxHandle, command: string[], la
   }
 }
 
+// TODO(port:A-FN): remoteStampMatches: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function remoteStampMatches(sandbox: SandboxHandle, path: string, stamp: string): Promise<boolean> {
   try {
     return (await sandbox.readFile(path)).trim() === stamp;
@@ -147,6 +166,7 @@ async function remoteStampMatches(sandbox: SandboxHandle, path: string, stamp: s
   }
 }
 
+// TODO(port:A-FN): packToolpackTar: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function packToolpackTar(hostToolpackRoot: string, toolpackId: string): Promise<PackedTar> {
   const tempRoot = await mkdtemp(resolve(tmpdir(), "sandbox-toolpack-"));
   try {
@@ -197,15 +217,18 @@ const DEFAULT_TOOLPACK_TAR_TTL_MS = 10 * 60_000;
 const MAX_SHARED_TARS_PER_KIND = 2;
 
 /** What a shared tar holds; each kind has its own bound. */
-type SharedTarKind = "toolpack" | "qa" | "tool-data";
+const SharedTarKind = Schema.Literals(["toolpack", "qa", "tool-data"])
+type SharedTarKind = typeof SharedTarKind.Type
 
 /** A packed tar and the stamp of exactly the tree it holds. */
-interface PackedTar {
-  dir: string;
-  tarPath: string;
-  stamp: string;
-}
+const PackedTar = Schema.Struct({
+  dir: Schema.mutableKey(Schema.String),
+  tarPath: Schema.mutableKey(Schema.String),
+  stamp: Schema.mutableKey(Schema.String)
+})
+type PackedTar = typeof PackedTar.Type
 
+// TODO(port:S-STRUCT) SharedTar stays a TypeScript type: it uses the generic type `Promise<PackedTar>`.
 interface SharedTar {
   kind: SharedTarKind;
   ready: Promise<PackedTar>;
@@ -226,6 +249,7 @@ interface SharedTar {
  */
 const sharedTars = new Map<string, SharedTar>();
 
+// TODO(port:A-FN): deleteSharedTar: it uses `expiry` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 async function deleteSharedTar(key: string, entry: SharedTar): Promise<void> {
   if (sharedTars.get(key) === entry) sharedTars.delete(key);
   if (entry.expiry) clearTimeout(entry.expiry);
@@ -244,6 +268,7 @@ function evictIdleSharedTars(kind: SharedTarKind): void {
   }
 }
 
+// TODO(port:A-FN): withSharedTar: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** `expectedStamp` is the host stamp the key was computed from; only a pack holding exactly it is kept for reuse. */
 async function withSharedTar<T>(
   kind: SharedTarKind,
@@ -305,6 +330,7 @@ export function sharedQaAssetTarCount(): number {
   return sharedTarCount("qa");
 }
 
+// TODO(port:A-FN): ensureSandboxToolpack: it uses `withSharedTar` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function ensureSandboxToolpack(
   sandbox: SandboxHandle,
   params: { hostToolpackRoot: string; toolpackId: string },
@@ -319,6 +345,7 @@ export async function ensureSandboxToolpack(
   if (await remoteStampMatches(sandbox, readyPath, hostStamp)) return;
   const hostRoot = resolve(params.hostToolpackRoot);
   const pack = () => packToolpackTar(params.hostToolpackRoot, params.toolpackId);
+  // TODO(port:A-CALLBACK): withSharedTar callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   await withSharedTar("toolpack", [hostRoot, params.toolpackId], hostStamp, pack, async ({ tarPath, stamp }) => {
     const remoteTarPath = `/tmp/toolpack-${params.toolpackId}.tar`;
     await sandbox.uploadFile(tarPath, remoteTarPath);
@@ -376,6 +403,7 @@ function withinRoot(root: string, path: string): boolean {
   return value === "" || (!!value && !isAbsolute(value) && value !== ".." && !value.startsWith(`..${sep}`));
 }
 
+// TODO(port:A-FN): collectQaAssetFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** QA asset files under `localPath`, symlinks inside the orchestrator root dereferenced. */
 async function collectQaAssetFiles(realRoot: string, localPath: string, relativePath: string, out: StampedFile[]): Promise<void> {
   let sourcePath = localPath;
@@ -394,6 +422,7 @@ async function collectQaAssetFiles(realRoot: string, localPath: string, relative
   }
 }
 
+// TODO(port:A-FN): sandboxQaAssetFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Sync the QA lint's policy assets into the worker sandbox at `SANDBOX_QA_ROOT`
  * as one tar, skipped when the remote `.qa-ready` stamp already matches. A
@@ -410,6 +439,7 @@ async function sandboxQaAssetFiles(params: { orchestratorRoot: string; gameId: s
   return { realRoot, files };
 }
 
+// TODO(port:A-FN): sandboxQaAssetsStamp: it returns `memoizedContentStamp(`qa:${realRoot}:${params...`, which may be a Promise
 /**
  * The `.qa-ready` stamp: the toolpack `.ready` scheme over exactly the synced
  * QA files, paths relative to `SANDBOX_QA_ROOT` (sha256 of the bytewise-sorted
@@ -420,6 +450,7 @@ export async function sandboxQaAssetsStamp(params: { orchestratorRoot: string; g
   return memoizedContentStamp(`qa:${realRoot}:${params.gameId}`, files);
 }
 
+// TODO(port:A-FN): packQaAssetTar: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Stage exactly `files` and pack them as one tar. The stamp is the staged
  * copy's own, so a tree edited mid-pack never claims the newer content.
@@ -451,6 +482,7 @@ async function packQaAssetTar(files: StampedFile[]): Promise<PackedTar> {
   }
 }
 
+// TODO(port:A-FN): ensureSandboxQaAssets: it uses `withSharedTar` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function ensureSandboxQaAssets(
   sandbox: SandboxHandle,
   params: { orchestratorRoot: string; gameId: string },
@@ -481,6 +513,7 @@ export async function ensureSandboxQaAssets(
     return;
   }
   // One pack per (root, game, content stamp), shared by every drifted sandbox, like the toolpack tar.
+  // TODO(port:A-CALLBACK): withSharedTar callback: it uses `extract` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   await withSharedTar("qa", [realRoot, params.gameId], hostStamp, () => packQaAssetTar(files), async ({ tarPath, stamp }) => {
     await sandbox.uploadFile(tarPath, remoteTarPath);
     await extract(true);
@@ -499,12 +532,14 @@ export function sandboxToolDataStampPath(toolId: string): string {
 }
 
 /** A tool's prebuilt host data (e.g. a search index) the sandbox needs: `files` are relative to `hostRoot`. */
-export interface SandboxToolDataTree {
-  toolId: string;
-  hostRoot: string;
-  files: string[];
-}
+export const SandboxToolDataTree = Schema.Struct({
+  toolId: Schema.mutableKey(Schema.String),
+  hostRoot: Schema.mutableKey(Schema.String),
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type SandboxToolDataTree = typeof SandboxToolDataTree.Type
 
+// TODO(port:A-FN): ensureSandboxToolData: it uses `withSharedTar` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /**
  * Sync a tool's prebuilt data into `/opt/tool-data/<toolId>` as one gzipped
  * tar, skipped when the remote `.ready` stamp matches (the toolpack stamp
@@ -529,6 +564,7 @@ export async function ensureSandboxToolData(sandbox: SandboxHandle, tree: Sandbo
   if (await remoteStampMatches(sandbox, stampPath, hostStamp)) return true;
   const remoteTarPath = `/tmp/tool-data-${tree.toolId}.tar.gz`;
   // The tree may change after the probe: the tar and its stamp both come from one staged copy.
+  // TODO(port:A-CALLBACK): withSharedTar callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   await withSharedTar("tool-data", [hostRoot, tree.toolId], hostStamp, () => packToolDataTar(tree, files), async ({ tarPath, stamp }) => {
     await sandbox.uploadFile(tarPath, remoteTarPath);
     await checkedToolpackExec(
@@ -541,6 +577,7 @@ export async function ensureSandboxToolData(sandbox: SandboxHandle, tree: Sandbo
   return true;
 }
 
+// TODO(port:A-FN): packToolDataTar: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Stage an immutable copy of the tool data, then stamp and archive that copy. */
 async function packToolDataTar(tree: SandboxToolDataTree, files: StampedFile[]): Promise<PackedTar> {
   const tempRoot = await mkdtemp(resolve(tmpdir(), "sandbox-tool-data-"));
@@ -571,6 +608,7 @@ async function packToolDataTar(tree: SandboxToolDataTree, files: StampedFile[]):
 /** Image path of the pinned MWCC compiler source; `<checkout>/../mwcc` links to it. */
 export const SANDBOX_COMPILER_SOURCE_ROOT = "/opt/mwcc";
 
+// TODO(port:A-FN): ensureSandboxCompilerSourceLink: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Point `<dirname(workspaceRoot)>/mwcc` at `/opt/mwcc` when the image has it.
  * A no-op on images without `/opt/mwcc`, and it never replaces a real
@@ -592,10 +630,11 @@ export async function ensureSandboxCompilerSourceLink(sandbox: SandboxHandle, wo
 }
 
 /** A file the server writes into the sandbox checkout after checkout (workspace-relative). */
-export interface SandboxWorkspaceFile {
-  relativePath: string;
-  content: string;
-}
+export const SandboxWorkspaceFile = Schema.Struct({
+  relativePath: Schema.mutableKey(Schema.String),
+  content: Schema.mutableKey(Schema.String)
+})
+export type SandboxWorkspaceFile = typeof SandboxWorkspaceFile.Type
 
 function sandboxWorkspacePath(workspaceRoot: string, relativePath: string): string {
   const parts = relativePath.split("/");
@@ -607,18 +646,21 @@ function sandboxWorkspacePath(workspaceRoot: string, relativePath: string): stri
 }
 
 /** How the claim's revisions reached the sandbox checkout. */
-export type SandboxSeedKind = "baked" | "thin" | "full";
+export const SandboxSeedKind = Schema.Literals(["baked", "thin", "full"])
+export type SandboxSeedKind = typeof SandboxSeedKind.Type
 
-export interface SandboxSeedResult {
-  kind: SandboxSeedKind;
+export const SandboxSeedResult = Schema.Struct({
+  kind: Schema.mutableKey(SandboxSeedKind),
   /** Set when a thin bundle failed `git bundle verify` in the sandbox and a full bundle replaced it. */
-  thinFallback?: boolean;
+  thinFallback: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   /** Required revisions verified in the sandbox (a host-missing one fails provisioning). */
-  requiredRevs: string[];
+  requiredRevs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Wanted revisions besides the baked HEAD the image already held (baked extras); never bundled or fetched. */
-  bakedExtra?: string[];
-}
+  bakedExtra: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))))
+})
+export type SandboxSeedResult = typeof SandboxSeedResult.Type
 
+// TODO(port:S-STRUCT) SandboxProvisionLabels stays a TypeScript type: it extends the generic type `Record<string, string>`.
 export interface SandboxProvisionLabels extends Record<string, string> {
   game_id: string;
   run_id: string;
@@ -630,18 +672,21 @@ export interface SandboxProvisionLabels extends Record<string, string> {
   trace_id: string;
 }
 
-export interface ProvisionSandboxWorkspaceResult {
-  sandboxId: string;
-  workspaceRoot: string;
+export const ProvisionSandboxWorkspaceResult = Schema.Struct({
+  sandboxId: Schema.mutableKey(Schema.String),
+  workspaceRoot: Schema.mutableKey(Schema.String),
   /** How the checkout was seeded (for the scale report); absent from test doubles. */
-  seed?: SandboxSeedResult;
-}
+  seed: Schema.mutableKey(Schema.optionalKey(SandboxSeedResult))
+})
+export type ProvisionSandboxWorkspaceResult = typeof ProvisionSandboxWorkspaceResult.Type
 
+// TODO(port:S-ALIAS) SandboxCreatedEventContext stays a TypeScript type: it uses the generic type `Omit< SandboxCreatedEventInput, "sandboxId" | "snapshot" | "cpu" | "memoryGiB" | "diskGiB" >`.
 export type SandboxCreatedEventContext = Omit<
   SandboxCreatedEventInput,
   "sandboxId" | "snapshot" | "cpu" | "memoryGiB" | "diskGiB"
 >;
 
+// TODO(port:A-FN): checkedSandboxExec: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkedSandboxExec(
   sandbox: SandboxHandle,
   command: string[],
@@ -703,6 +748,7 @@ function memoizedHostGit(
   return answer;
 }
 
+// TODO(port:A-FN): hostIsAncestor: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** `git merge-base --is-ancestor`: false when not an ancestor and when either revision is missing on the host. */
 async function hostIsAncestor(runner: ProvisionCommandRunner, repoRoot: string, ancestor: string, descendant: string): Promise<boolean> {
   const command = ["git", "merge-base", "--is-ancestor", ancestor, descendant];
@@ -738,6 +784,7 @@ class PackSemaphore {
   private active = 0;
   private readonly waiters: Array<() => void> = [];
 
+  // TODO(port:A-CALLBACK): PackSemaphore.run: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async run<T>(work: () => Promise<T>): Promise<T> {
     while (this.active >= envCount(SANDBOX_BUNDLE_CONCURRENCY_ENV, DEFAULT_BUNDLE_CONCURRENCY, 1)) {
       await new Promise<void>((wake) => this.waiters.push(wake));
@@ -754,11 +801,13 @@ class PackSemaphore {
 
 const packSemaphore = new PackSemaphore();
 
-interface PackedBundle {
-  dir: string;
-  path: string;
-}
+const PackedBundle = Schema.Struct({
+  dir: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.String)
+})
+type PackedBundle = typeof PackedBundle.Type
 
+// TODO(port:S-STRUCT) SharedBundleEntry stays a TypeScript type: it uses the generic type `Promise<PackedBundle>`.
 interface SharedBundleEntry {
   ready: Promise<PackedBundle>;
   users: number;
@@ -774,6 +823,7 @@ interface SharedBundleEntry {
  */
 const sharedBundles = new Map<string, SharedBundleEntry>();
 
+// TODO(port:A-FN): deleteSharedBundle: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function deleteSharedBundle(key: string, entry: SharedBundleEntry): Promise<void> {
   if (sharedBundles.get(key) === entry) sharedBundles.delete(key);
   const bundle = await entry.ready.catch(() => null);
@@ -792,6 +842,7 @@ function releaseSharedBundle(key: string, entry: SharedBundleEntry): Promise<voi
   return Promise.resolve();
 }
 
+// TODO(port:A-FN): packSeedBundle: it returns `packSemaphore.run(async () => { const dir = a...`, which may be a Promise
 /**
  * Pack `revs` (each advertised as its own temporary ref; git bundles record
  * refs, never raw ids), excluding `exclude`'s history when set. The refs live
@@ -799,6 +850,7 @@ function releaseSharedBundle(key: string, entry: SharedBundleEntry): Promise<voi
  * (`pack.threads=1`) and the host semaphore bound its CPU and memory.
  */
 async function packSeedBundle(runner: ProvisionCommandRunner, sourceRepoRoot: string, revs: string[], exclude: string | null): Promise<PackedBundle> {
+  // TODO(port:A-CALLBACK): run callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return packSemaphore.run(async () => {
     const dir = await mkdtemp(resolve(tmpdir(), "melee-sandbox-bundle-"));
     const path = resolve(dir, "claim.bundle");
@@ -844,6 +896,7 @@ async function packSeedBundle(runner: ProvisionCommandRunner, sourceRepoRoot: st
   });
 }
 
+// TODO(port:A-FN): uploadSeedBundle: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Pack (or join the shared pack of) the seed bundle and upload it to this sandbox; uploads stay per sandbox. Exported for tests. */
 export async function uploadSeedBundle(params: {
   sandbox: SandboxHandle;
@@ -875,6 +928,7 @@ export async function uploadSeedBundle(params: {
   }
 }
 
+// TODO(port:A-FN): sandboxRevisionsPresent: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Which of `revs` the sandbox checkout already holds as commits (one exec).
  * A probe that fails reports none, so everything is bundled as before.
@@ -892,6 +946,7 @@ async function sandboxRevisionsPresent(sandbox: SandboxHandle, workspaceRoot: st
   return new Set(revs.filter((rev) => listed.has(rev)));
 }
 
+// TODO(port:A-FN): seedSandboxCheckout: it uses `uploadSeedBundle` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /**
  * Put `baseRev` and every required revision into the sandbox checkout. The
  * image is a depth-1 clone at `snapshotBakedRev`, plus any extra commits the
@@ -1000,6 +1055,7 @@ export class SandboxWiboExecError extends Error {
   }
 }
 
+// TODO(port:S-STRUCT) ProvisionSandboxWorkspaceParams stays a TypeScript type: it uses the imported type SandboxProvider.
 type ProvisionSandboxWorkspaceParams = {
   provider: SandboxProvider;
   sourceRepoRoot: string;
@@ -1021,6 +1077,7 @@ type ProvisionSandboxWorkspaceParams = {
   toolData?: SandboxToolDataTree[];
 };
 
+// TODO(port:A-FN): provisionSandboxWorkspace: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Creates and provisions one sandbox. Some Daytona runners cannot exec the
  * i386 wibo binary (ENOEXEC); that one failure is retried on a fresh sandbox
@@ -1047,6 +1104,7 @@ export async function provisionSandboxWorkspace(params: ProvisionSandboxWorkspac
   }
 }
 
+// TODO(port:A-FN): provisionSandboxWorkspaceOnce: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function provisionSandboxWorkspaceOnce(params: ProvisionSandboxWorkspaceParams): Promise<ProvisionSandboxWorkspaceResult> {
   const runner = params.commandRunner ?? defaultRunner;
   let sandbox: SandboxHandle | undefined;

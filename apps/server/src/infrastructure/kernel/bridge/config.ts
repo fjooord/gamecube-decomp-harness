@@ -1,14 +1,16 @@
 import { resolve } from "node:path";
+import { Schema } from "effect"
 
 export const MELEE_KERNEL_ID = "melee-decomp-orchestrator";
 export const MELEE_KERNEL_DISPLAY_NAME = "Melee Decomp Orchestrator";
 export const MELEE_DASHBOARD_PROCESS_NAME = "melee-live";
 
-export interface MeleeKernelMarkerConfig {
-  sessionBinding: string;
-  lifecycle: string;
-  subagentLink: string;
-}
+export const MeleeKernelMarkerConfig = Schema.Struct({
+  sessionBinding: Schema.mutableKey(Schema.String),
+  lifecycle: Schema.mutableKey(Schema.String),
+  subagentLink: Schema.mutableKey(Schema.String)
+})
+export type MeleeKernelMarkerConfig = typeof MeleeKernelMarkerConfig.Type
 
 export const MELEE_KERNEL_MARKER_CONFIG = Object.freeze({
   sessionBinding: "agent-kernel:session-binding",
@@ -18,19 +20,21 @@ export const MELEE_KERNEL_MARKER_CONFIG = Object.freeze({
 
 export const DEFAULT_PI_SESSIONS_DIR_NAME = ".pi-sessions";
 
-export interface MeleeKernelBridgeConfig {
-  kernelId: string;
-  displayName: string;
-  processName: string;
-  workingDir: string;
-  piSessionsDir: string;
-  markerConfig: MeleeKernelMarkerConfig;
-  appBaseUrl?: string | null;
-  appTraceUrlTemplate?: string | null;
-  genericTraceUrlTemplate?: string | null;
-  metadata: Record<string, unknown>;
-}
+export const MeleeKernelBridgeConfig = Schema.Struct({
+  kernelId: Schema.mutableKey(Schema.String),
+  displayName: Schema.mutableKey(Schema.String),
+  processName: Schema.mutableKey(Schema.String),
+  workingDir: Schema.mutableKey(Schema.String),
+  piSessionsDir: Schema.mutableKey(Schema.String),
+  markerConfig: Schema.mutableKey(MeleeKernelMarkerConfig),
+  appBaseUrl: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  appTraceUrlTemplate: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  genericTraceUrlTemplate: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type MeleeKernelBridgeConfig = typeof MeleeKernelBridgeConfig.Type
 
+// TODO(port:S-STRUCT) CreateMeleeKernelBridgeConfigInput stays a TypeScript type: it uses the generic type `Partial<MeleeKernelMarkerConfig>`.
 export interface CreateMeleeKernelBridgeConfigInput {
   kernelId?: string;
   displayName?: string;

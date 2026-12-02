@@ -55,6 +55,7 @@ export function parseArgs(argv: string[], defaultRoots = resolveDefaultTranscrip
   return { roots: roots.length > 0 ? roots : defaultRoots, batchSize, dryRun };
 }
 
+// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const runtime = await getDefaultMeleeKernelRuntime();

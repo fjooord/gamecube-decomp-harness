@@ -16,6 +16,7 @@ import type { CallArgs, CallResult, FnName } from "@agent-kernel/kernel/model-no
 type Eq<X, Y> = (<T>() => T extends X ? 1 : 2) extends (<T>() => T extends Y ? 1 : 2) ? true : false;
 const runtime: BamlRuntimeLike = baml;                                // module satisfies the structural type
 const engine = bamlEngine({ client: b, baml, sources: getBamlFiles(), manifests: {} });
+// TODO(port:S-ALIAS) Names stays a TypeScript type: it uses the generic type `FnName<typeof b>`.
 type Names = FnName<typeof b>;                                        // must include "ContractProbe"
 const ok: Names = "ContractProbe";
 const namesExact: Eq<
@@ -27,9 +28,11 @@ const namesExact: Eq<
   | "LabelAdvisoryJustification"
   | "SynthesizeJustification"
 > = true;
+// TODO(port:S-ALIAS) A stays a TypeScript type: it uses the generic type `CallArgs<typeof b, "ContractProbe">`.
 type A = CallArgs<typeof b, "ContractProbe">;                         // must be [text: string]
 const args: A = ["x"];
 const argsExact: Eq<A, [text: string]> = true;
+// TODO(port:S-ALIAS) R stays a TypeScript type: it uses the generic type `CallResult<typeof b, "ContractProbe">`.
 type R = CallResult<typeof b, "ContractProbe">;                       // must be ProbeResult
 const resultExact: Eq<R, ProbeResult> = true;
 // The two extraction calls the adjudication core (M9) and the librarian feed (M11) make.

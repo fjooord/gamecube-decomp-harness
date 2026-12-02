@@ -33,40 +33,45 @@ import {
   meleeSyncWorkflowKnowledgeContainerId,
   type MeleeCycleRef,
 } from "./session-mapping.js";
+import { Schema } from "effect"
 
-export interface SyncTraceMigrationContainerRow {
-  id: string;
-  kernelId: string;
-  kind: string;
-  appKey: unknown[];
-  label: string | null;
-  status: string;
-  parentContainerId: string | null;
-  phase: string | null;
-  phaseVocabulary: unknown[] | null;
-  workingDir: string | null;
-  metadata: Record<string, unknown> | null;
-  usageInputTokens: number;
-  usageOutputTokens: number;
-  usageCacheRead: number;
-  usageCacheWrite: number;
-  usageCostEstimate: number | null;
-  createdAt: string;
-  startedAt: string | null;
-  endedAt: string | null;
-}
+export const SyncTraceMigrationContainerRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kernelId: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.String),
+  appKey: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Unknown))),
+  label: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  status: Schema.mutableKey(Schema.String),
+  parentContainerId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  phase: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  phaseVocabulary: Schema.mutableKey(Schema.NullOr(Schema.mutable(Schema.Array(Schema.Unknown)))),
+  workingDir: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata: Schema.mutableKey(Schema.NullOr(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  usageInputTokens: Schema.mutableKey(Schema.Number),
+  usageOutputTokens: Schema.mutableKey(Schema.Number),
+  usageCacheRead: Schema.mutableKey(Schema.Number),
+  usageCacheWrite: Schema.mutableKey(Schema.Number),
+  usageCostEstimate: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  createdAt: Schema.mutableKey(Schema.String),
+  startedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  endedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SyncTraceMigrationContainerRow = typeof SyncTraceMigrationContainerRow.Type
 
-export interface SyncTraceContainerRewrite {
-  oldId: string;
-  newId: string;
-  row: SyncTraceMigrationContainerRow;
-}
+export const SyncTraceContainerRewrite = Schema.Struct({
+  oldId: Schema.mutableKey(Schema.String),
+  newId: Schema.mutableKey(Schema.String),
+  row: Schema.mutableKey(SyncTraceMigrationContainerRow)
+})
+export type SyncTraceContainerRewrite = typeof SyncTraceContainerRewrite.Type
 
-export interface SyncTraceScopedEventMove {
-  oldContainerId: string;
-  newContainerId: string;
-}
+export const SyncTraceScopedEventMove = Schema.Struct({
+  oldContainerId: Schema.mutableKey(Schema.String),
+  newContainerId: Schema.mutableKey(Schema.String)
+})
+export type SyncTraceScopedEventMove = typeof SyncTraceScopedEventMove.Type
 
+// TODO(port:S-STRUCT) SyncTraceMigrationPlan stays a TypeScript type: it uses the imported type MeleeCycleRef.
 export interface SyncTraceMigrationPlan {
   syncId: string;
   refs: MeleeCycleRef[];
@@ -88,6 +93,7 @@ export interface SyncTraceMigrationDatabasePort {
   deleteEmptyContainers(oldIds: string[]): Promise<number>;
 }
 
+// TODO(port:S-STRUCT) RunSyncTraceMigrationOptions stays a TypeScript type: it uses SyncTraceMigrationDatabasePort, which stays a TypeScript type.
 export interface RunSyncTraceMigrationOptions {
   syncId: string;
   claimIntakeItems?: boolean;
@@ -97,20 +103,21 @@ export interface RunSyncTraceMigrationOptions {
   now?: string;
 }
 
-export interface SyncTraceMigrationSummary {
-  syncId: string;
-  dryRun: boolean;
-  claimedIntakeItems: boolean;
-  cycleCount: number;
-  parentContainersPlanned: number;
-  containersPlanned: number;
-  containersInserted: number;
-  childContainersRepointed: number;
-  traceEventsRepointed: number;
-  agentRunsRepointed: number;
-  piAgentSessionsRepointed: number;
-  containersDeleted: number;
-}
+export const SyncTraceMigrationSummary = Schema.Struct({
+  syncId: Schema.mutableKey(Schema.String),
+  dryRun: Schema.mutableKey(Schema.Boolean),
+  claimedIntakeItems: Schema.mutableKey(Schema.Boolean),
+  cycleCount: Schema.mutableKey(Schema.Number),
+  parentContainersPlanned: Schema.mutableKey(Schema.Number),
+  containersPlanned: Schema.mutableKey(Schema.Number),
+  containersInserted: Schema.mutableKey(Schema.Number),
+  childContainersRepointed: Schema.mutableKey(Schema.Number),
+  traceEventsRepointed: Schema.mutableKey(Schema.Number),
+  agentRunsRepointed: Schema.mutableKey(Schema.Number),
+  piAgentSessionsRepointed: Schema.mutableKey(Schema.Number),
+  containersDeleted: Schema.mutableKey(Schema.Number)
+})
+export type SyncTraceMigrationSummary = typeof SyncTraceMigrationSummary.Type
 
 function assertSyncId(syncId: string): string {
   const normalized = syncId.trim();
@@ -406,6 +413,16 @@ function databaseRow(row: Record<string, unknown>): SyncTraceMigrationContainerR
 function createSqlitePort(db: KernelDatabase, inTransaction = false): SyncTraceMigrationDatabasePort {
   const database = db as any;
   const childContainers = alias(containers, "child") as any;
+  // TODO(port:A-CALLBACK): transaction: it returns `operation(createSqlitePort(db, true))`, which may be a Promise
+  // TODO(port:A-CALLBACK): findContainersReferencingSync: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): findContainersUnderRoots: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): insertContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): repointChildContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): repointTraceEvents: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): repointAgentRuns: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): repointPiAgentSessions: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): repointScopedTraceEvents: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): deleteEmptyContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
   const port: SyncTraceMigrationDatabasePort = {
     async transaction(operation) {
       if (inTransaction) return operation(createSqlitePort(db, true));
@@ -556,6 +573,7 @@ function createSqlitePort(db: KernelDatabase, inTransaction = false): SyncTraceM
   return port;
 }
 
+// TODO(port:A-FN): runSyncTraceHierarchyMigration: it returns `port.transaction(async (tx) => { summary.cont...`, which may be a Promise
 export async function runSyncTraceHierarchyMigration(
   options: RunSyncTraceMigrationOptions,
 ): Promise<SyncTraceMigrationSummary> {
@@ -597,6 +615,7 @@ export async function runSyncTraceHierarchyMigration(
   };
   if (options.dryRun) return summary;
 
+  // TODO(port:A-CALLBACK): transaction callback: it uses `deleteEmptyContainers` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return port.transaction(async (tx) => {
     summary.containersInserted += await tx.insertContainers(plan.parents);
     summary.containersInserted += await tx.insertContainers(plan.rewrites.map((rewrite) => rewrite.row));
@@ -610,11 +629,12 @@ export async function runSyncTraceHierarchyMigration(
   });
 }
 
-interface CliArgs {
-  syncId: string;
-  claimIntakeItems: boolean;
-  dryRun: boolean;
-}
+const CliArgs = Schema.Struct({
+  syncId: Schema.mutableKey(Schema.String),
+  claimIntakeItems: Schema.mutableKey(Schema.Boolean),
+  dryRun: Schema.mutableKey(Schema.Boolean)
+})
+type CliArgs = typeof CliArgs.Type
 
 function usage(): never {
   throw new Error(
@@ -644,6 +664,7 @@ export function parseSyncTraceMigrationArgs(argv: string[]): CliArgs {
   return { syncId: assertSyncId(syncId), claimIntakeItems, dryRun };
 }
 
+// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function main(): Promise<void> {
   const args = parseSyncTraceMigrationArgs(process.argv.slice(2));
   const runtime = await getDefaultMeleeKernelRuntime();

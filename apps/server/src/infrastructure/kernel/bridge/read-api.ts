@@ -44,11 +44,13 @@ export type KernelTraceRowsReadPort = (
   options: KernelTraceReadOptions,
 ) => Promise<KernelTraceReadRows | undefined>;
 
+// TODO(port:S-STRUCT) CreateDbKernelTraceRowsReaderOptions stays a TypeScript type: it uses KernelTraceRowsReadPort, which stays a TypeScript type.
 export interface CreateDbKernelTraceRowsReaderOptions {
   db: unknown;
   readRows?: KernelTraceRowsReadPort;
 }
 
+// TODO(port:S-STRUCT) CreateMeleeKernelTraceReadServiceOptions stays a TypeScript type: it uses KernelTraceRowsReader, which stays a TypeScript type.
 export interface CreateMeleeKernelTraceReadServiceOptions {
   readRows: KernelTraceRowsReader;
   listRows?: KernelTraceRowsLister;
@@ -76,6 +78,7 @@ function latestTimestamp(rows: Array<{ timestamp?: string | null }>): string | n
   return latest;
 }
 
+// TODO(port:A-FN): getMeleeKernelTraceReadRows: it returns `getKernelTraceReadRows( db as MeleeKernelData...`, which may be a Promise
 export async function getMeleeKernelTraceReadRows(
   db: unknown,
   rootContainerId: string,
@@ -241,6 +244,8 @@ export function createMeleeKernelTraceReadService({
   KernelTraceSessionDetail,
   KernelTraceSessionListResponse
 > {
+  // TODO(port:A-CALLBACK): listSessionContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): getContainerTrace: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     ...(listRows
       ? {

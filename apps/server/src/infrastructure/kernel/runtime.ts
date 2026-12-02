@@ -21,10 +21,13 @@ import { uiLog } from "@server/infrastructure/logging/ui-log";
 import { getHarnessState } from "@server/core/harness-state/state.js";
 import { persistHarnessKernelTrace } from "@server/core/harness-state/kernel-trace-state.js";
 import type { GameEventTraceLinkage } from "@server/core/harness-state/kernel-links.js";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
+// TODO(port:S-STRUCT) DashboardKernelWorkflowEventInput stays a TypeScript type: it uses `SubmitMeleeWorkflowTraceEventInput["kind"]`, which has no exact Schema.
 export interface DashboardKernelWorkflowEventInput {
   kind: SubmitMeleeWorkflowTraceEventInput["kind"];
   operation: string;
@@ -39,13 +42,14 @@ export interface DashboardKernelWorkflowEventInput {
   causedByEventId?: string | null;
 }
 
-export interface DashboardKernelWorkerTraceInput {
-  claimId: string;
-  epochId: string;
-  gameId: string;
-  runId: string;
-  sessionId: string;
-}
+export const DashboardKernelWorkerTraceInput = Schema.Struct({
+  claimId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  gameId: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  sessionId: Schema.mutableKey(Schema.String)
+})
+export type DashboardKernelWorkerTraceInput = typeof DashboardKernelWorkerTraceInput.Type
 
 export interface DashboardKernelRuntimeService {
   closeForTests: () => Promise<void>;
@@ -80,17 +84,18 @@ export interface DashboardKernelRuntimeServiceDeps {
 
 }
 
-export interface HarnessKernelTraceLinkageAttachment {
-  activeContainerId: string;
-  appSessionId: string;
-  rootContainerId: string;
-  traceUrl: string;
-  gameEventId: string;
-  kernelEventId: string;
-  correlationId: string;
-  causedByEventId: string | null;
-  linkedAt: string;
-}
+export const HarnessKernelTraceLinkageAttachment = Schema.Struct({
+  activeContainerId: Schema.mutableKey(Schema.String),
+  appSessionId: Schema.mutableKey(Schema.String),
+  rootContainerId: Schema.mutableKey(Schema.String),
+  traceUrl: Schema.mutableKey(Schema.String),
+  gameEventId: Schema.mutableKey(Schema.String),
+  kernelEventId: Schema.mutableKey(Schema.String),
+  correlationId: Schema.mutableKey(Schema.String),
+  causedByEventId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  linkedAt: Schema.mutableKey(Schema.String)
+})
+export type HarnessKernelTraceLinkageAttachment = typeof HarnessKernelTraceLinkageAttachment.Type
 
 export class KernelTraceCursorPersistenceError extends Error {
   readonly cause: unknown;
@@ -282,6 +287,7 @@ export function createDashboardKernelRuntimeService(deps: DashboardKernelRuntime
     return kernelRuntimePromise;
   }
 
+  // TODO(port:A-CALLBACK): closeForTests: convertible: no await or throw in try, no runner in reach, no returned Promise
   async function closeForTests(): Promise<void> {
     const runtimePromise = kernelRuntimePromise;
     kernelRuntimePromise = null;
@@ -289,6 +295,7 @@ export function createDashboardKernelRuntimeService(deps: DashboardKernelRuntime
     await current?.close();
   }
 
+  // TODO(port:A-CALLBACK): status: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function status(): Promise<JsonObject> {
     if (!kernelDatabaseUrl) {
       return {
@@ -336,10 +343,12 @@ export function createDashboardKernelRuntimeService(deps: DashboardKernelRuntime
     }
   }
 
+  // TODO(port:A-CALLBACK): enabled: convertible: no await or throw in try, no runner in reach, no returned Promise
   async function enabled(): Promise<boolean> {
     return (await runtime()) !== null;
   }
 
+  // TODO(port:A-CALLBACK): readApiResponse: it returns `deps.json( { error: kernelDatabaseUrl ? "Agen...`, which may be a Promise
   async function readApiResponse(req: Request): Promise<Response> {
     const current = await runtime();
     if (!current) {
@@ -356,6 +365,7 @@ export function createDashboardKernelRuntimeService(deps: DashboardKernelRuntime
     return current.readApi.handle(req);
   }
 
+  // TODO(port:A-CALLBACK): workerTrace: it returns `rows ? toKernelTraceSessionDetail(rows) : null`, which may be a Promise
   async function workerTrace(input: DashboardKernelWorkerTraceInput): Promise<KernelTraceSessionDetail | null> {
     const current = await runtime();
     if (!current) return null;
@@ -397,6 +407,7 @@ export function createDashboardKernelRuntimeService(deps: DashboardKernelRuntime
     return paths.game?.gameId ? `game:${paths.game.gameId}` : "dashboard-session";
   }
 
+  // TODO(port:A-CALLBACK): submitWorkflowEvent: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function submitWorkflowEvent(
     paths: GameRuntimeContext,
     input: DashboardKernelWorkflowEventInput,

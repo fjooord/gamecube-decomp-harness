@@ -1,5 +1,6 @@
 import { sandboxRuntimeOptions, type ResolvedGame, type SandboxRuntimeOptions } from "./resolver.js";
 
+// TODO(port:S-STRUCT) SandboxProvenance stays a TypeScript type: it uses the imported type SandboxRuntimeOptions.
 export interface SandboxProvenance extends SandboxRuntimeOptions {
   profile: string;
 }

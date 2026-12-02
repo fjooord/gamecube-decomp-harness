@@ -3,34 +3,13 @@ import { createHash } from "node:crypto";
 import type { NewContainer } from "@agent-kernel/db";
 
 import { MELEE_KERNEL_ID } from "./config.js";
+import { Schema } from "effect"
 
 const MELEE_APP_SESSION_NAMESPACE = "0dbd5814-75c3-4dc8-9b3b-0f6277cc2b08";
 const MELEE_WORKFLOW_TRACE_EVENT_NAMESPACE = "ced83bd4-c12c-5a72-9ae8-507d0da283cf";
 
-export type MeleeContainerKind =
-  | "session"
-  | "prepare"
-  | "sync"
-  | "sync-intake"
-  | "intake"
-  | "intake-item"
-  | "intake-postmortem"
-  | "intake-knowledge"
-  | "knowledge"
-  | "knowledge-job"
-  | "baseline"
-  | "run"
-  | "epoch"
-  | "worker"
-  | "worker-integration"
-  | "postmortem"
-  | "pr"
-  | "pr-handoff"
-  | "pr-qa"
-  | "pr-split"
-  | "pr-review"
-  | "pr-repair"
-  | "pr-publication";
+export const MeleeContainerKind = Schema.Literals(["session", "prepare", "sync", "sync-intake", "intake", "intake-item", "intake-postmortem", "intake-knowledge", "knowledge", "knowledge-job", "baseline", "run", "epoch", "worker", "worker-integration", "postmortem", "pr", "pr-handoff", "pr-qa", "pr-split", "pr-review", "pr-repair", "pr-publication"])
+export type MeleeContainerKind = typeof MeleeContainerKind.Type
 
 /**
  * Every phase either writer emits, in rough cycle order. Both container writers
@@ -65,62 +44,83 @@ export const MELEE_PHASE_VOCABULARY = [
   "publication",
 ];
 
-export interface MeleeCycleRef {
-  gameId: string;
-  sessionId: string;
-}
+export const MeleeCycleRef = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  sessionId: Schema.mutableKey(Schema.String)
+})
+export type MeleeCycleRef = typeof MeleeCycleRef.Type
 
-export interface MeleeWorkflowTraceEventRef extends MeleeCycleRef {
-  containerId: string;
-  eventType: string;
-  operation: string;
-  gameEventId: string;
-  status: string;
-}
+export const MeleeWorkflowTraceEventRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  containerId: Schema.mutableKey(Schema.String),
+  eventType: Schema.mutableKey(Schema.String),
+  operation: Schema.mutableKey(Schema.String),
+  gameEventId: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String)
+})
+export type MeleeWorkflowTraceEventRef = typeof MeleeWorkflowTraceEventRef.Type
 
-export interface MeleeRunRef extends MeleeCycleRef {
-  runId: string;
-}
+export const MeleeRunRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  runId: Schema.mutableKey(Schema.String)
+})
+export type MeleeRunRef = typeof MeleeRunRef.Type
 
-export interface MeleeEpochRef extends MeleeRunRef {
-  epochId: string | number;
-}
+export const MeleeEpochRef = Schema.Struct({
+  ...MeleeRunRef.fields,
+  epochId: Schema.mutableKey(Schema.Union([Schema.String, Schema.Number]))
+})
+export type MeleeEpochRef = typeof MeleeEpochRef.Type
 
-export interface MeleeClaimRef extends MeleeEpochRef {
-  claimId: string;
-  targetId?: string;
-}
+export const MeleeClaimRef = Schema.Struct({
+  ...MeleeEpochRef.fields,
+  claimId: Schema.mutableKey(Schema.String),
+  targetId: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type MeleeClaimRef = typeof MeleeClaimRef.Type
 
-export interface MeleeKnowledgeJobRef extends MeleeCycleRef {
-  jobKey: string;
-}
+export const MeleeKnowledgeJobRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  jobKey: Schema.mutableKey(Schema.String)
+})
+export type MeleeKnowledgeJobRef = typeof MeleeKnowledgeJobRef.Type
 
-export interface MeleePrRef extends MeleeCycleRef {
-  prId?: string;
-}
+export const MeleePrRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  prId: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type MeleePrRef = typeof MeleePrRef.Type
 
-export interface MeleeIntakePrRef extends MeleeCycleRef {
-  prId: string | number;
-}
+export const MeleeIntakePrRef = Schema.Struct({
+  ...MeleeCycleRef.fields,
+  prId: Schema.mutableKey(Schema.Union([Schema.String, Schema.Number]))
+})
+export type MeleeIntakePrRef = typeof MeleeIntakePrRef.Type
 
-export interface MeleeReviewRef extends MeleePrRef {
-  reviewId: string;
-}
+export const MeleeReviewRef = Schema.Struct({
+  ...MeleePrRef.fields,
+  reviewId: Schema.mutableKey(Schema.String)
+})
+export type MeleeReviewRef = typeof MeleeReviewRef.Type
 
-export interface MeleeRepairRef extends MeleePrRef {
-  repairId: string;
-}
+export const MeleeRepairRef = Schema.Struct({
+  ...MeleePrRef.fields,
+  repairId: Schema.mutableKey(Schema.String)
+})
+export type MeleeRepairRef = typeof MeleeRepairRef.Type
 
-export interface MeleeContainerDescriptor {
-  id: string;
-  kind: MeleeContainerKind;
-  appSessionId: string;
-  parentContainerId: string | null;
-  label: string;
-  phase: string;
-  metadata: Record<string, unknown>;
-}
+export const MeleeContainerDescriptor = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(MeleeContainerKind),
+  appSessionId: Schema.mutableKey(Schema.String),
+  parentContainerId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  label: Schema.mutableKey(Schema.String),
+  phase: Schema.mutableKey(Schema.String),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type MeleeContainerDescriptor = typeof MeleeContainerDescriptor.Type
 
+// TODO(port:S-STRUCT) BuildMeleeContainerInput stays a TypeScript type: it uses `NewContainer["status"]`, which has no exact Schema.
 export interface BuildMeleeContainerInput {
   kind: MeleeContainerKind;
   ref: MeleeCycleRef;

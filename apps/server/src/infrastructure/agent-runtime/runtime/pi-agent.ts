@@ -10,7 +10,9 @@ import type { PiPromptBundle, PiRunResult, RuntimeAgentRole } from "@server/core
 import { loadLocalEnv } from "@server/infrastructure/env";
 import { buildAgentTools, type AgentToolProfileInput, type AgentToolRuntimeContext } from "@server/core/tools/index.js";
 import { applyProcessEnvPatch } from "./process-env.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) PiRunOptions stays a TypeScript type: it uses the imported type RuntimeAgentRole.
 export interface PiRunOptions {
   role: RuntimeAgentRole;
   /** Catalog agent id when it differs from the runtime role. */
@@ -45,15 +47,17 @@ export interface PiRunOptions {
   piLifecycleCustomType?: string;
 }
 
-export interface PiCustomSessionEntry {
-  customType: string;
-  data?: Record<string, unknown>;
-}
+export const PiCustomSessionEntry = Schema.Struct({
+  customType: Schema.mutableKey(Schema.String),
+  data: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type PiCustomSessionEntry = typeof PiCustomSessionEntry.Type
 
-export interface PiToolRegistration {
-  customTools: Array<{ name: string }>;
-  excludedTools: string[];
-}
+export const PiToolRegistration = Schema.Struct({
+  customTools: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String) })))),
+  excludedTools: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type PiToolRegistration = typeof PiToolRegistration.Type
 
 export const DEFAULT_PI_PROVIDER = "codex-lb";
 export const DEFAULT_PI_MODEL = "gpt-5.6-sol";
@@ -72,6 +76,7 @@ export function defaultPiSessionDir(role: RuntimeAgentRole): string {
   return resolve(defaultPiSessionRoot(), role);
 }
 
+// TODO(port:A-FN): writeOutput: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function writeOutput(path: string, text: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, text);
@@ -231,6 +236,7 @@ function attachPiLifecycleLogger(session: any, customType: string): (() => void)
   });
 }
 
+// TODO(port:A-FN): withTimeout: it returns `promise`, which may be a Promise
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number | undefined, message: string): Promise<T> {
   if (!timeoutMs || timeoutMs <= 0) return promise;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -244,6 +250,7 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number | undefined
   }
 }
 
+// TODO(port:A-FN): runPiAgent: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runPiAgent(options: PiRunOptions): Promise<PiRunResult> {
   loadLocalEnv();
   const sessionId = randomUUID();

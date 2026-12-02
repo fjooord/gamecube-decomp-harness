@@ -3,7 +3,9 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gameLayoutPath, readGameDescriptorConfig } from "./config.js";
 import type { GameFormattingConfig, GameSymbolCheckConfig } from "./build-layout.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) GameValidationDefaults stays a TypeScript type: it uses the imported type GameFormattingConfig.
 export interface GameValidationDefaults {
   qaTarget?: string;
   reportPath?: string;
@@ -39,31 +41,35 @@ export interface GameValidationDefaults {
   epochBoundaryRetryMaxMs?: number;
 }
 
-export interface AddressNamedStaticDataAllowlistEntry {
-  symbol: string;
-  file?: string;
-  reason?: string;
-}
+export const AddressNamedStaticDataAllowlistEntry = Schema.Struct({
+  symbol: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type AddressNamedStaticDataAllowlistEntry = typeof AddressNamedStaticDataAllowlistEntry.Type
 
-export interface GameDashboardDefaults {
-  agentTimeoutSeconds?: number;
-  goalValue?: number;
-}
+export const GameDashboardDefaults = Schema.Struct({
+  agentTimeoutSeconds: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  goalValue: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameDashboardDefaults = typeof GameDashboardDefaults.Type
 
-export interface GamePrDefaults {
-  groupMode?: string;
-  titlePrefix?: string;
-  branchPrefix?: string;
-  maxFilesPerPr?: number;
-  splitStrategy?: string;
-  improvementMinGainPoints?: number;
-  improvementMinMatchedBytes?: number;
-}
+export const GamePrDefaults = Schema.Struct({
+  groupMode: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  titlePrefix: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  branchPrefix: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  maxFilesPerPr: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  splitStrategy: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  improvementMinGainPoints: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  improvementMinMatchedBytes: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GamePrDefaults = typeof GamePrDefaults.Type
 
-export interface GameKnowledgeConfig {
-  globalSources?: string[];
-  gameSources?: string[];
-}
+export const GameKnowledgeConfig = Schema.Struct({
+  globalSources: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  gameSources: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))))
+})
+export type GameKnowledgeConfig = typeof GameKnowledgeConfig.Type
 
 /**
  * How far matching goes on stack frames. `match_frame` (Melee) lets workers
@@ -103,6 +109,7 @@ export const GAME_SYNC_MERGE_POLICIES = ["score", "certified"] as const;
 export type GameSyncMergePolicy = (typeof GAME_SYNC_MERGE_POLICIES)[number];
 export const DEFAULT_GAME_SYNC_MERGE_POLICY: GameSyncMergePolicy = "score";
 
+// TODO(port:S-STRUCT) GameMatchingConfig stays a TypeScript type: it uses StackFramePolicy, which stays a TypeScript type.
 export interface GameMatchingConfig {
   stackFramePolicy?: StackFramePolicy;
   steeringGate?: SteeringGateMode;
@@ -128,13 +135,15 @@ export interface GameMatchingConfig {
 export const ORDERING_MODES = ["off", "shadow", "enforce"] as const;
 export type OrderingMode = (typeof ORDERING_MODES)[number];
 
-export interface GameOrderingScope {
+export const GameOrderingScope = Schema.Struct({
   /** Soft limit (warnings only): foreign headers touched by one change. */
-  maxForeignHeaders?: number;
+  maxForeignHeaders: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
   /** Soft limit (warnings only): changed lines in foreign headers. */
-  maxForeignHeaderLines?: number;
-}
+  maxForeignHeaderLines: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameOrderingScope = typeof GameOrderingScope.Type
 
+// TODO(port:S-STRUCT) GameOrderingConfig stays a TypeScript type: it uses OrderingMode, which stays a TypeScript type.
 export interface GameOrderingConfig {
   mode: OrderingMode;
   /** Globs (fnmatch, `*` crosses `/`) of order-gated source paths such as registries. */
@@ -147,28 +156,33 @@ export interface GameOrderingConfig {
   registries?: string[];
 }
 
-export interface GameSandboxResourceClass {
-  cpu?: number;
-  memory_gib?: number;
-  disk_gib?: number;
-}
+export const GameSandboxResourceClass = Schema.Struct({
+  cpu: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  memory_gib: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  disk_gib: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameSandboxResourceClass = typeof GameSandboxResourceClass.Type
 
-export interface GameSandboxProfileConfig {
-  resource_class?: GameSandboxResourceClass;
-  snapshot_name?: string;
-  snapshot_baked_rev?: string;
-  workspace_root?: string;
+export const GameSandboxProfileConfig = Schema.Struct({
+  resource_class: Schema.mutableKey(Schema.optionalKey(GameSandboxResourceClass)),
+  snapshot_name: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  snapshot_baked_rev: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  workspace_root: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Multiplier for CPU-sensitive tool timeout defaults; must be positive. */
-  timeout_scale?: number;
-}
+  timeout_scale: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameSandboxProfileConfig = typeof GameSandboxProfileConfig.Type
 
-export interface GameSandboxConfig extends GameSandboxProfileConfig {
-  default_profile?: string;
+export const GameSandboxConfig = Schema.Struct({
+  ...GameSandboxProfileConfig.fields,
+  default_profile: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Profile used for Daytona builds (Sync, settlement, final validation, CI); defaults to default_profile. */
-  build_profile?: string;
-  profiles?: Record<string, GameSandboxProfileConfig>;
-}
+  build_profile: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  profiles: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(GameSandboxProfileConfig))))
+})
+export type GameSandboxConfig = typeof GameSandboxConfig.Type
 
+// TODO(port:S-STRUCT) SandboxRuntimeOptions stays a TypeScript type: it uses the generic type `Required<GameSandboxResourceClass>`.
 export interface SandboxRuntimeOptions {
   resource_class: Required<GameSandboxResourceClass>;
   snapshot_name: string;
@@ -176,16 +190,19 @@ export interface SandboxRuntimeOptions {
   workspace_root: string;
 }
 
+// TODO(port:S-STRUCT) ResolvedSandboxProfile stays a TypeScript type: it uses SandboxRuntimeOptions, which stays a TypeScript type.
 export interface ResolvedSandboxProfile extends SandboxRuntimeOptions {
   timeout_scale: number;
 }
 
+// TODO(port:S-STRUCT) ResolvedSandboxConfig stays a TypeScript type: it uses ResolvedSandboxProfile, which stays a TypeScript type.
 export interface ResolvedSandboxConfig extends ResolvedSandboxProfile {
   default_profile: string;
   build_profile: string;
   profiles: Record<string, ResolvedSandboxProfile>;
 }
 
+// TODO(port:S-STRUCT) GameDescriptor stays a TypeScript type: it uses GameValidationDefaults, which stays a TypeScript type.
 export interface GameDescriptor {
   id: string;
   displayName?: string;
@@ -206,10 +223,12 @@ export interface GameDescriptor {
   sandbox?: GameSandboxConfig;
 }
 
-export interface GamesConfig {
-  defaultGame?: string;
-}
+export const GamesConfig = Schema.Struct({
+  defaultGame: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type GamesConfig = typeof GamesConfig.Type
 
+// TODO(port:S-STRUCT) GameResolveOverrides stays a TypeScript type: it uses GameValidationDefaults, which stays a TypeScript type.
 export interface GameResolveOverrides {
   displayName?: string;
   kind?: string;
@@ -225,6 +244,7 @@ export interface GameResolveOverrides {
   sandbox?: GameSandboxConfig;
 }
 
+// TODO(port:S-STRUCT) GameResolveOptions stays a TypeScript type: it uses GameResolveOverrides, which stays a TypeScript type.
 export interface GameResolveOptions {
   gameId?: string;
   orchestratorRoot?: string;
@@ -233,6 +253,7 @@ export interface GameResolveOptions {
   explicitOverrideBaseDir?: string;
 }
 
+// TODO(port:S-STRUCT) ResolvedGame stays a TypeScript type: it uses the generic type `Required<GameDashboardDefaults>`.
 export interface ResolvedGame {
   gameId: string;
   displayName: string;
@@ -259,6 +280,7 @@ export interface ResolvedGame {
   warnings: string[];
 }
 
+// TODO(port:S-STRUCT) ResolvedGameMatching stays a TypeScript type: it intersects `Required<Omit<GameMatchingConfig, "budgetExtension" | "syncMergePolicy" | "unitModulePrefixes">>`, which is not a struct of this file.
 /** `budgetExtension` and `syncMergePolicy` stay unset for unconfigured games so their configuration fingerprint is stable. */
 export type ResolvedGameMatching = Required<Omit<GameMatchingConfig, "budgetExtension" | "syncMergePolicy" | "unitModulePrefixes">> & Pick<GameMatchingConfig, "budgetExtension" | "syncMergePolicy" | "unitModulePrefixes">;
 
@@ -278,24 +300,27 @@ export function orderingRegistries(game: { ordering?: Pick<GameOrderingConfig, "
 }
 
 /** Optional keys stay unset for unconfigured games so their configuration fingerprint is stable. */
-type OptionalValidationKey = "targetExcludePrefixes" | "formatting" | "symbolCheck";
+const OptionalValidationKey = Schema.Literals(["targetExcludePrefixes", "formatting", "symbolCheck"])
+type OptionalValidationKey = typeof OptionalValidationKey.Type
+// TODO(port:S-STRUCT) ResolvedGameValidation stays a TypeScript type: it intersects `Required<Omit<GameValidationDefaults, OptionalValidationKey>>`, which is not a struct of this file.
 export type ResolvedGameValidation = Required<Omit<GameValidationDefaults, OptionalValidationKey>> & Pick<GameValidationDefaults, OptionalValidationKey>;
 
-export interface GameSummary {
-  id: string;
-  displayName: string;
-  kind: string;
-  repoRoot: string;
-  stateDir: string;
-  graphDbPath: string;
-  processName: string;
-  baseRef: string;
-  descriptorPath: string;
-  localOverridePath?: string;
-  repoRootExists: boolean;
-  stateDirExists: boolean;
-  graphDbExists: boolean;
-}
+export const GameSummary = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  displayName: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.String),
+  repoRoot: Schema.mutableKey(Schema.String),
+  stateDir: Schema.mutableKey(Schema.String),
+  graphDbPath: Schema.mutableKey(Schema.String),
+  processName: Schema.mutableKey(Schema.String),
+  baseRef: Schema.mutableKey(Schema.String),
+  descriptorPath: Schema.mutableKey(Schema.String),
+  localOverridePath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  repoRootExists: Schema.mutableKey(Schema.Boolean),
+  stateDirExists: Schema.mutableKey(Schema.Boolean),
+  graphDbExists: Schema.mutableKey(Schema.Boolean)
+})
+export type GameSummary = typeof GameSummary.Type
 
 const gameIdPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 

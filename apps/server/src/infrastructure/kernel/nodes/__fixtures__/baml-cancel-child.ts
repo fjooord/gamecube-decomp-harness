@@ -22,18 +22,19 @@ import { getBamlFiles } from "@server/generated/baml_client/inlinedbaml";
 import { NODE_CALL_MANIFESTS } from "../functions";
 import { NODE_CALL_RETRY_POLICY } from "../node-kernel";
 import { startMockResponsesServer } from "./mock-responses-server";
+import { Schema } from "effect"
 
-export interface CancelScenarioResult {
-  name: string;
+export const CancelScenarioResult = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
   /** The KernelCallError failure kind, "ok", or "unexpected <name>". */
-  outcome: string;
-  runStatus: string | null;
-  endStatus: string | null;
-  endKind: string | null;
+  outcome: Schema.mutableKey(Schema.String),
+  runStatus: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  endStatus: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  endKind: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Requests the mock received, counted after a settle wait longer than one backoff. */
-  requests: number;
+  requests: Schema.mutableKey(Schema.Number),
   /** The mock saw the client close a held request. */
-  clientClosed: boolean;
+  clientClosed: Schema.mutableKey(Schema.Boolean),
   /**
    * Before the cancel, the engine's Collector had recorded the first attempt
    * with its 500 response while the server had seen only that one request:
@@ -41,11 +42,12 @@ export interface CancelScenarioResult {
    * the retry. With `requests` still 1 after the settle wait, the cancel landed
    * between the first attempt and the retry, that is, in the backoff.
    */
-  firstAttemptRecordedBeforeCancel: boolean;
+  firstAttemptRecordedBeforeCancel: Schema.mutableKey(Schema.Boolean),
   /** From the cancel (abort or deadline) to the call settling. */
-  settleMs: number;
-  doctorOk: boolean;
-}
+  settleMs: Schema.mutableKey(Schema.Number),
+  doctorOk: Schema.mutableKey(Schema.Boolean)
+})
+export type CancelScenarioResult = typeof CancelScenarioResult.Type
 
 /** Longer than KernelCallRetry's 500 ms backoff, so a retry that was not cancelled would land. */
 const SETTLE_WAIT_MS = 1_000;
@@ -82,6 +84,7 @@ const engine = bamlEngine({
   retryPolicy: NODE_CALL_RETRY_POLICY,
 });
 
+// TODO(port:A-FN): scenario: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function scenario(
   name: string,
   opts: {

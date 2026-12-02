@@ -23,6 +23,7 @@ import type {
   TaskHandle,
 } from "./types.js";
 
+// TODO(port:S-STRUCT) JobRow stays a TypeScript type: it uses the imported type JobKind.
 interface JobRow {
   job_id: string;
   kind: JobKind;
@@ -725,6 +726,7 @@ export function reapExpiredJobs(
   });
 }
 
+// TODO(port:S-STRUCT) JobQueueSummary stays a TypeScript type: it uses the imported type JobStatus.
 export interface JobQueueSummary {
   counts: Record<JobStatus, number>;
   oldestPendingAt: string | null;

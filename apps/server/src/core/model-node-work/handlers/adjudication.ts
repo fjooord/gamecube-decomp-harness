@@ -22,6 +22,7 @@ import type { StateStore } from "@server/core/orchestrator-state";
 import { getNodeKernel, type WorkerNodeKernel } from "@server/infrastructure/kernel/nodes/node-kernel.js";
 
 import type { ModelNodeHandlerContext, ModelNodeJobHandler } from "../lane.js";
+import { Schema } from "effect"
 
 /** Kernel request ids derive from it, so a retried job replays finished nodes instead of re-paying (§6.5). */
 export function adjudicationRequestIdPrefix(checkpointId: string): string {
@@ -35,15 +36,17 @@ export interface AdjudicationHandlerDeps {
   adjudicate?: typeof adjudicateAdvisories;
 }
 
-interface CheckpointRow {
-  candidate: string | null;
-  adjudication: string | null;
-}
+const CheckpointRow = Schema.Struct({
+  candidate: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  adjudication: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type CheckpointRow = typeof CheckpointRow.Type
 
-interface Evidence {
-  text: string | null;
-  sha256: string | null;
-}
+const Evidence = Schema.Struct({
+  text: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  sha256: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type Evidence = typeof Evidence.Type
 
 function done(checkpointId: string | null, detail: JsonObject): JobResult {
   return { resultRef: checkpointId, detail };
@@ -76,6 +79,7 @@ function shadowCandidate(raw: string | null): LlmReviewCandidate | null {
   return candidate as LlmReviewCandidate;
 }
 
+// TODO(port:A-FN): readEvidence: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Reads one evidence file; unreadable or unnamed evidence is a null text, never a throw. */
 async function readEvidence(repoRoot: string, path: string | null | undefined): Promise<Evidence> {
   if (typeof path !== "string" || !path) return { text: null, sha256: null };
@@ -130,6 +134,7 @@ export function createAdjudicationHandler(globals: GlobalArgs, deps: Adjudicatio
   const nodeKernel = deps.nodeKernel ?? (() => getNodeKernel({ stateDir: globals.stateDir }));
   const adjudicate = deps.adjudicate ?? adjudicateAdvisories;
 
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (job: JobRecord, ctx: ModelNodeHandlerContext): Promise<JobResult> => {
     const checkpointId = typeof job.payload.checkpointId === "string" ? job.payload.checkpointId : "";
     if (!checkpointId) return done(null, { status: "skipped", reason: "invalid-payload" });

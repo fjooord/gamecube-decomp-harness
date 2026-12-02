@@ -15,18 +15,18 @@ import {
   type MeleeCycleRef,
 } from "./session-mapping.js";
 import type { AppTraceEventInput } from "./trace-writer.js";
+import { Schema } from "effect"
 
-export type MeleeWorkflowTraceStatus =
-  | "started"
-  | "completed"
-  | "failed"
-  | "skipped";
+export const MeleeWorkflowTraceStatus = Schema.Literals(["started", "completed", "failed", "skipped"])
+export type MeleeWorkflowTraceStatus = typeof MeleeWorkflowTraceStatus.Type
 
+// TODO(port:S-STRUCT) MeleeWorkflowTraceRuntime stays a TypeScript type: it uses `MeleeKernelRuntime["upsertSpawnContainers"]`, which has no exact Schema.
 export interface MeleeWorkflowTraceRuntime {
   upsertSpawnContainers: MeleeKernelRuntime["upsertSpawnContainers"];
   traceWriter: Pick<MeleeKernelRuntime["traceWriter"], "createAppEvent" | "submit">;
 }
 
+// TODO(port:S-STRUCT) SubmitMeleeWorkflowTraceEventInput stays a TypeScript type: it uses MeleeWorkflowTraceRuntime, which stays a TypeScript type.
 export interface SubmitMeleeWorkflowTraceEventInput {
   runtime: MeleeWorkflowTraceRuntime;
   kind: Extract<
@@ -65,6 +65,7 @@ export interface SubmitMeleeWorkflowTraceEventInput {
   timestamp?: string;
 }
 
+// TODO(port:S-STRUCT) SubmittedMeleeWorkflowTraceEvent stays a TypeScript type: it uses the imported type NewContainer.
 export interface SubmittedMeleeWorkflowTraceEvent {
   appSessionId: string;
   containerId: string;
@@ -299,6 +300,7 @@ function childContainerLineage(input: {
   return [root, child];
 }
 
+// TODO(port:A-FN): submitMeleeWorkflowTraceEvent: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function submitMeleeWorkflowTraceEvent(
   input: SubmitMeleeWorkflowTraceEventInput,
 ): Promise<SubmittedMeleeWorkflowTraceEvent> {

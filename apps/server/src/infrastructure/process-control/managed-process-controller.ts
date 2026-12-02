@@ -2,25 +2,30 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
 const GRACEFUL_STOP_TIMEOUT_MS = 35_000;
 
-export interface CliResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const CliResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type CliResult = typeof CliResult.Type
 
-export interface ManagedProcessGame {
-  graphDbPath?: string;
-  id?: string;
-  gameId?: string;
-  repoRoot?: string;
-  stateDir?: string;
-}
+export const ManagedProcessGame = Schema.Struct({
+  graphDbPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  repoRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stateDir: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ManagedProcessGame = typeof ManagedProcessGame.Type
 
+// TODO(port:S-STRUCT) ManagedProcess stays a TypeScript type: it uses the imported type ChildProcess.
 export interface ManagedProcess {
   child: ChildProcess;
   command: string[];
@@ -41,19 +46,21 @@ export interface ManagedProcess {
   stdoutPath: string;
 }
 
-export interface ProcessStatusInput {
-  operation: JsonObject | null;
-  game: ManagedProcessGame | null;
-  stateDir: string;
-}
+export const ProcessStatusInput = Schema.Struct({
+  operation: Schema.mutableKey(Schema.NullOr(JsonObject)),
+  game: Schema.mutableKey(Schema.NullOr(ManagedProcessGame)),
+  stateDir: Schema.mutableKey(Schema.String)
+})
+export type ProcessStatusInput = typeof ProcessStatusInput.Type
 
-export interface StartManagedInput {
-  command: string[];
-  env?: Record<string, string>;
-  name: string;
-  game: ManagedProcessGame | null;
-  stateDir: string;
-}
+export const StartManagedInput = Schema.Struct({
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String)))),
+  name: Schema.mutableKey(Schema.String),
+  game: Schema.mutableKey(Schema.NullOr(ManagedProcessGame)),
+  stateDir: Schema.mutableKey(Schema.String)
+})
+export type StartManagedInput = typeof StartManagedInput.Type
 
 export interface StopManagedInput {
   name: string;
@@ -345,6 +352,7 @@ export class ManagedProcessController {
     return proc;
   }
 
+  // TODO(port:A-CALLBACK): stop: convertible: no await or throw in try, no runner in reach, no returned Promise
   async stop(input: StopManagedInput): Promise<JsonObject> {
     const { name, game, recoveryCommand, runCommand, stateDir } = input;
     let stopped = false;

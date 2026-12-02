@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox";
 import type { CommandResult, RunCommandOptions } from "./run-command.js";
+import { Schema } from "effect"
 
 export const DEFAULT_SANDBOX_WORKSPACE_TIMEOUT_MS = 30 * 60_000;
 
+// TODO(port:S-ALIAS) WorkspaceExecOptions stays a TypeScript type: it uses the imported type RunCommandOptions.
 export type WorkspaceExecOptions = RunCommandOptions;
 
 export interface WorkspaceExec {
@@ -12,9 +14,10 @@ export interface WorkspaceExec {
   captureGitDiff(paths: string[], outputPath: string): Promise<CommandResult>;
 }
 
-export interface SandboxWorkspaceExecOptions {
-  defaultTimeoutMs?: number;
-}
+export const SandboxWorkspaceExecOptions = Schema.Struct({
+  defaultTimeoutMs: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type SandboxWorkspaceExecOptions = typeof SandboxWorkspaceExecOptions.Type
 
 function sandboxEnv(env: RunCommandOptions["env"]): Record<string, string> | undefined {
   if (!env) return undefined;
@@ -38,6 +41,7 @@ export function sandboxWorkspaceExec(
     options.defaultTimeoutMs,
     DEFAULT_SANDBOX_WORKSPACE_TIMEOUT_MS,
   );
+  // TODO(port:A-CALLBACK): exec: it returns `handle.exec(command, { cwd: workspaceRoot, en...`, which may be a Promise
   const exec = async (command: string[], commandOptions: WorkspaceExecOptions = {}) => {
     return handle.exec(command, {
       cwd: workspaceRoot,
@@ -45,6 +49,7 @@ export function sandboxWorkspaceExec(
       timeoutMs: positiveTimeout(commandOptions.timeoutMs, defaultTimeoutMs),
     });
   };
+  // TODO(port:A-CALLBACK): captureGitDiff: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return {
     exec,
     captureGitDiff: async (paths, outputPath) => {
@@ -63,6 +68,7 @@ export function sandboxWorkspaceExec(
   };
 }
 
+// TODO(port:A-FN): captureWorkspaceGitDiff: it returns `workspaceExec.captureGitDiff(paths, outputPath)`, which may be a Promise
 export async function captureWorkspaceGitDiff(
   workspaceExec: WorkspaceExec,
   paths: string[],

@@ -111,6 +111,7 @@ export function startJobConsumer(
     settlementWork.add(work);
   };
 
+  // TODO(port:A-CALLBACK): drainSettlementWork: convertible: no await or throw in try, no runner in reach, no returned Promise
   const drainSettlementWork = async (): Promise<void> => {
     if (settlementWork.size === 0) return;
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -155,6 +156,7 @@ export function startJobConsumer(
     }
   };
 
+  // TODO(port:A-CALLBACK): executeInline: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const executeInline = async (job: JobRecord, token: ClaimToken): Promise<void> => {
     if (descriptor.execution.mode !== "inline") return;
     const heartbeat = setInterval(() => {
@@ -175,6 +177,7 @@ export function startJobConsumer(
     }
   };
 
+  // TODO(port:A-CALLBACK): executeDispatched: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const executeDispatched = async (job: JobRecord, token: ClaimToken): Promise<void> => {
     if (descriptor.execution.mode !== "dispatched") return;
     const execution = descriptor.execution;
@@ -254,6 +257,7 @@ export function startJobConsumer(
 
   // Observing a claim must never cost the job. A hook that throws or hangs
   // rejects into the same warn-and-continue path a settlement hook does.
+  // TODO(port:A-CALLBACK): announceClaim: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const announceClaim = async (job: JobRecord): Promise<void> => {
     if (!options.onJobClaimed) return;
     try {
@@ -264,6 +268,7 @@ export function startJobConsumer(
     }
   };
 
+  // TODO(port:A-CALLBACK): execute: it returns `descriptor.execution.mode === "inline" ? exec...`, which may be a Promise
   const execute = async (job: JobRecord, token: ClaimToken): Promise<void> => {
     await announceClaim(job);
     return descriptor.execution.mode === "inline"
@@ -306,6 +311,7 @@ export function startJobConsumer(
   };
 
   tick();
+  // TODO(port:A-CALLBACK): stop: it uses `drainSettlementWork` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   const stop = async (): Promise<void> => {
     stopped = true;
     if (timer) clearTimeout(timer);
@@ -313,6 +319,7 @@ export function startJobConsumer(
     await Promise.allSettled([...executionWork]);
     await drainSettlementWork();
   };
+  // TODO(port:A-CALLBACK): cancelAll: it uses `drainSettlementWork` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     stop,
     inFlight: () => activeJobs.size,

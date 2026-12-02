@@ -2,6 +2,7 @@ import type { NewContainer } from "@agent-kernel/db";
 
 import { MELEE_KERNEL_ID } from "./config.js";
 
+// TODO(port:S-STRUCT) MeleeKernelSpawnContext stays a TypeScript type: it uses the imported type NewContainer.
 export interface MeleeKernelSpawnContext {
   appSessionId?: string;
   containerId?: string;
@@ -11,6 +12,7 @@ export interface MeleeKernelSpawnContext {
   metadata?: Record<string, unknown>;
 }
 
+// TODO(port:S-STRUCT) MeleeKernelSpawnOptions stays a TypeScript type: it uses the type AbortSignal, which has no Schema here.
 export interface MeleeKernelSpawnOptions {
   model?: string;
   timeoutMs?: number;

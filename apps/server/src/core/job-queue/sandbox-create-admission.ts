@@ -1,3 +1,5 @@
+import { Schema } from "effect"
+
 /**
  * Worker-sandbox create admission (scale fix S11). Daytona answers a create
  * beyond the account's concurrency quota or request rate with a refusal
@@ -42,18 +44,19 @@ export const SANDBOX_HOLD_PROBE_ENV = "ORCH_SANDBOX_ALLOCATION_HOLD_PROBE_MS";
 /** Age after which an unconfirmed allocation hold is released and reported as an error, ms (default 30 min). */
 export const SANDBOX_HOLD_MAX_AGE_ENV = "ORCH_SANDBOX_ALLOCATION_HOLD_MAX_AGE_MS";
 
-export interface SandboxCreateAdmissionOptions {
-  maxConcurrentCreates: number;
-  minIntervalMs: number;
-  maxAlive: number;
-  maxWaitMs: number;
-  retryBaseMs: number;
-  retryMaxMs: number;
-  maxRateRetries: number;
-  quotaProbeMs: number;
-  holdProbeMs: number;
-  holdMaxAgeMs: number;
-}
+export const SandboxCreateAdmissionOptions = Schema.Struct({
+  maxConcurrentCreates: Schema.mutableKey(Schema.Number),
+  minIntervalMs: Schema.mutableKey(Schema.Number),
+  maxAlive: Schema.mutableKey(Schema.Number),
+  maxWaitMs: Schema.mutableKey(Schema.Number),
+  retryBaseMs: Schema.mutableKey(Schema.Number),
+  retryMaxMs: Schema.mutableKey(Schema.Number),
+  maxRateRetries: Schema.mutableKey(Schema.Number),
+  quotaProbeMs: Schema.mutableKey(Schema.Number),
+  holdProbeMs: Schema.mutableKey(Schema.Number),
+  holdMaxAgeMs: Schema.mutableKey(Schema.Number)
+})
+export type SandboxCreateAdmissionOptions = typeof SandboxCreateAdmissionOptions.Type
 
 function envNumber(env: Record<string, string | undefined>, name: string, fallback: number, min: number): number {
   const raw = env[name];
@@ -77,7 +80,11 @@ export function sandboxCreateAdmissionOptionsFromEnv(env: Record<string, string 
   };
 }
 
-export type CreateRefusal = { kind: "quota" | "rate"; retryAfterMs: number | null };
+export const CreateRefusal = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literals(["quota", "rate"])),
+  retryAfterMs: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type CreateRefusal = typeof CreateRefusal.Type
 
 function errorField(error: unknown, key: string): unknown {
   return error && typeof error === "object" ? (error as Record<string, unknown>)[key] : undefined;
@@ -186,6 +193,7 @@ export class SandboxCreateAdmission {
     for (const wake of waiters) wake();
   }
 
+  // TODO(port:A-CALLBACK): acquire: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Waits for a create slot; throws `SandboxCreateTimeoutError` past `deadline` (epoch ms). */
   async acquire(deadline: number): Promise<void> {
     let counted = false;
@@ -309,6 +317,7 @@ export class SandboxCreateAdmission {
     this.holdReconciler = reconciler;
   }
 
+  // TODO(port:A-CALLBACK): probeHolds: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** At most once per `holdProbeMs`: expire old holds, then run the reconciler. True when a hold was released. */
   private async probeHolds(): Promise<boolean> {
     if (this.now() - this.lastHoldProbe < this.options().holdProbeMs) return false;
@@ -338,6 +347,7 @@ export class SandboxCreateAdmission {
     return Math.round(ceiling / 2 + this.random() * (ceiling / 2));
   }
 
+  // TODO(port:A-CALLBACK): run: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /**
    * Runs `create` under admission: queue for a slot, create, and on a refusal
    * back off and queue again (quota refusals until `maxWaitMs`, rate limits
@@ -397,6 +407,7 @@ export class SandboxCreateAdmission {
     }
   }
 
+  // TODO(port:A-CALLBACK): untilDone: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Retries `work` with backoff until it succeeds; throws `SandboxCreateTimeoutError` past `deadline`. */
   private async untilDone(work: () => Promise<void>, refusals: number, deadline: number, started: number): Promise<void> {
     for (let attempt = refusals; ; attempt += 1) {

@@ -1,27 +1,31 @@
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { sharedSandboxCreateAdmission, type SandboxCreateAdmission } from "./sandbox-create-admission.js";
+import { Schema } from "effect"
 
-export interface SandboxExecResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
+export const SandboxExecResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type SandboxExecResult = typeof SandboxExecResult.Type
 
-export interface SandboxResourceClass {
-  cpu: number;
-  memoryGiB: number;
-  diskGiB: number;
-}
+export const SandboxResourceClass = Schema.Struct({
+  cpu: Schema.mutableKey(Schema.Number),
+  memoryGiB: Schema.mutableKey(Schema.Number),
+  diskGiB: Schema.mutableKey(Schema.Number)
+})
+export type SandboxResourceClass = typeof SandboxResourceClass.Type
 
-export interface SandboxCreateParams {
-  snapshot: string;
-  labels: Record<string, string>;
-  resources: SandboxResourceClass;
-  ttlMinutes: number;
+export const SandboxCreateParams = Schema.Struct({
+  snapshot: Schema.mutableKey(Schema.String),
+  labels: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  resources: Schema.mutableKey(SandboxResourceClass),
+  ttlMinutes: Schema.mutableKey(Schema.Number),
   /** Build sandboxes expire on inactivity and delete upon stopping. */
-  ephemeral?: boolean;
-}
+  ephemeral: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type SandboxCreateParams = typeof SandboxCreateParams.Type
 
 export interface SandboxHandle {
   readonly sandboxId: string;
@@ -37,7 +41,8 @@ export interface SandboxHandle {
   writeFile(remotePath: string, content: string): Promise<void>;
 }
 
-export type SandboxDeleteReason = "settlement" | "reap" | "reconciliation" | "provision_failure" | "retry_reprovision";
+export const SandboxDeleteReason = Schema.Literals(["settlement", "reap", "reconciliation", "provision_failure", "retry_reprovision"])
+export type SandboxDeleteReason = typeof SandboxDeleteReason.Type
 
 export interface SandboxProvider {
   create(params: SandboxCreateParams): Promise<SandboxHandle>;
@@ -50,11 +55,12 @@ export interface SandboxProvider {
   delete(sandboxId: string, reason: SandboxDeleteReason): Promise<void>;
 }
 
-interface DaytonaExecResponse {
-  exitCode?: number;
-  stdout?: string;
-  stderr?: string;
-}
+const DaytonaExecResponse = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stderr: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type DaytonaExecResponse = typeof DaytonaExecResponse.Type
 
 interface DaytonaFileSystem {
   uploadFile(source: string | Buffer, remotePath: string): Promise<void>;
@@ -125,6 +131,7 @@ export function isTransientDaytonaFailure(error: unknown): boolean {
   return TRANSIENT_DAYTONA_FAILURE.test(error instanceof Error ? error.message : String(error));
 }
 
+// TODO(port:A-FN): retryTransient: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Retries an idempotent Daytona call through gateway blips (502/503/504,
  * dropped sockets). Command execution is not routed here: re-running a
@@ -222,6 +229,7 @@ function isNotFound(error: unknown): boolean {
     || candidate.response?.status === 404;
 }
 
+// TODO(port:A-FN): defaultDaytonaClientFactory: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function defaultDaytonaClientFactory(config: { apiKey: string }): Promise<DaytonaClient> {
   const moduleName = "@daytonaio/sdk";
   const sdk = await import(moduleName) as { Daytona: new (value: { apiKey: string }) => DaytonaClient };
@@ -244,17 +252,20 @@ class DaytonaSandboxHandle implements SandboxHandle {
     return retryTransient(this.retryDelaysMs, operation);
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.stop: it uses `stop` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async stop(): Promise<void> {
     // A stopped sandbox loses its sessions.
     this.idleSessions = [];
     await this.sandbox.stop(60);
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.start: it uses `start` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async start(): Promise<void> {
     this.idleSessions = [];
     await this.sandbox.start(60);
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.takeSession: convertible: no await or throw in try, no runner in reach, no returned Promise
   private async takeSession(): Promise<{ id: string; reused: boolean }> {
     const idle = this.idleSessions.pop();
     if (idle) return { id: idle, reused: true };
@@ -273,6 +284,7 @@ class DaytonaSandboxHandle implements SandboxHandle {
     void this.retry(() => this.sandbox.process.deleteSession(sessionId)).catch(() => undefined);
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.exec: it returns `this.execInFreshSession(command, opts)`, which may be a Promise
   async exec(
     command: string[],
     opts: { cwd?: string; env?: Record<string, string>; timeoutMs: number },
@@ -312,6 +324,7 @@ class DaytonaSandboxHandle implements SandboxHandle {
     }
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.execInFreshSession: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** One session per command (create, run, delete): `ORCH_DAYTONA_SESSION_REUSE=0`. */
   private async execInFreshSession(
     command: string[],
@@ -346,18 +359,22 @@ class DaytonaSandboxHandle implements SandboxHandle {
     }
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.uploadFile: it uses `uploadFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async uploadFile(localPath: string, remotePath: string): Promise<void> {
     await this.retry(() => this.sandbox.fs.uploadFile(localPath, remotePath));
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.downloadFile: it uses `downloadFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async downloadFile(remotePath: string, localPath: string): Promise<void> {
     await this.retry(() => this.sandbox.fs.downloadFile(remotePath, localPath));
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.readFile: it uses `downloadFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async readFile(remotePath: string): Promise<string> {
     return (await this.retry(() => this.sandbox.fs.downloadFile(remotePath))).toString("utf8");
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxHandle.writeFile: it uses `uploadFile` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async writeFile(remotePath: string, content: string): Promise<void> {
     await this.retry(() => this.sandbox.fs.uploadFile(Buffer.from(content, "utf8"), remotePath));
   }
@@ -367,6 +384,7 @@ function handle(sandbox: DaytonaSandbox, retryDelaysMs?: readonly number[]): San
   return new DaytonaSandboxHandle(sandbox, retryDelaysMs);
 }
 
+// TODO(port:A-FN): collectSandboxes: it uses `for await`
 async function collectSandboxes(value: unknown): Promise<DaytonaSandbox[]> {
   const resolved = await value;
   if (resolved && typeof resolved === "object" && Symbol.asyncIterator in resolved) {
@@ -414,6 +432,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     return this.clientPromise;
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxProvider.create: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async create(params: SandboxCreateParams): Promise<SandboxHandle> {
     const client = await this.client();
     // The SDK allocates the sandbox before its proxy lookup and start wait, so
@@ -429,6 +448,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     // Only ephemeral (build) sandboxes retry creation on a transient error: a duplicate left by a
     // lost response stops on inactivity and deletes itself. Worker sandboxes have their own
     // reprovision and reconciliation path.
+    // TODO(port:A-CALLBACK): createOnce: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     const createOnce = async () => {
       const attemptId = randomUUID();
       try {
@@ -451,6 +471,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     // If that cleanup fails, the allocation keeps a quota slot in the shared admission (keyed by
     // its attempt label) until a later cleanup, this create's retry or `reconcileHeldAllocations`,
     // confirms it gone; a concurrent create never doubles up on it.
+    // TODO(port:A-CALLBACK): confirmFailedAttemptsGone: it uses `delete` where the rule cannot yield an Effect, and a runner must not run inside an Effect
     const confirmFailedAttemptsGone = async () => {
       for (const attemptId of [...failedAttempts]) {
         await this.deleteAllocations(client, { [SANDBOX_CREATE_ATTEMPT_LABEL]: attemptId });
@@ -469,6 +490,8 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     try {
       // Refusals (quota, rate limit) are queued and retried; ephemeral build
       // sandboxes delete themselves and are not counted against the alive cap.
+      // TODO(port:A-CALLBACK): run callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+      // TODO(port:A-CALLBACK): beforeRetry: it uses `confirmFailedAttemptsGone` where the rule cannot yield an Effect, and a runner must not run inside an Effect
       const sandbox = admission
         ? (await admission.run(async () => {
             try {
@@ -493,6 +516,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     }
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxProvider.reconcileHeldAllocations: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /**
    * Confirms the held allocations of failed creates gone: per held attempt
    * label, list, delete what is listed, and release the hold once nothing is
@@ -524,6 +548,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     return out;
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxProvider.deleteAllocations: it uses `delete` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   /** Deletes every sandbox carrying `attemptLabels` (the allocation of one failed attempt). */
   private async deleteAllocations(client: DaytonaClient, attemptLabels: Record<string, string>): Promise<void> {
     const allocated = await collectSandboxes(client.list({ labels: { ...attemptLabels } }));
@@ -535,6 +560,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     }
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxProvider.get: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async get(sandboxId: string): Promise<SandboxHandle | null> {
     try {
       const client = await this.client();
@@ -545,6 +571,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     }
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxProvider.listByLabels: it awaits inside the operand of another await
   async listByLabels(
     labels: Record<string, string>,
   ): Promise<Array<{ sandboxId: string; labels: Record<string, string> }>> {
@@ -555,6 +582,7 @@ export class DaytonaSandboxProvider implements SandboxProvider {
     }));
   }
 
+  // TODO(port:A-CALLBACK): DaytonaSandboxProvider.delete: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async delete(sandboxId: string, _reason: SandboxDeleteReason): Promise<void> {
     let sandbox: DaytonaSandbox;
     try {
@@ -576,37 +604,37 @@ export class DaytonaSandboxProvider implements SandboxProvider {
   }
 }
 
-export interface FakeSandboxExecCall {
-  sandboxId: string;
-  command: string[];
-  opts: { cwd?: string; env?: Record<string, string>; timeoutMs: number };
-}
+export const FakeSandboxExecCall = Schema.Struct({
+  sandboxId: Schema.mutableKey(Schema.String),
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  opts: Schema.mutableKey(Schema.Struct({ cwd: Schema.mutableKey(Schema.optionalKey(Schema.String)), env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String)))), timeoutMs: Schema.mutableKey(Schema.Number) }))
+})
+export type FakeSandboxExecCall = typeof FakeSandboxExecCall.Type
 
-export interface FakeSandboxRecord {
-  sandboxId: string;
-  labels: Record<string, string>;
-  params: SandboxCreateParams;
-}
+export const FakeSandboxRecord = Schema.Struct({
+  sandboxId: Schema.mutableKey(Schema.String),
+  labels: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  params: Schema.mutableKey(SandboxCreateParams)
+})
+export type FakeSandboxRecord = typeof FakeSandboxRecord.Type
 
-export type FakeSandboxRuntimeState = "started" | "stopped";
+export const FakeSandboxRuntimeState = Schema.Literals(["started", "stopped"])
+export type FakeSandboxRuntimeState = typeof FakeSandboxRuntimeState.Type
 
-export type FakeSandboxOperation =
-  | "stop"
-  | "start"
-  | "exec"
-  | "uploadFile"
-  | "downloadFile"
-  | "readFile"
-  | "writeFile";
+export const FakeSandboxOperation = Schema.Literals(["stop", "start", "exec", "uploadFile", "downloadFile", "readFile", "writeFile"])
+export type FakeSandboxOperation = typeof FakeSandboxOperation.Type
 
-export interface FakeSandboxOperationCall {
-  sandboxId: string;
-  operation: FakeSandboxOperation;
-}
+export const FakeSandboxOperationCall = Schema.Struct({
+  sandboxId: Schema.mutableKey(Schema.String),
+  operation: Schema.mutableKey(FakeSandboxOperation)
+})
+export type FakeSandboxOperationCall = typeof FakeSandboxOperationCall.Type
 
-export interface FakeSandboxDeletion extends FakeSandboxRecord {
-  reason: SandboxDeleteReason;
-}
+export const FakeSandboxDeletion = Schema.Struct({
+  ...FakeSandboxRecord.fields,
+  reason: Schema.mutableKey(SandboxDeleteReason)
+})
+export type FakeSandboxDeletion = typeof FakeSandboxDeletion.Type
 
 type FakeExecScript =
   | SandboxExecResult
@@ -615,6 +643,7 @@ type FakeExecScript =
 
 type FakeTransitionScript = Error | (() => void | Promise<void>);
 
+// TODO(port:S-STRUCT) FakeSandboxState stays a TypeScript type: it uses the generic type `Map<string, Buffer>`.
 interface FakeSandboxState extends FakeSandboxRecord {
   files: Map<string, Buffer>;
   deleted: boolean;
@@ -665,6 +694,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     return state && !state.deleted ? state.state : null;
   }
 
+  // TODO(port:A-CALLBACK): FakeSandboxProvider.create: it returns `this.fakeHandle(state)`, which may be a Promise
   async create(params: SandboxCreateParams): Promise<SandboxHandle> {
     const sandboxId = `sandbox-${this.nextSandboxId++}`;
     const saved = cloneCreateParams(params);
@@ -681,11 +711,13 @@ export class FakeSandboxProvider implements SandboxProvider {
     return this.fakeHandle(state);
   }
 
+  // TODO(port:A-CALLBACK): FakeSandboxProvider.get: it returns `state && !state.deleted ? this.fakeHandle(sta...`, which may be a Promise
   async get(sandboxId: string): Promise<SandboxHandle | null> {
     const state = this.sandboxes.get(sandboxId);
     return state && !state.deleted ? this.fakeHandle(state) : null;
   }
 
+  // TODO(port:A-CALLBACK): FakeSandboxProvider.listByLabels: convertible: no await or throw in try, no runner in reach, no returned Promise
   async listByLabels(
     labels: Record<string, string>,
   ): Promise<Array<{ sandboxId: string; labels: Record<string, string> }>> {
@@ -695,6 +727,7 @@ export class FakeSandboxProvider implements SandboxProvider {
       .map((sandbox) => ({ sandboxId: sandbox.sandboxId, labels: { ...sandbox.labels } }));
   }
 
+  // TODO(port:A-CALLBACK): FakeSandboxProvider.delete: it uses `get` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async delete(sandboxId: string, reason: SandboxDeleteReason): Promise<void> {
     const state = this.sandboxes.get(sandboxId);
     if (!state || state.deleted) return;
@@ -718,6 +751,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     }
   }
 
+  // TODO(port:A-CALLBACK): FakeSandboxProvider.runTransitionScript: convertible: no await or throw in try, no runner in reach, no returned Promise
   private async runTransitionScript(script: FakeTransitionScript | undefined): Promise<void> {
     if (!script) return;
     if (script instanceof Error) throw script;
@@ -725,6 +759,13 @@ export class FakeSandboxProvider implements SandboxProvider {
   }
 
   private fakeHandle(state: FakeSandboxState): SandboxHandle {
+    // TODO(port:A-CALLBACK): stop: it uses `runTransitionScript` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+    // TODO(port:A-CALLBACK): start: it uses `runTransitionScript` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+    // TODO(port:A-CALLBACK): exec: convertible: no await or throw in try, no runner in reach, no returned Promise
+    // TODO(port:A-CALLBACK): uploadFile: convertible: no await or throw in try, no runner in reach, no returned Promise
+    // TODO(port:A-CALLBACK): downloadFile: it uses `get` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+    // TODO(port:A-CALLBACK): readFile: it uses `get` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+    // TODO(port:A-CALLBACK): writeFile: convertible: no await or throw in try, no runner in reach, no returned Promise
     return {
       sandboxId: state.sandboxId,
       stop: async () => {

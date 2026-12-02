@@ -72,8 +72,10 @@ import { createUiCommandRunner } from "@server/infrastructure/shell/ui-command-r
 import { localFontResponse } from "@server/infrastructure/http/local-fonts";
 import type { GameRuntimeContext, GameSummary, ResolvedGame } from "@server/core/game-registry";
 import { loadKernelAgentsPayload } from "@server/core/agent-catalog/kernel-preview";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 const packageRoot = resolve(import.meta.dir, "../../../../..");
 const defaultRepoRoot = packageRoot;
@@ -271,11 +273,13 @@ function kernelTraceRowText(value: unknown, field: string): string {
   return value.trim();
 }
 
+// TODO(port:A-FN): readKernelTraceLinkages: it returns `readKernelTraceLinkagesFromConfiguredReader( ...`, which may be a Promise
 async function readKernelTraceLinkages(
   gameId: string,
   gameEventIds: readonly string[],
   appSessionIds: readonly string[],
 ): Promise<readonly KernelTraceLinkage[]> {
+  // TODO(port:A-CALLBACK): readKernelTraceLinkagesFromConfiguredReader callback: it returns `kernelTraceLinkagesFromObservations(observati...`, which may be a Promise
   return readKernelTraceLinkagesFromConfiguredReader(
     kernelRuntime.databaseUrl(),
     appSessionIds,
@@ -322,6 +326,7 @@ function readGameEventDatabase<T>(stateDir: string, read: (db: Database) => T): 
   }
 }
 
+// TODO(port:A-CALLBACK): reconstructEvents: it returns `enrichGameEventReconstructionFromKernelReader...`, which may be a Promise
 const eventReadApi = {
   queryEvents(stateDir: string, input: GameEventQueryInput) {
     return readGameEventDatabase(stateDir, (db) => queryGameEvents(db, input));
@@ -353,12 +358,14 @@ const eventReadApi = {
   },
 };
 
+// TODO(port:A-FN): closeKernelRuntimeForTests: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function closeKernelRuntimeForTests(): Promise<void> {
   if (harnessReconcileTimer) clearInterval(harnessReconcileTimer);
   harnessReconcileTimer = undefined;
   await kernelRuntime.closeForTests();
 }
 
+// TODO(port:A-FN): reconcileSyncStartup: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function reconcileSyncStartup(): Promise<void> {
   await syncRuntime.reconcileStartup({});
 }
@@ -484,6 +491,7 @@ function dashboardEvents(url: URL): Response {
     controllerRef.enqueue(hotReloadEncoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
   };
 
+  // TODO(port:A-CALLBACK): pushDashboard: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const pushDashboard = async (force = false): Promise<void> => {
     if (!controllerRef || closed || inFlight) return;
     inFlight = true;
@@ -536,6 +544,7 @@ function dashboardEvents(url: URL): Response {
   });
 }
 
+// TODO(port:A-FN): checkpointRun: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function checkpointRun(body: JsonObject): Promise<JsonObject> {
   const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: true });
   const runId = typeof body.runId === "string" && body.runId.trim()
@@ -622,6 +631,7 @@ function resumeRun(body: JsonObject): JsonObject {
   }
 }
 
+// TODO(port:A-FN): handleApi: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function handleApi(req: Request, url: URL): Promise<Response> {
   const localFont = localFontResponse(req, url);
   if (localFont) return localFont;
@@ -688,6 +698,7 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
   });
   if (agents) return agents;
 
+  // TODO(port:A-CALLBACK): triggerBackgroundKnowledgeProcess: convertible: no await or throw in try, no runner in reach, no returned Promise
   const knowledge = await handleKnowledgeApiRoute(req, url, {
     action: (body) => {
       const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: true });
@@ -766,6 +777,7 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
     } finally { store.db.close(); }
   }
 
+  // TODO(port:A-CALLBACK): resumeRun: convertible: no await or throw in try, no runner in reach, no returned Promise
   const runs = await handleRunsApiRoute(req, url, {
     cancelRun: runControlRuntime.cancel,
     forceReleaseLease: runControlRuntime.forceReleaseLease,
@@ -806,6 +818,7 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
   });
   if (validation) return validation;
 
+  // TODO(port:A-CALLBACK): decideReview: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const evidenceReviews = await handleEvidenceReviewsApiRoute(req, url, {
     json,
     listReviews: ({ url: requestUrl, gameId, status }) => {
@@ -839,6 +852,7 @@ async function handleApi(req: Request, url: URL): Promise<Response> {
 }
 
 
+// TODO(port:A-CALLBACK): initializeRun: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 const harnessControlDeps: HarnessControlDeps = {
     openStore: (body) => {
       const paths = gameContext.resolveDashboardGame(body, { useDefaultGame: false });
@@ -882,6 +896,7 @@ const harnessControlDeps: HarnessControlDeps = {
 let harnessReconcileTimer: ReturnType<typeof setInterval> | undefined;
 let harnessReconcileInFlight = false;
 
+// TODO(port:A-FN): reconcileDesiredHarnesses: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function reconcileDesiredHarnesses(): Promise<void> {
   if (harnessReconcileInFlight) return;
   harnessReconcileInFlight = true;
@@ -906,6 +921,7 @@ function staticResponse(pathname: string): Response {
   return staticFile(path);
 }
 
+// TODO(port:A-FN): fetchServer: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function fetchServer(req: Request): Promise<Response> {
   const url = new URL(req.url);
   try {
