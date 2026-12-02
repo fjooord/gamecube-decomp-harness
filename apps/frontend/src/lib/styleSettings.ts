@@ -46,7 +46,7 @@ export const GrainSettings = Schema.Struct({
 })
 export type GrainSettings = typeof GrainSettings.Type
 
-// TODO(port:S-STRUCT) GrainSettingsPatch stays a TypeScript type: it intersects `Omit<Partial<GrainSettings>, "softening" | "svgNormal" | "cssBevel">`, which is not a struct of this file.
+// GrainSettingsPatch stays a TypeScript type: it intersects `Omit<Partial<GrainSettings>, "softening" | "svgNormal" | "cssBevel">`, which is not a struct of this file.
 export type GrainSettingsPatch = Omit<Partial<GrainSettings>, "softening" | "svgNormal" | "cssBevel"> & {
   softening?: Partial<SofteningSettings>;
   svgNormal?: Partial<SvgNormalSettings>;

@@ -17,12 +17,13 @@ import type {
   WorkerStateTrace,
 } from "./api-types";
 import type { EvidenceReviewDecisionBody, EvidenceReviewDecisionResult, EvidenceReviewStatusFilter, EvidenceReviewsPayload } from "./api-types";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise } from "./run";
 
 export const KernelAgentGroup = Schema.Literals(["running", "knowledge", "pr"])
 export type KernelAgentGroup = typeof KernelAgentGroup.Type
 
-// TODO(port:S-STRUCT) KernelAgentDefinition stays a TypeScript type: it uses the imported type AgentViewerDefinition.
+// KernelAgentDefinition stays a TypeScript type: it uses the imported type AgentViewerDefinition.
 export interface KernelAgentDefinition extends AgentViewerDefinition {
   group: KernelAgentGroup;
   renderedTools: string | null;
@@ -36,7 +37,7 @@ export type KernelPreviousAttemptVariant = typeof KernelPreviousAttemptVariant.T
 export const KernelCompilerDeltaVariant = Schema.Literals(["present", "unavailable", "absent"])
 export type KernelCompilerDeltaVariant = typeof KernelCompilerDeltaVariant.Type
 
-// TODO(port:S-STRUCT) KernelAgentsPayload stays a TypeScript type: it uses KernelAgentDefinition, which stays a TypeScript type.
+// KernelAgentsPayload stays a TypeScript type: it uses KernelAgentDefinition, which stays a TypeScript type.
 export interface KernelAgentsPayload {
   generatedAt: string;
   source: "sample";
@@ -50,7 +51,7 @@ export interface KernelAgentsPayload {
   warnings: string[];
 }
 
-// TODO(port:S-STRUCT) KernelStatusPayload stays a TypeScript type: it uses the imported type JsonObject.
+// KernelStatusPayload stays a TypeScript type: it uses the imported type JsonObject.
 export interface KernelStatusPayload extends JsonObject {
   configured: boolean;
   enabled: boolean;
@@ -62,12 +63,30 @@ export interface KernelStatusPayload extends JsonObject {
   error?: string;
 }
 
-// TODO(port:A-FN): fetchJson: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
-  const data = (await response.json()) as JsonObject;
-  if (!response.ok) throw new Error(String(data.error || response.statusText));
-  return data as T;
+/** The API answered with an error status. `message` is the server's `error` text, else the status text. */
+export class ApiError extends Data.TaggedError("ApiError")<{ readonly message: string }> {}
+
+/** A game event request the client refuses before it is sent. */
+export class GameEventRequestError extends Data.TaggedError("GameEventRequestError")<{ readonly message: string }> {}
+
+/** A game event page whose cursor or identity does not follow from the request. */
+export class GameEventPageError extends Data.TaggedError("GameEventPageError")<{ readonly message: string }> {}
+
+/**
+ * GET (or send `options`) and read the JSON body. The body stays the caller's
+ * declared type, unchecked, as before the port: a decode here would make the
+ * UI stricter than the server contract it reads today.
+ */
+export const fetchJsonEffect = <T>(url: string, options?: RequestInit): Effect.Effect<T, ApiError | Rejected> =>
+  Effect.gen(function* () {
+    const response = yield* fromPromise(() => fetch(url, options));
+    const data = (yield* fromPromise(() => response.json())) as JsonObject;
+    if (!response.ok) return yield* new ApiError({ message: String(data.error || response.statusText) });
+    return data as T;
+  });
+
+export function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
+  return runPromise(fetchJsonEffect<T>(url, options));
 }
 
 export function dashboardParams(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">): URLSearchParams {
@@ -115,101 +134,119 @@ export const GameEventPageRequest = Schema.Struct({
 })
 export type GameEventPageRequest = typeof GameEventPageRequest.Type
 
-// TODO(port:S-ALIAS) GameEventContext stays a TypeScript type: it uses the generic type `Pick<FormState, "gameId">`.
+// GameEventContext stays a TypeScript type: it uses the generic type `Pick<FormState, "gameId">`.
 type GameEventContext = Pick<FormState, "gameId">;
 
-function gameEventParams(form: GameEventContext): URLSearchParams {
-  const gameId = form.gameId.trim();
-  if (!gameId) throw new Error("Game event requests require a gameId");
-  return new URLSearchParams({ gameId });
-}
+const gameEventParams = (form: GameEventContext): Effect.Effect<URLSearchParams, GameEventRequestError> =>
+  Effect.gen(function* () {
+    const gameId = form.gameId.trim();
+    if (!gameId) return yield* new GameEventRequestError({ message: "Game event requests require a gameId" });
+    return new URLSearchParams({ gameId });
+  });
 
-function validatedGameEventPageRequest(
+const validatedGameEventPageRequest = (
   request: GameEventPageRequest,
   defaultLimit: number,
-): { afterSequence: number | null; limit: number } {
-  const afterSequence = request.afterSequence ?? null;
-  const limit = request.limit ?? defaultLimit;
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_GAME_EVENT_PAGE_SIZE) {
-    throw new Error(
-      `Game event page limit must be an integer between 1 and ${MAX_GAME_EVENT_PAGE_SIZE}`,
-    );
-  }
-  if (afterSequence !== null && (!Number.isSafeInteger(afterSequence) || afterSequence < 0)) {
-    throw new Error("Game event afterSequence must be a non-negative safe integer");
-  }
-  return { afterSequence, limit };
-}
+): Effect.Effect<{ afterSequence: number | null; limit: number }, GameEventRequestError> =>
+  Effect.gen(function* () {
+    const afterSequence = request.afterSequence ?? null;
+    const limit = request.limit ?? defaultLimit;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_GAME_EVENT_PAGE_SIZE) {
+      return yield* new GameEventRequestError({
+        message: `Game event page limit must be an integer between 1 and ${MAX_GAME_EVENT_PAGE_SIZE}`,
+      });
+    }
+    if (afterSequence !== null && (!Number.isSafeInteger(afterSequence) || afterSequence < 0)) {
+      return yield* new GameEventRequestError({ message: "Game event afterSequence must be a non-negative safe integer" });
+    }
+    return { afterSequence, limit };
+  });
 
-function validateGameEventPageCursor(
+const validateGameEventPageCursor = (
   page: Pick<GameEventQueryPage, "events" | "has_more" | "next_after_sequence">,
   afterSequence: number | null,
-): void {
-  const cursor = page.next_after_sequence;
-  if (!page.has_more) {
-    if (cursor !== null) {
-      throw new Error("Game event pagination returned a cursor without more events");
+): Effect.Effect<void, GameEventPageError> =>
+  Effect.gen(function* () {
+    const cursor = page.next_after_sequence;
+    if (!page.has_more) {
+      if (cursor !== null) {
+        return yield* new GameEventPageError({ message: "Game event pagination returned a cursor without more events" });
+      }
+      return;
     }
-    return;
-  }
-  const lastSequence = page.events.at(-1)?.sequence;
-  if (
-    cursor === null ||
-    !Number.isSafeInteger(cursor) ||
-    cursor < 0 ||
-    lastSequence !== cursor ||
-    (afterSequence !== null && cursor <= afterSequence)
-  ) {
-    throw new Error("Game event pagination did not provide an advancing next_after_sequence");
-  }
-}
+    const lastSequence = page.events.at(-1)?.sequence;
+    if (
+      cursor === null ||
+      !Number.isSafeInteger(cursor) ||
+      cursor < 0 ||
+      lastSequence !== cursor ||
+      (afterSequence !== null && cursor <= afterSequence)
+    ) {
+      return yield* new GameEventPageError({ message: "Game event pagination did not provide an advancing next_after_sequence" });
+    }
+  });
 
-// TODO(port:A-FN): fetchGameEvents: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function fetchGameEvents(
+export const fetchGameEventsEffect = (
+  form: GameEventContext,
+  request: GameEventPageRequest = {},
+): Effect.Effect<GameEventQueryPage, GameEventRequestError | GameEventPageError | ApiError | Rejected> =>
+  Effect.gen(function* () {
+    const { afterSequence, limit } = yield* validatedGameEventPageRequest(
+      request,
+      GAME_EVENT_PAGE_SIZE,
+    );
+    const params = yield* gameEventParams(form);
+    params.set("limit", String(limit));
+    if (afterSequence !== null) params.set("after_sequence", String(afterSequence));
+    const page = yield* fetchJsonEffect<GameEventQueryPage>(`/api/events?${params}`);
+    yield* validateGameEventPageCursor(page, afterSequence);
+    return page;
+  });
+
+export function fetchGameEvents(
   form: GameEventContext,
   request: GameEventPageRequest = {},
 ): Promise<GameEventQueryPage> {
-  const { afterSequence, limit } = validatedGameEventPageRequest(
-    request,
-    GAME_EVENT_PAGE_SIZE,
-  );
-  const params = gameEventParams(form);
-  params.set("limit", String(limit));
-  if (afterSequence !== null) params.set("after_sequence", String(afterSequence));
-  const page = await fetchJson<GameEventQueryPage>(`/api/events?${params}`);
-  validateGameEventPageCursor(page, afterSequence);
-  return page;
+  return runPromise(fetchGameEventsEffect(form, request));
 }
 
-// TODO(port:A-FN): fetchGameEventReconstruction: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function fetchGameEventReconstruction(
+export const fetchGameEventReconstructionEffect = (
+  form: GameEventContext,
+  correlationId: string,
+  request: GameEventPageRequest = {},
+): Effect.Effect<GameEventReconstructionPage, GameEventRequestError | GameEventPageError | ApiError | Rejected> =>
+  Effect.gen(function* () {
+    const requestedCorrelationId = correlationId.trim();
+    if (!requestedCorrelationId) {
+      return yield* new GameEventRequestError({ message: "Game event reconstruction requires a correlationId" });
+    }
+    const { afterSequence, limit } = yield* validatedGameEventPageRequest(
+      request,
+      GAME_EVENT_RECONSTRUCTION_PAGE_SIZE,
+    );
+    const params = yield* gameEventParams(form);
+    params.set("correlation_id", requestedCorrelationId);
+    params.set("limit", String(limit));
+    if (afterSequence !== null) params.set("after_sequence", String(afterSequence));
+    const page = yield* fetchJsonEffect<GameEventReconstructionPage>(
+      `/api/events/reconstruct?${params}`,
+    );
+    yield* validateGameEventPageCursor(page, afterSequence);
+    if (
+      page.game_id !== form.gameId.trim() ||
+      page.correlation_id !== requestedCorrelationId
+    ) {
+      return yield* new GameEventPageError({ message: "Game event reconstruction returned mismatched game or correlation identity" });
+    }
+    return page;
+  });
+
+export function fetchGameEventReconstruction(
   form: GameEventContext,
   correlationId: string,
   request: GameEventPageRequest = {},
 ): Promise<GameEventReconstructionPage> {
-  const requestedCorrelationId = correlationId.trim();
-  if (!requestedCorrelationId) {
-    throw new Error("Game event reconstruction requires a correlationId");
-  }
-  const { afterSequence, limit } = validatedGameEventPageRequest(
-    request,
-    GAME_EVENT_RECONSTRUCTION_PAGE_SIZE,
-  );
-  const params = gameEventParams(form);
-  params.set("correlation_id", requestedCorrelationId);
-  params.set("limit", String(limit));
-  if (afterSequence !== null) params.set("after_sequence", String(afterSequence));
-  const page = await fetchJson<GameEventReconstructionPage>(
-    `/api/events/reconstruct?${params}`,
-  );
-  validateGameEventPageCursor(page, afterSequence);
-  if (
-    page.game_id !== form.gameId.trim() ||
-    page.correlation_id !== requestedCorrelationId
-  ) {
-    throw new Error("Game event reconstruction returned mismatched game or correlation identity");
-  }
-  return page;
+  return runPromise(fetchGameEventReconstructionEffect(form, correlationId, request));
 }
 
 export function fetchRunDetails(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">, runId: string): Promise<RunDetails> {
@@ -267,8 +304,7 @@ export function fetchKernelAgents(
   return fetchJson<KernelAgentsPayload>(`/api/kernel/agents?${params}`);
 }
 
-// TODO(port:A-FN): fetchKernelTraceSessions: it returns `fetchJson<KernelTraceSessionListResponse>(KER...`, which may be a Promise
-export async function fetchKernelTraceSessions(): Promise<KernelTraceSessionListResponse> {
+export function fetchKernelTraceSessions(): Promise<KernelTraceSessionListResponse> {
   return fetchJson<KernelTraceSessionListResponse>(KERNEL_TRACE_READ_PATHS.listTraceSessions);
 }
 
@@ -303,15 +339,12 @@ export function fetchKernelWorkerTrace(identity: KernelWorkerTraceIdentity): Pro
   const pending = kernelWorkerTraceRequests.get(key);
   if (pending) return pending;
 
-  const request = fetchJson<{ trace: KernelTraceSessionDetail | null }>(`/api/kernel/worker-trace?${params}`).then(
-    (response) => {
-      kernelWorkerTraceRequests.delete(key);
-      return response.trace;
-    },
-    (error) => {
-      kernelWorkerTraceRequests.delete(key);
-      throw error;
-    },
+  // The request leaves the map when it settles either way; the fetch settles after the map holds it.
+  const request = runPromise(
+    fetchJsonEffect<{ trace: KernelTraceSessionDetail | null }>(`/api/kernel/worker-trace?${params}`).pipe(
+      Effect.map((response) => response.trace),
+      Effect.ensuring(Effect.sync(() => kernelWorkerTraceRequests.delete(key))),
+    ),
   );
   kernelWorkerTraceRequests.set(key, request);
   return request;

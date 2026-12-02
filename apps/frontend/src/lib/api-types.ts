@@ -62,7 +62,7 @@ export type ScoreTierRowState = typeof ScoreTierRowState.Type
 export const ScoreTierComparisonStatus = Schema.Literals(["vs_upstream", "baseline_unavailable"])
 export type ScoreTierComparisonStatus = typeof ScoreTierComparisonStatus.Type
 
-// TODO(port:S-STRUCT) ScoreTierWin stays a TypeScript type: it extends JsonObject, which is not a struct.
+// ScoreTierWin stays a TypeScript type: it extends JsonObject, which is not a struct.
 export interface ScoreTierWin extends JsonObject {
   kind?: "function" | "section";
   symbol: string;
@@ -86,7 +86,7 @@ export const ScoreTierTimelinePoint = Schema.Struct({
 })
 export type ScoreTierTimelinePoint = typeof ScoreTierTimelinePoint.Type
 
-// TODO(port:S-STRUCT) DashboardScoreTiers stays a TypeScript type: it uses ScoreTierWin, which stays a TypeScript type.
+// DashboardScoreTiers stays a TypeScript type: it uses ScoreTierWin, which stays a TypeScript type.
 export interface DashboardScoreTiers {
   baseline: {
     score: number | null;
@@ -111,7 +111,7 @@ export interface DashboardScoreTiers {
   timeline: ScoreTierTimelinePoint[];
 }
 
-// TODO(port:S-STRUCT) RunConfigurationSnapshot stays a TypeScript type: it extends JsonObject, which is not a struct.
+// RunConfigurationSnapshot stays a TypeScript type: it extends JsonObject, which is not a struct.
 export interface RunConfigurationSnapshot extends JsonObject {
   desired_workers?: number;
   sandbox_profile?: string;
@@ -121,7 +121,7 @@ export interface RunConfigurationSnapshot extends JsonObject {
   agent_timeout_seconds?: number;
 }
 
-// TODO(port:S-STRUCT) DashboardRun stays a TypeScript type: it extends JsonObject, which is not a struct.
+// DashboardRun stays a TypeScript type: it extends JsonObject, which is not a struct.
 export interface DashboardRun extends JsonObject {
   id?: string;
   status?: string;
@@ -130,7 +130,7 @@ export interface DashboardRun extends JsonObject {
   } & JsonObject) | null;
 }
 
-// TODO(port:S-STRUCT) DashboardStatus stays a TypeScript type: it extends JsonObject, which is not a struct.
+// DashboardStatus stays a TypeScript type: it extends JsonObject, which is not a struct.
 export interface DashboardStatus extends JsonObject {
   run?: DashboardRun | null;
 }
@@ -235,7 +235,7 @@ export const ReadinessTargetRow = Schema.Struct({
 })
 export type ReadinessTargetRow = typeof ReadinessTargetRow.Type
 
-// TODO(port:S-STRUCT) Dashboard stays a TypeScript type: it uses DashboardStatus, which stays a TypeScript type.
+// Dashboard stays a TypeScript type: it uses DashboardStatus, which stays a TypeScript type.
 export interface Dashboard {
   game: GameSummary | null;
   harnessState?: JsonObject | null;
@@ -311,17 +311,17 @@ export type GameEventSubjectKind = typeof GameEventSubjectKind.Type
 
 export const GameEventJsonPrimitive = Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number, Schema.String]))
 export type GameEventJsonPrimitive = typeof GameEventJsonPrimitive.Type
-// TODO(port:S-ALIAS) GameEventJsonValue stays a TypeScript type: it refers to itself, and a recursive Schema needs Schema.suspend.
+// GameEventJsonValue stays a TypeScript type: it refers to itself, and a recursive Schema needs Schema.suspend.
 export type GameEventJsonValue =
   | GameEventJsonPrimitive
   | GameEventJsonObject
   | GameEventJsonValue[];
-// TODO(port:S-STRUCT) GameEventJsonObject stays a TypeScript type: it uses GameEventJsonValue, which stays a TypeScript type.
+// GameEventJsonObject stays a TypeScript type: it uses GameEventJsonValue, which stays a TypeScript type.
 export interface GameEventJsonObject {
   [key: string]: GameEventJsonValue;
 }
 
-// TODO(port:S-STRUCT) GameEventDto stays a TypeScript type: it uses GameEventJsonObject, which stays a TypeScript type.
+// GameEventDto stays a TypeScript type: it uses GameEventJsonObject, which stays a TypeScript type.
 export interface GameEventDto {
   event_id: string;
   sequence: number;
@@ -340,7 +340,7 @@ export interface GameEventDto {
   payload_summary: GameEventJsonObject;
 }
 
-// TODO(port:S-STRUCT) GameEventQueryPage stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
+// GameEventQueryPage stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
 export interface GameEventQueryPage {
   events: GameEventDto[];
   has_more: boolean;
@@ -367,7 +367,7 @@ export type GameEventCauseCommand = typeof GameEventCauseCommand.Type
 export const GameEventCause = Schema.Union([GameEventCauseEvent, GameEventCauseCommand])
 export type GameEventCause = typeof GameEventCause.Type
 
-// TODO(port:S-STRUCT) ReconstructedGameEvent stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
+// ReconstructedGameEvent stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
 export interface ReconstructedGameEvent extends GameEventDto {
   caused_by: GameEventCause;
 }
@@ -387,7 +387,7 @@ export const GameEventKernelTraceProjection = Schema.Struct({
 })
 export type GameEventKernelTraceProjection = typeof GameEventKernelTraceProjection.Type
 
-// TODO(port:S-STRUCT) GameEventReconstructionPage stays a TypeScript type: it uses ReconstructedGameEvent, which stays a TypeScript type.
+// GameEventReconstructionPage stays a TypeScript type: it uses ReconstructedGameEvent, which stays a TypeScript type.
 export interface GameEventReconstructionPage {
   game_id: string;
   correlation_id: string;
@@ -415,7 +415,7 @@ export const RunDetails = Schema.Struct({
 })
 export type RunDetails = typeof RunDetails.Type
 
-// TODO(port:S-STRUCT) WorkerStateTrace stays a TypeScript type: it extends JsonObject, which is not a struct.
+// WorkerStateTrace stays a TypeScript type: it extends JsonObject, which is not a struct.
 export interface WorkerStateTrace extends JsonObject {
   runId: string;
   workerStateId: string;

@@ -40,14 +40,16 @@ export function routeFromUrl(): AppRoute {
     const [first, second, third, fourth] = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     if (!first || first === "dashboard") return { kind: "dashboard" };
     if (!WORKSPACE_SECTIONS.some((section) => section.id === first)) return { kind: "dashboard" };
-    const base = { kind: "workspace" as const, section: first as WorkspaceSection, gameId: url.searchParams.get("gameId") || undefined };
+    const gameId = url.searchParams.get("gameId") || undefined;
+    // An absent part is left out of the route, not set to undefined.
+    const base: Extract<AppRoute, { kind: "workspace" }> = { kind: "workspace", section: first as WorkspaceSection, ...(gameId ? { gameId } : {}) };
     if (first === "harness") {
       const harnessSub: HarnessSubPage = second === "history" ? "artifacts" : ["run", "sync", "pr", "summary", "review"].includes(second || "") ? second as HarnessSubPage : "run";
       const harnessDetail = third && fourth && ["attempt", "epoch", "stage"].includes(third) ? { kind: third as HarnessDetailKind, id: fourth } : undefined;
-      return { ...base, harnessSub, harnessDetail };
+      return { ...base, harnessSub, ...(harnessDetail ? { harnessDetail } : {}) };
     }
     if (first === "standards") return { ...base, standardsView: second === "rendered" ? "rendered" : "edit" };
-    if (first === "agents") return { ...base, agent: second || undefined };
+    if (first === "agents") return { ...base, ...(second ? { agent: second } : {}) };
     return base;
   } catch { return { kind: "dashboard" }; }
 }

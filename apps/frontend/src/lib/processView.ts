@@ -8,7 +8,7 @@ function normalizedSavedState(record: JsonObject): string {
   return activeStates.has(state) ? "exited" : state;
 }
 
-// TODO(port:S-STRUCT) ProcessView stays a TypeScript type: it uses the imported type JsonObject.
+// ProcessView stays a TypeScript type: it uses the imported type JsonObject.
 export interface ProcessView {
   detached: boolean;
   display: JsonObject;
