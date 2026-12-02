@@ -68,12 +68,15 @@ const ParsedM2cApiArgs = Schema.Struct({
 })
 type ParsedM2cApiArgs = typeof ParsedM2cApiArgs.Type
 
+/** A rejected-arguments payload; its `tool_error: true` sets it apart from parsed arguments. */
+type ToolErrorPayload = Record<string, unknown> & { readonly tool_error: true };
+
 function toolError(
   status: string,
   errorKind: string,
   errorSummary: string,
   details: Record<string, unknown> = {},
-): Record<string, unknown> {
+): ToolErrorPayload {
   return {
     status,
     operation: "tool:m2c_decomp:decompile.py",
@@ -84,7 +87,7 @@ function toolError(
   };
 }
 
-function parseM2cApiArgs(args: string[]): ParsedM2cApiArgs | Record<string, unknown> {
+function parseM2cApiArgs(args: string[]): ParsedM2cApiArgs | ToolErrorPayload {
   let input: string | undefined;
   let repoRootSeen = false;
   let timeoutMs = 120_000;
@@ -127,7 +130,7 @@ function parseM2cApiArgs(args: string[]): ParsedM2cApiArgs | Record<string, unkn
   return { input, extraArgs, timeoutMs };
 }
 
-function isToolError(value: ParsedM2cApiArgs | Record<string, unknown>): value is Record<string, unknown> {
+function isToolError(value: ParsedM2cApiArgs | ToolErrorPayload): value is ToolErrorPayload {
   return "tool_error" in value;
 }
 
@@ -135,9 +138,9 @@ function pathBearing(value: string): boolean {
   return value.includes("/") || value.includes("\\") || value.startsWith(".") || value.startsWith("~") || value.includes("\0");
 }
 
-function validateExtraArgs(extraArgs: string[]): Record<string, unknown> | null {
-  for (let index = 0; index < extraArgs.length; index += 1) {
-    const arg = extraArgs[index];
+function validateExtraArgs(extraArgs: string[]): ToolErrorPayload | null {
+  const pending = [...extraArgs];
+  for (let arg = pending.shift(); arg !== undefined; arg = pending.shift()) {
     if (arg === "-w" || arg === "--write" || arg.startsWith("--write=")) {
       return toolError(
         "rejected_arguments",
@@ -164,7 +167,7 @@ function validateExtraArgs(extraArgs: string[]): Record<string, unknown> | null 
         `m2c_decompile sandbox extra_args contains an unrecognized option: ${arg}`,
       );
     }
-    const value = attachedValue ?? extraArgs[index + 1];
+    const value = attachedValue ?? pending[0];
     if (value === undefined || (attachedValue === undefined && value.startsWith("-"))) {
       return toolError(
         "rejected_arguments",
@@ -172,7 +175,7 @@ function validateExtraArgs(extraArgs: string[]): Record<string, unknown> | null 
         `m2c_decompile sandbox extra_args option requires a value: ${option}`,
       );
     }
-    if (attachedValue === undefined) index += 1;
+    if (attachedValue === undefined) pending.shift();
     if (pathBearing(value)) {
       return toolError(
         "rejected_arguments",
@@ -191,7 +194,7 @@ function validateExtraArgs(extraArgs: string[]): Record<string, unknown> | null 
   return null;
 }
 
-function validateInput(input: string): Record<string, unknown> | null {
+function validateInput(input: string): ToolErrorPayload | null {
   const parts = input.split("/");
   if (posix.isAbsolute(input) || input.includes("\\") || input.includes("\0") || parts.some((part) => !part || part === "." || part === "..")) {
     return toolError(
@@ -203,7 +206,7 @@ function validateInput(input: string): Record<string, unknown> | null {
   return null;
 }
 
-function validatedSandboxM2cArgs(args: string[]): ParsedM2cApiArgs | Record<string, unknown> {
+function validatedSandboxM2cArgs(args: string[]): ParsedM2cApiArgs | ToolErrorPayload {
   const parsed = parseM2cApiArgs(args);
   if (isToolError(parsed)) return parsed;
   return validateInput(parsed.input) ?? validateExtraArgs(parsed.extraArgs) ?? parsed;

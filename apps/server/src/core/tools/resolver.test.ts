@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { packageRoot } from "@server/core/knowledge/paths";
 import { FakeSandboxProvider, type SandboxCreateParams, type SandboxHandle } from "@server/core/job-queue/sandbox.js";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import {
   registeredToolIdsForContext,
   resolveRegisteredTool,
@@ -189,8 +190,7 @@ describe("toolpack runtime resolver", () => {
     );
     writeFileSync(join(stateDir, "../tools/wibo"), "legacy host artifact");
     writeFileSync(join(stateDir, "../tools/wibo-linux-x86_64"), "linux artifact");
-    const original = process.env.ORCH_TOOL_PLATFORM;
-    delete process.env.ORCH_TOOL_PLATFORM;
+    const restore = applyProcessEnvPatch({ ORCH_TOOL_PLATFORM: undefined });
     try {
       const tool = resolveRegisteredTool(
         {
@@ -207,8 +207,7 @@ describe("toolpack runtime resolver", () => {
 
       expect(tool.env.MWCC_WIBO).toBe(join(stateDir, "../tools/wibo-linux-x86_64"));
     } finally {
-      if (original === undefined) delete process.env.ORCH_TOOL_PLATFORM;
-      else process.env.ORCH_TOOL_PLATFORM = original;
+      restore();
     }
   });
 
@@ -431,7 +430,7 @@ describe("toolpack runtime resolver", () => {
   });
 
   test("keeps the host command path when no sandbox is present", async () => {
-    let hostCall: { cwd: string; command: string[]; env?: Record<string, string | undefined> } | undefined;
+    let hostCall: { cwd: string; command: string[]; env: Record<string, string | undefined> | undefined } | undefined;
     const result = await runRegisteredToolApi(
       apiContext(),
       "checkdiff",

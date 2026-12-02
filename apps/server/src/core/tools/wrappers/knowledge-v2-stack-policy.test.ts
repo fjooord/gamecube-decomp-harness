@@ -7,6 +7,7 @@ import { openKnowledgeIndexDb } from "@server/core/knowledge-v2/index/db.js";
 import { createEmptyPrArchive } from "@server/core/knowledge-v2/index/pr-archive.js";
 import { STACK_POLICY_REDACTION, STEERING_PROBE_LABEL, steeringGateForGame } from "@server/core/knowledge-v2/stack-policy-filter.js";
 import { openKnowledgeStore } from "@server/core/knowledge-v2/storage/store.js";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import type { AgentToolRegistration } from "../types.js";
 import {
   kv2AttemptSearchToolRegistration,
@@ -14,12 +15,11 @@ import {
 } from "./knowledge-v2.js";
 
 let root = "";
-let previousRoot: string | undefined;
+let restoreEnv: () => void = () => {};
 
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "kv2-stack-policy-"));
-  previousRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  process.env.ORCH_GAME_KNOWLEDGE_ROOT = root;
+  restoreEnv = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: root });
   const store = openKnowledgeStore({ knowledgeRoot: root });
   const indexDb = openKnowledgeIndexDb({ knowledgeRoot: root });
   try {
@@ -53,14 +53,13 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  if (previousRoot === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previousRoot;
+  restoreEnv();
   rmSync(root, { recursive: true, force: true });
 });
 
 async function run(registration: AgentToolRegistration, gameId: string, params: Record<string, unknown>) {
   const tool = registration.create({ role: "worker", cwd: root, repoRoot: root, game: { gameId } });
-  const result = await tool.execute("call-1", params as never, undefined as never, undefined as never, undefined as never);
+  const result = await tool.execute("call-1", params);
   return JSON.parse((result.content[0] as { text: string }).text) as Record<string, unknown> & { results: Array<Record<string, unknown>> };
 }
 

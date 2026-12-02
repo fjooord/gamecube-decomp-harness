@@ -12,7 +12,6 @@ import type { RequestWriteSetWideningHandler } from "@server/core/harness-runtim
 import type { ToolPlatform } from "./platform.js";
 import { Schema } from "effect"
 
-// TODO(port:S-STRUCT) AgentToolRuntimeContext stays a TypeScript type: it uses the imported type RuntimeAgentRole.
 export interface AgentToolRuntimeContext {
   role: RuntimeAgentRole;
   cwd: string;

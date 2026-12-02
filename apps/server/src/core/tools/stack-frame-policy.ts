@@ -30,7 +30,7 @@ export function gameStackFramePolicy(
     const orchestratorRoot = gameDir && basename(dirname(gameDir)) === "games" ? dirname(dirname(gameDir)) : undefined;
     const gameId = game.gameId ?? (gameDir ? basename(gameDir) : undefined);
     if (gameId && (orchestratorRoot || !descriptorPath)) {
-      return resolveGame({ gameId, orchestratorRoot }).matching.stackFramePolicy;
+      return resolveGame({ gameId, orchestratorRoot }).matching.stackFramePolicy ?? "match_frame";
     }
   } catch {
     // Fall through to the descriptor's own field.

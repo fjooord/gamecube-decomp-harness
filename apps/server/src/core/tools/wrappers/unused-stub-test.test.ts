@@ -118,7 +118,7 @@ describe("unused_stub_test", () => {
 
     const parsed = result.parsed as Record<string, unknown>;
     expect(parsed.status).toBe("inlined");
-    const [check] = parsed.checks as Array<Record<string, unknown>>;
+    const check = (parsed.checks as Array<Record<string, unknown>>).at(0) ?? {};
     expect(check.changed as unknown[]).toHaveLength(UNUSED_STUB_TEST_MAX_ROWS);
     expect(check.changed_omitted).toBe(20 - UNUSED_STUB_TEST_MAX_ROWS);
     expect(check.callers as unknown[]).toHaveLength(3);

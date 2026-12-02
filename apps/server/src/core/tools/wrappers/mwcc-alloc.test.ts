@@ -83,12 +83,12 @@ describe("sandbox mwcc allocator wrappers", () => {
     const ok = { exitCode: 0, stdout: JSON.stringify({ status: "ok" }), stderr: "" };
     provider.scriptExec(probe, ok, probe, ok, probe, ok);
     await runSandboxMwccAllocSnapshot({ sandboxHandle: handle, workspaceRoot: WORKSPACE_ROOT, args: snapshotArgs(), timeoutScale: 1.5 });
-    expect(provider.execCalls[1].command).toContain("1350");
-    expect(provider.execCalls[1].opts.timeoutMs).toBe(1_410_000);
+    expect(provider.execCalls[1]?.command).toContain("1350");
+    expect(provider.execCalls[1]?.opts.timeoutMs).toBe(1_410_000);
     await runSandboxMwccAllocSnapshot({ sandboxHandle: handle, workspaceRoot: WORKSPACE_ROOT, args: snapshotArgs(), timeoutScale: 4 });
-    expect(provider.execCalls[3].command).toContain("1800");
+    expect(provider.execCalls[3]?.command).toContain("1800");
     await runSandboxMwccAllocCompare({ sandboxHandle: handle, workspaceRoot: WORKSPACE_ROOT, args: ["--repo-root", WORKSPACE_ROOT, "--before", "build/mwcc-alloc/before.json", "--after", "build/mwcc-alloc/after.json", "--json"], timeoutScale: 2 });
-    expect(provider.execCalls[5].opts.timeoutMs).toBe(120_000);
+    expect(provider.execCalls[5]?.opts.timeoutMs).toBe(120_000);
   });
 
   test("rejects unsafe units, captures, and symbols before sandbox access", async () => {
@@ -183,7 +183,7 @@ describe("sandbox mwcc allocator wrappers", () => {
     provider.scriptExec({ exitCode: 0, stdout: "", stderr: "" }, { exitCode: 0, stdout: '{"status":"ok","capture":"trace"}', stderr: "" });
     const tool = mwccAllocSnapshotToolRegistration.create({ ...runtimeContext(handle), role: "worker", cwd: WORKSPACE_ROOT, repoRoot: WORKSPACE_ROOT });
     await tool.execute("trace", { unit: "src/melee/lb/lbmemory.c", function: "lb_8000F000", capture: "trace", timeout_seconds: 120 });
-    expect(provider.execCalls[1].command).toEqual(["python3", "/opt/toolpacks/gamecube-decomp/compiler/mwcc_alloc/api/snapshot.py", "--repo-root", WORKSPACE_ROOT, "--trace-detail", "stages", "--unit", "src/melee/lb/lbmemory.c", "--function", "lb_8000F000", "--capture", "trace", "--timeout-seconds", "120", "--json"]);
+    expect(provider.execCalls[1]?.command).toEqual(["python3", "/opt/toolpacks/gamecube-decomp/compiler/mwcc_alloc/api/snapshot.py", "--repo-root", WORKSPACE_ROOT, "--trace-detail", "stages", "--unit", "src/melee/lb/lbmemory.c", "--function", "lb_8000F000", "--capture", "trace", "--timeout-seconds", "120", "--json"]);
   });
 
   test("trace detail is validated and full uses the synced toolpack", async () => {
@@ -196,9 +196,9 @@ describe("sandbox mwcc allocator wrappers", () => {
     provider.scriptExec({ exitCode: 0, stdout: "", stderr: "" }, { exitCode: 0, stdout: '{"status":"ok"}', stderr: "" });
     const tool = mwccAllocSnapshotToolRegistration.create({ ...runtimeContext(handle), role: "worker", cwd: WORKSPACE_ROOT, repoRoot: WORKSPACE_ROOT });
     await tool.execute("full", { unit: "src/test.c", function: "test", capture: "trace", trace_detail: "full" });
-    expect(provider.execCalls[0].command).toEqual(["test", "-f", "/opt/toolpacks/gamecube-decomp/compiler/mwcc_alloc/api/snapshot.py"]);
-    expect(provider.execCalls[1].command).toContain("full");
-    expect(provider.execCalls[1].command).not.toContain("build/tools/mwcc-alloc/mwcc_alloc_capture.py");
+    expect(provider.execCalls[0]?.command).toEqual(["test", "-f", "/opt/toolpacks/gamecube-decomp/compiler/mwcc_alloc/api/snapshot.py"]);
+    expect(provider.execCalls[1]?.command).toContain("full");
+    expect(provider.execCalls[1]?.command).not.toContain("build/tools/mwcc-alloc/mwcc_alloc_capture.py");
   });
 
   test("structured analysis arguments map to fixed sandbox CLI for all six modes", async () => {
@@ -273,7 +273,7 @@ describe("native mwcc_alloc backend", () => {
     const { provider, handle } = await fakeSandbox();
     provider.scriptExec(probeOk, jsonOk({ status: "ok" }));
     const result = await runSandboxMwccAllocSnapshot({ sandboxHandle: handle, workspaceRoot: WORKSPACE_ROOT, args: snapshotArgs() });
-    expect(provider.execCalls[1].command).toEqual(["python3", "build/tools/mwcc-alloc/mwcc_alloc_capture.py", "--unit", "src/melee/lb/lbmemory.c", "--function", "lb_8000F000", "--capture", "pair", "--timeout-seconds", "900", "--json"]);
+    expect(provider.execCalls[1]?.command).toEqual(["python3", "build/tools/mwcc-alloc/mwcc_alloc_capture.py", "--unit", "src/melee/lb/lbmemory.c", "--function", "lb_8000F000", "--capture", "pair", "--timeout-seconds", "900", "--json"]);
     expect(result.backend).toBe("qemu");
   });
 
@@ -282,10 +282,10 @@ describe("native mwcc_alloc backend", () => {
     provider.scriptExec(probeOk, jsonOk({ status: "ok", backend: "native" }));
     const tool = mwccAllocSnapshotToolRegistration.create({ ...runtimeContext(handle), role: "worker", cwd: WORKSPACE_ROOT, repoRoot: WORKSPACE_ROOT });
     await tool.execute("native", { unit: "src/melee/lb/lbmemory.c", function: "lb_8000F000", capture: "decisions" });
-    expect(provider.execCalls[0].command).toEqual(["test", "-f", `${SYNCED}/snapshot.py`]);
-    expect(provider.execCalls[1].command).toEqual(["python3", `${SYNCED}/snapshot.py`, "--repo-root", WORKSPACE_ROOT, "--backend", "native", "--unit", "src/melee/lb/lbmemory.c", "--function", "lb_8000F000", "--capture", "decisions", "--timeout-seconds", "300", "--json"]);
+    expect(provider.execCalls[0]?.command).toEqual(["test", "-f", `${SYNCED}/snapshot.py`]);
+    expect(provider.execCalls[1]?.command).toEqual(["python3", `${SYNCED}/snapshot.py`, "--repo-root", WORKSPACE_ROOT, "--backend", "native", "--unit", "src/melee/lb/lbmemory.c", "--function", "lb_8000F000", "--capture", "decisions", "--timeout-seconds", "300", "--json"]);
     const scaled = await runSandboxMwccAllocSnapshot({ sandboxHandle: handle, workspaceRoot: WORKSPACE_ROOT, args: snapshotArgs(["--capture", "coloring-native"]), timeoutScale: 2 });
-    expect(provider.execCalls[3].command).toContain("600");
+    expect(provider.execCalls[3]?.command).toContain("600");
     expect(scaled.backend).toBe("native");
   });
 
@@ -305,8 +305,8 @@ describe("native mwcc_alloc backend", () => {
     provider.scriptExec(probeOk, jsonOk({ status: "ok", schema: "mwcc-decision-diff-v1", summary_lines: ["gpr pass 1: +1 node"] }));
     const tool = mwccAllocCompareSourcesToolRegistration.create({ ...runtimeContext(handle), role: "worker", cwd: WORKSPACE_ROOT, repoRoot: WORKSPACE_ROOT });
     const result = await tool.execute("cmp", { unit: "src/melee/lb/lbmemory.c", function: "lb_8000F000", a: "@revert:src/melee/lb/lbmemory.c:10-12", b: "@worktree", base_rev: "abc123" });
-    expect(provider.execCalls[1].command).toEqual(["python3", `${SYNCED}/compare_sources.py`, "--repo-root", WORKSPACE_ROOT, "--unit", "src/melee/lb/lbmemory.c", "--function", "lb_8000F000", "--a", "@revert:src/melee/lb/lbmemory.c:10-12", "--b", "@worktree", "--base-rev", "abc123", "--timeout-seconds", "600", "--json"]);
-    expect(provider.execCalls[1].opts.timeoutMs).toBe(660_000);
+    expect(provider.execCalls[1]?.command).toEqual(["python3", `${SYNCED}/compare_sources.py`, "--repo-root", WORKSPACE_ROOT, "--unit", "src/melee/lb/lbmemory.c", "--function", "lb_8000F000", "--a", "@revert:src/melee/lb/lbmemory.c:10-12", "--b", "@worktree", "--base-rev", "abc123", "--timeout-seconds", "600", "--json"]);
+    expect(provider.execCalls[1]?.opts.timeoutMs).toBe(660_000);
     expect(JSON.stringify(result)).toContain("+1 node");
   });
 
@@ -315,8 +315,8 @@ describe("native mwcc_alloc backend", () => {
     provider.scriptExec(probeOk, probeOk, jsonOk({ status: "ok" }));
     const tool = mwccAllocCompareSourcesToolRegistration.create({ ...runtimeContext(handle), role: "worker", cwd: WORKSPACE_ROOT, repoRoot: WORKSPACE_ROOT });
     await tool.execute("cmp", { unit: "src/a.c", function: "f", a: "@base", b_files: { "include/a.h": "int x;\n" }, b_deleted: ["src/old.c"] });
-    expect(provider.execCalls[0].command).toEqual(["mkdir", "-p", "build/mwcc-alloc/manifests"]);
-    const command = provider.execCalls[2].command;
+    expect(provider.execCalls[0]?.command).toEqual(["mkdir", "-p", "build/mwcc-alloc/manifests"]);
+    const command = provider.execCalls[2]?.command ?? [];
     const path = command[command.indexOf("--b") + 1];
     expect(path).toMatch(/^build\/mwcc-alloc\/manifests\/b-[0-9a-f]{16}\.json$/);
     expect(JSON.parse(await handle.readFile(`${WORKSPACE_ROOT}/${path}`))).toEqual({ files: { "include/a.h": "int x;\n", "src/old.c": null } });
@@ -363,7 +363,7 @@ describe("native mwcc_alloc backend", () => {
     const args = (fn: string, capture: string) => ["--repo-root", WORKSPACE_ROOT, "--unit", "src/Enemy/bosseel.cpp", "--function", fn, "--capture", capture, "--json"];
     const ok = await runSandboxMwccAllocSnapshot({ sandboxHandle: handle, workspaceRoot: WORKSPACE_ROOT, args: args(mangled, "decisions") });
     expect(ok.status).not.toBe("rejected_arguments");
-    expect(provider.execCalls[1].command).toContain(mangled);
+    expect(provider.execCalls[1]?.command).toContain(mangled);
     const qemu = await runSandboxMwccAllocSnapshot({ sandboxHandle: handle, workspaceRoot: WORKSPACE_ROOT, args: args(mangled, "pair") });
     expect(qemu.status).toBe("rejected_arguments");
     const shell = await runSandboxMwccAllocSnapshot({ sandboxHandle: handle, workspaceRoot: WORKSPACE_ROOT, args: args("f;rm -rf /", "decisions") });
@@ -391,7 +391,7 @@ function bigChange(index: number) {
 }
 
 function toolText(result: { content: Array<{ type: string; text?: string }> }): string {
-  return String(result.content[0].text);
+  return String(result.content[0]?.text);
 }
 
 describe("mwcc_alloc output stays valid JSON when large", () => {

@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import {
   hostToolPlatform,
   requiredStateToolArtifactError,
@@ -44,13 +45,11 @@ describe("tool platform resolution", () => {
   });
 
   test("reads ORCH_TOOL_PLATFORM from the process environment", () => {
-    const original = process.env.ORCH_TOOL_PLATFORM;
-    process.env.ORCH_TOOL_PLATFORM = "linux-x86_64";
+    const restore = applyProcessEnvPatch({ ORCH_TOOL_PLATFORM: "linux-x86_64" });
     try {
       expect(resolveToolPlatform()).toBe("linux-x86_64");
     } finally {
-      if (original === undefined) delete process.env.ORCH_TOOL_PLATFORM;
-      else process.env.ORCH_TOOL_PLATFORM = original;
+      restore();
     }
   });
 

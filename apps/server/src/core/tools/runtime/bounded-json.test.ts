@@ -2,6 +2,9 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { Config } from "effect";
+import { invariant } from "@server/core/shared/invariant";
+import { runSync } from "@server/core/shared/run";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { packageRoot } from "@server/core/knowledge/paths.js";
 import { fileGraphCard } from "@server/core/knowledge/graph/file-card.js";
@@ -16,7 +19,9 @@ const HINT = "narrow the query";
 /** What the worker reads: the payload rendered by jsonToolResult, parsed back. */
 function rendered(tool: string, payload: Record<string, unknown>): { text: string; json: Record<string, unknown> } {
   const result = jsonToolResult(tool, payload);
-  const text = result.content[0].text;
+  const [content] = result.content;
+  invariant(content !== undefined, "jsonToolResult returned no content");
+  const text = content.text;
   expect((result.details as { truncated: boolean }).truncated).toBe(false);
   return { text, json: JSON.parse(text) as Record<string, unknown> };
 }
@@ -108,7 +113,7 @@ describe("boundToolPayload", () => {
 
   // Read-only check against the real SMS graph (built from its Ghidra export); skipped when absent.
   // A worktree has no games/sms/knowledge/graph: point ORCH_TEST_SMS_GRAPH_DB at the main checkout's graph.
-  const realGraph = process.env.ORCH_TEST_SMS_GRAPH_DB ?? resolve(packageRoot(), "games/sms/knowledge/graph/graph.sqlite");
+  const realGraph = runSync(Config.String("ORCH_TEST_SMS_GRAPH_DB").pipe(Config.withDefault(resolve(packageRoot(), "games/sms/knowledge/graph/graph.sqlite"))));
   test.skipIf(!existsSync(realGraph))("bounds SMS chuuhana.cpp's real file card and related functions", () => {
     const db = new Database(`file:${realGraph}?mode=ro&immutable=1`, { readonly: true });
     const store = { path: realGraph, db, orm: drizzle(db, { schema: knowledgeGraphSchema }), hasFts: false } as unknown as KnowledgeGraphStore;

@@ -14,7 +14,8 @@ import { applyKnowledgePolicies } from "@server/core/knowledge-v2/stack-policy-f
 import { boundedLimit, jsonToolResult } from "../runtime/results.js";
 import type { AgentToolRegistration, AgentToolRuntimeContext, PiToolDefinition } from "../types.js";
 import { sourceViewToolRegistration } from "./source-view.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run"
 
 const SearchMode = Schema.Literals(["keyword", "vector", "hybrid"])
 type SearchMode = typeof SearchMode.Type
@@ -23,7 +24,6 @@ type AttemptOutcome = typeof AttemptOutcome.Type
 const EntityKind = Schema.Literals(["translation_unit", "struct", "struct_field", "parameter", "game_concept", "pattern"])
 type EntityKind = typeof EntityKind.Type
 
-// TODO(port:S-STRUCT) KnowledgeV2Handles stays a TypeScript type: it uses the imported type KnowledgeStore.
 interface KnowledgeV2Handles {
   store: KnowledgeStore;
   indexDb: KnowledgeIndexDb;
@@ -170,27 +170,46 @@ function entityKind(value: unknown): EntityKind | undefined {
     : undefined;
 }
 
-// TODO(port:A-FN): withKnowledgeV2Handles: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function withKnowledgeV2Handles<T extends object>(
+/** `{ [key]: value }` for a defined value, else `{}`: an absent optional field. */
+function present<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
+  const field: Partial<Record<K, V>> = {};
+  if (value !== undefined) field[key] = value;
+  return field;
+}
+
+/** Opens the game's knowledge store and index, runs `invoke` on them, and closes both (index first) however it ends. */
+function withKnowledgeV2Handles<T extends object>(
   context: AgentToolRuntimeContext,
-  invoke: (handles: KnowledgeV2Handles) => Promise<T> | T,
-): Promise<T> {
+  invoke: (handles: KnowledgeV2Handles) => Effect.Effect<T, Rejected>,
+): Effect.Effect<T, Rejected> {
   const gameId = context.game?.gameId ?? "melee";
-  const store = openKnowledgeStore({ gameId });
-  let indexDb: KnowledgeIndexDb | undefined;
-  try {
-    indexDb = openKnowledgeIndexDb({ gameId });
-    return await invoke({
-      store,
-      indexDb,
-      gameId,
-      ...(context.stateDir === undefined ? {} : { stateDir: context.stateDir }),
-      ...(context.knowledgeCheckoutRoot === undefined ? {} : { checkoutRoot: context.knowledgeCheckoutRoot }),
-    });
-  } finally {
-    indexDb?.close();
-    store.close();
-  }
+  return Effect.acquireUseRelease(
+    fromSync(() => openKnowledgeStore({ gameId })),
+    (store) => Effect.acquireUseRelease(
+      fromSync(() => openKnowledgeIndexDb({ gameId })),
+      (indexDb) => invoke({
+        store,
+        indexDb,
+        gameId,
+        ...present("stateDir", context.stateDir),
+        ...present("checkoutRoot", context.knowledgeCheckoutRoot),
+      }),
+      (indexDb) => Effect.sync(() => indexDb.close()),
+    ),
+    (store) => Effect.sync(() => store.close()),
+  );
+}
+
+/** Runs one knowledge-v2 tool call for Pi: its payload, rendered as the tool's JSON result. */
+function runKnowledgeV2Tool<T extends object>(
+  tool: string,
+  context: AgentToolRuntimeContext,
+  invoke: (handles: KnowledgeV2Handles) => Effect.Effect<T, Rejected>,
+) {
+  return runPromise(withKnowledgeV2Handles(context, invoke).pipe(Effect.map((payload) => {
+    const fields: Record<string, unknown> = Object.fromEntries(Object.entries(payload));
+    return jsonToolResult(tool, fields);
+  })));
 }
 
 /** Discord, wiki, and code stay verbatim: they hold maintainer rulings and the live source. */
@@ -206,7 +225,6 @@ export const kv2DiscordSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "discord_search", "source_evidence"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("discord_search", { ...payload })`, which may be a Promise
     return {
       name: "discord_search",
       label: "Discord Search",
@@ -215,18 +233,15 @@ export const kv2DiscordSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use keyword search first unless semantic matching is needed; resolve a locator before citing material you have not read."],
       parameters: discordSearchParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        const payload = await withKnowledgeV2Handles(context, (handles) => kv2DiscordSearch(handles, {
-          query: String(params.query ?? "").trim(),
-          channel: optionalString(params.channel),
-          author: optionalString(params.author),
-          after: optionalString(params.after),
-          before: optionalString(params.before),
-          limit: boundedLimit(params.limit, 12),
-          mode: searchMode(params.mode),
-        }));
-        return jsonToolResult("discord_search", { ...payload });
-      },
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("discord_search", context, (handles) => fromPromise(() => kv2DiscordSearch(handles, {
+        query: String(params.query ?? "").trim(),
+        ...present("channel", optionalString(params.channel)),
+        ...present("author", optionalString(params.author)),
+        ...present("after", optionalString(params.after)),
+        ...present("before", optionalString(params.before)),
+        limit: boundedLimit(params.limit, 12),
+        ...present("mode", searchMode(params.mode)),
+      }))),
     };
   },
 };
@@ -238,7 +253,6 @@ export const kv2WikiSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "wiki_search", "source_evidence"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("wiki_search", { ...payload })`, which may be a Promise
     return {
       name: "wiki_search",
       label: "Wiki Search",
@@ -247,15 +261,12 @@ export const kv2WikiSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use this for game-mechanics evidence, then resolve the section locator before citing text you have not read."],
       parameters: wikiSearchParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        const payload = await withKnowledgeV2Handles(context, (handles) => kv2WikiSearch(handles, {
-          query: String(params.query ?? "").trim(),
-          page: optionalString(params.page),
-          limit: boundedLimit(params.limit, 8),
-          mode: searchMode(params.mode),
-        }));
-        return jsonToolResult("wiki_search", { ...payload });
-      },
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("wiki_search", context, (handles) => fromPromise(() => kv2WikiSearch(handles, {
+        query: String(params.query ?? "").trim(),
+        ...present("page", optionalString(params.page)),
+        limit: boundedLimit(params.limit, 8),
+        ...present("mode", searchMode(params.mode)),
+      }))),
     };
   },
 };
@@ -267,7 +278,6 @@ export const kv2PrSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "pull_request_search", "source_evidence"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("pr_search", { ...payload })`, which may be a Promise
     return {
       name: "pr_search",
       label: "PR Search",
@@ -276,15 +286,11 @@ export const kv2PrSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use this for accepted tactics, rejected work, naming evidence, and review history; resolve locators before quoting details."],
       parameters: prSearchParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        // TODO(port:A-CALLBACK): withKnowledgeV2Handles callback: it returns `applyKnowledgePolicies(handles.gameId, await ...`, which may be a Promise
-        const payload = await withKnowledgeV2Handles(context, async (handles) => applyKnowledgePolicies(handles.gameId, await kv2PrSearch(handles, {
-          query: String(params.query ?? "").trim(),
-          limit: boundedLimit(params.limit, 10),
-          mode: searchMode(params.mode),
-        })));
-        return jsonToolResult("pr_search", { ...payload });
-      },
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("pr_search", context, (handles) => fromPromise(() => kv2PrSearch(handles, {
+        query: String(params.query ?? "").trim(),
+        limit: boundedLimit(params.limit, 10),
+        ...present("mode", searchMode(params.mode)),
+      })).pipe(Effect.flatMap((found) => fromSync(() => applyKnowledgePolicies(handles.gameId, found))))),
     };
   },
 };
@@ -296,7 +302,6 @@ export const kv2AttemptSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "attempt_search", "worker_history"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("attempt_search", { ...payload })`, which may be a Promise
     return {
       name: "attempt_search",
       label: "Attempt Search",
@@ -305,15 +310,12 @@ export const kv2AttemptSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Pass target_stable_key for one target or query for text search; each hit includes its run summary and observations."],
       parameters: attemptSearchParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        const payload = await withKnowledgeV2Handles(context, (handles) => applyKnowledgePolicies(handles.gameId, kv2AttemptSearch(handles, {
-          query: optionalString(params.query),
-          target_stable_key: optionalString(params.target_stable_key),
-          outcome: attemptOutcome(params.outcome),
-          limit: boundedLimit(params.limit, 10),
-        })));
-        return jsonToolResult("attempt_search", { ...payload });
-      },
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("attempt_search", context, (handles) => fromSync(() => applyKnowledgePolicies(handles.gameId, kv2AttemptSearch(handles, {
+        ...present("query", optionalString(params.query)),
+        ...present("target_stable_key", optionalString(params.target_stable_key)),
+        ...present("outcome", attemptOutcome(params.outcome)),
+        limit: boundedLimit(params.limit, 10),
+      })))),
     };
   },
 };
@@ -325,7 +327,6 @@ export const kv2SubjectRecordToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "subject_record", "target_history"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("knowledge_record", { ...paylo...`, which may be a Promise
     return {
       name: "knowledge_record",
       label: "Knowledge Record",
@@ -334,13 +335,10 @@ export const kv2SubjectRecordToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use this before proposing facts or entities that may already exist in another subject record."],
       parameters: subjectRecordParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        const payload = await withKnowledgeV2Handles(context, (handles) => applyKnowledgePolicies(handles.gameId, kv2SubjectRecord(handles, {
-          target_stable_key: optionalString(params.target_stable_key),
-          entity_locator: optionalString(params.entity_locator),
-        })));
-        return jsonToolResult("knowledge_record", { ...payload });
-      },
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("knowledge_record", context, (handles) => fromSync(() => applyKnowledgePolicies(handles.gameId, kv2SubjectRecord(handles, {
+        ...present("target_stable_key", optionalString(params.target_stable_key)),
+        ...present("entity_locator", optionalString(params.entity_locator)),
+      })))),
     };
   },
 };
@@ -352,7 +350,6 @@ export const kv2EntityLookupToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian"],
   capabilities: ["knowledge_v2", "entity_lookup", "identity_resolution"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("entity_lookup", { ...payload })`, which may be a Promise
     return {
       name: "entity_lookup",
       label: "Entity Lookup",
@@ -361,14 +358,11 @@ export const kv2EntityLookupToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Search by kind or locator prefix before admitting a new curated entity."],
       parameters: entityLookupParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        const payload = await withKnowledgeV2Handles(context, (handles) => kv2EntityLookup(handles, {
-          kind: entityKind(params.kind),
-          locator_prefix: optionalString(params.locator_prefix),
-          limit: boundedLimit(params.limit, 20),
-        }));
-        return jsonToolResult("entity_lookup", { ...payload });
-      },
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("entity_lookup", context, (handles) => fromSync(() => kv2EntityLookup(handles, {
+        ...present("kind", entityKind(params.kind)),
+        ...present("locator_prefix", optionalString(params.locator_prefix)),
+        limit: boundedLimit(params.limit, 20),
+      }))),
     };
   },
 };
@@ -380,7 +374,6 @@ export const kv2ResolveLocatorToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian", "worker"],
   capabilities: ["knowledge_v2", "locator_resolution", "source_evidence"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("resolve_locator", { ...payloa...`, which may be a Promise
     return {
       name: "resolve_locator",
       label: "Resolve Locator",
@@ -389,15 +382,12 @@ export const kv2ResolveLocatorToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Resolve every search-result locator before citing claims that are not already visible in the result snippet."],
       parameters: resolveLocatorParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        const payload = await withKnowledgeV2Handles(context, (handles) => {
-          const resolved = kv2ResolveLocator(handles, {
-            locator: String(params.locator ?? "").trim(),
-          });
-          return isHistoryLocatorPayload(resolved) ? applyKnowledgePolicies(handles.gameId, resolved) : resolved;
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("resolve_locator", context, (handles) => fromSync(() => {
+        const resolved = kv2ResolveLocator(handles, {
+          locator: String(params.locator ?? "").trim(),
         });
-        return jsonToolResult("resolve_locator", { ...payload });
-      },
+        return isHistoryLocatorPayload(resolved) ? applyKnowledgePolicies(handles.gameId, resolved) : resolved;
+      })),
     };
   },
 };
@@ -409,7 +399,6 @@ export const kv2UnitContextToolRegistration: AgentToolRegistration = {
   allowedRoles: ["librarian"],
   capabilities: ["knowledge_v2", "unit_context", "pull_request_history"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("unit_context", { ...payload })`, which may be a Promise
     return {
       name: "unit_context",
       label: "Unit Context",
@@ -418,14 +407,11 @@ export const kv2UnitContextToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use this when a target's neighboring functions or unit-level pull requests affect the record."],
       parameters: unitContextParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        const payload = await withKnowledgeV2Handles(context, (handles) => applyKnowledgePolicies(handles.gameId, kv2UnitContext(handles, {
-          unit_locator: optionalString(params.unit_locator),
-          target_stable_key: optionalString(params.target_stable_key),
-          pr_limit: boundedLimit(params.pr_limit, 15),
-        })));
-        return jsonToolResult("unit_context", { ...payload });
-      },
+      execute: (_toolCallId, params) => runKnowledgeV2Tool("unit_context", context, (handles) => fromSync(() => applyKnowledgePolicies(handles.gameId, kv2UnitContext(handles, {
+        ...present("unit_locator", optionalString(params.unit_locator)),
+        ...present("target_stable_key", optionalString(params.target_stable_key)),
+        pr_limit: boundedLimit(params.pr_limit, 15),
+      })))),
     };
   },
 };

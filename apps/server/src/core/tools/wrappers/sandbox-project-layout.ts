@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise, runSync } from "@server/core/shared/run"
 
 const LAYOUT_PROBE_TIMEOUT_MS = 10_000;
 
@@ -139,74 +140,87 @@ export const SandboxProjectLayout = Schema.Struct({
 })
 export type SandboxProjectLayout = typeof SandboxProjectLayout.Type
 
+/** The sandbox project layout probe failed, or a layout cannot make a context command. */
+export class SandboxProjectLayoutError extends Data.TaggedError("SandboxProjectLayoutError")<{ readonly message: string }> {}
+
+const layoutError = (message: string) => new SandboxProjectLayoutError({ message });
+
 function recordValue(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function safeRelativePath(value: unknown): string | null {
-  if (typeof value !== "string" || !value) return null;
+const safeRelativePath = (value: unknown): Effect.Effect<string | null, SandboxProjectLayoutError> => {
+  if (typeof value !== "string" || !value) return Effect.succeed(null);
   if (posix.isAbsolute(value) || posix.normalize(value) !== value || value.split("/").some((part) => !part || part === "." || part === "..")) {
-    throw new Error(`layout probe returned an unsafe path: ${value}`);
+    return Effect.fail(layoutError(`layout probe returned an unsafe path: ${value}`));
   }
-  return value;
-}
+  return Effect.succeed(value);
+};
 
-function requiredPath(value: unknown, label: string): string {
-  const path = safeRelativePath(value);
-  if (!path) throw new Error(`layout probe returned no ${label}`);
-  return path;
-}
+const requiredPath = (value: unknown, label: string): Effect.Effect<string, SandboxProjectLayoutError> =>
+  safeRelativePath(value).pipe(Effect.flatMap((path) => path ? Effect.succeed(path) : Effect.fail(layoutError(`layout probe returned no ${label}`))));
 
-function parseLayout(stdout: string): SandboxProjectLayout {
-  const raw = recordValue(JSON.parse(stdout));
-  if (!raw) throw new Error("layout probe returned a non-object payload");
+const parseUnit = (value: unknown): Effect.Effect<SandboxProjectUnit, SandboxProjectLayoutError> => Effect.gen(function* () {
+  const unit = recordValue(value);
+  if (!unit || typeof unit.name !== "string" || !unit.name) return yield* layoutError("layout probe returned an invalid unit");
+  return {
+    name: unit.name,
+    basePath: yield* safeRelativePath(unit.base_path),
+    targetPath: yield* safeRelativePath(unit.target_path),
+    sourcePath: yield* safeRelativePath(unit.source_path),
+  };
+});
+
+const parseLayout = (stdout: string): Effect.Effect<SandboxProjectLayout, SandboxProjectLayoutError> => Effect.gen(function* () {
+  const json: unknown = yield* Effect.try({
+    try: () => JSON.parse(stdout),
+    catch: (error) => layoutError(error instanceof Error ? error.message : String(error)),
+  });
+  const raw = recordValue(json);
+  if (!raw) return yield* layoutError("layout probe returned a non-object payload");
   const version = typeof raw.version === "string" ? raw.version : "";
   if (!/^[A-Za-z0-9_.-]+$/.test(version) || version === "." || version === "..") {
-    throw new Error(`layout probe returned an invalid build version: ${version}`);
+    return yield* layoutError(`layout probe returned an invalid build version: ${version}`);
   }
-  const reportPath = requiredPath(raw.report_path, "report path");
-  const objectRoot = requiredPath(raw.object_root, "object root");
-  const asmRoot = requiredPath(raw.asm_root, "assembly root");
+  const reportPath = yield* requiredPath(raw.report_path, "report path");
+  const objectRoot = yield* requiredPath(raw.object_root, "object root");
+  const asmRoot = yield* requiredPath(raw.asm_root, "assembly root");
   if (objectRoot !== `build/${version}/obj` || asmRoot !== `build/${version}/asm`) {
-    throw new Error("layout probe returned roots that do not match its build version");
+    return yield* layoutError("layout probe returned roots that do not match its build version");
   }
-  const contextScript = safeRelativePath(raw.context_script);
+  const contextScript = yield* safeRelativePath(raw.context_script);
   if (contextScript !== null && contextScript !== "tools/m2ctx/m2ctx.py" && contextScript !== "tools/decompctx.py") {
-    throw new Error(`layout probe returned an unsupported context script: ${contextScript}`);
+    return yield* layoutError(`layout probe returned an unsupported context script: ${contextScript}`);
   }
   const includePaths = Array.isArray(raw.include_paths)
-    ? raw.include_paths.map((path) => requiredPath(path, "include path"))
+    ? yield* Effect.forEach(raw.include_paths, (path) => requiredPath(path, "include path"))
     : [];
-  const units = Array.isArray(raw.units) ? raw.units.map((value): SandboxProjectUnit => {
-    const unit = recordValue(value);
-    if (!unit || typeof unit.name !== "string" || !unit.name) throw new Error("layout probe returned an invalid unit");
-    return {
-      name: unit.name,
-      basePath: safeRelativePath(unit.base_path),
-      targetPath: safeRelativePath(unit.target_path),
-      sourcePath: safeRelativePath(unit.source_path),
-    };
-  }) : [];
+  const units = Array.isArray(raw.units) ? yield* Effect.forEach(raw.units, parseUnit) : [];
   return { version, reportPath, objectRoot, asmRoot, contextScript, includePaths, units };
-}
+});
 
-// TODO(port:A-FN): resolveSandboxProjectLayout: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function resolveSandboxProjectLayout(
+/** Probe the checkout's build layout in the sandbox; a failed probe or a bad payload fails with SandboxProjectLayoutError. */
+export const resolveSandboxProjectLayoutEffect = (
+  handle: SandboxHandle,
+  workspaceRoot: string,
+): Effect.Effect<SandboxProjectLayout, SandboxProjectLayoutError | Rejected> => Effect.gen(function* () {
+  const result = yield* fromPromise(() => handle.exec(
+    ["python3", "-c", PROJECT_LAYOUT_SCRIPT],
+    { cwd: workspaceRoot, timeoutMs: LAYOUT_PROBE_TIMEOUT_MS },
+  ));
+  if (result.exitCode !== 0) {
+    return yield* layoutError(result.stderr.trim() || `sandbox project layout probe exited ${result.exitCode}`);
+  }
+  return yield* parseLayout(result.stdout).pipe(
+    Effect.mapError((error) => layoutError(`invalid sandbox project layout: ${error.message}`)),
+  );
+});
+
+export function resolveSandboxProjectLayout(
   handle: SandboxHandle,
   workspaceRoot: string,
 ): Promise<SandboxProjectLayout> {
-  const result = await handle.exec(
-    ["python3", "-c", PROJECT_LAYOUT_SCRIPT],
-    { cwd: workspaceRoot, timeoutMs: LAYOUT_PROBE_TIMEOUT_MS },
-  );
-  if (result.exitCode !== 0) {
-    throw new Error(result.stderr.trim() || `sandbox project layout probe exited ${result.exitCode}`);
-  }
-  try {
-    return parseLayout(result.stdout);
-  } catch (error) {
-    throw new Error(`invalid sandbox project layout: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  return runPromise(resolveSandboxProjectLayoutEffect(handle, workspaceRoot));
 }
 
 export function unitForObjectPath(layout: SandboxProjectLayout, objectPath: string): SandboxProjectUnit | null {
@@ -229,15 +243,24 @@ export function unitForTranslationUnit(layout: SandboxProjectLayout, input: stri
   }) ?? null;
 }
 
-export function contextGenerationCommand(layout: SandboxProjectLayout, sourcePath: string | null, outputPath = "build/ctx.c"): string[] {
+/** The command that writes the checkout's type context, or why this layout cannot make one. */
+export const contextGenerationCommandEffect = (
+  layout: SandboxProjectLayout,
+  sourcePath: string | null,
+  outputPath = "build/ctx.c",
+): Effect.Effect<string[], SandboxProjectLayoutError> => {
   if (layout.contextScript === "tools/m2ctx/m2ctx.py") {
-    return ["python3", layout.contextScript, "--quiet", "--preprocessor"];
+    return Effect.succeed(["python3", layout.contextScript, "--quiet", "--preprocessor"]);
   }
   if (layout.contextScript === "tools/decompctx.py") {
-    if (!sourcePath) throw new Error("tools/decompctx.py requires a source file, but the project layout has none");
+    if (!sourcePath) return Effect.fail(layoutError("tools/decompctx.py requires a source file, but the project layout has none"));
     const includeArgs = layout.includePaths.flatMap((path) => ["-I", path]);
-    if (!includeArgs.length) throw new Error("tools/decompctx.py requires at least one include directory");
-    return ["python3", layout.contextScript, sourcePath, "-o", outputPath, ...includeArgs];
+    if (!includeArgs.length) return Effect.fail(layoutError("tools/decompctx.py requires at least one include directory"));
+    return Effect.succeed(["python3", layout.contextScript, sourcePath, "-o", outputPath, ...includeArgs]);
   }
-  throw new Error("the project has no supported context generation script");
+  return Effect.fail(layoutError("the project has no supported context generation script"));
+};
+
+export function contextGenerationCommand(layout: SandboxProjectLayout, sourcePath: string | null, outputPath = "build/ctx.c"): string[] {
+  return runSync(contextGenerationCommandEffect(layout, sourcePath, outputPath));
 }

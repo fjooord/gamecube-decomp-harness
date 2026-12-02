@@ -4,6 +4,8 @@ import { scaleTimeout } from "../timeout-scale.js";
 import { STACK_FRAME_POLICY_ENV } from "../stack-frame-policy.js";
 import { STEERING_GATE_ENV } from "../steering-gate.js";
 import { ORDERING_MODE_ENV, ORDERING_POLICY_ENV } from "../ordering.js";
+import { Effect } from "effect";
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run";
 
 export const SANDBOX_TOOLPACK_ROOT = "/opt/toolpacks";
 
@@ -54,19 +56,18 @@ export function workspaceToolTimeoutMs(args: string[], scale = 1): number {
   return Math.min(MAX_TIMEOUT_MS, Math.max(scaleTimeout(120_000, scale, MAX_TIMEOUT_MS), (seconds + 180) * 1_000));
 }
 
-// TODO(port:A-FN): toolpackReady: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function toolpackReady(sandboxHandle: SandboxHandle, toolpackId: string): Promise<boolean> {
+const toolpackReady = (sandboxHandle: SandboxHandle, toolpackId: string): Effect.Effect<boolean, Rejected> => Effect.gen(function* () {
   const cached = readyToolpacks.get(sandboxHandle.sandboxId);
   if (cached?.has(toolpackId)) return true;
-  const result = await sandboxHandle.exec(
+  const result = yield* fromPromise(() => sandboxHandle.exec(
     ["test", "-f", `${SANDBOX_TOOLPACK_ROOT}/${toolpackId}/.ready`],
     { timeoutMs: 10_000 },
-  );
+  ));
   if (result.exitCode !== 0) return false;
   if (cached) cached.add(toolpackId);
   else readyToolpacks.set(sandboxHandle.sandboxId, new Set([toolpackId]));
   return true;
-}
+});
 
 /** Image path of the pinned TP/TWW JSystem reference sources (`/opt/refs/jsystem/{tp,tww}`). */
 export const SANDBOX_JSYSTEM_REFS_ROOT = "/opt/refs/jsystem";
@@ -90,10 +91,12 @@ export function sandboxProbe(sandboxHandle: SandboxHandle, command: string[]): P
   return probe;
 }
 
-// TODO(port:A-FN): sandboxDirectoryExists: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Whether `path` is a directory in the sandbox (cached per sandbox handle). */
-export async function sandboxDirectoryExists(sandboxHandle: SandboxHandle, path: string): Promise<boolean> {
-  return (await sandboxProbe(sandboxHandle, ["test", "-d", path])).exitCode === 0;
+export const sandboxDirectoryExistsEffect = (sandboxHandle: SandboxHandle, path: string): Effect.Effect<boolean, Rejected> =>
+  fromPromise(() => sandboxProbe(sandboxHandle, ["test", "-d", path])).pipe(Effect.map((result) => result.exitCode === 0));
+
+export function sandboxDirectoryExists(sandboxHandle: SandboxHandle, path: string): Promise<boolean> {
+  return runPromise(sandboxDirectoryExistsEffect(sandboxHandle, path));
 }
 
 /**
@@ -120,35 +123,43 @@ export function sandboxToolCacheRoot(toolId: string): string {
   return `/tmp/tool-cache/${toolId}`;
 }
 
-// TODO(port:A-FN): realCodeEvidenceSandboxArgs: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * `real_code_evidence.py` arguments for an in-sandbox run, or a
  * prerequisite-missing result. The sandbox repo is the claim's checkout (the
  * `usage` certification list sits at its default path there) and the
  * compiler source is `/opt/mwcc`; `jsystem` reads the image's refs.
  */
-export async function realCodeEvidenceSandboxArgs(
+export const realCodeEvidenceSandboxArgsEffect = (
+  sandboxHandle: SandboxHandle,
+  args: string[],
+): Effect.Effect<{ args: string[] } | { missing: string }, Rejected> => Effect.gen(function* () {
+  if (args[0] !== "jsystem" || args.includes("--refs-root")) return { args };
+  if (!(yield* sandboxDirectoryExistsEffect(sandboxHandle, SANDBOX_JSYSTEM_REFS_ROOT))) return { missing: SANDBOX_JSYSTEM_REFS_ROOT };
+  return { args: [...args, "--refs-root", SANDBOX_JSYSTEM_REFS_ROOT] };
+});
+
+export function realCodeEvidenceSandboxArgs(
   sandboxHandle: SandboxHandle,
   args: string[],
 ): Promise<{ args: string[] } | { missing: string }> {
-  if (args[0] !== "jsystem" || args.includes("--refs-root")) return { args };
-  if (!await sandboxDirectoryExists(sandboxHandle, SANDBOX_JSYSTEM_REFS_ROOT)) return { missing: SANDBOX_JSYSTEM_REFS_ROOT };
-  return { args: [...args, "--refs-root", SANDBOX_JSYSTEM_REFS_ROOT] };
+  return runPromise(realCodeEvidenceSandboxArgsEffect(sandboxHandle, args));
 }
 
-// TODO(port:A-FN): runWorkspaceToolApi: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function runWorkspaceToolApi(params: {
+/** One registered tool's API script run in the worker sandbox. */
+export interface WorkspaceToolApiParams {
   sandboxHandle: SandboxHandle;
   resolved: ResolvedRegisteredTool;
   resolvedTool: Record<string, unknown>;
   scriptName: string;
   args: string[];
-  timeoutScale?: number;
+  timeoutScale?: number | undefined;
   /** Tool-relative directory holding the script; `api` unless a runner is invoked. */
-  scriptDir?: string;
+  scriptDir?: string | undefined;
   /** Extra sandbox env (e.g. the QA standards roots); the base tool env wins on a shared key. */
-  env?: Record<string, string>;
-}): Promise<Record<string, unknown>> {
+  env?: Record<string, string> | undefined;
+}
+
+export const runWorkspaceToolApiEffect = (params: WorkspaceToolApiParams): Effect.Effect<Record<string, unknown>, Rejected> => Effect.gen(function* () {
   const { sandboxHandle, resolved, scriptName, args } = params;
   const toolPath = resolved.registryEntry.path ?? resolved.toolId;
   const sandboxToolpackRoot = `${SANDBOX_TOOLPACK_ROOT}/${resolved.toolpackId}`;
@@ -156,7 +167,7 @@ export async function runWorkspaceToolApi(params: {
   const scriptPath = `${sandboxToolRoot}/${params.scriptDir ?? "api"}/${scriptName}`;
   const resolvedTool = { ...params.resolvedTool, execution_surface: "sandbox_workspace" };
 
-  if (!await toolpackReady(sandboxHandle, resolved.toolpackId)) {
+  if (!(yield* toolpackReady(sandboxHandle, resolved.toolpackId))) {
     return {
       status: "sandbox_toolpack_missing",
       tool_id: resolved.toolId,
@@ -194,11 +205,11 @@ export async function runWorkspaceToolApi(params: {
     MWCC_WIBO: `${resolved.gameRepoRoot}/build/tools/wibo`,
     WINEDEBUG: "-all",
   };
-  const result: SandboxExecResult = await sandboxHandle.exec(command, {
+  const result: SandboxExecResult = yield* fromPromise(() => sandboxHandle.exec(command, {
     cwd: resolved.gameRepoRoot,
     env,
     timeoutMs: workspaceToolTimeoutMs(args, params.timeoutScale),
-  });
+  }));
   return {
     ...commandPayload({
       operation: `tool:${resolved.toolId}:${scriptName}`,
@@ -208,4 +219,8 @@ export async function runWorkspaceToolApi(params: {
     }),
     resolved_tool: resolvedTool,
   };
+});
+
+export function runWorkspaceToolApi(params: WorkspaceToolApiParams): Promise<Record<string, unknown>> {
+  return runPromise(runWorkspaceToolApiEffect(params));
 }

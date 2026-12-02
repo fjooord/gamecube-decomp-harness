@@ -9,7 +9,8 @@ import {
   knowledgePolicyActive,
   knowledgePolicyForGame,
 } from "@server/core/knowledge-v2/stack-policy-filter.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromSync, runPromise } from "@server/core/shared/run"
 
 const sourceContextToolRoles = [
   "worker",
@@ -60,6 +61,14 @@ const SourceSearchDefinition = Schema.Struct({
 })
 type SourceSearchDefinition = typeof SourceSearchDefinition.Type
 
+/** `{ [key]: text }` for a non-blank trimmed text parameter, else `{}` (an absent optional field). */
+function presentText<K extends string>(key: K, value: unknown): Partial<Record<K, string>> {
+  const text = String(value ?? "").trim();
+  const field: Partial<Record<K, string>> = {};
+  if (text) field[key] = text;
+  return field;
+}
+
 /** Graph sources that describe the live code; only history chunks are policy-filtered. */
 const LIVE_CODE_GRAPH_SOURCES = new Set(["code_graph", "ghidra_xrefs", "opseq_similarity"]);
 
@@ -93,7 +102,6 @@ function sourceSearchTool(definition: SourceSearchDefinition): AgentToolRegistra
     allowedRoles: [...sourceContextToolRoles],
     capabilities: ["knowledge_source_search", definition.sourceId],
     create(context) {
-      // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult(definition.id, { status: "miss...`, which may be a Promise
       return {
         name: definition.id,
         label: definition.label,
@@ -102,16 +110,16 @@ function sourceSearchTool(definition: SourceSearchDefinition): AgentToolRegistra
         promptGuidelines: [definition.guidance],
         parameters: searchParameters,
         executionMode: "parallel",
-        async execute(_toolCallId, params) {
+        execute: (_toolCallId, params) => runPromise(Effect.suspend(() => {
           const query = String(params.query ?? "").trim();
-          if (!query) return jsonToolResult(definition.id, { status: "missing_query" });
+          if (!query) return Effect.succeed(jsonToolResult(definition.id, { status: "missing_query" }));
           const limit = boundedLimit(params.limit);
           // Graph chunks carry past PR lessons and worker notes: a stop_at_frame game never sees banned stack tactics.
-          return jsonToolResult(
+          return fromSync(() => jsonToolResult(
             definition.id,
             graphSearchForPolicy(context, graphSearch(context, query, definition.sourceId, limit)),
-          );
-        },
+          ));
+        })),
       };
     },
   };
@@ -124,7 +132,6 @@ export const codeGraphFileCardToolRegistration: AgentToolRegistration = {
   allowedRoles: [...sourceContextToolRoles],
   capabilities: ["code_graph", "file_card", "target_context"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("code_graph_file_card", boundT...`, which may be a Promise
     return {
       name: "code_graph_file_card",
       label: "Code Graph File Card",
@@ -133,7 +140,7 @@ export const codeGraphFileCardToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use code_graph_file_card first when a worker needs target-specific graph context for the claimed source path."],
       parameters: fileCardParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
+      execute: (_toolCallId, params) => runPromise(fromSync(() => {
         const sourcePath = String(params.source_path ?? "").trim();
         // A big file's card (callees, data references, patterns) can exceed the output cap: cut it to valid JSON.
         return jsonToolResult("code_graph_file_card", boundToolPayload(
@@ -141,7 +148,7 @@ export const codeGraphFileCardToolRegistration: AgentToolRegistration = {
           applyKnowledgePolicies(context.game?.gameId, graphFileCard(context, sourcePath)),
           "Lists were cut to fit the output cap; shown/total per list. For one function's callers, callees and data references call graph_related_functions with unit and symbol.",
         ));
-      },
+      })),
     };
   },
 };
@@ -163,7 +170,6 @@ export const knowledgeGraphSearchToolRegistration: AgentToolRegistration = {
   allowedRoles: [...sourceContextToolRoles],
   capabilities: ["knowledge_graph", "all_source_search"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("knowledge_graph_search", { st...`, which may be a Promise
     return {
       name: "knowledge_graph_search",
       label: "Knowledge Graph Search",
@@ -172,14 +178,14 @@ export const knowledgeGraphSearchToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use knowledge_graph_search for cross-source discovery; use a structured graph query for known functions or files."],
       parameters: searchParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
+      execute: (_toolCallId, params) => runPromise(Effect.suspend(() => {
         const query = String(params.query ?? "").trim();
-        if (!query) return jsonToolResult("knowledge_graph_search", { status: "missing_query" });
-        return jsonToolResult(
+        if (!query) return Effect.succeed(jsonToolResult("knowledge_graph_search", { status: "missing_query" }));
+        return fromSync(() => jsonToolResult(
           "knowledge_graph_search",
           graphSearchForPolicy(context, graphSearch(context, query, undefined, boundedLimit(params.limit), { activeSourcesOnly: true })),
-        );
-      },
+        ));
+      })),
     };
   },
 };
@@ -191,7 +197,6 @@ export const graphRelatedFunctionsToolRegistration: AgentToolRegistration = {
   allowedRoles: [...sourceContextToolRoles],
   capabilities: ["knowledge_graph", "opseq_similarity", "call_graph", "function_relationships"],
   create(context): PiToolDefinition {
-    // TODO(port:A-CALLBACK): execute: it returns `jsonToolResult("graph_related_functions", bou...`, which may be a Promise
     return {
       name: "graph_related_functions",
       label: "Graph Related Functions",
@@ -200,19 +205,17 @@ export const graphRelatedFunctionsToolRegistration: AgentToolRegistration = {
       promptGuidelines: ["Use graph_related_functions when instruction-shape analogs or cross-references matter; pass source_path for all functions in a file."],
       parameters: relatedFunctionsParameters,
       executionMode: "parallel",
-      async execute(_toolCallId, params) {
-        return jsonToolResult("graph_related_functions", boundToolPayload(
-          "graph_related_functions",
-          graphRelatedFunctions(context, {
-            sourcePath: String(params.source_path ?? "").trim() || undefined,
-            unit: String(params.unit ?? "").trim() || undefined,
-            symbol: String(params.symbol ?? "").trim() || undefined,
-            entityId: String(params.entity_id ?? "").trim() || undefined,
-            limit: boundedLimit(params.limit),
-          }),
-          "Lists were cut to fit the output cap; shown/total per list. Narrow with unit and symbol or entity_id, or lower limit.",
-        ));
-      },
+      execute: (_toolCallId, params) => runPromise(fromSync(() => jsonToolResult("graph_related_functions", boundToolPayload(
+        "graph_related_functions",
+        graphRelatedFunctions(context, {
+          ...presentText("sourcePath", params.source_path),
+          ...presentText("unit", params.unit),
+          ...presentText("symbol", params.symbol),
+          ...presentText("entityId", params.entity_id),
+          limit: boundedLimit(params.limit),
+        }),
+        "Lists were cut to fit the output cap; shown/total per list. Narrow with unit and symbol or entity_id, or lower limit.",
+      )))),
     };
   },
 };

@@ -31,7 +31,7 @@ export function gameSteeringGate(
     const orchestratorRoot = gameDir && basename(dirname(gameDir)) === "games" ? dirname(dirname(gameDir)) : undefined;
     const gameId = game.gameId ?? (gameDir ? basename(gameDir) : undefined);
     if (gameId && (orchestratorRoot || !descriptorPath)) {
-      return resolveGame({ gameId, orchestratorRoot }).matching.steeringGate;
+      return resolveGame({ gameId, orchestratorRoot }).matching.steeringGate ?? "off";
     }
   } catch {
     // Fall through to the descriptor's own field.

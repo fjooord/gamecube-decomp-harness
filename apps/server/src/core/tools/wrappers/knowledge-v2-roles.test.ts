@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RuntimeAgentRole } from "@server/core/shared/types";
+import { invariant } from "@server/core/shared/invariant";
 import { defaultLibrarianToolProfile } from "../profiles/defaults.js";
 
 const { agentToolRegistry, toolAllowedForRole } = await import("../runtime/registry.js");
@@ -39,6 +40,7 @@ describe("knowledge-v2 tool allowed roles", () => {
     for (const id of knowledgeV2ToolIds) {
       const registration = agentToolRegistry[id];
       expect(registration).toBeDefined();
+      invariant(registration, `${id} is registered`);
       expect(registration.allowedRoles).toEqual(expectedRoles[id]);
       expect(toolAllowedForRole(registration, "librarian")).toBe(true);
       expect(toolAllowedForRole(registration, "worker")).toBe(
