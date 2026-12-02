@@ -29,6 +29,16 @@
     "apps/server/src/core/harness-runtime/phases/running",
     "apps/server/src/core/harness-runtime/dispatch-guard.ts",
     "apps/server/src/core/harness-runtime/dispatch-guard.test.ts",
-    "apps/server/src/core/knowledge-v2"
+    "apps/server/src/core/knowledge-v2",
+    "apps/server/src/core/harness-runtime/phases/pr",
+    "apps/server/src/core/harness-runtime/phases/sync",
+    "apps/server/src/application",
+    "apps/server/src/api",
+    "apps/server/src/server.ts",
+    "apps/server/src/job-runner.ts",
+    "apps/server/src/probe-livesandbox-tmp.ts",
+    "apps/server/scripts",
+    "apps/server/tests",
+    "apps/server/poc-*.ts"
   ]
 }
