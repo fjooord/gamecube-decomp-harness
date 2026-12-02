@@ -8,8 +8,8 @@ export const WorkflowTab = Schema.Literals(["run", "sync", "pr"])
 export type WorkflowTab = typeof WorkflowTab.Type
 export const HarnessSubPage = Schema.Union([WorkflowTab, Schema.Literal("summary"), Schema.Literal("review"), Schema.Literal("artifacts")])
 export type HarnessSubPage = typeof HarnessSubPage.Type
-export const HarnessDetailKind = Schema.Literals(["attempt", "epoch", "stage"])
-export type HarnessDetailKind = typeof HarnessDetailKind.Type
+const HarnessDetailKind = Schema.Literals(["attempt", "epoch", "stage"])
+type HarnessDetailKind = typeof HarnessDetailKind.Type
 export const HarnessDetail = Schema.Struct({
   kind: Schema.mutableKey(HarnessDetailKind),
   id: Schema.mutableKey(Schema.String)
@@ -29,11 +29,11 @@ export const WORKSPACE_SECTIONS: ReadonlyArray<{ id: WorkspaceSection; label: st
   { id: "style", label: "Style", description: "Global appearance controls." },
 ];
 export const STANDARDS_VIEWS: ReadonlyArray<{ id: StandardsView; label: string }> = [{ id: "edit", label: "Editor" }, { id: "rendered", label: "Rendered" }];
-export const WORKFLOW_TABS: ReadonlyArray<{ id: WorkflowTab; label: string }> = [{ id: "run", label: "Run" }, { id: "sync", label: "Sync" }, { id: "pr", label: "PR" }];
+const WORKFLOW_TABS: ReadonlyArray<{ id: WorkflowTab; label: string }> = [{ id: "run", label: "Run" }, { id: "sync", label: "Sync" }, { id: "pr", label: "PR" }];
 export function workflowTabForSubPage(sub: HarnessSubPage | null | undefined): WorkflowTab | null {
   return sub === "run" || sub === "sync" || sub === "pr" ? sub : sub === "review" ? "pr" : null;
 }
-export function isStandardsView(value: string | null): value is StandardsView { return value === "edit" || value === "rendered"; }
+function isStandardsView(value: string | null): value is StandardsView { return value === "edit" || value === "rendered"; }
 export function routeFromUrl(): AppRoute {
   try {
     const url = new URL(window.location.href);

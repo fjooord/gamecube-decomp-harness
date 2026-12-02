@@ -13,7 +13,7 @@ const HarnessValue = Schema.declare(
   { identifier: "HarnessStateReadModel" },
 );
 
-export const GameCardProps = Schema.Struct({ game: GameSummary });
+const GameCardProps = Schema.Struct({ game: GameSummary });
 
 const GameCardModel = Schema.Struct({
   /** The harness read model of the last fetch, or null when it failed. */
@@ -21,7 +21,7 @@ const GameCardModel = Schema.Struct({
   status: Schema.String,
 });
 
-const GameCardMessage = UiSchema.TaggedEnum({
+export const GameCardMessage = UiSchema.TaggedEnum({
   SucceededFetchHarness: { harness: HarnessValue },
   FailedFetchHarness: { reason: Schema.String },
   Ticked: {},
@@ -52,7 +52,7 @@ const GameCardDef = Html.component({
   events: GameCardEvents,
 });
 
-const row = <M>(h: Html.H<M>, label: string, value: string, options: { readonly title?: string | undefined; readonly tone?: string } = {}) =>
+const InfoRow = <M>(h: Html.H<M>, label: string, value: string, options: { readonly title?: string | undefined; readonly tone?: string } = {}) =>
   h.div.key(label).class("grid grid-cols-[88px_minmax(0,1fr)] gap-2").children(
     h.dt.class("text-[10px] font-bold uppercase tracking-[0.1em] text-dim").children(label),
     h.dd.class(`m-0 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs ${options.tone ?? "text-soft"}`).attr("title", options.title).children(value),
@@ -86,10 +86,10 @@ export const GameCardNoDeps = GameCardDef.make({
           h.span.class("shrink-0 text-[11px] uppercase text-dim").children(status),
         ),
         h.dl.class("m-0 mt-3 grid gap-1.5").children(
-          row(h, "Harness", harness?.identity.harness_id ?? status),
-          row(h, "Head", harness?.source.head?.slice(0, 8) ?? "-", { title: harness?.source.head ?? undefined }),
-          row(h, "Gate", gate),
-          row(h, "Process", game.processName, { tone: "text-dim" }),
+          InfoRow(h, "Harness", harness?.identity.harness_id ?? status),
+          InfoRow(h, "Head", harness?.source.head?.slice(0, 8) ?? "-", { title: harness?.source.head ?? undefined }),
+          InfoRow(h, "Gate", gate),
+          InfoRow(h, "Process", game.processName, { tone: "text-dim" }),
         ),
         h.div.class("mt-4").children(
           Button(h, { className: "w-full", icon: ChevronRight(h, { size: 13 }), onClick: GameCardMessage.ClickedOpen(), tone: "primary", type: "button", children: "Open Game" }),

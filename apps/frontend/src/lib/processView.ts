@@ -35,6 +35,6 @@ export function processView(dashboard: Dashboard | null, selectedName = ""): Pro
   return { detached, display, pillState, proc, running, saved };
 }
 
-export function processPillState(dashboard: Dashboard | null): string {
+function processPillState(dashboard: Dashboard | null): string {
   return processView(dashboard).pillState;
 }

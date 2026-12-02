@@ -1,0 +1,41 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "workspaces": {
+    ".": {
+      "entry": [
+        "apps/server/src/server.ts",
+        "apps/server/src/job-runner.ts",
+        "apps/server/scripts/**/*.ts",
+        "apps/server/tests/**/*.ts",
+        "apps/server/poc-*.ts",
+        "apps/server/src/**/*.test.ts",
+        "toolpacks/**/*.ts",
+        "objectives/**/*.ts",
+        "runbooks/**/*.ts",
+        "analysis/scripts/**/*.ts"
+      ],
+      "project": [
+        "apps/server/**/*.ts",
+        "toolpacks/**/*.ts",
+        "objectives/**/*.ts",
+        "runbooks/**/*.ts",
+        "analysis/scripts/**/*.ts"
+      ]
+    },
+    "apps/frontend": {
+      "entry": [
+        "src/main.ts",
+        "src/**/*.test.ts",
+        "vite.config.ts",
+        "vitest.config.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ],
+      "ignoreDependencies": [
+        "@effect/ui",
+        "tailwindcss"
+      ]
+    }
+  }
+}

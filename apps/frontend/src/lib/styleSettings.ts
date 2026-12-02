@@ -6,15 +6,15 @@ export type GrainBlendMode = typeof GrainBlendMode.Type
 export const SofteningChannel = Schema.Literals(["background", "font", "borders", "icons"])
 export type SofteningChannel = typeof SofteningChannel.Type
 
-export const SofteningSettings = Schema.Struct({
+const SofteningSettings = Schema.Struct({
   background: Schema.mutableKey(Schema.Number),
   font: Schema.mutableKey(Schema.Number),
   borders: Schema.mutableKey(Schema.Number),
   icons: Schema.mutableKey(Schema.Number)
 })
-export type SofteningSettings = typeof SofteningSettings.Type
+type SofteningSettings = typeof SofteningSettings.Type
 
-export const SvgNormalSettings = Schema.Struct({
+const SvgNormalSettings = Schema.Struct({
   enabled: Schema.mutableKey(Schema.Boolean),
   opacity: Schema.mutableKey(Schema.Number),
   frequency: Schema.mutableKey(Schema.Number),
@@ -22,9 +22,9 @@ export const SvgNormalSettings = Schema.Struct({
   azimuth: Schema.mutableKey(Schema.Number),
   elevation: Schema.mutableKey(Schema.Number)
 })
-export type SvgNormalSettings = typeof SvgNormalSettings.Type
+type SvgNormalSettings = typeof SvgNormalSettings.Type
 
-export const CssBevelSettings = Schema.Struct({
+const CssBevelSettings = Schema.Struct({
   enabled: Schema.mutableKey(Schema.Boolean),
   strength: Schema.mutableKey(Schema.Number),
   depth: Schema.mutableKey(Schema.Number),
@@ -32,7 +32,7 @@ export const CssBevelSettings = Schema.Struct({
   shadow: Schema.mutableKey(Schema.Number),
   text: Schema.mutableKey(Schema.Number)
 })
-export type CssBevelSettings = typeof CssBevelSettings.Type
+type CssBevelSettings = typeof CssBevelSettings.Type
 
 export const GrainSettings = Schema.Struct({
   enabled: Schema.mutableKey(Schema.Boolean),
@@ -53,14 +53,14 @@ export type GrainSettingsPatch = Omit<Partial<GrainSettings>, "softening" | "svg
   cssBevel?: Partial<CssBevelSettings>;
 };
 
-export const DEFAULT_SOFTENING_SETTINGS: SofteningSettings = {
+const DEFAULT_SOFTENING_SETTINGS: SofteningSettings = {
   background: 1,
   font: 0.8,
   borders: 0.8,
   icons: 0.8,
 };
 
-export const DEFAULT_SVG_NORMAL_SETTINGS: SvgNormalSettings = {
+const DEFAULT_SVG_NORMAL_SETTINGS: SvgNormalSettings = {
   enabled: false,
   opacity: 0.08,
   frequency: 0.72,
@@ -69,7 +69,7 @@ export const DEFAULT_SVG_NORMAL_SETTINGS: SvgNormalSettings = {
   elevation: 44,
 };
 
-export const DEFAULT_CSS_BEVEL_SETTINGS: CssBevelSettings = {
+const DEFAULT_CSS_BEVEL_SETTINGS: CssBevelSettings = {
   enabled: false,
   strength: 0.45,
   depth: 1.2,

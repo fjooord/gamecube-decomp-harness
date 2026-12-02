@@ -2,8 +2,8 @@ import { asObject, num, text, type JsonObject } from "./format";
 import { Schema } from "effect"
 
 /** Server `verification` value for a steering-gated function whose code is "100% but unverified". */
-export const UNVERIFIED_MATCH_STATE = "unverified_match";
-export const UNVERIFIED_MATCH_LABEL = "100% but unverified";
+const UNVERIFIED_MATCH_STATE = "unverified_match";
+const UNVERIFIED_MATCH_LABEL = "100% but unverified";
 
 export const UnverifiedMatchView = Schema.Struct({
   label: Schema.mutableKey(Schema.String),

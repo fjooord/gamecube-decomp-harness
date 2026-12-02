@@ -87,8 +87,9 @@ export function familyLabel(family?: string): string {
   return FAMILY_LABELS[family] ?? labelize(family);
 }
 
-export function createStandardDraft(): StandardRecord {
-  const slug = `new-standard-${Date.now().toString(36)}`;
+/** A new standard record; `now` (ms) makes its id unique. */
+export function createStandardDraft(now: number): StandardRecord {
+  const slug = `new-standard-${now.toString(36)}`;
   return {
     id: `global_standard:${slug}`,
     title: "",
@@ -138,12 +139,6 @@ export function standardSaveEdit(draft: StandardRecord): Record<string, unknown>
   };
 }
 
-export function filterStandards(records: StandardRecord[], query: string): StandardRecord[] {
-  const normalizedQuery = query.trim().toLowerCase();
-  if (!normalizedQuery) return records;
-  return records.filter((record) => standardSearchText(record).includes(normalizedQuery));
-}
-
 export function groupStandardsByFamily(records: StandardRecord[]): StandardsFamilyGroup[] {
   const seen = new Set<string>();
   const orderedFamilies: string[] = [];
@@ -161,10 +156,4 @@ export function groupStandardsByFamily(records: StandardRecord[]): StandardsFami
   return orderedFamilies
     .map((family) => ({ family, items: records.filter((record) => (record.family ?? "unassigned") === family) }))
     .filter((group) => group.items.length > 0);
-}
-
-function standardSearchText(record: StandardRecord): string {
-  return `${record.id} ${record.title} ${record.summary.join(" ")} ${record.family ?? ""} ${record.disposition ?? ""} ${record.severity ?? ""} ${
-    record.qaEnforcement ?? ""
-  } ${(record.qaRuleIds ?? []).join(" ")}`.toLowerCase();
 }

@@ -11,14 +11,14 @@ export const DETAILS_WORKFLOW_SUBTABS: ReadonlyArray<{ id: SubTab; label: string
   { id: "actions", label: "Actions" },
 ];
 
-export function syncNeedsDecision(harnessState: HarnessStateViewModel | null | undefined): boolean {
+function syncNeedsDecision(harnessState: HarnessStateViewModel | null | undefined): boolean {
   const sync = harnessState?.sync;
   return sync?.status === "blocked"
     || (sync?.staging?.conflicts_awaiting_operator ?? 0) > 0
     || (!sync && Boolean(harnessState?.repo_sync?.needs_sync));
 }
 
-export function runNeedsDecision(harnessState: HarnessStateViewModel | null | undefined): boolean {
+function runNeedsDecision(harnessState: HarnessStateViewModel | null | undefined): boolean {
   const runStatus: string | undefined = harnessState?.run?.status;
   if (runStatus === "failed" || runStatus === "blocked") return true;
 

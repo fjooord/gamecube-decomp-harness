@@ -1,5 +1,5 @@
-export const DETAILS_RAIL_MIN_WIDTH = 400;
-export const DETAILS_RAIL_MAX_WIDTH = 860;
+const DETAILS_RAIL_MIN_WIDTH = 400;
+const DETAILS_RAIL_MAX_WIDTH = 860;
 const DETAILS_RAIL_DEFAULT_WIDTH = 600;
 
 export function loadDetailsCollapsed(): boolean {
@@ -12,7 +12,7 @@ export function loadDetailsCollapsed(): boolean {
   }
 }
 
-export function saveDetailsCollapsed(collapsed: boolean) {
+function saveDetailsCollapsed(collapsed: boolean) {
   try {
     localStorage.setItem("detailsCollapsed", collapsed ? "1" : "0");
   } catch {
@@ -29,7 +29,7 @@ export function loadSidebarCollapsed(): boolean {
   }
 }
 
-export function saveSidebarCollapsed(collapsed: boolean) {
+function saveSidebarCollapsed(collapsed: boolean) {
   try {
     localStorage.setItem("sidebarCollapsed", collapsed ? "1" : "0");
   } catch {
@@ -52,7 +52,7 @@ export function loadDetailsWidth(): number {
   }
 }
 
-export function saveDetailsWidth(width: number) {
+function saveDetailsWidth(width: number) {
   try {
     localStorage.setItem("detailsWidth", String(width));
   } catch {

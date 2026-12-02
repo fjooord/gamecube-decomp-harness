@@ -57,13 +57,13 @@ export const FormState = Schema.Struct({
 })
 export type FormState = typeof FormState.Type
 
-export const ScoreTierRowState = Schema.Literals(["in_branch", "in_upstream"])
-export type ScoreTierRowState = typeof ScoreTierRowState.Type
-export const ScoreTierComparisonStatus = Schema.Literals(["vs_upstream", "baseline_unavailable"])
-export type ScoreTierComparisonStatus = typeof ScoreTierComparisonStatus.Type
+const ScoreTierRowState = Schema.Literals(["in_branch", "in_upstream"])
+type ScoreTierRowState = typeof ScoreTierRowState.Type
+const ScoreTierComparisonStatus = Schema.Literals(["vs_upstream", "baseline_unavailable"])
+type ScoreTierComparisonStatus = typeof ScoreTierComparisonStatus.Type
 
 // ScoreTierWin stays a TypeScript type: it extends JsonObject, which is not a struct.
-export interface ScoreTierWin extends JsonObject {
+interface ScoreTierWin extends JsonObject {
   kind?: "function" | "section";
   symbol: string;
   unit: string;
@@ -75,7 +75,7 @@ export interface ScoreTierWin extends JsonObject {
   bytesDelta?: number | null;
 }
 
-export const ScoreTierTimelinePoint = Schema.Struct({
+const ScoreTierTimelinePoint = Schema.Struct({
   savePointId: Schema.mutableKey(Schema.String),
   commitSha: Schema.mutableKey(Schema.String),
   score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -84,10 +84,10 @@ export const ScoreTierTimelinePoint = Schema.Struct({
   createdAt: Schema.mutableKey(Schema.String),
   measures: Schema.mutableKey(Schema.optionalKey(JsonObject))
 })
-export type ScoreTierTimelinePoint = typeof ScoreTierTimelinePoint.Type
+type ScoreTierTimelinePoint = typeof ScoreTierTimelinePoint.Type
 
 // DashboardScoreTiers stays a TypeScript type: it uses ScoreTierWin, which stays a TypeScript type.
-export interface DashboardScoreTiers {
+interface DashboardScoreTiers {
   baseline: {
     score: number | null;
     anchorRevision: string | null;
@@ -112,7 +112,7 @@ export interface DashboardScoreTiers {
 }
 
 // RunConfigurationSnapshot stays a TypeScript type: it extends JsonObject, which is not a struct.
-export interface RunConfigurationSnapshot extends JsonObject {
+interface RunConfigurationSnapshot extends JsonObject {
   desired_workers?: number;
   sandbox_profile?: string;
   model?: string;
@@ -131,7 +131,7 @@ export interface DashboardRun extends JsonObject {
 }
 
 // DashboardStatus stays a TypeScript type: it extends JsonObject, which is not a struct.
-export interface DashboardStatus extends JsonObject {
+interface DashboardStatus extends JsonObject {
   run?: DashboardRun | null;
 }
 
@@ -179,13 +179,13 @@ export const BoundaryView = Schema.Struct({
 })
 export type BoundaryView = typeof BoundaryView.Type
 
-export const DashboardBoundary = Schema.Struct({
+const DashboardBoundary = Schema.Struct({
   current: Schema.mutableKey(Schema.NullOr(BoundaryView)),
   recent: Schema.mutableKey(Schema.mutable(Schema.Array(BoundaryView)))
 })
-export type DashboardBoundary = typeof DashboardBoundary.Type
+type DashboardBoundary = typeof DashboardBoundary.Type
 
-export const DashboardReadiness = Schema.Struct({
+const DashboardReadiness = Schema.Struct({
   mode: Schema.mutableKey(Schema.Union([Schema.Literal("shadow"), Schema.Literal("enforce"), Schema.String])),
   rev: Schema.mutableKey(Schema.NullOr(Schema.String)),
   unavailable: Schema.mutableKey(Schema.NullOr(Schema.String)),
@@ -193,14 +193,14 @@ export const DashboardReadiness = Schema.Struct({
   parked: Schema.mutableKey(Schema.Boolean),
   generatedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type DashboardReadiness = typeof DashboardReadiness.Type
+type DashboardReadiness = typeof DashboardReadiness.Type
 
-export const ReadinessClassRef = Schema.Struct({
+const ReadinessClassRef = Schema.Struct({
   class: Schema.mutableKey(Schema.String),
   owner_unit: Schema.mutableKey(Schema.NullOr(Schema.String)),
   kind: Schema.mutableKey(Schema.String)
 })
-export type ReadinessClassRef = typeof ReadinessClassRef.Type
+type ReadinessClassRef = typeof ReadinessClassRef.Type
 
 /** A work-table row for a target held back or reordered by class readiness. */
 /**
@@ -208,7 +208,7 @@ export type ReadinessClassRef = typeof ReadinessClassRef.Type
  * steering gate could not verify it ("100% but unverified"). Claimable, never done.
  * Absent on verified rows and on games without an active steering gate.
  */
-export const UnverifiedMatchFields = Schema.Struct({
+const UnverifiedMatchFields = Schema.Struct({
   verification: Schema.mutableKey(Schema.optionalKey(Schema.Literal("unverified_match"))),
   verification_label: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   verification_match: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ base: Schema.mutableKey(Schema.NullOr(Schema.Number)), candidate: Schema.mutableKey(Schema.NullOr(Schema.Number)), real_only: Schema.mutableKey(Schema.NullOr(Schema.Number)) }))),
@@ -216,7 +216,7 @@ export const UnverifiedMatchFields = Schema.Struct({
   verification_reasons: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
   verification_recorded_at: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type UnverifiedMatchFields = typeof UnverifiedMatchFields.Type
+type UnverifiedMatchFields = typeof UnverifiedMatchFields.Type
 
 export const ReadinessTargetRow = Schema.Struct({
   ...UnverifiedMatchFields.fields,
@@ -280,7 +280,7 @@ export interface Dashboard {
 }
 
 /** Durable knowledge-job progress nested at `Dashboard.harnessState.sync.knowledge_jobs`. */
-export const DashboardSyncKnowledgeJobsSummary = Schema.Struct({
+const DashboardSyncKnowledgeJobsSummary = Schema.Struct({
   jobs_total: Schema.mutableKey(Schema.Number),
   jobs_succeeded: Schema.mutableKey(Schema.Number),
   jobs_failed: Schema.mutableKey(Schema.Number),
@@ -288,41 +288,41 @@ export const DashboardSyncKnowledgeJobsSummary = Schema.Struct({
   prs: Schema.mutableKey(Schema.suspend(() => DashboardSyncKnowledgeJobGroupSummary)),
   discord: Schema.mutableKey(Schema.suspend(() => DashboardSyncKnowledgeJobGroupSummary))
 })
-export type DashboardSyncKnowledgeJobsSummary = typeof DashboardSyncKnowledgeJobsSummary.Type
+type DashboardSyncKnowledgeJobsSummary = typeof DashboardSyncKnowledgeJobsSummary.Type
 
-export const DashboardSyncKnowledgeJobGroupSummary = Schema.Struct({
+const DashboardSyncKnowledgeJobGroupSummary = Schema.Struct({
   jobs_total: Schema.mutableKey(Schema.Number),
   jobs_succeeded: Schema.mutableKey(Schema.Number),
   jobs_failed: Schema.mutableKey(Schema.Number),
   jobs_processing: Schema.mutableKey(Schema.Number)
 })
-export type DashboardSyncKnowledgeJobGroupSummary = typeof DashboardSyncKnowledgeJobGroupSummary.Type
+type DashboardSyncKnowledgeJobGroupSummary = typeof DashboardSyncKnowledgeJobGroupSummary.Type
 
-export const DashboardSyncDiscordSummary = Schema.Struct({
+const DashboardSyncDiscordSummary = Schema.Struct({
   refresh: Schema.mutableKey(Schema.NullOr(Schema.Struct({ status: Schema.mutableKey(Schema.Literals(["running", "ok", "failed"])), detail: Schema.mutableKey(Schema.NullOr(Schema.String)), at: Schema.mutableKey(Schema.NullOr(Schema.String)), messages_pulled: Schema.mutableKey(Schema.NullOr(Schema.Number)) })))
 })
-export type DashboardSyncDiscordSummary = typeof DashboardSyncDiscordSummary.Type
+type DashboardSyncDiscordSummary = typeof DashboardSyncDiscordSummary.Type
 
-export const GameEventActor = Schema.Literals(["operator", "runner", "agent", "guardian", "external_observer"])
-export type GameEventActor = typeof GameEventActor.Type
+const GameEventActor = Schema.Literals(["operator", "runner", "agent", "guardian", "external_observer"])
+type GameEventActor = typeof GameEventActor.Type
 
-export const GameEventSubjectKind = Schema.Literals(["game", "run", "sync_workflow", "sync_push", "knowledge_job", "game_knowledge"])
-export type GameEventSubjectKind = typeof GameEventSubjectKind.Type
+const GameEventSubjectKind = Schema.Literals(["game", "run", "sync_workflow", "sync_push", "knowledge_job", "game_knowledge"])
+type GameEventSubjectKind = typeof GameEventSubjectKind.Type
 
-export const GameEventJsonPrimitive = Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number, Schema.String]))
-export type GameEventJsonPrimitive = typeof GameEventJsonPrimitive.Type
+const GameEventJsonPrimitive = Schema.NullOr(Schema.Union([Schema.Boolean, Schema.Number, Schema.String]))
+type GameEventJsonPrimitive = typeof GameEventJsonPrimitive.Type
 // GameEventJsonValue stays a TypeScript type: it refers to itself, and a recursive Schema needs Schema.suspend.
-export type GameEventJsonValue =
+type GameEventJsonValue =
   | GameEventJsonPrimitive
   | GameEventJsonObject
   | GameEventJsonValue[];
 // GameEventJsonObject stays a TypeScript type: it uses GameEventJsonValue, which stays a TypeScript type.
-export interface GameEventJsonObject {
+interface GameEventJsonObject {
   [key: string]: GameEventJsonValue;
 }
 
 // GameEventDto stays a TypeScript type: it uses GameEventJsonObject, which stays a TypeScript type.
-export interface GameEventDto {
+interface GameEventDto {
   event_id: string;
   sequence: number;
   event_type: string;
@@ -347,7 +347,7 @@ export interface GameEventQueryPage {
   next_after_sequence: number | null;
 }
 
-export const GameEventCauseEvent = Schema.Struct({
+const GameEventCauseEvent = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literal("event")),
   event_id: Schema.mutableKey(Schema.String),
   sequence: Schema.mutableKey(Schema.Number),
@@ -356,36 +356,36 @@ export const GameEventCauseEvent = Schema.Struct({
   subject_kind: Schema.mutableKey(GameEventSubjectKind),
   subject_id: Schema.mutableKey(Schema.String)
 })
-export type GameEventCauseEvent = typeof GameEventCauseEvent.Type
+type GameEventCauseEvent = typeof GameEventCauseEvent.Type
 
-export const GameEventCauseCommand = Schema.Struct({
+const GameEventCauseCommand = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literal("command")),
   command_id: Schema.mutableKey(Schema.String)
 })
-export type GameEventCauseCommand = typeof GameEventCauseCommand.Type
+type GameEventCauseCommand = typeof GameEventCauseCommand.Type
 
-export const GameEventCause = Schema.Union([GameEventCauseEvent, GameEventCauseCommand])
-export type GameEventCause = typeof GameEventCause.Type
+const GameEventCause = Schema.Union([GameEventCauseEvent, GameEventCauseCommand])
+type GameEventCause = typeof GameEventCause.Type
 
 // ReconstructedGameEvent stays a TypeScript type: it uses GameEventDto, which stays a TypeScript type.
-export interface ReconstructedGameEvent extends GameEventDto {
+interface ReconstructedGameEvent extends GameEventDto {
   caused_by: GameEventCause;
 }
 
-export const KernelTraceDeepLinkDto = Schema.Struct({
+const KernelTraceDeepLinkDto = Schema.Struct({
   app_session_id: Schema.mutableKey(Schema.String),
   container_id: Schema.mutableKey(Schema.String),
   kernel_event_id: Schema.mutableKey(Schema.String),
   href: Schema.mutableKey(Schema.String)
 })
-export type KernelTraceDeepLinkDto = typeof KernelTraceDeepLinkDto.Type
+type KernelTraceDeepLinkDto = typeof KernelTraceDeepLinkDto.Type
 
 /** A server-projected event-to-kernel-trace join. The trace target comes only from href. */
-export const GameEventKernelTraceProjection = Schema.Struct({
+const GameEventKernelTraceProjection = Schema.Struct({
   ...KernelTraceDeepLinkDto.fields,
   event_id: Schema.mutableKey(Schema.String)
 })
-export type GameEventKernelTraceProjection = typeof GameEventKernelTraceProjection.Type
+type GameEventKernelTraceProjection = typeof GameEventKernelTraceProjection.Type
 
 // GameEventReconstructionPage stays a TypeScript type: it uses ReconstructedGameEvent, which stays a TypeScript type.
 export interface GameEventReconstructionPage {
@@ -421,18 +421,18 @@ export interface WorkerStateTrace extends JsonObject {
   workerStateId: string;
 }
 
-export const PromptPreviewAgentId = Schema.Literals(["worker", "pr-reviewer", "pr-splitter", "librarian", "reconcile", "qa-repair"])
-export type PromptPreviewAgentId = typeof PromptPreviewAgentId.Type
-export const PromptPreviewSource = Schema.Literals(["latest", "sample"])
-export type PromptPreviewSource = typeof PromptPreviewSource.Type
+const PromptPreviewAgentId = Schema.Literals(["worker", "pr-reviewer", "pr-splitter", "librarian", "reconcile", "qa-repair"])
+type PromptPreviewAgentId = typeof PromptPreviewAgentId.Type
+const PromptPreviewSource = Schema.Literals(["latest", "sample"])
+type PromptPreviewSource = typeof PromptPreviewSource.Type
 
-export const PromptPreviewStats = Schema.Struct({
+const PromptPreviewStats = Schema.Struct({
   tokens: Schema.mutableKey(Schema.Number),
   unresolvedPlaceholders: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
 })
-export type PromptPreviewStats = typeof PromptPreviewStats.Type
+type PromptPreviewStats = typeof PromptPreviewStats.Type
 
-export const PromptPreview = Schema.Struct({
+const PromptPreview = Schema.Struct({
   agent: Schema.mutableKey(PromptPreviewAgentId),
   requestedSource: Schema.mutableKey(PromptPreviewSource),
   contextSource: Schema.mutableKey(PromptPreviewSource),
@@ -450,7 +450,7 @@ export const PromptPreview = Schema.Struct({
   context: Schema.mutableKey(JsonObject),
   warnings: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
 })
-export type PromptPreview = typeof PromptPreview.Type
+type PromptPreview = typeof PromptPreview.Type
 
 /** A durable decomp standard record loaded from the decomp_standards source. */
 export const StandardRecord = Schema.Struct({
@@ -491,14 +491,14 @@ export const StandardExampleRecord = Schema.Struct({
 export type StandardExampleRecord = typeof StandardExampleRecord.Type
 
 /** Source/tool inventory surfaced by the Knowledge Base. */
-export const KnowledgeInventory = Schema.Struct({
+const KnowledgeInventory = Schema.Struct({
   globalSources: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   gameSources: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   roots: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ gameKnowledgeRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)), sourcesRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)), resourceGraphRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)), graphDbPath: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))),
   validation: Schema.mutableKey(JsonObject),
   pr: Schema.mutableKey(JsonObject)
 })
-export type KnowledgeInventory = typeof KnowledgeInventory.Type
+type KnowledgeInventory = typeof KnowledgeInventory.Type
 
 /** Payload returned by GET /api/standards for the Knowledge Base surface. */
 export const StandardsPayload = Schema.Struct({
@@ -519,8 +519,8 @@ export const StandardsPayload = Schema.Struct({
 export type StandardsPayload = typeof StandardsPayload.Type
 
 /** `approving`: an approval is being published (a stuck one can be decided again after the server's stale window). */
-export const EvidenceReviewStatus = Schema.Literals(["open", "approving", "approved", "rejected"])
-export type EvidenceReviewStatus = typeof EvidenceReviewStatus.Type
+const EvidenceReviewStatus = Schema.Literals(["open", "approving", "approved", "rejected"])
+type EvidenceReviewStatus = typeof EvidenceReviewStatus.Type
 export const EvidenceReviewStatusFilter = Schema.Union([EvidenceReviewStatus, Schema.Literal("all")])
 export type EvidenceReviewStatusFilter = typeof EvidenceReviewStatusFilter.Type
 export const EvidenceReviewDecision = Schema.Literals(["approved", "rejected"])

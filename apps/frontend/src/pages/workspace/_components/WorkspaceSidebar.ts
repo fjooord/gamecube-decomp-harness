@@ -5,7 +5,7 @@ import { Activity, Bot, ChevronLeft, ChevronRight, ClipboardCheck, Database, Hom
 import { WORKSPACE_SECTIONS, type WorkspaceSection } from "@/routing";
 import type { WorkspaceRoute } from "@/pages/workspace/_lib/page";
 
-const sectionIcon = <M>(h: Html.H<M>, id: WorkspaceSection) => {
+const SectionIcon = <M>(h: Html.H<M>, id: WorkspaceSection) => {
   const options = { size: 18 };
   switch (id) {
     case "overview": return Home(h, options);
@@ -34,9 +34,8 @@ export interface WorkspaceSidebarOptions<M> {
   readonly onDashboard: M;
 }
 
-const iconButton = <M>(h: Html.H<M>, options: WorkspaceSidebarOptions<M>, item: (typeof WORKSPACE_SECTIONS)[number]) =>
+const IconButton = <M>(h: Html.H<M>, options: WorkspaceSidebarOptions<M>, item: (typeof WORKSPACE_SECTIONS)[number]) =>
   h.button
-    .key(item.id)
     .attr("aria-current", options.route.section === item.id ? "page" : undefined)
     .class(`inline-flex h-8 w-8 shrink-0 items-center justify-center border ${
       options.route.section === item.id ? "border-up/60 bg-up/[0.03] text-up" : "border-line bg-card text-soft hover:border-line2 hover:bg-raised"
@@ -44,7 +43,7 @@ const iconButton = <M>(h: Html.H<M>, options: WorkspaceSidebarOptions<M>, item: 
     .on("click", options.onSection(item.id))
     .attr("title", item.label)
     .attr("type", "button")
-    .children(sectionIcon(h, item.id), h.span.class("sr-only").children(item.label));
+    .children(SectionIcon(h, item.id), h.span.class("sr-only").children(item.label));
 
 export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptions<M>) => {
   if (options.collapsed) {
@@ -67,11 +66,11 @@ export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptio
           .children(
             GROUPS.flatMap((group, index) => [
               ...(index === 0 ? [] : [separator(`separator-${index}`)]),
-              ...group.map((item) => iconButton(h, options, item)),
+              ...group.map((item) => h.div.key(item.id).class("contents").children(IconButton(h, options, item))),
             ]),
           ),
         h.div.class("mt-auto flex w-full shrink-0 flex-col items-center gap-2 border-t border-line2 py-2 max-[780px]:ml-auto max-[780px]:mt-0 max-[780px]:w-auto max-[780px]:border-l max-[780px]:border-t-0 max-[780px]:px-2 max-[780px]:py-0").children(
-          iconButton(h, options, STYLE_SECTION),
+          IconButton(h, options, STYLE_SECTION),
         ),
       ),
     );
@@ -82,7 +81,7 @@ export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptio
       NavItem(h, {
         active: options.route.section === item.id,
         description: item.description,
-        icon: sectionIcon(h, item.id),
+        icon: SectionIcon(h, item.id),
         label: item.label,
         onClick: () => options.onSection(item.id),
       }),
@@ -119,7 +118,7 @@ export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptio
         NavItem(h, {
           active: options.route.section === STYLE_SECTION.id,
           description: STYLE_SECTION.description,
-          icon: sectionIcon(h, STYLE_SECTION.id),
+          icon: SectionIcon(h, STYLE_SECTION.id),
           label: STYLE_SECTION.label,
           onClick: () => options.onSection(STYLE_SECTION.id),
         }),

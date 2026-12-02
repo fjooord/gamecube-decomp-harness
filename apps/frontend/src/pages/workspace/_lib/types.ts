@@ -83,7 +83,7 @@ export interface DispatchStateRunRecoveryPoint {
   resulting_status: DispatchStateRunStatus | null;
 }
 
-export interface DispatchStateRunReadModel {
+interface DispatchStateRunReadModel {
   workflow_id: string;
   status: DispatchStateRunStatus;
   scheduler_condition: DispatchStateRunSchedulerCondition | null;
@@ -187,7 +187,7 @@ export interface DispatchStateSyncReadModel {
   };
 }
 
-export interface DispatchStateSyncKnowledgeJobGroup {
+interface DispatchStateSyncKnowledgeJobGroup {
   jobs_total: number;
   jobs_succeeded: number;
   jobs_failed: number;
@@ -206,14 +206,14 @@ export interface DispatchStateRepoSyncReadModel {
   needs_sync: boolean;
 }
 
-export interface DispatchStateDispatchHandoff {
+interface DispatchStateDispatchHandoff {
   target_kind: "run" | "pr" | "sync";
   target_workflow_id: string;
   reason: string;
   requested_at: string;
 }
 
-export interface DispatchStateDispatchLease {
+interface DispatchStateDispatchLease {
   kind: "run" | "pr" | "sync";
   workflow_id: string;
   lease_id: string;
@@ -225,7 +225,7 @@ export interface DispatchStateDispatchLease {
   blockers: DispatchStateBlocker[];
 }
 
-export interface DispatchStateQueuedDispatchRequest {
+interface DispatchStateQueuedDispatchRequest {
   kind: "run" | "pr" | "sync";
   workflow_id: string;
   reason: string;
@@ -233,7 +233,7 @@ export interface DispatchStateQueuedDispatchRequest {
   requested_by: string;
 }
 
-export interface DispatchStateSavePoint {
+interface DispatchStateSavePoint {
   id: string;
   triggerKind: string;
   label: string | null;
@@ -242,12 +242,12 @@ export interface DispatchStateSavePoint {
   createdAt: string;
 }
 
-export interface DispatchStateKnowledgeLease extends JsonObject {
+interface DispatchStateKnowledgeLease extends JsonObject {
   id: string;
   expires_at: string;
 }
 
-export interface DispatchStateKnowledgeFailure extends JsonObject {
+interface DispatchStateKnowledgeFailure extends JsonObject {
   job_id: string;
   worker_state_id: string;
   error: string;
@@ -255,7 +255,7 @@ export interface DispatchStateKnowledgeFailure extends JsonObject {
   updated_at: string;
 }
 
-export interface DispatchStateKnowledgeIntakeSummary {
+interface DispatchStateKnowledgeIntakeSummary {
   fetched_prs: number;
   skipped_prs: number;
   renames_applied: number;
@@ -263,7 +263,7 @@ export interface DispatchStateKnowledgeIntakeSummary {
   lanes: string[];
 }
 
-export interface DispatchStateKnowledgeFreshness extends JsonObject {
+interface DispatchStateKnowledgeFreshness extends JsonObject {
   queued: number;
   processing: number;
   waiting: number;
@@ -274,12 +274,12 @@ export interface DispatchStateKnowledgeFreshness extends JsonObject {
   recent_failures: DispatchStateKnowledgeFailure[];
 }
 
-export interface DispatchStateOperationSummary extends JsonObject {
+interface DispatchStateOperationSummary extends JsonObject {
   operation_id: string;
   status: string;
 }
 
-export interface DispatchStateEventSummary extends JsonObject {
+interface DispatchStateEventSummary extends JsonObject {
   event_type: string;
   sequence: number;
 }
@@ -294,7 +294,7 @@ export interface HarnessStateReadModel {
   notices?: HarnessNoticeReadModel[];
 }
 
-export interface HarnessNoticeReadModel {
+interface HarnessNoticeReadModel {
   code: string;
   message: string;
   source_kind: string;
@@ -399,13 +399,13 @@ export interface HarnessView {
   syncing: boolean;
 }
 
-export interface WorkspaceNav {
+interface WorkspaceNav {
   goToDashboard: () => void;
   goToSection: (section: Extract<AppRoute, { kind: "workspace" }>["section"]) => void;
   goToHarness: (sub?: HarnessSubPage, detail?: HarnessDetail) => void;
 }
 
-export interface GameWorkspaceProps {
+interface GameWorkspaceProps {
   busy: boolean;
   collapsed: boolean;
   config: UiConfig | null;

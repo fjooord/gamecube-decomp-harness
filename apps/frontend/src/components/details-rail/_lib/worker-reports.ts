@@ -35,8 +35,6 @@ export type WorkerStateFilter = "all" | WorkerStateOutcome;
 type WorkerStateResult = "exact" | "improved" | "no_progress";
 type StopReason = "target_complete" | "stalled";
 
-export const reportsPageSize = 8;
-
 export const reportFilters: Array<{ description: string; id: WorkerStateFilter; label: string }> = [
   { id: "all", label: "All", description: "Every worker state in this run or recent window." },
   { id: "running", label: "Running", description: "Active worker states that have not closed yet." },
@@ -73,12 +71,7 @@ export const reportFilters: Array<{ description: string; id: WorkerStateFilter; 
 
 const reportFilterIds: WorkerStateFilter[] = reportFilters.map((option) => option.id);
 
-export function workerStateStatusLabel(value: unknown): string {
-  const status = text(value);
-  return status ? status.replace(/_/g, " ") : "unknown";
-}
-
-export function attemptNumber(value: unknown, fallback = NaN): number {
+function attemptNumber(value: unknown, fallback = NaN): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
@@ -356,36 +349,6 @@ export function visibleReportFilters(counts: Record<WorkerStateFilter, number>, 
   return reportFilters.filter((option) => option.id === "all" || option.id === activeFilter || counts[option.id] > 0);
 }
 
-export function reportTotalCounts(dashboard: Dashboard | null, loadedCounts: Record<WorkerStateFilter, number>): Record<WorkerStateFilter, number> {
-  const summary = asObject(dashboard?.runSummary);
-  const outcomeCounts = asObject(summary.workerStateOutcomeCounts);
-  const counts = { ...loadedCounts };
-  for (const id of reportFilterIds) {
-    const sourceValue = id === "all" ? outcomeCounts.all ?? summary.totalWorkerStates : outcomeCounts[id];
-    const parsed = Number(sourceValue);
-    if (Number.isFinite(parsed)) counts[id] = parsed;
-  }
-  return counts;
-}
-
-export function reportWindowText(filter: WorkerStateFilter, loadedCounts: Record<WorkerStateFilter, number>, totalCounts: Record<WorkerStateFilter, number>, loadedAll: boolean): string {
-  const loadedForFilter = loadedCounts[filter];
-  const totalForFilter = totalCounts[filter];
-  if (filter === "all") {
-    if (loadedAll && loadedForFilter >= totalForFilter) return `${num(totalForFilter)} worker states loaded`;
-    return `${num(loadedForFilter)}/${num(totalForFilter)} worker states recent`;
-  }
-  if (loadedAll && loadedForFilter >= totalForFilter) return `${num(totalForFilter)} matching worker states loaded`;
-  return `${num(loadedForFilter)}/${num(totalForFilter)} matching worker states in ${loadedAll ? "loaded set" : `recent ${num(loadedCounts.all)}`}`;
-}
-
-export function pageReportText(filter: WorkerStateFilter, loadedCounts: Record<WorkerStateFilter, number>, totalCounts: Record<WorkerStateFilter, number>): string {
-  const loadedForFilter = loadedCounts[filter];
-  const totalForFilter = totalCounts[filter];
-  if (loadedForFilter === totalForFilter) return `${num(loadedForFilter)} worker states`;
-  return `${num(loadedForFilter)}/${num(totalForFilter)} shown`;
-}
-
 export function reportBorderClass(report: JsonObject): string {
   const outcome = reportOutcome(report);
   if (outcome === "agent_tool_error" || outcome === "worker_session_failed" || outcome === "unknown_error") return "border-l-down";
@@ -467,93 +430,3 @@ export function reportOutcomeDescription(report: JsonObject): string {
   return "Unknown Error: the worker state closed as an error without a known error kind.";
 }
 
-export function stopReasonLabel(value: StopReason): string {
-  if (value === "target_complete") return "target complete";
-  return "stalled";
-}
-
-export function compactValue(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value == null) return "";
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
-}
-
-export function statusText(report: JsonObject): string {
-  const gate = asObject(report.acceptanceGate);
-  const validation = asObject(report.runnerValidation);
-  const accepted = gate.accepted === false ? "gate failed" : gate.accepted === true ? "accepted" : "";
-  const runner = text(validation.status);
-  return [accepted, runner ? `validation ${runner}` : ""].filter(Boolean).join(" / ") || "-";
-}
-
-export function reasonLines(report: JsonObject): string[] {
-  const gate = asObject(report.acceptanceGate);
-  const validation = asObject(report.runnerValidation);
-  const error = asObject(report.error);
-  return [
-    ...asArray(error.reasons),
-    text(error.summary || error.kind),
-    ...asArray(gate.reasons),
-    ...asArray(validation.reasons),
-  ]
-    .map((item) => text(item))
-    .filter(Boolean);
-}
-
-export function attemptScoreText(attempt: JsonObject): string {
-  const percent = attemptLooksPercent(attempt);
-  return `${percent ? "pct" : "local"} ${scoreOrPercent(attempt.oldScore, percent)} -> ${scoreOrPercent(attempt.newScore, percent)} (${delta(attempt.delta)})`;
-}
-
-export function modelAttemptBuildLabel(attempt: JsonObject): { label: string; className: string; title: string } {
-  if (attempt.compiled === true) {
-    return { label: "compiled", className: "text-up", title: "The model reported this attempt as compiled." };
-  }
-  return {
-    label: "model note",
-    className: "text-dim",
-    title: "Model-authored attempt description without runner-owned build evidence. See Runner Validation for deterministic build results.",
-  };
-}
-
-export function runnerAttemptBuildLabel(attempt: JsonObject): { label: string; className: string } {
-  if (attempt.compiled === true) return { label: "compiled", className: "text-up" };
-  if (text(attempt.status) === "build_failed") return { label: "build failed", className: "text-down" };
-  return { label: "no build", className: "text-dim" };
-}
-
-export function runnerAttemptScoreText(attempt: JsonObject): string {
-  const oldScore = attemptNumber(attempt.oldScore, NaN);
-  const newScore = attemptNumber(attempt.newScore, NaN);
-  if (!Number.isFinite(oldScore) && !Number.isFinite(newScore)) return "-";
-  return `pct ${scoreOrPercent(attempt.oldScore, true)} -> ${scoreOrPercent(attempt.newScore, true)} (${delta(attempt.delta)})`;
-}
-
-export function traceEventTone(eventType: string): string {
-  if (eventType === "runner_validation_passed" || eventType === "report_recorded") return "text-up";
-  if (eventType === "runner_validation_rejected" || eventType === "repair_requested") return "text-warn";
-  if (eventType === "acceptance_gate") return "text-soft";
-  return "text-dim";
-}
-
-export function traceEventLabel(event: JsonObject): string {
-  const attemptIndex = Number(event.attemptIndex);
-  const eventType = text(event.eventType).replace(/_/g, " ");
-  return Number.isFinite(attemptIndex) ? `a${attemptIndex} ${eventType}` : eventType;
-}
-
-export function traceScoreText(event: JsonObject): string {
-  const score = asObject(event.score);
-  const before = Number(score.before);
-  const after = Number(score.after);
-  if (!Number.isFinite(before) && !Number.isFinite(after)) {
-    const baseline = asObject(event.baseline);
-    const baselineScore = Number(baseline.score);
-    return Number.isFinite(baselineScore) ? `baseline ${scoreOrPercent(baseline.score, true)}` : "";
-  }
-  return `${scoreOrPercent(score.before, true)} -> ${scoreOrPercent(score.after, true)}${score.exact === true ? " (exact)" : ""}`;
-}

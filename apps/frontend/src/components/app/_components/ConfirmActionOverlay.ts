@@ -8,7 +8,7 @@ import type { Html } from "@effect/ui/html";
 import { Button, type ButtonTone } from "@/components/primitives";
 import { AlertTriangle } from "@/icons";
 
-export type ConfirmTone = ButtonTone;
+type ConfirmTone = ButtonTone;
 
 export interface ConfirmActionRequest {
   readonly message: string;

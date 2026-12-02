@@ -33,7 +33,7 @@ export interface ActionPost {
   readonly withCommandId: boolean;
 }
 
-export type ActionStep =
+type ActionStep =
   | { readonly _tag: "Refresh" }
   | { readonly _tag: "Post"; readonly post: ActionPost }
   | { readonly _tag: "Refuse"; readonly reason: string }

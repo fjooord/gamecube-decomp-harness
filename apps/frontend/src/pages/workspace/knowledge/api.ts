@@ -1,3 +1,5 @@
+import { Data, Effect } from "effect";
+
 const API_ROOT = "/api/knowledge/v2";
 
 export type SubjectIdentity =
@@ -18,35 +20,6 @@ export type SubjectIdentity =
       locator: string;
       identityStatus: string;
     };
-
-export interface KnowledgeSummary {
-  targets: { total: number; stamped: number; with_facts: number };
-  entities: { total: number; by_kind: Record<string, number>; stamped: number };
-  facts: {
-    total: number;
-    by_type: Record<string, number>;
-    confidence: { mean: number; below_0_7: number; below_0_9: number };
-  };
-  evidence: { total: number; by_kind: Record<string, number> };
-  links: { total: number; by_role: Record<string, number> };
-  drift: { warned_tasks: number; released_pending: number };
-}
-
-export interface KnowledgeDriftWarning {
-  task_id: string;
-  pathway: string;
-  done_at: string;
-  subject: SubjectIdentity;
-}
-
-export interface KnowledgeTreeNode {
-  name: string;
-  path: string;
-  kind: "dir" | "unit";
-  target_count: number;
-  fact_count: number;
-  children?: KnowledgeTreeNode[];
-}
 
 export interface KnowledgeUnitTarget {
   target_id: string;
@@ -101,7 +74,7 @@ export interface KnowledgeFact {
   evidence: KnowledgeEvidence[];
 }
 
-export interface KnowledgeLink {
+interface KnowledgeLink {
   id: string;
   direction: "incoming" | "outgoing";
   role: string;
@@ -111,7 +84,7 @@ export interface KnowledgeLink {
   other: SubjectIdentity;
 }
 
-export type TargetLedgerEntry =
+type TargetLedgerEntry =
   | { type: "submission"; timestamp: string; id: string; seq: number; description: string; hypothesis: string | null; score: number; runtimeRef: string | null; workerRun: Record<string, unknown>; isRegression: false }
   | { type: "pull_request"; timestamp: string; id: string; prRef: string; summary: string; outcome: string; attribution: "target" | "unit"; isRegression: false }
   | { type: "event"; timestamp: string; id: string; kind: string; cause: string | null; summary: string; refs: Array<{ refKind: string; refId: string }>; isRegression: boolean };
@@ -129,47 +102,42 @@ export type KnowledgeRecordSubject =
   | { target_stable_key: string }
   | { entity_locator: string };
 
-async function get<T>(path: string, game?: string, query?: Record<string, string | number | undefined>): Promise<T> {
-  const params = new URLSearchParams();
-  if (game?.trim()) params.set("game", game.trim());
-  for (const [key, value] of Object.entries(query ?? {})) {
-    if (value !== undefined) params.set(key, String(value));
-  }
-  const suffix = params.size > 0 ? `?${params}` : "";
-  const response = await fetch(`${API_ROOT}${path}${suffix}`);
-  const data = await response.json() as T & { error?: string };
-  if (!response.ok) throw new Error(data.error ?? response.statusText);
-  return data;
-}
+/** A knowledge API request failed: the server's `error` text, else its status text, or why the request did not complete. */
+export class KnowledgeApiError extends Data.TaggedError("KnowledgeApiError")<{ readonly message: string }> {}
 
-export function fetchKnowledgeSummary(game?: string): Promise<KnowledgeSummary> {
-  return get<KnowledgeSummary>("/summary", game);
-}
+const reason = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause));
 
-export function fetchKnowledgeDriftWarnings(game?: string, limit = 50): Promise<{ warnings: KnowledgeDriftWarning[] }> {
-  return get<{ warnings: KnowledgeDriftWarning[] }>("/drift-warnings", game, { limit });
-}
+const get = <T>(path: string, game?: string, query?: Record<string, string | number | undefined>): Effect.Effect<T, KnowledgeApiError> =>
+  Effect.gen(function* () {
+    const params = new URLSearchParams();
+    if (game?.trim()) params.set("game", game.trim());
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value !== undefined) params.set(key, String(value));
+    }
+    const suffix = params.size > 0 ? `?${params}` : "";
+    const response = yield* Effect.tryPromise({
+      try: () => fetch(`${API_ROOT}${path}${suffix}`),
+      catch: (cause) => new KnowledgeApiError({ message: reason(cause) }),
+    });
+    const data = yield* Effect.tryPromise({
+      try: () => response.json() as Promise<T & { error?: string }>,
+      catch: (cause) => new KnowledgeApiError({ message: reason(cause) }),
+    });
+    if (!response.ok) return yield* new KnowledgeApiError({ message: data.error ?? response.statusText });
+    return data;
+  });
 
-export function fetchKnowledgeTree(game?: string): Promise<{ root: KnowledgeTreeNode }> {
-  return get<{ root: KnowledgeTreeNode }>("/tree", game);
-}
+export const fetchKnowledgeUnitTargets = (unit: string, game?: string): Effect.Effect<KnowledgeUnitTargets, KnowledgeApiError> =>
+  get<KnowledgeUnitTargets>(`/units/${encodeURIComponent(unit)}/targets`, game);
 
-export function fetchKnowledgeUnitTargets(unit: string, game?: string): Promise<KnowledgeUnitTargets> {
-  return get<KnowledgeUnitTargets>(`/units/${encodeURIComponent(unit)}/targets`, game);
-}
-
-export function fetchKnowledgeEntities(
+export const fetchKnowledgeEntities = (
   kind: "game_concept" | "pattern" | "translation_unit" | "struct" | "struct_field" | "parameter",
   game?: string,
   options: { q?: string; limit?: number } = {},
-): Promise<{ entities: KnowledgeEntity[] }> {
-  return get<{ entities: KnowledgeEntity[] }>("/entities", game, { kind, ...options });
-}
+): Effect.Effect<{ entities: KnowledgeEntity[] }, KnowledgeApiError> => get<{ entities: KnowledgeEntity[] }>("/entities", game, { kind, ...options });
 
-export function fetchKnowledgeSearch(q: string, game?: string, limit = 100): Promise<{ hits: KnowledgeSearchHit[] }> {
-  return get<{ hits: KnowledgeSearchHit[] }>("/search", game, { q, limit });
-}
+export const fetchKnowledgeSearch = (q: string, game?: string, limit = 100): Effect.Effect<{ hits: KnowledgeSearchHit[] }, KnowledgeApiError> =>
+  get<{ hits: KnowledgeSearchHit[] }>("/search", game, { q, limit });
 
-export function fetchKnowledgeRecord(game: string | undefined, subject: KnowledgeRecordSubject): Promise<KnowledgeRecordResponse> {
-  return get<KnowledgeRecordResponse>("/record", game, subject);
-}
+export const fetchKnowledgeRecord = (game: string | undefined, subject: KnowledgeRecordSubject): Effect.Effect<KnowledgeRecordResponse, KnowledgeApiError> =>
+  get<KnowledgeRecordResponse>("/record", game, subject);

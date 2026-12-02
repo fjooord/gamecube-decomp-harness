@@ -59,7 +59,7 @@ const DetailsRail = Component.lazy("DetailsRail", () => import("@/components/det
 // ---------------------------------------------------------------------------
 
 /** What the entry read from the browser before the first paint. */
-export const AppProps = Schema.Struct({
+const AppProps = Schema.Struct({
   initialRoute: AppRoute,
   initialForm: FormState,
   initialGrainSettings: GrainSettings,
@@ -67,7 +67,7 @@ export const AppProps = Schema.Struct({
   initialDetailsCollapsed: Schema.Boolean,
   initialDetailsWidth: Schema.Number,
 });
-export type AppProps = typeof AppProps.Type;
+type AppProps = typeof AppProps.Type;
 
 const ActionPlanValue = Schema.declare(
   (value: unknown): value is ActionPlan => typeof value === "object" && value !== null && "step" in value,
@@ -165,7 +165,7 @@ export class LoadConfig extends Command.Service<LoadConfig>()("app/LoadConfig", 
     )));
 }
 
-export class RefreshDashboard extends Command.Service<RefreshDashboard>()("app/RefreshDashboard", {
+class RefreshDashboard extends Command.Service<RefreshDashboard>()("app/RefreshDashboard", {
   args: { search: Schema.String },
   success: AppMessage,
   mode: "switch",
@@ -179,7 +179,7 @@ export class RefreshDashboard extends Command.Service<RefreshDashboard>()("app/R
     )));
 }
 
-export class SendAction extends Command.Service<SendAction>()("app/SendAction", {
+class SendAction extends Command.Service<SendAction>()("app/SendAction", {
   args: { url: Schema.String, body: JsonObjectValue, withCommandId: Schema.Boolean },
   success: AppMessage,
 }) {
@@ -192,7 +192,7 @@ export class SendAction extends Command.Service<SendAction>()("app/SendAction", 
     )));
 }
 
-export class FetchRunDetails extends Command.Service<FetchRunDetails>()("app/FetchRunDetails", {
+class FetchRunDetails extends Command.Service<FetchRunDetails>()("app/FetchRunDetails", {
   args: { search: Schema.String, runId: Schema.String },
   success: AppMessage,
   mode: "switch",
@@ -209,7 +209,7 @@ export class FetchRunDetails extends Command.Service<FetchRunDetails>()("app/Fet
   }));
 }
 
-export class SendReviewState extends Command.Service<SendReviewState>()("app/SendReviewState", {
+class SendReviewState extends Command.Service<SendReviewState>()("app/SendReviewState", {
   args: { body: JsonObjectValue },
   success: AppMessage,
 }) {
@@ -229,14 +229,14 @@ export class PushRoute extends Command.Service<PushRoute>()("app/PushRoute", { a
   }));
 }
 
-export class ReloadPage extends Command.Service<ReloadPage>()("app/ReloadPage", { args: {} }) {
+class ReloadPage extends Command.Service<ReloadPage>()("app/ReloadPage", { args: {} }) {
   static readonly layer = this.toLayer(Effect.gen(function* () {
     const location = yield* BrowserLocation;
     return () => location.reload;
   }));
 }
 
-const SaveRunSettings = Command.make("SaveRunSettings", { args: { form: FormState }, mode: "switch" }, ({ form }) =>
+export const SaveRunSettings = Command.make("SaveRunSettings", { args: { form: FormState }, mode: "switch" }, ({ form }) =>
   Effect.sync(() => saveRunSettings(form)).pipe(Effect.as(Component.noop)));
 
 const SaveGrainSettings = Command.make("SaveGrainSettings", { args: { settings: GrainSettings }, mode: "switch" }, ({ settings }) =>
@@ -333,8 +333,8 @@ const AppDef = Html.component({
 
 /** The `$` of an update case, for the helpers below that build its steps. */
 type Up = Component.Update<AppModel, AppMessage, never, AppProps>;
-// The helpers' steps run Commands the App provides; their requirements are checked where App provides them.
-type Out = Component.Step<AppModel, AppMessage, never, any>;
+/** A helper's step: it may run any of the App's Commands. */
+type Out = Component.Step<AppModel, AppMessage, never, LoadConfig | RefreshDashboard | SendAction | PushRoute>;
 
 /** Go to a route: push its URL and, when its game changes, reload the config. */
 const navigate = ($: Up, route: AppRoute): Out => {
@@ -586,7 +586,7 @@ export const AppNoDeps = AppDef.make({
         }),
         h.section.class("flex min-w-0 flex-col overflow-hidden bg-panel").children(
           ErrorStrip(h, { error: model.errorMessage, onDismiss: AppMessage.ClickedDismissError() }),
-          sectionPage(h, route, pageProps),
+          SectionPage(h, route, pageProps),
         ),
         DetailsRail(h, {
           props: { ...pageProps, collapsed: model.detailsCollapsed, tabRequest: model.detailsTabRequest },
@@ -635,11 +635,11 @@ const pageOnEmit = {
     AppMessage.RequestedReviewState({ branch, subState }),
 };
 
-const pageFallback = <M>(h: Html.H<M>) => (result: { readonly _tag: string }) =>
+const PageFallback = <M>(h: Html.H<M>) => (result: { readonly _tag: string }) =>
   result._tag === "Failure" ? h.p.attr("role", "status").class("p-4").children("Couldn't load this page.") : h.div.class("contents");
 
-const sectionPage = (h: Html.H<AppMessage>, route: WorkspaceRoute, props: WorkspacePageProps) => {
-  const child = { key: route.section, props, onEmit: pageOnEmit, fallback: pageFallback(h) };
+const SectionPage = (h: Html.H<AppMessage>, route: WorkspaceRoute, props: WorkspacePageProps) => {
+  const child = { key: route.section, props, onEmit: pageOnEmit, fallback: PageFallback(h) };
   switch (route.section) {
     case "standards": return StandardsPage(h, child);
     case "agents": return AgentsPage(h, child);

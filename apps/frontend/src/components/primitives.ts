@@ -10,7 +10,7 @@ import { unverifiedMatch } from "@/lib/verification"
 // A React child as an Effect UI child: a number is text, a boolean renders nothing, and nested lists are flattened.
 type ViewFlat<T> = T extends ReadonlyArray<infer U> ? ViewFlat<U> : T
 type ViewChild<T> = T extends number ? string : T extends boolean ? undefined : T extends ReadonlyArray<infer U> ? Array<ViewFlat<ViewChild<U>>> : T
-export const viewChild = <T>(value: T): ViewChild<T> =>
+const viewChild = <T>(value: T): ViewChild<T> =>
   (Array.isArray(value)
     ? value.flat(Infinity).map(viewChild)
     : typeof value === "number"
@@ -20,11 +20,11 @@ export const viewChild = <T>(value: T): ViewChild<T> =>
     : value) as ViewChild<T>
 
 // A React attribute value: null, undefined and booleans leave the attribute out.
-export const viewAttr = (value: unknown): string | undefined =>
+const viewAttr = (value: unknown): string | undefined =>
   value === null || value === undefined || typeof value === "boolean" ? undefined : String(value)
 
 // A React aria-, data- or booleanish value: booleans render as "true" and "false".
-export const viewAria = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : String(value))
+const viewAria = (value: unknown): string | undefined => (value === null || value === undefined ? undefined : String(value))
 
 export type ButtonTone = "default" | "primary" | "warning" | "danger"
 
@@ -92,7 +92,7 @@ export const Field = <M>(h: Html.H<M>, options: FieldOptions<M>) => {
     .children(h.span.children(options.label), onInput === undefined ? input : input.on("input", ({ value }) => onInput(value)))
 }
 
-export type SelectFieldOption = string | number | { readonly label: string; readonly value: string | number }
+type SelectFieldOption = string | number | { readonly label: string; readonly value: string | number }
 
 const selectOptionValue = (option: SelectFieldOption): string | number => (typeof option === "object" ? option.value : option)
 const selectOptionLabel = (option: SelectFieldOption): string | number => (typeof option === "object" ? option.label : option)
@@ -185,7 +185,7 @@ export const Pill = <M>(h: Html.H<M>, { state }: { state: string }) => {
   );
 }
 
-export const UnverifiedBadge = <M>(h: Html.H<M>, { row }: { row: JsonObject | null | undefined }) => {
+const UnverifiedBadge = <M>(h: Html.H<M>, { row }: { row: JsonObject | null | undefined }) => {
   const view = unverifiedMatch(row);
   if (!view) return null;
   return (
