@@ -10,9 +10,11 @@
  * any create.
  */
 import type { DaytonaClientFactory } from "@server/core/job-queue/sandbox.js";
-import { classifyCommand, parseSandboxCommand } from "./commands.js";
-import { errorStatus, errorText, type EventSink } from "./events.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, Rejected, runPromise, tryCatch } from "@server/core/shared/run.js";
+import { classifyCommand, parseSandboxCommandEffect } from "./commands.js";
+import { failureOf } from "./effect-steps.js";
+import { errorStatus, errorText, type EventSink, type ScaleEvent } from "./events.js";
+import { Data, Effect, Option, Schema, Stream } from "effect"
 
 /** Structural copies of the provider's private SDK shapes (sandbox.ts). */
 export const ExecResponse = Schema.Struct({
@@ -48,81 +50,73 @@ export interface ClientShape {
 export const SCALE_RUN_LABEL = "scale_run_id";
 export const SCALE_PURPOSE_LABEL = "scale_purpose";
 
-export class HttpStatusError extends Error {
-  constructor(readonly status: number, message: string) {
-    super(message);
-    this.name = status === 404 ? "DaytonaNotFoundError" : "DaytonaError";
-  }
+/** The fake server answered with an error status. Its name is the SDK's (`DaytonaNotFoundError` for a 404) so the provider classifies it the same. */
+export class HttpStatusError extends Data.TaggedError("HttpStatusError")<{ readonly status: number; readonly message: string }> {
+  override readonly name = this.status === 404 ? "DaytonaNotFoundError" : "DaytonaError";
 }
 
-// TODO(port:A-FN): post: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function post<T>(baseUrl: string, path: string, body: unknown): Promise<T> {
-  const response = await fetch(`${baseUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const text = await response.text();
-  if (!response.ok) throw new HttpStatusError(response.status, `Request failed with status code ${response.status}: ${text.slice(0, 300)}`);
-  return (text ? JSON.parse(text) : {}) as T;
-}
+const postEffect = <T>(baseUrl: string, path: string, body: unknown): Effect.Effect<T, HttpStatusError | Rejected> =>
+  Effect.gen(function* () {
+    const response = yield* fromPromise(() => fetch(`${baseUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const text = yield* fromPromise(() => response.text());
+    if (!response.ok) return yield* new HttpStatusError({ status: response.status, message: `Request failed with status code ${response.status}: ${text.slice(0, 300)}` });
+    // The fake server's own JSON, typed by the endpoint the caller names.
+    return (yield* fromSync(() => (text ? JSON.parse(text) : {}))) as T;
+  });
 
 /** A DaytonaClient that talks to the fake server. Behaves like the SDK at the provider's call sites. */
 export function httpFakeClient(baseUrl: string): ClientShape {
-  // TODO(port:A-CALLBACK): createSession: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): executeSessionCommand: it returns `post<ExecResponse>(baseUrl, "/session/exec", ...`, which may be a Promise
-  // TODO(port:A-CALLBACK): deleteSession: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): uploadFile: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): stop: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): start: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): delete: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // Each method is a Promise facade the provider calls: one runner per call.
   const sandboxObject = (id: string, labels: Record<string, string>): ClientSandbox => ({
     id,
     labels,
     process: {
-      createSession: async (sessionId) => { await post(baseUrl, "/session/create", { id, sessionId }); },
-      executeSessionCommand: async (sessionId, request, timeoutSeconds) =>
-        post<ExecResponse>(baseUrl, "/session/exec", { id, sessionId, command: request.command, timeoutSeconds }),
-      deleteSession: async (sessionId) => { await post(baseUrl, "/session/delete", { id, sessionId }); },
+      createSession: (sessionId) => runPromise(postEffect(baseUrl, "/session/create", { id, sessionId }).pipe(Effect.asVoid)),
+      executeSessionCommand: (sessionId, request, timeoutSeconds) =>
+        runPromise(postEffect<ExecResponse>(baseUrl, "/session/exec", { id, sessionId, command: request.command, timeoutSeconds })),
+      deleteSession: (sessionId) => runPromise(postEffect(baseUrl, "/session/delete", { id, sessionId }).pipe(Effect.asVoid)),
     },
     fs: {
-      uploadFile: async (source, remotePath) => {
-        const bytes = typeof source === "string" ? Buffer.from(await Bun.file(source).arrayBuffer()) : source;
-        await post(baseUrl, "/fs/upload", { id, remotePath, content: bytes.toString("base64") });
-      },
-      downloadFile: (async (remotePath: string, localPath?: string) => {
-        const { content } = await post<{ content: string }>(baseUrl, "/fs/download", { id, remotePath });
+      uploadFile: (source, remotePath) => runPromise(Effect.gen(function* () {
+        const bytes = typeof source === "string" ? Buffer.from(yield* fromPromise(() => Bun.file(source).arrayBuffer())) : source;
+        yield* postEffect(baseUrl, "/fs/upload", { id, remotePath, content: bytes.toString("base64") });
+      })),
+      downloadFile: ((remotePath: string, localPath?: string) => runPromise(Effect.gen(function* () {
+        const { content } = yield* postEffect<{ content: string }>(baseUrl, "/fs/download", { id, remotePath });
         const bytes = Buffer.from(content, "base64");
-        if (localPath) { await Bun.write(localPath, bytes); return; }
+        if (localPath) { yield* fromPromise(() => Bun.write(localPath, bytes)); return; }
         return bytes;
-      }) as ClientSandbox["fs"]["downloadFile"],
+      }))) as ClientSandbox["fs"]["downloadFile"],
     },
-    stop: async () => { await post(baseUrl, "/sandbox/stop", { id }); },
-    start: async () => { await post(baseUrl, "/sandbox/start", { id }); },
-    delete: async () => { await post(baseUrl, "/sandbox/delete", { id }); },
+    stop: () => runPromise(postEffect(baseUrl, "/sandbox/stop", { id }).pipe(Effect.asVoid)),
+    start: () => runPromise(postEffect(baseUrl, "/sandbox/start", { id }).pipe(Effect.asVoid)),
+    delete: () => runPromise(postEffect(baseUrl, "/sandbox/delete", { id }).pipe(Effect.asVoid)),
   });
-  // TODO(port:A-CALLBACK): create: it returns `sandboxObject(created.id, created.labels)`, which may be a Promise
-  // TODO(port:A-CALLBACK): get: it returns `sandboxObject(found.id, found.labels)`, which may be a Promise
-  // TODO(port:A-CALLBACK): list: it uses `sandboxObject` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
-    create: async (params) => {
-      const created = await post<{ id: string; labels: Record<string, string> }>(baseUrl, "/sandbox/create", params);
-      return sandboxObject(created.id, created.labels);
-    },
-    get: async (sandboxId) => {
-      const found = await post<{ id: string; labels: Record<string, string> }>(baseUrl, "/sandbox/get", { id: sandboxId });
-      return sandboxObject(found.id, found.labels);
-    },
-    list: async (query) => {
-      const { items } = await post<{ items: Array<{ id: string; labels: Record<string, string> }> }>(baseUrl, "/sandbox/list", query);
-      return items.map((item) => sandboxObject(item.id, item.labels));
-    },
+    create: (params) => runPromise(
+      postEffect<{ id: string; labels: Record<string, string> }>(baseUrl, "/sandbox/create", params).pipe(Effect.map((created) => sandboxObject(created.id, created.labels))),
+    ),
+    get: (sandboxId) => runPromise(
+      postEffect<{ id: string; labels: Record<string, string> }>(baseUrl, "/sandbox/get", { id: sandboxId }).pipe(Effect.map((found) => sandboxObject(found.id, found.labels))),
+    ),
+    list: (query) => runPromise(
+      postEffect<{ items: Array<{ id: string; labels: Record<string, string> }> }>(baseUrl, "/sandbox/list", query).pipe(
+        Effect.map(({ items }) => items.map((item) => sandboxObject(item.id, item.labels))),
+      ),
+    ),
   };
 }
 
-// TODO(port:A-FN): liveSdkClient: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The real SDK client (live only). The import is dynamic so dry-runs never load it. */
-export async function liveSdkClient(apiKey: string): Promise<ClientShape> {
-  const moduleName = "@daytonaio/sdk";
-  const sdk = await import(moduleName) as { Daytona: new (value: { apiKey: string }) => ClientShape };
-  return new sdk.Daytona({ apiKey });
+export const liveSdkClientEffect = (apiKey: string): Effect.Effect<ClientShape, Rejected> =>
+  Effect.gen(function* () {
+    const moduleName = "@daytonaio/sdk";
+    const sdk = (yield* fromPromise(() => import(moduleName))) as { Daytona: new (value: { apiKey: string }) => ClientShape };
+    return new sdk.Daytona({ apiKey });
+  });
+
+export function liveSdkClient(apiKey: string): Promise<ClientShape> {
+  return runPromise(liveSdkClientEffect(apiKey));
 }
 
 /**
@@ -147,20 +141,19 @@ export interface CreateAdmission {
 /** The provider's per-attempt label (job-queue/sandbox.ts SANDBOX_CREATE_ATTEMPT_LABEL): one failed allocation attempt, never a later one. */
 const CREATE_ATTEMPT_LABEL = "orch_create_attempt";
 
-// TODO(port:A-FN): listedSandboxes: it uses `for await`
-async function listedSandboxes(value: unknown): Promise<ClientSandbox[]> {
-  const resolved = await value;
-  if (Array.isArray(resolved)) return resolved as ClientSandbox[];
-  if (resolved && typeof resolved === "object" && Symbol.asyncIterator in resolved) {
-    const out: ClientSandbox[] = [];
-    for await (const item of resolved as AsyncIterable<ClientSandbox>) out.push(item);
-    return out;
-  }
-  const items = (resolved as { items?: unknown } | null)?.items;
-  return Array.isArray(items) ? items as ClientSandbox[] : [];
-}
+/** What a `list` answered: an array, an async iterable of sandboxes, or a page with `items`. */
+const listedSandboxesEffect = (value: unknown): Effect.Effect<ClientSandbox[], Rejected> =>
+  Effect.gen(function* () {
+    const resolved: unknown = yield* fromPromise(() => value);
+    if (Array.isArray(resolved)) return resolved as ClientSandbox[];
+    if (resolved && typeof resolved === "object" && Symbol.asyncIterator in resolved) {
+      return yield* Stream.runCollect(Stream.fromAsyncIterable(resolved as AsyncIterable<ClientSandbox>, (cause) => new Rejected({ cause })));
+    }
+    const items = (resolved as { items?: unknown } | null)?.items;
+    return Array.isArray(items) ? items as ClientSandbox[] : [];
+  });
 
-// TODO(port:S-STRUCT) InstrumentOptions stays a TypeScript type: it uses the imported type EventSink.
+// InstrumentOptions stays a TypeScript type: it uses the imported type EventSink.
 export interface InstrumentOptions {
   sink: EventSink;
   scaleRunId: string;
@@ -172,112 +165,107 @@ export interface InstrumentOptions {
 /** Wraps a client so every call is measured and every created sandbox carries the run label. */
 export function instrumentClient(client: ClientShape, options: InstrumentOptions): ClientShape {
   const { sink } = options;
-  // TODO(port:A-CALLBACK): measure: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const measure = async <T>(op: string, sandboxId: string | undefined, work: () => Promise<T>): Promise<T> => {
-    const started = performance.now();
-    try {
-      const value = await work();
-      sink.emit({ kind: "api", op, ms: performance.now() - started, ok: true, sandboxId });
-      return value;
-    } catch (error) {
-      sink.emit({ kind: "api", op, ms: performance.now() - started, ok: false, status: errorStatus(error), error: errorText(error).slice(0, 300), sandboxId });
-      throw error;
-    }
-  };
-  // TODO(port:A-CALLBACK): executeSessionCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  // TODO(port:A-CALLBACK): delete: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+  const emit = (event: ScaleEvent) => Effect.sync(() => sink.emit(event));
+  /** Runs `work` and records one `api` event with its time and outcome; the failure passes through unchanged. */
+  const measure = <A, E>(op: string, sandboxId: string | undefined, work: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.suspend(() => {
+      const started = performance.now();
+      const at = sandboxId === undefined ? {} : { sandboxId };
+      return work.pipe(
+        Effect.tap(() => emit({ kind: "api", op, ms: performance.now() - started, ok: true, ...at })),
+        Effect.tapError((failure) => {
+          const error = failureOf(failure);
+          return emit({ kind: "api", op, ms: performance.now() - started, ok: false, status: errorStatus(error), error: errorText(error).slice(0, 300), ...at });
+        }),
+      );
+    });
   const wrapSandbox = (sandbox: ClientSandbox): ClientSandbox => ({
     id: sandbox.id,
-    labels: sandbox.labels,
+    ...(sandbox.labels === undefined ? {} : { labels: sandbox.labels }),
     process: {
-      createSession: (sessionId) => measure("session.create", sandbox.id, () => sandbox.process.createSession(sessionId)),
-      executeSessionCommand: async (sessionId, request, timeoutSeconds) => {
-        let step = "unparsed";
-        let argv0 = "";
-        try {
-          const parsed = parseSandboxCommand(request.command);
-          step = classifyCommand(parsed.argv);
-          argv0 = parsed.argv[0] ?? "";
-        } catch {}
+      createSession: (sessionId) => runPromise(measure("session.create", sandbox.id, fromPromise(() => sandbox.process.createSession(sessionId)))),
+      executeSessionCommand: (sessionId, request, timeoutSeconds) => runPromise(Effect.gen(function* () {
+        // An unparsable command is still measured, as step "unparsed".
+        const parsed = Option.getOrUndefined(yield* Effect.option(parseSandboxCommandEffect(request.command)));
+        const step = parsed ? classifyCommand(parsed.argv) : "unparsed";
+        const argv0 = parsed ? parsed.argv[0] ?? "" : "";
         const started = performance.now();
-        try {
-          const result = await measure("session.exec", sandbox.id, () => sandbox.process.executeSessionCommand(sessionId, request, timeoutSeconds));
-          sink.emit({ kind: "exec", step, ms: performance.now() - started, exitCode: typeof result.exitCode === "number" ? result.exitCode : null, sandboxId: sandbox.id, argv0 });
-          return result;
-        } catch (error) {
-          sink.emit({ kind: "exec", step, ms: performance.now() - started, exitCode: null, sandboxId: sandbox.id, argv0 });
-          throw error;
-        }
-      },
-      deleteSession: (sessionId) => measure("session.delete", sandbox.id, () => sandbox.process.deleteSession(sessionId)),
+        return yield* measure("session.exec", sandbox.id, fromPromise(() => sandbox.process.executeSessionCommand(sessionId, request, timeoutSeconds))).pipe(
+          Effect.tap((result) => emit({ kind: "exec", step, ms: performance.now() - started, exitCode: typeof result.exitCode === "number" ? result.exitCode : null, sandboxId: sandbox.id, argv0 })),
+          Effect.tapError(() => emit({ kind: "exec", step, ms: performance.now() - started, exitCode: null, sandboxId: sandbox.id, argv0 })),
+        );
+      })),
+      deleteSession: (sessionId) => runPromise(measure("session.delete", sandbox.id, fromPromise(() => sandbox.process.deleteSession(sessionId)))),
     },
     fs: {
-      uploadFile: (source, remotePath) => measure("fs.upload", sandbox.id, () => sandbox.fs.uploadFile(source, remotePath)),
+      uploadFile: (source, remotePath) => runPromise(measure("fs.upload", sandbox.id, fromPromise(() => sandbox.fs.uploadFile(source, remotePath)))),
       downloadFile: ((remotePath: string, localPath?: string) =>
-        measure("fs.download", sandbox.id, () => localPath === undefined ? sandbox.fs.downloadFile(remotePath) : sandbox.fs.downloadFile(remotePath, localPath))) as ClientSandbox["fs"]["downloadFile"],
+        runPromise(measure("fs.download", sandbox.id, fromPromise(() => localPath === undefined ? sandbox.fs.downloadFile(remotePath) : sandbox.fs.downloadFile(remotePath, localPath))))) as ClientSandbox["fs"]["downloadFile"],
     },
-    stop: (timeoutSeconds) => measure("sandbox.stop", sandbox.id, () => sandbox.stop(timeoutSeconds)),
-    start: (timeoutSeconds) => measure("sandbox.start", sandbox.id, () => sandbox.start(timeoutSeconds)),
+    stop: (timeoutSeconds) => runPromise(measure("sandbox.stop", sandbox.id, fromPromise(() => sandbox.stop(timeoutSeconds)))),
+    start: (timeoutSeconds) => runPromise(measure("sandbox.start", sandbox.id, fromPromise(() => sandbox.start(timeoutSeconds)))),
     ...(sandbox.delete ? {
-      delete: async (timeoutSeconds?: number, wait?: boolean) => {
+      delete: (timeoutSeconds?: number, wait?: boolean) => {
         const started = performance.now();
-        try {
-          await measure("sandbox.delete", sandbox.id, () => sandbox.delete!(timeoutSeconds, wait));
-          sink.emit({ kind: "sandbox", action: "delete", sandboxId: sandbox.id, ms: performance.now() - started, ok: true, purpose: sandbox.labels?.[SCALE_PURPOSE_LABEL] ?? "unknown" });
-          await options.admission.deleted(sandbox.id);
-        } catch (error) {
-          sink.emit({ kind: "sandbox", action: "delete", sandboxId: sandbox.id, ms: performance.now() - started, ok: false, purpose: sandbox.labels?.[SCALE_PURPOSE_LABEL] ?? "unknown", error: errorText(error).slice(0, 300) });
-          throw error;
-        }
+        const purpose = sandbox.labels?.[SCALE_PURPOSE_LABEL] ?? "unknown";
+        return runPromise(tryCatch(
+          measure("sandbox.delete", sandbox.id, fromPromise(() => sandbox.delete!(timeoutSeconds, wait))).pipe(
+            Effect.andThen(() => emit({ kind: "sandbox", action: "delete", sandboxId: sandbox.id, ms: performance.now() - started, ok: true, purpose })),
+            Effect.andThen(() => fromPromise(() => options.admission.deleted(sandbox.id))),
+          ),
+          (error) => emit({ kind: "sandbox", action: "delete", sandboxId: sandbox.id, ms: performance.now() - started, ok: false, purpose, error: errorText(error).slice(0, 300) }).pipe(
+            Effect.andThen(Effect.fail(new Rejected({ cause: error }))),
+          ),
+        ));
       },
     } : {}),
   });
-  // TODO(port:A-CALLBACK): create: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  // TODO(port:A-CALLBACK): get: it returns `wrapSandbox(await measure("sandbox.get", sand...`, which may be a Promise
-  // TODO(port:A-CALLBACK): measure callback: it uses `list` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
-    create: async (params, createOptions) => {
+    create: (params, createOptions) => runPromise(Effect.gen(function* () {
       // Build sandboxes carry purpose=harness-build (validation/build/daytona.ts); worker ones do not.
       const purpose = params.labels.purpose === "harness-build" ? "build" : options.defaultPurpose;
       const requestId = params.labels[CREATE_ATTEMPT_LABEL] ?? null;
-      const reservation = await options.admission.admitCreate(purpose, requestId);
+      const reservation = yield* fromPromise(() => options.admission.admitCreate(purpose, requestId));
       const labels = { ...params.labels, [SCALE_RUN_LABEL]: options.scaleRunId, [SCALE_PURPOSE_LABEL]: purpose };
       const started = performance.now();
-      try {
-        const sandbox = await measure("sandbox.create", undefined, () => client.create({ ...params, labels }, createOptions));
-        sink.emit({ kind: "sandbox", action: "create", sandboxId: sandbox.id, ms: performance.now() - started, ok: true, purpose });
-        await options.admission.created(sandbox.id, purpose, reservation);
-        return wrapSandbox({ ...sandbox, labels: sandbox.labels ?? labels } as ClientSandbox);
-      } catch (error) {
-        sink.emit({ kind: "sandbox", action: "create", sandboxId: "", ms: performance.now() - started, ok: false, purpose, error: errorText(error).slice(0, 300) });
-        // The SDK allocates before its startup checks: what did this failed create leave behind?
-        let allocations: string[] | null = null;
-        if (requestId) {
-          try {
-            // TODO(port:A-CALLBACK): measure callback: it returns `client.list({ labels: { [CREATE_ATTEMPT_LABEL...`, which may be a Promise
-            allocations = (await listedSandboxes(await measure("sandbox.list", undefined, async () => client.list({ labels: { [CREATE_ATTEMPT_LABEL]: requestId } }) as Promise<unknown>))).map((item) => item.id);
-          } catch {}
-        }
-        await options.admission.release?.(reservation, allocations);
-        throw error;
-      }
-    },
-    get: async (sandboxId) => wrapSandbox(await measure("sandbox.get", sandboxId, () => client.get(sandboxId))),
+      return yield* tryCatch(
+        Effect.gen(function* () {
+          const sandbox = yield* measure("sandbox.create", undefined, fromPromise(() => client.create({ ...params, labels }, createOptions)));
+          yield* emit({ kind: "sandbox", action: "create", sandboxId: sandbox.id, ms: performance.now() - started, ok: true, purpose });
+          yield* fromPromise(() => options.admission.created(sandbox.id, purpose, reservation));
+          return wrapSandbox({ ...sandbox, labels: sandbox.labels ?? labels });
+        }),
+        (error) => Effect.gen(function* () {
+          yield* emit({ kind: "sandbox", action: "create", sandboxId: "", ms: performance.now() - started, ok: false, purpose, error: errorText(error).slice(0, 300) });
+          // The SDK allocates before its startup checks: what did this failed create leave behind? Unknown (null) when the list fails.
+          const allocations: string[] | null = requestId
+            ? yield* measure("sandbox.list", undefined, fromPromise(() => client.list({ labels: { [CREATE_ATTEMPT_LABEL]: requestId } }))).pipe(
+              Effect.flatMap(listedSandboxesEffect),
+              Effect.map((items) => items.map((item) => item.id)),
+              Effect.orElseSucceed(() => null),
+            )
+            : null;
+          yield* fromPromise(() => options.admission.release?.(reservation, allocations));
+          return yield* Effect.fail(new Rejected({ cause: error }));
+        }),
+      );
+    })),
+    get: (sandboxId) => runPromise(measure("sandbox.get", sandboxId, fromPromise(() => client.get(sandboxId))).pipe(Effect.map(wrapSandbox))),
     // Listed sandboxes are wrapped, so a delete of one (e.g. a failed create's allocation) reaches the guard.
-    list: (query) => measure("sandbox.list", undefined, async () => {
-      const items = (await listedSandboxes(client.list(query))).map(wrapSandbox);
+    list: (query) => runPromise(measure("sandbox.list", undefined, Effect.gen(function* () {
+      const items = (yield* listedSandboxesEffect(client.list(query))).map(wrapSandbox);
       const requestId = query.labels?.[CREATE_ATTEMPT_LABEL];
-      if (requestId) await options.admission.allocationsListed?.(requestId, items.map((item) => item.id));
+      if (requestId) yield* fromPromise(() => options.admission.allocationsListed?.(requestId, items.map((item) => item.id)));
       return items;
-    }),
-    ...(client.delete ? { delete: (sandbox: ClientSandbox, timeoutSeconds?: number, wait?: boolean) => measure("client.delete", sandbox.id, () => client.delete!(sandbox, timeoutSeconds, wait)) } : {}),
+    }))),
+    ...(client.delete ? { delete: (sandbox: ClientSandbox, timeoutSeconds?: number, wait?: boolean) => runPromise(measure("client.delete", sandbox.id, fromPromise(() => client.delete!(sandbox, timeoutSeconds, wait)))) } : {}),
   };
 }
 
 /** A clientFactory for `new DaytonaSandboxProvider({ clientFactory })`. */
 export function scaleClientFactory(base: () => Promise<ClientShape>, options: InstrumentOptions): DaytonaClientFactory {
   let client: Promise<ClientShape> | undefined;
-  // TODO(port:A-CALLBACK): callback: it uses `instrumentClient` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  // Memoizes one client Promise for every caller: plain Promise glue with no failure of its own to type.
   return (async () => {
     client ??= base().then((value) => instrumentClient(value, options));
     return client;

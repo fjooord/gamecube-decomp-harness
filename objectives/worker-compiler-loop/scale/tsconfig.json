@@ -2,7 +2,10 @@
   "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "baseUrl": "../../.."
+    "paths": {
+      "@/*": ["../../../apps/frontend/src/*"],
+      "@server/*": ["../../../apps/server/src/*"]
+    }
   },
   "include": ["./**/*.ts"]
 }

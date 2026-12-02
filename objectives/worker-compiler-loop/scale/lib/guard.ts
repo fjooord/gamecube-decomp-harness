@@ -16,9 +16,10 @@
  * - `allowBuildSandboxes`: worker attempts should need none (plan 3.6). When
  *   false, a build-sandbox create is refused and recorded as a failure.
  */
+import { fromPromise, type Rejected, runPromise, tryCatch } from "@server/core/shared/run.js";
 import { errorText, type EventSink } from "./events.js";
 import type { CreateAdmission } from "./daytona.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
 
 export const GuardLimits = Schema.Struct({
   maxAlive: Schema.mutableKey(Schema.Number),
@@ -27,12 +28,10 @@ export const GuardLimits = Schema.Struct({
 })
 export type GuardLimits = typeof GuardLimits.Type
 
-export class CostGuardError extends Error {
-  constructor(message: string) {
-    super(`cost guard: ${message}`);
-    this.name = "CostGuardError";
-  }
-}
+/** The guard refused a create (or the control server did). `message` starts with "cost guard: ". */
+export class CostGuardError extends Data.TaggedError("CostGuardError")<{ readonly message: string }> {}
+
+const costGuardError = (message: string) => new CostGuardError({ message: `cost guard: ${message}` });
 
 /** `sandbox`: created; `failed_allocation`: allocated by a create that failed; `failed_create`: an admitted create that allocated nothing; `unconfirmed`: a failed create whose allocations are unknown. */
 const EntryKind = Schema.Literals(["sandbox", "failed_allocation", "failed_create", "unconfirmed"])
@@ -106,27 +105,33 @@ export class CostGuard implements CreateAdmission {
     return this.trippedReason;
   }
 
-  // TODO(port:A-CALLBACK): CostGuard.admitCreate: convertible: no await or throw in try, no runner in reach, no returned Promise
-  async admitCreate(purpose: string, requestId?: string | null): Promise<string> {
-    const refuse = (message: string): never => {
-      this.refusedCreates += 1;
-      this.sink.emit({ kind: "control", action: "create_refused", detail: { purpose, message } });
-      throw new CostGuardError(message);
-    };
-    if (this.trippedReason) refuse(`tripped (${this.trippedReason})`);
-    if (purpose === "build" && !this.limits.allowBuildSandboxes) {
-      this.buildCreatesRefused += 1;
-      this.sink.emit({ kind: "failure", failureKind: "build_sandbox_requested", detail: "a worker attempt asked for a build sandbox" });
-      refuse("build sandboxes are not allowed in this run (--allow-build-sandboxes)");
-    }
-    if (this.alive() + this.pending >= this.limits.maxAlive) refuse(`max alive sandboxes ${this.limits.maxAlive} reached`);
-    if (this.sandboxMinutes() >= this.limits.maxSandboxMinutes) {
-      this.trip(`sandbox-minutes limit ${this.limits.maxSandboxMinutes} reached`);
-      refuse("sandbox-minutes limit reached");
-    }
-    const id = `reservation-${this.nextReservation++}`;
-    this.reservations.set(id, { purpose, admittedAt: this.now(), requestId: requestId ?? null });
-    return id;
+  /** Admits one create and returns its reservation id, or fails with the reason it is refused. */
+  admitCreateEffect(purpose: string, requestId?: string | null): Effect.Effect<string, CostGuardError> {
+    return Effect.suspend(() => {
+      const refuse = (message: string) => {
+        this.refusedCreates += 1;
+        this.sink.emit({ kind: "control", action: "create_refused", detail: { purpose, message } });
+        return Effect.fail(costGuardError(message));
+      };
+      if (this.trippedReason) return refuse(`tripped (${this.trippedReason})`);
+      if (purpose === "build" && !this.limits.allowBuildSandboxes) {
+        this.buildCreatesRefused += 1;
+        this.sink.emit({ kind: "failure", failureKind: "build_sandbox_requested", detail: "a worker attempt asked for a build sandbox" });
+        return refuse("build sandboxes are not allowed in this run (--allow-build-sandboxes)");
+      }
+      if (this.alive() + this.pending >= this.limits.maxAlive) return refuse(`max alive sandboxes ${this.limits.maxAlive} reached`);
+      if (this.sandboxMinutes() >= this.limits.maxSandboxMinutes) {
+        this.trip(`sandbox-minutes limit ${this.limits.maxSandboxMinutes} reached`);
+        return refuse("sandbox-minutes limit reached");
+      }
+      const id = `reservation-${this.nextReservation++}`;
+      this.reservations.set(id, { purpose, admittedAt: this.now(), requestId: requestId ?? null });
+      return Effect.succeed(id);
+    });
+  }
+
+  admitCreate(purpose: string, requestId?: string | null): Promise<string> {
+    return runPromise(this.admitCreateEffect(purpose, requestId));
   }
 
   /** The reservation `id` names, else the oldest one for `purpose` (callers that keep no id). */
@@ -138,11 +143,16 @@ export class CostGuard implements CreateAdmission {
     return [key, reservation];
   }
 
-  // TODO(port:A-CALLBACK): CostGuard.created: convertible: no await or throw in try, no runner in reach, no returned Promise
-  async created(sandboxId: string, purpose: string, reservationId?: string | void): Promise<void> {
-    const taken = this.takeReservation(reservationId, purpose);
-    this.entries.set(sandboxId, { purpose, createdAt: taken?.[1].admittedAt ?? this.now(), deletedAt: null, kind: "sandbox" });
-    this.peakAlive = Math.max(this.peakAlive, this.alive());
+  createdEffect(sandboxId: string, purpose: string, reservationId?: string | void): Effect.Effect<void> {
+    return Effect.sync(() => {
+      const taken = this.takeReservation(reservationId, purpose);
+      this.entries.set(sandboxId, { purpose, createdAt: taken?.[1].admittedAt ?? this.now(), deletedAt: null, kind: "sandbox" });
+      this.peakAlive = Math.max(this.peakAlive, this.alive());
+    });
+  }
+
+  created(sandboxId: string, purpose: string, reservationId?: string | void): Promise<void> {
+    return runPromise(this.createdEffect(sandboxId, purpose, reservationId));
   }
 
   /** A create that failed after admission: see `CreateAdmission.release`. */
@@ -177,10 +187,15 @@ export class CostGuard implements CreateAdmission {
     }
   }
 
-  // TODO(port:A-CALLBACK): CostGuard.deleted: convertible: no await or throw in try, no runner in reach, no returned Promise
-  async deleted(sandboxId: string): Promise<void> {
-    const entry = this.entries.get(sandboxId);
-    if (entry && entry.deletedAt === null) entry.deletedAt = this.now();
+  deletedEffect(sandboxId: string): Effect.Effect<void> {
+    return Effect.sync(() => {
+      const entry = this.entries.get(sandboxId);
+      if (entry && entry.deletedAt === null) entry.deletedAt = this.now();
+    });
+  }
+
+  deleted(sandboxId: string): Promise<void> {
+    return runPromise(this.deletedEffect(sandboxId));
   }
 
   summary(): Record<string, unknown> {
@@ -207,43 +222,42 @@ export class CostGuard implements CreateAdmission {
 
 /** Child-side admission: the orchestrator's guard over HTTP. */
 export function httpAdmission(controlUrl: string): CreateAdmission {
-  // TODO(port:A-CALLBACK): call: convertible: no await or throw in try, no runner in reach, no returned Promise
-  const call = async (path: string, body: unknown) => {
-    const response = await fetch(`${controlUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    const text = await response.text();
-    if (!response.ok) throw new CostGuardError(text);
+  const call = (path: string, body: unknown): Effect.Effect<string, CostGuardError | Rejected> => Effect.gen(function* () {
+    const response = yield* fromPromise(() => fetch(`${controlUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+    const text = yield* fromPromise(() => response.text());
+    if (!response.ok) return yield* costGuardError(text);
     return text;
-  };
+  });
+  // Each method is a Promise facade a client calls: one runner per call.
   return {
-    admitCreate: (purpose, requestId) => call("/admit", { purpose, requestId }),
-    created: (sandboxId, purpose, reservationId) => call("/created", { sandboxId, purpose, reservationId }).then(() => undefined),
-    deleted: (sandboxId) => call("/deleted", { sandboxId }).then(() => undefined),
-    release: (reservationId, allocations) => call("/release", { reservationId, allocations }).then(() => undefined),
-    allocationsListed: (requestId, ids) => call("/listed", { requestId, ids }).then(() => undefined),
+    admitCreate: (purpose, requestId) => runPromise(call("/admit", { purpose, requestId })),
+    created: (sandboxId, purpose, reservationId) => runPromise(call("/created", { sandboxId, purpose, reservationId }).pipe(Effect.asVoid)),
+    deleted: (sandboxId) => runPromise(call("/deleted", { sandboxId }).pipe(Effect.asVoid)),
+    release: (reservationId, allocations) => runPromise(call("/release", { reservationId, allocations }).pipe(Effect.asVoid)),
+    allocationsListed: (requestId, ids) => runPromise(call("/listed", { requestId, ids }).pipe(Effect.asVoid)),
   };
 }
 
 /** The orchestrator's control server: the guard for children, plus a status endpoint. */
 export function startControlServer(guard: CostGuard): { url: string; stop(): void } {
-  // TODO(port:A-CALLBACK): fetch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
-      const path = new URL(request.url).pathname;
-      try {
+    // One runner per request; any failure (a refusal, a bad body) answers 403 with its message.
+    fetch: (request) => runPromise(tryCatch(
+      Effect.gen(function* () {
+        const path = new URL(request.url).pathname;
         if (request.method === "GET" && path === "/status") return Response.json(guard.summary());
-        const body = await request.json() as { purpose?: string; sandboxId?: string; requestId?: string | null; reservationId?: string; allocations?: string[] | null; ids?: string[] };
-        if (path === "/admit") return new Response(await guard.admitCreate(body.purpose ?? "build", body.requestId ?? null));
-        if (path === "/created") { await guard.created(String(body.sandboxId), body.purpose ?? "build", body.reservationId); return new Response("ok"); }
+        const body = (yield* fromPromise(() => request.json())) as { purpose?: string; sandboxId?: string; requestId?: string | null; reservationId?: string; allocations?: string[] | null; ids?: string[] };
+        if (path === "/admit") return new Response(yield* guard.admitCreateEffect(body.purpose ?? "build", body.requestId ?? null));
+        if (path === "/created") { yield* guard.createdEffect(String(body.sandboxId), body.purpose ?? "build", body.reservationId); return new Response("ok"); }
         if (path === "/release") { guard.release(body.reservationId, body.allocations === undefined ? null : body.allocations); return new Response("ok"); }
         if (path === "/listed") { guard.allocationsListed(String(body.requestId), body.ids ?? []); return new Response("ok"); }
-        if (path === "/deleted") { await guard.deleted(String(body.sandboxId)); return new Response("ok"); }
+        if (path === "/deleted") { yield* guard.deletedEffect(String(body.sandboxId)); return new Response("ok"); }
         return new Response("not found", { status: 404 });
-      } catch (error) {
-        return new Response(errorText(error), { status: 403 });
-      }
-    },
+      }),
+      (error) => Effect.succeed(new Response(errorText(error), { status: 403 })),
+    )),
   });
   return { url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
 }

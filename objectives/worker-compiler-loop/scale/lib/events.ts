@@ -1,6 +1,8 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run.js";
+import { optionalEnv } from "./effect-steps.js";
 
 /**
  * One JSON line per measured event. Every process of a run (orchestrator,
@@ -31,9 +33,14 @@ export function fileEventSink(outDir: string, role: string, context: Record<stri
 }
 
 /** The sink named by `SCALE_EVENTS_DIR` (worker children and the fake server inherit it), else a no-op. */
+export const envEventSinkEffect = (role: string, context: Record<string, unknown> = {}): Effect.Effect<EventSink> =>
+  Effect.gen(function* () {
+    const dir = yield* optionalEnv("SCALE_EVENTS_DIR");
+    return dir ? fileEventSink(dir, role, context) : noop;
+  });
+
 export function envEventSink(role: string, context: Record<string, unknown> = {}): EventSink {
-  const dir = process.env.SCALE_EVENTS_DIR;
-  return dir ? fileEventSink(dir, role, context) : noop;
+  return runSync(envEventSinkEffect(role, context));
 }
 
 export function errorText(error: unknown): string {

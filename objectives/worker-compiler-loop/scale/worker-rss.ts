@@ -20,7 +20,8 @@ import { totalmem } from "node:os";
 import { resolve } from "node:path";
 import { descendants, psSnapshot, type ProcSample } from "./lib/host-probe.js";
 import { percentile } from "./report.js";
-import { Schema } from "effect"
+import { Console, Data, Effect, Schema } from "effect"
+import { runPromise, runSync } from "@server/core/shared/run.js";
 
 export const WorkerRssSample = Schema.Struct({
   /** ms since the sampler started */
@@ -179,33 +180,36 @@ export function renderWorkerRss(summary: WorkerRssSummary): string {
   return lines.join("\n");
 }
 
-// TODO(port:A-FN): main: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function main(argv: string[]): Promise<void> {
+/** The command line asks for a sampling interval or a duration the sampler cannot use. */
+class WorkerRssOptionsError extends Data.TaggedError("WorkerRssOptionsError")<{ readonly message: string }> {}
+
+const main = (argv: string[]) => Effect.gen(function* () {
   const outDir = resolve(argValue(argv, "--out") ?? `worker-rss-${Date.now()}`);
   const intervalMs = Number(argValue(argv, "--interval-s") ?? "15") * 1000;
   const minutes = Number(argValue(argv, "--minutes") ?? "35");
-  if (!(intervalMs >= 1000) || !(minutes > 0)) throw new Error("--interval-s must be >= 1 and --minutes > 0");
+  if (!(intervalMs >= 1000) || !(minutes > 0)) return yield* new WorkerRssOptionsError({ message: "--interval-s must be >= 1 and --minutes > 0" });
   mkdirSync(outDir, { recursive: true });
   const samplesPath = resolve(outDir, "worker-rss-samples.jsonl");
   const samples: WorkerRssSample[] = [];
   const started = Date.now();
-  const finish = () => {
+  const finish = Effect.gen(function* () {
     const summary = summarizeWorkerRss(samples);
     writeFileSync(resolve(outDir, "worker-rss.json"), `${JSON.stringify(summary, null, 2)}\n`);
     writeFileSync(resolve(outDir, "worker-rss.md"), renderWorkerRss(summary));
-    console.log(renderWorkerRss(summary));
+    yield* Console.log(renderWorkerRss(summary));
     process.exit(0);
-  };
-  process.on("SIGINT", finish);
-  process.on("SIGTERM", finish);
+  });
+  // A signal handler is a plain callback outside the program: it runs the summary with its own runner.
+  process.on("SIGINT", () => runSync(finish));
+  process.on("SIGTERM", () => runSync(finish));
   while (Date.now() - started < minutes * 60_000) {
     const tick = sampleWorkers(psSnapshot(), Date.now() - started);
     for (const sample of tick) appendFileSync(samplesPath, `${JSON.stringify(sample)}\n`);
     samples.push(...tick);
-    console.log(`[worker-rss] ${new Date().toISOString()} ${tick.length} workers, ${tick.map((s) => `${s.workerId.slice(0, 8)}=${mb(s.treeRssKb)}MB`).join(" ")}`);
-    await Bun.sleep(intervalMs);
+    yield* Console.log(`[worker-rss] ${new Date().toISOString()} ${tick.length} workers, ${tick.map((s) => `${s.workerId.slice(0, 8)}=${mb(s.treeRssKb)}MB`).join(" ")}`);
+    yield* Effect.sleep(intervalMs);
   }
-  finish();
-}
+  return yield* finish;
+});
 
-if (import.meta.main) await main(process.argv.slice(2));
+if (import.meta.main) await runPromise(main(process.argv.slice(2)));

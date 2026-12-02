@@ -1,4 +1,5 @@
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run.js";
 
 /**
  * Command parsing and step classification shared by the fake Daytona server,
@@ -18,8 +19,11 @@ export const ParsedSandboxCommand = Schema.Struct({
 })
 export type ParsedSandboxCommand = typeof ParsedSandboxCommand.Type
 
+/** A shell string the parser cannot split (an unterminated quote). */
+export class ShellWordsError extends Data.TaggedError("ShellWordsError")<{ readonly message: string }> {}
+
 /** Splits a POSIX shell string into words (single/double quotes, backslash escapes) and bare `&&` tokens. */
-export function shellWords(text: string): string[] {
+export const shellWordsEffect = (text: string): Effect.Effect<string[], ShellWordsError> => Effect.gen(function* () {
   const words: string[] = [];
   let current = "";
   let inWord = false;
@@ -27,7 +31,7 @@ export function shellWords(text: string): string[] {
     const ch = text[i]!;
     if (ch === "'") {
       const end = text.indexOf("'", i + 1);
-      if (end < 0) throw new Error("unterminated single quote");
+      if (end < 0) return yield* new ShellWordsError({ message: "unterminated single quote" });
       current += text.slice(i + 1, end);
       inWord = true;
       i = end;
@@ -53,6 +57,10 @@ export function shellWords(text: string): string[] {
   }
   if (inWord) words.push(current);
   return words;
+});
+
+export function shellWords(text: string): string[] {
+  return runSync(shellWordsEffect(text));
 }
 
 /** A reused-session command (sandbox.ts `isolatedShellCommand`): `(mkdir '<claim>' 2>/dev/null || { ...; }; <command>) </dev/null`. */
@@ -60,9 +68,9 @@ const ISOLATED_COMMAND = /^\(([\s\S]*)\) <\/dev\/null$/;
 /** The command-id claim `isolatedShellCommand` puts before the command. */
 const START_SENTINEL = /^mkdir '[^']*' 2>\/dev\/null \|\| \{ [^}]*\}; /;
 
-export function parseSandboxCommand(command: string): ParsedSandboxCommand {
+export const parseSandboxCommandEffect = (command: string): Effect.Effect<ParsedSandboxCommand, ShellWordsError> => Effect.gen(function* () {
   const isolated = ISOLATED_COMMAND.exec(command);
-  let words = shellWords(isolated ? isolated[1]!.replace(START_SENTINEL, "") : command);
+  let words = yield* shellWordsEffect(isolated ? isolated[1]!.replace(START_SENTINEL, "") : command);
   let cwd: string | null = null;
   if (words[0] === "cd" && words[2] === "&&") {
     cwd = words[1] ?? null;
@@ -76,7 +84,12 @@ export function parseSandboxCommand(command: string): ParsedSandboxCommand {
       env[key!] = rest.join("=");
     }
   }
-  return { cwd, env, argv: words };
+  const parsed: ParsedSandboxCommand = { cwd, env, argv: words };
+  return parsed;
+});
+
+export function parseSandboxCommand(command: string): ParsedSandboxCommand {
+  return runSync(parseSandboxCommandEffect(command));
 }
 
 /**

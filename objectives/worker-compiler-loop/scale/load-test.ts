@@ -32,9 +32,12 @@ import { fileEventSink, errorText, type EventSink } from "./lib/events.js";
 import { installHostSpawnProbe, instrumentSqliteLocks, psSnapshot, descendants } from "./lib/host-probe.js";
 import { CostGuard, startControlServer, type GuardLimits } from "./lib/guard.js";
 import { httpFakeClient, instrumentClient, liveSdkClient, SCALE_RUN_LABEL, type ClientShape } from "./lib/daytona.js";
-import { loadOrBuildFixtures, git } from "./fixtures.js";
 import { loadEvents, nativeMeasurementSummary } from "./report.js";
-import { Schema } from "effect"
+import { Console, Data, Effect, Schema, Semaphore } from "effect"
+import { fromPromise, fromSync, Rejected, runPromise, runSync, tryCatch } from "@server/core/shared/run.js";
+import { applyProcessEnvPatch, processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env.js";
+import { gitEffect, loadOrBuildFixturesEffect } from "./fixtures.js";
+import { failureOf, optionalEnv, tryFinally } from "./lib/effect-steps.js";
 
 export const SCALE_DIR = import.meta.dir;
 export const HARNESS_ROOT = resolve(SCALE_DIR, "../../..");
@@ -79,54 +82,66 @@ function newRunId(): string {
 
 const KNOWN_OPTIONS = new Set(["--run-id", "--live", "--confirm-live", "--kill", "--ramp", "--max-alive", "--max-sandbox-minutes", "--attempt-timeout-s", "--step-timeout-s", "--max-host-rss-gb", "--allow-build-sandboxes", "--time-scale", "--fake-quota", "--fake-rate-limit-rps", "--fake-inject-429", "--fake-native-unavailable", "--kill-after-s", "--profile", "--sms-checkout", "--work-dir", "--report-dir", "--sandbox-validation-evidence", "--no-bake-extra-revs"]);
 
-export function parseOptions(argv: string[]): LoadTestOptions {
-  for (const arg of argv) if (arg.startsWith("--") && !KNOWN_OPTIONS.has(arg)) throw new Error(`unknown option ${arg}`);
-  const value = (name: string): string | undefined => {
+/** The command line names an unknown option, a flag without its value, or a value the load test cannot use. */
+export class LoadTestOptionsError extends Data.TaggedError("LoadTestOptionsError")<{ readonly message: string }> {}
+
+const optionsError = (message: string) => new LoadTestOptionsError({ message });
+
+export const parseOptionsEffect = (argv: string[]): Effect.Effect<LoadTestOptions, LoadTestOptionsError> => Effect.gen(function* () {
+  for (const arg of argv) if (arg.startsWith("--") && !KNOWN_OPTIONS.has(arg)) return yield* optionsError(`unknown option ${arg}`);
+  const value = (name: string): Effect.Effect<string | undefined, LoadTestOptionsError> => Effect.gen(function* () {
     const i = argv.indexOf(name);
     if (i < 0) return undefined;
     const next = argv[i + 1];
-    if (next === undefined || next.startsWith("--")) throw new Error(`${name} needs a value`);
+    if (next === undefined || next.startsWith("--")) return yield* optionsError(`${name} needs a value`);
     return next;
-  };
+  });
   const flag = (name: string) => argv.includes(name);
-  const num = (name: string, fallback: number) => {
-    const raw = value(name);
+  const num = (name: string, fallback: number): Effect.Effect<number, LoadTestOptionsError> => Effect.gen(function* () {
+    const raw = yield* value(name);
     if (raw === undefined) return fallback;
     const n = Number(raw);
-    if (!Number.isFinite(n)) throw new Error(`${name} must be a number`);
+    if (!Number.isFinite(n)) return yield* optionsError(`${name} must be a number`);
     return n;
-  };
-  const optionalNum = (name: string) => (value(name) === undefined ? null : num(name, 0));
-  const kill = value("--kill") ?? null;
-  const runId = value("--run-id") ?? kill ?? newRunId();
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{2,80}$/.test(runId)) throw new Error(`invalid run id ${runId}`);
-  const ramp = (value("--ramp") ?? "10,50,100,200").split(",").map((part) => Number(part.trim()));
-  if (!ramp.length || ramp.some((n) => !Number.isInteger(n) || n < 1 || n > 1000)) throw new Error("--ramp must list positive integers, e.g. 10,50,100,200");
-  return {
+  });
+  const optionalNum = (name: string): Effect.Effect<number | null, LoadTestOptionsError> => Effect.gen(function* () {
+    return (yield* value(name)) === undefined ? null : yield* num(name, 0);
+  });
+  const kill = (yield* value("--kill")) ?? null;
+  const runId = (yield* value("--run-id")) ?? kill ?? newRunId();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{2,80}$/.test(runId)) return yield* optionsError(`invalid run id ${runId}`);
+  const ramp = ((yield* value("--ramp")) ?? "10,50,100,200").split(",").map((part) => Number(part.trim()));
+  if (!ramp.length || ramp.some((n) => !Number.isInteger(n) || n < 1 || n > 1000)) return yield* optionsError("--ramp must list positive integers, e.g. 10,50,100,200");
+  const options: LoadTestOptions = {
     runId,
     live: flag("--live"),
-    confirmLive: value("--confirm-live") ?? null,
+    confirmLive: (yield* value("--confirm-live")) ?? null,
     kill,
     ramp,
-    maxAlive: optionalNum("--max-alive"),
-    maxSandboxMinutes: optionalNum("--max-sandbox-minutes"),
-    attemptTimeoutSeconds: num("--attempt-timeout-s", 1800),
-    stepTimeoutSeconds: num("--step-timeout-s", 3600),
-    maxHostRssGb: num("--max-host-rss-gb", 64),
+    maxAlive: yield* optionalNum("--max-alive"),
+    maxSandboxMinutes: yield* optionalNum("--max-sandbox-minutes"),
+    attemptTimeoutSeconds: yield* num("--attempt-timeout-s", 1800),
+    stepTimeoutSeconds: yield* num("--step-timeout-s", 3600),
+    maxHostRssGb: yield* num("--max-host-rss-gb", 64),
     allowBuildSandboxes: flag("--allow-build-sandboxes"),
-    timeScale: num("--time-scale", 0.02),
-    fakeQuota: num("--fake-quota", 250),
-    fakeRateLimitRps: num("--fake-rate-limit-rps", 0),
-    fakeInject429: num("--fake-inject-429", 0),
-    fakeNativeUnavailable: num("--fake-native-unavailable", 0),
-    killAfterSeconds: optionalNum("--kill-after-s"),
-    profile: value("--profile") ?? "1-core",
-    smsCheckout: value("--sms-checkout") ?? DEFAULT_SMS_CHECKOUT,
-    workDir: value("--work-dir") ?? resolve(tmpdir(), "scale-load-test", runId),
-    reportDir: value("--report-dir") ?? resolve(SCALE_DIR, "results", runId),
-    sandboxValidationEvidence: value("--sandbox-validation-evidence") ?? null,
+    timeScale: yield* num("--time-scale", 0.02),
+    fakeQuota: yield* num("--fake-quota", 250),
+    fakeRateLimitRps: yield* num("--fake-rate-limit-rps", 0),
+    fakeInject429: yield* num("--fake-inject-429", 0),
+    fakeNativeUnavailable: yield* num("--fake-native-unavailable", 0),
+    killAfterSeconds: yield* optionalNum("--kill-after-s"),
+    profile: (yield* value("--profile")) ?? "1-core",
+    smsCheckout: (yield* value("--sms-checkout")) ?? DEFAULT_SMS_CHECKOUT,
+    workDir: (yield* value("--work-dir")) ?? resolve(tmpdir(), "scale-load-test", runId),
+    reportDir: (yield* value("--report-dir")) ?? resolve(SCALE_DIR, "results", runId),
+    sandboxValidationEvidence: (yield* value("--sandbox-validation-evidence")) ?? null,
     bakeExtraRevs: !flag("--no-bake-extra-revs"),
   };
+  return options;
+});
+
+export function parseOptions(argv: string[]): LoadTestOptions {
+  return runSync(parseOptionsEffect(argv));
 }
 
 const HEX40 = /^[0-9a-f]{40}$/;
@@ -158,7 +173,10 @@ export function syntheticAdmissionEvidence(configurationRevision: string, sandbo
  * Anything else (null, false, 0, "", an array, another status, snapshot or
  * baked rev, a missing field) is refused; a live run never falls back to synthetic evidence.
  */
-export function liveAdmissionEvidence(parsed: unknown, expected: ExpectedSandbox, path: string): Record<string, unknown> {
+/** Sandbox validation evidence that is not a passed validateHarnessSandbox result of the expected sandbox. */
+export class SandboxEvidenceError extends Data.TaggedError("SandboxEvidenceError")<{ readonly message: string }> {}
+
+export const liveAdmissionEvidenceEffect = (parsed: unknown, expected: ExpectedSandbox, path: string): Effect.Effect<Record<string, unknown>, SandboxEvidenceError> => Effect.gen(function* () {
   const record = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
   const evidence = record(parsed);
   const sandbox = record(evidence?.sandbox);
@@ -182,10 +200,14 @@ export function liveAdmissionEvidence(parsed: unknown, expected: ExpectedSandbox
     typeof evidence.sandbox_report_sha256 !== "string" || !HEX64.test(evidence.sandbox_report_sha256) ? "no sandbox report digest" : null,
     evidence.report_comparison !== "projection_equal" || typeof evidence.report_projection_sha256 !== "string" || !HEX64.test(evidence.report_projection_sha256) ? "no report comparison result" : null,
   ].filter((problem): problem is string => problem !== null);
-  if (problems.length > 0) {
-    throw new Error(`sandbox validation evidence ${path} is not a passed validation of ${expected.snapshot_name || "(no snapshot)"}: ${problems.join("; ")}`);
+  if (problems.length > 0 || !evidence) {
+    return yield* new SandboxEvidenceError({ message: `sandbox validation evidence ${path} is not a passed validation of ${expected.snapshot_name || "(no snapshot)"}: ${problems.join("; ")}` });
   }
-  return evidence!;
+  return evidence;
+});
+
+export function liveAdmissionEvidence(parsed: unknown, expected: ExpectedSandbox, path: string): Record<string, unknown> {
+  return runSync(liveAdmissionEvidenceEffect(parsed, expected, path));
 }
 
 /**
@@ -262,9 +284,13 @@ export function stepFailures(step: StepOutcome): string[] {
 }
 
 /** The command's exit code: non-zero when any step or the run itself failed. */
-export function runExitCode(failures: string[]): number {
-  for (const failure of failures) console.error(`[scale] FAILED: ${failure}`);
+export const runExitCodeEffect = (failures: string[]): Effect.Effect<number> => Effect.gen(function* () {
+  for (const failure of failures) yield* Console.error(`[scale] FAILED: ${failure}`);
   return failures.length > 0 ? 1 : 0;
+});
+
+export function runExitCode(failures: string[]): number {
+  return runSync(runExitCodeEffect(failures));
 }
 
 // ---- kill switch ------------------------------------------------------------------
@@ -274,28 +300,28 @@ export interface KillSwitchProvider {
   delete(id: string, reason: "reconciliation"): Promise<void>;
 }
 
-// TODO(port:A-FN): killSwitch: convertible: no await or throw in try, no runner in reach, no returned Promise
+/** What the kill switch found, deleted, failed to delete and left behind. */
+export interface KillSwitchResult { found: number; deleted: number; errors: string[]; remaining: number }
+
 /** Deletes every sandbox labelled with this run id; returns what it found and what is left. */
-export async function killSwitch(provider: KillSwitchProvider, runId: string, sink: EventSink, concurrency = 16): Promise<{ found: number; deleted: number; errors: string[]; remaining: number }> {
+export const killSwitchEffect = (provider: KillSwitchProvider, runId: string, sink: EventSink, concurrency = 16): Effect.Effect<KillSwitchResult, Rejected> => Effect.gen(function* () {
   const started = performance.now();
-  const found = await provider.listByLabels({ [SCALE_RUN_LABEL]: runId });
+  const found = yield* fromPromise(() => provider.listByLabels({ [SCALE_RUN_LABEL]: runId }));
   const errors: string[] = [];
   let deleted = 0;
-  const queue = [...found];
-  // TODO(port:A-CALLBACK): from callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-    for (let next = queue.shift(); next; next = queue.shift()) {
-      try {
-        await provider.delete(next.sandboxId, "reconciliation");
-        deleted += 1;
-      } catch (error) {
-        errors.push(`${next.sandboxId}: ${errorText(error)}`);
-      }
-    }
-  }));
-  const remaining = (await provider.listByLabels({ [SCALE_RUN_LABEL]: runId })).length;
+  // Up to `concurrency` deletes at once; a failed delete is recorded and the sweep goes on.
+  yield* Effect.forEach(found, (next) => tryCatch(
+    fromPromise(() => provider.delete(next.sandboxId, "reconciliation")).pipe(Effect.map(() => { deleted += 1; })),
+    (error) => Effect.sync(() => { errors.push(`${next.sandboxId}: ${errorText(error)}`); }),
+  ), { concurrency: Math.max(1, concurrency), discard: true });
+  const remaining = (yield* fromPromise(() => provider.listByLabels({ [SCALE_RUN_LABEL]: runId }))).length;
   sink.emit({ kind: "control", action: "kill_switch", detail: { run_id: runId, found: found.length, deleted, errors: errors.slice(0, 10), remaining, ms: performance.now() - started } });
-  return { found: found.length, deleted, errors, remaining };
+  const result: KillSwitchResult = { found: found.length, deleted, errors, remaining };
+  return result;
+});
+
+export function killSwitch(provider: KillSwitchProvider, runId: string, sink: EventSink, concurrency = 16): Promise<KillSwitchResult> {
+  return runPromise(killSwitchEffect(provider, runId, sink, concurrency));
 }
 
 // ---- process sampling --------------------------------------------------------------
@@ -339,8 +365,13 @@ function startSampler(sink: EventSink, guard: CostGuard, maxHostRssGb: number, f
 
 // ---- fake Daytona process -------------------------------------------------------------
 
-// TODO(port:A-FN): startFakeDaytona: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function startFakeDaytona(options: LoadTestOptions, seedRoot: string, targetsFile: string, eventsDir: string) {
+/** The fake Daytona child process wrote no port file in time. */
+class FakeDaytonaStartError extends Data.TaggedError("FakeDaytonaStartError")<{ readonly message: string }> {}
+
+/** A load-test step could not run: a bake, a dispatch lease or the run's sandbox evidence. */
+class LoadTestStepError extends Data.TaggedError("LoadTestStepError")<{ readonly message: string }> {}
+
+const startFakeDaytona = (options: LoadTestOptions, seedRoot: string, targetsFile: string, eventsDir: string) => Effect.gen(function* () {
   const portFile = resolve(options.workDir, "fake-daytona.port");
   const statsFile = resolve(options.workDir, "fake-daytona.stats.json");
   rmSync(portFile, { force: true });
@@ -348,40 +379,40 @@ async function startFakeDaytona(options: LoadTestOptions, seedRoot: string, targ
     "bun", resolve(SCALE_DIR, "fake-daytona-server.ts"), "--port-file", portFile, "--stats-file", statsFile, "--seed-root", seedRoot,
     "--workspace-root", "/work/sms", "--targets", targetsFile, "--time-scale", String(options.timeScale), "--quota", String(options.fakeQuota),
     "--rate-limit-rps", String(options.fakeRateLimitRps), "--inject-429", String(options.fakeInject429), "--native-unavailable", String(options.fakeNativeUnavailable),
-  ], { cwd: HARNESS_ROOT, env: { ...process.env, SCALE_EVENTS_DIR: eventsDir }, stdout: "inherit", stderr: "inherit" });
-  for (let i = 0; i < 200 && !existsSync(portFile); i += 1) await Bun.sleep(50);
+  ], { cwd: HARNESS_ROOT, env: processEnvWith({ SCALE_EVENTS_DIR: eventsDir }), stdout: "inherit", stderr: "inherit" });
+  for (let i = 0; i < 200 && !existsSync(portFile); i += 1) yield* Effect.sleep(50);
   if (!existsSync(portFile)) {
     proc.kill(9);
-    throw new Error("fake Daytona did not start");
+    return yield* new FakeDaytonaStartError({ message: "fake Daytona did not start" });
   }
   const url = `http://127.0.0.1:${readFileSync(portFile, "utf8").trim()}`;
-  // TODO(port:A-CALLBACK): stop: it sits inside a ported function, and a runner must not run inside an Effect
-  return { url, pid: proc.pid, statsFile, stop: async () => { proc.kill("SIGTERM"); await proc.exited; } };
-}
+  const stop = Effect.sync(() => proc.kill("SIGTERM")).pipe(Effect.andThen(fromPromise(() => proc.exited)), Effect.asVoid);
+  return { url, pid: proc.pid, statsFile, stop };
+});
 
 // ---- main ------------------------------------------------------------------------
 
-// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function main(argv = process.argv.slice(2)): Promise<number> {
-  const options = parseOptions(argv);
+export const mainEffect = (argv: string[]) => Effect.gen(function* () {
+  const options = yield* parseOptionsEffect(argv);
   // The harness reads DAYTONA_API_KEY from the Codecaine env file (job-runner.ts); load it only for a confirmed live run.
-  if (options.live && options.confirmLive === options.runId && !process.env.DAYTONA_API_KEY) {
-    const { loadCodecaineEnv } = await import("@server/infrastructure/env/codecaine-env");
-    loadCodecaineEnv();
+  if (options.live && options.confirmLive === options.runId && !(yield* optionalEnv("DAYTONA_API_KEY"))) {
+    const { loadCodecaineEnvEffect } = yield* fromPromise(() => import("@server/infrastructure/env/codecaine-env"));
+    yield* loadCodecaineEnvEffect;
   }
-  const refusal = liveRefusal(options);
+  const daytonaApiKey = yield* optionalEnv("DAYTONA_API_KEY");
+  const refusal = liveRefusal(options, { DAYTONA_API_KEY: daytonaApiKey });
   if (refusal) {
-    console.error(`[scale] refused: ${refusal}`);
+    yield* Console.error(`[scale] refused: ${refusal}`);
     return 2;
   }
   if (options.kill && !options.live) {
-    console.error("[scale] --kill needs --live --confirm-live <run-id>: a dry run's sandboxes live in its own fake Daytona and die with it");
+    yield* Console.error("[scale] --kill needs --live --confirm-live <run-id>: a dry run's sandboxes live in its own fake Daytona and die with it");
     return 2;
   }
   mkdirSync(options.workDir, { recursive: true });
   const eventsDir = options.workDir;
-  process.env.SCALE_EVENTS_DIR = eventsDir;
-  if (!options.live) delete process.env.DAYTONA_API_KEY;
+  // Worker children, the fake server and harness code read these from process.env.
+  applyProcessEnvPatch({ SCALE_EVENTS_DIR: eventsDir, ...(options.live ? {} : { DAYTONA_API_KEY: undefined }) });
   const sink = fileEventSink(eventsDir, "orchestrator", { runId: options.runId });
   installHostSpawnProbe(sink);
   instrumentSqliteLocks(Database.prototype as never, sink);
@@ -394,23 +425,23 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   };
 
   // Harness modules load after the spawn probe so their host subprocesses are observed.
-  const sandboxModule = await import("@server/core/job-queue/sandbox.js");
-  const admissionModule = await import("@server/core/job-queue/sandbox-create-admission.js");
-  const provisioning = await import("@server/core/job-queue/provisioning.js");
-  const executorModule = await import("@server/core/job-queue/executor.js");
-  const consumerModule = await import("@server/core/job-queue/consumer.js");
-  const workerJob = await import("@server/core/harness-runtime/phases/running/workers/worker-job.js");
-  const runState = await import("@server/core/harness-runtime/run-state/index.js");
-  const unverified = await import("@server/core/harness-runtime/run-state/unverified-matches.js");
-  const harnessState = await import("@server/core/harness-state/state.js");
-  const lease = await import("@server/core/harness-state/lease.js");
-  const store = await import("@server/core/orchestrator-state/index.js");
-  const resolver = await import("@server/core/game-registry/resolver.js");
-  const configRevision = await import("@server/core/game-registry/config-revision.js");
-  const provenance = await import("@server/core/game-registry/sandbox-provenance.js");
-  const integration = await import("@server/core/harness-runtime/phases/running/integration/worker-output-queue.js");
-  const editScope = await import("@server/core/validation/edit-scope/edit-scope.js");
-  const ordering = await import("@server/core/tools/ordering.js");
+  const sandboxModule = yield* fromPromise(() => import("@server/core/job-queue/sandbox.js"));
+  const admissionModule = yield* fromPromise(() => import("@server/core/job-queue/sandbox-create-admission.js"));
+  const provisioning = yield* fromPromise(() => import("@server/core/job-queue/provisioning.js"));
+  const executorModule = yield* fromPromise(() => import("@server/core/job-queue/executor.js"));
+  const consumerModule = yield* fromPromise(() => import("@server/core/job-queue/consumer.js"));
+  const workerJob = yield* fromPromise(() => import("@server/core/harness-runtime/phases/running/workers/worker-job.js"));
+  const runState = yield* fromPromise(() => import("@server/core/harness-runtime/run-state/index.js"));
+  const unverified = yield* fromPromise(() => import("@server/core/harness-runtime/run-state/unverified-matches.js"));
+  const harnessState = yield* fromPromise(() => import("@server/core/harness-state/state.js"));
+  const lease = yield* fromPromise(() => import("@server/core/harness-state/lease.js"));
+  const store = yield* fromPromise(() => import("@server/core/orchestrator-state/index.js"));
+  const resolver = yield* fromPromise(() => import("@server/core/game-registry/resolver.js"));
+  const configRevision = yield* fromPromise(() => import("@server/core/game-registry/config-revision.js"));
+  const provenance = yield* fromPromise(() => import("@server/core/game-registry/sandbox-provenance.js"));
+  const integration = yield* fromPromise(() => import("@server/core/harness-runtime/phases/running/integration/worker-output-queue.js"));
+  const editScope = yield* fromPromise(() => import("@server/core/validation/edit-scope/edit-scope.js"));
+  const ordering = yield* fromPromise(() => import("@server/core/tools/ordering.js"));
 
   // Every Daytona call in this process goes through the instrumented client and the cost guard.
   const limits: GuardLimits = {
@@ -427,8 +458,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   };
 
   if (options.kill) {
-    const result = await killSwitch(makeProvider(() => liveSdkClient(process.env.DAYTONA_API_KEY!)), options.kill, sink);
-    console.log(JSON.stringify(result, null, 2));
+    const result = yield* killSwitchEffect(makeProvider(() => liveSdkClient(daytonaApiKey ?? "")), options.kill, sink);
+    yield* Console.log(JSON.stringify(result, null, 2));
     control.stop();
     return result.remaining === 0 && result.errors.length === 0 ? 0 : 1;
   }
@@ -438,9 +469,9 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const cacheDir = resolve(tmpdir(), "scale-load-test", "cache");
   mkdirSync(cacheDir, { recursive: true });
   const scratch = resolve(cacheDir, "sms-scratch");
-  console.error(`[scale] ${options.runId}: preparing the scratch clone and ${peak} canned targets`);
-  const fixtures = loadOrBuildFixtures({ smsCheckout: options.smsCheckout, scratch, cacheFile: resolve(cacheDir, "fixtures.json"), count: peak, backfillReportPath: BACKFILL_REPORT });
-  if (fixtures.targets.length < peak) console.error(`[scale] only ${fixtures.targets.length} distinct-file targets for a peak of ${peak}`);
+  yield* Console.error(`[scale] ${options.runId}: preparing the scratch clone and ${peak} canned targets`);
+  const fixtures = yield* loadOrBuildFixturesEffect({ smsCheckout: options.smsCheckout, scratch, cacheFile: resolve(cacheDir, "fixtures.json"), count: peak, backfillReportPath: BACKFILL_REPORT });
+  if (fixtures.targets.length < peak) yield* Console.error(`[scale] only ${fixtures.targets.length} distinct-file targets for a peak of ${peak}`);
   // Host-side inputs the worker's board snapshot reads (cheap reads the plan keeps on the host).
   for (const rel of ["build/GMSJ01/report.json", "objdiff.json", "build.ninja", "orig/GMSJ01/files/mario.MAP"]) {
     mkdirSync(resolve(scratch, rel, ".."), { recursive: true });
@@ -457,17 +488,17 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const functionsIndex = resolve(knowledgeRoot, "sources", "code_graph", "indexes", "functions.jsonl");
   mkdirSync(resolve(functionsIndex, ".."), { recursive: true });
   writeFileSync(functionsIndex, `${fixtures.targets.map((t) => JSON.stringify({ unit: t.unit, kind: "function", symbol: t.symbol, sourcePath: t.sourcePath, size: t.size, fuzzy: t.baseScore })).join("\n")}\n`);
-  process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
+  applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
 
-  let fake: Awaited<ReturnType<typeof startFakeDaytona>> | null = null;
+  let fake: Effect.Success<ReturnType<typeof startFakeDaytona>> | null = null;
   let provider: InstanceType<typeof sandboxModule.DaytonaSandboxProvider>;
   if (options.live) {
-    provider = makeProvider(() => liveSdkClient(process.env.DAYTONA_API_KEY!));
+    provider = makeProvider(() => liveSdkClient(daytonaApiKey ?? ""));
   } else {
-    fake = await startFakeDaytona(options, scratch, targetsFile, eventsDir);
+    fake = yield* startFakeDaytona(options, scratch, targetsFile, eventsDir);
     const url = fake.url;
-    // TODO(port:A-CALLBACK): makeProvider callback: it returns `httpFakeClient(url)`, which may be a Promise
-    provider = makeProvider(async () => httpFakeClient(url));
+    // The provider's client factory takes a Promise; the fake client itself has no setup to fail.
+    provider = makeProvider(() => Promise.resolve(httpFakeClient(url)));
   }
   const childEnv = {
     SCALE_EVENTS_DIR: eventsDir, SCALE_TARGETS_FILE: targetsFile, SCALE_RUN_ID: options.runId, SCALE_CONTROL_URL: control.url,
@@ -477,18 +508,18 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const sampler = startSampler(sink, guard, options.maxHostRssGb, fake?.pid ?? null);
   // The kill switch runs when the guard trips and again at the end of the run:
   // creates already in flight at the trip finish later and need the second sweep.
-  let killing: Promise<unknown> = Promise.resolve();
-  const runKill = (why: string) => {
-    // TODO(port:A-CALLBACK): then callback: convertible: no await or throw in try, no runner in reach, no returned Promise
-    killing = killing.then(async () => {
-      console.error(`[scale] kill switch: ${why}`);
-      const result = await killSwitch(provider, options.runId, sink);
-      console.error(`[scale] kill switch deleted ${result.deleted}/${result.found}, remaining ${result.remaining}`);
-      return result;
-    }).catch((error) => console.error(`[scale] kill switch failed: ${errorText(error)}`));
-    return killing;
-  };
-  guard.whenTripped((reason) => { void runKill(`cost guard tripped: ${reason}`); });
+  // One sweep at a time; a failed sweep is reported and never fails the run.
+  const killLock = yield* Semaphore.make(1);
+  const runKill = (why: string) => killLock.withPermits(1)(tryCatch(
+    Effect.gen(function* () {
+      yield* Console.error(`[scale] kill switch: ${why}`);
+      const result = yield* killSwitchEffect(provider, options.runId, sink);
+      yield* Console.error(`[scale] kill switch deleted ${result.deleted}/${result.found}, remaining ${result.remaining}`);
+    }),
+    (error) => Console.error(`[scale] kill switch failed: ${errorText(error)}`),
+  ));
+  // The trip listener is a plain callback: it starts its sweep with its own runner.
+  guard.whenTripped((reason) => { void runPromise(runKill(`cost guard tripped: ${reason}`)); });
   const killTimer = options.killAfterSeconds !== null ? setTimeout(() => guard.trip(`--kill-after-s ${options.killAfterSeconds}`), options.killAfterSeconds * 1000) : null;
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => { guard.trip(`received ${signal}`); setTimeout(() => process.exit(130), 120_000).unref(); });
@@ -500,92 +531,46 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const startedAt = new Date().toISOString();
 
   // Sandbox admission evidence: live reuses a passed validateHarnessSandbox result; dry-run writes a synthetic one.
-  const liveEvidence = options.live
-    ? liveAdmissionEvidence(JSON.parse(readFileSync(options.sandboxValidationEvidence!, "utf8")), sandboxProvenance, options.sandboxValidationEvidence!)
+  const evidencePath = options.live ? options.sandboxValidationEvidence : null;
+  const liveEvidence = evidencePath
+    ? yield* liveAdmissionEvidenceEffect(JSON.parse(readFileSync(evidencePath, "utf8")), sandboxProvenance, evidencePath)
     : null;
   /** Each step's state DB gets its own copy, bound to that step's configuration revision; only a dry run writes synthetic evidence. */
-  const writeAdmissionEvidence = (path: string, configurationRevision: string) => {
-    if (options.live && !liveEvidence) throw new Error("live run without validated sandbox evidence");
+  const writeAdmissionEvidence = (path: string, configurationRevision: string) => Effect.gen(function* () {
+    if (options.live && !liveEvidence) return yield* new LoadTestStepError({ message: "live run without validated sandbox evidence" });
     writeFileSync(path, JSON.stringify(options.live
       ? { ...liveEvidence, configuration_revision: configurationRevision, source_evidence: options.sandboxValidationEvidence }
       : syntheticAdmissionEvidence(configurationRevision, sandboxProvenance), null, 2));
-  };
-  console.error(`[scale] work dir ${options.workDir}`);
+  });
+  yield* Console.error(`[scale] work dir ${options.workDir}`);
 
-  const runFailures: string[] = [];
-  try {
-    for (const concurrency of options.ramp) {
-      if (guard.tripped) break;
-      // Dry-run: re-bake the fake snapshot before each step, so a toolpack edited
-      // since the last step does not make every provision re-sync (the live image
-      // is fixed; see the toolpack_sync row of the report for drift).
-      if (fake) await bakeFakeImage(fake.url);
-      const summary = await runStep(concurrency);
-      stepSummaries.push(summary);
-      // A failed step ends the ramp: the next, larger step would only spend more on the same failure.
-      const failures = stepFailures(summary as unknown as StepOutcome);
-      if (failures.length > 0) {
-        runFailures.push(...failures.map((failure) => `step ${concurrency}: ${failure}`));
-        console.error(`[scale] step ${concurrency} failed (${failures.join("; ")}); the ramp stops here`);
-        break;
-      }
-    }
-  } catch (error) {
-    runFailures.push(`run error: ${errorText(error)}`);
-    throw error;
-  } finally {
-    if (killTimer) clearTimeout(killTimer);
-    await killing;
-    await runKill(guard.tripped ? `final sweep after guard trip (${guard.tripped})` : "end of run");
-    sampler.stop();
-    if (fake) await fake.stop();
-    const fakeStats = fake && existsSync(fake.statsFile) ? JSON.parse(readFileSync(fake.statsFile, "utf8")) : null;
-    control.stop();
-    writeFileSync(resolve(options.workDir, "run.json"), `${JSON.stringify({
-      run_id: options.runId, mode: options.live ? "live" : "dry-run (fake Daytona)", started_at: startedAt, ended_at: new Date().toISOString(),
-      options, guard: guard.summary(), steps: stepSummaries, failures: runFailures, fake_daytona: fakeStats,
-      fixtures: { base_rev: fixtures.baseRev, head_rev: fixtures.headRev, shortfalls: fixtures.shortfalls, kinds: countKinds(fixtures.targets.map((t) => t.kind)) },
-      host: { peak_rss_kb: sampler.peak().totalRssKb, peak_worker_processes: sampler.peak().workers },
-    }, null, 2)}\n`);
-    const { writeReport } = await import("./report.js");
-    const written = writeReport(options.workDir, options.reportDir);
-    console.error(`[scale] report: ${written.markdown}`);
-  }
-  if (guard.tripped && !runFailures.some((failure) => failure.includes("guard tripped"))) runFailures.push(`guard tripped: ${guard.tripped}`);
-  if (guard.alive() !== 0) runFailures.push(`${guard.alive()} sandboxes still alive after the kill switch`);
-  return runExitCode(runFailures);
-
-  // TODO(port:A-CALLBACK): bakeFakeImage: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Dry-run "image bake": one provisioned sandbox's stamps become the fake snapshot's files. */
-  async function bakeFakeImage(url: string): Promise<void> {
+  const bakeFakeImage = (url: string) => Effect.gen(function* () {
     const bakeStore = store.openState(resolve(options.workDir, "bake-state"));
-    try {
-      const provisioned = await provisioning.provisionSandboxWorkspace({
+    yield* Effect.gen(function* () {
+      const provisioned = yield* fromPromise(() => provisioning.provisionSandboxWorkspace({
         provider, sourceRepoRoot: scratch, baseRev: fixtures.baseRev, snapshotBakedRev: sandboxProvenance.snapshot_baked_rev,
         workspaceRoot: sandboxProvenance.workspace_root, snapshot: sandboxProvenance.snapshot_name,
         resources: { cpu: sandboxProvenance.resource_class.cpu, memoryGiB: sandboxProvenance.resource_class.memory_gib, diskGiB: sandboxProvenance.resource_class.disk_gib },
         ttlSeconds: 600, labels: { game_id: "sms", run_id: "bake", claim_id: "bake", job_id: "bake", job_lease_id: "bake", dispatch_lease_id: "bake", worker_state_id: "bake", trace_id: "bake" },
         reportArtifactSources: [], event: { store: bakeStore, context: { gameId: "sms", correlationId: "bake", causationId: "bake", traceId: "bake", jobId: "bake", claimId: "bake", workerStateId: "bake" } as never },
-      });
-      const response = await fetch(`${url}/admin/bake`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+      }));
+      const response = yield* fromPromise(() => fetch(`${url}/admin/bake`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
         id: provisioned.sandboxId,
         paths: ["/opt/toolpacks/gamecube-decomp/.ready", provisioning.SANDBOX_QA_STAMP_PATH],
         // The trusted bases current unverified rows use (what extra-baked-revs.ts lists for a real image).
         revs: options.bakeExtraRevs ? [...new Set(fixtures.targets.map((t) => t.trustedBaseRev).filter((rev): rev is string => Boolean(rev)))] : [],
-      }) });
-      if (!response.ok) throw new Error(`fake image bake failed: ${await response.text()}`);
-      await provider.delete(provisioned.sandboxId, "settlement");
-    } finally {
-      bakeStore.db.close();
-    }
+      }) }));
+      if (!response.ok) return yield* new LoadTestStepError({ message: `fake image bake failed: ${yield* fromPromise(() => response.text())}` });
+      yield* fromPromise(() => provider.delete(provisioned.sandboxId, "settlement"));
+    }).pipe(Effect.ensuring(Effect.sync(() => bakeStore.db.close())));
     sink.emit({ kind: "control", action: "image_baked" });
-  }
+  });
 
-  // TODO(port:A-CALLBACK): runStep: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** One ramp step: a fresh state DB, run and epoch with `concurrency` targets, drained to completion. */
-  async function runStep(concurrency: number): Promise<Record<string, unknown>> {
+  const runStep = (concurrency: number) => Effect.gen(function* () {
     const stepTargets = fixtures.targets.slice(0, concurrency);
-    git(scratch, ["checkout", "--quiet", "--force", "--detach", fixtures.baseRev]);
+    yield* gitEffect(scratch, ["checkout", "--quiet", "--force", "--detach", fixtures.baseRev]);
     const stepDir = resolve(options.workDir, `step-${concurrency}`);
     rmSync(stepDir, { recursive: true, force: true });
     const stateDir = resolve(stepDir, "state");
@@ -599,7 +584,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     const game = resolver.resolveGame({ gameId: "sms", orchestratorRoot: HARNESS_ROOT, explicitOverrides: { repoRoot: scratch, stateDir } as never });
     const configuration = configRevision.gameConfigurationRevision(game);
     const evidencePath = resolve(stepDir, "sandbox-validation-evidence.json");
-    writeAdmissionEvidence(evidencePath, configuration);
+    yield* writeAdmissionEvidence(evidencePath, configuration);
 
     // Harness, run and epoch in the shape a live SMS run has once Sync and sandbox validation passed.
     const harness = harnessState.initializeHarnessState(db.db, { gameId: "sms", worktree: scratch, configurationRevision: configuration, commandId: `${options.runId}-init` });
@@ -619,7 +604,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     }
     lease.initializeDispatchState(db, { gameId: "sms", traceId: `trace-${options.runId}` });
     const dispatch = lease.requestDispatch(db, { kind: "run", workflowId: run.id, reason: "scale load test", commandId: `${options.runId}-dispatch-${concurrency}`, correlationId: run.id, actor: "operator", gameId: "sms" });
-    if (dispatch.queued) throw new Error("dispatch lease is busy");
+    if (dispatch.queued) return yield* new LoadTestStepError({ message: "dispatch lease is busy" });
     runState.updateRunStatus(db, run.id, "active", "operator");
     const epoch = runState.startSchedulerEpoch(db, run.id, { workerPoolSize: concurrency });
     runState.admitEpochTargets(db, {
@@ -650,19 +635,21 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       cancel: (handle: never) => local.cancel(handle),
     };
     const deletions = new Set<Promise<void>>();
-    // TODO(port:A-CALLBACK): timedProvision: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-    const timedProvision = async (params: Parameters<typeof provisioning.provisionSandboxWorkspace>[0]) => {
+    type ProvisionParams = Parameters<typeof provisioning.provisionSandboxWorkspace>[0];
+    const timedProvisionEffect = (params: ProvisionParams) => {
       const started = performance.now();
-      try {
-        const result = await provisioning.provisionSandboxWorkspace(params);
-        stepSink.emit({ kind: "phase", phase: "provision", ms: performance.now() - started, ok: true, workerId: params.labels.worker_state_id, seed: result.seed?.kind ?? null } as never);
-        return result;
-      } catch (error) {
-        stepSink.emit({ kind: "phase", phase: "provision", ms: performance.now() - started, ok: false, workerId: params.labels.worker_state_id, error: errorText(error).slice(0, 300) });
-        stepSink.emit({ kind: "failure", failureKind: "provision", detail: errorText(error).slice(0, 500), workerId: params.labels.worker_state_id });
-        throw error;
-      }
+      return tryCatch(
+        fromPromise(() => provisioning.provisionSandboxWorkspace(params)).pipe(Effect.tap((result) => Effect.sync(() => {
+          stepSink.emit({ kind: "phase", phase: "provision", ms: performance.now() - started, ok: true, workerId: params.labels.worker_state_id, seed: result.seed?.kind ?? null } as never);
+        }))),
+        (error) => Effect.sync(() => {
+          stepSink.emit({ kind: "phase", phase: "provision", ms: performance.now() - started, ok: false, workerId: params.labels.worker_state_id, error: errorText(error).slice(0, 300) });
+          stepSink.emit({ kind: "failure", failureKind: "provision", detail: errorText(error).slice(0, 500), workerId: params.labels.worker_state_id });
+        }).pipe(Effect.andThen(Effect.fail(new Rejected({ cause: error })))),
+      );
     };
+    // The harness calls the provisioner with a Promise contract: one runner per provision.
+    const timedProvision = (params: ProvisionParams) => runPromise(timedProvisionEffect(params));
     let integrationPending = false;
     const descriptor = workerJob.workerJobDescriptor(ctx, {
       sandboxProvider: provider, executor: executor as never, provisionSandbox: timedProvision as never,
@@ -678,29 +665,30 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     });
     const integrationOrdering = { ordering: editScope.editScopePolicyFromGame({ ordering: ordering.gameOrdering(game) }) };
     let integrationProcessed = 0;
-    // TODO(port:A-CALLBACK): drain: convertible: no await or throw in try, no runner in reach, no returned Promise
-    const drain = async () => {
+    const drain = Effect.gen(function* () {
       const started = performance.now();
-      const result = await integration.processWorkerOutputIntegrationQueue({ dryRun: false, leaseId: dispatch.leaseId, ...integrationOrdering, repoRoot: scratch, runId: run.id, stateDir, store: db } as never);
+      const result = yield* integration.processWorkerOutputIntegrationQueueEffect({ dryRun: false, leaseId: dispatch.leaseId, ...integrationOrdering, repoRoot: scratch, runId: run.id, stateDir, store: db } as never);
       const results = result.processed as Array<{ status?: string }>;
       integrationProcessed += results.length;
       if (results.length > 0) {
         stepSink.emit({ kind: "integration", ms: performance.now() - started, processed: results.length, applied: results.filter((r) => r.status === "applied").length, failed: results.filter((r) => r.status === "failed" || r.status === "conflict").length, statuses: countKinds(results.map((r) => String(r.status))) } as never);
       }
-    };
+    });
+    /** A drain that fails counts as an integration failure; the step goes on. */
+    const drainCounted = tryCatch(drain, (error) => Effect.sync(() => {
+      integrationFailures += 1;
+      stepSink.emit({ kind: "failure", failureKind: "integration_drain", detail: errorText(error).slice(0, 500) });
+    }));
     const heartbeat = setInterval(() => { try { lease.heartbeatDispatch(db, { leaseId: dispatch.leaseId, gameId: "sms" }); } catch {} }, 30_000);
     const reap = setInterval(() => { void workerJob.reapWorkerJobs(db, ctx, { sandboxProvider: provider }).catch(() => undefined); }, 15_000);
     const workerJobs = () => db.db.query("SELECT status, COUNT(*) AS n FROM jobs WHERE kind = 'worker' AND run_id = ? GROUP BY status").all(run.id) as Array<{ status: string; n: number }>;
     const deadline = Date.now() + options.stepTimeoutSeconds * 1000;
     let timedOut = false;
-    try {
+    yield* Effect.gen(function* () {
       while (true) {
         if (integrationPending) {
           integrationPending = false;
-          await drain().catch((error) => {
-            integrationFailures += 1;
-            stepSink.emit({ kind: "failure", failureKind: "integration_drain", detail: errorText(error).slice(0, 500) });
-          });
+          yield* drainCounted;
         }
         const rows = workerJobs();
         const total = rows.reduce((sum, row) => sum + row.n, 0);
@@ -712,28 +700,25 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           stepSink.emit({ kind: "failure", failureKind: "step_timeout", detail: `step ${concurrency} exceeded ${options.stepTimeoutSeconds}s` });
           break;
         }
-        await Bun.sleep(250);
+        yield* Effect.sleep(250);
       }
-      if (timedOut || guard.tripped) await consumer.cancelAll();
-      await consumer.stop();
-      await Promise.allSettled([...deletions]);
-      await drain().catch((error) => {
-        integrationFailures += 1;
-        stepSink.emit({ kind: "failure", failureKind: "integration_drain", detail: errorText(error).slice(0, 500) });
-      });
-    } finally {
+      if (timedOut || guard.tripped) yield* fromPromise(() => consumer.cancelAll());
+      yield* fromPromise(() => consumer.stop());
+      yield* fromPromise(() => Promise.allSettled([...deletions]));
+      yield* drainCounted;
+    }).pipe(Effect.ensuring(Effect.sync(() => {
       clearInterval(heartbeat);
       clearInterval(reap);
-    }
+    })));
     const jobs = workerJobs();
-    let integrationOutcomes: Record<string, number> = {};
-    try {
-      integrationOutcomes = Object.fromEntries((db.db.query("SELECT status, COUNT(*) AS n FROM integration_outcomes WHERE run_id = ? GROUP BY status").all(run.id) as Array<{ status: string; n: number }>).map((row) => [row.status, row.n]));
-    } catch (error) {
-      integrationOutcomes = { unreadable: 1 };
-      integrationFailures += 1;
-      stepSink.emit({ kind: "failure", failureKind: "integration_outcomes_query", detail: errorText(error) });
-    }
+    // An unreadable outcomes table counts as an integration failure.
+    const integrationOutcomes: Record<string, number> = yield* fromSync(() => Object.fromEntries((db.db.query("SELECT status, COUNT(*) AS n FROM integration_outcomes WHERE run_id = ? GROUP BY status").all(run.id) as Array<{ status: string; n: number }>).map((row) => [row.status, row.n]))).pipe(
+      Effect.catch((failure) => Effect.sync(() => {
+        integrationFailures += 1;
+        stepSink.emit({ kind: "failure", failureKind: "integration_outcomes_query", detail: errorText(failure.cause) });
+        return { unreadable: 1 };
+      })),
+    );
     // Native measurements this step's workers recorded (worker-child.ts; steps run one at a time).
     const measurements = nativeMeasurementSummary(loadEvents(options.workDir).filter((event) => event.t >= stepStartedAt) as never);
     const summary = {
@@ -745,11 +730,62 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     };
     stepSink.emit({ kind: "control", action: "create_admission", detail: { concurrency, ...admissionModule.sharedSandboxCreateAdmission().stats } });
     stepSink.emit({ kind: "control", action: "step_end", detail: summary });
-    console.error(`[scale] step ${concurrency}: jobs ${JSON.stringify(summary.jobs)} in ${summary.wall_seconds}s; integration ${JSON.stringify(integrationOutcomes)}`);
-    try { lease.releaseDispatch(db, { gameId: "sms", leaseId: dispatch.leaseId, commandId: `${options.runId}-release-${concurrency}`, correlationId: run.id, actor: "operator" } as never); } catch {}
+    yield* Console.error(`[scale] step ${concurrency}: jobs ${JSON.stringify(summary.jobs)} in ${summary.wall_seconds}s; integration ${JSON.stringify(integrationOutcomes)}`);
+    // A release that fails leaves the lease to expire; the step result stands.
+    yield* fromSync(() => lease.releaseDispatch(db, { gameId: "sms", leaseId: dispatch.leaseId, commandId: `${options.runId}-release-${concurrency}`, correlationId: run.id, actor: "operator" } as never)).pipe(Effect.ignore);
     db.db.close();
-    return summary;
-  }
+    const stepSummary: Record<string, unknown> = summary;
+    return stepSummary;
+  });
+
+  const runFailures: string[] = [];
+  const ramp = Effect.gen(function* () {
+    for (const concurrency of options.ramp) {
+      if (guard.tripped) break;
+      // Dry-run: re-bake the fake snapshot before each step, so a toolpack edited
+      // since the last step does not make every provision re-sync (the live image
+      // is fixed; see the toolpack_sync row of the report for drift).
+      if (fake) yield* bakeFakeImage(fake.url);
+      const summary = yield* runStep(concurrency);
+      stepSummaries.push(summary);
+      // A failed step ends the ramp: the next, larger step would only spend more on the same failure.
+      const failures = stepFailures(summary as unknown as StepOutcome);
+      if (failures.length > 0) {
+        runFailures.push(...failures.map((failure) => `step ${concurrency}: ${failure}`));
+        yield* Console.error(`[scale] step ${concurrency} failed (${failures.join("; ")}); the ramp stops here`);
+        break;
+      }
+    }
+  });
+  const finish = Effect.gen(function* () {
+    if (killTimer) clearTimeout(killTimer);
+    // The final sweep waits for any sweep a trip started.
+    yield* runKill(guard.tripped ? `final sweep after guard trip (${guard.tripped})` : "end of run");
+    sampler.stop();
+    if (fake) yield* fake.stop;
+    const fakeStats = fake && existsSync(fake.statsFile) ? JSON.parse(readFileSync(fake.statsFile, "utf8")) : null;
+    control.stop();
+    writeFileSync(resolve(options.workDir, "run.json"), `${JSON.stringify({
+      run_id: options.runId, mode: options.live ? "live" : "dry-run (fake Daytona)", started_at: startedAt, ended_at: new Date().toISOString(),
+      options, guard: guard.summary(), steps: stepSummaries, failures: runFailures, fake_daytona: fakeStats,
+      fixtures: { base_rev: fixtures.baseRev, head_rev: fixtures.headRev, shortfalls: fixtures.shortfalls, kinds: countKinds(fixtures.targets.map((t) => t.kind)) },
+      host: { peak_rss_kb: sampler.peak().totalRssKb, peak_worker_processes: sampler.peak().workers },
+    }, null, 2)}\n`);
+    const { writeReport } = yield* fromPromise(() => import("./report.js"));
+    const written = writeReport(options.workDir, options.reportDir);
+    yield* Console.error(`[scale] report: ${written.markdown}`);
+  });
+  yield* tryFinally(
+    tryCatch(ramp, (error) => Effect.sync(() => { runFailures.push(`run error: ${errorText(error)}`); }).pipe(Effect.andThen(Effect.fail(new Rejected({ cause: error }))))),
+    finish,
+  );
+  if (guard.tripped && !runFailures.some((failure) => failure.includes("guard tripped"))) runFailures.push(`guard tripped: ${guard.tripped}`);
+  if (guard.alive() !== 0) runFailures.push(`${guard.alive()} sandboxes still alive after the kill switch`);
+  return yield* runExitCodeEffect(runFailures);
+});
+
+export function main(argv = process.argv.slice(2)): Promise<number> {
+  return runPromise(mainEffect(argv));
 }
 
 function countKinds(kinds: string[]): Record<string, number> {

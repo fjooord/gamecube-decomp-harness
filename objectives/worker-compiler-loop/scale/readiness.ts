@@ -19,12 +19,16 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { Console, Effect } from "effect";
+import { fromPromise, fromSync, runPromise, tryCatch } from "@server/core/shared/run.js";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env.js";
+import { optionalEnv, tryFinally } from "./lib/effect-steps.js";
 import { fileEventSink, errorText } from "./lib/events.js";
 import { CostGuard } from "./lib/guard.js";
 import { httpFakeClient, instrumentClient, liveSdkClient, type ClientShape } from "./lib/daytona.js";
-import { loadOrBuildFixtures, SMS_TRUSTED_BASE } from "./fixtures.js";
+import { loadOrBuildFixturesEffect, SMS_TRUSTED_BASE } from "./fixtures.js";
 import { FakeWorld, serveFakeDaytona } from "./fake-daytona-server.js";
-import { HARNESS_ROOT, SCALE_DIR, killSwitch } from "./load-test.js";
+import { HARNESS_ROOT, SCALE_DIR, killSwitchEffect } from "./load-test.js";
 
 interface Check { item: number; name: string; argv: string[]; expect?: (stdout: string) => string | null; timeoutMs?: number }
 
@@ -33,19 +37,20 @@ function arg(argv: string[], name: string): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
-// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function main(argv = process.argv.slice(2)): Promise<number> {
+const main = (argv: string[]) => Effect.gen(function* () {
   const live = argv.includes("--live");
   const runId = arg(argv, "--run-id") ?? `readiness-${Date.now().toString(36)}`;
-  if (live && arg(argv, "--confirm-live") === runId && !process.env.DAYTONA_API_KEY) {
-    const { loadCodecaineEnv } = await import("@server/infrastructure/env/codecaine-env");
-    loadCodecaineEnv();
+  if (live && arg(argv, "--confirm-live") === runId && !(yield* optionalEnv("DAYTONA_API_KEY"))) {
+    const { loadCodecaineEnvEffect } = yield* fromPromise(() => import("@server/infrastructure/env/codecaine-env"));
+    yield* loadCodecaineEnvEffect;
   }
-  if (live && (arg(argv, "--confirm-live") !== runId || !process.env.DAYTONA_API_KEY)) {
-    console.error("[readiness] refused: --live needs --confirm-live <run-id> equal to --run-id and DAYTONA_API_KEY");
+  const daytonaApiKey = yield* optionalEnv("DAYTONA_API_KEY");
+  if (live && (arg(argv, "--confirm-live") !== runId || !daytonaApiKey)) {
+    yield* Console.error("[readiness] refused: --live needs --confirm-live <run-id> equal to --run-id and DAYTONA_API_KEY");
     return 2;
   }
-  if (!live) delete process.env.DAYTONA_API_KEY;
+  // Harness code reads the key from process.env: a dry run must never see one.
+  if (!live) applyProcessEnvPatch({ DAYTONA_API_KEY: undefined });
   const smsCheckout = arg(argv, "--sms-checkout") ?? "/Users/Ford/workspace/codebases/harnesses/gamecube-decomp-harness/games/sms/workspace/checkout";
   const profileName = arg(argv, "--profile") ?? "1-core";
   const outDir = arg(argv, "--out") ?? resolve(SCALE_DIR, "results", runId);
@@ -53,16 +58,16 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
   mkdirSync(workDir, { recursive: true });
   const sink = fileEventSink(workDir, "readiness", { runId });
 
-  const sandboxModule = await import("@server/core/job-queue/sandbox.js");
-  const provisioning = await import("@server/core/job-queue/provisioning.js");
-  const store = await import("@server/core/orchestrator-state/index.js");
-  const resolver = await import("@server/core/game-registry/resolver.js");
-  const provenance = await import("@server/core/game-registry/sandbox-provenance.js");
-  const report = await import("@server/core/harness-runtime/run-state/unverified-report.js");
+  const sandboxModule = yield* fromPromise(() => import("@server/core/job-queue/sandbox.js"));
+  const provisioning = yield* fromPromise(() => import("@server/core/job-queue/provisioning.js"));
+  const store = yield* fromPromise(() => import("@server/core/orchestrator-state/index.js"));
+  const resolver = yield* fromPromise(() => import("@server/core/game-registry/resolver.js"));
+  const provenance = yield* fromPromise(() => import("@server/core/game-registry/sandbox-provenance.js"));
+  const report = yield* fromPromise(() => import("@server/core/harness-runtime/run-state/unverified-report.js"));
 
   const cacheDir = resolve(tmpdir(), "scale-load-test", "cache");
   const scratch = resolve(cacheDir, "sms-scratch");
-  const fixtures = loadOrBuildFixtures({ smsCheckout, scratch, cacheFile: resolve(cacheDir, "fixtures.json"), count: 4, backfillReportPath: resolve(HARNESS_ROOT, "objectives/sms-real-codegen/backfill/backfill-report-runs-v2.json") });
+  const fixtures = yield* loadOrBuildFixturesEffect({ smsCheckout, scratch, cacheFile: resolve(cacheDir, "fixtures.json"), count: 4, backfillReportPath: resolve(HARNESS_ROOT, "objectives/sms-real-codegen/backfill/backfill-report-runs-v2.json") });
   const target = fixtures.targets.find((t) => t.kind === "unverified_repair")!;
   const plainUnit = fixtures.targets.find((t) => t.kind === "clean_fix")!;
   const game = resolver.resolveGame({ gameId: "sms", orchestratorRoot: HARNESS_ROOT, explicitOverrides: { repoRoot: scratch } as never });
@@ -72,20 +77,20 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
   let base: () => Promise<ClientShape>;
   let stopFake = () => {};
   if (live) {
-    base = () => liveSdkClient(process.env.DAYTONA_API_KEY!);
+    base = () => liveSdkClient(daytonaApiKey ?? "");
   } else {
     const world = new FakeWorld({ seedRoot: scratch, workspaceRoot: profile.workspace_root, targets: fixtures.targets, timeScale: 0, quota: 10, rateLimitRps: 0, inject429: 0, inject502: 0 });
     const served = serveFakeDaytona(world);
     stopFake = served.stop;
-    // TODO(port:A-CALLBACK): callback: it returns `httpFakeClient(`http://127.0.0.1:${served.por...`, which may be a Promise
-    base = async () => httpFakeClient(`http://127.0.0.1:${served.port}`);
+    // The provider's client factory takes a Promise; the fake client itself has no setup to fail.
+    base = () => Promise.resolve(httpFakeClient(`http://127.0.0.1:${served.port}`));
   }
   const client = base().then((value) => instrumentClient(value, { sink, scaleRunId: runId, admission: guard, defaultPurpose: "readiness" }));
   (sandboxModule.DaytonaSandboxProvider.prototype as unknown as { client: () => Promise<unknown> }).client = () => client;
   const provider = new sandboxModule.DaytonaSandboxProvider({ readApiKey: () => "scale" });
 
   const record = { gameId: "sms", unit: target.unit, symbol: target.symbol, analyzedRev: fixtures.baseRev, baseRev: SMS_TRUSTED_BASE, sourcePath: target.sourcePath, functionSourceSha: null, match: { base: 100, candidate: 100, real_only: target.afterScore }, reasons: ["readiness probe"], report: { provenance: target.provenance }, recordedAt: new Date().toISOString(), clearedAt: null, clearedBy: null, clearedRev: null };
-  const reportFile = await report.unverifiedReportSandboxFile(record as never, { hostRepoRoot: scratch });
+  const reportFile = yield* report.unverifiedReportSandboxFileEffect(record as never, { hostRepoRoot: scratch });
   const capabilities = JSON.parse(readFileSync(resolve(HARNESS_ROOT, "toolpacks/gamecube-decomp/compiler/mwcc_alloc/native/CAPABILITIES.json"), "utf8")) as { versions: Record<string, { traced_sha1?: string }> };
   const workerImage = JSON.parse(readFileSync(resolve(HARNESS_ROOT, "games/sms/config/worker-image.json"), "utf8")) as { verification_commands: string[][]; traced_compilers: { required: string[]; stock_exclusions: Record<string, string[]> } };
   const objectOf = (sourcePath: string) => `build/GMSJ01/${sourcePath.replace(/\.(c|cpp|cp)$/, ".o")}`;
@@ -113,45 +118,49 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
   let sandboxId: string | null = null;
   const stateDir = resolve(workDir, "state");
   const db = store.openState(stateDir);
-  try {
+  yield* tryFinally(Effect.gen(function* () {
     for (const rel of ["build/GMSJ01/report.json", "objdiff.json"]) {
       mkdirSync(resolve(scratch, rel, ".."), { recursive: true });
       copyFileSync(resolve(smsCheckout, rel), resolve(scratch, rel));
     }
     const started = performance.now();
-    const provisioned = await provisioning.provisionSandboxWorkspace({
+    const provisioned = yield* fromPromise(() => provisioning.provisionSandboxWorkspace({
       provider, sourceRepoRoot: scratch, baseRev: fixtures.baseRev, snapshotBakedRev: profile.snapshot_baked_rev, workspaceRoot: profile.workspace_root,
       snapshot: profile.snapshot_name, resources: { cpu: profile.resource_class.cpu, memoryGiB: profile.resource_class.memory_gib, diskGiB: profile.resource_class.disk_gib },
       ttlSeconds: 3600, labels: { game_id: "sms", run_id: runId, claim_id: runId, job_id: runId, job_lease_id: runId, dispatch_lease_id: runId, worker_state_id: runId, trace_id: runId },
       reportArtifactSources: [], requiredRevs: [SMS_TRUSTED_BASE], sandboxFiles: [reportFile],
       event: { store: db, context: { gameId: "sms", correlationId: runId, causationId: runId, traceId: runId, jobId: runId, claimId: runId, workerStateId: runId } as never },
-    });
+    }));
     sandboxId = provisioned.sandboxId;
     results.push({ item: 7, name: "provisioning (seed kind for an unverified target)", ok: true, seed: provisioned.seed ?? null, ms: Math.round(performance.now() - started) });
-    const sandbox = (await provider.get(provisioned.sandboxId))!;
+    const sandbox = (yield* fromPromise(() => provider.get(provisioned.sandboxId)))!;
     for (const check of checks) {
       const t0 = performance.now();
-      try {
-        const out = await sandbox.exec(check.argv, { cwd: profile.workspace_root, timeoutMs: check.timeoutMs ?? 120_000 });
-        const problem = out.exitCode !== 0 ? `exit ${out.exitCode}` : check.expect?.(out.stdout) ?? null;
-        results.push({ item: check.item, name: check.name, ok: problem === null, problem, ms: Math.round(performance.now() - t0), stdout: out.stdout.slice(-1500), stderr: out.stderr.slice(-1500) });
-      } catch (error) {
-        results.push({ item: check.item, name: check.name, ok: false, problem: errorText(error), ms: Math.round(performance.now() - t0) });
-      }
+      // A check that throws is a failed check; the probe goes on.
+      yield* tryCatch(
+        fromPromise(() => sandbox.exec(check.argv, { cwd: profile.workspace_root, timeoutMs: check.timeoutMs ?? 120_000 })).pipe(Effect.map((out) => {
+          const problem = out.exitCode !== 0 ? `exit ${out.exitCode}` : check.expect?.(out.stdout) ?? null;
+          results.push({ item: check.item, name: check.name, ok: problem === null, problem, ms: Math.round(performance.now() - t0), stdout: out.stdout.slice(-1500), stderr: out.stderr.slice(-1500) });
+        })),
+        (error) => Effect.sync(() => { results.push({ item: check.item, name: check.name, ok: false, problem: errorText(error), ms: Math.round(performance.now() - t0) }); }),
+      );
     }
-  } finally {
+  }), Effect.gen(function* () {
     db.db.close();
-    if (sandboxId) await provider.delete(sandboxId, "settlement").catch((error) => console.error(`[readiness] delete failed: ${errorText(error)}`));
-    const leftover = await killSwitch(provider, runId, sink);
+    if (sandboxId) {
+      const settled = sandboxId;
+      yield* tryCatch(fromPromise(() => provider.delete(settled, "settlement")), (error) => Console.error(`[readiness] delete failed: ${errorText(error)}`));
+    }
+    const leftover = yield* killSwitchEffect(provider, runId, sink);
     stopFake();
     mkdirSync(outDir, { recursive: true });
     const out = { run_id: runId, mode: live ? "live" : "dry-run (fake Daytona models no image contents: provisioning, exec and cleanup plumbing only; check failures are expected)", profile, base_rev: fixtures.baseRev, target: { unit: target.unit, symbol: target.symbol, source_path: target.sourcePath, trusted_base: SMS_TRUSTED_BASE }, results, leftover, manual: { 5: "clang-21 verdict parity: rerun the 137-group comparison of evidence/ir-oracle-clang21.md inside this snapshot (see LIVE-RUNBOOK.md step 4)" } };
     writeFileSync(resolve(outDir, "readiness.json"), `${JSON.stringify(out, null, 2)}\n`);
     const failed = results.filter((r) => !r.ok);
-    console.error(`[readiness] ${results.length - failed.length}/${results.length} checks passed; ${resolve(outDir, "readiness.json")}`);
-    for (const row of failed) console.error(`[readiness] FAIL item ${row.item}: ${row.name}: ${row.problem}`);
-  }
+    yield* Console.error(`[readiness] ${results.length - failed.length}/${results.length} checks passed; ${resolve(outDir, "readiness.json")}`);
+    for (const row of failed) yield* Console.error(`[readiness] FAIL item ${row.item}: ${row.name}: ${row.problem}`);
+  }));
   return results.every((r) => r.ok) ? 0 : 1;
-}
+});
 
-if (import.meta.main) main().then((code) => process.exit(code), (error) => { console.error(error); process.exit(1); });
+if (import.meta.main) runPromise(main(process.argv.slice(2))).then((code) => process.exit(code), (error) => { console.error(error); process.exit(1); });

@@ -19,7 +19,9 @@
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run.js";
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env.js";
 
 export const TargetKind = Schema.Literals(["clean_fix", "steering", "unverified_repair", "evidence_review"])
 export type TargetKind = typeof TargetKind.Type
@@ -51,10 +53,18 @@ export const STEERING_REVERT_RANGE = { from: "fa5d5210^", to: "d9a205de" };
 /** Trusted base the backfill measured "100% but unverified" against. */
 export const SMS_TRUSTED_BASE = "81248bdac58da1ff74128ba8c3a3798372fa5371";
 
+/** A git command exited non-zero. `message` names the command, its exit code and the tail of its stderr. */
+export class GitCommandError extends Data.TaggedError("GitCommandError")<{ readonly message: string }> {}
+
+export const gitEffect = (cwd: string, args: string[], input?: string): Effect.Effect<string, GitCommandError> =>
+  Effect.gen(function* () {
+    const result = Bun.spawnSync(["git", ...args], { cwd, stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "pipe" });
+    if (result.exitCode !== 0) return yield* new GitCommandError({ message: `git ${args.join(" ")} failed (${result.exitCode}): ${result.stderr.toString().slice(-500)}` });
+    return result.stdout.toString();
+  });
+
 export function git(cwd: string, args: string[], input?: string): string {
-  const result = Bun.spawnSync(["git", ...args], { cwd, stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "pipe" });
-  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed (${result.exitCode}): ${result.stderr.toString().slice(-500)}`);
-  return result.stdout.toString();
+  return runSync(gitEffect(cwd, args, input));
 }
 
 function gitOk(cwd: string, args: string[], input?: string): boolean {
@@ -62,18 +72,23 @@ function gitOk(cwd: string, args: string[], input?: string): boolean {
 }
 
 /** A clone sharing the live checkout's objects (`--shared`): the live checkout is only read. */
+export const prepareScratchRepoEffect = (params: { source: string; dir: string; rev?: string }): Effect.Effect<string, GitCommandError> =>
+  Effect.gen(function* () {
+    if (!existsSync(resolve(params.dir, ".git"))) {
+      mkdirSync(resolve(params.dir, ".."), { recursive: true });
+      yield* gitEffect(resolve(params.dir, ".."), ["clone", "--quiet", "--shared", "--no-checkout", params.source, params.dir]);
+    }
+    const rev = params.rev ?? (yield* gitEffect(params.source, ["rev-parse", "HEAD"])).trim();
+    // The live checkout may have moved since the clone: fetch its HEAD (read-only on the source).
+    yield* gitEffect(params.dir, ["fetch", "--quiet", params.source, "HEAD"]);
+    yield* gitEffect(params.dir, ["checkout", "--quiet", "--force", "--detach", rev]);
+    yield* gitEffect(params.dir, ["config", "user.email", "scale-load-test@localhost"]);
+    yield* gitEffect(params.dir, ["config", "user.name", "scale load test"]);
+    return rev;
+  });
+
 export function prepareScratchRepo(params: { source: string; dir: string; rev?: string }): string {
-  if (!existsSync(resolve(params.dir, ".git"))) {
-    mkdirSync(resolve(params.dir, ".."), { recursive: true });
-    git(resolve(params.dir, ".."), ["clone", "--quiet", "--shared", "--no-checkout", params.source, params.dir]);
-  }
-  const rev = params.rev ?? git(params.source, ["rev-parse", "HEAD"]).trim();
-  // The live checkout may have moved since the clone: fetch its HEAD (read-only on the source).
-  git(params.dir, ["fetch", "--quiet", params.source, "HEAD"]);
-  git(params.dir, ["checkout", "--quiet", "--force", "--detach", rev]);
-  git(params.dir, ["config", "user.email", "scale-load-test@localhost"]);
-  git(params.dir, ["config", "user.name", "scale load test"]);
-  return rev;
+  return runSync(prepareScratchRepoEffect(params));
 }
 
 const ReportFunction = Schema.Struct({
@@ -104,8 +119,8 @@ function unitForPath(units: Set<string>, path: string): string | null {
   return candidates[0] ?? null;
 }
 
-function fileDiff(repo: string, from: string, to: string, path: string): string {
-  return git(repo, ["diff", "--no-color", from, to, "--", path]);
+function fileDiff(repo: string, from: string, to: string, path: string): Effect.Effect<string, GitCommandError> {
+  return gitEffect(repo, ["diff", "--no-color", from, to, "--", path]);
 }
 
 /** A revert that turned a field read back into its accessor (`mPosition` -> `getPosition()`): an accessor swap. */
@@ -132,15 +147,15 @@ export type FixtureSet = typeof FixtureSet.Type
  * Builds the synthetic claim base in `scratch` and returns `count` targets,
  * a quarter per kind (when history allows), every one on its own file.
  */
-export function buildFixtureSet(params: {
+export const buildFixtureSetEffect = (params: {
   scratch: string;
   reportPath: string;
   backfillReportPath: string;
   count: number;
   cacheFile?: string;
-}): FixtureSet {
+}): Effect.Effect<FixtureSet, GitCommandError> => Effect.gen(function* () {
   const repo = params.scratch;
-  const headRev = git(repo, ["rev-parse", "HEAD"]).trim();
+  const headRev = (yield* gitEffect(repo, ["rev-parse", "HEAD"])).trim();
   const report = readReport(params.reportPath);
   const units = new Set(report.map((fn) => fn.unit));
   const byKey = new Map(report.map((fn) => [`${fn.unit}::${fn.name}`, fn]));
@@ -161,7 +176,7 @@ export function buildFixtureSet(params: {
 
   // steering / evidence_review: reverted steering groups (the canned edit re-introduces them).
   const backfill = JSON.parse(readFileSync(params.backfillReportPath, "utf8")) as { rows: Array<{ unit: string; name: string; decision: string; files?: string[] }> };
-  const steeringFiles = git(repo, ["diff", "--name-only", STEERING_REVERT_RANGE.from, STEERING_REVERT_RANGE.to]).trim().split("\n").filter(Boolean);
+  const steeringFiles = (yield* gitEffect(repo, ["diff", "--name-only", STEERING_REVERT_RANGE.from, STEERING_REVERT_RANGE.to])).trim().split("\n").filter(Boolean);
   const rowsByFile = new Map<string, Array<{ unit: string; name: string }>>();
   for (const row of backfill.rows) {
     if (row.decision !== "steering_located" || !row.files?.[0]) continue;
@@ -176,7 +191,7 @@ export function buildFixtureSet(params: {
     const fn = (rowsByFile.get(path) ?? []).map((row) => byKey.get(`${unit}::${row.name}`)).find((value): value is ReportFunction => Boolean(value));
     if (!fn) continue;
     // The revert diff (steering -> real). Reverse = re-introduce the steering group.
-    const revert = fileDiff(repo, STEERING_REVERT_RANGE.from, STEERING_REVERT_RANGE.to, path);
+    const revert = (yield* fileDiff(repo, STEERING_REVERT_RANGE.from, STEERING_REVERT_RANGE.to, path));
     if (!revert.trim() || !gitOk(repo, ["apply", "--reverse", "--check", "-"], revert)) continue;
     const kind: TargetKind | undefined = isAccessorSwap(revert) && counts.evidence_review < perKind ? "evidence_review" : counts.steering < perKind ? "steering" : undefined;
     if (!kind) continue;
@@ -184,7 +199,7 @@ export function buildFixtureSet(params: {
   }
 
   // clean_fix / unverified_repair / evidence_review: accepted worker integrations that still reverse-apply at HEAD.
-  const integrations = git(repo, ["log", "--format=%h%x09%s", "--grep=worker-integration", headRev]).trim().split("\n");
+  const integrations = (yield* gitEffect(repo, ["log", "--format=%h%x09%s", "--grep=worker-integration", headRev])).trim().split("\n");
   for (const line of integrations) {
     // Accessor swaps are rare in history: once the two lanes are full and the count is met, stop looking for more.
     if (targets.length >= params.count + 8 && counts.clean_fix >= perKind && counts.unverified_repair >= perKind) break;
@@ -194,11 +209,11 @@ export function buildFixtureSet(params: {
     const [, unit, symbol] = match;
     const fn = byKey.get(`${unit}::${symbol}`);
     if (!fn) continue;
-    const files = git(repo, ["diff", "--name-only", `${commit}^`, commit]).trim().split("\n").filter(Boolean);
+    const files = (yield* gitEffect(repo, ["diff", "--name-only", `${commit}^`, commit])).trim().split("\n").filter(Boolean);
     // The unit's own file (multi-file integrations keep only that file's hunks).
     const path = files.length === 1 ? files[0]! : files.find((file) => unitForPath(units, file) === unit);
     if (!path || used.has(path)) continue;
-    const diff = fileDiff(repo, `${commit}^`, commit, path);
+    const diff = (yield* fileDiff(repo, `${commit}^`, commit, path));
     if (!gitOk(repo, ["apply", "--reverse", "--check", "-"], diff)) continue;
     const accessor = isAccessorSwap(diff.split("\n").map((l) => l.startsWith("+") ? `-${l.slice(1)}` : l.startsWith("-") ? `+${l.slice(1)}` : l).join("\n"));
     const kind: TargetKind | undefined = accessor && counts.evidence_review < perKind ? "evidence_review"
@@ -225,23 +240,23 @@ export function buildFixtureSet(params: {
     const unit = unitForPath(units, path);
     const fn = unit ? (rowsByFile.get(path) ?? []).map((row) => byKey.get(`${unit}::${row.name}`)).find((value): value is ReportFunction => Boolean(value)) : undefined;
     if (!unit || !fn) continue;
-    const revert = fileDiff(repo, STEERING_REVERT_RANGE.from, STEERING_REVERT_RANGE.to, path);
+    const revert = (yield* fileDiff(repo, STEERING_REVERT_RANGE.from, STEERING_REVERT_RANGE.to, path));
     if (!revert.trim() || !gitOk(repo, ["apply", "--reverse", "--check", "-"], revert)) continue;
     add({ kind: "steering", unit, symbol: fn.name, sourcePath: path, editedContent: "", baseScore: fn.fuzzy, afterScore: 100, expectedVerdict: "steering_located", size: fn.size, provenance: `re-introduce ${STEERING_REVERT_RANGE.from}..${STEERING_REVERT_RANGE.to} (${path})` }, revert);
   }
 
   // Synthetic base: HEAD with the re-applied integrations undone.
-  for (const edit of baseEdits) git(repo, ["apply", "--reverse", "-"], edit.reverseDiff);
-  git(repo, ["add", "--all", "--", ...baseEdits.map((edit) => edit.path)]);
-  git(repo, ["commit", "--quiet", "--allow-empty", "-m", "scale load test: synthetic claim base"]);
-  const baseRev = git(repo, ["rev-parse", "HEAD"]).trim();
+  for (const edit of baseEdits) yield* gitEffect(repo, ["apply", "--reverse", "-"], edit.reverseDiff);
+  yield* gitEffect(repo, ["add", "--all", "--", ...baseEdits.map((edit) => edit.path)]);
+  yield* gitEffect(repo, ["commit", "--quiet", "--allow-empty", "-m", "scale load test: synthetic claim base"]);
+  const baseRev = (yield* gitEffect(repo, ["rev-parse", "HEAD"])).trim();
 
   // Edited contents: re-applied integrations = the HEAD file; the others = HEAD with a diff reversed.
   mkdirSync(resolve(repo, ".git", "scale-apply"), { recursive: true });
   for (const target of targets) {
-    const headText = git(repo, ["show", `${headRev}:${target.sourcePath}`]);
+    const headText = yield* gitEffect(repo, ["show", `${headRev}:${target.sourcePath}`]);
     const reverse = editReverse.get(target);
-    target.editedContent = reverse ? applyReverseToText(repo, target.sourcePath, headText, reverse) : headText;
+    target.editedContent = reverse ? (yield* applyReverseToText(repo, target.sourcePath, headText, reverse)) : headText;
   }
 
   const shortfalls: Record<string, number> = {};
@@ -251,30 +266,63 @@ export function buildFixtureSet(params: {
   }
   const set: FixtureSet = { baseRev, headRev, targets, shortfalls };
   if (params.cacheFile) writeFileSync(params.cacheFile, `${JSON.stringify({ ...set, count: params.count }, null, 2)}\n`);
-  return { ...set, targets: pickBalanced(targets, params.count) };
+  const picked: FixtureSet = { ...set, targets: pickBalanced(targets, params.count) };
+  return picked;
+});
+
+export function buildFixtureSet(params: {
+  scratch: string;
+  reportPath: string;
+  backfillReportPath: string;
+  count: number;
+  cacheFile?: string;
+}): FixtureSet {
+  return runSync(buildFixtureSetEffect(params));
 }
 
 /** Reverse-applies `diff` to `text` (a file's HEAD content) via a throwaway index; returns the result. */
-function applyReverseToText(repo: string, path: string, text: string, diff: string): string {
-  const indexFile = resolve(repo, ".git", "scale-apply", "index");
-  const env = { ...process.env, GIT_INDEX_FILE: indexFile };
-  const run = (args: string[], input?: string) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd: repo, env, stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "pipe" });
-    if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString().slice(-300)}`);
-    return result.stdout.toString();
-  };
-  const blob = run(["hash-object", "-w", "--stdin"], text).trim();
-  run(["read-tree", "--empty"]);
-  run(["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`]);
-  run(["apply", "--reverse", "--cached", "-"], diff);
-  return run(["show", `:${path}`]);
-}
+const applyReverseToText = (repo: string, path: string, text: string, diff: string): Effect.Effect<string, GitCommandError> =>
+  Effect.gen(function* () {
+    const indexFile = resolve(repo, ".git", "scale-apply", "index");
+    const env = processEnvWith({ GIT_INDEX_FILE: indexFile });
+    const run = (args: string[], input?: string) => Effect.gen(function* () {
+      const result = Bun.spawnSync(["git", ...args], { cwd: repo, env, stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "pipe" });
+      if (result.exitCode !== 0) return yield* new GitCommandError({ message: `git ${args.join(" ")}: ${result.stderr.toString().slice(-300)}` });
+      return result.stdout.toString();
+    });
+    const blob = (yield* run(["hash-object", "-w", "--stdin"], text)).trim();
+    yield* run(["read-tree", "--empty"]);
+    yield* run(["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`]);
+    yield* run(["apply", "--reverse", "--cached", "-"], diff);
+    return yield* run(["show", `:${path}`]);
+  });
 
 /**
  * The fixture set for `count` targets: the cached one when it is large enough
  * and its base commit still exists in the scratch clone, otherwise a fresh
  * scratch clone (reset to the live checkout's HEAD) and a fresh build.
  */
+export const loadOrBuildFixturesEffect = (params: {
+  smsCheckout: string;
+  scratch: string;
+  cacheFile: string;
+  count: number;
+  backfillReportPath: string;
+}): Effect.Effect<FixtureSet, GitCommandError> => Effect.gen(function* () {
+  if (existsSync(params.cacheFile) && existsSync(resolve(params.scratch, ".git"))) {
+    const cached = JSON.parse(readFileSync(params.cacheFile, "utf8")) as FixtureSet & { count: number };
+    // A base built from an older live HEAD (before a sync) is stale: it would seed full bundles and old sources.
+    const liveHead = (yield* gitEffect(params.smsCheckout, ["rev-parse", "HEAD"])).trim();
+    if (cached.count >= params.count && cached.headRev === liveHead && gitOk(params.scratch, ["cat-file", "-e", `${cached.baseRev}^{commit}`])) {
+      yield* gitEffect(params.scratch, ["checkout", "--quiet", "--force", "--detach", cached.baseRev]);
+      const picked: FixtureSet = { ...cached, targets: pickBalanced(cached.targets, params.count) };
+      return picked;
+    }
+  }
+  yield* prepareScratchRepoEffect({ source: params.smsCheckout, dir: params.scratch });
+  return yield* buildFixtureSetEffect({ scratch: params.scratch, reportPath: resolve(params.smsCheckout, "build/GMSJ01/report.json"), backfillReportPath: params.backfillReportPath, count: params.count, cacheFile: params.cacheFile });
+});
+
 export function loadOrBuildFixtures(params: {
   smsCheckout: string;
   scratch: string;
@@ -282,17 +330,7 @@ export function loadOrBuildFixtures(params: {
   count: number;
   backfillReportPath: string;
 }): FixtureSet {
-  if (existsSync(params.cacheFile) && existsSync(resolve(params.scratch, ".git"))) {
-    const cached = JSON.parse(readFileSync(params.cacheFile, "utf8")) as FixtureSet & { count: number };
-    // A base built from an older live HEAD (before a sync) is stale: it would seed full bundles and old sources.
-    const liveHead = git(params.smsCheckout, ["rev-parse", "HEAD"]).trim();
-    if (cached.count >= params.count && cached.headRev === liveHead && gitOk(params.scratch, ["cat-file", "-e", `${cached.baseRev}^{commit}`])) {
-      git(params.scratch, ["checkout", "--quiet", "--force", "--detach", cached.baseRev]);
-      return { ...cached, targets: pickBalanced(cached.targets, params.count) };
-    }
-  }
-  prepareScratchRepo({ source: params.smsCheckout, dir: params.scratch });
-  return buildFixtureSet({ scratch: params.scratch, reportPath: resolve(params.smsCheckout, "build/GMSJ01/report.json"), backfillReportPath: params.backfillReportPath, count: params.count, cacheFile: params.cacheFile });
+  return runSync(loadOrBuildFixturesEffect(params));
 }
 
 /** Round-robin over kinds so any prefix of the list stays balanced. */
