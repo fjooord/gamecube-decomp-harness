@@ -2,14 +2,19 @@
   "name": "@decomp-orchestrator/frontend",
   "private": true,
   "type": "module",
-  "devDependencies": {
-    "@tailwindcss/vite": "^4.3.0",
-    "tailwindcss": "^4.3.0",
-    "typescript": "latest",
-    "vite": "^8.0.16"
-  },
   "scripts": {
     "test": "bun --bun vitest run",
     "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "effect": "4.1.6"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.1.6",
+    "@tailwindcss/vite": "^4.3.0",
+    "tailwindcss": "^4.3.0",
+    "typescript": "latest",
+    "vite": "^8.0.16",
+    "vitest": "5.1.1"
   }
 }

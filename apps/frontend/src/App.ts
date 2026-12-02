@@ -307,6 +307,19 @@ const applyTick = (dashboard: Dashboard | null, tick: DashboardTick): Dashboard 
     }
     : dashboard;
 
+/**
+ * deriveHarnessView of the last inputs: the view re-renders on every App
+ * message, and the derived view only changes with the dashboard, the config
+ * or the form, so one entry, compared by identity, is enough.
+ */
+let lastHarnessView: { readonly dashboard: Dashboard | null; readonly config: UiConfig | null; readonly form: FormState; readonly view: WorkspacePageProps["view"] } | null = null;
+const harnessViewOf = (dashboard: Dashboard | null, config: UiConfig | null, form: FormState) => {
+  if (lastHarnessView?.dashboard === dashboard && lastHarnessView.config === config && lastHarnessView.form === form) return lastHarnessView.view;
+  const view = deriveHarnessView(dashboard, config, form);
+  lastHarnessView = { dashboard, config, form, view };
+  return view;
+};
+
 /** The CSS variables of the style settings' softening and bevel. */
 const styleSofteningVars = (settings: GrainSettings): Html.Style => {
   const { background, borders, font, icons } = settings.softening;
@@ -348,11 +361,23 @@ type Out = Component.Step<AppModel, AppMessage, never, LoadConfig | RefreshDashb
 
 /** Go to a route: push its URL and, when its game changes, reload the config. */
 const navigate = ($: Up, route: AppRoute): Out => {
-  const gameChanged = routeGameId(route) !== routeGameId($.model.route);
+  const gameChanged = needsConfig($.model, route);
   const next = $.evolve({ route }).run(PushRoute.make({ route }));
   return gameChanged
     ? next.evolve({ config: null, runDetails: null, errorMessage: "" }).run(LoadConfig.make(gameIdArgs(route)))
     : next;
+};
+
+/**
+ * Whether a route needs the config loaded again: its game differs from the
+ * route's before, unless the config in hand is already that game's (Open Game
+ * from the games dashboard, whose config is the default game's). Skipping the
+ * reload saves a request and a "Loading selected game" paint.
+ */
+const needsConfig = (model: AppModel, route: AppRoute): boolean => {
+  const gameId = routeGameId(route);
+  if (gameId === routeGameId(model.route)) return false;
+  return !(gameId !== undefined && model.config !== null && model.config.defaultGameId === gameId && model.form.gameId === gameId);
 };
 
 const gameIdArgs = (route: AppRoute) => {
@@ -424,7 +449,7 @@ export const AppNoDeps = AppDef.make({
     ReceivedDashboardTick: ($, tick) => $.evolve({ dashboard: (current) => applyTick(current, tick) }),
     FailedDashboardStream: ($, { reason }) => $.evolve({ errorMessage: reason }),
     ChangedLocation: ($, { route }) => {
-      const gameChanged = routeGameId(route) !== routeGameId($.model.route);
+      const gameChanged = needsConfig($.model, route);
       const next = $.evolve({ route });
       return gameChanged ? next.evolve({ config: null, runDetails: null, errorMessage: "" }).run(LoadConfig.make(gameIdArgs(route))) : next;
     },
@@ -568,7 +593,7 @@ export const AppNoDeps = AppDef.make({
       form: model.form,
       config,
       dashboard,
-      view: deriveHarnessView(dashboard, config, model.form),
+      view: harnessViewOf(dashboard, config, model.form),
       busy,
       grainSettings: model.grainSettings,
       improvedMode: model.improvedMode,

@@ -30,7 +30,7 @@ const config = {
 } as unknown as UiConfig;
 
 describe("App", () => {
-  it.effect("story: loads the config into the run form, opens a game, and asks before it opens a draft PR", () =>
+  it.effect("story: loads the config into the run form, opens the default game without a reload, and asks before it opens a draft PR", () =>
     Effect.gen(function*() {
       const s = yield* Story.make(AppNoDeps, props);
       s.resolve(PreloadOverviewPage, Component.noop);
@@ -42,8 +42,9 @@ describe("App", () => {
 
       s.send(AppMessage.RequestedOpenGame({ gameId: "melee" }));
       assert.deepStrictEqual(s.model.route, { kind: "workspace", section: "overview", gameId: "melee" });
-      assert.strictEqual(s.model.config, null);
-      s.resolve(PushRoute, Component.noop).resolve(LoadConfig, AppMessage.LoadedConfig({ config })).resolve(SaveRunSettings, Component.noop);
+      // The config in hand is already the default game's: no reload, no "Loading" paint.
+      assert.strictEqual(s.model.config, config);
+      s.resolve(PushRoute, Component.noop);
 
       s.send(AppMessage.RequestedAction({ action: "openPr", payload: { prBranch: "decomp/ft" } }));
       assert.strictEqual(s.model.pendingConfirm?.confirm?.confirmLabel, "Open draft PR");

@@ -1,5 +1,5 @@
 {
-  "lane": "all",
+  "lane": "effect",
   "siblings": [
     "codecaine/core",
     "codecaine/core/agent-kernel",
