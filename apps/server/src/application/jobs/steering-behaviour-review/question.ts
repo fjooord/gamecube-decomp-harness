@@ -5,7 +5,8 @@
 // its model-keyed thresholds (advisory-adjudication/config.json) are neither
 // read nor changed here. Changing the wording invalidates the thresholds.
 import type { BoolQuestion } from "@agent-kernel/kernel/model-nodes";
-import { Schema } from "effect"
+import { runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
 export const STEERING_BEHAVIOUR_QUESTION_ID = "steering_behaviour_change";
 
@@ -43,12 +44,19 @@ export const STEERING_BEHAVIOUR_THRESHOLDS: Readonly<Record<string, Readonly<Beh
 
 /** The thresholds for `questionId`; throws for a question without an entry. */
 export function behaviourThresholdsFor(questionId: string = STEERING_BEHAVIOUR_QUESTION_ID): BehaviourThresholds {
-  const entry = Object.hasOwn(STEERING_BEHAVIOUR_THRESHOLDS, questionId) ? STEERING_BEHAVIOUR_THRESHOLDS[questionId] : undefined;
-  if (!entry) throw new Error(`steering-behaviour-review: no thresholds for question ${questionId}`);
-  return { ...entry };
+  return runSync(behaviourThresholdsForEffect(questionId));
 }
 
-// TODO(port:S-STRUCT) SteeringBehaviourQuestions stays a TypeScript type: it uses the imported type BoolQuestion.
+/** The question has no entry in the thresholds table. */
+export class BehaviourThresholdsMissing extends Data.TaggedError("BehaviourThresholdsMissing")<{ readonly message: string }> {}
+
+export const behaviourThresholdsForEffect = (questionId: string = STEERING_BEHAVIOUR_QUESTION_ID): Effect.Effect<BehaviourThresholds, BehaviourThresholdsMissing> => {
+  const entry = Object.hasOwn(STEERING_BEHAVIOUR_THRESHOLDS, questionId) ? STEERING_BEHAVIOUR_THRESHOLDS[questionId] : undefined;
+  if (!entry) return Effect.fail(new BehaviourThresholdsMissing({ message: `steering-behaviour-review: no thresholds for question ${questionId}` }));
+  return Effect.succeed({ ...entry });
+};
+
+// SteeringBehaviourQuestions stays a TypeScript type: it uses the imported type BoolQuestion.
 export type SteeringBehaviourQuestions = { [STEERING_BEHAVIOUR_QUESTION_ID]: BoolQuestion };
 
 /** The decide question set, carrying the question-keyed bars. */

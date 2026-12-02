@@ -16,13 +16,14 @@ import {
 } from "@server/core/validation/qa/advisory-fingerprint.js";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
-import { assertKnownFlags, requiredFlag, stringFlag, type CalibrationArgs } from "./args.js";
+import { assertKnownFlagsEffect, requiredFlagEffect, stringFlagEffect, type CalibrationArgs } from "./args.js";
 import { baseGroupKey } from "./groups.js";
-import { assertNoShortSecrets, createSanitizer, sanitizeDeep, sanitizeNoteText, type Sanitize } from "./sanitize.js";
-import { assertOutputOutsideSource, openSourceRoot, type SourceRoot } from "./source-root.js";
-import { calibrationPaths, DEFAULT_CALIBRATION_DIR, readJsonl, sha256Hex, writeJson, writeJsonl } from "./store.js";
+import { assertNoShortSecretsEffect, createSanitizer, sanitizeDeep, sanitizeNoteText, type Sanitize } from "./sanitize.js";
+import { assertOutputOutsideSource, assertOutputOutsideSourceEffect, openSourceRootEffect, type SourceRoot } from "./source-root.js";
+import { calibrationPaths, DEFAULT_CALIBRATION_DIR, readJsonl, readJsonlEffect, sha256Hex, writeJson, writeJsonl } from "./store.js";
 import type { CalibrationFinding, CalibrationItem, CodeFacts, NoteRecord } from "./types.js";
-import { Schema } from "effect"
+import { fromSync, runPromise } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 const SUMMARY_FILE = /^attempt-(\d+)\.runner_validation\.summary\.json$/;
 /** Raw patches name both sides by absolute path: `<…>/runner_validation/pre_worker_source/<file>` and `<…>/attempt-N.qa_current/<file>`. */
@@ -57,7 +58,7 @@ export const HistoryDatasetStats = Schema.Struct({
 })
 export type HistoryDatasetStats = typeof HistoryDatasetStats.Type
 
-// TODO(port:S-STRUCT) HistoryDataset stays a TypeScript type: it uses the imported type CalibrationItem.
+// HistoryDataset stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface HistoryDataset {
   items: CalibrationItem[];
   notes: NoteRecord[];
@@ -387,6 +388,9 @@ export function assertOutsideSourceRoot(outputs: string | readonly string[], sou
   assertOutputOutsideSource(typeof outputs === "string" ? [outputs] : outputs, source, `advisory-calibration ${command}`);
 }
 
+export const assertOutsideSourceRootEffect = (outputs: string | readonly string[], source: SourceRoot, command: string) =>
+  assertOutputOutsideSourceEffect(typeof outputs === "string" ? [outputs] : outputs, source, `advisory-calibration ${command}`);
+
 /** notes.jsonl merged: produced notes replace their key; older notes stay while an item still points at them. */
 export function mergeNotes(existing: readonly NoteRecord[], produced: readonly NoteRecord[], referenced: ReadonlySet<string>): NoteRecord[] {
   const byNoteKey = new Map<string, NoteRecord>();
@@ -402,7 +406,7 @@ export function referencedNoteKeys(candidates: readonly CalibrationItem[], synth
   return keys;
 }
 
-// TODO(port:S-STRUCT) BuildDatasetResult stays a TypeScript type: it uses the imported type CalibrationItem.
+// BuildDatasetResult stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface BuildDatasetResult {
   dir: string;
   manifest: CalibrationManifest;
@@ -410,22 +414,26 @@ export interface BuildDatasetResult {
   notes: NoteRecord[];
 }
 
-// TODO(port:A-FN): buildDatasetCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function buildDatasetCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<BuildDatasetResult> {
-  assertKnownFlags(args, ["--source-root", "--game", "--dir"]);
-  const source = openSourceRoot(requiredFlag(args, "--source-root"), stringFlag(args, "--game") ?? "melee");
-  const paths = calibrationPaths(stringFlag(args, "--dir") ?? DEFAULT_CALIBRATION_DIR);
-  assertOutsideSourceRoot([paths.dir, paths.candidates, paths.notes, paths.manifest], source, args.command);
-  const sanitize = createSanitizer({ sourceRoot: source.root });
-  const dataset = buildHistoryDataset({ source, sanitize });
-  assertNoShortSecrets(sanitize, `advisory-calibration ${args.command}`);
+export function buildDatasetCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<BuildDatasetResult> {
+  return runPromise(buildDatasetCommandEffect(args, print));
+}
+
+export const buildDatasetCommandEffect = (args: CalibrationArgs, print: (line: string) => void = console.log) => Effect.gen(function* () {
+  yield* assertKnownFlagsEffect(args, ["--source-root", "--game", "--dir"]);
+  const source = yield* openSourceRootEffect(yield* requiredFlagEffect(args, "--source-root"), (yield* stringFlagEffect(args, "--game")) ?? "melee");
+  const paths = calibrationPaths((yield* stringFlagEffect(args, "--dir")) ?? DEFAULT_CALIBRATION_DIR);
+  yield* assertOutsideSourceRootEffect([paths.dir, paths.candidates, paths.notes, paths.manifest], source, args.command);
+  const sanitize = yield* fromSync(() => createSanitizer({ sourceRoot: source.root }));
+  const dataset = yield* fromSync(() => buildHistoryDataset({ source, sanitize }));
+  yield* assertNoShortSecretsEffect(sanitize, `advisory-calibration ${args.command}`);
 
   // History is rebuilt whole: earlier history rows go, other sources stay unless re-produced here.
   const merged = new Map<string, CalibrationItem>();
-  for (const row of readJsonl<CalibrationItem>(paths.candidates)) if (row.source !== "history") merged.set(row.id, row);
+  for (const row of yield* readJsonlEffect<CalibrationItem>(paths.candidates)) if (row.source !== "history") merged.set(row.id, row);
   for (const item of dataset.items) merged.set(item.id, item);
   const items = [...merged.values()].sort(byId);
-  const notes = mergeNotes(readJsonl<NoteRecord>(paths.notes), dataset.notes, referencedNoteKeys(items, paths.synthetic));
+  const existingNotes = yield* readJsonlEffect<NoteRecord>(paths.notes);
+  const notes = mergeNotes(existingNotes, dataset.notes, yield* fromSync(() => referencedNoteKeys(items, paths.synthetic)));
   const manifest: CalibrationManifest = {
     schema: "advisory_calibration_manifest_v1",
     game: source.game,
@@ -433,16 +441,20 @@ export async function buildDatasetCommand(args: CalibrationArgs, print: (line: s
     built_at: new Date().toISOString(),
     counts: dataset.stats,
   };
-  writeJsonl(paths.candidates, items);
-  writeJsonl(paths.notes, notes);
-  writeJson(paths.manifest, manifest);
+  // The three files are written in this order, each atomically, as before.
+  yield* fromSync(() => {
+    writeJsonl(paths.candidates, items);
+    writeJsonl(paths.notes, notes);
+    writeJson(paths.manifest, manifest);
+  });
 
   const s = dataset.stats;
-  print(
+  yield* fromSync(() => print(
     `build-dataset: ${s.summaries_scanned} summaries, ${s.summaries_with_advisories} with advisories, ` +
       `${s.findings} findings (${s.unreadable_lines} unreadable), ${s.items} items, ${s.notes} notes, ` +
       `checkpoints ${s.checkpoints_matched} matched / ${s.checkpoints_unmatched} unmatched` +
       `${s.summaries_unparseable > 0 ? `, ${s.summaries_unparseable} unparseable summaries` : ""} → ${paths.dir}`,
-  );
-  return { dir: paths.dir, manifest, items, notes };
-}
+  ));
+  const result: BuildDatasetResult = { dir: paths.dir, manifest, items, notes };
+  return result;
+});

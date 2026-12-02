@@ -1,4 +1,5 @@
-import { Schema } from "effect"
+import { fromPromise, Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 export const OperationStepStatus = Schema.Literals(["pending", "running", "done", "failed", "skipped"])
 export type OperationStepStatus = typeof OperationStepStatus.Type
@@ -116,18 +117,17 @@ export function createOperationStateService(): OperationStateService {
     if (error) operation.error = error instanceof Error ? error.message : String(error);
   }
 
-  // TODO(port:A-CALLBACK): withOperation: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function withOperation<T>(name: string, label: string, stepNames: string[], fn: () => Promise<T>): Promise<T> {
+  function withOperation<T>(name: string, label: string, stepNames: string[], fn: () => Promise<T>): Promise<T> {
     const owns = !operation || operation.status !== "running";
     if (owns) beginOperation(name, label, stepNames);
-    try {
-      const result = await fn();
-      if (owns) endOperation();
-      return result;
-    } catch (error) {
-      if (owns) endOperation(error);
-      throw error;
-    }
+    return runPromise(tryCatch(
+      fromPromise(fn).pipe(Effect.tap(() => Effect.sync(() => {
+        if (owns) endOperation();
+      }))),
+      (error) => Effect.sync(() => {
+        if (owns) endOperation(error);
+      }).pipe(Effect.andThen(Effect.fail(new Rejected({ cause: error })))),
+    ));
   }
 
   return {

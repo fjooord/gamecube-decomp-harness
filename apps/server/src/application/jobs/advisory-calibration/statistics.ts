@@ -3,6 +3,8 @@
 // it is the Beta(confidence; x + 1, n − x) quantile, 1 − (1 − confidence)^(1/n)
 // when x = 0, and 1 when x = n.
 
+import { invariant } from "@server/core/shared/invariant";
+
 const EPS = 1e-15;
 const TINY = 1e-300;
 
@@ -76,9 +78,11 @@ export function betaQuantile(p: number, a: number, b: number): number {
 
 /** One-sided upper confidence bound on a binomial rate; 1 when there is no evidence (n = 0). */
 export function clopperPearsonUpper(falseAccepts: number, groups: number, confidence = 0.95): number {
-  if (!Number.isInteger(falseAccepts) || !Number.isInteger(groups) || falseAccepts < 0 || falseAccepts > groups) {
-    throw new Error(`clopperPearsonUpper: invalid counts x=${falseAccepts}, n=${groups}`);
-  }
+  // The counts come from scored groups, so x <= n always holds.
+  invariant(
+    Number.isInteger(falseAccepts) && Number.isInteger(groups) && falseAccepts >= 0 && falseAccepts <= groups,
+    `clopperPearsonUpper: invalid counts x=${falseAccepts}, n=${groups}`,
+  );
   if (groups === 0 || falseAccepts === groups) return 1;
   if (falseAccepts === 0) return 1 - (1 - confidence) ** (1 / groups);
   return betaQuantile(confidence, falseAccepts + 1, groups - falseAccepts);

@@ -3,11 +3,13 @@
 // one JSON object per line, `{id, file, function, removed, added, label}` plus
 // optional provenance and an optional `ir_gate` verdict for the same hunk.
 import { readFileSync } from "node:fs";
+import { fromSync, runSync } from "@server/core/shared/run";
+import { Data, Effect, Option } from "effect";
 
 export const BEHAVIOUR_LABELS = ["steering", "real"] as const;
 export type BehaviourLabel = (typeof BEHAVIOUR_LABELS)[number];
 
-// TODO(port:S-STRUCT) BehaviourHunk stays a TypeScript type: it uses BehaviourLabel, which stays a TypeScript type.
+// BehaviourHunk stays a TypeScript type: it uses BehaviourLabel, which stays a TypeScript type.
 export interface BehaviourHunk {
   id: string;
   file: string;
@@ -39,26 +41,32 @@ function irGateLabel(raw: unknown): BehaviourLabel | undefined {
   return undefined;
 }
 
+/** A dataset line is not a valid behaviour hunk. */
+export class BehaviourDatasetError extends Data.TaggedError("BehaviourDatasetError")<{ readonly message: string }> {}
+
+const datasetError = (message: string) => new BehaviourDatasetError({ message });
+
 export function parseBehaviourDataset(text: string, source = "dataset"): BehaviourHunk[] {
+  return runSync(parseBehaviourDatasetEffect(text, source));
+}
+
+export const parseBehaviourDatasetEffect = (text: string, source = "dataset"): Effect.Effect<BehaviourHunk[], BehaviourDatasetError> => Effect.gen(function* () {
   const rows: BehaviourHunk[] = [];
   const seen = new Set<string>();
   for (const [index, line] of text.split("\n").entries()) {
     if (line.trim() === "") continue;
     const where = `${source}:${index + 1}`;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(line);
-    } catch {
-      throw new Error(`steering-behaviour-review: ${where} is not JSON`);
-    }
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`steering-behaviour-review: ${where} is not an object`);
+    const parsed = yield* Effect.option(fromSync((): unknown => JSON.parse(line)));
+    if (Option.isNone(parsed)) return yield* datasetError(`steering-behaviour-review: ${where} is not JSON`);
+    const raw = parsed.value;
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return yield* datasetError(`steering-behaviour-review: ${where} is not an object`);
     const row = raw as Record<string, unknown>;
     for (const key of ["id", "file", "function", "removed", "added"] as const) {
-      if (typeof row[key] !== "string") throw new Error(`steering-behaviour-review: ${where}.${key} must be a string`);
+      if (typeof row[key] !== "string") return yield* datasetError(`steering-behaviour-review: ${where}.${key} must be a string`);
     }
-    if (!isLabel(row.label)) throw new Error(`steering-behaviour-review: ${where}.label must be "steering" or "real"`);
+    if (!isLabel(row.label)) return yield* datasetError(`steering-behaviour-review: ${where}.label must be "steering" or "real"`);
     const id = row.id as string;
-    if (seen.has(id)) throw new Error(`steering-behaviour-review: ${where} repeats id ${id}`);
+    if (seen.has(id)) return yield* datasetError(`steering-behaviour-review: ${where} repeats id ${id}`);
     seen.add(id);
     const gate = irGateLabel(row.ir_gate);
     rows.push({
@@ -74,8 +82,11 @@ export function parseBehaviourDataset(text: string, source = "dataset"): Behavio
     });
   }
   return rows;
-}
+});
 
 export function readBehaviourDataset(path: string): BehaviourHunk[] {
-  return parseBehaviourDataset(readFileSync(path, "utf8"), path);
+  return runSync(readBehaviourDatasetEffect(path));
 }
+
+export const readBehaviourDatasetEffect = (path: string) =>
+  fromSync(() => readFileSync(path, "utf8")).pipe(Effect.flatMap((text) => parseBehaviourDatasetEffect(text, path)));

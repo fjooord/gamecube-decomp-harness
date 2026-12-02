@@ -40,8 +40,19 @@ import {
   type WorkerNodeKernel,
 } from "@server/infrastructure/kernel/nodes/node-kernel.js";
 
-import { assertLiveOptIn } from "./args.js";
-import { Schema } from "effect"
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { fromPromise, fromSync, Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+import { Data, Effect, Exit, Schema } from "effect";
+import { assertLiveOptInEffect } from "./args.js";
+
+/** The live node kernel did not open on the calibration database. */
+export class CalibrationKernelError extends Data.TaggedError("CalibrationKernelError")<{ readonly message: string }> {}
+
+/** `try { body } finally { finalizer }`, where a failed finalizer fails the whole, as a throwing finally block did. */
+export const tryFinally = <A, E, E2>(body: Effect.Effect<A, E>, finalizer: Effect.Effect<unknown, E2>): Effect.Effect<A, E | E2> =>
+  Effect.exit(body).pipe(
+    Effect.flatMap((exit) => finalizer.pipe(Effect.andThen(Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause)))),
+  );
 
 /** Pi's classifier request, as the kernel's fake classifier receives it (the harness never imports Pi itself). */
 type ClassifierContext = Parameters<FakeScript>[0];
@@ -53,7 +64,7 @@ export interface FakeEngineScript {
   probability?: (context: ClassifierContext, questionId: string) => number;
 }
 
-// TODO(port:S-STRUCT) CalibrationKernelOptions stays a TypeScript type: it uses FakeEngineScript, which stays a TypeScript type.
+// CalibrationKernelOptions stays a TypeScript type: it uses FakeEngineScript, which stays a TypeScript type.
 export interface CalibrationKernelOptions {
   engine: "live" | "fake";
   /** Kernel database file; default a fresh temp directory, removed on close for `fake`, kept for `live`. */
@@ -127,15 +138,14 @@ export function seededParentIds(label: string, seed: string): ParentIds {
   };
 }
 
-// TODO(port:A-FN): seedParent: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function seedParent(db: unknown, label: string, fixed?: ParentIds): Promise<ParentIds & { reused: boolean }> {
-  const [{ setupPiSessionAndRun }, { getAgentRun, updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus }] = await Promise.all([
+const seedParent = (db: unknown, label: string, fixed?: ParentIds) => Effect.gen(function* () {
+  const [{ setupPiSessionAndRun }, { getAgentRun, updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus }] = yield* fromPromise(() => Promise.all([
     import("@agent-kernel/kernel/spawn-pipeline/session"),
     import("@agent-kernel/db"),
-  ]);
+  ]));
   const containerId = fixed?.containerId ?? `melee:advisory-calibration-${label}-${randomUUID()}`;
   const now = new Date().toISOString();
-  await upsertMeleeContainer(db, {
+  yield* fromPromise(() => upsertMeleeContainer(db, {
     id: containerId,
     kernelId: MELEE_KERNEL_ID,
     kind: "session",
@@ -149,41 +159,39 @@ async function seedParent(db: unknown, label: string, fixed?: ParentIds): Promis
     metadata: {},
     createdAt: now,
     startedAt: now,
-  });
+  }));
   const parentRunId = fixed?.parentRunId ?? randomUUID();
   const parentSessionId = fixed?.parentSessionId ?? randomUUID();
-  if (fixed && (await getAgentRun(db as KernelDatabase, parentRunId))) {
-    await updateContainerStatus(db as KernelDatabase, containerId, "active");
-    await updatePiAgentSessionStatus(db as KernelDatabase, parentSessionId, "active");
-    await updateAgentRunStatus(db as KernelDatabase, parentRunId, "running");
+  if (fixed && (yield* fromPromise(() => getAgentRun(db as KernelDatabase, parentRunId)))) {
+    yield* fromPromise(() => updateContainerStatus(db as KernelDatabase, containerId, "active"));
+    yield* fromPromise(() => updatePiAgentSessionStatus(db as KernelDatabase, parentSessionId, "active"));
+    yield* fromPromise(() => updateAgentRunStatus(db as KernelDatabase, parentRunId, "running"));
     return { containerId, parentRunId, parentSessionId, reused: true };
   }
-  await setupPiSessionAndRun(db as KernelDatabase, {
+  yield* fromPromise(() => setupPiSessionAndRun(db as KernelDatabase, {
     piSessionUuid: parentSessionId,
     containerId,
     runId: parentRunId,
     agentName: `advisory-calibration-${label}`,
     trigger: "operator",
-  });
+  }));
   return { containerId, parentRunId, parentSessionId, reused: false };
-}
+});
 
-// TODO(port:A-FN): finishParent: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The seeded parent run, its session and its container reach a terminal status together. */
-async function finishParent(db: unknown, ids: ParentIds, outcome: ParentOutcome): Promise<void> {
-  const { updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus } = await import("@agent-kernel/db");
+const finishParent = (db: unknown, ids: ParentIds, outcome: ParentOutcome) => Effect.gen(function* () {
+  const { updateAgentRunStatus, updateContainerStatus, updatePiAgentSessionStatus } = yield* fromPromise(() => import("@agent-kernel/db"));
   const endedAt = new Date().toISOString();
   const kernelDb = db as KernelDatabase;
-  await updateAgentRunStatus(kernelDb, ids.parentRunId, outcome, { endedAt });
-  await updatePiAgentSessionStatus(kernelDb, ids.parentSessionId, outcome === "done" ? "ended" : "error", endedAt);
-  await updateContainerStatus(kernelDb, ids.containerId, outcome, { endedAt });
-}
+  yield* fromPromise(() => updateAgentRunStatus(kernelDb, ids.parentRunId, outcome, { endedAt }));
+  yield* fromPromise(() => updatePiAgentSessionStatus(kernelDb, ids.parentSessionId, outcome === "done" ? "ended" : "error", endedAt));
+  yield* fromPromise(() => updateContainerStatus(kernelDb, ids.containerId, outcome, { endedAt }));
+});
 
-// TODO(port:A-FN): runDoctor: it returns `runTraceDoctor(db as Parameters<typeof runTra...`, which may be a Promise
-async function runDoctor(db: unknown): Promise<DoctorReport> {
-  const { runTraceDoctor } = await import("@agent-kernel/kernel/doctor");
-  return runTraceDoctor(db as Parameters<typeof runTraceDoctor>[0]);
-}
+const runDoctor = (db: unknown) => Effect.gen(function* () {
+  const { runTraceDoctor } = yield* fromPromise(() => import("@agent-kernel/kernel/doctor"));
+  return yield* fromPromise(() => runTraceDoctor(db as Parameters<typeof runTraceDoctor>[0]));
+});
 
 function resolveDbPath(dbPath: string | undefined): { path: string; ownedDir: string | null } {
   if (dbPath) {
@@ -195,13 +203,19 @@ function resolveDbPath(dbPath: string | undefined): { path: string; ownedDir: st
   return { path: join(dir, "kernel.db"), ownedDir: dir };
 }
 
-// TODO(port:A-FN): openFakeKernel: it uses `close` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-async function openFakeKernel(opts: CalibrationKernelOptions, dbPath: string): Promise<{ kernel: WorkerNodeKernel; host: KernelDbHost; classifier: FakeClassifier; dispose(): Promise<void> }> {
-  const [{ createKernel }, testing] = await Promise.all([
+interface FakeKernel {
+  kernel: WorkerNodeKernel;
+  host: KernelDbHost;
+  classifier: FakeClassifier;
+  dispose: Effect.Effect<void, Rejected>;
+}
+
+const openFakeKernel = (opts: CalibrationKernelOptions, dbPath: string): Effect.Effect<FakeKernel, Rejected> => Effect.gen(function* () {
+  const [{ createKernel }, testing] = yield* fromPromise(() => Promise.all([
     import("@agent-kernel/kernel"),
     import("@agent-kernel/kernel/model-nodes/testing"),
-  ]);
-  const runtime = await createMeleeKernelRuntime({ database: { databasePath: dbPath } });
+  ]));
+  const runtime = yield* fromPromise(() => createMeleeKernelRuntime({ database: { databasePath: dbPath } }));
   const probability = opts.fake?.probability ?? (() => 0.5);
   const classifier = testing.createFakeClassifier();
   classifier.setScript((context) => ({
@@ -209,7 +223,7 @@ async function openFakeKernel(opts: CalibrationKernelOptions, dbPath: string): P
       Object.keys(context.questions).map((id) => [id, { type: "bool" as const, probability: probability(context, id) }]),
     ),
   }));
-  const { registry } = await testing.createFakeClassifierRegistry(classifier);
+  const { registry } = yield* fromPromise(() => testing.createFakeClassifierRegistry(classifier));
   const respond =
     opts.fake?.respond ??
     (() => testing.fakeFailure({ kind: "other", message: "no scripted response for this call" }));
@@ -218,9 +232,9 @@ async function openFakeKernel(opts: CalibrationKernelOptions, dbPath: string): P
     manifests: NODE_CALL_MANIFESTS,
     respond,
   });
-  const kernel = createKernel<unknown, NodeCalls>({
+  const kernel = yield* fromSync(() => createKernel<unknown, NodeCalls>({
     id: MELEE_KERNEL_ID,
-    db: runtime.db as CreateKernelConfig["db"],
+    db: runtime.db as NonNullable<CreateKernelConfig["db"]>,
     models: {
       // Every production ref resolves to a fake, so nothing reaches a provider.
       aliases: {
@@ -234,44 +248,51 @@ async function openFakeKernel(opts: CalibrationKernelOptions, dbPath: string): P
     calls: { engine: calls },
     decide: { models: registry },
     nodes: { piModels: testing.fakePiModels() },
-  });
-  // TODO(port:A-CALLBACK): dispose: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return {
+  }));
+  const fake: FakeKernel = {
     kernel,
     host: { db: runtime.db, close: () => runtime.close() },
     classifier,
-    async dispose() {
-      try {
-        await kernel.traceWriter.flush();
-      } finally {
-        kernel.dispose();
-        await runtime.traceWriter.flush();
-      }
-    },
+    dispose: tryFinally(
+      fromPromise(() => kernel.traceWriter.flush()),
+      fromSync(() => kernel.dispose()).pipe(Effect.andThen(fromPromise(() => runtime.traceWriter.flush()))),
+    ),
   };
-}
+  return fake;
+});
 
 const LIVE_DB_ENV = "ORCH_AGENT_KERNEL_DB_PATH";
 
-// TODO(port:A-FN): openCalibrationKernel: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function openCalibrationKernel(opts: CalibrationKernelOptions): Promise<CalibrationKernel> {
+export function openCalibrationKernel(opts: CalibrationKernelOptions): Promise<CalibrationKernel> {
+  return runPromise(openCalibrationKernelEffect(opts));
+}
+
+export const openCalibrationKernelEffect = (opts: CalibrationKernelOptions) => Effect.gen(function* () {
   // Before any database or client exists.
-  if (opts.engine === "live") assertLiveOptIn("advisory-calibration");
-  const { path: dbPath, ownedDir } = resolveDbPath(opts.dbPath);
+  if (opts.engine === "live") yield* assertLiveOptInEffect("advisory-calibration");
+  const { path: dbPath, ownedDir } = yield* fromSync(() => resolveDbPath(opts.dbPath));
   if (opts.engine === "fake") {
-    const fake = await openFakeKernel(opts, dbPath);
-    const parent = await seedParent(fake.host.db, opts.label, opts.parent);
+    const fake = yield* openFakeKernel(opts, dbPath);
+    const parent = yield* seedParent(fake.host.db, opts.label, opts.parent);
     const { containerId, parentRunId, parentSessionId } = parent;
     let closed = false;
     let finished = false;
-    // TODO(port:A-CALLBACK): finish: it uses `host` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-    const finish = async (outcome: ParentOutcome) => {
-      if (finished) return;
+    const finish = (outcome: ParentOutcome) => Effect.suspend(() => {
+      if (finished) return Effect.void;
       finished = true;
-      await finishParent(fake.host.db, parent, outcome);
-    };
-    // TODO(port:A-CALLBACK): close: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-    return {
+      return finishParent(fake.host.db, parent, outcome);
+    });
+    const close = (outcome: ParentOutcome) => Effect.suspend(() => {
+      if (closed) return Effect.void;
+      closed = true;
+      return tryFinally(
+        finish(outcome).pipe(Effect.andThen(fake.dispose)),
+        fromPromise(() => fake.host.close()).pipe(Effect.andThen(fromSync(() => {
+          if (ownedDir) rmSync(ownedDir, { recursive: true, force: true });
+        }))),
+      );
+    });
+    const opened: CalibrationKernel = {
       kernel: fake.kernel,
       engine: "fake",
       dbPath,
@@ -280,79 +301,67 @@ export async function openCalibrationKernel(opts: CalibrationKernelOptions): Pro
       parentSessionId,
       reusedParent: parent.reused,
       classifier: fake.classifier,
-      doctor: () => runDoctor(fake.host.db),
-      finish,
-      async close(outcome = "done") {
-        if (closed) return;
-        closed = true;
-        try {
-          await finish(outcome);
-          await fake.dispose();
-        } finally {
-          await fake.host.close();
-          if (ownedDir) rmSync(ownedDir, { recursive: true, force: true });
-        }
-      },
+      doctor: () => runPromise(runDoctor(fake.host.db)),
+      finish: (outcome) => runPromise(finish(outcome)),
+      close: (outcome = "done") => runPromise(close(outcome)),
     };
+    return opened;
   }
 
   // Live: the production node kernel, pointed at the dedicated database for this process.
-  const previous = process.env[LIVE_DB_ENV];
-  process.env[LIVE_DB_ENV] = dbPath;
-  await closeNodeKernel();
-  await closeDefaultMeleeKernelRuntime();
-  resetDefaultMeleeKernelRuntimeForTests();
-  const restoreEnv = () => {
-    if (previous === undefined) delete process.env[LIVE_DB_ENV];
-    else process.env[LIVE_DB_ENV] = previous;
-  };
-  try {
-    const kernel = await getNodeKernel({ stateDir: dirname(dbPath) });
-    const runtime = await getDefaultMeleeKernelRuntime({ database: { stateDir: dirname(dbPath) } });
-    if (!kernel || !runtime) throw new Error("the node kernel is unavailable (kernel runtime disabled?)");
-    if (runtime.databasePath !== dbPath) throw new Error(`the node kernel opened ${runtime.databasePath}, not ${dbPath}`);
-    const parent = await seedParent(runtime.db, opts.label, opts.parent);
-    const { containerId, parentRunId, parentSessionId } = parent;
-    let closed = false;
-    let finished = false;
-    // TODO(port:A-CALLBACK): finish: convertible: no await or throw in try, no runner in reach, no returned Promise
-    const finish = async (outcome: ParentOutcome) => {
-      if (finished) return;
-      finished = true;
-      await finishParent(runtime.db, parent, outcome);
-    };
-    // TODO(port:A-CALLBACK): close: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-    return {
-      kernel,
-      engine: "live",
-      dbPath,
-      containerId,
-      parentRunId,
-      parentSessionId,
-      reusedParent: parent.reused,
-      doctor: () => runDoctor(runtime.db),
-      finish,
-      async close(outcome = "done") {
-        if (closed) return;
+  // The node kernel reads its database path from process.env itself.
+  const restoreEnv = applyProcessEnvPatch({ [LIVE_DB_ENV]: dbPath });
+  const resetKernels = fromPromise(() => closeNodeKernel()).pipe(
+    Effect.andThen(fromPromise(() => closeDefaultMeleeKernelRuntime())),
+    Effect.andThen(Effect.sync(() => resetDefaultMeleeKernelRuntimeForTests())),
+  );
+  yield* resetKernels;
+  return yield* tryCatch(
+    Effect.gen(function* () {
+      const kernel = yield* fromPromise(() => getNodeKernel({ stateDir: dirname(dbPath) }));
+      const runtime = yield* fromPromise(() => getDefaultMeleeKernelRuntime({ database: { stateDir: dirname(dbPath) } }));
+      if (!kernel || !runtime) return yield* new CalibrationKernelError({ message: "the node kernel is unavailable (kernel runtime disabled?)" });
+      if (runtime.databasePath !== dbPath) return yield* new CalibrationKernelError({ message: `the node kernel opened ${runtime.databasePath}, not ${dbPath}` });
+      const parent = yield* seedParent(runtime.db, opts.label, opts.parent);
+      const { containerId, parentRunId, parentSessionId } = parent;
+      let closed = false;
+      let finished = false;
+      const finish = (outcome: ParentOutcome) => Effect.suspend(() => {
+        if (finished) return Effect.void;
+        finished = true;
+        return finishParent(runtime.db, parent, outcome);
+      });
+      const close = (outcome: ParentOutcome) => Effect.suspend(() => {
+        if (closed) return Effect.void;
         closed = true;
-        try {
-          await finish(outcome);
-        } finally {
-          try {
-            await closeNodeKernel();
-          } finally {
-            await closeDefaultMeleeKernelRuntime();
-            resetDefaultMeleeKernelRuntimeForTests();
-            restoreEnv();
-          }
-        }
-      },
-    };
-  } catch (error) {
-    await closeNodeKernel();
-    await closeDefaultMeleeKernelRuntime();
-    resetDefaultMeleeKernelRuntimeForTests();
-    restoreEnv();
-    throw error;
-  }
-}
+        return tryFinally(
+          finish(outcome),
+          tryFinally(
+            fromPromise(() => closeNodeKernel()),
+            fromPromise(() => closeDefaultMeleeKernelRuntime()).pipe(Effect.andThen(Effect.sync(() => {
+              resetDefaultMeleeKernelRuntimeForTests();
+              restoreEnv();
+            }))),
+          ),
+        );
+      });
+      const opened: CalibrationKernel = {
+        kernel,
+        engine: "live",
+        dbPath,
+        containerId,
+        parentRunId,
+        parentSessionId,
+        reusedParent: parent.reused,
+        doctor: () => runPromise(runDoctor(runtime.db)),
+        finish: (outcome) => runPromise(finish(outcome)),
+        close: (outcome = "done") => runPromise(close(outcome)),
+      };
+      return opened;
+    }),
+    (error) => resetKernels.pipe(
+      Effect.andThen(Effect.sync(() => restoreEnv())),
+      Effect.andThen(Effect.fail(new Rejected({ cause: error }))),
+    ),
+  );
+});

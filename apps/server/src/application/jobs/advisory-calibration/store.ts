@@ -14,7 +14,13 @@ import type {
   ProposalRecord,
   SplitFile,
 } from "./types.js";
-import { Schema } from "effect"
+import { fromSync, runSync, type Rejected } from "@server/core/shared/run";
+import { Data, Effect, Result, Schema } from "effect"
+
+/** A calibration dataset file holds invalid JSON or a duplicate item id. */
+export class CalibrationStoreError extends Data.TaggedError("CalibrationStoreError")<{ readonly message: string }> {}
+
+const storeError = (message: string) => new CalibrationStoreError({ message });
 
 /** Committed dataset location, relative to the harness repo root (same convention as `analysis/worker-audit-2026-09-01/`). */
 export const DEFAULT_CALIBRATION_DIR = "analysis/advisory-adjudication";
@@ -52,19 +58,24 @@ export function calibrationPaths(dir: string): CalibrationPaths {
 
 /** Every record of a JSONL file; a missing file is empty. */
 export function readJsonl<T>(path: string): T[] {
+  return runSync(readJsonlEffect<T>(path));
+}
+
+export const readJsonlEffect = <T>(path: string): Effect.Effect<T[], CalibrationStoreError | Rejected> => Effect.gen(function* () {
   if (!existsSync(path)) return [];
   const rows: T[] = [];
-  const lines = readFileSync(path, "utf8").split("\n");
+  const lines = (yield* fromSync(() => readFileSync(path, "utf8"))).split("\n");
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue;
-    try {
-      rows.push(JSON.parse(line) as T);
-    } catch (error) {
-      throw new Error(`${path}:${index + 1}: invalid JSON (${error instanceof Error ? error.message : String(error)})`);
+    const parsed = yield* Effect.result(fromSync(() => JSON.parse(line) as T));
+    if (Result.isFailure(parsed)) {
+      const error = parsed.failure.cause;
+      return yield* storeError(`${path}:${index + 1}: invalid JSON (${error instanceof Error ? error.message : String(error)})`);
     }
+    rows.push(parsed.success);
   }
   return rows;
-}
+});
 
 function writeAtomic(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -115,7 +126,7 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-// TODO(port:S-STRUCT) CalibrationDataset stays a TypeScript type: it uses the imported type CalibrationItem.
+// CalibrationDataset stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface CalibrationDataset {
   paths: CalibrationPaths;
   /** Real items (`candidates.jsonl`) then synthetic items (`synthetic.jsonl`). */
@@ -130,26 +141,35 @@ export interface CalibrationDataset {
 }
 
 export function loadDataset(dir: string): CalibrationDataset {
+  return runSync(loadDatasetEffect(dir));
+}
+
+export const loadDatasetEffect = (dir: string): Effect.Effect<CalibrationDataset, CalibrationStoreError | Rejected> => Effect.gen(function* () {
   const paths = calibrationPaths(dir);
-  const items = [...readJsonl<CalibrationItem>(paths.candidates), ...readJsonl<CalibrationItem>(paths.synthetic)];
+  const items = [...yield* readJsonlEffect<CalibrationItem>(paths.candidates), ...yield* readJsonlEffect<CalibrationItem>(paths.synthetic)];
   const byId = new Map<string, CalibrationItem>();
   for (const item of items) {
-    if (byId.has(item.id)) throw new Error(`Duplicate calibration item id ${item.id} in ${dir}`);
+    if (byId.has(item.id)) return yield* storeError(`Duplicate calibration item id ${item.id} in ${dir}`);
     byId.set(item.id, item);
   }
   const notes = new Map<string, NoteRecord>();
-  for (const note of readJsonl<NoteRecord>(paths.notes)) notes.set(note.key, note);
-  return {
+  for (const note of yield* readJsonlEffect<NoteRecord>(paths.notes)) notes.set(note.key, note);
+  const extractions = latestById(yield* readJsonlEffect<ExtractionRecord>(paths.extractions));
+  const proposals = latestById(yield* readJsonlEffect<ProposalRecord>(paths.proposals));
+  const labels = yield* readJsonlEffect<LabelRecord>(paths.labels);
+  const split = yield* fromSync(() => readJson<SplitFile>(paths.split));
+  const dataset: CalibrationDataset = {
     paths,
     items,
     byId,
     notes,
-    extractions: latestById(readJsonl<ExtractionRecord>(paths.extractions)),
-    proposals: latestById(readJsonl<ProposalRecord>(paths.proposals)),
-    labels: readJsonl<LabelRecord>(paths.labels),
-    split: readJson<SplitFile>(paths.split),
+    extractions,
+    proposals,
+    labels,
+    split,
   };
-}
+  return dataset;
+});
 
 /** The latest human label per item, skips ignored (a skip never replaces a label). */
 export function effectiveHumanLabels(labels: readonly LabelRecord[]): Map<string, HumanLabel> {

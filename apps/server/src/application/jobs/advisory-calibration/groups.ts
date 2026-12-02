@@ -53,7 +53,7 @@ class UnionFind {
   }
 }
 
-// TODO(port:S-STRUCT) ItemGroups stays a TypeScript type: it uses the generic type `Map<string, string>`.
+// ItemGroups stays a TypeScript type: it uses the generic type `Map<string, string>`.
 export interface ItemGroups {
   /** Item id → merged group id (`grp-` + the first 16 hex digits of the smallest base group in it). */
   itemGroup: Map<string, string>;

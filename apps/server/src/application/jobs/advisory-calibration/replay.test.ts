@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -138,8 +139,7 @@ describe("advisory replay", () => {
   });
 
   test("--engine live is refused without MODEL_NODES_LIVE=1, before any database or client exists", async () => {
-    const saved = process.env.MODEL_NODES_LIVE;
-    delete process.env.MODEL_NODES_LIVE;
+    const restoreEnv = applyProcessEnvPatch({ MODEL_NODES_LIVE: undefined });
     try {
       const dbPath = join(tempDir(), "live.db");
       await expect(replayCommand(parseCalibrationArgs(["replay", "--fixture", FIXTURE, "--engine", "live", "--db", dbPath]), () => {})).rejects.toThrow(
@@ -148,13 +148,12 @@ describe("advisory replay", () => {
       await expect(runReplay({ fixtureDir: FIXTURE, engine: "live", dbPath })).rejects.toThrow("MODEL_NODES_LIVE=1");
       await expect(calibrateCommand(parseCalibrationArgs(["calibrate", "--dir", join(REPO_ROOT, "analysis/advisory-adjudication/sample"), "--engine", "live", "--db", dbPath]), () => {})).rejects.toThrow("MODEL_NODES_LIVE=1");
       // Only "1" opts in.
-      process.env.MODEL_NODES_LIVE = "true";
+      applyProcessEnvPatch({ MODEL_NODES_LIVE: "true" });
       await expect(openCalibrationKernel({ engine: "live", label: "test", dbPath })).rejects.toThrow("MODEL_NODES_LIVE=1");
       expect(existsSync(dbPath)).toBe(false);
       expect(fetchCalls).toBe(0);
     } finally {
-      if (saved === undefined) delete process.env.MODEL_NODES_LIVE;
-      else process.env.MODEL_NODES_LIVE = saved;
+      restoreEnv();
     }
   });
 

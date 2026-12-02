@@ -23,24 +23,27 @@ import { basename, join, resolve } from "node:path";
 import type { DoctorReport } from "@agent-kernel/kernel/doctor";
 import { fakeOk } from "@agent-kernel/kernel/model-nodes/testing";
 import {
-  adjudicateAdvisories,
-  readAdvisoryAdjudicationConfig,
+  adjudicateAdvisoriesEffect,
   thresholdsFor,
   type AdvisoryAdjudication,
   type AdvisoryAdjudicationConfig,
   type LlmReviewCandidate,
 } from "@server/core/agent-catalog/agents/running/worker/advisory-adjudication/index.js";
+import { readAdvisoryAdjudicationConfigEffect } from "@server/core/agent-catalog/agents/running/worker/advisory-adjudication/config.js";
+import { invariant } from "@server/core/shared/invariant";
+import { fromPromise, fromSync, runPromise, runSync } from "@server/core/shared/run";
+import { Data, Effect } from "effect";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 import type { AdvisoryFindingRef, CheckpointKnowledge } from "@server/generated/baml_client/types";
 
-import { assertKnownFlags, engineFlag, requiredFlag, stringFlag, type CalibrationArgs } from "./args.js";
+import { assertKnownFlagsEffect, engineFlagEffect, requiredFlagEffect, stringFlagEffect, type CalibrationArgs } from "./args.js";
 import { fakeExtractCheckpointKnowledge } from "./fake-extractor.js";
 import { REPLAY_FIXTURE_FILES, type FixtureProbabilityRow, type ReplayFixtureManifest } from "./freeze-replay.js";
-import { openCalibrationKernel, seededParentIds, type FakeEngineScript, type ParentIds, type ParentOutcome } from "./kernels.js";
-import { canonicalJson, readJsonl, sha256Hex } from "./store.js";
+import { openCalibrationKernelEffect, seededParentIds, tryFinally, type FakeEngineScript, type ParentIds, type ParentOutcome } from "./kernels.js";
+import { canonicalJson, readJsonlEffect, sha256Hex } from "./store.js";
 import type { CalibrationEngine } from "./types.js";
 
-// TODO(port:S-STRUCT) ReplayFixture stays a TypeScript type: it uses the imported type ReplayFixtureManifest.
+// ReplayFixture stays a TypeScript type: it uses the imported type ReplayFixtureManifest.
 export interface ReplayFixture {
   dir: string;
   name: string;
@@ -54,31 +57,51 @@ export interface ReplayFixture {
 }
 
 /** Reads a fixture and verifies every file against the manifest's sha256. */
+/** A replay fixture is missing or altered, or the replay itself failed. */
+export class ReplayError extends Data.TaggedError("ReplayError")<{ readonly message: string }> {}
+
+const replayError = (message: string) => new ReplayError({ message });
+
 export function loadReplayFixture(dir: string): ReplayFixture {
+  return runSync(loadReplayFixtureEffect(dir));
+}
+
+export const loadReplayFixtureEffect = (dir: string) => Effect.gen(function* () {
   const root = resolve(dir);
   const manifestPath = join(root, "manifest.json");
-  if (!existsSync(manifestPath)) throw new Error(`replay: ${manifestPath} not found`);
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as ReplayFixtureManifest;
+  if (!existsSync(manifestPath)) return yield* replayError(`replay: ${manifestPath} not found`);
+  const manifest = yield* fromSync(() => JSON.parse(readFileSync(manifestPath, "utf8")) as ReplayFixtureManifest);
   const text: Record<string, string> = {};
   for (const name of REPLAY_FIXTURE_FILES) {
     const path = join(root, name);
-    if (!existsSync(path)) throw new Error(`replay: fixture file ${name} is missing`);
-    text[name] = readFileSync(path, "utf8");
-    if (sha256Hex(text[name]!) !== manifest.files[name]) throw new Error(`replay: ${name} does not match its manifest digest`);
+    if (!existsSync(path)) return yield* replayError(`replay: fixture file ${name} is missing`);
+    const content = yield* fromSync(() => readFileSync(path, "utf8"));
+    text[name] = content;
+    if (sha256Hex(content) !== manifest.files[name]) return yield* replayError(`replay: ${name} does not match its manifest digest`);
   }
-  const { source: _source, ...extraction } = JSON.parse(text["fixture-extraction.json"]!) as CheckpointKnowledge & { source?: string };
-  return {
+  // Every fixture file was read above, so each lookup below holds text.
+  const file = (name: (typeof REPLAY_FIXTURE_FILES)[number]): string => text[name] ?? "";
+  const parsed = yield* fromSync(() => {
+    const { source: _source, ...extraction } = JSON.parse(file("fixture-extraction.json")) as CheckpointKnowledge & { source?: string };
+    return {
+      findings: JSON.parse(file("findings.json")) as QaScanFinding[],
+      checkpoint: JSON.parse(file("checkpoint.json")) as ReplayFixture["checkpoint"],
+      extraction,
+    };
+  });
+  const fixture: ReplayFixture = {
     dir: root,
     name: basename(root),
     manifest,
-    findings: JSON.parse(text["findings.json"]!) as QaScanFinding[],
-    patchText: text["qa_diff.patch"]!,
-    noteText: text["note.txt"]!,
-    checkpoint: JSON.parse(text["checkpoint.json"]!),
-    extraction,
-    probabilities: readJsonl<FixtureProbabilityRow>(join(root, "fixture-probabilities.jsonl")),
+    findings: parsed.findings,
+    patchText: file("qa_diff.patch"),
+    noteText: file("note.txt"),
+    checkpoint: parsed.checkpoint,
+    extraction: parsed.extraction,
+    probabilities: yield* readJsonlEffect<FixtureProbabilityRow>(join(root, "fixture-probabilities.jsonl")),
   };
-}
+  return fixture;
+});
 
 function candidateOf(fixture: ReplayFixture, kernel: { run_id: string; container_id: string; pi_session_id: string }): LlmReviewCandidate {
   return {
@@ -124,7 +147,7 @@ function fakeScript(fixture: ReplayFixture, engine: "replay" | "fake"): FakeEngi
   };
 }
 
-// TODO(port:S-STRUCT) ReplayResult stays a TypeScript type: it uses the imported type AdvisoryAdjudication.
+// ReplayResult stays a TypeScript type: it uses the imported type AdvisoryAdjudication.
 export interface ReplayResult {
   adjudication: AdvisoryAdjudication;
   doctor: DoctorReport;
@@ -133,62 +156,80 @@ export interface ReplayResult {
   reusedDb: boolean;
 }
 
-// TODO(port:A-FN): runReplay: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function runReplay(opts: { fixtureDir: string; engine: CalibrationEngine; dbPath?: string; config?: AdvisoryAdjudicationConfig }): Promise<ReplayResult> {
-  const fixture = loadReplayFixture(opts.fixtureDir);
-  const handle = await openCalibrationKernel({
+export interface RunReplayOptions {
+  fixtureDir: string;
+  engine: CalibrationEngine;
+  dbPath?: string;
+  config?: AdvisoryAdjudicationConfig;
+}
+
+export function runReplay(opts: RunReplayOptions): Promise<ReplayResult> {
+  return runPromise(runReplayEffect(opts));
+}
+
+export const runReplayEffect = (opts: RunReplayOptions) => Effect.gen(function* () {
+  const fixture = yield* loadReplayFixtureEffect(opts.fixtureDir);
+  const handle = yield* openCalibrationKernelEffect({
     engine: opts.engine === "live" ? "live" : "fake",
     label: "replay",
     parent: replayParentIds(fixture, opts.engine),
     ...(opts.dbPath !== undefined && { dbPath: opts.dbPath }),
     ...(opts.engine !== "live" && { fake: fakeScript(fixture, opts.engine) }),
   });
-  // Any throw before the adjudication returns leaves the parent marked as failed.
+  // Any failure before the adjudication returns leaves the parent marked as failed.
   let outcome: ParentOutcome = "error";
-  try {
-    const shipped = opts.config ?? readAdvisoryAdjudicationConfig();
-    let config = shipped;
-    if (opts.engine !== "live") {
-      // Passes count only when served by the configured model: here, the fake classifier stands in for it.
-      const thresholds = thresholdsFor(shipped);
-      if (!thresholds) throw new Error(`replay: the config has no thresholds for ${shipped.model}`);
-      const ref = handle.classifier!.ref;
-      config = { ...shipped, model: ref, thresholds: { [ref]: thresholds } };
-    }
-    const adjudication = await adjudicateAdvisories({
-      kernel: handle.kernel,
-      candidate: candidateOf(fixture, { run_id: handle.parentRunId, container_id: handle.containerId, pi_session_id: handle.parentSessionId }),
-      noteText: fixture.noteText,
-      patchText: fixture.patchText,
-      // The parent id is fixed by the fixture's content and engine: same-named fixtures with other content never share ids.
-      requestIdPrefix: `replay:${fixture.name}:${opts.engine}:${handle.parentRunId}`,
-      config,
-    });
-    outcome = adjudication.verdict === "error" ? "error" : "done";
-    await handle.finish(outcome);
-    const doctor = await handle.doctor();
-    return { adjudication, doctor, dbPath: handle.dbPath, reusedDb: handle.reusedParent };
-  } finally {
-    await handle.close(outcome);
-  }
+  return yield* tryFinally(
+    Effect.gen(function* () {
+      const shipped = opts.config ?? (yield* readAdvisoryAdjudicationConfigEffect());
+      let config = shipped;
+      if (opts.engine !== "live") {
+        // Passes count only when served by the configured model: here, the fake classifier stands in for it.
+        const thresholds = thresholdsFor(shipped);
+        if (!thresholds) return yield* replayError(`replay: the config has no thresholds for ${shipped.model}`);
+        const classifier = handle.classifier;
+        invariant(classifier, "a fake calibration kernel always has a classifier");
+        const ref = classifier.ref;
+        config = { ...shipped, model: ref, thresholds: { [ref]: thresholds } };
+      }
+      const adjudication = yield* adjudicateAdvisoriesEffect({
+        kernel: handle.kernel,
+        candidate: candidateOf(fixture, { run_id: handle.parentRunId, container_id: handle.containerId, pi_session_id: handle.parentSessionId }),
+        noteText: fixture.noteText,
+        patchText: fixture.patchText,
+        // The parent id is fixed by the fixture's content and engine: same-named fixtures with other content never share ids.
+        requestIdPrefix: `replay:${fixture.name}:${opts.engine}:${handle.parentRunId}`,
+        config,
+      });
+      outcome = adjudication.verdict === "error" ? "error" : "done";
+      const finished = outcome;
+      yield* fromPromise(() => handle.finish(finished));
+      const doctor = yield* fromPromise(() => handle.doctor());
+      const result: ReplayResult = { adjudication, doctor, dbPath: handle.dbPath, reusedDb: handle.reusedParent };
+      return result;
+    }),
+    Effect.suspend(() => fromPromise(() => handle.close(outcome))),
+  );
+});
+
+export function replayCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ReplayResult> {
+  return runPromise(replayCommandEffect(args, print));
 }
 
-// TODO(port:A-FN): replayCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function replayCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ReplayResult> {
-  assertKnownFlags(args, ["--fixture", "--engine", "--db"]);
-  const engine = engineFlag(args);
-  const dbPath = stringFlag(args, "--db");
-  const result = await runReplay({ fixtureDir: requiredFlag(args, "--fixture"), engine, ...(dbPath !== undefined && { dbPath }) });
+export const replayCommandEffect = (args: CalibrationArgs, print: (line: string) => void = console.log) => Effect.gen(function* () {
+  yield* assertKnownFlagsEffect(args, ["--fixture", "--engine", "--db"]);
+  const engine = yield* engineFlagEffect(args);
+  const dbPath = yield* stringFlagEffect(args, "--db");
+  const result = yield* runReplayEffect({ fixtureDir: yield* requiredFlagEffect(args, "--fixture"), engine, ...(dbPath !== undefined && { dbPath }) });
   const { adjudication, doctor } = result;
-  print(JSON.stringify(adjudication, null, 2));
+  yield* fromSync(() => print(JSON.stringify(adjudication, null, 2)));
   const results = adjudication.advisories.map((a) => `${a.file}:${a.line} ${a.result}${a.probability !== undefined ? ` p=${a.probability}` : ""}`);
-  print(`replay: ${adjudication.advisories.length} advisories adjudicated, verdict ${adjudication.verdict} (${results.join("; ")})`);
+  yield* fromSync(() => print(`replay: ${adjudication.advisories.length} advisories adjudicated, verdict ${adjudication.verdict} (${results.join("; ")})`));
   if (result.reusedDb) {
-    print(`replay: --db ${result.dbPath} already held this replay: its parent was reopened and nodes with the same requestId reused its prior results (no new engine requests)`);
+    yield* fromSync(() => print(`replay: --db ${result.dbPath} already held this replay: its parent was reopened and nodes with the same requestId reused its prior results (no new engine requests)`));
   }
   const kept = engine === "live" || dbPath !== undefined ? `; kernel DB ${result.dbPath}` : "";
-  print(`replay: extraction ${adjudication.extraction.status}; doctor ${doctor.ok ? "ok" : `${doctor.violations.length} violations`}${kept}`);
-  if (adjudication.verdict === "error") throw new Error(`replay: adjudication failed: ${adjudication.error ?? "unknown error"}`);
-  if (!doctor.ok) throw new Error("replay: the trace doctor found violations");
+  yield* fromSync(() => print(`replay: extraction ${adjudication.extraction.status}; doctor ${doctor.ok ? "ok" : `${doctor.violations.length} violations`}${kept}`));
+  if (adjudication.verdict === "error") return yield* replayError(`replay: adjudication failed: ${adjudication.error ?? "unknown error"}`);
+  if (!doctor.ok) return yield* replayError("replay: the trace doctor found violations");
   return result;
-}
+});

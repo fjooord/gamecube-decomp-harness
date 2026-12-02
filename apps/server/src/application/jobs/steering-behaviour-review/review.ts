@@ -13,8 +13,10 @@ import { join, resolve } from "node:path";
 import { BEHAVIOUR_LABELS, type BehaviourHunk, type BehaviourLabel } from "./dataset.js";
 import { behaviourState, type BehaviourJudge } from "./judge.js";
 import { STEERING_BEHAVIOUR_QUESTION_ID, type BehaviourThresholds } from "./question.js";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Effect, Result } from "effect";
 
-// TODO(port:S-ALIAS) PredictedLabel stays a TypeScript type: it uses the imported type BehaviourLabel.
+// PredictedLabel stays a TypeScript type: it uses the imported type BehaviourLabel.
 export type PredictedLabel = BehaviourLabel | "abstain";
 export const PREDICTED_LABELS: readonly PredictedLabel[] = [...BEHAVIOUR_LABELS, "abstain"];
 
@@ -33,7 +35,7 @@ export function predictLabel(probability: number | null, thresholds: Pick<Behavi
   return "abstain";
 }
 
-// TODO(port:S-STRUCT) BehaviourResult stays a TypeScript type: it uses the imported type BehaviourLabel.
+// BehaviourResult stays a TypeScript type: it uses the imported type BehaviourLabel.
 export interface BehaviourResult {
   schema: "steering_behaviour_result_v1";
   id: string;
@@ -49,11 +51,11 @@ export interface BehaviourResult {
   pr?: number | string;
 }
 
-// TODO(port:S-ALIAS) ConfusionMatrix stays a TypeScript type: it uses the imported type BehaviourLabel.
+// ConfusionMatrix stays a TypeScript type: it uses the imported type BehaviourLabel.
 /** Rows: the reference label; columns: the predicted label. */
 export type ConfusionMatrix = Record<BehaviourLabel, Record<PredictedLabel, number>>;
 
-// TODO(port:S-STRUCT) Agreement stays a TypeScript type: it uses ConfusionMatrix, which stays a TypeScript type.
+// Agreement stays a TypeScript type: it uses ConfusionMatrix, which stays a TypeScript type.
 export interface Agreement {
   /** Rows scored (for the IR gate: rows that carry an `ir_gate`). */
   total: number;
@@ -73,7 +75,7 @@ export interface Agreement {
   };
 }
 
-// TODO(port:S-STRUCT) BehaviourSummary stays a TypeScript type: it uses the imported type BehaviourThresholds.
+// BehaviourSummary stays a TypeScript type: it uses the imported type BehaviourThresholds.
 export interface BehaviourSummary {
   schema: "steering_behaviour_summary_v1";
   shadow_only: true;
@@ -140,22 +142,27 @@ export interface ReviewOptions {
   onResult?: (result: BehaviourResult, index: number, total: number) => void;
 }
 
-// TODO(port:A-FN): reviewHunks: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Judges every hunk in order. A judge failure on one hunk is that hunk's abstain, not the run's. */
-export async function reviewHunks(opts: ReviewOptions): Promise<BehaviourResult[]> {
+export function reviewHunks(opts: ReviewOptions): Promise<BehaviourResult[]> {
+  return runPromise(reviewHunksEffect(opts));
+}
+
+export const reviewHunksEffect = (opts: ReviewOptions) => Effect.gen(function* () {
   const results: BehaviourResult[] = [];
   for (const [index, hunk] of opts.hunks.entries()) {
     let probability: number | null = null;
     let abstainReason: string | undefined;
     let servedModel: string | null = null;
     let questionId = STEERING_BEHAVIOUR_QUESTION_ID;
-    try {
-      const answer = await opts.judge.judge(hunk, behaviourState(hunk));
+    const judged = yield* Effect.result(fromPromise(() => opts.judge.judge(hunk, behaviourState(hunk))));
+    if (Result.isSuccess(judged)) {
+      const answer = judged.success;
       probability = answer.probability;
       abstainReason = answer.abstainReason;
       servedModel = answer.servedModel;
       questionId = answer.questionId;
-    } catch (error) {
+    } else {
+      const error = judged.failure.cause;
       abstainReason = `judge-error: ${error instanceof Error ? error.message : String(error)}`;
     }
     const predicted = predictLabel(probability, opts.thresholds);
@@ -175,10 +182,11 @@ export async function reviewHunks(opts: ReviewOptions): Promise<BehaviourResult[
       ...(hunk.pr !== undefined && { pr: hunk.pr }),
     };
     results.push(result);
-    opts.onResult?.(result, index, opts.hunks.length);
+    const onResult = opts.onResult;
+    if (onResult) yield* fromSync(() => onResult(result, index, opts.hunks.length));
   }
   return results;
-}
+});
 
 export function summarize(
   results: readonly BehaviourResult[],

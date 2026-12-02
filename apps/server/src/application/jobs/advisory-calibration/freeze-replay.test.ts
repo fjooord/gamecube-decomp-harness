@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -154,8 +155,7 @@ describe("freeze-replay", () => {
     const shortSecret = "zq7Wv";
     note.probe = `the sandbox key was ${shortSecret}`;
     writeFileSync(history.paths.note, JSON.stringify(note, null, 2));
-    const saved = process.env.FIXTURE_SHORT_TOKEN;
-    process.env.FIXTURE_SHORT_TOKEN = shortSecret;
+    const restoreEnv = applyProcessEnvPatch({ FIXTURE_SHORT_TOKEN: shortSecret });
     try {
       const refusedOut = outDir();
       const failure = await freeze(history, refusedOut).then(
@@ -166,8 +166,7 @@ describe("freeze-replay", () => {
       expect(failure?.message).not.toContain(shortSecret);
       expect(existsSync(refusedOut)).toBe(false);
     } finally {
-      if (saved === undefined) delete process.env.FIXTURE_SHORT_TOKEN;
-      else process.env.FIXTURE_SHORT_TOKEN = saved;
+      restoreEnv();
     }
   });
 
@@ -186,8 +185,7 @@ describe("freeze-replay", () => {
     } finally {
       db.close();
     }
-    const saved = process.env.FIXTURE_SECRET_TOKEN;
-    process.env.FIXTURE_SECRET_TOKEN = secret;
+    const restoreEnv = applyProcessEnvPatch({ FIXTURE_SECRET_TOKEN: secret });
     try {
       const out = outDir();
       await freeze(history, out);
@@ -203,8 +201,7 @@ describe("freeze-replay", () => {
       expect(JSON.parse(readFileSync(join(out, "note.txt"), "utf8"))).toMatchObject(expectedKeys);
       expect(JSON.parse(readFileSync(join(out, "checkpoint.json"), "utf8")).agent_note).toMatchObject(expectedKeys);
     } finally {
-      if (saved === undefined) delete process.env.FIXTURE_SECRET_TOKEN;
-      else process.env.FIXTURE_SECRET_TOKEN = saved;
+      restoreEnv();
     }
   });
 
@@ -212,8 +209,7 @@ describe("freeze-replay", () => {
     const history = tree();
     const note = { ...JSON.parse(history.noteText), "<redacted:env:p4s>": "<redacted:env:p4s>" };
     writeFileSync(history.paths.note, JSON.stringify(note, null, 2));
-    const saved = process.env.FIXTURE_PASSWORD;
-    process.env.FIXTURE_PASSWORD = "p4s";
+    const restoreEnv = applyProcessEnvPatch({ FIXTURE_PASSWORD: "p4s" });
     try {
       const out = outDir();
       const failure = await freeze(history, out).then(
@@ -224,15 +220,13 @@ describe("freeze-replay", () => {
       expect(failure?.message).not.toContain("p4s");
       expect(existsSync(out)).toBe(false);
     } finally {
-      if (saved === undefined) delete process.env.FIXTURE_PASSWORD;
-      else process.env.FIXTURE_PASSWORD = saved;
+      restoreEnv();
     }
   });
 
   test("a checkpoint id equal to a configured secret appears in no fixture or manifest field (F17)", async () => {
     const history = tree();
-    const saved = process.env.FIXTURE_CHECKPOINT_TOKEN;
-    process.env.FIXTURE_CHECKPOINT_TOKEN = history.checkpointId;
+    const restoreEnv = applyProcessEnvPatch({ FIXTURE_CHECKPOINT_TOKEN: history.checkpointId });
     try {
       const out = outDir();
       const manifest = await freeze(history, out);
@@ -242,8 +236,7 @@ describe("freeze-replay", () => {
       );
       expect(manifest.source.checkpoint_id).toBe("<redacted:env:FIXTURE_CHECKPOINT_TOKEN>");
     } finally {
-      if (saved === undefined) delete process.env.FIXTURE_CHECKPOINT_TOKEN;
-      else process.env.FIXTURE_CHECKPOINT_TOKEN = saved;
+      restoreEnv();
     }
   });
 

@@ -1,11 +1,12 @@
 import type { ActionProjection } from "@server/application/dashboard/read-model";
-import { Schema } from "effect"
+import { fromPromise, fromSync, Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
-// TODO(port:S-STRUCT) KnowledgeActionProjection stays a TypeScript type: it intersects `Omit<ActionProjection, "action_id" | "subject_kind" | "confirmation_required">`, which is not a struct of this file.
+// KnowledgeActionProjection stays a TypeScript type: it intersects `Omit<ActionProjection, "action_id" | "subject_kind" | "confirmation_required">`, which is not a struct of this file.
 export type KnowledgeActionProjection = Omit<ActionProjection, "action_id" | "subject_kind" | "confirmation_required"> & {
   action_id: "knowledge.process";
   subject_kind: "game";
@@ -29,41 +30,44 @@ function commandResponse(action: KnowledgeActionProjection, result: unknown, err
   };
 }
 
-// TODO(port:A-FN): requestBody: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function requestBody(req: Request): Promise<JsonObject> {
-  return (await req.json().catch(() => ({}))) as JsonObject;
+const requestBody = (req: Request): Effect.Effect<JsonObject, Rejected> =>
+  fromPromise(() => req.json().catch(() => ({})) as Promise<JsonObject>);
+
+export function handleKnowledgeApiRoute(req: Request, url: URL, deps: KnowledgeApiRouteDeps): Promise<Response | null> {
+  return runPromise(handleKnowledgeApiRouteEffect(req, url, deps));
 }
 
-// TODO(port:A-FN): handleKnowledgeApiRoute: it returns `deps.json({ error: "method not allowed" }, { ...`, which may be a Promise
-export async function handleKnowledgeApiRoute(req: Request, url: URL, deps: KnowledgeApiRouteDeps): Promise<Response | null> {
+export const handleKnowledgeApiRouteEffect = (req: Request, url: URL, deps: KnowledgeApiRouteDeps): Effect.Effect<Response | null, Rejected> => Effect.gen(function* () {
   if (url.pathname === "/api/knowledge/process") {
-    if (req.method !== "POST") return deps.json({ error: "method not allowed" }, { status: 405 });
-    const body = await requestBody(req);
-    const action = deps.action(body);
-    if (!action.enabled) return deps.json(commandResponse(action, null), { status: 409 });
+    if (req.method !== "POST") return yield* fromSync(() => deps.json({ error: "method not allowed" }, { status: 405 }));
+    const body = yield* requestBody(req);
+    const action = yield* fromSync(() => deps.action(body));
+    if (!action.enabled) return yield* fromSync(() => deps.json(commandResponse(action, null), { status: 409 }));
 
-    const paths = deps.requestPaths(url, { useDefaultGame: true });
-    try {
-      return deps.json(commandResponse(action, await deps.triggerBackgroundKnowledgeProcess(paths, body)));
-    } catch (error) {
-      // Queue state can change between projection and claim. Recompute the projection so a
-      // lease, retry backoff, or drained queue is returned as the blocker.
-      const latest = deps.action(body);
-      if (!latest.enabled) {
-        return deps.json(
-          commandResponse(latest, null, error instanceof Error ? error.message : String(error)),
-          { status: 409 },
-        );
-      }
-      throw error;
-    }
+    const paths = yield* fromSync(() => deps.requestPaths(url, { useDefaultGame: true }));
+    return yield* tryCatch(
+      fromPromise(() => deps.triggerBackgroundKnowledgeProcess(paths, body))
+        .pipe(Effect.flatMap((result) => fromSync(() => deps.json(commandResponse(action, result))))),
+      (error) => Effect.gen(function* () {
+        // Queue state can change between projection and claim. Recompute the projection so a
+        // lease, retry backoff, or drained queue is returned as the blocker.
+        const latest = yield* fromSync(() => deps.action(body));
+        if (!latest.enabled) {
+          return yield* fromSync(() => deps.json(
+            commandResponse(latest, null, error instanceof Error ? error.message : String(error)),
+            { status: 409 },
+          ));
+        }
+        return yield* new Rejected({ cause: error });
+      }),
+    );
   }
 
   if (url.pathname !== "/api/standards") return null;
-  const paths = deps.requestPaths(url, { useDefaultGame: true });
+  const paths = yield* fromSync(() => deps.requestPaths(url, { useDefaultGame: true }));
   if (req.method === "POST") {
-    const body = (await req.json().catch(() => ({}))) as JsonObject;
-    return deps.json(deps.applyStandardEdit((body.edit ?? {}) as unknown, paths.game ?? null));
+    const body = yield* requestBody(req);
+    return yield* fromSync(() => deps.json(deps.applyStandardEdit((body.edit ?? {}) as unknown, paths.game ?? null)));
   }
-  return deps.json(deps.loadStandardsPayload(paths.game ?? null));
-}
+  return yield* fromSync(() => deps.json(deps.loadStandardsPayload(paths.game ?? null)));
+});

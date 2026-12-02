@@ -13,7 +13,8 @@ import { handleEventsApiRoute, type EventsApiRouteDeps } from "./events.js";
 
 interface Calls {
   correlations: Array<{ gameId: string; stateDir: string }>;
-  descendingQueries: Array<{ input: GameEventDescendingQueryInput; stateDir: string }>;
+  // A recorded input is compared with toEqual, where a key set to undefined equals a missing key.
+  descendingQueries: Array<{ input: GameEventDescendingQueryInput | Record<string, unknown>; stateDir: string }>;
   queries: Array<{ input: GameEventQueryInput; stateDir: string }>;
   reconstructions: Array<{
     correlationId: string;

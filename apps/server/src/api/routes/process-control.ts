@@ -1,5 +1,6 @@
 import type { ActionProjection } from "@server/application/dashboard/read-model";
-import { Schema } from "effect"
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 type JsonObject = typeof JsonObject.Type
@@ -14,10 +15,8 @@ export interface ProcessControlApiRouteDeps {
   stopManaged: (body: JsonObject) => Promise<unknown>;
 }
 
-// TODO(port:A-FN): requestBody: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function requestBody(req: Request): Promise<JsonObject> {
-  return (await req.json().catch(() => ({}))) as JsonObject;
-}
+const requestBody = (req: Request): Effect.Effect<JsonObject, Rejected> =>
+  fromPromise(() => req.json().catch(() => ({})) as Promise<JsonObject>);
 
 function commandResponse(action: ActionProjection, result: unknown): JsonObject {
   return { ...action, result: result as JsonObject | null };
@@ -29,32 +28,38 @@ function blockersFromResult(result: unknown): ActionProjection["blocked_by"] | n
   return Array.isArray(blockedBy) ? blockedBy as ActionProjection["blocked_by"] : null;
 }
 
-// TODO(port:A-FN): startRun: it returns `deps.json(commandResponse(action, null), { st...`, which may be a Promise
-async function startRun(body: JsonObject, deps: ProcessControlApiRouteDeps): Promise<Response> {
-  const action = deps.runActionProjection(body, "run.start");
-  if (!action.enabled) return deps.json(commandResponse(action, null), { status: 409 });
+const startRun = (body: JsonObject, deps: ProcessControlApiRouteDeps) => Effect.gen(function* () {
+  const action = yield* fromSync(() => deps.runActionProjection(body, "run.start"));
+  if (!action.enabled) return yield* fromSync(() => deps.json(commandResponse(action, null), { status: 409 }));
 
-  const response = await deps.startManagedProcess(body);
-  const result = await response.json().catch(() => null);
+  const response = yield* fromPromise(() => deps.startManagedProcess(body));
+  const result: unknown = yield* fromPromise(() => response.json().catch(() => null));
   if (!response.ok) {
-    const latest = deps.runActionProjection(body, "run.start");
+    const latest = yield* fromSync(() => deps.runActionProjection(body, "run.start"));
     const conflicts = blockersFromResult(result);
     const rejected = conflicts && conflicts.length > 0
       ? { ...action, enabled: false, blocked_by: conflicts }
       : (latest.enabled ? action : latest);
-    return deps.json(commandResponse(rejected, result), { status: response.status });
+    return yield* fromSync(() => deps.json(commandResponse(rejected, result), { status: response.status }));
   }
-  return deps.json(commandResponse(action, result), { status: response.status });
+  return yield* fromSync(() => deps.json(commandResponse(action, result), { status: response.status }));
+});
+
+export function handleProcessControlApiRoute(req: Request, url: URL, deps: ProcessControlApiRouteDeps): Promise<Response | null> {
+  return runPromise(handleProcessControlApiRouteEffect(req, url, deps));
 }
 
-// TODO(port:A-FN): handleProcessControlApiRoute: it returns `deps.json(deps.processStatus(paths.stateDir, ...`, which may be a Promise
-export async function handleProcessControlApiRoute(req: Request, url: URL, deps: ProcessControlApiRouteDeps): Promise<Response | null> {
+export const handleProcessControlApiRouteEffect = (req: Request, url: URL, deps: ProcessControlApiRouteDeps): Effect.Effect<Response | null, Rejected> => Effect.gen(function* () {
   if (url.pathname === "/api/process") {
-    const paths = deps.requestPaths(url, { useDefaultGame: true });
-    return deps.json(deps.processStatus(paths.stateDir, paths.game));
+    const paths = yield* fromSync(() => deps.requestPaths(url, { useDefaultGame: true }));
+    return yield* fromSync(() => deps.json(deps.processStatus(paths.stateDir, paths.game)));
   }
   if (req.method !== "POST") return null;
-  if (url.pathname === "/api/process/start") return startRun(await requestBody(req), deps);
-  if (url.pathname === "/api/process/stop") return deps.json(await deps.stopManaged(await requestBody(req)));
+  if (url.pathname === "/api/process/start") return yield* startRun(yield* requestBody(req), deps);
+  if (url.pathname === "/api/process/stop") {
+    const body = yield* requestBody(req);
+    const stopped = yield* fromPromise(() => deps.stopManaged(body));
+    return yield* fromSync(() => deps.json(stopped));
+  }
   return null;
-}
+});

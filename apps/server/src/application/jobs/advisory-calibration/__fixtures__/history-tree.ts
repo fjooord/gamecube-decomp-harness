@@ -852,7 +852,7 @@ export function fileManifest(root: string): Array<[string, number, number]> {
   return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-// TODO(port:A-FN): expectUntouched: convertible: no await or throw in try, no runner in reach, no returned Promise
+// expectUntouched stays an async test helper: it awaits the code under test and asserts with bun:test expect.
 /** Runs `run` and asserts nothing under `root` was created, removed, resized or touched. */
 export async function expectUntouched(root: string, run: () => unknown): Promise<void> {
   const before = fileManifest(root);

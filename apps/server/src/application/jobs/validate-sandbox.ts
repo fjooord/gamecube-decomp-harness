@@ -1,15 +1,29 @@
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { resolveGame } from "@server/core/game-registry/resolver.js";
-import { validateHarnessSandbox } from "@server/core/harness-state/sandbox-validation.js";
+import { validateHarnessSandboxEffect } from "@server/core/harness-state/sandbox-validation.js";
 import { openState } from "@server/core/orchestrator-state";
+import { fromSync, runPromise } from "@server/core/shared/run";
+import { Console, Data, Effect } from "effect";
 
-// TODO(port:A-FN): validateSandbox: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function validateSandbox(globals: GlobalArgs, _args: Map<string, string | true>): Promise<void> {
-  if (!globals.game) throw new Error("validate-sandbox requires --game <id>");
-  const game = globals.game;
-  const store = openState(game.stateDir);
-  try {
-    const result = await validateHarnessSandbox({ store, game, profile: globals.sandboxProfile, reloadGame: () => resolveGame({ gameId: game.gameId, orchestratorRoot: game.orchestratorRoot })! });
-    console.log(JSON.stringify(result, null, 2));
-  } finally { store.db.close(); }
+/** validate-sandbox was called without a game. */
+export class ValidateSandboxUsageError extends Data.TaggedError("ValidateSandboxUsageError")<{ readonly message: string }> {}
+
+export function validateSandbox(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(validateSandboxEffect(globals, args));
 }
+
+export const validateSandboxEffect = (globals: GlobalArgs, _args: Map<string, string | true>) => Effect.gen(function* () {
+  if (!globals.game) return yield* new ValidateSandboxUsageError({ message: "validate-sandbox requires --game <id>" });
+  const game = globals.game;
+  const profile = globals.sandboxProfile;
+  const store = yield* fromSync(() => openState(game.stateDir));
+  yield* Effect.gen(function* () {
+    const result = yield* validateHarnessSandboxEffect({
+      store,
+      game,
+      ...(profile === undefined ? {} : { profile }),
+      reloadGame: () => resolveGame({ gameId: game.gameId, orchestratorRoot: game.orchestratorRoot })!,
+    });
+    yield* Console.log(JSON.stringify(result, null, 2));
+  }).pipe(Effect.ensuring(Effect.sync(() => store.db.close())));
+});

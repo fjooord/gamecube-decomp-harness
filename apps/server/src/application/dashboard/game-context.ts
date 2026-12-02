@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
 import { listGames, gameToSummary, resolveGame, type GameRuntimeContext, type GameSummary, type ResolvedGame } from "@server/core/game-registry";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
-import { Schema } from "effect"
+import { fromSync, runSync } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 type JsonObject = typeof JsonObject.Type
@@ -62,11 +63,15 @@ export function createDashboardGameContextService(deps: DashboardGameContextServ
   }
 
   function resolveDashboardGame(input: JsonObject, options: { useDefaultGame?: boolean } = {}): GameRuntimeContext {
+    return runSync(resolveDashboardGameEffect(input, options));
+  }
+
+  const resolveDashboardGameEffect = (input: JsonObject, options: { useDefaultGame?: boolean } = {}) => Effect.gen(function* () {
     const gameId = stringValue(input.gameId).trim();
     const usePathOverrides = boolValue(input.usePathOverrides);
     if (gameId || options.useDefaultGame) {
-      try {
-        const game = resolveGame({
+      // An explicit game that does not resolve fails the request; a default game that does not resolve falls back to paths.
+      const resolved = yield* fromSync(() => resolveGame({
           orchestratorRoot: deps.packageRoot,
           gameId: gameId || undefined,
           useDefaultGame: !gameId && options.useDefaultGame === true,
@@ -77,27 +82,29 @@ export function createDashboardGameContextService(deps: DashboardGameContextServ
                 graphDb: stringValue(input.graphDbPath, stringValue(input.graphDb)) || undefined,
               }
             : undefined,
-        });
-        return {
+      })).pipe(Effect.catch((error) => (gameId ? Effect.fail(error) : Effect.succeed(null))));
+      if (resolved) {
+        const game = resolved;
+        const context: GameRuntimeContext = {
           game,
           repoRoot: game.repoRoot,
           stateDir: game.stateDir,
           graphDbPath: game.graphDbPath,
           usePathOverrides,
         };
-      } catch (error) {
-        if (gameId) throw error;
+        return context;
       }
     }
 
-    return {
+    const fallback: GameRuntimeContext = {
       game: null,
       repoRoot: resolve(stringValue(input.repoRoot, deps.defaultRepoRoot)),
       stateDir: resolve(stringValue(input.stateDir, deps.defaultStateDir)),
       graphDbPath: resolve(stringValue(input.graphDbPath, stringValue(input.graphDb, "")) || resolve(deps.defaultStateDir, "knowledge-graph.sqlite")),
       usePathOverrides: true,
     };
-  }
+    return fallback;
+  });
 
   function requestPaths(url: URL, options: { useDefaultGame?: boolean } = {}): GameRuntimeContext {
     return resolveDashboardGame(

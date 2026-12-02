@@ -43,7 +43,7 @@ function digest(parts: unknown): string {
   return sha256Hex(canonicalJson(parts)).slice(0, 24);
 }
 
-// TODO(port:S-STRUCT) CallRequestParts stays a TypeScript type: it uses the imported type CalibrationEngine.
+// CallRequestParts stays a TypeScript type: it uses the imported type CalibrationEngine.
 export interface CallRequestParts {
   engine: CalibrationEngine;
   /** The fixed parent run the call nests under (the dataset's namespace). */

@@ -11,8 +11,10 @@
 // order is recomputed after every label; each item is shown at most once a run.
 import { createInterface } from "node:readline";
 
-import { assertKnownFlags, stringFlag, type CalibrationArgs } from "./args.js";
-import { appendJsonl, DEFAULT_CALIBRATION_DIR, effectiveHumanLabels, justificationOf, loadDataset, type CalibrationDataset } from "./store.js";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Config, Console, Effect, Option } from "effect";
+import { assertKnownFlagsEffect, stringFlagEffect, type CalibrationArgs } from "./args.js";
+import { appendJsonl, DEFAULT_CALIBRATION_DIR, effectiveHumanLabels, justificationOf, loadDatasetEffect, type CalibrationDataset } from "./store.js";
 import type { CalibrationItem, HumanLabel, LabelRecord, ReviewLabel, SplitSide } from "./types.js";
 import { Schema } from "effect"
 
@@ -98,7 +100,7 @@ function stdinKeys(): KeySource {
   return process.stdin.isTTY ? rawKeys(process.stdin) : lineKeys(process.stdin);
 }
 
-// TODO(port:S-STRUCT) ReviewState stays a TypeScript type: it uses the imported type CalibrationDataset.
+// ReviewState stays a TypeScript type: it uses the imported type CalibrationDataset.
 interface ReviewState {
   dataset: CalibrationDataset;
   labels: Map<string, HumanLabel>;
@@ -222,33 +224,36 @@ function describe(state: ReviewState, item: CalibrationItem): string[] {
   return lines;
 }
 
-// TODO(port:A-FN): reviewCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function reviewCommand(args: CalibrationArgs, io?: ReviewIO): Promise<ReviewSummary> {
-  assertKnownFlags(args, ["--dir", "--reviewer"]);
-  const reviewer = stringFlag(args, "--reviewer") ?? process.env.USER ?? "unknown";
-  const dataset = loadDataset(stringFlag(args, "--dir") ?? DEFAULT_CALIBRATION_DIR);
+export function reviewCommand(args: CalibrationArgs, io?: ReviewIO): Promise<ReviewSummary> {
+  return runPromise(reviewCommandEffect(args, io));
+}
+
+export const reviewCommandEffect = (args: CalibrationArgs, io?: ReviewIO) => Effect.gen(function* () {
+  yield* assertKnownFlagsEffect(args, ["--dir", "--reviewer"]);
+  const reviewer = (yield* stringFlagEffect(args, "--reviewer")) ?? Option.getOrUndefined(yield* Config.option(Config.String("USER"))) ?? "unknown";
+  const dataset = yield* loadDatasetEffect((yield* stringFlagEffect(args, "--dir")) ?? DEFAULT_CALIBRATION_DIR);
   const state: ReviewState = {
     dataset,
     labels: effectiveHumanLabels(dataset.labels),
     seen: new Set(dataset.labels.map((record) => record.id)),
   };
-  const keys: KeySource | null = io ? null : stdinKeys();
-  const print = io ? (line: string) => io.print(line) : (line: string) => console.log(line);
-  const nextKey = io ? () => io.nextKey() : () => keys!.nextKey();
+  const keys: KeySource | null = io ? null : yield* fromSync(() => stdinKeys());
+  const print = (line: string) => (io ? fromSync(() => io.print(line)) : Console.log(line));
+  const nextKey = () => fromPromise(() => (io ? io.nextKey() : keys ? keys.nextKey() : null));
   const summary: ReviewSummary = { shown: [], labelled: 0, skipped: 0 };
   const remaining = dataset.items.filter((item) => !state.labels.has(item.id));
 
-  try {
-    print(`review (${reviewer}): ${remaining.length} items to label in ${dataset.paths.dir}`);
+  yield* Effect.gen(function* () {
+    yield* print(`review (${reviewer}): ${remaining.length} items to label in ${dataset.paths.dir}`);
     for (let item = nextItem(state, remaining); item; item = nextItem(state, remaining)) {
       remaining.splice(remaining.indexOf(item), 1);
       summary.shown.push(item.id);
-      print(reviewProgress(dataset, state.labels));
-      for (const line of describe(state, item)) print(line);
+      yield* print(reviewProgress(dataset, state.labels));
+      for (const line of describe(state, item)) yield* print(line);
       let action: ReviewLabel | "quit" | undefined;
       while (action === undefined) {
-        print("[j] justified  [u] unjustified  [s] skip  [q] quit");
-        const key = await nextKey();
+        yield* print("[j] justified  [u] unjustified  [s] skip  [q] quit");
+        const key = yield* nextKey();
         action = key === null ? "quit" : KEYS[key.toLowerCase()];
       }
       if (action === "quit") break;
@@ -264,7 +269,7 @@ export async function reviewCommand(args: CalibrationArgs, io?: ReviewIO): Promi
         group: dataset.split?.items[item.id] ?? null,
         labeled_at: new Date().toISOString(),
       };
-      appendJsonl(dataset.paths.labels, record);
+      yield* fromSync(() => appendJsonl(dataset.paths.labels, record));
       state.seen.add(item.id);
       if (action === "skip") summary.skipped += 1;
       else {
@@ -272,9 +277,7 @@ export async function reviewCommand(args: CalibrationArgs, io?: ReviewIO): Promi
         summary.labelled += 1;
       }
     }
-    print(`review: ${summary.labelled} labelled, ${summary.skipped} skipped this run; ${reviewProgress(dataset, state.labels)}`);
-  } finally {
-    keys?.close();
-  }
+    yield* print(`review: ${summary.labelled} labelled, ${summary.skipped} skipped this run; ${reviewProgress(dataset, state.labels)}`);
+  }).pipe(Effect.ensuring(Effect.sync(() => keys?.close())));
   return summary;
-}
+});

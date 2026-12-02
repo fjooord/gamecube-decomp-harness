@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { getHarnessState } from "@server/core/harness-state/state.js";
+import { getHarnessStateEffect, type HarnessStateError } from "@server/core/harness-state/state.js";
 import { completionIndexUnknown, isUnverifiedTarget, type UnverifiedIndex } from "@server/core/harness-runtime/phases/running/board/candidates.js";
 import {
   completionIndexAt,
@@ -18,7 +18,8 @@ import type { StateStore } from "@server/core/orchestrator-state";
 import { buildRegressionReport, type ReportEntry } from "@server/core/validation/objdiff/report.js";
 import { judgeMasterBreakages } from "@server/core/harness-runtime/phases/running/epochs/certified-regression.js";
 import { gitRevAncestry } from "@server/core/validation/steering/unverified-certification.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 export const ScoreTierState = Schema.Literals(["in_branch", "in_upstream"])
 export type ScoreTierState = typeof ScoreTierState.Type
@@ -244,25 +245,25 @@ function confirmedComparison(baseline: SavePointRow | null, confirmed: SavePoint
   };
 }
 
-// TODO(port:A-FN): judgeConfirmedBreakages: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The vs-upstream breakages of open-verification targets (a certified repair
  * that holds its certified baseline, or a function still unverified) are not
  * breakages (certified-regression.ts `judgeMasterBreakages`).
  */
-async function judgeConfirmedBreakages<T extends { breakages: ScoreTierImprovement[] }>(
+const judgeConfirmedBreakages = <T extends { breakages: ScoreTierImprovement[] }>(
   store: StateStore,
   gameId: string,
   tier: T,
   provenance: { measuredRev: string | null; repoRoot: string | null },
-): Promise<T> {
+) => Effect.gen(function* () {
   if (tier.breakages.length === 0) return tier;
-  const rows = tier.breakages.map((row) => ({ row, unitName: row.unit, itemName: row.symbol, toPercent: row.newScore, kind: row.kind }));
+  const rows = tier.breakages.map((row) => ({ row, unitName: row.unit, itemName: row.symbol, toPercent: row.newScore, ...(row.kind === undefined ? {} : { kind: row.kind }) }));
   // Only landings proven to be in the measured save point's commit excuse a row (no repo: none).
-  if (!provenance.repoRoot || !provenance.measuredRev) return tier;
-  const { kept } = await judgeMasterBreakages(rows, { store, gameId, measuredRev: provenance.measuredRev, isAncestor: gitRevAncestry(provenance.repoRoot) });
+  const { repoRoot, measuredRev } = provenance;
+  if (!repoRoot || !measuredRev) return tier;
+  const { kept } = yield* fromPromise(() => judgeMasterBreakages(rows, { store, gameId, measuredRev, isAncestor: gitRevAncestry(repoRoot) }));
   return kept.length === rows.length ? tier : { ...tier, breakages: kept.map(({ row }) => row) };
-}
+});
 
 /**
  * Matches of functions still held (`unverified_match`, an uncertified
@@ -358,24 +359,33 @@ function keyedCompletionSource(source: CompletionIndexSource | undefined, game: 
   return { ...source, at: (rev) => keyed(source.at(rev)) };
 }
 
-// TODO(port:A-FN): scoreTiersProjection: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function scoreTiersProjection(
+export interface ScoreTiersProjectionOptions {
+  sourceState?: { head: string | null; dirty: boolean | null } | undefined;
+  /**
+   * Steering-gated games: the completion holds (active `unverified_match`
+   * rows; a revision-aware index adds the rollback holds of each save
+   * point's own commit). Every score, measure and timeline point withholds
+   * them and their matches list as improvements. Omitted (Melee, gate
+   * off): the stored figures.
+   */
+  unverified?: CompletionIndexSource | undefined;
+  /** Active rows that flag withheld matches (default: every withheld match is flagged). */
+  labels?: UnverifiedIndex | undefined;
+}
+
+export function scoreTiersProjection(
   store: StateStore,
   gameId: string,
-  options: {
-    sourceState?: { head: string | null; dirty: boolean | null };
-    /**
-     * Steering-gated games: the completion holds (active `unverified_match`
-     * rows; a revision-aware index adds the rollback holds of each save
-     * point's own commit). Every score, measure and timeline point withholds
-     * them and their matches list as improvements. Omitted (Melee, gate
-     * off): the stored figures.
-     */
-    unverified?: CompletionIndexSource;
-    /** Active rows that flag withheld matches (default: every withheld match is flagged). */
-    labels?: UnverifiedIndex;
-  } = {},
+  options: ScoreTiersProjectionOptions = {},
 ): Promise<DashboardScoreTiers> {
+  return runPromise(scoreTiersProjectionEffect(store, gameId, options));
+}
+
+export const scoreTiersProjectionEffect = (
+  store: StateStore,
+  gameId: string,
+  options: ScoreTiersProjectionOptions = {},
+): Effect.Effect<DashboardScoreTiers, HarnessStateError | Rejected> => Effect.gen(function* () {
   const empty: DashboardScoreTiers = {
     baseline: { score: null, measures: {}, anchorRevision: null, savePointId: null },
     confirmed: {
@@ -385,8 +395,10 @@ export async function scoreTiersProjection(
     tentative: { matches: [], improvements: [] },
     timeline: [],
   };
-  const canonicalState = getHarnessState(store.db, gameId);
+  const canonicalState = yield* getHarnessStateEffect(store.db, gameId);
   if (canonicalState) {
+    // The save point reads and the comparison stay one sync step, as before; only the breakage judgement awaits.
+    const prepared = yield* fromSync(() => {
     const unverified = keyedCompletionSource(options.unverified, gameId);
     const progress = new Map<string, { score: number | null; measures: Record<string, unknown> }>();
     const rowProgress = (row: SavePointRow) => {
@@ -435,11 +447,14 @@ export async function scoreTiersProjection(
       options.sourceState.head === canonicalState.source.head && latest?.commit_sha === canonicalState.source.head;
     const withheldComparison = withholdUnverifiedMatches(confirmedComparison(baselineReportRow, latest),
       latest ? completionIndexAt(unverified, latest.commit_sha) : undefined, options.labels, gameId);
+    return { score, measures, savePoints, baseline, latest, fresh, unverified, withheldComparison };
+    });
+    const { score, measures, savePoints, baseline, latest, fresh, unverified, withheldComparison } = prepared;
     // Steering-gated games: an open-verification target is judged against its certified baseline, not the uncertified upstream score.
     const comparison = options.unverified
-      ? await judgeConfirmedBreakages(store, gameId, withheldComparison, { measuredRev: latest?.commit_sha ?? null, repoRoot: canonicalState.source.worktree || null })
+      ? yield* judgeConfirmedBreakages(store, gameId, withheldComparison, { measuredRev: latest?.commit_sha ?? null, repoRoot: canonicalState.source.worktree || null })
       : withheldComparison;
-    return {
+    return yield* fromSync((): DashboardScoreTiers => ({
       ...empty,
       baseline: { score: baseline ? score(baseline) : null, measures: baseline ? measures(baseline) : {}, anchorRevision: baseline?.commit_sha ?? canonicalState.source.upstream_revision, savePointId: baseline?.id ?? null },
       // A scalar comparison needs matching metric/build scope. Keep delta unknown
@@ -459,7 +474,7 @@ export async function scoreTiersProjection(
       tentative: withholdUnverifiedMatches(tentativeWins(store, canonicalState.history.run_id),
         completionIndexAt(unverified, options.sourceState?.head ?? canonicalState.source.head), options.labels, gameId),
       timeline: savePoints.map((row) => ({ savePointId: row.id, commitSha: row.commit_sha, score: score(row), measures: measures(row), kind: scoreTimelineKind(row.trigger_kind, row.label), label: row.label, createdAt: row.created_at })),
-    };
+    }));
   }
   return empty;
-}
+});

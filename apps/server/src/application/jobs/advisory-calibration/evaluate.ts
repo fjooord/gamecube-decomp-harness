@@ -12,6 +12,7 @@
 // Held-out units are human-labelled, non-synthetic items only; synthetic
 // items count for selection and are reported separately. A group of either
 // side whose real members' human labels disagree is left out whole.
+import { invariant } from "@server/core/shared/invariant";
 import { clopperPearsonUpper } from "./statistics.js";
 import type { HumanLabel, SplitSide } from "./types.js";
 import { Schema } from "effect"
@@ -38,7 +39,7 @@ export const Thresholds = Schema.Struct({
 })
 export type Thresholds = typeof Thresholds.Type
 
-// TODO(port:S-STRUCT) EvaluationItem stays a TypeScript type: it uses the imported type SplitSide.
+// EvaluationItem stays a TypeScript type: it uses the imported type SplitSide.
 export interface EvaluationItem {
   id: string;
   group: string;
@@ -175,7 +176,8 @@ export function selectThresholds(selection: readonly EvaluationItem[], conflicti
 export function evaluateHeldout(heldout: readonly EvaluationItem[], t: Thresholds | null, knownConflicts: ReadonlySet<string> = new Set()): HeldoutResult {
   const byGroup = new Map<string, EvaluationItem[]>();
   for (const item of heldout) {
-    if (item.synthetic || item.labelSource !== "human") throw new Error(`held-out item ${item.id} is not a human-labelled real item`);
+    // calibrate.ts drops synthetic held-out items, and a real item's label is always human.
+    invariant(!item.synthetic && item.labelSource === "human", `held-out item ${item.id} is not a human-labelled real item`);
     const members = byGroup.get(item.group);
     if (members) members.push(item);
     else byGroup.set(item.group, [item]);

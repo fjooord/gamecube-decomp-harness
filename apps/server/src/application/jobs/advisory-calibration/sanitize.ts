@@ -21,7 +21,9 @@
 import { homedir } from "node:os";
 
 import { LEGACY_HARNESS_ROOT } from "./source-root.js";
-import { Schema } from "effect"
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
 /** `sk-…` keys and bearer credentials (plan §6.9), in any case (HTTP auth schemes are case-insensitive). */
 export const TOKEN_LIKE = /sk-[A-Za-z0-9-]{8,}|Bearer\s+\S+/gi;
@@ -238,7 +240,8 @@ export function encodedForms(value: string): string[] {
 }
 
 export function createSanitizer(opts: SanitizerOptions): Sanitize {
-  const env = opts.env ?? process.env;
+  // The scrub needs every variable's name and value, which Config cannot list: a copy of the whole process environment.
+  const env = opts.env ?? processEnvWith({});
   const sensitive = Object.entries(env).filter(
     (entry): entry is [string, string] =>
       SECRET_ENV_NAME.test(entry[0]) && !NOT_CREDENTIALS.has(entry[0]) && typeof entry[1] === "string" && entry[1].length > 0,
@@ -325,11 +328,19 @@ export function sanitizeNoteText(text: string, sanitize: (text: string) => strin
 
 /** Refuses to write history-derived files when a short secret-looking value occurred in them (names only, never values). */
 export function assertNoShortSecrets(sanitize: Sanitize, what: string): void {
+  runSync(assertNoShortSecretsEffect(sanitize, what));
+}
+
+/** A short secret-looking value occurred in history-derived output, so nothing is written. */
+export class ShortSecretError extends Data.TaggedError("ShortSecretError")<{ readonly message: string }> {}
+
+export const assertNoShortSecretsEffect = (sanitize: Sanitize, what: string): Effect.Effect<void, ShortSecretError> => Effect.suspend(() => {
   const names = sanitize.shortSecretsSeen();
   if (names.length > 0) {
-    throw new Error(
-      `${what}: refusing to write: the value of ${names.join(", ")} is shorter than ${MIN_SECRET_LENGTH} characters and occurs in the history, ` +
+    return Effect.fail(new ShortSecretError({
+      message: `${what}: refusing to write: the value of ${names.join(", ")} is shorter than ${MIN_SECRET_LENGTH} characters and occurs in the history, ` +
         "so it cannot be scrubbed safely; unset it for this command",
-    );
+    }));
   }
-}
+  return Effect.void;
+});

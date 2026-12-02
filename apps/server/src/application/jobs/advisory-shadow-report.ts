@@ -6,7 +6,8 @@ import { resolve } from "node:path";
 import { Database } from "bun:sqlite";
 
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
-import { Schema } from "effect"
+import { fromSync, runPromise, runSync } from "@server/core/shared/run";
+import { Console, Data, Effect, Schema } from "effect"
 
 const USAGE = "Usage: advisory-shadow-report [--run <id>] [--since <iso>] [--thresholds <file>]";
 /** `p` histogram bin width. */
@@ -380,14 +381,19 @@ export function buildAdvisoryShadowReport(
   };
 }
 
-function thresholdPair(raw: unknown, where: string): { passAt: number; failAt: number } {
+/** A report argument or threshold file is invalid, or the state database is missing. */
+export class AdvisoryShadowReportError extends Data.TaggedError("AdvisoryShadowReportError")<{ readonly message: string }> {}
+
+const reportError = (message: string) => new AdvisoryShadowReportError({ message });
+
+const thresholdPair = (raw: unknown, where: string): Effect.Effect<{ passAt: number; failAt: number }, AdvisoryShadowReportError> => {
   const passAt = isRecord(raw) ? finite(raw.passAt) : null;
   const failAt = isRecord(raw) ? finite(raw.failAt) : null;
   if (passAt === null || failAt === null || passAt < 0 || passAt > 1 || failAt < 0 || failAt > passAt) {
-    throw new Error(`${where} needs numeric passAt and failAt with 0 <= failAt <= passAt <= 1`);
+    return Effect.fail(reportError(`${where} needs numeric passAt and failAt with 0 <= failAt <= passAt <= 1`));
   }
-  return { passAt, failAt };
-}
+  return Effect.succeed({ passAt, failAt });
+};
 
 /**
  * Alternative thresholds from a JSON file: one `{ passAt, failAt }` pair, an
@@ -396,53 +402,65 @@ function thresholdPair(raw: unknown, where: string): { passAt: number; failAt: n
  * whose entries apply only to decisions served by that model.
  */
 export function parseShadowReportThresholds(raw: unknown, source = "--thresholds"): ShadowReportThresholds[] {
+  return runSync(parseShadowReportThresholdsEffect(raw, source));
+}
+
+export const parseShadowReportThresholdsEffect = (raw: unknown, source = "--thresholds"): Effect.Effect<ShadowReportThresholds[], AdvisoryShadowReportError> => Effect.gen(function* () {
   if (Array.isArray(raw)) {
-    if (raw.length === 0) throw new Error(`${source} lists no thresholds`);
-    return raw.map((entry, index) => ({
+    if (raw.length === 0) return yield* reportError(`${source} lists no thresholds`);
+    return yield* Effect.forEach(raw, (entry, index) => thresholdPair(entry, `${source}[${index}]`).pipe(Effect.map((pair) => ({
       label: isRecord(entry) && typeof entry.label === "string" && entry.label ? entry.label : `alternative-${index + 1}`,
-      ...thresholdPair(entry, `${source}[${index}]`),
-    }));
+      ...pair,
+    }))));
   }
   if (isRecord(raw) && isRecord(raw.thresholds)) {
     const entries = Object.entries(raw.thresholds);
-    if (entries.length === 0) throw new Error(`${source} config has no thresholds`);
-    return entries.map(([model, entry]) => ({ label: model, model, ...thresholdPair(entry, `${source} thresholds.${model}`) }));
+    if (entries.length === 0) return yield* reportError(`${source} config has no thresholds`);
+    return yield* Effect.forEach(entries, ([model, entry]) => thresholdPair(entry, `${source} thresholds.${model}`).pipe(Effect.map((pair) => ({ label: model, model, ...pair }))));
   }
-  return [{ label: "alternative", ...thresholdPair(raw, source) }];
-}
+  return [{ label: "alternative", ...(yield* thresholdPair(raw, source)) }];
+});
 
-function optionalString(args: Map<string, string | true>, name: string): string | undefined {
+const optionalString = (args: Map<string, string | true>, name: string): Effect.Effect<string | undefined, AdvisoryShadowReportError> => {
   const raw = args.get(name);
-  if (raw === true) throw new Error(`Missing value for ${name}. ${USAGE}`);
-  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+  if (raw === true) return Effect.fail(reportError(`Missing value for ${name}. ${USAGE}`));
+  return Effect.succeed(typeof raw === "string" && raw.trim() ? raw.trim() : undefined);
+};
+
+export interface AdvisoryShadowReportDependencies {
+  print?: (report: AdvisoryShadowReport) => void;
 }
 
-// TODO(port:A-FN): advisoryShadowReport: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function advisoryShadowReport(
+export function advisoryShadowReport(
   globals: GlobalArgs,
   args: Map<string, string | true>,
-  dependencies: { print?: (report: AdvisoryShadowReport) => void } = {},
+  dependencies: AdvisoryShadowReportDependencies = {},
 ): Promise<void> {
-  const runId = optionalString(args, "--run");
-  const sinceArg = optionalString(args, "--since");
+  return runPromise(advisoryShadowReportEffect(globals, args, dependencies));
+}
+
+export const advisoryShadowReportEffect = (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+  dependencies: AdvisoryShadowReportDependencies = {},
+) => Effect.gen(function* () {
+  const runId = yield* optionalString(args, "--run");
+  const sinceArg = yield* optionalString(args, "--since");
   const since = sinceArg === undefined ? undefined : Date.parse(sinceArg);
-  if (since !== undefined && Number.isNaN(since)) throw new Error(`--since must be an ISO timestamp. ${USAGE}`);
-  const thresholdsPath = optionalString(args, "--thresholds");
+  if (since !== undefined && Number.isNaN(since)) return yield* reportError(`--since must be an ISO timestamp. ${USAGE}`);
+  const thresholdsPath = yield* optionalString(args, "--thresholds");
   const alternatives = thresholdsPath === undefined
     ? []
-    : parseShadowReportThresholds(JSON.parse(readFileSync(resolve(thresholdsPath), "utf8")), thresholdsPath);
+    : yield* parseShadowReportThresholdsEffect(yield* fromSync(() => JSON.parse(readFileSync(resolve(thresholdsPath), "utf8")) as unknown), thresholdsPath);
 
   const databasePath = resolve(globals.stateDir, "orchestrator.sqlite");
-  if (!existsSync(databasePath)) throw new Error(`Orchestrator state database not found: ${databasePath}`);
-  const db = new Database(databasePath, { readonly: true, strict: true });
-  let report: AdvisoryShadowReport;
-  try {
-    report = buildAdvisoryShadowReport(db, {
-      ...(runId !== undefined ? { runId } : {}),
-      ...(since !== undefined ? { since: new Date(since).toISOString() } : {}),
-    }, alternatives);
-  } finally {
-    db.close();
-  }
-  (dependencies.print ?? ((value) => console.log(JSON.stringify(value, null, 2))))(report);
-}
+  if (!existsSync(databasePath)) return yield* reportError(`Orchestrator state database not found: ${databasePath}`);
+  const db = yield* fromSync(() => new Database(databasePath, { readonly: true, strict: true }));
+  const report = yield* fromSync(() => buildAdvisoryShadowReport(db, {
+    ...(runId !== undefined ? { runId } : {}),
+    ...(since !== undefined ? { since: new Date(since).toISOString() } : {}),
+  }, alternatives)).pipe(Effect.ensuring(Effect.sync(() => db.close())));
+  const print = dependencies.print;
+  if (print === undefined) yield* Console.log(JSON.stringify(report, null, 2));
+  else yield* fromSync(() => print(report));
+});

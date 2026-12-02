@@ -441,5 +441,5 @@ export function boundaryDashboardForRun(db: Database, runId: string, now?: strin
     unverified,
   );
   const gameEvents = db.query(`SELECT event_type, payload_json, occurred_at FROM game_events WHERE subject_kind = 'run' AND subject_id = ? AND event_type = 'run.epoch_integrated' ORDER BY occurred_at ASC`).all(runId) as BoundaryGameEventRow[];
-  return projectBoundaryDashboard({ epochs, events, savePoints, gameEvents, now });
+  return projectBoundaryDashboard({ epochs, events, savePoints, gameEvents, ...(now === undefined ? {} : { now }) });
 }
