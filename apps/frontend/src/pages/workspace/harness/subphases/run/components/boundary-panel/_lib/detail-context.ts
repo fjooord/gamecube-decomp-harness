@@ -1,18 +1,9 @@
-import { createContext } from "react";
-import type { FormState } from "@/lib/api-types";
+import { Schema } from "effect";
 
-export interface BoundaryDetailTarget {
-  epochId: string;
-  attempt: number;
-  step: string;
-}
-
-export interface BoundaryDetailContextValue {
-  form: FormState;
-  runId: string;
-  epochId: string;
-  attempt: number;
-  openDetail: (target: BoundaryDetailTarget) => void;
-}
-
-export const BoundaryDetailContext = createContext<BoundaryDetailContextValue | null>(null);
+/** The boundary step whose full detail the drawer shows. */
+export const BoundaryDetailTarget = Schema.Struct({
+  epochId: Schema.String,
+  attempt: Schema.Number,
+  step: Schema.String,
+});
+export type BoundaryDetailTarget = typeof BoundaryDetailTarget.Type;

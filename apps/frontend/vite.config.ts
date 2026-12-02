@@ -1,5 +1,4 @@
 import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
 
@@ -8,17 +7,12 @@ const CORE_ROOT = resolve(import.meta.dirname, "../../../../codecaine/core");
 
 export default defineConfig({
   root: import.meta.dirname,
-  plugins: [react(), tailwindcss()],
+  plugins: [tailwindcss()],
   resolve: {
-    dedupe: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],
-    alias: [
-      { find: /^@\//, replacement: `${resolve(import.meta.dirname, "src")}/` },
-      { find: /^react$/, replacement: resolve(import.meta.dirname, "../../node_modules/react/index.js") },
-      { find: /^react\/jsx-runtime$/, replacement: resolve(import.meta.dirname, "../../node_modules/react/jsx-runtime.js") },
-      { find: /^react\/jsx-dev-runtime$/, replacement: resolve(import.meta.dirname, "../../node_modules/react/jsx-dev-runtime.js") },
-      { find: /^react-dom$/, replacement: resolve(import.meta.dirname, "../../node_modules/react-dom/index.js") },
-      { find: /^react-dom\/client$/, replacement: resolve(import.meta.dirname, "../../node_modules/react-dom/client.js") },
-    ],
+    // The Core viewers and this app share one copy of effect and @effect/ui:
+    // a second copy would split the runtime's services and Schemas.
+    dedupe: ["effect", "@effect/ui"],
+    alias: [{ find: /^@\//, replacement: `${resolve(import.meta.dirname, "src")}/` }],
   },
   server: {
     fs: {
@@ -28,5 +22,14 @@ export default defineConfig({
   build: {
     emptyOutDir: true,
     outDir: resolve(import.meta.dirname, "dist"),
+    rolldownOptions: {
+      treeshake: {
+        // The Core packages declare no sideEffects, so their subpath indexes keep
+        // the React wrappers they re-export for React hosts, and React with them.
+        // Their source modules have no side effects (only their CSS does), so an
+        // unused wrapper, and React, drop out of this app's bundle.
+        moduleSideEffects: (id: string) => id.endsWith(".css") || !id.startsWith(`${CORE_ROOT}/`),
+      },
+    },
   },
 });

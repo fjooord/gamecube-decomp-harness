@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, it } from "@effect/vitest"
 import type { DashboardRun } from "@/lib/format";
 import { initialForm, runConfigurationFormPatch } from "./runSettings";
 
@@ -15,7 +15,7 @@ Object.defineProperty(globalThis, "localStorage", {
 beforeEach(() => savedSettings.clear());
 
 describe("run settings", () => {
-  test("defaults workers to Astra with medium reasoning and 12 slots", () => {
+  it("defaults workers to Astra with medium reasoning and 12 slots", () => {
     expect(initialForm()).toMatchObject({
       maxWorkers: 12,
       model: "gpt-6-astra",
@@ -23,7 +23,7 @@ describe("run settings", () => {
     });
   });
 
-  test("drops worker settings from the previous defaults version", () => {
+  it("drops worker settings from the previous defaults version", () => {
     localStorage.setItem("runSettings.v1", JSON.stringify({
       maxWorkers: 16,
       model: "gpt-5.6-sol",
@@ -39,7 +39,7 @@ describe("run settings", () => {
     });
   });
 
-  test("keeps a saved GPT-6.1 Sol model with xhigh thinking", () => {
+  it("keeps a saved GPT-6.1 Sol model with xhigh thinking", () => {
     localStorage.setItem("runSettings.v1", JSON.stringify({
       model: "gpt-6.1-sol",
       thinkingLevel: "xhigh",
@@ -52,7 +52,7 @@ describe("run settings", () => {
 });
 
 describe("run configuration form hydration", () => {
-  test.each(["ready", "active", "paused"])("maps an immutable %s run snapshot to form fields", (status) => {
+  it.each(["ready", "active", "paused"])("maps an immutable %s run snapshot to form fields", (status) => {
     const run: DashboardRun = {
       id: "run-api-staged",
       status,
@@ -78,11 +78,11 @@ describe("run configuration form hydration", () => {
     });
   });
 
-  test("returns no patch when there is no current run, preserving saved-settings fallback", () => {
+  it("returns no patch when there is no current run, preserving saved-settings fallback", () => {
     expect(runConfigurationFormPatch(null)).toBeNull();
   });
 
-  test("returns no patch for a terminal run", () => {
+  it("returns no patch for a terminal run", () => {
     expect(runConfigurationFormPatch({
       id: "run-complete",
       status: "completed",

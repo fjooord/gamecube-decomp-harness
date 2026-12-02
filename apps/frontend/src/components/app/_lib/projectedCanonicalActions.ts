@@ -4,4 +4,4 @@ export const CANONICAL_HARNESS_ACTION_IDS = [
   "knowledge.process",
 ] as const;
 
-export type CanonicalHarnessActionId = typeof CANONICAL_HARNESS_ACTION_IDS[number];
+type CanonicalHarnessActionId = typeof CANONICAL_HARNESS_ACTION_IDS[number];

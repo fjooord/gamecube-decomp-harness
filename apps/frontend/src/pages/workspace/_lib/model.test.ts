@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import type { Dashboard, FormState } from "@/lib/format";
 import { deriveHarnessView, harnessStateAction, harnessStateReadModel, workerCountChoices } from "./model";
 const form = { gameId: "melee", processName: "melee-live" } as FormState;
@@ -16,7 +16,7 @@ function dashboard(): Dashboard { return {
   knowledge: { queued: 2, processing: 1, waiting: 0, failed: 0 }, timeline: [] },
 } as unknown as Dashboard; }
 describe("canonical harness projection", () => {
-  test("uses only harness ownership and server action authority", () => {
+  it("uses only harness ownership and server action authority", () => {
     const state = harnessStateReadModel(dashboard())!;
     expect(state.state?.identity.harness_id).toBe("harness-1");
     expect(state.repo_sync?.head).toBe("accepted");
@@ -25,14 +25,14 @@ describe("canonical harness projection", () => {
     expect("cycle" in state).toBe(false);
     expect("compatibility_actions" in state).toBe(false);
   });
-  test("ready paused harness enables the Run request", () => {
+  it("ready paused harness enables the Run request", () => {
     const view = deriveHarnessView(dashboard(), null, form);
     expect(view.harnessId).toBe("harness-1");
     expect(view.prepareState.readyToStartRun).toBe(true);
     expect(view.recommendedSub).toBe("run");
     expect(view.harnessState?.state?.execution.desired).toBe("paused");
   });
-  test("required readiness and active Sync block worker start", () => {
+  it("required readiness and active Sync block worker start", () => {
     const data = dashboard();
     const raw = data.harnessState as any;
     raw.state.readiness.sandbox = "pending";
@@ -43,14 +43,14 @@ describe("canonical harness projection", () => {
     expect(view.prepareState.readyToStartRun).toBe(false);
     expect(view.recommendedSub).toBe("sync");
   });
-  test("missing current evidence stays unknown", () => {
+  it("missing current evidence stays unknown", () => {
     const state = harnessStateReadModel(dashboard())!;
     expect(state.run?.progress.baseline_score).toBeNull();
     expect(state.run?.progress.confirmed_score).toBeNull();
   });
 });
 describe("worker count choices", () => {
-  test("offers counts above 64 and keeps a count set outside the presets", () => {
+  it("offers counts above 64 and keeps a count set outside the presets", () => {
     expect(workerCountChoices(64).at(-1)).toBe(160);
     expect(workerCountChoices(100)).toEqual([12, 16, 20, 32, 48, 64, 80, 96, 100, 120, 128, 160]);
     expect(workerCountChoices(120)).toHaveLength(11);

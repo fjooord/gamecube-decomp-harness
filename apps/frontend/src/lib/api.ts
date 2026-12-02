@@ -3,7 +3,7 @@ import {
   type KernelTraceSessionDetail,
   type KernelTraceSessionListResponse,
 } from "@codecaine-ai/agent-kernel-viewer-core";
-import type { AgentViewerDefinition } from "@codecaine-ai/agent-kernel-viewer-ui";
+import type { AgentViewerDefinition } from "@codecaine-ai/agent-kernel-viewer-ui/effect";
 import type { BoundaryStepDetail } from "./boundary-step-detail-types";
 import type {
   Dashboard,
@@ -20,11 +20,11 @@ import type { EvidenceReviewDecisionBody, EvidenceReviewDecisionResult, Evidence
 import { Data, Effect, Schema } from "effect"
 import { fromPromise, type Rejected, runPromise } from "./run";
 
-export const KernelAgentGroup = Schema.Literals(["running", "knowledge", "pr"])
-export type KernelAgentGroup = typeof KernelAgentGroup.Type
+const KernelAgentGroup = Schema.Literals(["running", "knowledge", "pr"])
+type KernelAgentGroup = typeof KernelAgentGroup.Type
 
 // KernelAgentDefinition stays a TypeScript type: it uses the imported type AgentViewerDefinition.
-export interface KernelAgentDefinition extends AgentViewerDefinition {
+interface KernelAgentDefinition extends AgentViewerDefinition {
   group: KernelAgentGroup;
   renderedTools: string | null;
 }
@@ -67,10 +67,10 @@ export interface KernelStatusPayload extends JsonObject {
 export class ApiError extends Data.TaggedError("ApiError")<{ readonly message: string }> {}
 
 /** A game event request the client refuses before it is sent. */
-export class GameEventRequestError extends Data.TaggedError("GameEventRequestError")<{ readonly message: string }> {}
+class GameEventRequestError extends Data.TaggedError("GameEventRequestError")<{ readonly message: string }> {}
 
 /** A game event page whose cursor or identity does not follow from the request. */
-export class GameEventPageError extends Data.TaggedError("GameEventPageError")<{ readonly message: string }> {}
+class GameEventPageError extends Data.TaggedError("GameEventPageError")<{ readonly message: string }> {}
 
 /**
  * GET (or send `options`) and read the JSON body. The body stays the caller's
@@ -85,7 +85,7 @@ export const fetchJsonEffect = <T>(url: string, options?: RequestInit): Effect.E
     return data as T;
   });
 
-export function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
+function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   return runPromise(fetchJsonEffect<T>(url, options));
 }
 
@@ -115,24 +115,24 @@ export function formBody(form: FormState, dashboard: Dashboard | null): JsonObje
   return body;
 }
 
-export function loadConfig(gameId?: string): Promise<UiConfig> {
+function loadConfig(gameId?: string): Promise<UiConfig> {
   return fetchJson<UiConfig>(gameId ? `/api/config?gameId=${encodeURIComponent(gameId)}` : "/api/config");
 }
 
-export function fetchDashboard(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">): Promise<Dashboard> {
+function fetchDashboard(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">): Promise<Dashboard> {
   return fetchJson<Dashboard>(`/api/dashboard?${dashboardParams(form)}`);
 }
 
 
-export const GAME_EVENT_PAGE_SIZE = 50;
-export const GAME_EVENT_RECONSTRUCTION_PAGE_SIZE = 50;
+const GAME_EVENT_PAGE_SIZE = 50;
+const GAME_EVENT_RECONSTRUCTION_PAGE_SIZE = 50;
 const MAX_GAME_EVENT_PAGE_SIZE = 200;
 
-export const GameEventPageRequest = Schema.Struct({
+const GameEventPageRequest = Schema.Struct({
   afterSequence: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number))),
   limit: Schema.mutableKey(Schema.optionalKey(Schema.Number))
 })
-export type GameEventPageRequest = typeof GameEventPageRequest.Type
+type GameEventPageRequest = typeof GameEventPageRequest.Type
 
 // GameEventContext stays a TypeScript type: it uses the generic type `Pick<FormState, "gameId">`.
 type GameEventContext = Pick<FormState, "gameId">;
@@ -186,7 +186,7 @@ const validateGameEventPageCursor = (
     }
   });
 
-export const fetchGameEventsEffect = (
+const fetchGameEventsEffect = (
   form: GameEventContext,
   request: GameEventPageRequest = {},
 ): Effect.Effect<GameEventQueryPage, GameEventRequestError | GameEventPageError | ApiError | Rejected> =>
@@ -203,14 +203,14 @@ export const fetchGameEventsEffect = (
     return page;
   });
 
-export function fetchGameEvents(
+function fetchGameEvents(
   form: GameEventContext,
   request: GameEventPageRequest = {},
 ): Promise<GameEventQueryPage> {
   return runPromise(fetchGameEventsEffect(form, request));
 }
 
-export const fetchGameEventReconstructionEffect = (
+const fetchGameEventReconstructionEffect = (
   form: GameEventContext,
   correlationId: string,
   request: GameEventPageRequest = {},
@@ -241,7 +241,7 @@ export const fetchGameEventReconstructionEffect = (
     return page;
   });
 
-export function fetchGameEventReconstruction(
+function fetchGameEventReconstruction(
   form: GameEventContext,
   correlationId: string,
   request: GameEventPageRequest = {},
@@ -249,11 +249,11 @@ export function fetchGameEventReconstruction(
   return runPromise(fetchGameEventReconstructionEffect(form, correlationId, request));
 }
 
-export function fetchRunDetails(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">, runId: string): Promise<RunDetails> {
+function fetchRunDetails(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">, runId: string): Promise<RunDetails> {
   return fetchJson<RunDetails>(`/api/run/details?${new URLSearchParams({ ...Object.fromEntries(dashboardParams(form)), runId })}`);
 }
 
-export function fetchWorkerStateTrace(
+function fetchWorkerStateTrace(
   form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">,
   runId: string,
   workerStateId: string,
@@ -261,7 +261,7 @@ export function fetchWorkerStateTrace(
   return fetchJson<WorkerStateTrace>(`/api/run/worker-state-trace?${new URLSearchParams({ ...Object.fromEntries(dashboardParams(form)), runId, workerStateId })}`);
 }
 
-export function fetchBoundaryStepDetail(
+function fetchBoundaryStepDetail(
   form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">,
   runId: string,
   epochId: string,
@@ -285,15 +285,15 @@ export function postJson<T>(url: string, body: JsonObject): Promise<T> {
   });
 }
 
-export function fetchStandards(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">): Promise<StandardsPayload> {
+function fetchStandards(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">): Promise<StandardsPayload> {
   return fetchJson<StandardsPayload>(`/api/standards?${dashboardParams(form)}`);
 }
 
-export function fetchKernelStatus(): Promise<KernelStatusPayload> {
+function fetchKernelStatus(): Promise<KernelStatusPayload> {
   return fetchJson<KernelStatusPayload>("/api/kernel/status");
 }
 
-export function fetchKernelAgents(
+function fetchKernelAgents(
   form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">,
   options?: { target?: string; previousAttempt?: KernelPreviousAttemptVariant; compilerDelta?: KernelCompilerDeltaVariant },
 ): Promise<KernelAgentsPayload> {
@@ -304,30 +304,30 @@ export function fetchKernelAgents(
   return fetchJson<KernelAgentsPayload>(`/api/kernel/agents?${params}`);
 }
 
-export function fetchKernelTraceSessions(): Promise<KernelTraceSessionListResponse> {
+function fetchKernelTraceSessions(): Promise<KernelTraceSessionListResponse> {
   return fetchJson<KernelTraceSessionListResponse>(KERNEL_TRACE_READ_PATHS.listTraceSessions);
 }
 
-export function fetchKernelTraceSessionDetail(traceSessionId: string): Promise<KernelTraceSessionDetail> {
+function fetchKernelTraceSessionDetail(traceSessionId: string): Promise<KernelTraceSessionDetail> {
   return fetchJson<KernelTraceSessionDetail>(KERNEL_TRACE_READ_PATHS.traceSessionDetail(traceSessionId));
 }
 
-export function fetchKernelContainerTrace(containerId: string): Promise<KernelTraceSessionDetail> {
+function fetchKernelContainerTrace(containerId: string): Promise<KernelTraceSessionDetail> {
   return fetchJson<KernelTraceSessionDetail>(KERNEL_TRACE_READ_PATHS.containerTrace(containerId));
 }
 
-export const KernelWorkerTraceIdentity = Schema.Struct({
+const KernelWorkerTraceIdentity = Schema.Struct({
   claimId: Schema.mutableKey(Schema.String),
   epochId: Schema.mutableKey(Schema.String),
   gameId: Schema.mutableKey(Schema.String),
   runId: Schema.mutableKey(Schema.String),
   sessionId: Schema.mutableKey(Schema.String)
 })
-export type KernelWorkerTraceIdentity = typeof KernelWorkerTraceIdentity.Type
+type KernelWorkerTraceIdentity = typeof KernelWorkerTraceIdentity.Type
 
 const kernelWorkerTraceRequests = new Map<string, Promise<KernelTraceSessionDetail | null>>();
 
-export function fetchKernelWorkerTrace(identity: KernelWorkerTraceIdentity): Promise<KernelTraceSessionDetail | null> {
+function fetchKernelWorkerTrace(identity: KernelWorkerTraceIdentity): Promise<KernelTraceSessionDetail | null> {
   const params = new URLSearchParams({
     claimId: identity.claimId,
     epochId: identity.epochId,
@@ -350,11 +350,11 @@ export function fetchKernelWorkerTrace(identity: KernelWorkerTraceIdentity): Pro
   return request;
 }
 
-export function saveStandard(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">, edit: JsonObject): Promise<{ ok: boolean; errors?: string[]; savedId?: string }> {
+function saveStandard(form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">, edit: JsonObject): Promise<{ ok: boolean; errors?: string[]; savedId?: string }> {
   return postJson(`/api/standards?${dashboardParams(form)}`, { edit });
 }
 
-export function fetchEvidenceReviews(
+function fetchEvidenceReviews(
   form: Pick<FormState, "gameId" | "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">,
   status: EvidenceReviewStatusFilter = "open",
 ): Promise<EvidenceReviewsPayload> {
@@ -374,7 +374,7 @@ export function evidenceReviewDecisionPayload(
   return { ...body, ...overrides };
 }
 
-export function postEvidenceReviewDecision(
+function postEvidenceReviewDecision(
   form: Pick<FormState, "usePathOverrides" | "repoRoot" | "stateDir" | "graphDbPath">,
   body: EvidenceReviewDecisionBody,
 ): Promise<EvidenceReviewDecisionResult> {

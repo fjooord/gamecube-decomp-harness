@@ -42,7 +42,7 @@ export function signedWhole(value: unknown): string {
   return `${parsed >= 0 ? "+" : ""}${Math.round(parsed)}`;
 }
 
-export function score(value: unknown): string {
+function score(value: unknown): string {
   return Number.isFinite(Number(value)) ? Number(value).toFixed(3) : "n/a";
 }
 

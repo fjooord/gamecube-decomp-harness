@@ -18,7 +18,7 @@ function isLocalBranchPrRecord(record: PrFlowRecord): boolean {
   return record.sourceDetail === "local_branch_discovery" || /^codex\/split-\d{2}-/.test(record.branch);
 }
 
-export function isDraftBatchCandidate(record: PrFlowRecord): boolean {
+function isDraftBatchCandidate(record: PrFlowRecord): boolean {
   return record.status === "planned" && Boolean(record.branch) && (record.localStatus === "ready" || (record.localStatus === "local_only" && isLocalBranchPrRecord(record)));
 }
 
@@ -39,14 +39,14 @@ export function schedulingForWorkers(
   };
 }
 
-export const workerCountOptions = [12, 16, 20, 32, 48, 64, 80, 96, 120, 128, 160] as const;
+const workerCountOptions = [12, 16, 20, 32, 48, 64, 80, 96, 120, 128, 160] as const;
 
 /** The preset counts plus the current one, so a count set elsewhere (the CLI) still shows. */
 export function workerCountChoices(current: number): number[] {
   return [...new Set<number>([...workerCountOptions, current])].sort((left, right) => left - right);
 }
 
-export function statusClass(value: unknown): string {
+function statusClass(value: unknown): string {
   const status = text(value);
   if (status === "passed" || status === "pr_ready" || status === "passing" || status === "merged" || status === "ready") return "text-up";
   if (status === "failed" || status === "blocked" || status === "qa_repair_blocked" || status === "failing" || status === "changes_requested" || status === "dirty") return "text-down";
@@ -59,15 +59,15 @@ export function prettyStatus(value: unknown, fallback = "-"): string {
   return raw.replace(/_/g, " ");
 }
 
-export function compactFilePath(path: string): string {
+function compactFilePath(path: string): string {
   return path.replace(/^src\/melee\//, "").replace(/^src\//, "");
 }
 
-export function fileCountLabel(count: number): string {
+function fileCountLabel(count: number): string {
   return count === 1 ? "1 file" : `${count.toLocaleString()} files`;
 }
 
-export function hasKeys(value: JsonObject): boolean {
+function hasKeys(value: JsonObject): boolean {
   return Object.keys(value).length > 0;
 }
 

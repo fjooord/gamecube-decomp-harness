@@ -7,7 +7,7 @@ import {
   type JsonObject,
 } from "@/lib/format";
 
-export function activityScoreText(score: JsonObject): string {
+function activityScoreText(score: JsonObject): string {
   const before = Number(score.before);
   const after = Number(score.after);
   if (!Number.isFinite(before) && !Number.isFinite(after)) return "";

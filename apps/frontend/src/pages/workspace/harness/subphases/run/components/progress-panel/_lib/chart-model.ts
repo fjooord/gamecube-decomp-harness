@@ -46,13 +46,17 @@ export function chartModel(dashboard: Dashboard | null): ChartModel {
   });
 
   const hasLine = marks.length >= 2;
-  const stepPoints = marks.flatMap((mark, index) => index === 0
-    ? [`0,${mark.y}`, `${mark.x},${mark.y}`]
-    : [`${mark.x},${marks[index - 1].y}`, `${mark.x},${mark.y}`]);
-  const linePoints = hasLine ? [...stepPoints, `100,${marks[marks.length - 1].y}`].join(" ") : "";
+  const stepPoints = marks.flatMap((mark, index) => {
+    const previous = marks[index - 1];
+    return previous === undefined
+      ? [`0,${mark.y}`, `${mark.x},${mark.y}`]
+      : [`${mark.x},${previous.y}`, `${mark.x},${mark.y}`];
+  });
+  const lastMark = marks.at(-1);
+  const linePoints = hasLine && lastMark ? [...stepPoints, `100,${lastMark.y}`].join(" ") : "";
   const areaPoints = hasLine ? `${linePoints} 100,100 0,100` : "";
   const timeLabels = timeline.length > 0
-    ? [timeline[0], timeline[Math.floor((timeline.length - 1) / 2)], timeline[timeline.length - 1]].map((point) => clock(point.createdAt))
+    ? [timeline[0], timeline[Math.floor((timeline.length - 1) / 2)], timeline[timeline.length - 1]].map((point) => clock(point?.createdAt))
     : [];
 
   return { hasData, hasLine, epochCount: Math.max(0, timeline.length - 1), linePoints, areaPoints, marks, timeLabels };

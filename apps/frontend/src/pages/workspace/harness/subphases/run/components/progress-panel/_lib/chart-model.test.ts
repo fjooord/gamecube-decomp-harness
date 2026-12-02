@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import type { Dashboard } from "@/lib/format";
 import { chartModel } from "./chart-model";
 
@@ -22,22 +22,23 @@ function dashboardWithTimeline(statusRunId: string): Dashboard {
 }
 
 describe("chartModel", () => {
-  test("renders the cycle save-point timeline as typed steps", () => {
+  it("renders the cycle save-point timeline as typed steps", () => {
     const model = chartModel(dashboardWithTimeline("run-a"));
 
     expect(model.marks.map((mark) => mark.kind)).toEqual(["baseline", "epoch_finish", "pr_sync"]);
     expect(model.marks.map((mark) => mark.matched)).toEqual([90.81, 91.02, 91.08]);
-    expect(model.linePoints).toContain(`${model.marks[1].x},${model.marks[0].y} ${model.marks[1].x},${model.marks[1].y}`);
+    const [first, second] = model.marks;
+    expect(model.linePoints).toContain(`${second?.x},${first?.y} ${second?.x},${second?.y}`);
   });
 
-  test("does not change when the active run is restaged", () => {
+  it("does not change when the active run is restaged", () => {
     const before = chartModel(dashboardWithTimeline("run-a"));
     const after = chartModel(dashboardWithTimeline("run-b"));
 
     expect(after).toEqual(before);
   });
 
-  test("does not fall back to run board measures", () => {
+  it("does not fall back to run board measures", () => {
     const dashboard = dashboardWithTimeline("run-a");
     dashboard.scoreTiers!.timeline = [];
 

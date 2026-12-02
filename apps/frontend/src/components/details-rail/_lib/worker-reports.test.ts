@@ -1,6 +1,5 @@
-/// <reference types="bun-types" />
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import {
   reportBorderClass,
   reportCountsForReports,
@@ -17,7 +16,7 @@ import {
 describe("attempt budget exhausted worker reports", () => {
   const report = { repairAttempts: { stop_reason: "attempt_budget_exhausted" } };
 
-  test("maps the stop reason through outcome displays and counts", () => {
+  it("maps the stop reason through outcome displays and counts", () => {
     expect(reportOutcome(report)).toBe("attempt_budget_exhausted");
     expect(reportMatchesFilter(report, "attempt_budget_exhausted")).toBe(true);
     expect(reportBorderClass(report)).toBe("border-l-purple");
@@ -30,7 +29,7 @@ describe("attempt budget exhausted worker reports", () => {
     expect(visibleReportFilters(counts, "all").some((filter) => filter.id === "attempt_budget_exhausted")).toBe(true);
   });
 
-  test("defines the new filter without replacing legacy outcomes", () => {
+  it("defines the new filter without replacing legacy outcomes", () => {
     const filter = reportFilters.find((option) => option.id === "attempt_budget_exhausted");
     expect(filter).toEqual({
       id: "attempt_budget_exhausted",
@@ -58,7 +57,7 @@ describe("worker reports withheld by steering completion holds", () => {
   ] as const;
 
   for (const { name, report, result, outcome, stop } of cases) {
-    test(name, () => {
+    it(name, () => {
       expect(reportResult(report)).toBe(result);
       expect(reportStopReason(report)).toBe(stop);
       expect(reportOutcome(report)).toBe(outcome);
@@ -70,7 +69,7 @@ describe("worker reports withheld by steering completion holds", () => {
     });
   }
 
-  test("a held report closed by lifecycle alone is finished, not exact", () => {
+  it("a held report closed by lifecycle alone is finished, not exact", () => {
     const report = { lifecycleStatus: "exact", completionHold: "steering_rollback" };
     expect(reportOutcome(report)).toBe("finished");
   });

@@ -8,7 +8,7 @@
   "type": "module",
   "scripts": {
     "postinstall": "sh apps/server/scripts/link-core.sh",
-    "test": "bun test ./apps ./toolpacks",
+    "test": "bun test ./apps/server ./toolpacks && bun run --cwd apps/frontend test",
     "ui": "bun run ui:build && bun run ui:server",
     "ui:server": "bun apps/server/src/server.ts",
     "ui:dev": "bun run ui:build && sh -c 'bun run ui:watch & WATCH_PID=$!; trap \"kill $WATCH_PID 2>/dev/null\" EXIT; ORCH_UI_HOT_RELOAD=1 bun apps/server/src/server.ts'",
@@ -40,17 +40,12 @@
     "@earendil-works/pi-coding-agent": "^1.0.4",
     "@lezer/common": "^1.5.2",
     "@lezer/cpp": "^1.1.6",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7",
     "tokenizr": "^2.2.1"
   },
   "devDependencies": {
     "@effect/tsgo": "0.73.4",
     "@tailwindcss/vite": "^4.3.0",
     "@types/node": "latest",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^6.0.2",
     "bun-types": "latest",
     "tailwindcss": "^4.3.0",
     "typescript": "7.0.2",

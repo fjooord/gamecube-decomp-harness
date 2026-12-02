@@ -1,13 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { RUN_CONTROL_ACTION_IDS, RUN_CONTROL_ACTIONS, RUN_CONTROL_ENDPOINTS } from "./projectedRunControls";
 
-const sourceRoot = resolve(import.meta.dir, "../../..");
+const sourceRoot = resolve(import.meta.dirname, "../../..");
 
 describe("run controls", () => {
-  test("maps all canonical run controls onto projected actions and routes", () => {
+  it("maps all canonical run controls onto projected actions and routes", () => {
     expect(RUN_CONTROL_ACTIONS).toEqual({
       start: "runStart",
       resume: "runResume",
@@ -31,27 +31,26 @@ describe("run controls", () => {
     });
   });
 
-  test("wires every Stop control through the shared projected action", () => {
+  it("wires every Stop control through the shared projected action", () => {
     const actionUsage = new Map([
-      ["components/details-rail/_components/now-panel.tsx", ["hardStop"]],
-      ["pages/workspace/harness/subphases/run/components/RunControls.tsx", ["hardStop"]],
+      ["components/details-rail/_components/now-panel.ts", ["hardStop"]],
     ]);
 
     for (const [relativePath, actions] of actionUsage) {
       const source = readFileSync(resolve(sourceRoot, relativePath), "utf8");
       for (const action of actions) {
-        expect(source).toContain(`onAction(RUN_CONTROL_ACTIONS.${action})`);
+        expect(source).toContain(`RUN_CONTROL_ACTIONS.${action}`);
       }
       expect(source).not.toMatch(/onAction\("(?:stop|forceStop)"\)/);
     }
   });
 
-  test("keeps removed pause and raw process-stop routes out of the frontend dispatcher", () => {
-    const source = readFileSync(resolve(sourceRoot, "components/app/index.tsx"), "utf8");
+  it("keeps removed pause and raw process-stop routes out of the frontend dispatcher", () => {
+    const source = readFileSync(resolve(sourceRoot, "components/app/_lib/actionPlan.ts"), "utf8");
 
     expect(source).not.toMatch(/\/api\/process\/(?:drain|stop)/);
     expect(source).not.toContain("/api/pr/pause");
     expect(source).not.toContain("/api/run/pause");
-    expect(source).toContain("postJson(RUN_CONTROL_ENDPOINTS.runHardStop, body)");
+    expect(source).toContain("runHardStop: RUN_CONTROL_ENDPOINTS.runHardStop");
   });
 });

@@ -1,17 +1,11 @@
 import type { KnowledgeUnitTarget, SubjectIdentity } from "./api";
 
-export type KnowledgeVersion = "source" | "atlas" | "guide";
 export interface SourceFile { path: string; unit: string | null; targets: number; facts: number; lines: number }
 export interface SourceManifest { revision: string; generatedAt: string; files: SourceFile[] }
 export interface SourceSymbol { canonical: string; proposed: string | null; confidence: number | null; subject: string | null; status: string }
 export interface SourceFileView extends SourceFile { revision: string; canonical: string; rendered: string; symbols: SourceSymbol[]; definitions: Record<string, number> }
-export interface CodeToken { text: string; tone: string; subject?: string; canonical?: string; confidence?: number | null }
+export interface CodeToken { text: string; tone: string; subject?: string | undefined; canonical?: string | undefined; confidence?: number | null | undefined }
 
-export const VERSION_OPTIONS: Array<{id: KnowledgeVersion; name: string; description: string}> = [
-  { id: "source", name: "Source desk", description: "Read a file. Click a function. Inspect what we know." },
-  { id: "atlas", name: "Target atlas", description: "Browse targets and follow their relationships." },
-  { id: "guide", name: "Field guide", description: "Read the explanation, then inspect its evidence." },
-];
 export const FACT_LABELS: Record<string,string> = { purpose: "What it does", inferred_name: "Proposed name", inferred_type: "Type & layout", data_flow: "Inputs & outputs", state_behavior: "State & behavior", game_mapping: "In the game" };
 export function label(subject: SubjectIdentity): string { return subject.subjectKind === "target" ? subject.symbol ?? subject.stableKey : subject.locator.split(/[/:]/).filter(Boolean).at(-1) ?? subject.locator; }
 export function recordQuery(subject: SubjectIdentity) { return subject.subjectKind === "target" ? { target_stable_key: subject.stableKey } : { entity_locator: subject.locator }; }
