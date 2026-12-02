@@ -22,14 +22,5 @@ export default defineConfig({
   build: {
     emptyOutDir: true,
     outDir: resolve(import.meta.dirname, "dist"),
-    rolldownOptions: {
-      treeshake: {
-        // The Core packages declare no sideEffects, so their subpath indexes keep
-        // the React wrappers they re-export for React hosts, and React with them.
-        // Their source modules have no side effects (only their CSS does), so an
-        // unused wrapper, and React, drop out of this app's bundle.
-        moduleSideEffects: (id: string) => id.endsWith(".css") || !id.startsWith(`${CORE_ROOT}/`),
-      },
-    },
   },
 });
