@@ -5,7 +5,7 @@ import type {
   TargetKind,
 } from "../storage/schema.js";
 
-// TODO(port:S-STRUCT) UnitViewTarget stays a TypeScript type: it uses the imported type TargetKind.
+// UnitViewTarget stays a TypeScript type: it uses the imported type TargetKind.
 export interface UnitViewTarget {
   id: string;
   kind: TargetKind;
@@ -26,7 +26,7 @@ export interface UnitViewTarget {
   } | null;
 }
 
-// TODO(port:S-STRUCT) UnitViewRow stays a TypeScript type: it uses the imported type EntityIdentityStatus.
+// UnitViewRow stays a TypeScript type: it uses the imported type EntityIdentityStatus.
 export interface UnitViewRow {
   unit: {
     id: string;
@@ -37,7 +37,7 @@ export interface UnitViewRow {
   matchPct: number | null;
 }
 
-// TODO(port:S-STRUCT) UnitViewQueryRow stays a TypeScript type: it uses the imported type EntityIdentityStatus.
+// UnitViewQueryRow stays a TypeScript type: it uses the imported type EntityIdentityStatus.
 interface UnitViewQueryRow {
   unit_entity_id: string;
   unit_locator: string;

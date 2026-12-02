@@ -11,7 +11,7 @@ import type { IntegrationDetail } from "../storage/schema.js";
 import type { AttemptsImportResult, LaneOptions } from "./types.js";
 import { Schema } from "effect"
 
-// TODO(port:S-STRUCT) AttemptsImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
+// AttemptsImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface AttemptsImportOptions extends LaneOptions {
   orchestratorDbPath: string;
   /**
@@ -96,10 +96,10 @@ export const AttemptSourceIntegration = Schema.Struct({
 })
 export type AttemptSourceIntegration = typeof AttemptSourceIntegration.Type
 
-// TODO(port:S-ALIAS) WorkerRunIntegrationDetail stays a TypeScript type: it uses the imported type IntegrationDetail.
+// WorkerRunIntegrationDetail stays a TypeScript type: it uses the imported type IntegrationDetail.
 export type WorkerRunIntegrationDetail = IntegrationDetail;
 
-// TODO(port:S-STRUCT) WorkerRunIntegrationDerivation stays a TypeScript type: it uses WorkerRunIntegrationDetail, which stays a TypeScript type.
+// WorkerRunIntegrationDerivation stays a TypeScript type: it uses WorkerRunIntegrationDetail, which stays a TypeScript type.
 export interface WorkerRunIntegrationDerivation {
   integration: "integrated" | "conflicted" | null;
   detail: WorkerRunIntegrationDetail | null;
@@ -202,7 +202,7 @@ export function loadAttemptMatchHold(
   db: Database,
   targetKey: string,
   game?: UnitKeyGame,
-  options: { repoRoot?: string | null } = {},
+  options: { repoRoot?: string | null | undefined } = {},
 ): AttemptMatchHold | undefined {
   const target = splitTargetKey(targetKey);
   if (!target) return undefined;
@@ -242,7 +242,7 @@ export function loadRestorationCertification(
   db: Database,
   targetKey: string,
   gameId: string | null | undefined,
-  options: { repoRoot?: string | null } = {},
+  options: { repoRoot?: string | null | undefined } = {},
 ): AttemptRestorationCertified {
   const target = splitTargetKey(targetKey);
   if (!target || !gameId) return () => false;
@@ -416,7 +416,7 @@ export function buildAttemptMechanicalRows(
      */
     unverifiedMatches?: readonly AttemptUnverifiedMatchRow[];
     /** `loadAttemptMatchHold` for the target; omitted = no steering hold. A held checkpoint is never the match. */
-    matchHold?: AttemptMatchHold;
+    matchHold?: AttemptMatchHold | undefined;
     /**
      * `loadRestorationCertification` for the target. A restoration's 100 (gated
      * or by the raw-score rule) is the match only once a later gate-pass

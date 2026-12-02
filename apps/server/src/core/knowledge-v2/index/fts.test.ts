@@ -75,8 +75,8 @@ describe("knowledge-v2 FTS", () => {
     expect(buildDiscordFts(store, indexDb)).toBe(2);
     const hits = searchFts(indexDb, "discord", "wavedash");
     expect(hits).toHaveLength(1);
-    expect(parseLocator(hits[0].locator, "discord")).toEqual({ kind: "discord", messageId: "discord-1" });
-    expect(hits[0].snippet.length).toBeGreaterThan(0);
+    expect(parseLocator(hits[0]?.locator ?? "", "discord")).toEqual({ kind: "discord", messageId: "discord-1" });
+    expect(hits[0]?.snippet.length).toBeGreaterThan(0);
     expect(indexDb.db.query<{ count: number }, []>("SELECT count(*) AS count FROM discord_fts").get()).toEqual({ count: 2 });
   });
 

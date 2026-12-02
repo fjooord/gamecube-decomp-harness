@@ -213,8 +213,8 @@ describe("knowledge-v2 librarian tools", () => {
     expect(discord.results[0]).toMatchObject({
       locator: "discord://message/discord-hit", author: "Grace", posted_at: "2026-08-10T09:01:00.000Z",
     });
-    expect(discord.results[0].snippet.length).toBeLessThanOrEqual(430);
-    expect(discord.results[0].thread_context).toBeDefined();
+    expect(discord.results[0]?.snippet.length).toBeLessThanOrEqual(430);
+    expect(discord.results[0]?.thread_context).toBeDefined();
     expectBoundedPayload(discord);
 
     const wiki = await readOnlyCall(fixture.store, () => kv2WikiSearch(handles, {
@@ -235,8 +235,8 @@ describe("knowledge-v2 librarian tools", () => {
       pr_ref: "101",
       subject: "GALE01:fighter_update",
     });
-    expect(prs.results[0].summary_snippet).toBeString();
-    expect(prs.results[0].discussion_snippet).toBeString();
+    expect(prs.results[0]?.summary_snippet).toBeString();
+    expect(prs.results[0]?.discussion_snippet).toBeString();
     expectBoundedPayload(prs);
 
     const attempts = await readOnlyCall(fixture.store, () => kv2AttemptSearch(handles, {
@@ -248,14 +248,14 @@ describe("knowledge-v2 librarian tools", () => {
       stable_key: "GALE01:fighter_update",
       final_outcome: "improvement",
     });
-    expect(attempts.results[0].locator).toStartWith("attempt://run/run-1");
-    expect(attempts.results[0].scores).toBeDefined();
-    expect(attempts.results[0].description_snippet).toBeString();
-    expect(attempts.results[0].hypothesis_snippet).toBeString();
+    expect(attempts.results[0]?.locator).toStartWith("attempt://run/run-1");
+    expect(attempts.results[0]?.scores).toBeDefined();
+    expect(attempts.results[0]?.description_snippet).toBeString();
+    expect(attempts.results[0]?.hypothesis_snippet).toBeString();
     expect(attempts.results).toHaveLength(1);
-    expect(attempts.results[0].narrative?.summary).toBeString();
-    expect(attempts.results[0].narrative!.summary.length).toBeLessThanOrEqual(600);
-    expect(attempts.results[0].narrative).toMatchObject({
+    expect(attempts.results[0]?.narrative?.summary).toBeString();
+    expect(attempts.results[0]?.narrative?.summary.length).toBeLessThanOrEqual(600);
+    expect(attempts.results[0]?.narrative).toMatchObject({
       summary: expect.stringContaining("Previous diagnosis"),
       observations: [
         { observation: "The compare ordering controls register allocation", reusable_when: "A nearby float compare misses" },
@@ -372,7 +372,6 @@ describe("knowledge-v2 librarian tools", () => {
       status: "missing_query",
       mode_requested: "keyword",
       mode_used: "keyword",
-      degraded: undefined,
       results: [],
       count: 0,
       truncated: false,

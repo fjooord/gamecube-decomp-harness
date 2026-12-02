@@ -4,8 +4,8 @@ import { pastPrsRoot } from "../../knowledge/paths.js";
 import { Schema } from "effect"
 
 export const PrArchiveEntry = Schema.Struct({
-  title: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  body: Schema.mutableKey(Schema.optionalKey(Schema.String))
+  title: Schema.mutableKey(Schema.optional(Schema.String)),
+  body: Schema.mutableKey(Schema.optional(Schema.String))
 })
 export type PrArchiveEntry = typeof PrArchiveEntry.Type
 

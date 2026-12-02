@@ -11,7 +11,7 @@ import { immediateTransaction } from "../storage/transaction.js";
 import { taskId } from "./common.js";
 import type { DiscordImportResult, LaneOptions } from "./types.js";
 
-// TODO(port:S-STRUCT) DiscordImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
+// DiscordImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface DiscordImportOptions extends LaneOptions {
   rawRoot: string;
   channelsConfigPath: string;

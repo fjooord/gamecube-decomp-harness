@@ -8,14 +8,18 @@ import {
 } from "./db.js";
 import { createPastPrsArchive, type PrArchive } from "./pr-archive.js";
 import { knowledgePolicyText, stackPolicyQuarantined, steeringGateForGame } from "../stack-policy-filter.js";
-import { Schema } from "effect"
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
-// TODO(port:S-STRUCT) BuildFtsOptions stays a TypeScript type: it uses the imported type PrArchive.
+/** A full-text search query has no terms. */
+export class FtsQueryError extends Data.TaggedError("FtsQueryError")<{ readonly message: string }> {}
+
+// BuildFtsOptions stays a TypeScript type: it uses the imported type PrArchive.
 export interface BuildFtsOptions {
-  allWikiRevisions?: boolean;
-  prArchive?: PrArchive;
+  allWikiRevisions?: boolean | undefined;
+  prArchive?: PrArchive | undefined;
   /** Game whose steering gate decides the relabel; defaults to the `games/<id>/knowledge` store path. */
-  gameId?: string;
+  gameId?: string | undefined;
 }
 
 const DiscordRow = Schema.Struct({
@@ -244,15 +248,25 @@ export function searchFts(
   query: string,
   filters: { limit?: number } = {},
 ): FtsHit[] {
-  const terms = query.split(/\s+/u).filter(Boolean);
-  if (terms.length === 0) throw new Error("empty FTS search query");
-  const match = terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" ");
-  const table = FTS_TABLE_BY_SOURCE[source];
-  return indexDb.db.query<FtsHitRow, [string, number]>(
-    `SELECT id AS locator, snippet(${table}, -1, '[', ']', '…', 12) AS snippet, rank
+  return runSync(searchFtsEffect(indexDb, source, query, filters));
+}
+
+export const searchFtsEffect = (
+  indexDb: KnowledgeIndexDb,
+  source: FtsSource,
+  query: string,
+  filters: { limit?: number } = {},
+): Effect.Effect<FtsHit[], FtsQueryError | Rejected> =>
+  Effect.suspend((): Effect.Effect<FtsHit[], FtsQueryError | Rejected> => {
+    const terms = query.split(/\s+/u).filter(Boolean);
+    if (terms.length === 0) return Effect.fail(new FtsQueryError({ message: "empty FTS search query" }));
+    const match = terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" ");
+    const table = FTS_TABLE_BY_SOURCE[source];
+    return fromSync(() => indexDb.db.query<FtsHitRow, [string, number]>(
+      `SELECT id AS locator, snippet(${table}, -1, '[', ']', '…', 12) AS snippet, rank
      FROM ${table}
      WHERE ${table} MATCH ?
      ORDER BY rank
      LIMIT ?`,
-  ).all(match, filters.limit ?? 20);
-}
+    ).all(match, filters.limit ?? 20));
+  });

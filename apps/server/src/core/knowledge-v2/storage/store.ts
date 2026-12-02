@@ -2,14 +2,16 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { gameKnowledgeRoot, knowledgeStorePath } from "../../knowledge/paths.js";
+import { gameKnowledgeRootEffect, knowledgeStorePath } from "../../knowledge/paths.js";
 import { configureConnection } from "./ddl.js";
-import { runKnowledgeStorageMigrations } from "./migrations/index.js";
+import { runKnowledgeStorageMigrationsEffect } from "./migrations/index.js";
 import { knowledgeV2Schema } from "./schema.js";
-import { withBusyRetry } from "./transaction.js";
-import { Schema } from "effect"
+import { withBusyRetryEffect } from "./transaction.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { type Config, Effect, Schema } from "effect"
+import type { KnowledgeMigrationError } from "./migrations/index.js";
 
-// TODO(port:S-ALIAS) KnowledgeStoreOrm stays a TypeScript type: it uses the generic type `ReturnType<typeof createKnowledgeStoreOrm>`.
+// KnowledgeStoreOrm stays a TypeScript type: it uses the generic type `ReturnType<typeof createKnowledgeStoreOrm>`.
 export type KnowledgeStoreOrm = ReturnType<typeof createKnowledgeStoreOrm>;
 
 export interface KnowledgeStore {
@@ -27,27 +29,35 @@ export function createKnowledgeStoreOrm(db: Database) {
 }
 
 export function openKnowledgeStore(options: OpenKnowledgeStoreOptions): KnowledgeStore {
-  const root = "knowledgeRoot" in options && options.knowledgeRoot !== undefined
-    ? options.knowledgeRoot
-    : gameKnowledgeRoot(options.gameId);
-  const dbPath = knowledgeStorePath(root);
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const db = new Database(dbPath);
-  try {
-    withBusyRetry(() => configureConnection(db));
-    withBusyRetry(() => runKnowledgeStorageMigrations(db));
-    return {
-      db,
-      orm: createKnowledgeStoreOrm(db),
-      path: dbPath,
-      close() {
-        db.close();
-      },
-    };
-  } catch (error) {
-    db.close();
-    throw error;
-  }
+  return runSync(openKnowledgeStoreEffect(options));
 }
 
-export { immediateTransaction, withBusyRetry } from "./transaction.js";
+/** Opens (and creates) the store, configures the connection and runs the migrations. A failure closes the connection. */
+export const openKnowledgeStoreEffect = (
+  options: OpenKnowledgeStoreOptions,
+): Effect.Effect<KnowledgeStore, KnowledgeMigrationError | Config.ConfigError | Rejected> =>
+  Effect.gen(function* () {
+    const root = "knowledgeRoot" in options && options.knowledgeRoot !== undefined
+      ? options.knowledgeRoot
+      : yield* gameKnowledgeRootEffect(options.gameId);
+    const dbPath = knowledgeStorePath(root);
+    const db = yield* fromSync(() => {
+      mkdirSync(dirname(dbPath), { recursive: true });
+      return new Database(dbPath);
+    });
+    return yield* Effect.gen(function* () {
+      yield* withBusyRetryEffect(fromSync(() => configureConnection(db)));
+      yield* withBusyRetryEffect(runKnowledgeStorageMigrationsEffect(db));
+      const store: KnowledgeStore = {
+        db,
+        orm: createKnowledgeStoreOrm(db),
+        path: dbPath,
+        close() {
+          db.close();
+        },
+      };
+      return store;
+    }).pipe(Effect.onError(() => Effect.sync(() => db.close())));
+  });
+
+export { immediateTransaction, immediateTransactionEffect, withBusyRetry, withBusyRetryEffect } from "./transaction.js";

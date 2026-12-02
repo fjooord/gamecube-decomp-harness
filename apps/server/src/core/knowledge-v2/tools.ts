@@ -4,15 +4,15 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { formatLocator, parseLocator, type LocatorKind } from "./locator.js";
 import { resolveKnowledgeCheckout } from "./checkout.js";
 import type { KnowledgeIndexDb } from "./index/db.js";
-import { searchFts, type FtsHit } from "./index/fts.js";
-import { searchVector, type VectorHit } from "./index/embeddings/indexer.js";
+import { type FtsQueryError, searchFts, searchFtsEffect, type FtsHit } from "./index/fts.js";
+import { type EmbeddingIndexError, searchVectorEffect, type VectorHit } from "./index/embeddings/indexer.js";
 import {
   createOpenAiEmbeddingProvider,
   resolveOpenAiApiKey,
   type EmbeddingProvider,
 } from "./index/embeddings/provider.js";
 import { type PrArchive } from "./index/pr-archive.js";
-import { createGamePastPrsArchive } from "./index/game-pr-archive.js";
+import { createGamePastPrsArchive, createGamePastPrsArchiveEffect } from "./index/game-pr-archive.js";
 import type {
   EntityIdentityStatus,
   EntityKind,
@@ -30,12 +30,13 @@ import {
   type TargetLedgerEntry,
 } from "./views/target-ledger.js";
 import { unitView } from "./views/unit-view.js";
-import { Schema } from "effect"
+import { fromSync, type Rejected, runPromise } from "@server/core/shared/run";
+import { type Config, Effect, Schema } from "effect"
 
 export const KnowledgeV2SearchMode = Schema.Literals(["keyword", "vector", "hybrid"])
 export type KnowledgeV2SearchMode = typeof KnowledgeV2SearchMode.Type
 
-// TODO(port:S-STRUCT) KnowledgeV2ToolHandles stays a TypeScript type: it uses the imported type KnowledgeStore.
+// KnowledgeV2ToolHandles stays a TypeScript type: it uses the imported type KnowledgeStore.
 export interface KnowledgeV2ToolHandles {
   store: KnowledgeStore;
   indexDb: KnowledgeIndexDb;
@@ -57,7 +58,7 @@ const SearchCoverage = Schema.Struct({
   status: Schema.mutableKey(Schema.Literal("ok")),
   mode_requested: Schema.mutableKey(KnowledgeV2SearchMode),
   mode_used: Schema.mutableKey(KnowledgeV2SearchMode),
-  degraded: Schema.mutableKey(Schema.optionalKey(Schema.Literal("embedding_provider_unavailable")))
+  degraded: Schema.mutableKey(Schema.optional(Schema.Literal("embedding_provider_unavailable")))
 })
 type SearchCoverage = typeof SearchCoverage.Type
 
@@ -66,14 +67,14 @@ export const Kv2MissingQueryResult = Schema.Struct({
   status: Schema.mutableKey(Schema.Literal("missing_query")),
   mode_requested: Schema.mutableKey(KnowledgeV2SearchMode),
   mode_used: Schema.mutableKey(KnowledgeV2SearchMode),
-  degraded: Schema.mutableKey(Schema.optionalKey(Schema.Literal("embedding_provider_unavailable"))),
+  degraded: Schema.mutableKey(Schema.optional(Schema.Literal("embedding_provider_unavailable"))),
   results: Schema.mutableKey(Schema.mutable(Schema.Tuple([])))
 })
 export type Kv2MissingQueryResult = typeof Kv2MissingQueryResult.Type
 
 const SearchRanking = Schema.Struct({
-  keyword_rank: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
-  vector_score: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+  keyword_rank: Schema.mutableKey(Schema.optional(Schema.Number)),
+  vector_score: Schema.mutableKey(Schema.optional(Schema.Number))
 })
 type SearchRanking = typeof SearchRanking.Type
 
@@ -158,7 +159,7 @@ export const Kv2PrSearchResult = Schema.Struct({
 })
 export type Kv2PrSearchResult = typeof Kv2PrSearchResult.Type
 
-// TODO(port:S-STRUCT) Kv2AttemptSearchParams stays a TypeScript type: it uses the imported type Outcome.
+// Kv2AttemptSearchParams stays a TypeScript type: it uses the imported type Outcome.
 export interface Kv2AttemptSearchParams {
   query?: string;
   target_stable_key?: string;
@@ -184,7 +185,7 @@ export const Kv2AttemptNarrative = Schema.Struct({
 })
 export type Kv2AttemptNarrative = typeof Kv2AttemptNarrative.Type
 
-// TODO(port:S-STRUCT) Kv2AttemptSearchHit stays a TypeScript type: it uses the imported type Outcome.
+// Kv2AttemptSearchHit stays a TypeScript type: it uses the imported type Outcome.
 export interface Kv2AttemptSearchHit {
   locator: string;
   stable_key: string;
@@ -195,7 +196,7 @@ export interface Kv2AttemptSearchHit {
   narrative: Kv2AttemptNarrative | null;
 }
 
-// TODO(port:S-STRUCT) Kv2AttemptSearchResult stays a TypeScript type: it uses Kv2AttemptSearchHit, which stays a TypeScript type.
+// Kv2AttemptSearchResult stays a TypeScript type: it uses Kv2AttemptSearchHit, which stays a TypeScript type.
 export interface Kv2AttemptSearchResult extends ResultCoverage {
   status: "ok";
   results: Kv2AttemptSearchHit[];
@@ -218,14 +219,14 @@ export const Kv2TargetStatus = Schema.Struct({
 })
 export type Kv2TargetStatus = typeof Kv2TargetStatus.Type
 
-// TODO(port:S-STRUCT) Kv2SubjectLedger stays a TypeScript type: it uses the imported type TargetLedgerEntry.
+// Kv2SubjectLedger stays a TypeScript type: it uses the imported type TargetLedgerEntry.
 export interface Kv2SubjectLedger {
   entries: TargetLedgerEntry[];
   total_count: number;
   truncated: boolean;
 }
 
-// TODO(port:S-STRUCT) Kv2SubjectRecordResult stays a TypeScript type: it uses the imported type KnowledgeRecord.
+// Kv2SubjectRecordResult stays a TypeScript type: it uses the imported type KnowledgeRecord.
 export interface Kv2SubjectRecordResult extends ResultCoverage {
   status: "ok" | "invalid_subject" | "not_found";
   record: KnowledgeRecord | null;
@@ -241,21 +242,21 @@ export const Kv2PriorRunNarrative = Schema.Struct({
 })
 export type Kv2PriorRunNarrative = typeof Kv2PriorRunNarrative.Type
 
-// TODO(port:S-STRUCT) Kv2EntityLookupParams stays a TypeScript type: it uses the imported type EntityKind.
+// Kv2EntityLookupParams stays a TypeScript type: it uses the imported type EntityKind.
 export interface Kv2EntityLookupParams {
   kind?: EntityKind;
   locator_prefix?: string;
   limit?: number;
 }
 
-// TODO(port:S-STRUCT) Kv2EntityLookupHit stays a TypeScript type: it uses the imported type EntityKind.
+// Kv2EntityLookupHit stays a TypeScript type: it uses the imported type EntityKind.
 export interface Kv2EntityLookupHit {
   locator: string;
   kind: EntityKind;
   identity_status: EntityIdentityStatus;
 }
 
-// TODO(port:S-STRUCT) Kv2EntityLookupResult stays a TypeScript type: it uses Kv2EntityLookupHit, which stays a TypeScript type.
+// Kv2EntityLookupResult stays a TypeScript type: it uses Kv2EntityLookupHit, which stays a TypeScript type.
 export interface Kv2EntityLookupResult extends ResultCoverage {
   status: "ok";
   entities: Kv2EntityLookupHit[];
@@ -295,7 +296,7 @@ export const Kv2ResolvedWikiSection = Schema.Struct({
 })
 export type Kv2ResolvedWikiSection = typeof Kv2ResolvedWikiSection.Type
 
-// TODO(port:S-STRUCT) Kv2ResolvedPullRequest stays a TypeScript type: it uses the imported type Outcome.
+// Kv2ResolvedPullRequest stays a TypeScript type: it uses the imported type Outcome.
 export interface Kv2ResolvedPullRequest {
   id: string;
   target_id: string | null;
@@ -306,7 +307,7 @@ export interface Kv2ResolvedPullRequest {
   merged_at: string;
 }
 
-// TODO(port:S-STRUCT) Kv2ResolvedWorkerRun stays a TypeScript type: it uses the imported type Outcome.
+// Kv2ResolvedWorkerRun stays a TypeScript type: it uses the imported type Outcome.
 export interface Kv2ResolvedWorkerRun {
   id: string;
   target_id: string;
@@ -334,7 +335,7 @@ export const Kv2ResolvedSubmission = Schema.Struct({
 })
 export type Kv2ResolvedSubmission = typeof Kv2ResolvedSubmission.Type
 
-// TODO(port:S-STRUCT) Kv2ResolveLocatorResult stays a TypeScript type: it uses the imported type LocatorKind.
+// Kv2ResolveLocatorResult stays a TypeScript type: it uses the imported type LocatorKind.
 export interface Kv2ResolveLocatorResult extends ResultCoverage {
   status:
     | "ok"
@@ -351,7 +352,7 @@ export interface Kv2ResolveLocatorResult extends ResultCoverage {
   archived_comment_body?: string;
   worker_run?: Kv2ResolvedWorkerRun;
   submission?: Kv2ResolvedSubmission;
-  narrative?: Kv2ResolvedRunNarrative;
+  narrative?: Kv2ResolvedRunNarrative | undefined;
   revision?: string;
   path?: string;
   start_line?: number;
@@ -375,14 +376,14 @@ export const Kv2UnitContextParams = Schema.Struct({
 })
 export type Kv2UnitContextParams = typeof Kv2UnitContextParams.Type
 
-// TODO(port:S-STRUCT) Kv2UnitSummary stays a TypeScript type: it uses the imported type EntityIdentityStatus.
+// Kv2UnitSummary stays a TypeScript type: it uses the imported type EntityIdentityStatus.
 export interface Kv2UnitSummary {
   locator: string;
   identity_status: EntityIdentityStatus;
   match_pct: number | null;
 }
 
-// TODO(port:S-STRUCT) Kv2UnitMemberTarget stays a TypeScript type: it uses the imported type TargetKind.
+// Kv2UnitMemberTarget stays a TypeScript type: it uses the imported type TargetKind.
 export interface Kv2UnitMemberTarget {
   stable_key: string;
   kind: TargetKind;
@@ -390,7 +391,7 @@ export interface Kv2UnitMemberTarget {
   named: boolean;
 }
 
-// TODO(port:S-STRUCT) Kv2UnitPullRequest stays a TypeScript type: it uses the imported type Outcome.
+// Kv2UnitPullRequest stays a TypeScript type: it uses the imported type Outcome.
 export interface Kv2UnitPullRequest {
   id: string;
   locator: string;
@@ -400,7 +401,7 @@ export interface Kv2UnitPullRequest {
   merged_at: string;
 }
 
-// TODO(port:S-ALIAS) Kv2UnitContextResult stays a TypeScript type: it uses `ResultCoverage & { status: "ok"; unit: Kv2UnitSummary; members: Kv2UnitMemberTarget[]; pull_requests: Kv2UnitPullRequest[]; total_pr_count: number; }`, which has no exact Schema.
+// Kv2UnitContextResult stays a TypeScript type: it uses `ResultCoverage & { status: "ok"; unit: Kv2UnitSummary; members: Kv2UnitMemberTarget[]; pull_requests: Kv2UnitPullRequest[]; total_pr_count: number; }`, which has no exact Schema.
 export type Kv2UnitContextResult =
   | (ResultCoverage & {
       status: "ok";
@@ -420,13 +421,13 @@ export type Kv2UnitContextResult =
 const RankedHit = Schema.Struct({
   locator: Schema.mutableKey(Schema.String),
   snippet: Schema.mutableKey(Schema.String),
-  keywordRank: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
-  vectorScore: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  keywordRank: Schema.mutableKey(Schema.optional(Schema.Number)),
+  vectorScore: Schema.mutableKey(Schema.optional(Schema.Number)),
   order: Schema.mutableKey(Schema.Number)
 })
 type RankedHit = typeof RankedHit.Type
 
-// TODO(port:S-STRUCT) SearchModeResolution stays a TypeScript type: it uses the imported type EmbeddingProvider.
+// SearchModeResolution stays a TypeScript type: it uses the imported type EmbeddingProvider.
 interface SearchModeResolution {
   requested: KnowledgeV2SearchMode;
   used: KnowledgeV2SearchMode;
@@ -455,7 +456,7 @@ const WikiRow = Schema.Struct({
 })
 type WikiRow = typeof WikiRow.Type
 
-// TODO(port:S-STRUCT) PrSearchRow stays a TypeScript type: it uses the imported type Outcome.
+// PrSearchRow stays a TypeScript type: it uses the imported type Outcome.
 interface PrSearchRow {
   id: string;
   target_id: string | null;
@@ -468,7 +469,7 @@ interface PrSearchRow {
   entity_locator: string | null;
 }
 
-// TODO(port:S-STRUCT) AttemptSearchRow stays a TypeScript type: it uses the imported type Outcome.
+// AttemptSearchRow stays a TypeScript type: it uses the imported type Outcome.
 interface AttemptSearchRow {
   run_id: string;
   target_id: string;
@@ -492,7 +493,7 @@ const RunNarrativeRow = Schema.Struct({
 })
 type RunNarrativeRow = typeof RunNarrativeRow.Type
 
-// TODO(port:S-STRUCT) EntityRow stays a TypeScript type: it uses the imported type EntityKind.
+// EntityRow stays a TypeScript type: it uses the imported type EntityKind.
 interface EntityRow {
   locator: string;
   kind: EntityKind;
@@ -516,7 +517,7 @@ const TargetStatusRow = Schema.Struct({
 })
 type TargetStatusRow = typeof TargetStatusRow.Type
 
-// TODO(port:S-STRUCT) UnitPrRow stays a TypeScript type: it uses the imported type Outcome.
+// UnitPrRow stays a TypeScript type: it uses the imported type Outcome.
 interface UnitPrRow {
   id: string;
   pr_ref: string;
@@ -542,17 +543,23 @@ export function truncateKnowledgeSnippet(
   return `${value.slice(0, keep).trimEnd()}${SNIPPET_TRUNCATION_MARKER}`;
 }
 
-// TODO(port:A-FN): kv2DiscordSearch: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Search Discord messages without modifying the store or derived index. */
-export async function kv2DiscordSearch(
+export function kv2DiscordSearch(
   handles: KnowledgeV2ToolHandles,
   params: Kv2DiscordSearchParams,
 ): Promise<Kv2DiscordSearchResult | Kv2MissingQueryResult> {
+  return runPromise(kv2DiscordSearchEffect(handles, params));
+}
+
+export const kv2DiscordSearchEffect = (
+  handles: KnowledgeV2ToolHandles,
+  params: Kv2DiscordSearchParams,
+): Effect.Effect<Kv2DiscordSearchResult | Kv2MissingQueryResult, SearchError> => Effect.gen(function* () {
   const query = normalizedString(params.query);
-  const mode = resolveSearchMode(handles, params.mode);
+  const mode = yield* fromSync(() => resolveSearchMode(handles, params.mode));
   if (!query) return missingQueryResult(mode);
   const limit = normalizedLimit(params.limit, 12);
-  const results = await collectMappedSearchHits(
+  const results = yield* collectMappedSearchHitsEffect(
     handles.indexDb,
     "discord",
     query,
@@ -588,19 +595,25 @@ export async function kv2DiscordSearch(
   );
 
   return searchResult(mode, results, limit);
-}
+});
 
-// TODO(port:A-FN): kv2WikiSearch: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Search the newest mirrored wiki sections without modifying either database. */
-export async function kv2WikiSearch(
+export function kv2WikiSearch(
   handles: KnowledgeV2ToolHandles,
   params: Kv2WikiSearchParams,
 ): Promise<Kv2WikiSearchResult | Kv2MissingQueryResult> {
+  return runPromise(kv2WikiSearchEffect(handles, params));
+}
+
+export const kv2WikiSearchEffect = (
+  handles: KnowledgeV2ToolHandles,
+  params: Kv2WikiSearchParams,
+): Effect.Effect<Kv2WikiSearchResult | Kv2MissingQueryResult, SearchError> => Effect.gen(function* () {
   const query = normalizedString(params.query);
-  const mode = resolveSearchMode(handles, params.mode);
+  const mode = yield* fromSync(() => resolveSearchMode(handles, params.mode));
   if (!query) return missingQueryResult(mode);
   const limit = normalizedLimit(params.limit, 8);
-  const results = await collectMappedSearchHits(
+  const results = yield* collectMappedSearchHitsEffect(
     handles.indexDb,
     "wiki",
     query,
@@ -623,20 +636,26 @@ export async function kv2WikiSearch(
   );
 
   return searchResult(mode, results, limit);
-}
+});
 
-// TODO(port:A-FN): kv2PrSearch: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Search pull-request summaries and archived discussion without writing indexes. */
-export async function kv2PrSearch(
+export function kv2PrSearch(
   handles: KnowledgeV2ToolHandles,
   params: Kv2PrSearchParams,
 ): Promise<Kv2PrSearchResult | Kv2MissingQueryResult> {
+  return runPromise(kv2PrSearchEffect(handles, params));
+}
+
+export const kv2PrSearchEffect = (
+  handles: KnowledgeV2ToolHandles,
+  params: Kv2PrSearchParams,
+): Effect.Effect<Kv2PrSearchResult | Kv2MissingQueryResult, SearchError | Config.ConfigError> => Effect.gen(function* () {
   const query = normalizedString(params.query);
-  const mode = resolveSearchMode(handles, params.mode);
+  const mode = yield* fromSync(() => resolveSearchMode(handles, params.mode));
   if (!query) return missingQueryResult(mode);
   const limit = normalizedLimit(params.limit, 10);
-  const archive = handles.prArchive ?? createGamePastPrsArchive(handles.gameId);
-  const results = await collectMappedSearchHits(
+  const archive = handles.prArchive ?? (yield* createGamePastPrsArchiveEffect(handles.gameId));
+  const results = yield* collectMappedSearchHitsEffect(
     handles.indexDb,
     "pr",
     query,
@@ -669,7 +688,7 @@ export async function kv2PrSearch(
   );
 
   return searchResult(mode, results, limit);
-}
+});
 
 /** Search structured worker attempts, optionally narrowed by their FTS record. */
 export function kv2AttemptSearch(
@@ -1004,6 +1023,7 @@ export function kv2UnitContext(
   };
 }
 
+// Kept sync: it calls the resolveOpenAiApiKey facade through its module export, which tests stub.
 function resolveSearchMode(
   handles: KnowledgeV2ToolHandles,
   value: KnowledgeV2SearchMode | undefined,
@@ -1028,29 +1048,31 @@ function resolveSearchMode(
   };
 }
 
-// TODO(port:A-FN): collectMappedSearchHits: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function collectMappedSearchHits<T>(
+/** A search failed: an index query, the embedding provider, or a row read. */
+type SearchError = FtsQueryError | EmbeddingIndexError | Rejected;
+
+const collectMappedSearchHitsEffect = <T>(
   indexDb: KnowledgeIndexDb,
   source: "discord" | "wiki" | "pr",
   query: string,
   desiredCount: number,
   mode: SearchModeResolution,
   map: (hit: RankedHit) => T | undefined,
-): Promise<T[]> {
-  const capacity = searchCapacity(indexDb, source, mode);
+): Effect.Effect<T[], SearchError> => Effect.gen(function* () {
+  const capacity = yield* fromSync(() => searchCapacity(indexDb, source, mode));
   let candidateLimit = Math.min(Math.max(1, desiredCount), Math.max(1, capacity));
   for (;;) {
-    const ranked = await searchRankedHits(
+    const ranked = yield* searchRankedHitsEffect(
       indexDb,
       source,
       query,
       candidateLimit,
       mode,
     );
-    const mapped = ranked.flatMap((hit) => {
+    const mapped = yield* fromSync(() => ranked.flatMap((hit) => {
       const result = map(hit);
       return result === undefined ? [] : [result];
-    });
+    }));
     if (
       mapped.length >= desiredCount
       || candidateLimit >= capacity
@@ -1060,7 +1082,7 @@ async function collectMappedSearchHits<T>(
     }
     candidateLimit = Math.min(capacity, candidateLimit * 2);
   }
-}
+});
 
 function searchCapacity(
   indexDb: KnowledgeIndexDb,
@@ -1074,7 +1096,7 @@ function searchCapacity(
     ? indexDb.db.query<{ count: number }, [string, string]>(`
         SELECT count(*) AS count FROM embedding_chunk
         WHERE kind = ? AND model = ?
-      `).get(source, mode.provider!.model)?.count ?? 0
+      `).get(source, mode.provider?.model ?? "")?.count ?? 0
     : 0;
   return keywordCount + vectorCount;
 }
@@ -1094,24 +1116,26 @@ function ftsRowCount(
   ).get()?.count ?? 0;
 }
 
-// TODO(port:A-FN): searchRankedHits: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function searchRankedHits(
+const searchRankedHitsEffect = (
   indexDb: KnowledgeIndexDb,
   source: "discord" | "wiki" | "pr",
   query: string,
   limit: number,
   mode: SearchModeResolution,
-): Promise<RankedHit[]> {
+): Effect.Effect<RankedHit[], SearchError> => Effect.gen(function* () {
   const keywordHits = mode.used === "keyword" || mode.used === "hybrid"
-    ? searchFts(indexDb, source, query, { limit })
+    ? yield* searchFtsEffect(indexDb, source, query, { limit })
     : [];
-  const vectorHits = mode.used === "vector" || mode.used === "hybrid"
-    ? await searchVector(indexDb, source, query, limit, mode.provider!)
+  // resolveSearchMode sets a provider whenever it uses vector or hybrid search.
+  const vectorHits = (mode.used === "vector" || mode.used === "hybrid") && mode.provider
+    ? yield* searchVectorEffect(indexDb, source, query, limit, mode.provider)
     : [];
-  if (mode.used === "keyword") return keywordHits.map(keywordRankedHit);
-  if (mode.used === "vector") return dedupeVectorHits(vectorHits).map(vectorRankedHit);
-  return mergeHybridHits(keywordHits, vectorHits).slice(0, limit);
-}
+  return yield* fromSync(() => {
+    if (mode.used === "keyword") return keywordHits.map(keywordRankedHit);
+    if (mode.used === "vector") return dedupeVectorHits(vectorHits).map(vectorRankedHit);
+    return mergeHybridHits(keywordHits, vectorHits).slice(0, limit);
+  });
+});
 
 function keywordRankedHit(hit: FtsHit, index: number): RankedHit {
   return {
@@ -1493,3 +1517,15 @@ function normalizedLimit(value: unknown, fallback: number, maximum = 100): numbe
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.max(1, Math.min(maximum, Math.trunc(value)));
 }
+
+// Effect forms of the sync tools: each reads the store and index in one sync step.
+export const kv2AttemptSearchEffect = (handles: KnowledgeV2ToolHandles, params: Kv2AttemptSearchParams): Effect.Effect<Kv2AttemptSearchResult, Rejected> =>
+  fromSync(() => kv2AttemptSearch(handles, params));
+export const kv2SubjectRecordEffect = (handles: KnowledgeV2ToolHandles, params: Kv2SubjectRecordParams): Effect.Effect<Kv2SubjectRecordResult, Rejected> =>
+  fromSync(() => kv2SubjectRecord(handles, params));
+export const kv2EntityLookupEffect = (handles: KnowledgeV2ToolHandles, params: Kv2EntityLookupParams): Effect.Effect<Kv2EntityLookupResult, Rejected> =>
+  fromSync(() => kv2EntityLookup(handles, params));
+export const kv2ResolveLocatorEffect = (handles: KnowledgeV2ToolHandles, params: Kv2ResolveLocatorParams): Effect.Effect<Kv2ResolveLocatorResult, Rejected> =>
+  fromSync(() => kv2ResolveLocator(handles, params));
+export const kv2UnitContextEffect = (handles: KnowledgeV2ToolHandles, params: Kv2UnitContextParams): Effect.Effect<Kv2UnitContextResult, Rejected> =>
+  fromSync(() => kv2UnitContext(handles, params));

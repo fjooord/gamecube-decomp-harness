@@ -13,14 +13,14 @@ import { shortHash, slugify, taskId } from "./common.js";
 import type { LaneOptions, PrImportResult } from "./types.js";
 import { Schema } from "effect"
 
-// TODO(port:S-STRUCT) PrImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
+// PrImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface PrImportOptions extends LaneOptions {
   prsRoot: string;
   sourceIdentity?: { game_id: string; source_id: string; kind: "pr"; upstream: string };
   reattribute?: boolean;
 }
 
-// TODO(port:S-STRUCT) ImportPrsResult stays a TypeScript type: it intersects `PrImportResult`, which is not a struct of this file.
+// ImportPrsResult stays a TypeScript type: it intersects `PrImportResult`, which is not a struct of this file.
 export type ImportPrsResult = PrImportResult & {
   prsSkippedNotMerged: number;
 };
@@ -154,7 +154,7 @@ export function parseBotReportComment(body: string): BotReportRow[] {
   for (const detailsMatch of body.matchAll(detailsPattern)) {
     const details = detailsMatch[1] ?? "";
     const summaryMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i.exec(details);
-    const sectionLabel = summaryMatch?.[1].trim() ?? "";
+    const sectionLabel = summaryMatch?.[1]?.trim() ?? "";
     let inFunctionTable = false;
 
     for (const line of details.split(/\r?\n/)) {
@@ -163,19 +163,19 @@ export function parseBotReportComment(body: string): BotReportRow[] {
         inFunctionTable = false;
         continue;
       }
-      const cells = rowMatch[1].split("|").map(stripOptionalBackticks);
-      if (cells.length !== 5) continue;
+      const cells = (rowMatch[1] ?? "").split("|").map(stripOptionalBackticks);
+      const [unit, symbol, bytes, beforeCell, afterCell] = cells;
+      if (cells.length !== 5 || unit === undefined || symbol === undefined || bytes === undefined || beforeCell === undefined || afterCell === undefined) continue;
 
-      const isUnitHeader = cells[0].toLowerCase() === "unit";
+      const isUnitHeader = unit.toLowerCase() === "unit";
       if (isUnitHeader) {
-        const symbolHeader = cells[1].toLowerCase();
+        const symbolHeader = symbol.toLowerCase();
         if (symbolHeader === "function" || symbolHeader === "item") inFunctionTable = true;
         continue;
       }
       if (!inFunctionTable) continue;
       if (cells.every((cell) => cell === "" || /^[-:]+$/.test(cell))) continue;
 
-      const [unit, symbol, bytes, beforeCell, afterCell] = cells;
       const before = beforeCell.replace(/%$/, "");
       const after = afterCell.replace(/%$/, "");
       if (before === "" || after === "") continue;

@@ -1,7 +1,7 @@
 import type { KnowledgeStoreHandle, SubjectRef } from "../records/index.js";
 import type { EntityIdentityStatus, EntityKind, FactType, SourceKind, TargetIdentityStatus, TargetKind } from "../storage/schema.js";
 
-// TODO(port:S-STRUCT) KnowledgeEvidence stays a TypeScript type: it uses the imported type SourceKind.
+// KnowledgeEvidence stays a TypeScript type: it uses the imported type SourceKind.
 export interface KnowledgeEvidence {
   id: string;
   kind: SourceKind;
@@ -11,7 +11,7 @@ export interface KnowledgeEvidence {
   capturedAt: string;
 }
 
-// TODO(port:S-STRUCT) KnowledgeFact stays a TypeScript type: it uses the imported type FactType.
+// KnowledgeFact stays a TypeScript type: it uses the imported type FactType.
 export interface KnowledgeFact {
   id: string;
   type: FactType;
@@ -22,12 +22,12 @@ export interface KnowledgeFact {
   evidence: KnowledgeEvidence[];
 }
 
-// TODO(port:S-ALIAS) SubjectIdentity stays a TypeScript type: it uses the imported type TargetKind.
+// SubjectIdentity stays a TypeScript type: it uses the imported type TargetKind.
 export type SubjectIdentity =
   | { subjectKind: "target"; id: string; kind: TargetKind; stableKey: string; unit: string; symbol: string | null; address: string | null; identityStatus: TargetIdentityStatus }
   | { subjectKind: "entity"; id: string; kind: EntityKind; locator: string; identityStatus: EntityIdentityStatus };
 
-// TODO(port:S-STRUCT) KnowledgeLink stays a TypeScript type: it uses the imported type SourceKind.
+// KnowledgeLink stays a TypeScript type: it uses the imported type SourceKind.
 export interface KnowledgeLink {
   id: string;
   direction: "outgoing" | "incoming";
@@ -39,14 +39,14 @@ export interface KnowledgeLink {
   other: SubjectIdentity;
 }
 
-// TODO(port:S-STRUCT) KnowledgeRecord stays a TypeScript type: it uses SubjectIdentity, which stays a TypeScript type.
+// KnowledgeRecord stays a TypeScript type: it uses SubjectIdentity, which stays a TypeScript type.
 export interface KnowledgeRecord {
   subject: SubjectIdentity | null;
   facts: Partial<Record<FactType, KnowledgeFact>>;
   links: KnowledgeLink[];
 }
 
-// TODO(port:S-STRUCT) FactEvidenceRow stays a TypeScript type: it uses the imported type FactType.
+// FactEvidenceRow stays a TypeScript type: it uses the imported type FactType.
 interface FactEvidenceRow {
   fact_id: string;
   type: FactType;
@@ -62,7 +62,7 @@ interface FactEvidenceRow {
   evidence_captured_at: string | null;
 }
 
-// TODO(port:S-STRUCT) LinkRow stays a TypeScript type: it uses the imported type SourceKind.
+// LinkRow stays a TypeScript type: it uses the imported type SourceKind.
 interface LinkRow {
   id: string;
   direction: "outgoing" | "incoming";

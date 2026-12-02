@@ -10,12 +10,14 @@ import {
   type TargetRowInput,
   type TargetStatusInput,
 } from "../records/index.js";
-import { immediateTransaction, withBusyRetry } from "../storage/transaction.js";
+import { immediateTransaction, withBusyRetryEffect, withoutYield } from "../storage/transaction.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Effect, Exit } from "effect";
 import { formatAddress, shortHash } from "./common.js";
 import type { LaneOptions, ReconcileResult } from "./types.js";
 import { Schema } from "effect"
 
-// TODO(port:S-STRUCT) ReconcileOptions stays a TypeScript type: it uses the imported type LaneOptions.
+// ReconcileOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface ReconcileOptions extends LaneOptions {
   reportPath: string;
   headRevision: string;
@@ -71,13 +73,13 @@ const RenameCandidate = Schema.Struct({
 })
 type RenameCandidate = typeof RenameCandidate.Type
 
-// TODO(port:S-STRUCT) RenamePair stays a TypeScript type: it intersects `ReconcileResult["renames"]["pairs"][number]`, which is not a struct of this file.
+// RenamePair stays a TypeScript type: it intersects `ReconcileResult["renames"]["pairs"][number]`, which is not a struct of this file.
 type RenamePair = ReconcileResult["renames"]["pairs"][number] & {
   fromId: string;
   toId: string;
 };
 
-// TODO(port:S-STRUCT) MovedUnit stays a TypeScript type: it intersects `ReconcileResult["renames"]["moved_units"][number]`, which is not a struct of this file.
+// MovedUnit stays a TypeScript type: it intersects `ReconcileResult["renames"]["moved_units"][number]`, which is not a struct of this file.
 type MovedUnit = ReconcileResult["renames"]["moved_units"][number] & {
   fromEntityId: string;
   toEntityId: string;
@@ -297,7 +299,7 @@ function applyUnitMove(store: KnowledgeStoreHandle, move: MovedUnit): void {
     .run(move.toEntityId, move.fromEntityId);
 }
 
-// TODO(port:S-STRUCT) ReconcileTargetRow stays a TypeScript type: it intersects `Omit<TargetRowInput, "unitEntityId" | "symbol" | "address">`, which is not a struct of this file.
+// ReconcileTargetRow stays a TypeScript type: it intersects `Omit<TargetRowInput, "unitEntityId" | "symbol" | "address">`, which is not a struct of this file.
 type ReconcileTargetRow = Omit<TargetRowInput, "unitEntityId" | "symbol" | "address"> & {
   unitEntityId: string | null;
   symbol: string | null;
@@ -324,6 +326,19 @@ export function translationUnitEntity(sourcePath: string): EntityRowInput {
     locator: sourcePath,
   };
 }
+
+/**
+ * A dry run: BEGIN IMMEDIATE, the mutations, then always ROLLBACK, with the busy
+ * retry around the whole. A mutation failure wins over a rollback failure.
+ */
+const rolledBackTransactionEffect = (db: KnowledgeStoreHandle["db"], mutate: () => void): Effect.Effect<void, Rejected> =>
+  withoutYield(withBusyRetryEffect(Effect.gen(function* () {
+    yield* fromSync(() => db.exec("BEGIN IMMEDIATE"));
+    const mutation = yield* Effect.exit(fromSync(mutate));
+    const rollback = yield* Effect.exit(fromSync(() => db.exec("ROLLBACK")));
+    if (Exit.isFailure(mutation)) return yield* Effect.failCause(mutation.cause);
+    if (Exit.isFailure(rollback)) return yield* Effect.failCause(rollback.cause);
+  })));
 
 export function reconcileReport(store: KnowledgeStoreHandle, options: ReconcileOptions): ReconcileResult {
   const rawReport = readFileSync(options.reportPath, "utf8");
@@ -504,25 +519,11 @@ export function reconcileReport(store: KnowledgeStoreHandle, options: ReconcileO
   };
 
   if (options.dryRun) {
-    withBusyRetry(() => {
-      store.db.exec("BEGIN IMMEDIATE");
-      let mutationFailed = false;
-      let mutationError: unknown;
-      try {
-        applyMutations();
-        for (const pair of renames.pairs) applyRename(store, pair, reportRevision);
-        for (const move of movedUnits) applyUnitMove(store, move);
-      } catch (error) {
-        mutationFailed = true;
-        mutationError = error;
-      }
-      try {
-        store.db.exec("ROLLBACK");
-      } catch (rollbackError) {
-        if (!mutationFailed) throw rollbackError;
-      }
-      if (mutationFailed) throw mutationError;
-    });
+    runSync(rolledBackTransactionEffect(store.db, () => {
+      applyMutations();
+      for (const pair of renames.pairs) applyRename(store, pair, reportRevision);
+      for (const move of movedUnits) applyUnitMove(store, move);
+    }));
   } else {
     immediateTransaction(store.db, applyMutations);
     for (const pair of renames.pairs) immediateTransaction(store.db, () => applyRename(store, pair, reportRevision));

@@ -97,7 +97,7 @@ const V2CardLedger = Schema.Struct({
 })
 type V2CardLedger = typeof V2CardLedger.Type
 
-// TODO(port:S-STRUCT) V2CardFacts stays a TypeScript type: it uses the generic type `Partial<Record<string, V2FactSummary>>`.
+// V2CardFacts stays a TypeScript type: it uses the generic type `Partial<Record<string, V2FactSummary>>`.
 interface V2CardFacts {
   naming_note: string;
   by_type: Partial<Record<string, V2FactSummary>>;
@@ -123,7 +123,7 @@ const V2AcceptedPr = Schema.Struct({
 })
 type V2AcceptedPr = typeof V2AcceptedPr.Type
 
-// TODO(port:S-STRUCT) V2TargetCard stays a TypeScript type: it uses V2CardFacts, which stays a TypeScript type.
+// V2TargetCard stays a TypeScript type: it uses V2CardFacts, which stays a TypeScript type.
 export interface V2TargetCard {
   stable_key: string;
   target: V2TargetSummary;
@@ -166,7 +166,7 @@ const BUDGET_CAPS: Record<V2CardBudget, { ledgerEntries: number; links: number; 
   minimal: { ledgerEntries: 3, links: 2, linkedFacts: 0, priorRuns: 1, acceptedPrs: 1, chars: 1_500 },
 };
 
-// TODO(port:S-ALIAS) V2TargetCardOptions stays a TypeScript type: it uses the generic type `Partial<KnowledgePolicy>`.
+// V2TargetCardOptions stays a TypeScript type: it uses the generic type `Partial<KnowledgePolicy>`.
 /**
  * `stackFramePolicy: stop_at_frame` redacts banned stack-frame tactics from
  * every narrative field; a steering gate other than `off` labels steering
@@ -377,7 +377,7 @@ function bestEvidence(fact: KnowledgeFact): V2FactSummary["evidence"] | undefine
   return evidence && { kind: evidence.kind, locator: evidence.locator, why: truncate(evidence.why, 200) };
 }
 
-// TODO(port:S-STRUCT) PriorRunRow stays a TypeScript type: it uses `V2PriorRun["outcome"]`, which has no exact Schema.
+// PriorRunRow stays a TypeScript type: it uses `V2PriorRun["outcome"]`, which has no exact Schema.
 interface PriorRunRow {
   id: string;
   baseline: string;

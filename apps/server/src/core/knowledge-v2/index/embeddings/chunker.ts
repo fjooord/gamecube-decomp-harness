@@ -20,7 +20,7 @@ export const PartitionedEmbeddingChunks = Schema.Struct({
 export type PartitionedEmbeddingChunks = typeof PartitionedEmbeddingChunks.Type
 
 export interface PrDiscussionSource {
-  getPr(prRef: string): { title?: string; body?: string } | undefined;
+  getPr(prRef: string): { title?: string | undefined; body?: string | undefined } | undefined;
   getDiscussionBodies(prRef: string): string[];
 }
 
@@ -113,14 +113,14 @@ function splitWikiContent(content: string): string[] {
 
 export function chunkWiki(
   store: KnowledgeStore,
-  options: { allRevisions?: boolean } = {},
+  options: { allRevisions?: boolean | undefined } = {},
 ): EmbeddingChunk[] {
   return chunkWikiWithCounts(store, options).chunks;
 }
 
 function chunkWikiWithCounts(
   store: KnowledgeStore,
-  options: { allRevisions?: boolean } = {},
+  options: { allRevisions?: boolean | undefined } = {},
 ): PartitionedEmbeddingChunks {
   const rows = options.allRevisions
     ? store.db.query<WikiRow, []>(`
@@ -188,8 +188,7 @@ function chunkPrWithCounts(
     const comments = commentsByRef.length > 0
       ? commentsByRef
       : archive.getDiscussionBodies(row.id);
-    for (let index = 0; index < comments.length; index += 1) {
-      const comment = comments[index];
+    for (const [index, comment] of comments.entries()) {
       if (comment.length >= 200) {
         if (pendingIndex >= 0) {
           chunks.push(commentChunk(row.id, pendingIndex, pendingText));
@@ -217,7 +216,7 @@ function chunkPrWithCounts(
 export function chunkWithCounts(
   store: KnowledgeStore,
   kind: EmbeddingKind,
-  options: { allWikiRevisions?: boolean; prArchive?: PrDiscussionSource } = {},
+  options: { allWikiRevisions?: boolean | undefined; prArchive?: PrDiscussionSource | undefined } = {},
 ): PartitionedEmbeddingChunks {
   switch (kind) {
     case "discord":

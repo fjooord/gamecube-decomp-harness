@@ -19,7 +19,7 @@ export type CodeFileSpawnSync = (
   options: { stdout: "pipe"; stderr: "pipe" },
 ) => { exitCode: number; stdout: { toString(): string } };
 
-// TODO(port:S-STRUCT) CodeFileCacheDependencies stays a TypeScript type: it uses CodeFileSpawnSync, which stays a TypeScript type.
+// CodeFileCacheDependencies stays a TypeScript type: it uses CodeFileSpawnSync, which stays a TypeScript type.
 export interface CodeFileCacheDependencies {
   spawnSync?: CodeFileSpawnSync;
   limit?: number;
@@ -118,17 +118,17 @@ export function createCodeFileCache(
   };
 }
 
-// TODO(port:S-STRUCT) CitationInput stays a TypeScript type: it uses the imported type SourceKind.
+// CitationInput stays a TypeScript type: it uses the imported type SourceKind.
 export interface CitationInput {
   kind: SourceKind;
   locator: string;
 }
 
-// TODO(port:S-STRUCT) CitationResolveOptions stays a TypeScript type: it uses CodeFileCache, which stays a TypeScript type.
+// CitationResolveOptions stays a TypeScript type: it uses CodeFileCache, which stays a TypeScript type.
 export interface CitationResolveOptions {
   checkoutRoot: string;
-  prsRoot?: string;
-  codeFileCache?: CodeFileCache;
+  prsRoot?: string | undefined;
+  codeFileCache?: CodeFileCache | undefined;
 }
 
 export const CitationResolutionReason = Schema.Literals(["malformed_locator", "kind_locator_mismatch", "unresolved_locator", "pr_comment_not_found", "pr_comments_unavailable", "submission_not_found", "code_revision_unresolvable", "code_span_out_of_range"])

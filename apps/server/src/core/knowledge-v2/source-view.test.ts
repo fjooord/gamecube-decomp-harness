@@ -78,7 +78,7 @@ describe("proposed-name source view", () => {
     expect(formatSourceView(first).length).toBeLessThanOrEqual(3000);
     expect(first.symbols.some((entry) => entry.canonical === "fn_80000000")).toBe(true);
     const second = renderSourceView({ path: "src/test.c", source, names: [name()], startLine: first.next_line!, maxLines: 1 });
-    expect(second.content).toBe(source.split("\n")[first.end_line].replace("fn_80000000", "DrawFrame"));
+    expect(second.content).toBe(source.split("\n")[first.end_line]?.replace("fn_80000000", "DrawFrame") ?? "");
     expect(second.source_sha256).toBe(first.source_sha256);
     expect(render(source + " ").source_sha256).not.toBe(first.source_sha256);
   });

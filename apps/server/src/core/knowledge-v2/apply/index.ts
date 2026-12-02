@@ -26,7 +26,8 @@ import {
   resolveCitation,
   type CodeFileCache,
 } from "./resolver.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
 export interface SharedGate {
   run<T>(operation: () => T | Promise<T>): Promise<T>;
@@ -78,15 +79,15 @@ export const APPLY_REJECT_REASONS = [
 export type ApplyRejectReason = typeof APPLY_REJECT_REASONS[number];
 
 export const RejectionMessageContext = Schema.Struct({
-  key: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  item: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
-  subject: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  writableSubjects: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
-  locator: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  revision: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  headRevision: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  lineCount: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
-  prNumber: Schema.mutableKey(Schema.optionalKey(Schema.String))
+  key: Schema.mutableKey(Schema.optional(Schema.String)),
+  item: Schema.mutableKey(Schema.optional(Schema.Unknown)),
+  subject: Schema.mutableKey(Schema.optional(Schema.String)),
+  writableSubjects: Schema.mutableKey(Schema.optional(Schema.mutable(Schema.Array(Schema.String)))),
+  locator: Schema.mutableKey(Schema.optional(Schema.String)),
+  revision: Schema.mutableKey(Schema.optional(Schema.String)),
+  headRevision: Schema.mutableKey(Schema.optional(Schema.String)),
+  lineCount: Schema.mutableKey(Schema.optional(Schema.Number)),
+  prNumber: Schema.mutableKey(Schema.optional(Schema.String))
 })
 export type RejectionMessageContext = typeof RejectionMessageContext.Type
 
@@ -131,7 +132,7 @@ const ApplyItemResultBase = Schema.Struct({
 })
 type ApplyItemResultBase = typeof ApplyItemResultBase.Type
 
-// TODO(port:S-STRUCT) ApplyItemResult stays a TypeScript type: it intersects `| { action: "rejected"; reason: ApplyRejectReason; message: string; note?: never; subject?: never } | { action: "skipped"; reason: string; message?: never; note?: never; subject?: never } | { action: "applied"; reason?: never; message?: never; note?: string; subject?: ({ targetId: string; targetStableKey: string } | { entityId: string; entityLocator: string }); }`, which is not a struct of this file.
+// ApplyItemResult stays a TypeScript type: it intersects `| { action: "rejected"; reason: ApplyRejectReason; message: string; note?: never; subject?: never } | { action: "skipped"; reason: string; message?: never; note?: never; subject?: never } | { action: "applied"; reason?: never; message?: never; note?: string; subject?: ({ targetId: string; targetStableKey: string } | { entityId: string; entityLocator: string }); }`, which is not a struct of this file.
 export type ApplyItemResult = ApplyItemResultBase & (
   | { action: "rejected"; reason: ApplyRejectReason; message: string; note?: never; subject?: never }
   | { action: "skipped"; reason: string; message?: never; note?: never; subject?: never }
@@ -144,7 +145,7 @@ export type ApplyItemResult = ApplyItemResultBase & (
   }
 );
 
-// TODO(port:S-STRUCT) ApplyReport stays a TypeScript type: it uses ApplyItemResult, which stays a TypeScript type.
+// ApplyReport stays a TypeScript type: it uses ApplyItemResult, which stays a TypeScript type.
 export interface ApplyReport {
   startedAt: string;
   dryRun: boolean;
@@ -177,7 +178,7 @@ const EntityRow = Schema.Struct({
 })
 type EntityRow = typeof EntityRow.Type
 
-// TODO(port:S-STRUCT) ResolvedSubject stays a TypeScript type: it uses the imported type SubjectRef.
+// ResolvedSubject stays a TypeScript type: it uses the imported type SubjectRef.
 interface ResolvedSubject {
   ref: SubjectRef;
   targetStableKey?: string;
@@ -191,7 +192,7 @@ interface ResolvedSubject {
 
 type Resolution<T> = { ok: true; value: T } | { ok: false; reason: ApplyRejectReason };
 
-// TODO(port:S-STRUCT) ValidFact stays a TypeScript type: it uses the imported type FactType.
+// ValidFact stays a TypeScript type: it uses the imported type FactType.
 interface ValidFact {
   subject: Record<string, unknown>;
   type: FactType;
@@ -202,7 +203,7 @@ interface ValidFact {
   evidence: Array<{ kind: SourceKind; locator: string; why: string }>;
 }
 
-// TODO(port:S-STRUCT) ValidLink stays a TypeScript type: it uses the imported type SourceKind.
+// ValidLink stays a TypeScript type: it uses the imported type SourceKind.
 interface ValidLink {
   from: Record<string, unknown>;
   to: Record<string, unknown>;
@@ -467,8 +468,9 @@ function resolveEntity(
   const candidates = new Map(storedByLocator.map((row) => [row.id, row]));
   for (const virtual of virtualEntities.get(idOrLocator) ?? []) candidates.set(virtual.id, virtual);
   const byLocator = [...candidates.values()];
+  const [onlyMatch] = byLocator;
   if (byLocator.length > 1) return { ok: false, reason: "ambiguous_entity_locator" };
-  if (byLocator.length === 1) return followMergedEntity(store, byLocator[0]);
+  if (onlyMatch !== undefined) return followMergedEntity(store, onlyMatch);
   return { ok: false, reason: "unresolved_subject" };
 }
 
@@ -606,17 +608,23 @@ function checkRequiredCitation(
   return { ok: false, reason: "irrelevant_pr_citation" };
 }
 
-// TODO(port:A-FN): applyEntityItem: it returns `options.sharedWriteGate.run(() => { const set...`, which may be a Promise
-async function applyEntityItem(
+/**
+ * Runs a sync write step under the shared gate. The gate's API is Promise-shaped
+ * (it is shared with other passes), so the step itself stays sync inside it.
+ */
+const underSharedGate = <A>(gate: SharedGate, operation: () => A): Effect.Effect<A, Rejected> =>
+  fromPromise(() => gate.run(operation));
+
+const applyEntityItem = (
   store: KnowledgeStoreHandle,
   item: IndexedItem,
   options: ApplyOptions,
   virtualEntities: Map<string, EntityRow[]>,
-): Promise<ApplyItemResult> {
+): Effect.Effect<ApplyItemResult, Rejected> => Effect.suspend(() => {
   const valid = validateEntity(item.item);
-  if (!valid.ok) return rejected(item, valid.reason);
+  if (!valid.ok) return Effect.succeed(rejected(item, valid.reason));
   const entity = valid.value;
-  return options.sharedWriteGate.run(() => {
+  return underSharedGate(options.sharedWriteGate, () => {
     const setVirtual = (row: EntityRow): void => {
       const rows = virtualEntities.get(row.locator) ?? [];
       virtualEntities.set(row.locator, [...rows.filter(({ id }) => id !== row.id), row]);
@@ -653,36 +661,61 @@ async function applyEntityItem(
     setVirtual(admittedRow);
     return result.admitted ? applied(item) : skipped(item, "already_admitted");
   });
-}
+});
 
-// TODO(port:A-FN): applyFactItem: it returns `perform(subject.value)`, which may be a Promise
-async function applyFactItem(
+const applyFactItem = (
   store: KnowledgeStoreHandle,
   item: IndexedItem,
   options: ApplyOptions,
   startedAt: string,
   virtualEntities: ReadonlyMap<string, readonly EntityRow[]>,
   dryRunFacts: Map<string, { updatedAt: string } | null>,
-): Promise<ApplyItemResult> {
+): Effect.Effect<ApplyItemResult, Rejected> => Effect.suspend(() => {
+  const prepared = prepareFactItem(store, item, options, startedAt, virtualEntities, dryRunFacts);
+  if (prepared.kind === "done") return Effect.succeed(prepared.result);
+  const { fact, perform } = prepared;
+  return underSharedGate(options.sharedWriteGate, () => {
+    const refreshed = resolveSubject(store, fact.subject, virtualEntities);
+    if (!refreshed.ok) return rejected(item, refreshed.reason);
+    if (!refreshed.value.curated) return rejected(item, "out_of_scope");
+    return perform(refreshed.value);
+  });
+});
+
+/**
+ * The sync part of a fact item: validation, scope, citations, and the write step.
+ * A curated subject's write must run under the shared gate, so it is returned to the caller.
+ */
+function prepareFactItem(
+  store: KnowledgeStoreHandle,
+  item: IndexedItem,
+  options: ApplyOptions,
+  startedAt: string,
+  virtualEntities: ReadonlyMap<string, readonly EntityRow[]>,
+  dryRunFacts: Map<string, { updatedAt: string } | null>,
+):
+  | { kind: "done"; result: ApplyItemResult }
+  | { kind: "gated"; fact: ValidFact; perform: (resolved: ResolvedSubject) => ApplyItemResult } {
+  const done = (result: ApplyItemResult) => ({ kind: "done" as const, result });
   const valid = validateFact(item.item);
-  if (!valid.ok) return rejected(item, valid.reason);
+  if (!valid.ok) return done(rejected(item, valid.reason));
   const fact = valid.value;
   const subject = resolveSubject(store, fact.subject, virtualEntities);
-  if (!subject.ok) return rejected(item, subject.reason);
-  if (!subjectIsInScope(subject.value, options)) return rejected(item, "out_of_scope", {
+  if (!subject.ok) return done(rejected(item, subject.reason));
+  if (!subjectIsInScope(subject.value, options)) return done(rejected(item, "out_of_scope", {
     subject: subject.value.targetStableKey ?? subject.value.entityLocator,
     writableSubjects: [...options.scope.targetStableKeys, ...options.scope.entityLocators],
-  });
+  }));
   if (fact.type === "inferred_name" && fact.op === "write") {
     const problem = inferredNameProblem(fact.value, subject.value);
-    if (problem) return rejected(item, problem);
+    if (problem) return done(rejected(item, problem));
   }
   const requiredCitation = checkRequiredCitation(
     store, fact.evidence, options.requiredCitation, options, [subject.value], fact.type,
   );
-  if (!requiredCitation.ok) return rejected(item, requiredCitation.reason as ApplyRejectReason, {
+  if (!requiredCitation.ok) return done(rejected(item, requiredCitation.reason as ApplyRejectReason, {
     prNumber: options.requiredCitation?.prNumber,
-  });
+  }));
 
   const evidence: EvidenceInput[] = [];
   for (const citation of fact.evidence) {
@@ -697,12 +730,12 @@ async function applyFactItem(
         const parsed = parseLocator(citation.locator);
         if (parsed.kind === "code") revision = parsed.revision;
       } catch {}
-      return rejected(item, resolution.reason, {
+      return done(rejected(item, resolution.reason, {
         locator: citation.locator,
         revision,
         headRevision: options.headRevision,
         lineCount: resolution.lineCount,
-      });
+      }));
     }
     evidence.push({
       id: `evidence:${randomUUID()}`,
@@ -746,23 +779,18 @@ async function applyFactItem(
     return applied(item, confidenceClamped ? "confidence_clamped_to_0.99" : undefined);
   };
 
-  if (!subject.value.curated) return perform(subject.value);
-  return options.sharedWriteGate.run(() => {
-    const refreshed = resolveSubject(store, fact.subject, virtualEntities);
-    if (!refreshed.ok) return rejected(item, refreshed.reason);
-    if (!refreshed.value.curated) return rejected(item, "out_of_scope");
-    return perform(refreshed.value);
-  });
+  if (!subject.value.curated) return done(perform(subject.value));
+  return { kind: "gated", fact, perform };
 }
 
-// TODO(port:A-FN): applyLinkItem: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function applyLinkItem(
+// A link is not gated: it runs as one sync step (the caller wraps it in fromSync).
+function applyLinkItem(
   store: KnowledgeStoreHandle,
   item: IndexedItem,
   options: ApplyOptions,
   virtualEntities: ReadonlyMap<string, readonly EntityRow[]>,
   pendingLinks: Set<string>,
-): Promise<ApplyItemResult> {
+): ApplyItemResult {
   const valid = validateLink(item.item);
   if (!valid.ok) return rejected(item, valid.reason);
   const link = valid.value;
@@ -844,16 +872,15 @@ async function applyLinkItem(
   return inserted ? applied(item) : skipped(item, "duplicate");
 }
 
-// TODO(port:A-FN): applyMergeItem: it returns `options.sharedWriteGate.run(() => { const los...`, which may be a Promise
-async function applyMergeItem(
+const applyMergeItem = (
   store: KnowledgeStoreHandle,
   item: IndexedItem,
   options: ApplyOptions,
   virtualEntities: ReadonlyMap<string, readonly EntityRow[]>,
-): Promise<ApplyItemResult> {
+): Effect.Effect<ApplyItemResult, Rejected> => Effect.suspend(() => {
   const valid = validateMerge(item.item);
-  if (!valid.ok) return rejected(item, valid.reason);
-  return options.sharedWriteGate.run(() => {
+  if (!valid.ok) return Effect.succeed(rejected(item, valid.reason));
+  return underSharedGate(options.sharedWriteGate, () => {
     const loser = resolveEntity(store, valid.value.loserLocator, virtualEntities);
     if (!loser.ok) return rejected(item, loser.reason);
     const winner = resolveEntity(store, valid.value.winnerLocator, virtualEntities);
@@ -865,16 +892,15 @@ async function applyMergeItem(
     if (!options.dryRun) mergeEntities(store, loser.value.id, winner.value.id);
     return applied(item);
   });
-}
+});
 
-// TODO(port:A-FN): applyFollowUpItem: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function applyFollowUpItem(
+function applyFollowUpItem(
   store: KnowledgeStoreHandle,
   item: IndexedItem,
   options: ApplyOptions,
   virtualEntities: ReadonlyMap<string, readonly EntityRow[]>,
   acceptedSubjects: Set<string>,
-): Promise<ApplyItemResult> {
+): ApplyItemResult {
   const valid = validateFollowUp(item.item);
   if (!valid.ok) return rejected(item, valid.reason);
   const subject = resolveSubject(store, valid.value.subject, virtualEntities);
@@ -920,18 +946,28 @@ function envelopeItems(proposal: Record<string, unknown>): {
   };
 }
 
-// TODO(port:A-FN): applyLibrarianPass: it uses `applyFollowUpItem` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-export async function applyLibrarianPass(
+/** The librarian pass envelope is not an object, or one of its item lists is not an array. */
+export class ApplyEnvelopeError extends Data.TaggedError("ApplyEnvelopeError")<{ readonly message: string }> {}
+
+export function applyLibrarianPass(
   store: KnowledgeStoreHandle,
   proposal: unknown,
   options: ApplyOptions,
 ): Promise<ApplyReport> {
+  return runPromise(applyLibrarianPassEffect(store, proposal, options));
+}
+
+export const applyLibrarianPassEffect = (
+  store: KnowledgeStoreHandle,
+  proposal: unknown,
+  options: ApplyOptions,
+): Effect.Effect<ApplyReport, ApplyEnvelopeError> => Effect.gen(function* () {
   const startedAt = options.now?.() ?? new Date().toISOString();
-  if (!isRecord(proposal)) throw new TypeError("Malformed librarian pass envelope");
+  if (!isRecord(proposal)) return yield* new ApplyEnvelopeError({ message: "Malformed librarian pass envelope" });
   const envelopeKeys = ["facts", "links", "entities", "merges", "follow_ups"] as const;
   for (const key of envelopeKeys) {
     if (Object.prototype.hasOwnProperty.call(proposal, key) && !Array.isArray(proposal[key])) {
-      throw new TypeError(`Malformed librarian pass envelope: ${key} must be an array`);
+      return yield* new ApplyEnvelopeError({ message: `Malformed librarian pass envelope: ${key} must be an array` });
     }
   }
 
@@ -952,14 +988,13 @@ export async function applyLibrarianPass(
   const pendingLinks = new Set<string>();
   const acceptedFollowUpSubjects = new Set<string>();
 
-  // TODO(port:A-CALLBACK): runItem: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const runItem = async (item: IndexedItem, operation: () => Promise<ApplyItemResult>): Promise<void> => {
-    try {
-      results.set(item.index, await operation());
-    } catch {
-      results.set(item.index, rejected(item, "internal_error"));
-    }
-  };
+  // Any failure or defect of an item becomes its internal_error rejection, as the catch did.
+  const runItem = (item: IndexedItem, operation: Effect.Effect<ApplyItemResult, Rejected>): Effect.Effect<void> =>
+    tryCatch(operation, () => Effect.succeed(rejected(item, "internal_error"))).pipe(
+      Effect.map((result) => {
+        results.set(item.index, result);
+      }),
+    );
 
   if (unknownKeys.length > 0) {
     for (const item of [...groups.facts, ...groups.links, ...groups.entities, ...groups.merges, ...groups.followUps]) {
@@ -969,21 +1004,21 @@ export async function applyLibrarianPass(
 
   // Admissions run first so later proposal items can target entities admitted by this pass.
   for (const item of groups.entities) {
-    await runItem(item, () => applyEntityItem(store, item, resolvedOptions, virtualEntities));
+    yield* runItem(item, applyEntityItem(store, item, resolvedOptions, virtualEntities));
   }
   for (const item of groups.facts) {
-    await runItem(item, () => applyFactItem(store, item, resolvedOptions, startedAt, virtualEntities, dryRunFacts));
+    yield* runItem(item, applyFactItem(store, item, resolvedOptions, startedAt, virtualEntities, dryRunFacts));
   }
   for (const item of groups.links) {
-    await runItem(item, () => applyLinkItem(store, item, resolvedOptions, virtualEntities, pendingLinks));
+    yield* runItem(item, fromSync(() => applyLinkItem(store, item, resolvedOptions, virtualEntities, pendingLinks)));
   }
   for (const item of groups.merges) {
-    await runItem(item, () => applyMergeItem(store, item, resolvedOptions, virtualEntities));
+    yield* runItem(item, applyMergeItem(store, item, resolvedOptions, virtualEntities));
   }
   for (const item of groups.followUps) {
-    await runItem(item, () => applyFollowUpItem(
+    yield* runItem(item, fromSync(() => applyFollowUpItem(
       store, item, resolvedOptions, virtualEntities, acceptedFollowUpSubjects,
-    ));
+    )));
   }
   }
 
@@ -1004,4 +1039,4 @@ export async function applyLibrarianPass(
     counts: count(items),
     follow_up_counts: count(follow_ups),
   };
-}
+});

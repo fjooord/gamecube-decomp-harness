@@ -247,7 +247,7 @@ export function stackFramePolicyForGame(gameId: string | undefined): StackFrameP
   if (cached) return cached;
   let policy: StackFramePolicy = "match_frame";
   try {
-    policy = resolveGame({ gameId: id }).matching.stackFramePolicy;
+    policy = resolveGame({ gameId: id }).matching.stackFramePolicy ?? "match_frame";
   } catch {
     policy = "match_frame";
   }
@@ -437,7 +437,7 @@ export function relabelSteeringTactics(text: string): SteeringRelabel {
 
 // --- Composed knowledge policies ------------------------------------------------
 
-// TODO(port:S-STRUCT) KnowledgePolicy stays a TypeScript type: it uses the imported type StackFramePolicy.
+// KnowledgePolicy stays a TypeScript type: it uses the imported type StackFramePolicy.
 /** The two read-time knowledge policies of a game. */
 export interface KnowledgePolicy {
   stackFramePolicy: StackFramePolicy;

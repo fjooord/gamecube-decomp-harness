@@ -8,27 +8,41 @@ import {
   insertWikiSections,
   type WikiSectionInput,
 } from "../records/index.js";
-import { immediateTransaction } from "../storage/transaction.js";
+import { immediateTransactionEffect } from "../storage/transaction.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Effect } from "effect";
 import { slugify, taskId } from "./common.js";
 import type { LaneOptions, WikiImportResult } from "./types.js";
 
-// TODO(port:S-STRUCT) WikiImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
+// WikiImportOptions stays a TypeScript type: it uses the imported type LaneOptions.
 export interface WikiImportOptions extends LaneOptions {
   dataRoot: string;
 }
 
-export function importWiki(store: KnowledgeStoreHandle, options: WikiImportOptions): WikiImportResult {
-  interface IndexEntry {
-    title: string;
-    path: string;
-    revid: string | number;
-    sections?: string[];
-  }
+interface IndexEntry {
+  title: string;
+  path: string;
+  revid: string | number;
+  sections?: string[];
+}
 
-  const existingWatermark = getWatermark(store, "wiki");
+/** A page file's text, or undefined when the mirror has no such file. */
+const readPageText = (path: string): Effect.Effect<string | undefined, Rejected> =>
+  fromSync(() => readFileSync(path, "utf8")).pipe(
+    Effect.catch((error) => (error.cause as NodeJS.ErrnoException).code === "ENOENT" ? Effect.succeed(undefined) : Effect.fail(error)),
+  );
+
+export function importWiki(store: KnowledgeStoreHandle, options: WikiImportOptions): WikiImportResult {
+  return runSync(importWikiEffect(store, options));
+}
+
+export const importWikiEffect = (store: KnowledgeStoreHandle, options: WikiImportOptions): Effect.Effect<WikiImportResult, Rejected> => Effect.gen(function* () {
+  const existingWatermark = yield* fromSync(() => getWatermark(store, "wiki"));
   const syncedAt = options.now?.() ?? new Date().toISOString();
-  const indexText = readFileSync(join(options.dataRoot, "index.jsonl"), "utf8");
-  const pages = indexText.split(/\r?\n/).filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as IndexEntry);
+  const pages = yield* fromSync(() => {
+    const indexText = readFileSync(join(options.dataRoot, "index.jsonl"), "utf8");
+    return indexText.split(/\r?\n/).filter((line) => line.trim() !== "").map((line) => JSON.parse(line) as IndexEntry);
+  });
   const rows: WikiSectionInput[] = [];
   const changedPageSlugs: string[] = [];
   const seenPageRevisions = new Set<string>();
@@ -43,12 +57,8 @@ export function importWiki(store: KnowledgeStoreHandle, options: WikiImportOptio
     }
     seenPageRevisions.add(pageRevisionKey);
 
-    let text: string;
-    try {
-      text = readFileSync(join(options.dataRoot, "pages", basename(page.path)), "utf8");
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") throw error;
+    const text = yield* readPageText(join(options.dataRoot, "pages", basename(page.path)));
+    if (text === undefined) {
       skipped += 1;
       continue;
     }
@@ -62,9 +72,9 @@ export function importWiki(store: KnowledgeStoreHandle, options: WikiImportOptio
 
     for (let index = 0; index < sectionNames.length; index += 1) {
       const { section, idFragment } = sectionNames[index]!;
-      const exists = store.db.query<{ present: number }, [string, string, string]>(
+      const exists = yield* fromSync(() => store.db.query<{ present: number }, [string, string, string]>(
         "SELECT 1 AS present FROM wiki_section WHERE page = ? AND section = ? AND mirror_revision = ?",
-      ).get(page.title, section, revision);
+      ).get(page.title, section, revision));
       if (exists) {
         skipped += 1;
         continue;
@@ -99,7 +109,7 @@ export function importWiki(store: KnowledgeStoreHandle, options: WikiImportOptio
   }
 
   if (!options.dryRun && rows.length > 0) {
-    immediateTransaction(store.db, () => {
+    yield* immediateTransactionEffect(store.db, fromSync(() => {
       insertWikiSections(store, rows);
       for (const payload of taskPayloads) {
         enqueueIndexTask(store, {
@@ -110,7 +120,7 @@ export function importWiki(store: KnowledgeStoreHandle, options: WikiImportOptio
         });
       }
       advanceWatermark(store, "wiki", watermark!);
-    });
+    }));
   }
 
   return {
@@ -120,7 +130,7 @@ export function importWiki(store: KnowledgeStoreHandle, options: WikiImportOptio
     pagesChanged: changedPageSlugs.length,
     watermark,
   };
-}
+});
 
 function disambiguateSections(sections: readonly string[]): Array<{ section: string; idFragment: string }> {
   const result = [{ section: "__intro__", idFragment: "__intro__" }];

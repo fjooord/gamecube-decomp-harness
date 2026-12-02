@@ -11,9 +11,11 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { resolveGame } from "../../game-registry/resolver.js";
+import { resolveGameEffect } from "../../game-registry/resolver.js";
+import { fromSync, runPromise } from "@server/core/shared/run";
+import { Console, Data, Effect } from "effect";
 import { stackFramePolicyForGame } from "../stack-policy-filter.js";
-import { applyStackPolicyMarks, renderStackPruneReport, scanStackPolicyStores } from "./index.js";
+import { applyStackPolicyMarksEffect, renderStackPruneReport, scanStackPolicyStoresEffect } from "./index.js";
 
 function args(argv: string[]): Map<string, string | true> {
   const out = new Map<string, string | true>();
@@ -31,42 +33,46 @@ function args(argv: string[]): Map<string, string | true> {
   return out;
 }
 
-// TODO(port:A-FN): main: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function main(): Promise<void> {
+/** The game does not stop at the stack frame, so the prune does not apply. */
+class StackPruneCliError extends Data.TaggedError("StackPruneCliError")<{ readonly message: string }> {}
+
+const main = Effect.gen(function* () {
   const parsed = args(process.argv.slice(2));
   const gameId = typeof parsed.get("--game") === "string" ? String(parsed.get("--game")) : "sms";
   const policy = stackFramePolicyForGame(gameId);
   if (policy !== "stop_at_frame") {
-    throw new Error(`${gameId} uses stackFramePolicy ${policy}; the stack prune only runs for stop_at_frame games`);
+    return yield* new StackPruneCliError({ message: `${gameId} uses stackFramePolicy ${policy}; the stack prune only runs for stop_at_frame games` });
   }
   const gameRoot = typeof parsed.get("--game-root") === "string"
     ? resolve(String(parsed.get("--game-root")))
-    : resolveGame({ gameId }).gameDir;
+    : (yield* resolveGameEffect({ gameId })).gameDir;
   const stateDir = typeof parsed.get("--state-dir") === "string" ? resolve(String(parsed.get("--state-dir"))) : undefined;
   const apply = parsed.get("--apply") === true;
-  const reports = await scanStackPolicyStores({
+  const reports = yield* scanStackPolicyStoresEffect({
     gameRoot,
     ...(stateDir ? { stateDir } : {}),
     skipDiffLines: parsed.get("--skip-diff-lines") === true,
     maxItemsPerStore: apply ? Number.MAX_SAFE_INTEGER : 5_000,
   });
-  const applied = apply ? applyStackPolicyMarks(gameRoot, reports) : undefined;
+  const applied = apply ? yield* applyStackPolicyMarksEffect(gameRoot, reports) : undefined;
   const markdown = renderStackPruneReport({ gameId, gameRoot, reports, ...(applied ? { applied } : {}) });
   const reportPath = parsed.get("--report");
   if (typeof reportPath === "string") {
-    mkdirSync(dirname(resolve(reportPath)), { recursive: true });
-    writeFileSync(resolve(reportPath), markdown);
-    console.log(`report: ${resolve(reportPath)}`);
+    yield* fromSync(() => {
+      mkdirSync(dirname(resolve(reportPath)), { recursive: true });
+      writeFileSync(resolve(reportPath), markdown);
+    });
+    yield* Console.log(`report: ${resolve(reportPath)}`);
   } else {
-    console.log(markdown);
+    yield* Console.log(markdown);
   }
   for (const report of reports) {
-    console.log(`${report.store}: scanned ${report.scanned}, flagged ${report.flagged}`);
+    yield* Console.log(`${report.store}: scanned ${report.scanned}, flagged ${report.flagged}`);
   }
-}
+});
 
 if (import.meta.main) {
-  main().catch((error: unknown) => {
+  runPromise(main).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   });
