@@ -1,15 +1,23 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
-import { gameKnowledgeRoot, knowledgeIndexPath } from "@server/core/knowledge/paths.js";
+import { gameKnowledgeRootEffect, knowledgeIndexPath } from "@server/core/knowledge/paths.js";
+import { fromSync, runPromise } from "@server/core/shared/run";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { resolveKnowledgeCheckout } from "../checkout.js";
 import {
   openKnowledgeIndexDb,
   type KnowledgeIndexDb,
 } from "../index/db.js";
 import { openKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
-import { runBackfill } from "./runner.js";
-import { Schema } from "effect"
+import { runBackfillEffect } from "./runner.js";
+import { underTestRunner } from "../summarizer-job/under-test-runner.js";
+import { Console, Data, Effect, Schema } from "effect"
+
+/** A kg2-backfill argument is invalid, or the run would touch the default knowledge root under a test runner. */
+export class BackfillCliError extends Data.TaggedError("BackfillCliError")<{ readonly message: string }> {}
+
+const cliError = (message: string) => new BackfillCliError({ message });
 
 const BackfillStatus = Schema.Struct({
   runId: Schema.mutableKey(Schema.String),
@@ -29,61 +37,65 @@ const SubjectIndexCounts = Schema.Struct({
 })
 type SubjectIndexCounts = typeof SubjectIndexCounts.Type
 
-// TODO(port:A-FN): kg2Backfill: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function kg2Backfill(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const runId = requiredStringArg(args, "--run-id");
+export function kg2Backfill(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(kg2BackfillEffect(globals, args));
+}
+
+export const kg2BackfillEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.gen(function* () {
+  const runId = yield* requiredStringArg(args, "--run-id");
   const stopFile = resolve(globals.stateDir, "knowledge_v2", "backfill", `${runId}.stop`);
 
   if (args.get("--stop") === true) {
-    mkdirSync(dirname(stopFile), { recursive: true });
-    closeSync(openSync(stopFile, "a"));
-    console.log(`Stop requested for kg2-backfill run ${runId}: ${stopFile}`);
+    yield* fromSync(() => {
+      mkdirSync(dirname(stopFile), { recursive: true });
+      closeSync(openSync(stopFile, "a"));
+    });
+    yield* Console.log(`Stop requested for kg2-backfill run ${runId}: ${stopFile}`);
     return;
   }
 
-  const explicitRoot = optionalStringArg(args, "--knowledge-root");
+  const explicitRoot = yield* optionalStringArg(args, "--knowledge-root");
   const gameId = globals.gameId ?? "melee";
-  const knowledgeRoot = explicitRoot === undefined ? gameKnowledgeRoot(gameId) : resolve(explicitRoot);
+  const knowledgeRoot = explicitRoot === undefined ? yield* gameKnowledgeRootEffect(gameId) : resolve(explicitRoot);
   if (args.get("--status") === true) {
-    const store = explicitRoot === undefined ? openKnowledgeStore({ gameId }) : openKnowledgeStore({ knowledgeRoot });
-    try {
-      const status = readStatus(store, globals.stateDir, runId);
-      if (args.get("--json") === true) console.log(JSON.stringify(status));
-      else printStatus(status);
-    } finally {
-      store.close();
-    }
+    const store = yield* fromSync(() => explicitRoot === undefined ? openKnowledgeStore({ gameId }) : openKnowledgeStore({ knowledgeRoot }));
+    yield* Effect.gen(function* () {
+      const status = yield* fromSync(() => readStatus(store, globals.stateDir, runId));
+      if (args.get("--json") === true) yield* Console.log(JSON.stringify(status));
+      else yield* printStatus(status);
+    }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
     return;
   }
 
   const dryRun = args.get("--dry-run") === true;
-  if (explicitRoot === undefined && !dryRun && isTestRunner()) {
-    throw new Error(
+  if (explicitRoot === undefined && !dryRun && (yield* underTestRunner)) {
+    return yield* cliError(
       "kg2-backfill refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>",
     );
   }
 
-  const limit = optionalNonNegativeIntegerArg(args, "--limit");
-  const shard = optionalShardArg(args, "--shard");
-  const concurrency = positiveIntegerArg(args, "--concurrency", 4);
-  const maxConsecutiveFailures = positiveIntegerArg(args, "--max-consecutive-failures", 5);
-  const minDirectScore = optionalNonNegativeNumberArg(args, "--min-direct-score");
-  const checkout = resolveKnowledgeCheckout({
+  const limit = yield* optionalNonNegativeIntegerArg(args, "--limit");
+  const shard = yield* optionalShardArg(args, "--shard");
+  const concurrency = yield* positiveIntegerArg(args, "--concurrency", 4);
+  const maxConsecutiveFailures = yield* positiveIntegerArg(args, "--max-consecutive-failures", 5);
+  const minDirectScore = yield* optionalNonNegativeNumberArg(args, "--min-direct-score");
+  const explicitCheckoutRoot = yield* optionalStringArg(args, "--checkout-root");
+  const checkout = yield* fromSync(() => resolveKnowledgeCheckout({
     gameId,
     stateDir: globals.stateDir,
-    explicitCheckoutRoot: optionalStringArg(args, "--checkout-root"),
-  });
-  console.log(`[kg2-backfill] checkout ${checkout.checkoutRoot} @ ${checkout.headRevision} (${checkout.source})`);
-  let store: KnowledgeStore | undefined;
-  let indexDb: KnowledgeIndexDb | undefined;
-  const previousKnowledgeRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  try {
-    store = explicitRoot === undefined ? openKnowledgeStore({ gameId }) : openKnowledgeStore({ knowledgeRoot });
-    if (existsSync(knowledgeIndexPath(knowledgeRoot))) {
-      indexDb = openKnowledgeIndexDb({ knowledgeRoot });
-    }
-    if (explicitRoot !== undefined) process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
-    await runBackfill(store, {
+    ...(explicitCheckoutRoot === undefined ? {} : { explicitCheckoutRoot }),
+  }));
+  yield* Console.log(`[kg2-backfill] checkout ${checkout.checkoutRoot} @ ${checkout.headRevision} (${checkout.source})`);
+  const store = yield* fromSync(() => explicitRoot === undefined ? openKnowledgeStore({ gameId }) : openKnowledgeStore({ knowledgeRoot }));
+  yield* Effect.gen(function* () {
+    const indexDb: KnowledgeIndexDb | undefined = existsSync(knowledgeIndexPath(knowledgeRoot))
+      ? yield* fromSync(() => openKnowledgeIndexDb({ knowledgeRoot }))
+      : undefined;
+    // An explicit root is the game knowledge root for the run's tools, restored after it.
+    const restoreKnowledgeRoot = explicitRoot === undefined
+      ? () => {}
+      : applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
+    yield* runBackfillEffect(store, {
       runId,
       limit,
       shard,
@@ -97,22 +109,12 @@ export async function kg2Backfill(globals: GlobalArgs, args: Map<string, string 
       headRevision: checkout.headRevision,
       indexDb,
       prsRoot: resolve(knowledgeRoot, "sources/code_context/past_prs/data/prs"),
-    });
-  } finally {
-    if (explicitRoot !== undefined) {
-      if (previousKnowledgeRoot === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previousKnowledgeRoot;
-    }
-    indexDb?.close();
-    store?.close();
-  }
-}
-
-function isTestRunner(): boolean {
-  return process.env.NODE_ENV === "test"
-    || process.env.BUN_TEST !== undefined
-    || (typeof Bun !== "undefined" && Bun.env.NODE_ENV === "test");
-}
+    }).pipe(Effect.ensuring(Effect.sync(() => {
+      restoreKnowledgeRoot();
+      indexDb?.close();
+    })));
+  }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
+});
 
 function readStatus(store: KnowledgeStore, stateDir: string, runId: string): BackfillStatus {
   const logPath = resolve(stateDir, "knowledge_v2", "backfill", runId, "run-log.jsonl");
@@ -157,64 +159,63 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function printStatus(status: BackfillStatus): void {
-  console.log(
+const printStatus = (status: BackfillStatus): Effect.Effect<void> =>
+  Console.log(
     `kg2-backfill ${status.runId}: ${status.passesCompleted} completed, ${status.passesFailed} failed, `
       + `${status.indexedTargets} targets indexed, ${status.indexedEntities} entities indexed, `
       + `${status.malformedLogLines} malformed log lines`,
   );
-}
 
-function requiredStringArg(args: Map<string, string | true>, name: string): string {
+const requiredStringArg = (args: Map<string, string | true>, name: string): Effect.Effect<string, BackfillCliError> => {
   const value = args.get(name);
-  if (typeof value !== "string" || value.trim().length === 0) throw new Error(`${name} requires a value`);
-  return value;
-}
+  if (typeof value !== "string" || value.trim().length === 0) return Effect.fail(cliError(`${name} requires a value`));
+  return Effect.succeed(value);
+};
 
-function optionalStringArg(args: Map<string, string | true>, name: string): string | undefined {
+const optionalStringArg = (args: Map<string, string | true>, name: string): Effect.Effect<string | undefined, BackfillCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.length === 0) throw new Error(`${name} requires a value`);
-  return value;
-}
+  if (value === undefined) return Effect.succeed(undefined);
+  if (typeof value !== "string" || value.length === 0) return Effect.fail(cliError(`${name} requires a value`));
+  return Effect.succeed(value);
+};
 
-function optionalNonNegativeIntegerArg(args: Map<string, string | true>, name: string): number | undefined {
+const optionalNonNegativeIntegerArg = (args: Map<string, string | true>, name: string): Effect.Effect<number | undefined, BackfillCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || !/^\d+$/.test(value)) throw new Error(`${name} requires a non-negative integer`);
-  return Number(value);
-}
+  if (value === undefined) return Effect.succeed(undefined);
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return Effect.fail(cliError(`${name} requires a non-negative integer`));
+  return Effect.succeed(Number(value));
+};
 
-function optionalShardArg(
+const optionalShardArg = (
   args: Map<string, string | true>,
   name: string,
-): { index: number; count: number } | undefined {
+): Effect.Effect<{ index: number; count: number } | undefined, BackfillCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
+  if (value === undefined) return Effect.succeed(undefined);
   const match = typeof value === "string" ? /^(\d+)\/([1-9]\d*)$/.exec(value) : null;
   if (match === null) {
-    throw new Error(`${name} requires i/n with integers satisfying 0 <= i < n and n >= 1`);
+    return Effect.fail(cliError(`${name} requires i/n with integers satisfying 0 <= i < n and n >= 1`));
   }
   const index = Number(match[1]);
   const count = Number(match[2]);
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index >= count) {
-    throw new Error(`${name} requires i/n with integers satisfying 0 <= i < n and n >= 1`);
+    return Effect.fail(cliError(`${name} requires i/n with integers satisfying 0 <= i < n and n >= 1`));
   }
-  return { index, count };
-}
+  return Effect.succeed({ index, count });
+};
 
-function positiveIntegerArg(args: Map<string, string | true>, name: string, fallback: number): number {
+const positiveIntegerArg = (args: Map<string, string | true>, name: string, fallback: number): Effect.Effect<number, BackfillCliError> => {
   const value = args.get(name);
-  if (value === undefined) return fallback;
-  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) throw new Error(`${name} requires a positive integer`);
-  return Number(value);
-}
+  if (value === undefined) return Effect.succeed(fallback);
+  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) return Effect.fail(cliError(`${name} requires a positive integer`));
+  return Effect.succeed(Number(value));
+};
 
-function optionalNonNegativeNumberArg(args: Map<string, string | true>, name: string): number | undefined {
+const optionalNonNegativeNumberArg = (args: Map<string, string | true>, name: string): Effect.Effect<number | undefined, BackfillCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.trim().length === 0) throw new Error(`${name} requires a non-negative number`);
+  if (value === undefined) return Effect.succeed(undefined);
+  if (typeof value !== "string" || value.trim().length === 0) return Effect.fail(cliError(`${name} requires a non-negative number`));
   const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`${name} requires a non-negative number`);
-  return parsed;
-}
+  if (!Number.isFinite(parsed) || parsed < 0) return Effect.fail(cliError(`${name} requires a non-negative number`));
+  return Effect.succeed(parsed);
+};

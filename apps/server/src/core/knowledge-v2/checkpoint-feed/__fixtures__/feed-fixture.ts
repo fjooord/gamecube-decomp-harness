@@ -192,7 +192,7 @@ export function seedSettledEpoch(f: FeedFixture, seed: EpochSeed): { reportChang
   return { reportChangesPath, ordinal };
 }
 
-// TODO(port:S-STRUCT) CheckpointSeed stays a TypeScript type: it uses the imported type QaScanFinding.
+// CheckpointSeed stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface CheckpointSeed {
   id: string;
   epochId: string;
@@ -333,5 +333,5 @@ export function seedKnowledgeSubmission(
   return { workerRunId, submissionId, targetId };
 }
 
-// TODO(port:A-FN): alwaysAncestor: convertible: no await or throw in try, no runner in reach, no returned Promise
+// Kept a Promise function: it stands in for ConfirmedGoodDeps.isAncestor, which callers await.
 export const alwaysAncestor = async (): Promise<boolean> => true;

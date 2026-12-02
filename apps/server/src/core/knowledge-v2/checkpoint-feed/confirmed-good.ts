@@ -18,7 +18,8 @@ import {
   type ReportRow,
   type ValidatedReportChanges,
 } from "./report-schema.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
 
 /** "bisect" when the confirmation pass ran for the checkpoint's epoch (rule 5), else "epoch-settled". */
 export const ConfirmationSource = Schema.Literals(["bisect", "epoch-settled"])
@@ -62,7 +63,7 @@ export const ConfirmedCheckpoint = Schema.Struct({
 })
 export type ConfirmedCheckpoint = typeof ConfirmedCheckpoint.Type
 
-// TODO(port:S-ALIAS) ConfirmedGoodVerdict stays a TypeScript type: it uses the imported type JsonObject.
+// ConfirmedGoodVerdict stays a TypeScript type: it uses the imported type JsonObject.
 export type ConfirmedGoodVerdict =
   | { confirmed: true; checkpoint: ConfirmedCheckpoint }
   | { confirmed: false; rule: ConfirmedGoodRule; reason: string; detail?: JsonObject };
@@ -78,14 +79,14 @@ export interface ConfirmedGoodDeps {
    * epoch target's module-prefixed unit finds a short-unit hold). Undefined
    * (Melee, gate off): rule 6 is not applied.
    */
-  holds?: SteeringCompletionHolds;
+  holds?: SteeringCompletionHolds | undefined;
   /** The game, so a restoration's gate-pass certificate is found under any spelling of its unit. */
   gameId?: string;
 }
 
 // ── rule 4: the frozen report ─────────────────────────────────────────────────
 
-// TODO(port:S-ALIAS) RegressionEvidence stays a TypeScript type: it uses the imported type ValidatedReportChanges.
+// RegressionEvidence stays a TypeScript type: it uses the imported type ValidatedReportChanges.
 export type RegressionEvidence =
   | { status: "ok"; path: string; sha256: string; report: ValidatedReportChanges }
   | { status: "evidence-missing"; path: string | null; error: string }
@@ -95,28 +96,33 @@ export function sha256Hex(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-// TODO(port:A-FN): readRegressionEvidence: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Reads, hashes and validates the frozen `report_changes.json` of one epoch. */
-export async function readRegressionEvidence(path: string | null): Promise<RegressionEvidence> {
-  if (!path) return { status: "evidence-missing", path: null, error: "the save point records no report_changes_path" };
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch (cause) {
-    return { status: "evidence-missing", path, error: cause instanceof Error ? cause.message : String(cause) };
-  }
-  const sha256 = sha256Hex(bytes);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(bytes.toString("utf8"));
-  } catch {
-    return { status: "evidence-invalid", path, sha256, issues: ["report is not valid JSON"] };
-  }
-  const validation = validateReportChanges(parsed);
-  return validation.ok
-    ? { status: "ok", path, sha256, report: validation.report }
-    : { status: "evidence-invalid", path, sha256, issues: validation.issues };
+export function readRegressionEvidence(path: string | null): Promise<RegressionEvidence> {
+  return runPromise(readRegressionEvidenceEffect(path));
 }
+
+export const readRegressionEvidenceEffect = (path: string | null): Effect.Effect<RegressionEvidence> =>
+  Effect.gen(function* () {
+    if (!path) return { status: "evidence-missing", path: null, error: "the save point records no report_changes_path" };
+    const read = yield* fromPromise(() => readFile(path)).pipe(
+      Effect.map((bytes) => ({ ok: true as const, bytes })),
+      Effect.catch((error) => Effect.succeed({ ok: false as const, cause: error.cause })),
+    );
+    if (!read.ok) {
+      return { status: "evidence-missing", path, error: read.cause instanceof Error ? read.cause.message : String(read.cause) };
+    }
+    const bytes = read.bytes;
+    const sha256 = sha256Hex(bytes);
+    const parsed = yield* fromSync((): unknown => JSON.parse(bytes.toString("utf8"))).pipe(
+      Effect.map((value) => ({ ok: true as const, value })),
+      Effect.orElseSucceed(() => ({ ok: false as const })),
+    );
+    if (!parsed.ok) return { status: "evidence-invalid", path, sha256, issues: ["report is not valid JSON"] };
+    const validation = validateReportChanges(parsed.value);
+    return validation.ok
+      ? { status: "ok", path, sha256, report: validation.report }
+      : { status: "evidence-invalid", path, sha256, issues: validation.issues };
+  });
 
 export const MetricDecrease = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literals(["unit", "section", "function"])),
@@ -192,21 +198,21 @@ export function classifyTarget(report: ValidatedReportChanges, target: { unit: s
 
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 
-// TODO(port:A-FN): gitIsAncestor: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** `git merge-base --is-ancestor`: true on exit 0, false on exit 1, null otherwise (unknown commit, no repo). */
-export async function gitIsAncestor(repoRoot: string, ancestor: string, descendant: string): Promise<boolean | null> {
-  if (!COMMIT_SHA.test(ancestor) || !COMMIT_SHA.test(descendant)) return null;
-  try {
-    const proc = Bun.spawn(["git", "-C", repoRoot, "merge-base", "--is-ancestor", ancestor, descendant], {
-      stdout: "ignore",
-      stderr: "ignore",
-    });
-    const exitCode = await proc.exited;
-    return exitCode === 0 ? true : exitCode === 1 ? false : null;
-  } catch {
-    return null;
-  }
+export function gitIsAncestor(repoRoot: string, ancestor: string, descendant: string): Promise<boolean | null> {
+  return runPromise(gitIsAncestorEffect(repoRoot, ancestor, descendant));
 }
+
+export const gitIsAncestorEffect = (repoRoot: string, ancestor: string, descendant: string): Effect.Effect<boolean | null> => {
+  if (!COMMIT_SHA.test(ancestor) || !COMMIT_SHA.test(descendant)) return Effect.succeed(null);
+  return fromPromise(() => Bun.spawn(["git", "-C", repoRoot, "merge-base", "--is-ancestor", ancestor, descendant], {
+    stdout: "ignore",
+    stderr: "ignore",
+  }).exited).pipe(
+    Effect.map((exitCode) => exitCode === 0 ? true : exitCode === 1 ? false : null),
+    Effect.orElseSucceed(() => null),
+  );
+};
 
 // ── the evaluation ────────────────────────────────────────────────────────────
 
@@ -352,7 +358,6 @@ function notConfirmed(rule: ConfirmedGoodRule, reason: string, detail?: JsonObje
   return { confirmed: false, rule, reason, ...(detail ? { detail } : {}) };
 }
 
-// TODO(port:A-FN): evaluateConfirmedGood: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Evaluates rules 1–5 of §6.8 for one checkpoint. Reads stored rows only, so
  * fresh and reconciled settlements look the same and Sync is never consulted.
@@ -360,12 +365,20 @@ function notConfirmed(rule: ConfirmedGoodRule, reason: string, detail?: JsonObje
  * `evidence-missing` and a report that does not validate (or has no unit for
  * the target) is `evidence-invalid`, for every checkpoint of the epoch.
  */
-export async function evaluateConfirmedGood(
+export function evaluateConfirmedGood(
   store: StateStore,
   checkpointId: string,
   deps: ConfirmedGoodDeps,
 ): Promise<ConfirmedGoodVerdict> {
-  const row = store.db.query<CheckpointRow, [string]>(`
+  return runPromise(evaluateConfirmedGoodEffect(store, checkpointId, deps));
+}
+
+export const evaluateConfirmedGoodEffect = (
+  store: StateStore,
+  checkpointId: string,
+  deps: ConfirmedGoodDeps,
+): Effect.Effect<ConfirmedGoodVerdict, Rejected> => Effect.gen(function* () {
+  const row = yield* fromSync(() => store.db.query<CheckpointRow, [string]>(`
     SELECT c.id, c.run_id, c.worker_state_id, c.old_score, c.new_score, c.exact_match, c.validation_state,
       c.patch_path, c.artifact_path, c.metadata_json,
       et.target_key AS et_target_key, et.unit AS et_unit, et.symbol AS et_symbol, et.source_path,
@@ -373,13 +386,13 @@ export async function evaluateConfirmedGood(
     FROM worker_checkpoints c
     LEFT JOIN epoch_targets et ON et.id = c.epoch_target_id
     LEFT JOIN worker_state ws ON ws.id = c.worker_state_id
-    WHERE c.id = ?`).get(checkpointId);
+    WHERE c.id = ?`).get(checkpointId));
   if (!row) return notConfirmed(1, "checkpoint-missing");
 
   // Rule 1: an applied (or resolved) integration with its integrated revision.
-  const integration = store.db.query<IntegrationRow, [string]>(`
+  const integration = yield* fromSync(() => store.db.query<IntegrationRow, [string]>(`
     SELECT id, epoch_id, status, target_key, metadata_json
-    FROM integration_outcomes WHERE worker_checkpoint_id = ?`).get(checkpointId);
+    FROM integration_outcomes WHERE worker_checkpoint_id = ?`).get(checkpointId));
   if (!integration) return notConfirmed(1, "integration-missing");
   if (integration.status !== "applied" && integration.status !== "resolved") {
     return notConfirmed(1, "integration-not-applied", { status: integration.status });
@@ -393,7 +406,8 @@ export async function evaluateConfirmedGood(
   // match, or a rollback none of whose certifying revisions is an ancestor of it.
   if (deps.holds) {
     const heldTarget = targetOf(row, integration);
-    const reason = heldTarget ? deps.holds.reasonAt(integratedRev, heldTarget.key) : "unknown";
+    const holds = deps.holds;
+    const reason = heldTarget ? yield* fromSync(() => holds.reasonAt(integratedRev, heldTarget.key)) : "unknown";
     if (reason !== null) {
       return notConfirmed(6, reason === "unverified_match" ? HELD_UNVERIFIED_MATCH : reason === "steering_rollback" ? HELD_STEERING_ROLLBACK : HELD_STEERING_UNKNOWN, {
         target_key: heldTarget?.key ?? null,
@@ -405,27 +419,27 @@ export async function evaluateConfirmedGood(
   // until a later gate-pass certificate of its target lands at or after its revision.
   if (isRestorationCheckpoint(row)) {
     const restoredTarget = targetOf(row, integration);
-    const certified = restoredTarget !== null && loadRestorationCertification(store.db, restoredTarget.key, deps.gameId, { repoRoot: deps.repoRoot })({
+    const certified = restoredTarget !== null && (yield* fromSync(() => loadRestorationCertification(store.db, restoredTarget.key, deps.gameId, { repoRoot: deps.repoRoot })({
       id: row.id, attempt_index: 0, validation_time: "", new_score: row.new_score ?? 0, exact_match: Number(row.exact_match), metadata_json: row.metadata_json,
-    });
+    })));
     if (!certified) return notConfirmed(6, HELD_UNCERTIFIED_RESTORATION, { target_key: restoredTarget?.key ?? null, integrated_rev: integratedRev });
   }
 
   // Rule 2: the epoch settled — completed, closed, with its save point.
   const epochId = integration.epoch_id;
-  const epoch = store.db.query<EpochRow, [string]>("SELECT status, closed_at FROM epochs WHERE id = ?").get(epochId);
+  const epoch = yield* fromSync(() => store.db.query<EpochRow, [string]>("SELECT status, closed_at FROM epochs WHERE id = ?").get(epochId));
   if (!epoch || epoch.status !== "completed" || !epoch.closed_at) {
     return notConfirmed(2, "epoch-not-settled", { epoch_id: epochId, status: epoch?.status ?? null });
   }
-  const savePoint = store.db.query<SavePointRow, [string]>(
+  const savePoint = yield* fromSync(() => store.db.query<SavePointRow, [string]>(
     "SELECT id, commit_sha, report_changes_path FROM save_points WHERE id = ?",
-  ).get(`epoch-save-point-${epochId}`);
+  ).get(`epoch-save-point-${epochId}`));
   if (!savePoint) return notConfirmed(2, "save-point-missing", { epoch_id: epochId });
 
   // Rule 3: the integrated revision is in the save point's integration commit.
   const savePointCommit = savePoint.commit_sha?.trim() ?? "";
   const ancestor = savePointCommit
-    ? await (deps.isAncestor ?? gitIsAncestor)(deps.repoRoot, integratedRev, savePointCommit)
+    ? yield* fromPromise(() => (deps.isAncestor ?? gitIsAncestor)(deps.repoRoot, integratedRev, savePointCommit))
     : null;
   if (ancestor === null) {
     return notConfirmed(3, "ancestry-unverifiable", { integrated_rev: integratedRev, save_point_commit: savePointCommit || null });
@@ -434,7 +448,7 @@ export async function evaluateConfirmedGood(
 
   // Rule 4: no decrease in the target's unit, from the frozen report's raw rows.
   const reportPath = savePoint.report_changes_path ? resolve(deps.repoRoot, savePoint.report_changes_path) : null;
-  const evidence = await readRegressionEvidence(reportPath);
+  const evidence = yield* readRegressionEvidenceEffect(reportPath);
   if (evidence.status === "evidence-missing") {
     return notConfirmed(4, "evidence-missing", { report_changes_path: evidence.path, error: evidence.error });
   }
@@ -465,7 +479,7 @@ export async function evaluateConfirmedGood(
   const metadata = jsonObject(row.metadata_json);
   const recordedStates = [confirmationState(metadata), confirmationState(integrationMetadata)]
     .filter((state): state is string => state !== null);
-  const pass = confirmationPassStatus(store, epochId);
+  const pass = yield* fromSync(() => confirmationPassStatus(store, epochId));
   const confirmedByPass = row.validation_state === "confirmed" && recordedStates.every((state) => state === "confirmed");
   const passRan = pass.status === "ran" || row.validation_state !== "tentative" || recordedStates.length > 0;
   if (passRan && !confirmedByPass) {
@@ -500,4 +514,4 @@ export async function evaluateConfirmedGood(
       metadata,
     },
   };
-}
+});

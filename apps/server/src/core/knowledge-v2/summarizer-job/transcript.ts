@@ -1,5 +1,6 @@
 import { readFile as defaultReadFile } from "node:fs/promises";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run";
 
 const DEFAULT_MAX_BYTES = 400_000;
 const TOOL_RESULT_TEXT_LIMIT = 300;
@@ -144,20 +145,21 @@ function elideTranscriptToBudget(content: string, maxBytes: number): string {
   if (lines.length < 3) return content;
 
   const sideBudget = Math.floor(maxBytes * 0.45);
+  const lineBytes = (index: number): number => byteLength(lines[index]?.text ?? "");
   let headCount = 1;
-  let headBytes = byteLength(lines[0].text) + 1;
+  let headBytes = lineBytes(0) + 1;
   while (headCount < lines.length - 1) {
-    const nextBytes = byteLength(lines[headCount].text) + 1;
+    const nextBytes = lineBytes(headCount) + 1;
     if (headBytes + nextBytes > sideBudget) break;
     headBytes += nextBytes;
     headCount += 1;
   }
 
   let tailCount = 1;
-  let tailBytes = byteLength(lines.at(-1)!.text) + (trailingNewline ? 1 : 0);
+  let tailBytes = lineBytes(lines.length - 1) + (trailingNewline ? 1 : 0);
   while (tailCount < lines.length - headCount) {
     const nextIndex = lines.length - tailCount - 1;
-    const nextBytes = byteLength(lines[nextIndex].text) + 1;
+    const nextBytes = lineBytes(nextIndex) + 1;
     if (tailBytes + nextBytes > sideBudget) break;
     tailBytes += nextBytes;
     tailCount += 1;
@@ -185,32 +187,37 @@ function distributeBudgets(sizes: number[], maxBytes: number): number[] {
     .sort((left, right) => right.fraction - left.fraction || left.index - right.index);
   for (const item of order) {
     if (remaining <= 0) break;
-    budgets[item.index] += 1;
+    budgets[item.index] = (budgets[item.index] ?? 0) + 1;
     remaining -= 1;
   }
   return budgets;
 }
 
-// TODO(port:A-FN): buildTranscriptPacket: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function buildTranscriptPacket<T extends TranscriptPacketRow>(
+export function buildTranscriptPacket<T extends TranscriptPacketRow>(
   transcripts: readonly T[],
   readFileOrOptions: ReadTranscriptFile | TranscriptCondenseOptions = defaultReadFile,
   options: TranscriptCondenseOptions = {},
 ): Promise<Array<T & { content: string | null }>> {
-  const readFile = typeof readFileOrOptions === "function" ? readFileOrOptions : defaultReadFile;
-  const resolvedOptions = typeof readFileOrOptions === "function" ? options : readFileOrOptions;
-  // TODO(port:A-CALLBACK): map callback: it sits inside a ported function, and a runner must not run inside an Effect
-  const contents = await Promise.all(transcripts.map(async (row) => {
-    if (!row.exists || !row.path) return null;
-    const raw = await readFile(row.path, "utf8");
-    return condenseLines(raw, resolvedOptions);
-  }));
-  const sizes = contents.map((content) => content === null ? 0 : byteLength(content));
-  const budgets = distributeBudgets(sizes, resolvedOptions.maxBytes ?? DEFAULT_MAX_BYTES);
-  return transcripts.map((row, index) => ({
-    ...row,
-    content: contents[index] === null
-      ? null
-      : elideTranscriptToBudget(contents[index], budgets[index]),
-  }));
+  return runPromise(buildTranscriptPacketEffect(transcripts, readFileOrOptions, options));
 }
+
+export const buildTranscriptPacketEffect = <T extends TranscriptPacketRow>(
+  transcripts: readonly T[],
+  readFileOrOptions: ReadTranscriptFile | TranscriptCondenseOptions = defaultReadFile,
+  options: TranscriptCondenseOptions = {},
+): Effect.Effect<Array<T & { content: string | null }>, Rejected> =>
+  Effect.gen(function* () {
+    const readFile = typeof readFileOrOptions === "function" ? readFileOrOptions : defaultReadFile;
+    const resolvedOptions = typeof readFileOrOptions === "function" ? options : readFileOrOptions;
+    const contents = yield* Effect.forEach(transcripts, (row) => {
+      const path = row.path;
+      if (!row.exists || !path) return Effect.succeed(null);
+      return fromPromise(() => readFile(path, "utf8")).pipe(Effect.map((raw) => condenseLines(raw, resolvedOptions)));
+    }, { concurrency: "unbounded" });
+    const sizes = contents.map((content) => content === null ? 0 : byteLength(content));
+    const budgets = distributeBudgets(sizes, resolvedOptions.maxBytes ?? DEFAULT_MAX_BYTES);
+    return transcripts.map((row, index) => {
+      const content = contents[index] ?? null;
+      return { ...row, content: content === null ? null : elideTranscriptToBudget(content, budgets[index] ?? 0) };
+    });
+  });

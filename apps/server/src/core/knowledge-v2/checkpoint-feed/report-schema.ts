@@ -23,14 +23,14 @@ export type PercentMetric = (typeof PERCENT_METRICS)[number];
 export const BYTE_METRICS = ["matched_code", "matched_data", "size"] as const;
 export type ByteMetric = (typeof BYTE_METRICS)[number];
 
-// TODO(port:S-STRUCT) ReportMetrics stays a TypeScript type: it uses the generic type `Partial<Record<PercentMetric, number>>`.
+// ReportMetrics stays a TypeScript type: it uses the generic type `Partial<Record<PercentMetric, number>>`.
 /** One side (`from` or `to`) of a row, with only the fields it carried. */
 export interface ReportMetrics {
   percents: Partial<Record<PercentMetric, number>>;
   bytes: Partial<Record<ByteMetric, bigint>>;
 }
 
-// TODO(port:S-STRUCT) ReportRow stays a TypeScript type: it uses ReportMetrics, which stays a TypeScript type.
+// ReportRow stays a TypeScript type: it uses ReportMetrics, which stays a TypeScript type.
 export interface ReportRow {
   name: string;
   /** Null when the side is absent: a row with no `to` disappeared, a row with no `from` is new. */
@@ -38,18 +38,18 @@ export interface ReportRow {
   to: ReportMetrics | null;
 }
 
-// TODO(port:S-STRUCT) ReportUnit stays a TypeScript type: it uses ReportRow, which stays a TypeScript type.
+// ReportUnit stays a TypeScript type: it uses ReportRow, which stays a TypeScript type.
 export interface ReportUnit extends ReportRow {
   sections: ReportRow[];
   functions: ReportRow[];
 }
 
-// TODO(port:S-STRUCT) ValidatedReportChanges stays a TypeScript type: it uses ReportUnit, which stays a TypeScript type.
+// ValidatedReportChanges stays a TypeScript type: it uses ReportUnit, which stays a TypeScript type.
 export interface ValidatedReportChanges {
   units: ReportUnit[];
 }
 
-// TODO(port:S-ALIAS) ReportValidation stays a TypeScript type: it uses ValidatedReportChanges, which stays a TypeScript type.
+// ReportValidation stays a TypeScript type: it uses ValidatedReportChanges, which stays a TypeScript type.
 export type ReportValidation =
   | { ok: true; report: ValidatedReportChanges }
   | { ok: false; issues: string[] };

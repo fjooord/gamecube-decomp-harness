@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
-import { gameKnowledgeRoot } from "@server/core/knowledge/paths.js";
+import { gameKnowledgeRootEffect } from "@server/core/knowledge/paths.js";
+import { fromSync, type Rejected, runPromise, runSync } from "@server/core/shared/run";
 import { createCodeFileCache } from "../apply/resolver.js";
 import { resolveKnowledgeCheckout } from "../checkout.js";
 import { parseLocator } from "../locator.js";
@@ -10,12 +11,13 @@ import { enqueueIndexTask, type SubjectRef } from "../records/index.js";
 import { immediateTransaction, openKnowledgeStore, type KnowledgeStore } from "../storage/store.js";
 import { flagCodeDrift } from "./flagger.js";
 import { reanchorCodeDrift } from "./reanchor.js";
-import { Schema } from "effect"
+import { Console, Data, Effect, Schema } from "effect"
+import { underTestRunner } from "../summarizer-job/under-test-runner.js";
 
 const DriftStatus = Schema.Literals(["unchanged", "drifted", "unresolvable"])
 type DriftStatus = typeof DriftStatus.Type
 
-// TODO(port:S-STRUCT) DriftScanSummary stays a TypeScript type: it uses a record key `DriftStatus`.
+// DriftScanSummary stays a TypeScript type: it uses a record key `DriftStatus`.
 export interface DriftScanSummary {
   scanned: number;
   flagged: number;
@@ -44,74 +46,93 @@ const DriftTaskSubject = Schema.Struct({
 })
 type DriftTaskSubject = typeof DriftTaskSubject.Type
 
-// TODO(port:A-FN): kg2DriftScan: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function kg2DriftScan(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const explicitRoot = optionalStringArg(args, "--knowledge-root");
-  if (explicitRoot === undefined && isTestRunner()) {
-    throw new Error(
-      "kg2-drift-scan refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>",
-    );
-  }
+/** A kg2-drift argument is invalid, or the command would touch the default knowledge root under a test runner. */
+export class DriftCliError extends Data.TaggedError("DriftCliError")<{ readonly message: string }> {}
 
-  const gameId = globals.game?.gameId ?? globals.gameId ?? "melee";
-  const knowledgeRoot = explicitRoot === undefined ? gameKnowledgeRoot(gameId) : resolve(explicitRoot);
-  const limit = optionalNonNegativeIntegerArg(args, "--limit");
-  const dryRun = args.get("--dry-run") === true;
-  const enqueue = booleanArg(args, "--enqueue", true);
-  const checkout = resolveKnowledgeCheckout({
-    gameId,
-    stateDir: globals.stateDir,
-    explicitCheckoutRoot: optionalStringArg(args, "--checkout-root"),
-  });
-  console.log(`[kg2-drift-scan] checkout ${checkout.checkoutRoot} @ ${checkout.headRevision} (${checkout.source})`);
-  const store = openKnowledgeStore({ knowledgeRoot });
-  try {
-    const summary = scanCodeDrift(store, {
-      checkoutRoot: checkout.checkoutRoot,
-      headRevision: checkout.headRevision,
-      limit,
-      enqueue: enqueue && !dryRun,
-    });
-    console.log(JSON.stringify(summary));
-  } finally {
-    store.close();
-  }
+const cliError = (message: string) => new DriftCliError({ message });
+
+export function kg2DriftScan(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(kg2DriftScanEffect(globals, args));
 }
 
-// TODO(port:A-FN): kg2DriftReanchor: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function kg2DriftReanchor(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const explicitRoot = optionalStringArg(args, "--knowledge-root");
-  if (explicitRoot === undefined && isTestRunner()) {
-    throw new Error(
-      "kg2-drift-reanchor refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>",
-    );
-  }
-  const gameId = globals.game?.gameId ?? globals.gameId ?? "melee";
-  const knowledgeRoot = explicitRoot === undefined ? gameKnowledgeRoot(gameId) : resolve(explicitRoot);
-  const checkout = resolveKnowledgeCheckout({
-    gameId,
-    stateDir: globals.stateDir,
-    explicitCheckoutRoot: optionalStringArg(args, "--checkout-root"),
+export const kg2DriftScanEffect = (globals: GlobalArgs, args: Map<string, string | true>) =>
+  Effect.gen(function* () {
+    const explicitRoot = yield* optionalStringArg(args, "--knowledge-root");
+    if (explicitRoot === undefined && (yield* underTestRunner)) {
+      return yield* cliError(
+        "kg2-drift-scan refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>",
+      );
+    }
+
+    const gameId = globals.game?.gameId ?? globals.gameId ?? "melee";
+    const knowledgeRoot = explicitRoot === undefined ? yield* gameKnowledgeRootEffect(gameId) : resolve(explicitRoot);
+    const limit = yield* optionalNonNegativeIntegerArg(args, "--limit");
+    const dryRun = args.get("--dry-run") === true;
+    const enqueue = yield* booleanArg(args, "--enqueue", true);
+    const explicitCheckoutRoot = yield* optionalStringArg(args, "--checkout-root");
+    const checkout = yield* fromSync(() => resolveKnowledgeCheckout({
+      gameId,
+      stateDir: globals.stateDir,
+      ...(explicitCheckoutRoot === undefined ? {} : { explicitCheckoutRoot }),
+    }));
+    yield* Console.log(`[kg2-drift-scan] checkout ${checkout.checkoutRoot} @ ${checkout.headRevision} (${checkout.source})`);
+    const store = yield* fromSync(() => openKnowledgeStore({ knowledgeRoot }));
+    yield* Effect.gen(function* () {
+      const summary = yield* scanCodeDriftEffect(store, {
+        checkoutRoot: checkout.checkoutRoot,
+        headRevision: checkout.headRevision,
+        limit,
+        enqueue: enqueue && !dryRun,
+      });
+      yield* Console.log(JSON.stringify(summary));
+    }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
   });
-  console.log(`[kg2-drift-reanchor] checkout ${checkout.checkoutRoot} @ ${checkout.headRevision} (${checkout.source})`);
-  const store = openKnowledgeStore({ knowledgeRoot });
-  try {
-    console.log(JSON.stringify(reanchorCodeDrift(store, {
-      checkoutRoot: checkout.checkoutRoot,
-      headRevision: checkout.headRevision,
-      limit: optionalNonNegativeIntegerArg(args, "--limit"),
-      dryRun: args.get("--dry-run") === true,
-    })));
-  } finally {
-    store.close();
-  }
+
+export function kg2DriftReanchor(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(kg2DriftReanchorEffect(globals, args));
 }
 
-export function scanCodeDrift(
+export const kg2DriftReanchorEffect = (globals: GlobalArgs, args: Map<string, string | true>) =>
+  Effect.gen(function* () {
+    const explicitRoot = yield* optionalStringArg(args, "--knowledge-root");
+    if (explicitRoot === undefined && (yield* underTestRunner)) {
+      return yield* cliError(
+        "kg2-drift-reanchor refuses to touch the default knowledge root under a test runner; pass --knowledge-root <temp dir>",
+      );
+    }
+    const gameId = globals.game?.gameId ?? globals.gameId ?? "melee";
+    const knowledgeRoot = explicitRoot === undefined ? yield* gameKnowledgeRootEffect(gameId) : resolve(explicitRoot);
+    const explicitCheckoutRoot = yield* optionalStringArg(args, "--checkout-root");
+    const checkout = yield* fromSync(() => resolveKnowledgeCheckout({
+      gameId,
+      stateDir: globals.stateDir,
+      ...(explicitCheckoutRoot === undefined ? {} : { explicitCheckoutRoot }),
+    }));
+    yield* Console.log(`[kg2-drift-reanchor] checkout ${checkout.checkoutRoot} @ ${checkout.headRevision} (${checkout.source})`);
+    const store = yield* fromSync(() => openKnowledgeStore({ knowledgeRoot }));
+    yield* Effect.gen(function* () {
+      const limit = yield* optionalNonNegativeIntegerArg(args, "--limit");
+      const summary = yield* fromSync(() => reanchorCodeDrift(store, {
+        checkoutRoot: checkout.checkoutRoot,
+        headRevision: checkout.headRevision,
+        limit,
+        dryRun: args.get("--dry-run") === true,
+      }));
+      yield* Console.log(JSON.stringify(summary));
+    }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
+  });
+
+type ScanCodeDriftOptions = { checkoutRoot: string; headRevision?: string | undefined; limit?: number | undefined; enqueue?: boolean };
+
+export function scanCodeDrift(store: KnowledgeStore, options: ScanCodeDriftOptions): DriftScanSummary {
+  return runSync(scanCodeDriftEffect(store, options));
+}
+
+export const scanCodeDriftEffect = (
   store: KnowledgeStore,
-  options: { checkoutRoot: string; headRevision?: string; limit?: number; enqueue?: boolean },
-): DriftScanSummary {
-  const subjects = subjectsWithCodeEvidence(store, options.limit);
+  options: ScanCodeDriftOptions,
+): Effect.Effect<DriftScanSummary, Rejected> => Effect.gen(function* () {
+  const subjects = yield* fromSync(() => subjectsWithCodeEvidence(store, options.limit));
   const summary: DriftScanSummary = {
     scanned: 0,
     flagged: 0,
@@ -120,22 +141,22 @@ export function scanCodeDrift(
     by_status: { unchanged: 0, drifted: 0, unresolvable: 0 },
   };
   let headRevision = options.headRevision;
-  const codeFileCache = createCodeFileCache(options.checkoutRoot, { limit: 4096 });
+  const codeFileCache = yield* fromSync(() => createCodeFileCache(options.checkoutRoot, { limit: 4096 }));
   const flaggedByUnit = new Map<string, UnitRef & { subjects: DriftTaskSubject[] }>();
   const ungroupedEntityIds = new Set<string>();
 
   for (const subject of subjects) {
-    const report = flagCodeDrift(store, {
+    const report = yield* fromSync(() => flagCodeDrift(store, {
       subject,
       checkoutRoot: options.checkoutRoot,
       headRevision,
       codeFileCache,
-    });
+    }));
     headRevision ??= report.head_revision;
     summary.scanned += 1;
     if (summary.scanned % 1_000 === 0) {
       const cacheStats = codeFileCache.stats();
-      console.error(
+      yield* Console.error(
         `[kg2-drift-scan] ${summary.scanned}/${subjects.length} subjects, cache hits ${cacheStats.hits} / misses ${cacheStats.misses}`,
       );
     }
@@ -143,7 +164,7 @@ export function scanCodeDrift(
     if (report.drifted_count + report.unresolvable_count === 0) continue;
     summary.flagged += 1;
 
-    const entry = unitForSubject(store, subject);
+    const entry = yield* fromSync(() => unitForSubject(store, subject));
     if (entry === null) {
       summary.ungrouped_subjects += 1;
       if (options.enqueue !== false && subject.entityId !== undefined) {
@@ -175,7 +196,8 @@ export function scanCodeDrift(
       subjects: batch.subjects,
       reason: "drift",
     });
-    const enqueued = immediateTransaction(store.db, () => {
+    // Kept sync: the pending check and the enqueue share one BEGIN IMMEDIATE.
+    const enqueued = yield* fromSync(() => immediateTransaction(store.db, () => {
       if (hasPendingDriftTask(store, batch)) return false;
       enqueueIndexTask(store, {
         id: `task:drift_recheck:${randomUUID()}`,
@@ -183,13 +205,14 @@ export function scanCodeDrift(
         payload,
       });
       return true;
-    });
+    }));
     if (enqueued) summary.enqueued += 1;
   }
 
   for (const entityId of ungroupedEntityIds) {
     const payload = JSON.stringify({ entity_id: entityId, reason: "drift" });
-    const enqueued = immediateTransaction(store.db, () => {
+    // Kept sync: the pending check and the enqueue share one BEGIN IMMEDIATE.
+    const enqueued = yield* fromSync(() => immediateTransaction(store.db, () => {
       if (hasPendingSubjectDriftTask(store, entityId)) return false;
       enqueueIndexTask(store, {
         id: `task:drift_recheck:${randomUUID()}`,
@@ -197,12 +220,12 @@ export function scanCodeDrift(
         payload,
       });
       return true;
-    });
+    }));
     if (enqueued) summary.enqueued += 1;
   }
 
   return summary;
-}
+});
 
 export function subjectsWithCodeEvidence(store: KnowledgeStore, limit: number | undefined): SubjectRef[] {
   const rows = store.db.query<SubjectRow, [number]>(`
@@ -351,32 +374,26 @@ function hasPendingSubjectDriftTask(store: KnowledgeStore, entityId: string): bo
   `).get(entityId) !== null;
 }
 
-function optionalStringArg(args: Map<string, string | true>, name: string): string | undefined {
+const optionalStringArg = (args: Map<string, string | true>, name: string): Effect.Effect<string | undefined, DriftCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.trim().length === 0) throw new Error(`${name} requires a value`);
-  return value;
-}
+  if (value === undefined) return Effect.succeed(undefined);
+  if (typeof value !== "string" || value.trim().length === 0) return Effect.fail(cliError(`${name} requires a value`));
+  return Effect.succeed(value);
+};
 
-function optionalNonNegativeIntegerArg(args: Map<string, string | true>, name: string): number | undefined {
+const optionalNonNegativeIntegerArg = (args: Map<string, string | true>, name: string): Effect.Effect<number | undefined, DriftCliError> => {
   const value = args.get(name);
-  if (value === undefined) return undefined;
+  if (value === undefined) return Effect.succeed(undefined);
   if (typeof value !== "string" || !/^\d+$/.test(value)) {
-    throw new Error(`${name} requires a non-negative integer`);
+    return Effect.fail(cliError(`${name} requires a non-negative integer`));
   }
-  return Number(value);
-}
+  return Effect.succeed(Number(value));
+};
 
-function booleanArg(args: Map<string, string | true>, name: string, fallback: boolean): boolean {
+const booleanArg = (args: Map<string, string | true>, name: string, fallback: boolean): Effect.Effect<boolean, DriftCliError> => {
   const value = args.get(name);
-  if (value === undefined) return fallback;
-  if (value === true || value === "true") return true;
-  if (value === "false") return false;
-  throw new Error(`${name} requires true or false`);
-}
-
-function isTestRunner(): boolean {
-  return process.env.NODE_ENV === "test"
-    || process.env.BUN_TEST !== undefined
-    || (typeof Bun !== "undefined" && Bun.env.NODE_ENV === "test");
-}
+  if (value === undefined) return Effect.succeed(fallback);
+  if (value === true || value === "true") return Effect.succeed(true);
+  if (value === "false") return Effect.succeed(false);
+  return Effect.fail(cliError(`${name} requires true or false`));
+};

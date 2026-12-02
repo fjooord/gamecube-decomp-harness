@@ -36,9 +36,15 @@ import {
   type KnowledgeRecord,
   type TargetLedgerEntry,
 } from "../views/index.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
 
-// TODO(port:S-ALIAS) BackfillMechanicalEntityKind stays a TypeScript type: it uses the generic type `Extract< EntityKind, "translation_unit" | "struct" | "struct_field" | "parameter" >`.
+/** A backfill pass names a target or unit the store does not hold. */
+export class BackfillContextError extends Data.TaggedError("BackfillContextError")<{ readonly message: string }> {}
+
+const contextError = (message: string) => new BackfillContextError({ message });
+
+// BackfillMechanicalEntityKind stays a TypeScript type: it uses the generic type `Extract< EntityKind, "translation_unit" | "struct" | "struct_field" | "parameter" >`.
 export type BackfillMechanicalEntityKind = Extract<
   EntityKind,
   "translation_unit" | "struct" | "struct_field" | "parameter"
@@ -55,7 +61,7 @@ export const BackfillTargetStatus = Schema.Struct({
 })
 export type BackfillTargetStatus = typeof BackfillTargetStatus.Type
 
-// TODO(port:S-STRUCT) BackfillPassTarget stays a TypeScript type: it uses `PrioritizedTargetRow["kind"]`, which has no exact Schema.
+// BackfillPassTarget stays a TypeScript type: it uses `PrioritizedTargetRow["kind"]`, which has no exact Schema.
 export interface BackfillPassTarget {
   id: string;
   kind: PrioritizedTargetRow["kind"];
@@ -74,7 +80,7 @@ export interface BackfillPassTarget {
   unit_named_ratio: number;
 }
 
-// TODO(port:S-STRUCT) BackfillUnitContext stays a TypeScript type: it uses the imported type Kv2UnitSummary.
+// BackfillUnitContext stays a TypeScript type: it uses the imported type Kv2UnitSummary.
 export interface BackfillUnitContext {
   status: "ok";
   unit: Kv2UnitSummary;
@@ -85,7 +91,7 @@ export interface BackfillUnitContext {
   truncated: boolean;
 }
 
-// TODO(port:S-STRUCT) BackfillMechanicalEntity stays a TypeScript type: it uses BackfillMechanicalEntityKind, which stays a TypeScript type.
+// BackfillMechanicalEntity stays a TypeScript type: it uses BackfillMechanicalEntityKind, which stays a TypeScript type.
 export interface BackfillMechanicalEntity {
   id: string;
   kind: BackfillMechanicalEntityKind;
@@ -95,7 +101,7 @@ export interface BackfillMechanicalEntity {
   merged_into_id: string | null;
 }
 
-// TODO(port:S-STRUCT) BackfillGroupedLedger stays a TypeScript type: it uses the imported type Outcome.
+// BackfillGroupedLedger stays a TypeScript type: it uses the imported type Outcome.
 export interface BackfillGroupedLedger {
   runs: Array<{
     id: string;
@@ -156,15 +162,15 @@ export type BackfillRelatedFunctions = (
   query: RelatedFunctionsQuery,
 ) => RelatedFunctionsResult;
 
-// TODO(port:S-STRUCT) BackfillContextOptions stays a TypeScript type: it uses BackfillRelatedFunctions, which stays a TypeScript type.
+// BackfillContextOptions stays a TypeScript type: it uses BackfillRelatedFunctions, which stays a TypeScript type.
 export interface BackfillContextOptions {
-  checkoutRoot?: string;
+  checkoutRoot?: string | undefined;
   checkoutRev?: string;
-  graphDbPath?: string;
+  graphDbPath?: string | undefined;
   relatedFunctions?: BackfillRelatedFunctions;
 }
 
-// TODO(port:S-ALIAS) BackfillFillOutSubject stays a TypeScript type: it uses BackfillMechanicalEntityKind, which stays a TypeScript type.
+// BackfillFillOutSubject stays a TypeScript type: it uses BackfillMechanicalEntityKind, which stays a TypeScript type.
 /** One entry of the ordered fill-out loop: linked entities first, the target last. */
 export type BackfillFillOutSubject =
   | {
@@ -186,7 +192,7 @@ export type BackfillFillOutSubject =
     record: KnowledgeRecord;
   };
 
-// TODO(port:S-STRUCT) BackfillSupportingSubject stays a TypeScript type: it uses the imported type KnowledgeRecord.
+// BackfillSupportingSubject stays a TypeScript type: it uses the imported type KnowledgeRecord.
 /** A connected curated subject: context to read, not owed facts. */
 export interface BackfillSupportingSubject {
   kind: "game_concept" | "pattern";
@@ -200,7 +206,7 @@ export const BackfillApplyScope = Schema.Struct({
 })
 export type BackfillApplyScope = typeof BackfillApplyScope.Type
 
-// TODO(port:S-STRUCT) BackfillPassContext stays a TypeScript type: it uses BackfillPassTarget, which stays a TypeScript type.
+// BackfillPassContext stays a TypeScript type: it uses BackfillPassTarget, which stays a TypeScript type.
 export interface BackfillPassContext {
   target: BackfillPassTarget;
   ledger: TargetLedgerEntry[];
@@ -213,7 +219,7 @@ export interface BackfillPassContext {
   scope: BackfillApplyScope;
 }
 
-// TODO(port:S-STRUCT) TargetRow stays a TypeScript type: it uses `PrioritizedTargetRow["kind"]`, which has no exact Schema.
+// TargetRow stays a TypeScript type: it uses `PrioritizedTargetRow["kind"]`, which has no exact Schema.
 export interface TargetRow {
   id: string;
   kind: PrioritizedTargetRow["kind"];
@@ -238,7 +244,7 @@ const TargetStatusRow = Schema.Struct({
 })
 type TargetStatusRow = typeof TargetStatusRow.Type
 
-// TODO(port:S-STRUCT) UnitPullRequestRow stays a TypeScript type: it uses the imported type Outcome.
+// UnitPullRequestRow stays a TypeScript type: it uses the imported type Outcome.
 interface UnitPullRequestRow {
   id: string;
   pr_ref: string;
@@ -591,15 +597,22 @@ export function buildUnitContext(
   store: KnowledgeStoreHandle,
   unitEntityId: string,
 ): BackfillUnitContext {
-  const unit = unitView(store).find((candidate) => candidate.unit.id === unitEntityId);
-  if (!unit) throw new Error(`Backfill unit not found: ${unitEntityId}`);
+  return runSync(buildUnitContextEffect(store, unitEntityId));
+}
 
-  const unitPrRows = store.db.query<UnitPullRequestRow, [string]>(`
+export const buildUnitContextEffect = (
+  store: KnowledgeStoreHandle,
+  unitEntityId: string,
+): Effect.Effect<BackfillUnitContext, BackfillContextError | Rejected> => Effect.gen(function* () {
+  const unit = (yield* fromSync(() => unitView(store))).find((candidate) => candidate.unit.id === unitEntityId);
+  if (!unit) return yield* contextError(`Backfill unit not found: ${unitEntityId}`);
+
+  const unitPrRows = yield* fromSync(() => store.db.query<UnitPullRequestRow, [string]>(`
     SELECT id, pr_ref, summary, outcome, merged_at
     FROM pull_request
     WHERE entity_id = ?
     ORDER BY merged_at DESC, id
-  `).all(unitEntityId);
+  `).all(unitEntityId));
   const unitPullRequests: Kv2UnitPullRequest[] = unitPrRows.slice(0, UNIT_PR_LIMIT).map((row) => ({
     id: row.id,
     locator: formatLocator({ kind: "pr", pullRequestId: row.id }),
@@ -626,7 +639,7 @@ export function buildUnitContext(
     count: unitPullRequests.length,
     truncated: unitPrRows.length > UNIT_PR_LIMIT,
   };
-}
+});
 
 export function buildTargetMaterial(
   store: KnowledgeStoreHandle,
@@ -721,22 +734,42 @@ export function buildPassContext(
   prioritized: PrioritizedTargetRow,
   options: BackfillContextOptions = {},
 ): BackfillPassContext {
-  const targetRow = loadTargetRow(store, prioritized.target_id);
-  if (!targetRow) throw new Error(`Backfill target not found: ${prioritized.target_id}`);
+  return runSync(buildPassContextEffect(store, prioritized, options));
+}
 
-  const unitContext = buildUnitContext(store, targetRow.unit_entity_id);
+export const buildPassContextEffect = (
+  store: KnowledgeStoreHandle,
+  prioritized: PrioritizedTargetRow,
+  options: BackfillContextOptions = {},
+): Effect.Effect<BackfillPassContext, BackfillContextError | Rejected> => Effect.gen(function* () {
+  const targetRow = yield* fromSync(() => loadTargetRow(store, prioritized.target_id));
+  if (!targetRow) return yield* contextError(`Backfill target not found: ${prioritized.target_id}`);
 
-  const linkedEntities = linkedMechanicalEntities(store, targetRow);
+  const unitContext = yield* buildUnitContextEffect(store, targetRow.unit_entity_id);
+
+  const linkedEntities = yield* fromSync(() => linkedMechanicalEntities(store, targetRow));
   if (!linkedEntities.some((entity) => entity.id === targetRow.unit_entity_id)) {
-    throw new Error(`Backfill unit entity not found: ${targetRow.unit_entity_id}`);
+    return yield* contextError(`Backfill unit entity not found: ${targetRow.unit_entity_id}`);
   }
 
-  const detail = targetDetail(store, targetRow, {
+  const detail = yield* fromSync(() => targetDetail(store, targetRow, {
     match_pct: prioritized.match_pct,
     linked: prioritized.linked,
     named_symbol: prioritized.named_symbol,
     unit_named_ratio: prioritized.unit_named_ratio,
-  });
+  }));
+  return yield* fromSync(() => passContextFromRows(store, prioritized, options, targetRow, unitContext, linkedEntities, detail));
+});
+
+function passContextFromRows(
+  store: KnowledgeStoreHandle,
+  prioritized: PrioritizedTargetRow,
+  options: BackfillContextOptions,
+  targetRow: TargetRow,
+  unitContext: BackfillUnitContext,
+  linkedEntities: BackfillMechanicalEntity[],
+  detail: BackfillPassTarget,
+): BackfillPassContext {
   const ledger = targetLedger(store, targetRow.id);
   const targetMaterial = buildTargetMaterial(store, targetRow, options);
   const fillOut: BackfillFillOutSubject[] = [

@@ -25,8 +25,15 @@ import {
   type ModelNodeRetryDecision,
 } from "@server/core/model-node-work/lane.js";
 
+import { invariant } from "@server/core/shared/invariant";
+import { fromPromise, fromSync, Rejected, runPromise, runSync, tryCatch } from "@server/core/shared/run";
 import { checkpointKnowledgeRetry, createCheckpointKnowledgeHandler } from "./handler.js";
-import { Schema } from "effect"
+import { Console, Data, Effect, Exit, Schema } from "effect"
+
+/** The checkpoint-knowledge command or its options are invalid. */
+export class CheckpointKnowledgeCliError extends Data.TaggedError("CheckpointKnowledgeCliError")<{ readonly message: string }> {}
+
+const cliError = (message: string) => new CheckpointKnowledgeCliError({ message });
 
 export const CHECKPOINT_KNOWLEDGE_USAGE =
   "Usage: checkpoint-knowledge backfill --epochs <id>[,<id>...] [--cap <n>] [--enqueue-only]";
@@ -88,14 +95,21 @@ export function checkpointKnowledgeSubcommand(argv: readonly string[]): string |
 }
 
 export function parseBackfillOptions(args: Map<string, string | true>): CheckpointKnowledgeBackfillOptions {
-  const raw = args.get("--epochs");
-  const epochIds = typeof raw === "string" ? [...new Set(raw.split(/[\s,]+/).filter(Boolean))] : [];
-  if (epochIds.length === 0) throw new Error(`--epochs is required. ${CHECKPOINT_KNOWLEDGE_USAGE}`);
-  // `--cap` here, or the run flag's own spelling; both go through the run flag's validation.
-  const cap = args.get("--cap");
-  const capArgs = cap === undefined ? args : new Map([["--checkpoint-knowledge-cap", cap]]);
-  return { epochIds, cap: checkpointKnowledgeCapArg(capArgs), enqueueOnly: args.get("--enqueue-only") === true };
+  return runSync(parseBackfillOptionsEffect(args));
 }
+
+export const parseBackfillOptionsEffect = (
+  args: Map<string, string | true>,
+): Effect.Effect<CheckpointKnowledgeBackfillOptions, CheckpointKnowledgeCliError | Rejected> =>
+  Effect.gen(function* () {
+    const raw = args.get("--epochs");
+    const epochIds = typeof raw === "string" ? [...new Set(raw.split(/[\s,]+/).filter(Boolean))] : [];
+    if (epochIds.length === 0) return yield* cliError(`--epochs is required. ${CHECKPOINT_KNOWLEDGE_USAGE}`);
+    // `--cap` here, or the run flag's own spelling; both go through the run flag's validation.
+    const cap = args.get("--cap");
+    const capArgs = cap === undefined ? args : new Map([["--checkpoint-knowledge-cap", cap]]);
+    return { epochIds, cap: yield* fromSync(() => checkpointKnowledgeCapArg(capArgs)), enqueueOnly: args.get("--enqueue-only") === true };
+  });
 
 function epochStatus(store: StateStore, epochId: string): EpochBackfillStatus {
   const row = store.db.query<{ status: string; closed_at: string | null; saved: number }, [string]>(`
@@ -126,7 +140,6 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-// TODO(port:A-FN): runBackfillJobs: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Runs the jobs named by `dedupeKeys`, each claimable one once, through the
  * queue's inline consumer with concurrency 1: the claim is heartbeat while the
@@ -136,13 +149,13 @@ function errorMessage(cause: unknown): string {
  * a submission not ingested yet, else terminal after `maxAttempts`. Returns
  * each run job's outcome.
  */
-async function runBackfillJobs(
+const runBackfillJobs = (
   store: StateStore,
   dedupeKeys: readonly string[],
   handler: ModelNodeJobHandler,
   signal: AbortSignal,
   run: BackfillRunOptions,
-): Promise<Map<string, string | null>> {
+): Effect.Effect<Map<string, string | null>, Rejected> => Effect.gen(function* () {
   const leaseMs = run.leaseMs ?? BACKFILL_RUN_DEFAULTS.leaseMs;
   const intervalMs = run.intervalMs ?? BACKFILL_RUN_DEFAULTS.intervalMs;
   const maxAttempts = run.maxAttempts ?? BACKFILL_RUN_DEFAULTS.maxAttempts;
@@ -152,9 +165,11 @@ async function runBackfillJobs(
   const ops: JobQueueKernelOps = {
     claimNextJob: (claimStore, input) => {
       while (pending.length > 0 && !signal.aborted) {
+        const dedupeKey = pending.shift();
+        if (dedupeKey === undefined) break;
         const claimed = claimJobByDedupeKey(claimStore, {
           kind: "checkpoint_knowledge",
-          dedupeKey: pending.shift()!,
+          dedupeKey,
           leaseMs: input.leaseMs,
           ...(input.at !== undefined ? { at: input.at } : {}),
           ...(input.actor !== undefined ? { actor: input.actor } : {}),
@@ -173,33 +188,39 @@ async function runBackfillJobs(
       const attempts = getJob(failStore, token.jobId)?.attempts ?? 0;
       return failJob(failStore, token, error, { ...input, terminal: Boolean(input.terminal) || attempts >= maxAttempts });
     },
-    markJobRunning: () => { throw new Error("checkpoint_knowledge jobs execute inline"); },
+    markJobRunning: (): never => {
+      invariant(false, "checkpoint_knowledge jobs execute inline");
+    },
     heartbeatJob,
   };
-  // TODO(port:A-CALLBACK): handler: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+  // The queue's inline consumer awaits the handler, so it keeps its Promise shape.
   const descriptor: JobKindDescriptor = {
     kind: "checkpoint_knowledge",
     concurrencyLimit: 1,
     leaseMs,
     execution: {
       mode: "inline",
-      handler: async (job, ctx) => {
+      handler: (job, ctx) => runPromise(Effect.gen(function* () {
         retryDecisions.delete(job.jobId);
-        try {
-          const result = await handler(job, { ...ctx, signal, ensureClaim: () => { verifyClaimToken(store, ctx.token); } });
-          const status = result.detail?.status;
-          outcomes.set(job.dedupeKey, typeof status === "string" ? status : null);
-          return result;
-        } catch (cause) {
-          outcomes.set(job.dedupeKey, errorMessage(cause));
-          const decision = checkpointKnowledgeRetry(job, cause);
-          if (decision) retryDecisions.set(job.jobId, decision);
-          throw cause;
-        }
-      },
+        return yield* tryCatch(
+          fromPromise(() => handler(job, { ...ctx, signal, ensureClaim: () => { verifyClaimToken(store, ctx.token); } })).pipe(
+            Effect.tap((result) => Effect.sync(() => {
+              const status = result.detail?.status;
+              outcomes.set(job.dedupeKey, typeof status === "string" ? status : null);
+            })),
+          ),
+          (cause) => Effect.gen(function* () {
+            outcomes.set(job.dedupeKey, errorMessage(cause));
+            const decision = checkpointKnowledgeRetry(job, cause);
+            if (decision) retryDecisions.set(job.jobId, decision);
+            // Rejected carries the handler's error unchanged to the consumer.
+            return yield* Effect.fail(new Rejected({ cause }));
+          }),
+        );
+      })),
     },
   };
-  const consumer = startJobConsumer(store, descriptor, ops, {
+  const consumer = yield* fromSync(() => startJobConsumer(store, descriptor, ops, {
     intervalMs,
     actor: "operator",
     shouldClaim: () => !signal.aborted,
@@ -207,40 +228,49 @@ async function runBackfillJobs(
     onJobSettled: (job, settle) => {
       if (settle.status === "failed" && settle.error) outcomes.set(job.dedupeKey, settle.error);
     },
-  });
-  try {
+  }));
+  const polled = yield* Effect.exit(Effect.gen(function* () {
     while ((pending.length > 0 && !signal.aborted) || consumer.inFlight() > 0) {
-      await new Promise<void>((resolveTick) => setTimeout(resolveTick, intervalMs));
+      yield* Effect.sleep(intervalMs);
     }
-  } finally {
-    await consumer.stop();
-  }
+  }));
+  yield* fromPromise(() => consumer.stop());
+  if (Exit.isFailure(polled)) return yield* Effect.failCause(polled.cause);
   return outcomes;
-}
+});
 
-// TODO(port:A-FN): backfillCheckpointKnowledge: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Enqueues the named epochs' jobs (history included) and, unless
  * `enqueueOnly`, runs every claimable one of them. A job whose attempt throws
  * is left to the queue's backoff (terminal after the lane's attempt limit),
  * exactly as in the lane.
  */
-export async function backfillCheckpointKnowledge(
+export function backfillCheckpointKnowledge(
   store: StateStore,
   options: CheckpointKnowledgeBackfillOptions,
   handler: ModelNodeJobHandler,
   signal: AbortSignal = new AbortController().signal,
   run: BackfillRunOptions = {},
 ): Promise<CheckpointKnowledgeBackfillReport> {
-  const statuses = options.epochIds.map((id) => ({ id, status: epochStatus(store, id) }));
-  const enqueued = catchUpKnowledge(store, { epochIds: options.epochIds, includeHistory: true, cap: options.cap });
-  const runnable = backfillJobs(store, options.epochIds)
+  return runPromise(backfillCheckpointKnowledgeEffect(store, options, handler, signal, run));
+}
+
+export const backfillCheckpointKnowledgeEffect = (
+  store: StateStore,
+  options: CheckpointKnowledgeBackfillOptions,
+  handler: ModelNodeJobHandler,
+  signal: AbortSignal = new AbortController().signal,
+  run: BackfillRunOptions = {},
+): Effect.Effect<CheckpointKnowledgeBackfillReport, Rejected> => Effect.gen(function* () {
+  const statuses = yield* fromSync(() => options.epochIds.map((id) => ({ id, status: epochStatus(store, id) })));
+  const enqueued = yield* fromSync(() => catchUpKnowledge(store, { epochIds: options.epochIds, includeHistory: true, cap: options.cap }));
+  const runnable = (yield* fromSync(() => backfillJobs(store, options.epochIds)))
     .filter((row) => row.status === "queued" || row.status === "waiting")
     .map((row) => row.dedupe_key);
   const outcomes = options.enqueueOnly || runnable.length === 0
     ? new Map<string, string | null>()
-    : await runBackfillJobs(store, runnable, handler, signal, run);
-  const jobs = backfillJobs(store, options.epochIds);
+    : yield* runBackfillJobs(store, runnable, handler, signal, run);
+  const jobs = yield* fromSync(() => backfillJobs(store, options.epochIds));
   return {
     schema: "checkpoint_knowledge_backfill_v1",
     cap: options.cap,
@@ -254,30 +284,38 @@ export async function backfillCheckpointKnowledge(
       outcome: outcomes.get(job.dedupe_key) ?? null,
     })),
   };
-}
+});
 
-// TODO(port:A-FN): checkpointKnowledge: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The `checkpoint-knowledge` server job. */
-export async function checkpointKnowledge(
+export function checkpointKnowledge(
   globals: GlobalArgs,
   args: Map<string, string | true>,
   argv: readonly string[] = process.argv.slice(2),
   deps: CheckpointKnowledgeCliDeps = {},
 ): Promise<CheckpointKnowledgeBackfillReport> {
+  return runPromise(checkpointKnowledgeEffect(globals, args, argv, deps));
+}
+
+export const checkpointKnowledgeEffect = (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+  argv: readonly string[] = process.argv.slice(2),
+  deps: CheckpointKnowledgeCliDeps = {},
+): Effect.Effect<CheckpointKnowledgeBackfillReport, CheckpointKnowledgeCliError | Rejected> => Effect.gen(function* () {
   const parsed = args.get("--subcommand");
   const subcommand = typeof parsed === "string" ? parsed : checkpointKnowledgeSubcommand(argv);
-  if (subcommand !== "backfill") throw new Error(subcommand ? `Unknown checkpoint-knowledge command: ${subcommand}. ${CHECKPOINT_KNOWLEDGE_USAGE}` : CHECKPOINT_KNOWLEDGE_USAGE);
-  const options = parseBackfillOptions(args);
+  if (subcommand !== "backfill") return yield* cliError(subcommand ? `Unknown checkpoint-knowledge command: ${subcommand}. ${CHECKPOINT_KNOWLEDGE_USAGE}` : CHECKPOINT_KNOWLEDGE_USAGE);
+  const options = yield* parseBackfillOptionsEffect(args);
   if (globals.dryRunAgents && !options.enqueueOnly) {
-    throw new Error("checkpoint-knowledge backfill makes model calls; drop --dry-run-agents or pass --enqueue-only");
+    return yield* cliError("checkpoint-knowledge backfill makes model calls; drop --dry-run-agents or pass --enqueue-only");
   }
-  const store = (deps.openState ?? openState)(globals.stateDir);
-  try {
+  const store = yield* fromSync(() => (deps.openState ?? openState)(globals.stateDir));
+  return yield* Effect.gen(function* () {
     const handler = deps.handler ?? createCheckpointKnowledgeHandler(globals);
-    const report = await backfillCheckpointKnowledge(store, options, handler, deps.signal, deps.run);
-    (deps.print ?? ((value) => console.log(JSON.stringify(value, null, 2))))(report);
+    const report = yield* backfillCheckpointKnowledgeEffect(store, options, handler, deps.signal, deps.run);
+    const print = deps.print;
+    if (print === undefined) yield* Console.log(JSON.stringify(report, null, 2));
+    else yield* fromSync(() => print(report));
     return report;
-  } finally {
-    store.db.close();
-  }
-}
+  }).pipe(Effect.ensuring(Effect.sync(() => store.db.close())));
+});

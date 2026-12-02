@@ -36,7 +36,7 @@ export function checkpointConfirmedTaskId(checkpointId: string): string {
   return `task:${CHECKPOINT_CONFIRMED_PATHWAY}:${checkpointId}`;
 }
 
-// TODO(port:S-STRUCT) AdvisoryRef stays a TypeScript type: it uses the imported type AdvisoryFindingRef.
+// AdvisoryRef stays a TypeScript type: it uses the imported type AdvisoryFindingRef.
 /** One `llm_review` finding as handed to the extraction, with its stable identity. */
 export interface AdvisoryRef {
   ref: AdvisoryFindingRef;
@@ -117,7 +117,7 @@ export function compactPriorAdjudication(adjudication: Record<string, unknown> |
   });
 }
 
-// TODO(port:S-STRUCT) ExtractionInput stays a TypeScript type: it uses the imported type ConfirmedCheckpointInput.
+// ExtractionInput stays a TypeScript type: it uses the imported type ConfirmedCheckpointInput.
 export interface ExtractionInput {
   input: ConfirmedCheckpointInput;
   refs: AdvisoryRef[];
@@ -125,7 +125,7 @@ export interface ExtractionInput {
   hunksTruncated: boolean;
 }
 
-// TODO(port:S-ALIAS) CheckpointPolicyOptions stays a TypeScript type: it uses the generic type `Partial<KnowledgePolicy>`.
+// CheckpointPolicyOptions stays a TypeScript type: it uses the generic type `Partial<KnowledgePolicy>`.
 /**
  * Knowledge policies for a checkpoint of a game: `stop_at_frame` keeps banned
  * stack tactics out of extraction and facts; a steering gate other than `off`
@@ -217,7 +217,7 @@ export function checkpointFacts(
   options: CheckpointPolicyOptions = {},
 ): { facts: CheckpointFact[]; dropped: number } {
   const banned = filtersStackTactics(options.stackFramePolicy);
-  const label = knowledgePolicyText({ steeringGate: options.steeringGate });
+  const label = knowledgePolicyText(options.steeringGate === undefined ? {} : { steeringGate: options.steeringGate });
   const candidates: Array<Omit<CheckpointFact, "key">> = [
     ...(knowledge.tactics ?? []).map((tactic) => ({
       kind: "tactic" as const,
@@ -330,7 +330,7 @@ export function keptAdvisories(knowledge: ConfirmedCheckpointKnowledge, refs: re
 
 // ── the payload ───────────────────────────────────────────────────────────────
 
-// TODO(port:S-STRUCT) CheckpointConfirmedPayload stays a TypeScript type: it uses `typeof CHECKPOINT_CONFIRMED_SCHEMA`, which has no exact Schema.
+// CheckpointConfirmedPayload stays a TypeScript type: it uses `typeof CHECKPOINT_CONFIRMED_SCHEMA`, which has no exact Schema.
 export interface CheckpointConfirmedPayload {
   schema: typeof CHECKPOINT_CONFIRMED_SCHEMA;
   checkpoint_id: string;
@@ -355,7 +355,7 @@ export interface CheckpointConfirmedPayload {
   };
 }
 
-// TODO(port:S-STRUCT) PayloadInput stays a TypeScript type: it uses the imported type ConfirmedCheckpoint.
+// PayloadInput stays a TypeScript type: it uses the imported type ConfirmedCheckpoint.
 export interface PayloadInput {
   checkpoint: ConfirmedCheckpoint;
   submission: { id: string; workerRunId: string; seq: number };

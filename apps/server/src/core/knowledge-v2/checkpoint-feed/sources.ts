@@ -11,7 +11,8 @@ import { isAdvisoryFinding, normalizeAdvisoryPath } from "@server/core/validatio
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
 import { sha256Hex, type ConfirmedCheckpoint } from "./confirmed-good.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 
 /** The raw note handed to the extraction (§6.8 `ConfirmedCheckpointInput.note`). */
 export const NOTE_CHAR_LIMIT = 12_000;
@@ -34,7 +35,7 @@ export const SourceDigests = Schema.Struct({
 })
 export type SourceDigests = typeof SourceDigests.Type
 
-// TODO(port:S-STRUCT) CheckpointSources stays a TypeScript type: it uses the imported type QaScanFinding.
+// CheckpointSources stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface CheckpointSources {
   noteText: string;
   patchText: string;
@@ -44,7 +45,7 @@ export interface CheckpointSources {
   digests: SourceDigests;
 }
 
-// TODO(port:S-ALIAS) SourceAssembly stays a TypeScript type: it uses CheckpointSources, which stays a TypeScript type.
+// SourceAssembly stays a TypeScript type: it uses CheckpointSources, which stays a TypeScript type.
 export type SourceAssembly =
   | { status: "ok"; sources: CheckpointSources }
   | { status: "evidence-missing"; missing: string[] }
@@ -91,27 +92,27 @@ function fileSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): FileSou
   ];
 }
 
-// TODO(port:S-ALIAS) ReadFiles stays a TypeScript type: it uses `FileSource["name"]`, which has no exact Schema.
+// ReadFiles stays a TypeScript type: it uses `FileSource["name"]`, which has no exact Schema.
 type ReadFiles = { ok: true; bytes: Record<FileSource["name"], Buffer> } | { ok: false; missing: string[] };
 
-// TODO(port:A-FN): readFiles: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function readFiles(sources: FileSource[]): Promise<ReadFiles> {
+const readFiles = (sources: FileSource[]): Effect.Effect<ReadFiles> => Effect.gen(function* () {
   const missing: string[] = [];
   const bytes: Partial<Record<FileSource["name"], Buffer>> = {};
-  // TODO(port:A-CALLBACK): map callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  await Promise.all(sources.map(async (source) => {
-    if (!source.path) {
+  yield* Effect.forEach(sources, (source) => {
+    const path = source.path;
+    if (!path) {
       missing.push(source.name);
-      return;
+      return Effect.void;
     }
-    try {
-      bytes[source.name] = await readFile(source.path);
-    } catch {
-      missing.push(source.name);
-    }
-  }));
+    return fromPromise(() => readFile(path)).pipe(
+      Effect.match({
+        onFailure: () => { missing.push(source.name); },
+        onSuccess: (read) => { bytes[source.name] = read; },
+      }),
+    );
+  }, { concurrency: "unbounded", discard: true });
   return missing.length > 0 ? { ok: false, missing: missing.sort() } : { ok: true, bytes: bytes as Record<FileSource["name"], Buffer> };
-}
+});
 
 function digestsOf(bytes: Record<FileSource["name"], Buffer>, metadata: Record<string, unknown>): SourceDigests {
   return {
@@ -149,50 +150,59 @@ export function runnerSummaryAdvisories(summary: unknown): QaScanFinding[] | nul
   return advisories;
 }
 
-// TODO(port:A-FN): assembleSources: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Reads and digests every source of a confirmed checkpoint. A missing or
  * unreadable file is `evidence-missing`; a runner summary that is not JSON or
  * whose QA findings are malformed is `evidence-invalid`.
  */
-export async function assembleSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): Promise<SourceAssembly> {
-  const read = await readFiles(fileSources(checkpoint, repoRoot));
-  if (!read.ok) return { status: "evidence-missing", missing: read.missing };
-  let summary: unknown;
-  try {
-    summary = JSON.parse(read.bytes.runner_summary.toString("utf8"));
-  } catch {
-    return { status: "evidence-invalid", reason: "runner summary is not valid JSON" };
-  }
-  const advisories = runnerSummaryAdvisories(summary);
-  if (advisories === null) return { status: "evidence-invalid", reason: "runner summary QA findings are malformed" };
-  const adjudication = checkpoint.metadata.llm_review_adjudication;
-  return {
-    status: "ok",
-    sources: {
-      noteText: read.bytes.note.toString("utf8"),
-      patchText: read.bytes.patch.toString("utf8"),
-      advisories,
-      adjudication: isRecord(adjudication) ? adjudication : null,
-      digests: digestsOf(read.bytes, checkpoint.metadata),
-    },
-  };
+export function assembleSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): Promise<SourceAssembly> {
+  return runPromise(assembleSourcesEffect(checkpoint, repoRoot));
 }
 
-// TODO(port:A-FN): currentDigests: convertible: no await or throw in try, no runner in reach, no returned Promise
+export const assembleSourcesEffect = (checkpoint: ConfirmedCheckpoint, repoRoot: string): Effect.Effect<SourceAssembly> =>
+  Effect.gen(function* () {
+    const read = yield* readFiles(fileSources(checkpoint, repoRoot));
+    if (!read.ok) return { status: "evidence-missing", missing: read.missing };
+    const bytes = read.bytes;
+    const parsed = yield* fromSync((): unknown => JSON.parse(bytes.runner_summary.toString("utf8"))).pipe(
+      Effect.map((summary) => ({ ok: true as const, summary })),
+      Effect.orElseSucceed(() => ({ ok: false as const })),
+    );
+    if (!parsed.ok) return { status: "evidence-invalid", reason: "runner summary is not valid JSON" };
+    const advisories = runnerSummaryAdvisories(parsed.summary);
+    if (advisories === null) return { status: "evidence-invalid", reason: "runner summary QA findings are malformed" };
+    const adjudication = checkpoint.metadata.llm_review_adjudication;
+    return {
+      status: "ok",
+      sources: {
+        noteText: bytes.note.toString("utf8"),
+        patchText: bytes.patch.toString("utf8"),
+        advisories,
+        adjudication: isRecord(adjudication) ? adjudication : null,
+        digests: digestsOf(bytes, checkpoint.metadata),
+      },
+    };
+  });
+
 /**
  * Digests the same sources again: the files from disk and the note and
  * adjudication from the checkpoint's current metadata. Null when a file can
  * no longer be read.
  */
-export async function currentDigests(
+export function currentDigests(
   checkpoint: ConfirmedCheckpoint,
   currentMetadata: Record<string, unknown>,
   repoRoot: string,
 ): Promise<SourceDigests | null> {
-  const read = await readFiles(fileSources(checkpoint, repoRoot));
-  return read.ok ? digestsOf(read.bytes, currentMetadata) : null;
+  return runPromise(currentDigestsEffect(checkpoint, currentMetadata, repoRoot));
 }
+
+export const currentDigestsEffect = (
+  checkpoint: ConfirmedCheckpoint,
+  currentMetadata: Record<string, unknown>,
+  repoRoot: string,
+): Effect.Effect<SourceDigests | null> =>
+  readFiles(fileSources(checkpoint, repoRoot)).pipe(Effect.map((read) => read.ok ? digestsOf(read.bytes, currentMetadata) : null));
 
 /** Names of the digests that differ; empty when every source is unchanged. */
 export function changedSources(before: SourceDigests, after: SourceDigests): string[] {

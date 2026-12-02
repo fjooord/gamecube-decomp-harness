@@ -10,7 +10,7 @@ import { Schema } from "effect"
 const LibrarianReason = Schema.Literals(["content_changed", "path_gone"])
 type LibrarianReason = typeof LibrarianReason.Type
 
-// TODO(port:S-STRUCT) ReanchorSummary stays a TypeScript type: it uses a record key `LibrarianReason`.
+// ReanchorSummary stays a TypeScript type: it uses a record key `LibrarianReason`.
 export interface ReanchorSummary {
   scanned: number;
   reanchored: number;
@@ -26,11 +26,11 @@ export interface ReanchorSummary {
   };
 }
 
-// TODO(port:S-STRUCT) ReanchorCodeDriftOptions stays a TypeScript type: it uses the imported type CodeFileCache.
+// ReanchorCodeDriftOptions stays a TypeScript type: it uses the imported type CodeFileCache.
 export interface ReanchorCodeDriftOptions {
   checkoutRoot: string;
   headRevision: string;
-  limit?: number;
+  limit?: number | undefined;
   dryRun?: boolean;
   codeFileCache?: CodeFileCache;
 }
@@ -116,9 +116,9 @@ function targetUnitPaths(store: KnowledgeStoreHandle, targetId: string): TargetU
   `).all(targetId);
 }
 
-// TODO(port:S-ALIAS) ReadableCodeFile stays a TypeScript type: it uses the generic type `Extract<ReturnType<CodeFileCache["read"]>, { ok: true }>`.
+// ReadableCodeFile stays a TypeScript type: it uses the generic type `Extract<ReturnType<CodeFileCache["read"]>, { ok: true }>`.
 type ReadableCodeFile = Extract<ReturnType<CodeFileCache["read"]>, { ok: true }>;
-// TODO(port:S-ALIAS) LineIndex stays a TypeScript type: it uses the generic type `Map<string, number[]>`.
+// LineIndex stays a TypeScript type: it uses the generic type `Map<string, number[]>`.
 type LineIndex = Map<string, number[]>;
 
 const lineIndexes = new WeakMap<ReadableCodeFile, [LineIndex | undefined, LineIndex | undefined]>();
