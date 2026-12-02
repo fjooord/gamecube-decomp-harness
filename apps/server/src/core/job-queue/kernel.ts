@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
+import { Data, Effect, Result } from "effect";
+import { fromSync, runSync, type Rejected } from "@server/core/shared/run";
+import { invariant } from "@server/core/shared/invariant";
 import type { RegisteredGameEventType } from "@server/core/harness-state/event-registry.js";
 import {
   appendGameEvent,
@@ -23,7 +26,22 @@ import type {
   TaskHandle,
 } from "./types.js";
 
-// TODO(port:S-STRUCT) JobRow stays a TypeScript type: it uses the imported type JobKind.
+/** A job write fenced by a ClaimToken found the lease gone, expired or taken by another claim. */
+export class StaleClaimTokenError extends Data.TaggedError("StaleClaimTokenError")<{ readonly message: string; readonly jobId: string }> {}
+/** A job is missing, or is not in a status the requested transition starts from. */
+export class JobStateError extends Data.TaggedError("JobStateError")<{ readonly message: string }> {}
+export type JobQueueKernelError = StaleClaimTokenError | JobStateError;
+
+/**
+ * Runs `body` in a BEGIN IMMEDIATE transaction. The body returns its typed
+ * failure as a Result before it writes anything, so the transaction commits
+ * no change; a throw (SQLite, an invariant, a caller hook) rolls it back.
+ */
+const transact = <A, E>(store: StateStore, body: () => Result.Result<A, E>): Effect.Effect<A, E | Rejected> =>
+  fromSync(() => immediateTransaction(store.db, body)).pipe(Effect.flatMap(Effect.fromResult));
+
+const stateError = (message: string) => Result.fail(new JobStateError({ message }));
+
 interface JobRow {
   job_id: string;
   kind: JobKind;
@@ -162,9 +180,10 @@ function transition(
     extra?: JsonObject;
   },
 ): JobRecord {
+  // Every caller passes a row it read in this same IMMEDIATE transaction, so
+  // no other writer can have moved its revision.
   const fresh = getJob(store, current.jobId);
-  if (!fresh || fresh.revision !== current.revision)
-    throw new Error(`Job CAS failed for ${current.jobId}`);
+  invariant(fresh && fresh.revision === current.revision, `Job CAS failed for ${current.jobId}`);
   const ev = append(store, fresh, input.eventType, input.at, input.actor, {
     from_status: fresh.status,
     to_status: input.to,
@@ -198,7 +217,7 @@ function transition(
       fresh.jobId,
       fresh.revision,
     );
-  if (res.changes !== 1) throw new Error(`Job CAS failed for ${fresh.jobId}`);
+  invariant(res.changes === 1, `Job CAS failed for ${fresh.jobId}`);
   return getJob(store, fresh.jobId)!;
 }
 
@@ -215,12 +234,11 @@ export function isCurrentClaimToken(
     && job.leaseExpiresAt > at;
 }
 
-function owned(store: StateStore, token: ClaimToken, at: string): JobRecord {
+function owned(store: StateStore, token: ClaimToken, at: string): Result.Result<JobRecord, StaleClaimTokenError> {
   const job = getJob(store, token.jobId);
-  if (!isCurrentClaimToken(job, token, at)) {
-    throw new Error(`stale claim token for ${token.jobId}`);
-  }
-  return job;
+  return isCurrentClaimToken(job, token, at)
+    ? Result.succeed(job)
+    : Result.fail(new StaleClaimTokenError({ message: `stale claim token for ${token.jobId}`, jobId: token.jobId }));
 }
 
 /** Verifies that a claim token still owns an unexpired job lease. */
@@ -229,7 +247,7 @@ export function verifyClaimToken(
   token: ClaimToken,
   at: string = now(),
 ): JobRecord {
-  return owned(store, token, at);
+  return runSync(Effect.fromResult(owned(store, token, at)));
 }
 
 /** Enqueues a job idempotently by kind and deduplication key. */
@@ -336,7 +354,7 @@ export function reprioritizeJob(
           WHERE job_id=? AND revision=?`,
       )
       .run(input.priority, at, j.jobId, j.revision);
-    if (r.changes !== 1) throw new Error(`Job CAS failed for ${j.jobId}`);
+    invariant(r.changes === 1, `Job CAS failed for ${j.jobId}`);
     /* Priority is dispatch metadata, not a status transition, so no game_event is appended. */
     return getJob(store, j.jobId)!;
   });
@@ -353,11 +371,18 @@ export function requeueJob(
     at?: string;
   },
 ): JobRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(requeueJobEffect(store, input));
+}
+
+export const requeueJobEffect = (
+  store: StateStore,
+  input: Parameters<typeof requeueJob>[1],
+): Effect.Effect<JobRecord, JobStateError | Rejected> =>
+  transact(store, () => {
     const j = getJobByDedupeKey(store, input.kind, input.dedupeKey);
-    if (!j) throw new Error("Job not found");
+    if (!j) return stateError("Job not found");
     if (!["succeeded", "failed", "cancelled"].includes(j.status))
-      throw new Error("Only terminal jobs can be requeued");
+      return stateError("Only terminal jobs can be requeued");
     const at = input.at ?? now();
     const ev = append(store, j, "job.enqueued", at, actor(input.actor), {
       kind: j.kind,
@@ -374,10 +399,9 @@ export function requeueJob(
           WHERE job_id=? AND revision=?`,
       )
       .run(input.payload === undefined ? null : JSON.stringify(input.payload), ev.eventId, at, j.jobId, j.revision);
-    if (r.changes !== 1) throw new Error("Job CAS failed");
-    return getJob(store, j.jobId)!;
+    invariant(r.changes === 1, "Job CAS failed");
+    return Result.succeed(getJob(store, j.jobId)!);
   });
-}
 
 /** Claims the next eligible job while enforcing queue concurrency limits. */
 export function claimNextJob(
@@ -503,7 +527,7 @@ export function claimJobByDedupeKey(
           WHERE job_id=? AND revision=?`,
       )
       .run(j.jobId, j.revision);
-    if (bumped.changes !== 1) throw new Error(`Job CAS failed for ${j.jobId}`);
+    invariant(bumped.changes === 1, `Job CAS failed for ${j.jobId}`);
     j = getJob(store, j.jobId)!;
     const claimed = transition(store, j, {
       to: "claimed",
@@ -526,32 +550,49 @@ export function markJobRunning(
   token: ClaimToken,
   input: { taskHandle?: TaskHandle; at?: string; actor?: JobActor } = {},
 ): JobRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(markJobRunningEffect(store, token, input));
+}
+
+export const markJobRunningEffect = (
+  store: StateStore,
+  token: ClaimToken,
+  input: { taskHandle?: TaskHandle; at?: string; actor?: JobActor } = {},
+): Effect.Effect<JobRecord, JobQueueKernelError | Rejected> =>
+  transact<JobRecord, JobQueueKernelError>(store, () => {
     const at = input.at ?? now(),
-      j = owned(store, token, at);
-    if (j.status !== "claimed") throw new Error("Job is not claimed");
-    return transition(store, j, {
+      owner = owned(store, token, at);
+    if (Result.isFailure(owner)) return owner;
+    const j = owner.success;
+    if (j.status !== "claimed") return stateError("Job is not claimed");
+    return Result.succeed(transition(store, j, {
       to: "running",
       eventType: "job.started",
       at,
       actor: actor(input.actor),
       leaseId: j.leaseId,
       leaseExpiresAt: j.leaseExpiresAt,
-      payload: input.taskHandle
-        ? { ...j.payload, task_handle: input.taskHandle }
-        : undefined,
-    });
+      ...(input.taskHandle ? { payload: { ...j.payload, task_handle: input.taskHandle } } : {}),
+    }));
   });
-}
 /** Renews an active claim without appending a lifecycle event. */
 export function heartbeatJob(
   store: StateStore,
   token: ClaimToken,
   input: { leaseMs?: number; at?: string } = {},
 ): JobRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(heartbeatJobEffect(store, token, input));
+}
+
+export const heartbeatJobEffect = (
+  store: StateStore,
+  token: ClaimToken,
+  input: { leaseMs?: number; at?: string } = {},
+): Effect.Effect<JobRecord, StaleClaimTokenError | Rejected> =>
+  transact(store, () => {
     const at = input.at ?? now(),
-      j = owned(store, token, at);
+      owner = owned(store, token, at);
+    if (Result.isFailure(owner)) return owner;
+    const j = owner.success;
     const r = store.db
       .query(
         `UPDATE jobs SET revision=revision+1,lease_expires_at=?,updated_at=?
@@ -564,13 +605,11 @@ export function heartbeatJob(
         j.revision,
         token.leaseId,
       );
-    if (r.changes !== 1) throw new Error(`stale claim token for ${j.jobId}`);
-    /* Heartbeats renew ownership but are not status transitions, so no game_event is appended. */ return getJob(
-      store,
-      j.jobId,
-    )!;
+    // owned() just matched this revision and lease id in the same transaction.
+    invariant(r.changes === 1, `stale claim token for ${j.jobId}`);
+    /* Heartbeats renew ownership but are not status transitions, so no game_event is appended. */
+    return Result.succeed(getJob(store, j.jobId)!);
   });
-}
 
 /** Attaches host-side dispatch metadata without appending a lifecycle event. */
 export function attachJobPayload(
@@ -579,20 +618,30 @@ export function attachJobPayload(
   patch: JsonObject,
   input: { at?: string } = {},
 ): JobRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(attachJobPayloadEffect(store, token, patch, input));
+}
+
+export const attachJobPayloadEffect = (
+  store: StateStore,
+  token: ClaimToken,
+  patch: JsonObject,
+  input: { at?: string } = {},
+): Effect.Effect<JobRecord, StaleClaimTokenError | Rejected> =>
+  transact(store, () => {
     const at = input.at ?? now();
-    const j = owned(store, token, at);
+    const owner = owned(store, token, at);
+    if (Result.isFailure(owner)) return owner;
+    const j = owner.success;
     const r = store.db
       .query(
         `UPDATE jobs SET payload_json=?,revision=revision+1,updated_at=?
           WHERE job_id=? AND revision=?`,
       )
       .run(JSON.stringify({ ...j.payload, ...patch }), at, j.jobId, j.revision);
-    if (r.changes !== 1) throw new Error(`Job CAS failed for ${j.jobId}`);
+    invariant(r.changes === 1, `Job CAS failed for ${j.jobId}`);
     /* Payload linkage is dispatch metadata, like heartbeat, so no game_event is appended. */
-    return getJob(store, j.jobId)!;
+    return Result.succeed(getJob(store, j.jobId)!);
   });
-}
 /** Completes an active job and runs its completion callback atomically. */
 export function completeJob(
   store: StateStore,
@@ -608,11 +657,22 @@ export function completeJob(
     ) => void;
   } = {},
 ): JobRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(completeJobEffect(store, token, result, input));
+}
+
+export const completeJobEffect = (
+  store: StateStore,
+  token: ClaimToken,
+  result: JobResult,
+  input: Parameters<typeof completeJob>[3] = {},
+): Effect.Effect<JobRecord, JobQueueKernelError | Rejected> =>
+  transact<JobRecord, JobQueueKernelError>(store, () => {
     const at = input.at ?? now(),
-      j = owned(store, token, at);
+      owner = owned(store, token, at);
+    if (Result.isFailure(owner)) return owner;
+    const j = owner.success;
     if (!["claimed", "running"].includes(j.status))
-      throw new Error("Job is not active");
+      return stateError("Job is not active");
     const done = transition(store, j, {
       to: "succeeded",
       eventType: "job.succeeded",
@@ -626,9 +686,8 @@ export function completeJob(
       extra: { detail: result.detail ?? {} },
     });
     input.onComplete?.(done, result, { store });
-    return done;
+    return Result.succeed(done);
   });
-}
 /** Records an active job failure and schedules its retry. */
 export function failJob(
   store: StateStore,
@@ -641,11 +700,22 @@ export function failJob(
     actor?: JobActor;
   } = {},
 ): JobRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(failJobEffect(store, token, error, input));
+}
+
+export const failJobEffect = (
+  store: StateStore,
+  token: ClaimToken,
+  error: string,
+  input: Parameters<typeof failJob>[3] = {},
+): Effect.Effect<JobRecord, JobQueueKernelError | Rejected> =>
+  transact<JobRecord, JobQueueKernelError>(store, () => {
     const at = input.at ?? now(),
-      j = owned(store, token, at);
+      owner = owned(store, token, at);
+    if (Result.isFailure(owner)) return owner;
+    const j = owner.success;
     if (!["claimed", "running"].includes(j.status))
-      throw new Error("Job is not active");
+      return stateError("Job is not active");
     const failed = transition(store, j, {
       to: "failed",
       eventType: "job.failed",
@@ -655,11 +725,11 @@ export function failJob(
       completedAt: input.terminal ? at : null,
       extra: { error },
     });
-    if (input.terminal) return failed;
+    if (input.terminal) return Result.succeed(failed);
     const ms =
       input.backoffMs ??
       Math.min(300_000, 1_000 * 2 ** Math.min(j.attempts, 8));
-    return transition(store, failed, {
+    return Result.succeed(transition(store, failed, {
       to: "waiting",
       eventType: "job.waiting",
       at,
@@ -667,9 +737,8 @@ export function failJob(
       nextAttemptAt: isoAdd(at, ms),
       error,
       extra: { reason: "retry_backoff" },
-    });
+    }));
   });
-}
 /** Cancels a nonterminal job. */
 export function cancelJob(
   store: StateStore,
@@ -681,25 +750,31 @@ export function cancelJob(
     at?: string;
   },
 ): JobRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(cancelJobEffect(store, input));
+}
+
+export const cancelJobEffect = (
+  store: StateStore,
+  input: Parameters<typeof cancelJob>[1],
+): Effect.Effect<JobRecord, JobStateError | Rejected> =>
+  transact(store, () => {
     const j = getJob(store, input.jobId);
-    if (!j) throw new Error("Job not found");
+    if (!j) return stateError("Job not found");
     if (
       j.status === "cancelled" ||
       (!input.force && ["succeeded", "failed"].includes(j.status))
     )
-      return j;
+      return Result.succeed(j);
     const at = input.at ?? now();
-    return transition(store, j, {
+    return Result.succeed(transition(store, j, {
       to: "cancelled",
       eventType: "job.cancelled",
       at,
       actor: actor(input.actor),
       completedAt: at,
       extra: { reason: input.reason ?? "cancelled" },
-    });
+    }));
   });
-}
 /** Moves jobs with expired leases back to the waiting state. */
 export function reapExpiredJobs(
   store: StateStore,
@@ -726,7 +801,6 @@ export function reapExpiredJobs(
   });
 }
 
-// TODO(port:S-STRUCT) JobQueueSummary stays a TypeScript type: it uses the imported type JobStatus.
 export interface JobQueueSummary {
   counts: Record<JobStatus, number>;
   oldestPendingAt: string | null;

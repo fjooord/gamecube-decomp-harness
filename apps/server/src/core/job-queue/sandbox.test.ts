@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  DAYTONA_SESSION_REUSE_ENV,
   DaytonaSandboxProvider,
   FakeSandboxProvider,
   SANDBOX_CREATE_ATTEMPT_LABEL,
@@ -19,7 +18,6 @@ const roots: string[] = [];
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
-  delete process.env[DAYTONA_SESSION_REUSE_ENV];
 });
 
 const createParams: SandboxCreateParams = {
@@ -67,7 +65,7 @@ describe("FakeSandboxProvider", () => {
       {
         sandboxId: "sandbox-1",
         command: ["git", "status"],
-        opts: { timeoutMs: 5_000, env: undefined },
+        opts: { timeoutMs: 5_000 },
       },
     ]);
     expect(await provider.listByLabels({ job_id: "job-1" })).toEqual([
@@ -178,7 +176,7 @@ describe("DaytonaSandboxProvider", () => {
     function downloadFile(remotePath: string): Promise<Buffer>;
     function downloadFile(remotePath: string, localPath: string): Promise<void>;
     async function downloadFile(remotePath: string, localPath?: string): Promise<Buffer | void> {
-      downloads.push({ remotePath, localPath });
+      downloads.push({ remotePath, ...(localPath === undefined ? {} : { localPath }) });
       const content = remoteFiles.get(remotePath) ?? Buffer.alloc(0);
       if (localPath) {
         writeFileSync(localPath, content);
@@ -342,10 +340,10 @@ describe("DaytonaSandboxProvider", () => {
       readApiKey: () => "test-key",
       clientFactory: () => ({ create: async () => sdkSandbox, get: async () => sdkSandbox, list: () => [] }),
       transientRetryDelaysMs: [0, 0],
+      // A session per command, so the delete path is exercised too.
+      sessionReuse: false,
     });
     const sandbox = await provider.create(createParams);
-    // A session per command, so the delete path is exercised too.
-    process.env[DAYTONA_SESSION_REUSE_ENV] = "0";
 
     expect(await sandbox.exec(["true"], { timeoutMs: 1_000 })).toEqual({ exitCode: 0, stdout: "ok", stderr: "" });
     expect(await sandbox.readFile("/workspace/read.txt")).toBe("remote");

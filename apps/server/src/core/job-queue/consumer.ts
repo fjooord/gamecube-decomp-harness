@@ -1,4 +1,6 @@
+import { Console, Data, Effect, Option } from "effect";
 import { isStateStoreClosedError, type StateStore } from "@server/core/orchestrator-state";
+import { fromPromise, fromSync, runPromise, tryCatch } from "@server/core/shared/run";
 import type {
   ClaimToken,
   JobActor,
@@ -37,6 +39,9 @@ export interface JobConsumerHandle {
   cancelAll(): Promise<void>;
 }
 
+/** A dispatched task exited nonzero or timed out. The message carries the tail of its output. */
+export class TaskFailedError extends Data.TaggedError("TaskFailedError")<{ readonly message: string; readonly outcome: TaskOutcome }> {}
+
 function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -44,6 +49,10 @@ function errorMessage(cause: unknown): string {
 function warnStaleWrite(job: JobRecord, operation: string, cause: unknown): void {
   console.warn(`Job consumer dropped ${job.jobId} after ${operation} failed: ${errorMessage(cause)}`);
 }
+
+/** Waits until every promise settles, as Promise.allSettled does; a rejection is dropped. */
+const awaitAll = (work: Iterable<Promise<unknown>>): Effect.Effect<void> =>
+  fromPromise(() => Promise.allSettled([...work])).pipe(Effect.ignore);
 
 const TASK_FAILURE_OUTPUT_LIMIT = 1_500;
 
@@ -111,24 +120,22 @@ export function startJobConsumer(
     settlementWork.add(work);
   };
 
-  // TODO(port:A-CALLBACK): drainSettlementWork: convertible: no await or throw in try, no runner in reach, no returned Promise
-  const drainSettlementWork = async (): Promise<void> => {
-    if (settlementWork.size === 0) return;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      Promise.allSettled([...settlementWork]),
-      new Promise<void>((resolve) => { timeout = setTimeout(resolve, settlementDrainTimeoutMs); }),
-    ]);
-    if (timeout) clearTimeout(timeout);
-  };
+  const drainSettlementWork = Effect.suspend(() => settlementWork.size === 0
+    ? Effect.void
+    : Effect.raceFirst(
+        awaitAll(settlementWork),
+        Effect.sleep(settlementDrainTimeoutMs),
+      ).pipe(Effect.asVoid));
 
   const fail = (job: JobRecord, token: ClaimToken, cause: unknown): void => {
     notifyFatal(cause, "job-handler", job);
     const error = errorMessage(cause);
+    const backoffMs = descriptor.backoff?.(job.attempts);
+    const terminal = descriptor.terminalOnFailure?.(job, cause);
     try {
       kernel.failJob(store, token, error, {
-        backoffMs: descriptor.backoff?.(job.attempts),
-        terminal: descriptor.terminalOnFailure?.(job, cause),
+        ...(backoffMs === undefined ? {} : { backoffMs }),
+        ...(terminal === undefined ? {} : { terminal }),
         at: at(),
         actor,
       });
@@ -144,7 +151,7 @@ export function startJobConsumer(
       kernel.completeJob(store, token, result, {
         at: at(),
         actor,
-        onComplete: descriptor.onComplete,
+        ...(descriptor.onComplete ? { onComplete: descriptor.onComplete } : {}),
       });
       settled(job, { status: "succeeded", ...(outcome ? { outcome } : {}) });
     } catch (cause) {
@@ -156,125 +163,116 @@ export function startJobConsumer(
     }
   };
 
-  // TODO(port:A-CALLBACK): executeInline: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const executeInline = async (job: JobRecord, token: ClaimToken): Promise<void> => {
-    if (descriptor.execution.mode !== "inline") return;
-    const heartbeat = setInterval(() => {
-      try {
-        kernel.heartbeatJob(store, token, { leaseMs: descriptor.leaseMs, at: at() });
-      } catch (cause) {
-        notifyFatal(cause, "inline-heartbeat", job);
-        // A stale token means another consumer stole the expired lease; let that path proceed.
-      }
-    }, intervalMs);
+  /** Runs one kernel write. A failed write (a stale token, a closed store) is reported and returns false. */
+  const write = (job: JobRecord, operation: string, run: () => void, warn = true): boolean => {
     try {
-      const result = await descriptor.execution.handler(job, { store, token });
-      complete(job, token, result);
+      run();
+      return true;
     } catch (cause) {
-      fail(job, token, cause);
-    } finally {
-      clearInterval(heartbeat);
+      notifyFatal(cause, operation, job);
+      if (warn) warnStaleWrite(job, operation, cause);
+      return false;
     }
   };
 
-  // TODO(port:A-CALLBACK): executeDispatched: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const executeDispatched = async (job: JobRecord, token: ClaimToken): Promise<void> => {
-    if (descriptor.execution.mode !== "dispatched") return;
+  const startHeartbeat = (job: JobRecord, token: ClaimToken, operation: string, everyMs: number) =>
+    setInterval(() => {
+      // A stale token means another consumer stole the expired lease; let that path proceed.
+      write(job, operation, () => kernel.heartbeatJob(store, token, { leaseMs: descriptor.leaseMs, at: at() }), false);
+    }, everyMs);
+
+  const executeInline = (job: JobRecord, token: ClaimToken): Effect.Effect<void> => {
     const execution = descriptor.execution;
-    let handle: TaskHandle;
+    if (execution.mode !== "inline") return Effect.void;
+    return Effect.acquireUseRelease(
+      Effect.sync(() => startHeartbeat(job, token, "inline-heartbeat", intervalMs)),
+      () => tryCatch(
+        fromPromise(() => execution.handler(job, { store, token })).pipe(
+          Effect.map((result) => complete(job, token, result)),
+        ),
+        (cause) => Effect.sync(() => fail(job, token, cause)),
+      ),
+      (heartbeat) => Effect.sync(() => clearInterval(heartbeat)),
+    );
+  };
+
+  const executeDispatched = (job: JobRecord, token: ClaimToken): Effect.Effect<void> => {
+    const execution = descriptor.execution;
+    if (execution.mode !== "dispatched") return Effect.void;
     // buildTask can queue for a while (sandbox create admission waits out a
     // provider quota): keep the claim's lease alive meanwhile, at a third of
     // the lease so a short build never writes a heartbeat.
-    const buildHeartbeat = setInterval(() => {
-      try {
-        kernel.heartbeatJob(store, token, { leaseMs: descriptor.leaseMs, at: at() });
-      } catch (cause) {
-        notifyFatal(cause, "build-heartbeat", job);
-      }
-    }, Math.max(intervalMs, Math.floor((descriptor.leaseMs ?? 60_000) / 3)));
-    try {
-      const task = await execution.buildTask(job, { store, token });
-      handle = await execution.executor.submit(task);
-      dispatchedHandles.set(job.jobId, { handle, cancel: execution.executor.cancel.bind(execution.executor) });
-    } catch (cause) {
-      fail(job, token, cause);
-      return;
-    } finally {
-      clearInterval(buildHeartbeat);
-    }
+    const submitTask = Effect.acquireUseRelease(
+      Effect.sync(() => startHeartbeat(job, token, "build-heartbeat", Math.max(intervalMs, Math.floor(descriptor.leaseMs / 3)))),
+      () => tryCatch(
+        Effect.gen(function* () {
+          const task = yield* fromPromise(() => execution.buildTask(job, { store, token }));
+          const handle = yield* fromPromise(() => execution.executor.submit(task));
+          dispatchedHandles.set(job.jobId, { handle, cancel: execution.executor.cancel.bind(execution.executor) });
+          return Option.some(handle);
+        }),
+        (cause) => Effect.sync(() => { fail(job, token, cause); return Option.none<TaskHandle>(); }),
+      ),
+      (heartbeat) => Effect.sync(() => clearInterval(heartbeat)),
+    );
 
-    try {
-      kernel.markJobRunning(store, token, { taskHandle: handle, at: at(), actor });
-    } catch (cause) {
-      notifyFatal(cause, "mark-running", job);
-      warnStaleWrite(job, "mark-running", cause);
-      dispatchedHandles.delete(job.jobId);
-      return;
-    }
-
-    try {
+    const awaitOutcome = (handle: TaskHandle) => Effect.gen(function* () {
       while (true) {
-        const status = await execution.executor.poll(handle);
+        const status = yield* fromPromise(() => execution.executor.poll(handle));
         if (status.state === "exited") break;
-        descriptor.onPoll?.(job, { store });
-        try {
-          kernel.heartbeatJob(store, token, { leaseMs: descriptor.leaseMs, at: at() });
-        } catch (cause) {
-          notifyFatal(cause, "heartbeat", job);
-          warnStaleWrite(job, "heartbeat", cause);
-          return;
-        }
-        await new Promise<void>((resolve) => setTimeout(resolve, intervalMs));
+        yield* fromSync(() => descriptor.onPoll?.(job, { store }));
+        if (!write(job, "heartbeat", () => kernel.heartbeatJob(store, token, { leaseMs: descriptor.leaseMs, at: at() }))) return;
+        yield* Effect.sleep(intervalMs);
       }
-      const outcome = await execution.executor.collect(handle);
+      const outcome = yield* fromPromise(() => execution.executor.collect(handle));
       if (outcome.exitCode === 0 && !outcome.timedOut) {
         complete(job, token, { resultRef: null }, outcome);
-      } else {
-        if (descriptor.onTaskFailure) {
-          try {
-            await descriptor.onTaskFailure(job, outcome);
-          } catch (cause) {
-            notifyFatal(cause, "task-failure-hook", job);
-            console.warn(`Job consumer ${descriptor.kind} task failure hook failed: ${errorMessage(cause)}`);
-          }
-        }
-        const output = taskFailureOutput(outcome);
-        fail(
-          job,
-          token,
-          new Error(
-            `Task failed: exitCode=${String(outcome.exitCode)} signal=${String(outcome.signal)} timedOut=${String(outcome.timedOut)}`
-              + (output ? `\n${output}` : ""),
-          ),
-        );
+        return;
       }
-    } catch (cause) {
-      fail(job, token, cause);
-    } finally {
-      dispatchedHandles.delete(job.jobId);
-    }
+      const onTaskFailure = descriptor.onTaskFailure;
+      if (onTaskFailure) {
+        yield* tryCatch(fromPromise(() => onTaskFailure(job, outcome)), (cause) => {
+          notifyFatal(cause, "task-failure-hook", job);
+          return Console.warn(`Job consumer ${descriptor.kind} task failure hook failed: ${errorMessage(cause)}`);
+        });
+      }
+      const output = taskFailureOutput(outcome);
+      fail(job, token, new TaskFailedError({
+        message: `Task failed: exitCode=${String(outcome.exitCode)} signal=${String(outcome.signal)} timedOut=${String(outcome.timedOut)}`
+          + (output ? `\n${output}` : ""),
+        outcome,
+      }));
+    });
+
+    return Effect.gen(function* () {
+      const submitted = yield* submitTask;
+      if (Option.isNone(submitted)) return;
+      const handle = submitted.value;
+      if (!write(job, "mark-running", () => kernel.markJobRunning(store, token, { taskHandle: handle, at: at(), actor }))) {
+        dispatchedHandles.delete(job.jobId);
+        return;
+      }
+      yield* tryCatch(awaitOutcome(handle), (cause) => Effect.sync(() => fail(job, token, cause))).pipe(
+        Effect.ensuring(Effect.sync(() => dispatchedHandles.delete(job.jobId))),
+      );
+    });
   };
 
   // Observing a claim must never cost the job. A hook that throws or hangs
   // rejects into the same warn-and-continue path a settlement hook does.
-  // TODO(port:A-CALLBACK): announceClaim: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const announceClaim = async (job: JobRecord): Promise<void> => {
-    if (!options.onJobClaimed) return;
-    try {
-      await options.onJobClaimed(job);
-    } catch (cause) {
+  const announceClaim = (job: JobRecord): Effect.Effect<void> => {
+    const onJobClaimed = options.onJobClaimed;
+    if (!onJobClaimed) return Effect.void;
+    return tryCatch(fromPromise(() => onJobClaimed(job)), (cause) => {
       notifyFatal(cause, "claim-hook", job);
-      console.warn(`Job consumer ${descriptor.kind} claim hook failed: ${errorMessage(cause)}`);
-    }
+      return Console.warn(`Job consumer ${descriptor.kind} claim hook failed: ${errorMessage(cause)}`);
+    }).pipe(Effect.asVoid);
   };
 
-  // TODO(port:A-CALLBACK): execute: it returns `descriptor.execution.mode === "inline" ? exec...`, which may be a Promise
-  const execute = async (job: JobRecord, token: ClaimToken): Promise<void> => {
-    await announceClaim(job);
-    return descriptor.execution.mode === "inline"
-      ? executeInline(job, token)
-      : executeDispatched(job, token);
-  };
+  const execute = (job: JobRecord, token: ClaimToken): Effect.Effect<void> =>
+    announceClaim(job).pipe(
+      Effect.andThen(descriptor.execution.mode === "inline" ? executeInline(job, token) : executeDispatched(job, token)),
+    );
 
   const tick = (): void => {
     if (stopped || activeTick) return;
@@ -292,7 +290,8 @@ export function startJobConsumer(
           });
           if (!claimed) break;
           activeJobs.add(claimed.job.jobId);
-          const execution = execute(claimed.job, claimed.token);
+          // The claim tick is a timer callback, outside any Effect: each job runs on its own.
+          const execution = runPromise(execute(claimed.job, claimed.token));
           executionWork.add(execution);
           void execution.finally(() => {
             activeJobs.delete(claimed.job.jobId);
@@ -311,24 +310,21 @@ export function startJobConsumer(
   };
 
   tick();
-  // TODO(port:A-CALLBACK): stop: it uses `drainSettlementWork` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-  const stop = async (): Promise<void> => {
+  const stop = (): Promise<void> => runPromise(Effect.gen(function* () {
     stopped = true;
     if (timer) clearTimeout(timer);
-    if (activeTick) await activeTick;
-    await Promise.allSettled([...executionWork]);
-    await drainSettlementWork();
-  };
-  // TODO(port:A-CALLBACK): cancelAll: it uses `drainSettlementWork` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+    const tickInFlight = activeTick;
+    if (tickInFlight) yield* awaitAll([tickInFlight]);
+    yield* awaitAll(executionWork);
+    yield* drainSettlementWork;
+  }));
   return {
     stop,
     inFlight: () => activeJobs.size,
-    cancelAll: async () => {
-      await Promise.allSettled(
-        [...dispatchedHandles.values()].map(({ handle, cancel }) => cancel(handle)),
-      );
-      await Promise.allSettled([...executionWork]);
-      await drainSettlementWork();
-    },
+    cancelAll: () => runPromise(Effect.gen(function* () {
+      yield* awaitAll([...dispatchedHandles.values()].map(({ handle, cancel }) => cancel(handle)));
+      yield* awaitAll(executionWork);
+      yield* drainSettlementWork;
+    })),
   };
 }

@@ -1,22 +1,32 @@
+import { Data, Effect } from "effect";
+import { runSync } from "@server/core/shared/run";
 import type { JobKind, JobKindDescriptor } from "./types.js";
 
 export type { JobKindDescriptor } from "./types.js";
 
+/** A job kind was registered twice, or looked up before it was registered. */
+export class JobKindRegistryError extends Data.TaggedError("JobKindRegistryError")<{ readonly message: string }> {}
+
 const registry = new Map<JobKind, JobKindDescriptor>();
 
+export const registerJobKindEffect = (descriptor: JobKindDescriptor): Effect.Effect<void, JobKindRegistryError> =>
+  registry.has(descriptor.kind)
+    ? Effect.fail(new JobKindRegistryError({ message: `Job kind already registered: ${descriptor.kind}` }))
+    : Effect.sync(() => { registry.set(descriptor.kind, descriptor); });
+
 export function registerJobKind(descriptor: JobKindDescriptor): void {
-  if (registry.has(descriptor.kind)) {
-    throw new Error(`Job kind already registered: ${descriptor.kind}`);
-  }
-  registry.set(descriptor.kind, descriptor);
+  runSync(registerJobKindEffect(descriptor));
 }
 
-export function getJobKindDescriptor(kind: JobKind): JobKindDescriptor {
+export const getJobKindDescriptorEffect = (kind: JobKind): Effect.Effect<JobKindDescriptor, JobKindRegistryError> => {
   const descriptor = registry.get(kind);
-  if (!descriptor) {
-    throw new Error(`Job kind is not registered: ${kind}`);
-  }
-  return descriptor;
+  return descriptor
+    ? Effect.succeed(descriptor)
+    : Effect.fail(new JobKindRegistryError({ message: `Job kind is not registered: ${kind}` }));
+};
+
+export function getJobKindDescriptor(kind: JobKind): JobKindDescriptor {
+  return runSync(getJobKindDescriptorEffect(kind));
 }
 
 export function listJobKindDescriptors(): JobKindDescriptor[] {

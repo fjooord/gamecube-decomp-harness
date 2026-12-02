@@ -20,7 +20,6 @@ export type JobExecutionClass = typeof JobExecutionClass.Type
 export const JobActor = Schema.Literals(["operator", "runner"])
 export type JobActor = typeof JobActor.Type
 
-// TODO(port:S-STRUCT) JobRecord stays a TypeScript type: it uses JobKind, which stays a TypeScript type.
 export interface JobRecord {
   jobId: string; kind: JobKind; dedupeKey: string; gameId: string; runId: string | null;
   status: JobStatus; revision: number; priority: number; concurrencyKey: string | null;
@@ -30,14 +29,11 @@ export interface JobRecord {
   createdAt: string; updatedAt: string; completedAt: string | null;
 }
 
-// TODO(port:S-STRUCT) ClaimToken stays a TypeScript type: it uses JobKind, which stays a TypeScript type.
 /** Minted only by kernel claim; verified against the row's lease_id inside every write transaction. */
 export interface ClaimToken { readonly jobId: string; readonly kind: JobKind; readonly leaseId: string; }
 
-// TODO(port:S-STRUCT) JobResult stays a TypeScript type: it uses the imported type JsonObject.
 export interface JobResult { resultRef?: string | null; detail?: JsonObject; }
 
-// TODO(port:S-STRUCT) TaskHandle stays a TypeScript type: it uses the imported type JsonObject.
 /** Durable, JSON-serializable executor handle (persisted on the job row payload as task_handle). */
 export interface TaskHandle extends JsonObject { executorId: string; handleId: string; }
 export const TaskStatus = Schema.Struct({
@@ -54,7 +50,6 @@ export const TaskOutcome = Schema.Struct({
   endedAt: Schema.mutableKey(Schema.String)
 })
 export type TaskOutcome = typeof TaskOutcome.Type
-// TODO(port:S-STRUCT) TaskSpec stays a TypeScript type: it uses JobKind, which stays a TypeScript type.
 export interface TaskSpec {
   jobId: string; kind: JobKind; executionClass: JobExecutionClass;
   command: string[]; env: Record<string, string>; cwd: string; timeoutMs: number | null;
@@ -67,11 +62,8 @@ export interface WorkerExecutor {
   cancel(handle: TaskHandle): Promise<void>;
 }
 
-// TODO(port:S-STRUCT) JobHandlerContext stays a TypeScript type: it uses the imported type StateStore.
 export interface JobHandlerContext { store: StateStore; token: ClaimToken; }
-// TODO(port:S-STRUCT) JobCompletionContext stays a TypeScript type: it uses the imported type StateStore.
 export interface JobCompletionContext { store: StateStore; }
-// TODO(port:S-STRUCT) JobPollContext stays a TypeScript type: it uses the imported type StateStore.
 export interface JobPollContext { store: StateStore; }
 
 export type JobKindExecution =

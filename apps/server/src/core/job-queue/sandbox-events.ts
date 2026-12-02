@@ -60,7 +60,7 @@ function appendSandboxEvent(
     traceId: input.traceId,
     ...eventSpan(input.parentSpanId),
     actor: input.actor ?? "runner",
-    occurredAt: input.occurredAt,
+    ...(input.occurredAt === undefined ? {} : { occurredAt: input.occurredAt }),
     payload,
   });
 }
