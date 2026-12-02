@@ -1,4 +1,4 @@
-import { executeBuildTask, remoteBuildsEnabled } from "@server/core/validation/build/execution.js";
+import { executeBuildTaskEffect, remoteBuildsEnabledEffect } from "@server/core/validation/build/execution.js";
 import {
   clangFormatVersionMismatch,
   formatViolationReasons,
@@ -6,7 +6,7 @@ import {
   type ClangFormatCheckResult,
   type GameFormattingConfig,
 } from "@server/core/validation/format/clang-format.js";
-import { getHarnessState } from "@server/core/harness-state/state.js";
+import { getHarnessStateEffect } from "@server/core/harness-state/state.js";
 import {
   symbolCheckSourcePaths,
   symbolValidationReasons,
@@ -16,20 +16,20 @@ import {
 import { gameBuildLayout } from "@server/core/game-registry/build-layout.js";
 import { constants, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { immediateTransaction, type StateStore } from "@server/core/orchestrator-state";
+import { immediateTransactionEffect, type StateStore } from "@server/core/orchestrator-state";
 import {
-  cancelDispatchRequest,
-  getDispatchState,
-  releaseDispatch,
-  requireLease,
+  cancelDispatchRequestEffect,
+  getDispatchStateEffect,
+  releaseDispatchDetailedEffect,
+  requireLeaseEffect,
 } from "@server/core/harness-state/lease.js";
 import type { JsonObject } from "@server/core/harness-state/events.js";
 import type { EventActor } from "@server/core/harness-state/events.js";
 import type { Blocker } from "@server/core/harness-state/types.js";
 import { readPrRecordsArtifact } from "@server/core/harness-runtime/phases/pr/pr-records.js";
-import { fetchUpstreamAndFindMergedPrs, parseBaseRef } from "@server/core/harness-runtime/phases/sync/upstream.js";
+import { fetchUpstreamAndFindMergedPrsEffect, parseBaseRef } from "@server/core/harness-runtime/phases/sync/upstream.js";
 import { linkGameAssets } from "@server/core/harness-runtime/phases/sync/assets.js";
-import { readRegressionReport } from "@server/core/validation/objdiff/report.js";
+import { readRegressionReportEffect } from "@server/core/validation/objdiff/report.js";
 import { forceReportRun, reportRunOptionsForGame } from "@server/core/validation/report/index.js";
 import { fetchUpstreamMasterReport } from "@server/core/harness-runtime/phases/running/epochs/breakage-gate.js";
 import type { SyncMergePolicy } from "@server/core/game-registry/runtime-options.js";
@@ -39,28 +39,30 @@ import type { GameSyncMergePolicy } from "@server/core/game-registry/resolver.js
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import {
-  continueSyncMergeAfterOperator,
-  captureRecursiveWorktreeState,
-  createDetachedSyncWorktree,
+  continueSyncMergeAfterOperatorEffect,
+  captureRecursiveWorktreeStateEffect,
+  createDetachedSyncWorktreeEffect,
   defaultSyncGitRunner,
-  discardSyncStaging,
-  abortAndRemoveSyncWorktree,
-  inspectSyncWorktree,
-  initializeSyncWorktreeSubmodules,
-  mergeSyncWorktree,
+  discardSyncStagingEffect,
+  abortAndRemoveSyncWorktreeEffect,
+  inspectSyncWorktreeEffect,
+  initializeSyncWorktreeSubmodulesEffect,
+  mergeSyncWorktreeEffect,
   recursiveSubmodulePointers,
   recursiveWorktreeStatesEqual,
-  syncPrStagingWorktreePath,
-  syncStagingPaths,
+  syncPrStagingWorktreePathEffect,
+  syncStagingPathsEffect,
   type SyncGitRunner,
+  type SyncGitResult,
   type RecursiveWorktreeState,
   type SyncMergeResult,
+  type SyncWorktreeInspection,
 } from "./git.js";
 import {
-  getSyncBlockedOriginStatus,
-  getSyncState,
-  StaleSyncRevisionError,
-  transitionSync,
+  getSyncBlockedOriginStatusEffect,
+  getSyncStateEffect,
+  staleSyncRevision,
+  transitionSyncEffect,
 } from "./state.js";
 import type {
   SyncPrReconciliation,
@@ -68,21 +70,30 @@ import type {
   SyncState,
   SyncStatus,
 } from "./types.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, reason, runPromise, runSync } from "@server/core/shared/run";
+import { Cause, Data, Effect, Exit, Result, Schema } from "effect"
 
-// TODO(port:S-STRUCT) SyncGameContext stays a TypeScript type: it uses the imported type GameSyncMergePolicy.
+/** A sync engine step was refused (wrong status, lease, staging state) or failed (git, validation). */
+export class SyncEngineError extends Data.TaggedError("SyncEngineError")<{ readonly message: string; readonly cause?: unknown }> {}
+
+const syncEngineError = (message: string, options?: { cause: unknown }) =>
+  new SyncEngineError(options ? { message, cause: options.cause } : { message });
+
+const log = (stream: "stdout" | "stderr", message: string) => Effect.sync(() => uiLog(stream, message));
+
+// SyncGameContext stays a TypeScript type: it uses the imported type GameSyncMergePolicy.
 interface SyncGameContext {
-  baseRef?: string;
-  steeringGate?: string | null;
+  baseRef?: string | undefined;
+  steeringGate?: string | null | undefined;
   /** `matching.syncMergePolicy`: `certified` resolves conflicting functions by gate certification while the gate is active. */
-  syncMergePolicy?: GameSyncMergePolicy;
-  reportPath?: string;
-  reportChangesPath?: string;
-  qaTarget?: string;
+  syncMergePolicy?: GameSyncMergePolicy | undefined;
+  reportPath?: string | undefined;
+  reportChangesPath?: string | undefined;
+  qaTarget?: string | undefined;
   /** Upstream clang-format policy; unset skips the staged format check. */
-  formatting?: GameFormattingConfig | null;
+  formatting?: GameFormattingConfig | null | undefined;
   /** Upstream map-symbol validator; unset skips the staged symbol check. */
-  symbolCheck?: GameSymbolCheckConfig | null;
+  symbolCheck?: GameSymbolCheckConfig | null | undefined;
 }
 
 const LooseJsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
@@ -95,7 +106,7 @@ export interface SyncEngineContext {
   harnessWorktreePath: string;
   game?: SyncGameContext | null;
   leaseId: string;
-  runGit?: SyncGitRunner;
+  runGit?: SyncGitRunner | undefined;
   mergePolicy?: SyncMergePolicy;
   policyInputs?: PolicyMergeReports;
   forceReportRun?: typeof forceReportRun;
@@ -105,42 +116,41 @@ export interface SyncEngineContext {
   runSymbolCheck?: (worktreePath: string, files: string[], baselineRevision: string) => Promise<SymbolCheckResult>;
   now?: () => string;
   /** One actor owns every event emitted by the current action. */
-  actor?: EventActor;
+  actor?: EventActor | undefined;
 }
 
-// TODO(port:A-FN): mergeStagedWorktree: it awaits inside the operand of another await
-async function mergeStagedWorktree(input: {
+const mergeStagedWorktree = (input: {
   context: SyncEngineContext;
   sync: SyncState;
   worktreePath: string;
   newBase: string;
-}): Promise<SyncMergeResult> {
+}) => Effect.gen(function* () {
   const mergePolicy = input.sync.staging?.merge_policy ?? input.context.mergePolicy ?? "score";
   const steeringGate = input.context.game?.steeringGate ?? null;
   const conflictRule = mergePolicy === "score" && input.context.game?.syncMergePolicy === "certified"
     && steeringGateActive(steeringGate as Parameters<typeof steeringGateActive>[0]) ? "certified" as const : "score" as const;
-  const result = await mergeSyncWorktree({
+  const result = yield* mergeSyncWorktreeEffect({
     worktreePath: input.worktreePath,
     newBase: input.newBase,
     mergePolicy,
     policyInputs: mergePolicy === "score"
-      ? await loadSyncPolicyInputs(input.context, input.newBase)
+      ? yield* loadSyncPolicyInputs(input.context, input.newBase)
       : undefined,
     conflictRule,
     // Read before the merge, while the staging worktree's HEAD is ours.
     certification: conflictRule === "certified"
-      ? await syncCertificationReader(input.context.store, { gameId: input.sync.game_id, steeringGate }, input.worktreePath)
+      ? yield* fromPromise(() => syncCertificationReader(input.context.store, { gameId: input.sync.game_id, steeringGate }, input.worktreePath))
       : undefined,
     runGit: runner(input.context),
     revalidateLease: leaseGuard(input.context, input.sync),
   });
   for (const entry of result.policyMergeFiles) {
-    uiLog("stdout", `sync ${input.sync.sync_id} policy merge ${entry.message}`);
+    yield* log("stdout", `sync ${input.sync.sync_id} policy merge ${entry.message}`);
   }
   return result;
-}
+});
 
-// TODO(port:S-STRUCT) SyncValidationResult stays a TypeScript type: it uses the imported type JsonObject.
+// SyncValidationResult stays a TypeScript type: it uses the imported type JsonObject.
 export interface SyncValidationResult {
   result: "passed" | "failed";
   whatRan: JsonObject[];
@@ -153,11 +163,11 @@ export interface ValidateSyncInput {
   syncId: string;
   expectedRevision: number;
   commandId: string;
-  validate?: (
+  validate?: ((
     worktreePath: string,
     context: SyncEngineContext,
     staging: SyncStagingProgress,
-  ) => Promise<SyncValidationResult>;
+  ) => Promise<SyncValidationResult>) | undefined;
 }
 
 const OpenPrSeries = Schema.Struct({
@@ -200,6 +210,9 @@ function runner(context: SyncEngineContext): SyncGitRunner {
   return context.runGit ?? defaultSyncGitRunner;
 }
 
+const runGitIn = (context: SyncEngineContext, cwd: string, args: string[], options?: { check?: boolean; failureHint?: string }) =>
+  fromPromise((): Promise<SyncGitResult> => runner(context)(cwd, args, options));
+
 function now(context: SyncEngineContext): string {
   return context.now?.() ?? new Date().toISOString();
 }
@@ -207,135 +220,140 @@ function now(context: SyncEngineContext): string {
 function reportVersion(reportPath: string): string {
   const parts = reportPath.replaceAll("\\", "/").split("/").filter(Boolean);
   const reportIndex = parts.lastIndexOf("report.json");
-  return reportIndex > 0 ? parts[reportIndex - 1]! : parts[1] || "GALE01";
+  return reportIndex > 0 ? parts[reportIndex - 1] ?? "GALE01" : parts[1] || "GALE01";
 }
 
-// TODO(port:A-FN): loadSyncPolicyInputs: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function loadSyncPolicyInputs(
+const loadSyncPolicyInputs = (
   context: SyncEngineContext,
   upstreamRevision: string,
-): Promise<PolicyMergeReports> {
+) => Effect.gen(function* () {
   if (context.policyInputs) return context.policyInputs;
   const configuredPath = context.game?.reportPath ?? "build/GALE01/report.json";
   const oursPath = isAbsolute(configuredPath)
     ? configuredPath
     : resolve(context.harnessWorktreePath, configuredPath);
-  let ours: unknown;
-  try {
-    ours = JSON.parse(readFileSync(oursPath, "utf8"));
-  } catch (error) {
-    return {
+  const readJson = (path: string) => fromSync((): unknown => JSON.parse(readFileSync(path, "utf8")));
+  const unavailable = (cause: Cause.Cause<unknown>) => {
+    const error = reason(cause);
+    return error instanceof Error ? error.message : String(error);
+  };
+  const ours = yield* Effect.result(readJson(oursPath));
+  if (Result.isFailure(ours)) {
+    const fallback: PolicyMergeReports = {
       ours: {},
       upstream: {},
       scoreMode: "upstream-diff-fallback",
-      upstreamReportFallbackReason: `harness report unavailable at ${oursPath}: ${error instanceof Error ? error.message : String(error)}`,
+      upstreamReportFallbackReason: `harness report unavailable at ${oursPath}: ${unavailable(Cause.fail(ours.failure))}`,
     };
+    return fallback;
   }
-  const fetched = await fetchUpstreamMasterReport({
+  const fetched = yield* fromPromise(() => fetchUpstreamMasterReport({
     repoRoot: context.repoRoot,
     stateDir: context.stateDir,
     anchorSha: upstreamRevision,
     version: reportVersion(configuredPath),
-  });
+  }));
   if ("reason" in fetched) {
-    return {
-      ours,
+    const fallback: PolicyMergeReports = {
+      ours: ours.success,
       upstream: {},
       scoreMode: "upstream-diff-fallback",
       upstreamReportFallbackReason: fetched.reason,
     };
+    return fallback;
   }
-  try {
-    return {
-      ours,
-      upstream: JSON.parse(readFileSync(fetched.path, "utf8")),
-      scoreMode: "reports",
-      upstreamReportFallbackReason: null,
-    };
-  } catch (error) {
-    return {
-      ours,
-      upstream: {},
-      scoreMode: "upstream-diff-fallback",
-      upstreamReportFallbackReason: `upstream report unavailable at ${fetched.path}: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-}
+  const upstream = yield* Effect.result(readJson(fetched.path));
+  const inputs: PolicyMergeReports = Result.isSuccess(upstream)
+    ? {
+        ours: ours.success,
+        upstream: upstream.success,
+        scoreMode: "reports",
+        upstreamReportFallbackReason: null,
+      }
+    : {
+        ours: ours.success,
+        upstream: {},
+        scoreMode: "upstream-diff-fallback",
+        upstreamReportFallbackReason: `upstream report unavailable at ${fetched.path}: ${unavailable(Cause.fail(upstream.failure))}`,
+      };
+  return inputs;
+});
 
-function currentSync(context: SyncEngineContext, syncId: string, expectedRevision?: number): SyncState {
-  const sync = getSyncState(context.store, syncId);
-  if (!sync) throw new Error(`Sync not found: ${syncId}`);
+const currentSync = (context: SyncEngineContext, syncId: string, expectedRevision?: number) => Effect.gen(function* () {
+  const sync = yield* getSyncStateEffect(context.store, syncId);
+  if (!sync) return yield* syncEngineError(`Sync not found: ${syncId}`);
   if (expectedRevision !== undefined && sync.revision !== expectedRevision) {
-    throw new StaleSyncRevisionError(syncId, expectedRevision, sync.revision);
+    return yield* staleSyncRevision(syncId, expectedRevision, sync.revision);
   }
   return sync;
-}
+});
 
-function revalidateSyncLease(context: SyncEngineContext, sync: SyncState) {
-  const harness = getHarnessState(context.store.db, sync.game_id);
+const revalidateSyncLease = (context: SyncEngineContext, sync: SyncState) => Effect.gen(function* () {
+  const harness = yield* getHarnessStateEffect(context.store.db, sync.game_id);
   if (!harness || resolve(harness.source.worktree) !== resolve(context.harnessWorktreePath)) {
-    throw new Error(`Sync ${sync.sync_id} does not target the canonical harness worktree`);
+    return yield* syncEngineError(`Sync ${sync.sync_id} does not target the canonical harness worktree`);
   }
-  const lease = requireLease(context.store, context.leaseId, sync.game_id);
+  const lease = yield* requireLeaseEffect(context.store, context.leaseId, sync.game_id);
   if (lease.kind !== "sync" || lease.workflow_id !== sync.sync_id) {
-    throw new Error(
+    return yield* syncEngineError(
       `Dispatch lease ${lease.lease_id} belongs to ${lease.kind}:${lease.workflow_id}, not sync:${sync.sync_id}`,
     );
   }
   if (lease.status === "acquiring" || lease.status === "releasing") {
-    throw new Error(`Sync lease ${lease.lease_id} cannot mutate staging while ${lease.status}`);
+    return yield* syncEngineError(`Sync lease ${lease.lease_id} cannot mutate staging while ${lease.status}`);
   }
   return lease;
+});
+
+/**
+ * The lease check as the sync callback the git steps take (`revalidateLease: () => void`):
+ * it runs the Effect check to completion and throws its failure, as the git steps expect.
+ */
+function leaseGuard(context: SyncEngineContext, sync: SyncState) {
+  return () => runSync(revalidateSyncLease(context, sync));
 }
 
-function leaseGuard(context: SyncEngineContext, sync: SyncState): () => ReturnType<typeof revalidateSyncLease> {
-  return () => revalidateSyncLease(context, sync);
-}
-
-function harnessHead(context: SyncEngineContext, sync: SyncState): string {
-  const head = getHarnessState(context.store.db, sync.game_id)?.source.head;
-  if (!head) throw new Error(`Harness ${sync.game_id} has no canonical head`);
+const harnessHead = (context: SyncEngineContext, sync: SyncState) => Effect.gen(function* () {
+  const head = (yield* getHarnessStateEffect(context.store.db, sync.game_id))?.source.head;
+  if (!head) return yield* syncEngineError(`Harness ${sync.game_id} has no canonical head`);
   return head;
-}
+});
 
-// TODO(port:A-FN): gitText: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function gitText(
+const gitText = (
   context: SyncEngineContext,
   cwd: string,
   args: string[],
   failureHint: string,
-): Promise<string> {
-  const result = await runner(context)(cwd, args, { failureHint });
+) => Effect.gen(function* () {
+  const result = yield* runGitIn(context, cwd, args, { failureHint });
   if (result.exitCode !== 0) {
-    throw new Error(`${failureHint}: ${(result.stderr || result.stdout).trim()}`);
+    return yield* syncEngineError(`${failureHint}: ${(result.stderr || result.stdout).trim()}`);
   }
   return result.stdout.trim();
-}
+});
 
-// TODO(port:A-FN): gitSucceeds: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function gitSucceeds(context: SyncEngineContext, cwd: string, args: string[]): Promise<boolean> {
-  return (await runner(context)(cwd, args, { check: false })).exitCode === 0;
-}
+const gitSucceeds = (context: SyncEngineContext, cwd: string, args: string[]) => Effect.gen(function* () {
+  return (yield* runGitIn(context, cwd, args, { check: false })).exitCode === 0;
+});
 
-// TODO(port:A-FN): harnessSnapshot: it returns `captureRecursiveWorktreeState({ worktreePath:...`, which may be a Promise
-async function harnessSnapshot(context: SyncEngineContext): Promise<RecursiveWorktreeState> {
-  return captureRecursiveWorktreeState({ worktreePath: context.harnessWorktreePath, runGit: runner(context) });
-}
+const harnessSnapshot = (context: SyncEngineContext) => Effect.gen(function* () {
+  return yield* captureRecursiveWorktreeStateEffect({ worktreePath: context.harnessWorktreePath, runGit: runner(context) });
+});
 
-function assertHarnessUnchanged(before: RecursiveWorktreeState, after: RecursiveWorktreeState): void {
+const assertHarnessUnchanged = (before: RecursiveWorktreeState, after: RecursiveWorktreeState) => Effect.gen(function* () {
   if (!recursiveWorktreeStatesEqual(before, after)) {
-    throw new Error("Harness worktree changed while operating on sync staging");
+    return yield* syncEngineError("Harness worktree changed while operating on sync staging");
   }
-}
+});
 
-function settleCancelledSyncAuthority(
+const settleCancelledSyncAuthority = (
   context: SyncEngineContext,
   sync: SyncState,
   commandId: string,
-): void {
-  const lease = getDispatchState(context.store, sync.game_id)?.active_workflow;
+) => Effect.gen(function* () {
+  const lease = (yield* getDispatchStateEffect(context.store, sync.game_id))?.active_workflow;
   if (lease?.kind === "sync" && lease.workflow_id === sync.sync_id) {
-    releaseDispatch(context.store, {
+    yield* releaseDispatchDetailedEffect(context.store, {
       actor: "operator",
       commandId,
       correlationId: sync.sync_id,
@@ -345,7 +363,7 @@ function settleCancelledSyncAuthority(
     });
     return;
   }
-  cancelDispatchRequest(context.store, {
+  yield* cancelDispatchRequestEffect(context.store, {
     actor: "operator",
     commandId,
     correlationId: sync.sync_id,
@@ -355,7 +373,7 @@ function settleCancelledSyncAuthority(
     workflowId: sync.sync_id,
     now: now(context),
   });
-}
+});
 
 function conflictBlocker(sync: SyncState, conflicts: string[], notes: string[] = []): Blocker {
   return {
@@ -397,52 +415,51 @@ function staleUpstreamBlocker(sync: SyncState, observed: string): Blocker {
   };
 }
 
-function ensureStatus(sync: SyncState, allowed: SyncStatus[], operation: string): void {
+const ensureStatus = (sync: SyncState, allowed: SyncStatus[], operation: string) => Effect.gen(function* () {
   if (!allowed.includes(sync.status)) {
-    throw new Error(`${operation} requires sync status ${allowed.join(" or ")}; ${sync.sync_id} is ${sync.status}`);
+    return yield* syncEngineError(`${operation} requires sync status ${allowed.join(" or ")}; ${sync.sync_id} is ${sync.status}`);
   }
-}
+});
 
-// TODO(port:A-FN): ensureHarnessStaging: it returns `transitionSync(context.store, sync.sync_id, {...`, which may be a Promise
-async function ensureHarnessStaging(
+const ensureHarnessStaging = (
   context: SyncEngineContext,
   sync: SyncState,
   commandId: string,
-): Promise<SyncState> {
-  const head = harnessHead(context, sync);
-  const snapshot = await harnessSnapshot(context);
+) => Effect.gen(function* () {
+  const head = yield* harnessHead(context, sync);
+  const snapshot = yield* harnessSnapshot(context);
   if (snapshot.root_head !== head) {
-    throw new Error(`Harness worktree HEAD ${snapshot.root_head} does not match canonical head ${head}`);
+    return yield* syncEngineError(`Harness worktree HEAD ${snapshot.root_head} does not match canonical head ${head}`);
   }
   if (sync.staging) {
     if (sync.staging.harness_head_sha && sync.staging.harness_head_sha !== head) {
-      throw new Error(`Harness head moved after sync staging was created (${sync.staging.harness_head_sha} -> ${head})`);
+      return yield* syncEngineError(`Harness head moved after sync staging was created (${sync.staging.harness_head_sha} -> ${head})`);
     }
     const workspacePath = sync.staging.workspace_path;
     if (workspacePath && existsSync(workspacePath)) {
-      const linked = linkGameAssets(context.repoRoot, workspacePath);
-      uiLog("stdout", `sync ${sync.sync_id}: linked ${linked} game asset files into staging worktree`);
+      const linked = yield* fromSync(() => linkGameAssets(context.repoRoot, workspacePath));
+      yield* log("stdout", `sync ${sync.sync_id}: linked ${linked} game asset files into staging worktree`);
     }
     return sync;
   }
-  const paths = syncStagingPaths(context.stateDir, sync.sync_id);
-  const existing = await inspectSyncWorktree({ worktreePath: paths.harnessWorktree, runGit: runner(context) });
+  const paths = yield* syncStagingPathsEffect(context.stateDir, sync.sync_id);
+  const existing = yield* inspectSyncWorktreeEffect({ worktreePath: paths.harnessWorktree, runGit: runner(context) });
   if (existing.exists) {
     if (existing.head !== head || existing.status.trim() || existing.mergeInProgress) {
-      throw new Error(`Unrecorded sync staging workspace is not a pristine snapshot of ${head}`);
+      return yield* syncEngineError(`Unrecorded sync staging workspace is not a pristine snapshot of ${head}`);
     }
-    const linked = linkGameAssets(context.repoRoot, paths.harnessWorktree);
-    uiLog("stdout", `sync ${sync.sync_id}: linked ${linked} game asset files into staging worktree`);
+    const linked = yield* fromSync(() => linkGameAssets(context.repoRoot, paths.harnessWorktree));
+    yield* log("stdout", `sync ${sync.sync_id}: linked ${linked} game asset files into staging worktree`);
   } else {
-    await createDetachedSyncWorktree({
+    yield* createDetachedSyncWorktreeEffect({
       repoRoot: context.repoRoot,
       worktreePath: paths.harnessWorktree,
       head,
       runGit: runner(context),
       revalidateLease: leaseGuard(context, sync),
     });
-    const linked = linkGameAssets(context.repoRoot, paths.harnessWorktree);
-    uiLog("stdout", `sync ${sync.sync_id}: linked ${linked} game asset files into staging worktree`);
+    const linked = yield* fromSync(() => linkGameAssets(context.repoRoot, paths.harnessWorktree));
+    yield* log("stdout", `sync ${sync.sync_id}: linked ${linked} game asset files into staging worktree`);
   }
   const staging: SyncStagingProgress = {
     workspace_id: sync.sync_id,
@@ -458,7 +475,7 @@ async function ensureHarnessStaging(
     conflicting_paths: [],
     pr_workspaces: [],
   };
-  return transitionSync(context.store, sync.sync_id, {
+  return yield* transitionSyncEffect(context.store, sync.sync_id, {
     actor: context.actor ?? "runner",
     commandId,
     correlationId: sync.sync_id,
@@ -466,12 +483,11 @@ async function ensureHarnessStaging(
     patch: { status: "reconciling", staging },
     payload: { workspace_id: staging.workspace_id, harness_head_sha: head },
   });
-}
+});
 
-// TODO(port:A-FN): discoverUpstream: it returns `fetchUpstreamAndFindMergedPrs( { runGit: runn...`, which may be a Promise
-async function discoverUpstream(context: SyncEngineContext, sync: SyncState) {
+const discoverUpstream = (context: SyncEngineContext, sync: SyncState) => Effect.gen(function* () {
   const guard = leaseGuard(context, sync);
-  return fetchUpstreamAndFindMergedPrs(
+  return yield* fetchUpstreamAndFindMergedPrsEffect(
     {
       runGit: runner(context),
     },
@@ -479,7 +495,7 @@ async function discoverUpstream(context: SyncEngineContext, sync: SyncState) {
     guard,
     { upstreamFrom: sync.intake.upstream_from },
   );
-}
+});
 
 function openPrSeriesFromRecords(payload: LooseJsonObject): OpenPrSeries[] {
   const byBranch = new Map<string, OpenPrSeries>();
@@ -498,35 +514,33 @@ function openPrSeriesFromRecords(payload: LooseJsonObject): OpenPrSeries[] {
   return [...byBranch.values()].sort((left, right) => left.branch.localeCompare(right.branch));
 }
 
-// TODO(port:A-FN): sourceHeadForSeries: it returns `gitText(context, context.repoRoot, ["rev-pars...`, which may be a Promise
-async function sourceHeadForSeries(
+const sourceHeadForSeries = (
   context: SyncEngineContext,
   sync: SyncState,
   series: OpenPrSeries,
-): Promise<string> {
-  const local = await runner(context)(context.repoRoot, ["rev-parse", "--verify", series.branch], { check: false });
+) => Effect.gen(function* () {
+  const local = yield* runGitIn(context, context.repoRoot, ["rev-parse", "--verify", series.branch], { check: false });
   if (local.exitCode === 0 && local.stdout.trim()) return local.stdout.trim();
-  if (series.prNumber === null) throw new Error(`Open PR series branch is unavailable locally: ${series.branch}`);
+  if (series.prNumber === null) return yield* syncEngineError(`Open PR series branch is unavailable locally: ${series.branch}`);
   const { remote } = parseBaseRef(context.game?.baseRef ?? "origin/master");
-  revalidateSyncLease(context, sync);
-  const fetch = await runner(context)(
+  yield* revalidateSyncLease(context, sync);
+  const fetch = yield* runGitIn(context, 
     context.repoRoot,
     ["fetch", remote, `refs/pull/${series.prNumber}/head`],
     { check: false },
   );
   if (fetch.exitCode !== 0) {
-    throw new Error(`Unable to fetch PR #${series.prNumber} for ${series.branch}: ${fetch.stderr || fetch.stdout}`);
+    return yield* syncEngineError(`Unable to fetch PR #${series.prNumber} for ${series.branch}: ${fetch.stderr || fetch.stdout}`);
   }
-  return gitText(context, context.repoRoot, ["rev-parse", "--verify", "FETCH_HEAD"], `Unable to resolve PR #${series.prNumber}`);
-}
+  return yield* gitText(context, context.repoRoot, ["rev-parse", "--verify", "FETCH_HEAD"], `Unable to resolve PR #${series.prNumber}`);
+});
 
-// TODO(port:A-FN): reconcilePrSeries: it uses `sourceHeadForSeries` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-async function reconcilePrSeries(
+const reconcilePrSeries = (
   context: SyncEngineContext,
   sync: SyncState,
-): Promise<{ staging: SyncStagingProgress; results: SyncPrReconciliation[]; conflicts: string[] }> {
+) => Effect.gen(function* () {
   const staging = sync.staging!;
-  const records = openPrSeriesFromRecords(readPrRecordsArtifact(context.stateDir));
+  const records = openPrSeriesFromRecords(yield* fromSync(() => readPrRecordsArtifact(context.stateDir)));
   const results: SyncPrReconciliation[] = [];
   const prWorkspaces: NonNullable<SyncStagingProgress["pr_workspaces"]> = [];
   const conflicts: string[] = [];
@@ -536,25 +550,25 @@ async function reconcilePrSeries(
     // migrate — the plan record predates any pushed work. Skip it rather than
     // failing the whole sync; the next PR phase re-derives plans anyway.
     if (series.prNumber === null) {
-      const planned = await runner(context)(context.repoRoot, ["rev-parse", "--verify", series.branch], { check: false });
+      const planned = yield* runGitIn(context, context.repoRoot, ["rev-parse", "--verify", series.branch], { check: false });
       if (planned.exitCode !== 0 || !planned.stdout.trim()) {
-        uiLog("stderr", `sync reconcile: skipping planned PR series with no branch or PR: ${series.branch}`);
+        yield* log("stderr", `sync reconcile: skipping planned PR series with no branch or PR: ${series.branch}`);
         continue;
       }
     }
-    const sourceHead = await sourceHeadForSeries(context, sync, series);
-    const worktreePath = syncPrStagingWorktreePath(context.stateDir, sync.sync_id, series.branch);
-    const existing = await inspectSyncWorktree({ worktreePath, runGit: runner(context) });
+    const sourceHead = yield* sourceHeadForSeries(context, sync, series);
+    const worktreePath = yield* syncPrStagingWorktreePathEffect(context.stateDir, sync.sync_id, series.branch);
+    const existing = yield* inspectSyncWorktreeEffect({ worktreePath, runGit: runner(context) });
     let merged: SyncMergeResult;
     if (!existing.exists) {
-      await createDetachedSyncWorktree({
+      yield* createDetachedSyncWorktreeEffect({
         repoRoot: context.repoRoot,
         worktreePath,
         head: sourceHead,
         runGit: runner(context),
         revalidateLease: leaseGuard(context, sync),
       });
-      merged = await mergeStagedWorktree({
+      merged = yield* mergeStagedWorktree({
         context,
         sync,
         worktreePath,
@@ -572,7 +586,7 @@ async function reconcilePrSeries(
     } else if (
       existing.head &&
       !existing.status.trim() &&
-      await gitSucceeds(context, worktreePath, ["merge-base", "--is-ancestor", sync.intake.upstream_to, "HEAD"])
+      (yield* gitSucceeds(context, worktreePath, ["merge-base", "--is-ancestor", sync.intake.upstream_to, "HEAD"]))
     ) {
       merged = {
         status: "clean",
@@ -583,14 +597,14 @@ async function reconcilePrSeries(
         policyMergeFiles: [],
       };
     } else if (existing.head === sourceHead && !existing.status.trim()) {
-      merged = await mergeStagedWorktree({
+      merged = yield* mergeStagedWorktree({
         context,
         sync,
         worktreePath,
         newBase: sync.intake.upstream_to,
       });
     } else {
-      throw new Error(`Existing PR staging workspace cannot be recovered safely for ${series.branch}`);
+      return yield* syncEngineError(`Existing PR staging workspace cannot be recovered safely for ${series.branch}`);
     }
     minorConflictsResolved += merged.minorConflictsResolved;
     results.push({ series_id: series.seriesId, branch: series.branch, result: merged.status, pushed: false });
@@ -606,7 +620,7 @@ async function reconcilePrSeries(
       conflicting_paths: merged.conflictingPaths,
     });
   }
-  return {
+  const reconciled: { staging: SyncStagingProgress; results: SyncPrReconciliation[]; conflicts: string[] } = {
     results,
     conflicts,
     staging: {
@@ -618,9 +632,10 @@ async function reconcilePrSeries(
       pr_workspaces: prWorkspaces,
     },
   };
-}
+  return reconciled;
+});
 
-function blockForConflicts(
+const blockForConflicts = (
   context: SyncEngineContext,
   sync: SyncState,
   staging: SyncStagingProgress,
@@ -628,8 +643,8 @@ function blockForConflicts(
   commandId: string,
   prReconciliation = sync.pr_reconciliation,
   notes: string[] = [],
-): SyncState {
-  return transitionSync(context.store, sync.sync_id, {
+) => Effect.gen(function* () {
+  return yield* transitionSyncEffect(context.store, sync.sync_id, {
     actor: context.actor ?? "runner",
     commandId,
     correlationId: sync.sync_id,
@@ -643,7 +658,7 @@ function blockForConflicts(
     },
     payload: { conflict_identities: conflicts, conflicts_awaiting_operator: conflicts.length },
   });
-}
+});
 
 function resolvedConflictPaths(staging: SyncStagingProgress): string[] {
   const paths = new Set(staging.auto_resolved_paths ?? []);
@@ -653,53 +668,49 @@ function resolvedConflictPaths(staging: SyncStagingProgress): string[] {
   return [...paths].sort();
 }
 
-// TODO(port:A-FN): createSyncStagingWorkspace: it returns `ensureHarnessStaging(input.context, sync, inp...`, which may be a Promise
-export async function createSyncStagingWorkspace(input: {
+export const createSyncStagingWorkspaceEffect = (input: {
   context: SyncEngineContext;
   syncId: string;
   expectedRevision: number;
   commandId: string;
-}): Promise<SyncState> {
-  const sync = currentSync(input.context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["ingesting", "reconciling"], "createSyncStagingWorkspace");
-  revalidateSyncLease(input.context, sync);
-  return ensureHarnessStaging(input.context, sync, input.commandId);
-}
+}) => Effect.gen(function* () {
+  const sync = yield* currentSync(input.context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["ingesting", "reconciling"], "createSyncStagingWorkspace");
+  yield* revalidateSyncLease(input.context, sync);
+  return yield* ensureHarnessStaging(input.context, sync, input.commandId);
+});
 
-// TODO(port:A-FN): inspectSyncStaging: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function inspectSyncStaging(input: {
+export const inspectSyncStagingEffect = (input: {
   context: Pick<SyncEngineContext, "stateDir" | "runGit"> & Partial<Pick<SyncEngineContext, "store">>;
   syncId: string;
-}): Promise<{
-  harness: Awaited<ReturnType<typeof inspectSyncWorktree>>;
-  prWorktrees: Awaited<ReturnType<typeof inspectSyncWorktree>>[];
-}> {
-  const paths = syncStagingPaths(input.context.stateDir, input.syncId);
+}) => Effect.gen(function* () {
+  const paths = yield* syncStagingPathsEffect(input.context.stateDir, input.syncId);
   const git = input.context.runGit ?? defaultSyncGitRunner;
-  const sync = input.context.store ? getSyncState(input.context.store, input.syncId) : null;
-  const harness = await inspectSyncWorktree({ worktreePath: sync?.staging?.workspace_path ?? paths.harnessWorktree, runGit: git });
-  const prWorktrees = await Promise.all(
+  const sync = input.context.store ? yield* getSyncStateEffect(input.context.store, input.syncId) : null;
+  const harness = yield* inspectSyncWorktreeEffect({ worktreePath: sync?.staging?.workspace_path ?? paths.harnessWorktree, runGit: git });
+  const prWorktrees = yield* Effect.all(
     (sync?.staging?.pr_workspaces ?? []).map((workspace) =>
-      inspectSyncWorktree({ worktreePath: workspace.workspace_path, runGit: git }),
+      inspectSyncWorktreeEffect({ worktreePath: workspace.workspace_path, runGit: git }),
     ),
+    { concurrency: "unbounded" },
   );
   return { harness, prWorktrees };
-}
+});
 
 /** Advances a source-unchanged sync to its confirm-gated publication rest point. */
-export function validateKnowledgeOnlySync(input: {
+export const validateKnowledgeOnlySyncEffect = (input: {
   context: SyncEngineContext;
   syncId: string;
   expectedRevision: number;
   commandId: string;
-}): SyncState {
-  let sync = currentSync(input.context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["ingesting"], "validateKnowledgeOnlySync");
+}) => Effect.gen(function* () {
+  let sync = yield* currentSync(input.context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["ingesting"], "validateKnowledgeOnlySync");
   if (!sync.intake.knowledge_only) {
-    throw new Error(`Sync ${sync.sync_id} changes source and must reconcile before validation`);
+    return yield* syncEngineError(`Sync ${sync.sync_id} changes source and must reconcile before validation`);
   }
-  revalidateSyncLease(input.context, sync);
-  sync = transitionSync(input.context.store, sync.sync_id, {
+  yield* revalidateSyncLease(input.context, sync);
+  sync = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -712,7 +723,7 @@ export function validateKnowledgeOnlySync(input: {
     source_unchanged: true,
     validated_at: now(input.context),
   };
-  return transitionSync(input.context.store, sync.sync_id, {
+  return yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -720,26 +731,25 @@ export function validateKnowledgeOnlySync(input: {
     patch: { status: "validated", blockers: [], staging: null },
     payload: { validation_evidence: evidence },
   });
-}
+});
 
-// TODO(port:A-FN): reconcileSync: it returns `transitionSync(input.context.store, sync.sync...`, which may be a Promise
-export async function reconcileSync(input: {
+export const reconcileSyncEffect = (input: {
   context: SyncEngineContext;
   syncId: string;
   expectedRevision: number;
   commandId: string;
-}): Promise<SyncState> {
-  let sync = currentSync(input.context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["ingesting", "reconciling"], "reconcileSync");
-  revalidateSyncLease(input.context, sync);
-  sync = await ensureHarnessStaging(input.context, sync, input.commandId);
-  const stagingPath = sync.staging?.workspace_path ?? syncStagingPaths(input.context.stateDir, sync.sync_id).harnessWorktree;
+}) => Effect.gen(function* () {
+  let sync = yield* currentSync(input.context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["ingesting", "reconciling"], "reconcileSync");
+  yield* revalidateSyncLease(input.context, sync);
+  sync = yield* ensureHarnessStaging(input.context, sync, input.commandId);
+  const stagingPath = sync.staging?.workspace_path ?? (yield* syncStagingPathsEffect(input.context.stateDir, sync.sync_id)).harnessWorktree;
 
-  const discovery = await discoverUpstream(input.context, sync);
-  if (!await gitSucceeds(input.context, input.context.repoRoot, ["cat-file", "-e", `${sync.intake.upstream_to}^{commit}`])) {
-    throw new Error(`Sync intake upstream target is unavailable after fetch: ${sync.intake.upstream_to}`);
+  const discovery = yield* discoverUpstream(input.context, sync);
+  if (!(yield* gitSucceeds(input.context, input.context.repoRoot, ["cat-file", "-e", `${sync.intake.upstream_to}^{commit}`]))) {
+    return yield* syncEngineError(`Sync intake upstream target is unavailable after fetch: ${sync.intake.upstream_to}`);
   }
-  const commitsBehindText = await gitText(
+  const commitsBehindText = yield* gitText(
     input.context,
     input.context.repoRoot,
     ["rev-list", "--count", `${sync.intake.upstream_from}..${sync.intake.upstream_to}`],
@@ -751,7 +761,7 @@ export async function reconcileSync(input: {
     commits_behind: Number.isFinite(countedCommits) ? countedCommits : 0,
     observed_upstream: discovery.afterRef,
   };
-  sync = transitionSync(input.context.store, sync.sync_id, {
+  sync = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -767,9 +777,9 @@ export async function reconcileSync(input: {
 
   if (staging.last_durable_stage === "workspace_created") {
     let harnessMerge: SyncMergeResult;
-    const inspection = await inspectSyncWorktree({ worktreePath: stagingPath, runGit: runner(input.context) });
+    const inspection = yield* inspectSyncWorktreeEffect({ worktreePath: stagingPath, runGit: runner(input.context) });
     const alreadyMerged = !inspection.mergeInProgress && inspection.head !== null &&
-      await gitSucceeds(input.context, stagingPath, ["merge-base", "--is-ancestor", sync.intake.upstream_to, "HEAD"]);
+      (yield* gitSucceeds(input.context, stagingPath, ["merge-base", "--is-ancestor", sync.intake.upstream_to, "HEAD"]));
     if (alreadyMerged) {
       harnessMerge = {
         status: "clean",
@@ -780,7 +790,7 @@ export async function reconcileSync(input: {
         policyMergeFiles: [],
       };
     } else {
-      harnessMerge = await mergeStagedWorktree({
+      harnessMerge = yield* mergeStagedWorktree({
         context: input.context,
         sync,
         worktreePath: stagingPath,
@@ -798,7 +808,7 @@ export async function reconcileSync(input: {
       last_durable_stage: harnessMerge.status === "needs_operator" ? "workspace_created" : "harness_merged",
     };
     if (harnessMerge.status === "needs_operator") {
-      return blockForConflicts(
+      return yield* blockForConflicts(
         input.context,
         sync,
         staging,
@@ -808,7 +818,7 @@ export async function reconcileSync(input: {
         harnessMerge.policyMergeFiles.flatMap((entry) => entry.operatorCertification ? [`${entry.path}: ${entry.operatorCertification}`] : []),
       );
     }
-    sync = transitionSync(input.context.store, sync.sync_id, {
+    sync = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
       actor: input.context.actor ?? "runner",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -823,9 +833,9 @@ export async function reconcileSync(input: {
   }
 
   if (staging.last_durable_stage === "harness_merged") {
-    const reconciled = await reconcilePrSeries(input.context, sync);
+    const reconciled = yield* reconcilePrSeries(input.context, sync);
     staging = reconciled.staging;
-    sync = transitionSync(input.context.store, sync.sync_id, {
+    sync = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
       actor: input.context.actor ?? "runner",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -834,7 +844,7 @@ export async function reconcileSync(input: {
       payload: { series_count: reconciled.results.length, conflicts: reconciled.conflicts },
     });
     if (reconciled.conflicts.length > 0) {
-      return blockForConflicts(
+      return yield* blockForConflicts(
         input.context,
         sync,
         staging,
@@ -845,14 +855,14 @@ export async function reconcileSync(input: {
     }
   }
 
-  return transitionSync(input.context.store, sync.sync_id, {
+  return yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
     expectedRevision: sync.revision,
     patch: { status: "validating", staging: { ...staging, conflicts_awaiting_operator: 0, conflicting_paths: [] } },
   });
-}
+});
 
 function operatorConflictPaths(staging: SyncStagingProgress): Array<{
   identityPrefix: string;
@@ -878,7 +888,6 @@ function operatorConflictPaths(staging: SyncStagingProgress): Array<{
   return groups;
 }
 
-// TODO(port:A-FN): pruneMootPrWorkspaces: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Drops staged PR workspaces whose series is no longer open.
  *
  * A sync can stay blocked on staged PR-series conflicts long enough for the
@@ -889,16 +898,17 @@ function operatorConflictPaths(staging: SyncStagingProgress): Array<{
  * in-progress merge, remove the staging worktree, and drop the workspace
  * plus its conflict identities from staging. Still-open series keep their
  * workspaces and conflicts untouched. */
-async function pruneMootPrWorkspaces(
+const pruneMootPrWorkspaces = (
   context: SyncEngineContext,
   sync: SyncState,
-): Promise<{ staging: SyncStagingProgress; droppedBranches: Set<string> }> {
+) => Effect.gen(function* () {
   const staging = sync.staging!;
   const droppedBranches = new Set<string>();
   const workspaces = staging.pr_workspaces ?? [];
   if (workspaces.length === 0) return { staging, droppedBranches };
+  const records = yield* fromSync(() => readPrRecordsArtifact(context.stateDir));
   const openBranches = new Set(
-    openPrSeriesFromRecords(readPrRecordsArtifact(context.stateDir)).map((series) => series.branch),
+    openPrSeriesFromRecords(records).map((series) => series.branch),
   );
   const keptWorkspaces: NonNullable<SyncStagingProgress["pr_workspaces"]> = [];
   for (const workspace of workspaces) {
@@ -907,11 +917,11 @@ async function pruneMootPrWorkspaces(
       continue;
     }
     droppedBranches.add(workspace.branch);
-    uiLog(
+    yield* log(
       "stderr",
       `sync ${sync.sync_id}: dropping staged PR workspace ${workspace.branch}: series merged/closed upstream`,
     );
-    await abortAndRemoveSyncWorktree({
+    yield* abortAndRemoveSyncWorktreeEffect({
       repoRoot: context.repoRoot,
       worktreePath: workspace.workspace_path,
       runGit: runner(context),
@@ -931,46 +941,44 @@ async function pruneMootPrWorkspaces(
     },
     droppedBranches,
   };
-}
+});
 
-// TODO(port:A-FN): assertOperatorResolutionsHaveNoMarkers: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function assertOperatorResolutionsHaveNoMarkers(
+const assertOperatorResolutionsHaveNoMarkers = (
   context: SyncEngineContext,
   staging: SyncStagingProgress,
-): Promise<void> {
+) => Effect.gen(function* () {
   for (const group of operatorConflictPaths(staging)) {
-    const inspection = await inspectSyncWorktree({ worktreePath: group.worktreePath, runGit: runner(context) });
-    if (!inspection.mergeInProgress) throw new Error(`Expected an in-progress merge at ${group.worktreePath}`);
+    const inspection = yield* inspectSyncWorktreeEffect({ worktreePath: group.worktreePath, runGit: runner(context) });
+    if (!inspection.mergeInProgress) return yield* syncEngineError(`Expected an in-progress merge at ${group.worktreePath}`);
     for (const path of group.paths) {
-      const check = await runner(context)(group.worktreePath, ["grep", "-n", "-e", "^<<<<<<< ", "-e", "^=======$", "-e", "^>>>>>>> ", "--", path], { check: false });
-      if (check.exitCode === 0) throw new Error(`Conflict markers remain in ${group.identityPrefix}${path}`);
+      const check = yield* runGitIn(context, group.worktreePath, ["grep", "-n", "-e", "^<<<<<<< ", "-e", "^=======$", "-e", "^>>>>>>> ", "--", path], { check: false });
+      if (check.exitCode === 0) return yield* syncEngineError(`Conflict markers remain in ${group.identityPrefix}${path}`);
       if (check.exitCode !== 1 && existsSync(group.worktreePath)) {
-        throw new Error(`Unable to verify conflict markers in ${group.identityPrefix}${path}: ${check.stderr || check.stdout}`);
+        return yield* syncEngineError(`Unable to verify conflict markers in ${group.identityPrefix}${path}: ${check.stderr || check.stdout}`);
       }
     }
   }
-}
+});
 
-// TODO(port:A-FN): resolveSyncConflict: it returns `transitionSync(input.context.store, sync.sync...`, which may be a Promise
-export async function resolveSyncConflict(input: {
+export const resolveSyncConflictEffect = (input: {
   context: SyncEngineContext;
   syncId: string;
   expectedRevision: number;
   commandId: string;
-}): Promise<SyncState> {
-  let sync = currentSync(input.context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["blocked"], "resolveSyncConflict");
+}) => Effect.gen(function* () {
+  let sync = yield* currentSync(input.context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["blocked"], "resolveSyncConflict");
   if (!sync.blockers.some((blocker) => blocker.code === "conflict_needs_operator")) {
-    throw new Error(`Sync ${sync.sync_id} is not blocked on a reconciliation conflict`);
+    return yield* syncEngineError(`Sync ${sync.sync_id} is not blocked on a reconciliation conflict`);
   }
-  if (!sync.staging) throw new Error(`Blocked sync ${sync.sync_id} has no staging workspace`);
-  revalidateSyncLease(input.context, sync);
+  if (!sync.staging) return yield* syncEngineError(`Blocked sync ${sync.sync_id} has no staging workspace`);
+  yield* revalidateSyncLease(input.context, sync);
   // Series that merged/closed upstream while the sync was blocked make their
   // staged conflicts moot; drop them before demanding marker resolution.
-  const pruned = await pruneMootPrWorkspaces(input.context, sync);
+  const pruned = yield* pruneMootPrWorkspaces(input.context, sync);
   const conflictIdentities = [...(pruned.staging.conflicting_paths ?? [])];
-  await assertOperatorResolutionsHaveNoMarkers(input.context, pruned.staging);
-  sync = transitionSync(input.context.store, sync.sync_id, {
+  yield* assertOperatorResolutionsHaveNoMarkers(input.context, pruned.staging);
+  sync = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "operator",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -988,7 +996,7 @@ export async function resolveSyncConflict(input: {
   const remainingIdentities: string[] = [];
   if (staging.merge_in_progress && staging.workspace_path) {
     const paths = staging.conflicting_paths?.filter((path) => !path.includes(":")) ?? [];
-    const result = await continueSyncMergeAfterOperator({
+    const result = yield* continueSyncMergeAfterOperatorEffect({
       worktreePath: staging.workspace_path,
       expectedConflictPaths: paths,
       runGit: runner(input.context),
@@ -1013,7 +1021,7 @@ export async function resolveSyncConflict(input: {
       nextPrWorkspaces.push(workspace);
       continue;
     }
-    const result = await continueSyncMergeAfterOperator({
+    const result = yield* continueSyncMergeAfterOperatorEffect({
       worktreePath: workspace.workspace_path,
       expectedConflictPaths: workspace.conflicting_paths,
       runGit: runner(input.context),
@@ -1045,7 +1053,7 @@ export async function resolveSyncConflict(input: {
       ? staging.last_durable_stage
       : nextPrWorkspaces.length > 0 ? "pr_series_reconciled" : staging.last_durable_stage,
   };
-  sync = transitionSync(input.context.store, sync.sync_id, {
+  sync = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -1062,7 +1070,7 @@ export async function resolveSyncConflict(input: {
     payload: { remaining_conflicts: remainingIdentities },
   });
   if (remainingIdentities.length > 0) {
-    return blockForConflicts(
+    return yield* blockForConflicts(
       input.context,
       sync,
       staging,
@@ -1073,9 +1081,9 @@ export async function resolveSyncConflict(input: {
   }
 
   if (staging.last_durable_stage === "harness_merged" && nextPrWorkspaces.length === 0) {
-    const reconciled = await reconcilePrSeries(input.context, sync);
+    const reconciled = yield* reconcilePrSeries(input.context, sync);
     staging = reconciled.staging;
-    sync = transitionSync(input.context.store, sync.sync_id, {
+    sync = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
       actor: input.context.actor ?? "runner",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -1084,54 +1092,48 @@ export async function resolveSyncConflict(input: {
       payload: { series_count: reconciled.results.length, conflicts: reconciled.conflicts },
     });
     if (reconciled.conflicts.length > 0) {
-      return blockForConflicts(input.context, sync, staging, reconciled.conflicts, input.commandId, reconciled.results);
+      return yield* blockForConflicts(input.context, sync, staging, reconciled.conflicts, input.commandId, reconciled.results);
     }
   }
-  return transitionSync(input.context.store, sync.sync_id, {
+  return yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
     expectedRevision: sync.revision,
     patch: { status: "validating", staging: { ...staging, conflicts_awaiting_operator: 0, conflicting_paths: [] } },
   });
-}
+});
 
-// TODO(port:A-FN): syncValidationPolicy: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function syncValidationPolicy(
+export const syncValidationPolicyEffect = (
   staging: Pick<SyncStagingProgress, "harness_head_sha">,
   upstreamFrom: string,
   harnessWorktreePath: string,
   runGit: SyncGitRunner,
-): Promise<{
-  adoptUpstream: boolean;
-  resetBaseline: boolean;
-  localCommits: number;
-}> {
+) => Effect.gen(function* () {
   if (staging.harness_head_sha === upstreamFrom) {
     return { adoptUpstream: true, resetBaseline: true, localCommits: 0 };
   }
-  const result = await runGit(harnessWorktreePath, [
+  const result = yield* fromPromise(() => runGit(harnessWorktreePath, [
     "rev-list",
     "--count",
     "--no-merges",
     `${upstreamFrom}..${staging.harness_head_sha}`,
-  ]);
+  ]));
   const localCommits = Number.parseInt(result.stdout.trim(), 10);
   if (!Number.isSafeInteger(localCommits) || localCommits < 0) {
-    throw new Error(`Invalid local commit count from git rev-list: ${result.stdout.trim()}`);
+    return yield* syncEngineError(`Invalid local commit count from git rev-list: ${result.stdout.trim()}`);
   }
   const adoptUpstream = localCommits === 0;
   return { adoptUpstream, resetBaseline: adoptUpstream, localCommits };
-}
+});
 
-// TODO(port:A-FN): defaultValidation: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function defaultValidation(
+const defaultValidation = (
   worktreePath: string,
   context: SyncEngineContext,
   staging: SyncStagingProgress,
   upstreamFrom: string,
   upstreamTo: string,
-): Promise<SyncValidationResult> {
+) => Effect.gen(function* () {
   const harnessWorktree = context.harnessWorktreePath;
   const harnessBuild = resolve(harnessWorktree, "build");
   const harnessBuildNinja = resolve(harnessWorktree, "build.ninja");
@@ -1140,45 +1142,45 @@ async function defaultValidation(
   const harnessReport = resolve(harnessWorktree, reportRelative);
   const harnessBaseline = resolve(dirname(harnessReport), "baseline.json");
   const stagingBaseline = resolve(dirname(resolve(worktreePath, reportRelative)), "baseline.json");
-  if (!remoteBuildsEnabled() && !existsSync(harnessBuildNinja)) {
-    throw new Error(
+  if (!(yield* remoteBuildsEnabledEffect) && !existsSync(harnessBuildNinja)) {
+    return yield* syncEngineError(
       `Incremental sync validation requires the existing harness build (${harnessBuildNinja}); refusing a full rebuild`,
     );
   }
   const runReport = context.forceReportRun ?? forceReportRun;
   if (!existsSync(harnessBaseline)) {
-    await runReport(harnessWorktree, { ...reportOptions, resetBaseline: true, generateChanges: false });
-    uiLog("stdout", `sync validation: seeded harness baseline at ${harnessBaseline}`);
+    yield* fromPromise(() => runReport(harnessWorktree, { ...reportOptions, resetBaseline: true, generateChanges: false }));
+    yield* log("stdout", `sync validation: seeded harness baseline at ${harnessBaseline}`);
   }
   const stagingBuild = resolve(worktreePath, "build");
-  if (!remoteBuildsEnabled() && !existsSync(stagingBaseline)) {
-    cpSync(harnessBuild, stagingBuild, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  if (!(yield* remoteBuildsEnabledEffect) && !existsSync(stagingBaseline)) {
+    yield* fromSync(() => cpSync(harnessBuild, stagingBuild, { recursive: true, mode: constants.COPYFILE_FICLONE }));
   }
-  mkdirSync(dirname(stagingBaseline), { recursive: true });
+  yield* fromSync(() => mkdirSync(dirname(stagingBaseline), { recursive: true }));
   if (existsSync(harnessReport)) {
-    copyFileSync(harnessReport, stagingBaseline, constants.COPYFILE_FICLONE);
-    const report = JSON.parse(readFileSync(harnessReport, "utf8")) as {
+    yield* fromSync(() => copyFileSync(harnessReport, stagingBaseline, constants.COPYFILE_FICLONE));
+    const report = yield* fromSync(() => JSON.parse(readFileSync(harnessReport, "utf8")) as {
       measures?: { matched_code_percent?: number };
-    };
-    uiLog(
+    });
+    yield* log(
       "stdout",
       `sync validation: staged baseline := harness report (matched_code_percent=${String(report.measures?.matched_code_percent)})`,
     );
   }
-  for (const name of remoteBuildsEnabled() ? [] : ["build.ninja", ".ninja_deps", ".ninja_log"]) {
+  for (const name of (yield* remoteBuildsEnabledEffect) ? [] : ["build.ninja", ".ninja_deps", ".ninja_log"]) {
     const source = resolve(harnessWorktree, name);
     const target = resolve(worktreePath, name);
-    if (existsSync(source) && !existsSync(target)) copyFileSync(source, target, constants.COPYFILE_FICLONE);
+    if (existsSync(source) && !existsSync(target)) yield* fromSync(() => copyFileSync(source, target, constants.COPYFILE_FICLONE));
   }
-  const { adoptUpstream, resetBaseline, localCommits } = await syncValidationPolicy(
+  const { adoptUpstream, resetBaseline, localCommits } = yield* syncValidationPolicyEffect(
     staging,
     upstreamFrom,
     harnessWorktree,
     runner(context),
   );
-  const report = await runReport(worktreePath, { ...reportOptions, resetBaseline });
+  const report = yield* fromPromise(() => runReport(worktreePath, { ...reportOptions, resetBaseline }));
   if (adoptUpstream) {
-    return {
+    const adopted: SyncValidationResult = {
       result: "passed",
       whatRan: report.steps.map((step) => ({ name: step.name, command: step.command, exit_code: step.exitCode })),
       details: {
@@ -1192,17 +1194,18 @@ async function defaultValidation(
         ...(report.summary ? { report_summary: report.summary as unknown as JsonObject } : {}),
       },
     };
+    return adopted;
   }
-  const regression = await readRegressionReport(report.reportChangesPath, "Sync staging validation", 0);
+  const regression = yield* readRegressionReportEffect(report.reportChangesPath, "Sync staging validation", 0);
   const regressions = regression.regressions.length + regression.brokenMatches.length + regression.fuzzyRegressions.length;
-  const format = await stagedFormatCheck(context, worktreePath, upstreamFrom);
-  const symbols = await stagedSymbolCheck(context, worktreePath, upstreamTo);
+  const format = yield* stagedFormatCheck(context, worktreePath, upstreamFrom);
+  const symbols = yield* stagedSymbolCheck(context, worktreePath, upstreamTo);
   const reasons = [
     ...(regressions > 0 ? ["Staged baseline/gate validation reported regressions"] : []),
     ...format.reasons,
     ...symbols.reasons,
   ];
-  return {
+  const validation: SyncValidationResult = {
     result: reasons.length === 0 ? "passed" : "failed",
     whatRan: [
       ...report.steps.map((step) => ({ name: step.name, command: step.command, exit_code: step.exitCode })),
@@ -1225,124 +1228,134 @@ async function defaultValidation(
       local_commits: localCommits,
     },
   };
-}
+  return validation;
+});
 
-// TODO(port:A-FN): stagedFormatCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
+/** The outcome of one staged upstream-CI check (format or map symbols): whether it ran, failure reasons, and evidence. */
+interface StagedCheck { ran: boolean; reasons: string[]; evidence: JsonObject }
+
 /**
  * Upstream CI rejects unformatted sources, so a manual Sync must not publish
  * them silently. This only reports: the staged tree is never auto-formatted.
  */
-async function stagedFormatCheck(
+const stagedFormatCheck = (
   context: SyncEngineContext,
   worktreePath: string,
   upstreamFrom: string,
-): Promise<{ ran: boolean; reasons: string[]; evidence: JsonObject }> {
+) => Effect.gen(function* () {
+  const staged = (value: StagedCheck): StagedCheck => value;
   const pinned = context.game?.formatting?.clangFormatVersion?.trim();
-  if (!pinned) return { ran: false, reasons: [], evidence: { status: "skipped", reason: "no formatting config" } };
-  const changed = await runner(context)(worktreePath, ["diff", "--name-only", "--diff-filter=ACMR", `${upstreamFrom}..HEAD`], { check: true });
+  if (!pinned) return staged({ ran: false, reasons: [], evidence: { status: "skipped", reason: "no formatting config" } });
+  const changed = yield* runGitIn(context, worktreePath, ["diff", "--name-only", "--diff-filter=ACMR", `${upstreamFrom}..HEAD`], { check: true });
   const files = formattableSourcePaths(changed.stdout.split(/\r?\n/));
-  if (files.length === 0) return { ran: false, reasons: [], evidence: { status: "skipped", reason: "no changed C/C++ sources", pinned_version: pinned } };
-  const check = context.runFormatCheck
-    ? await context.runFormatCheck(worktreePath, files)
-    : await executeBuildTask<ClangFormatCheckResult>(worktreePath, { kind: "format-check", input: { paths: files } });
+  if (files.length === 0) return staged({ ran: false, reasons: [], evidence: { status: "skipped", reason: "no changed C/C++ sources", pinned_version: pinned } });
+  const runFormatCheck = context.runFormatCheck;
+  const check = runFormatCheck
+    ? yield* fromPromise(() => runFormatCheck(worktreePath, files))
+    : yield* executeBuildTaskEffect<ClangFormatCheckResult>(worktreePath, { kind: "format-check", input: { paths: files } });
   const base: JsonObject = { pinned_version: pinned, reported_version: check.version, files: files.length };
   if (check.status === "tool_unavailable") {
     const reason = `clang-format check unavailable in the sandbox: ${check.toolError ?? "unknown failure"}`;
-    return { ran: true, reasons: [reason], evidence: { ...base, status: "tool_unavailable", tool_error: check.toolError } };
+    return staged({ ran: true, reasons: [reason], evidence: { ...base, status: "tool_unavailable", tool_error: check.toolError } });
   }
   const mismatch = clangFormatVersionMismatch(check.version, pinned);
-  if (mismatch) return { ran: true, reasons: [mismatch], evidence: { ...base, status: "version_mismatch" } };
+  if (mismatch) return staged({ ran: true, reasons: [mismatch], evidence: { ...base, status: "version_mismatch" } });
   const reasons = formatViolationReasons(check.violations);
-  uiLog("stdout", `sync validation: clang-format ${check.version} found ${check.violations.length} violation(s) in ${files.length} staged file(s)`);
-  return {
+  yield* log("stdout", `sync validation: clang-format ${check.version} found ${check.violations.length} violation(s) in ${files.length} staged file(s)`);
+  return staged({
     ran: true,
     reasons: reasons.length > 0 ? [`staged sources are not clang-formatted (${reasons.length} file(s)): ${reasons.join("; ")}`] : [],
     evidence: { ...base, status: reasons.length > 0 ? "violations" : "clean", violations: check.violations.length, unformatted: reasons },
-  };
-}
+  });
+});
 
-// TODO(port:A-FN): stagedSymbolCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Upstream CI rejects changed C++ units with map-symbol errors absent from the
  * merge base, so a manual Sync must not publish them. This only reports: the
  * staged tree is never edited. The baseline is the merged upstream head.
  */
-async function stagedSymbolCheck(
+const stagedSymbolCheck = (
   context: SyncEngineContext,
   worktreePath: string,
   upstreamTo: string,
-): Promise<{ ran: boolean; reasons: string[]; evidence: JsonObject }> {
+) => Effect.gen(function* () {
+  const staged = (value: StagedCheck): StagedCheck => value;
   const config = context.game?.symbolCheck;
-  if (!config?.script?.trim() || !config.map?.trim()) return { ran: false, reasons: [], evidence: { status: "skipped", reason: "no symbolCheck config" } };
-  const changed = await runner(context)(worktreePath, ["diff", "--name-only", "--diff-filter=ACMR", `${upstreamTo}..HEAD`, "--", "*.cpp"], { check: true });
+  if (!config?.script?.trim() || !config.map?.trim()) return staged({ ran: false, reasons: [], evidence: { status: "skipped", reason: "no symbolCheck config" } });
+  const changed = yield* runGitIn(context, worktreePath, ["diff", "--name-only", "--diff-filter=ACMR", `${upstreamTo}..HEAD`, "--", "*.cpp"], { check: true });
   const files = symbolCheckSourcePaths(changed.stdout.split(/\r?\n/));
-  if (files.length === 0) return { ran: false, reasons: [], evidence: { status: "skipped", reason: "no changed C++ units", baseline_revision: upstreamTo } };
-  const check = context.runSymbolCheck
-    ? await context.runSymbolCheck(worktreePath, files, upstreamTo)
-    : await executeBuildTask<SymbolCheckResult>(worktreePath, { kind: "symbol-check", input: { paths: files, baselineRevision: upstreamTo, script: config.script, map: config.map, version: gameBuildLayout({ reportPath: context.game?.reportPath }).version } });
+  if (files.length === 0) return staged({ ran: false, reasons: [], evidence: { status: "skipped", reason: "no changed C++ units", baseline_revision: upstreamTo } });
+  const runSymbolCheck = context.runSymbolCheck;
+  const reportPath = context.game?.reportPath;
+  const check = runSymbolCheck
+    ? yield* fromPromise(() => runSymbolCheck(worktreePath, files, upstreamTo))
+    : yield* executeBuildTaskEffect<SymbolCheckResult>(worktreePath, { kind: "symbol-check", input: { paths: files, baselineRevision: upstreamTo, script: config.script, map: config.map, version: gameBuildLayout(reportPath !== undefined ? { reportPath } : {}).version } });
   const base: JsonObject = { baseline_revision: upstreamTo, map: check.mapPath, validator: check.validator, baseline: check.baseline, files: files.length };
   if (check.status === "tool_unavailable") {
     const reason = `map symbol check unavailable in the sandbox: ${check.toolError ?? "unknown failure"}`;
-    return { ran: true, reasons: [reason], evidence: { ...base, status: "tool_unavailable", tool_error: check.toolError } };
+    return staged({ ran: true, reasons: [reason], evidence: { ...base, status: "tool_unavailable", tool_error: check.toolError } });
   }
   const reasons = symbolValidationReasons(check);
   const units = check.units.map((unit) => ({ source: unit.source, unit: unit.unit, status: unit.status, result: unit.result, new: unit.newErrors, inherited: unit.inheritedErrors, resolved: unit.resolvedErrors, new_lines: unit.newLines }));
   const regressed = check.units.filter((unit) => unit.status === "failed").length;
-  uiLog("stdout", `sync validation: map symbol check found ${regressed} regressed unit(s) in ${files.length} staged C++ file(s) against ${upstreamTo.slice(0, 10)}`);
-  return {
+  yield* log("stdout", `sync validation: map symbol check found ${regressed} regressed unit(s) in ${files.length} staged C++ file(s) against ${upstreamTo.slice(0, 10)}`);
+  return staged({
     ran: true,
     reasons: reasons.length > 0 ? [`staged C++ units report new map-symbol validation errors against upstream ${upstreamTo.slice(0, 10)} (${regressed} unit(s)): ${reasons.join("; ")}`] : [],
     evidence: { ...base, status: reasons.length > 0 ? "regressions" : "clean", regressed_units: regressed, units },
-  };
-}
+  });
+});
 
-// TODO(port:A-FN): validateSync: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function validateSync(context: SyncEngineContext, input: ValidateSyncInput): Promise<SyncState> {
-  let sync = currentSync(context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["validating"], "validateSync");
-  if (!sync.staging?.workspace_path) throw new Error(`Sync ${sync.sync_id} has no staging worktree to validate`);
-  revalidateSyncLease(context, sync);
-  const inspection = await inspectSyncWorktree({ worktreePath: sync.staging.workspace_path, runGit: runner(context) });
-  if (!inspection.exists || !inspection.head) throw new Error(`Sync staging worktree is missing: ${sync.staging.workspace_path}`);
+export const validateSyncEffect = (context: SyncEngineContext, input: ValidateSyncInput) => Effect.gen(function* () {
+  let sync = yield* currentSync(context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["validating"], "validateSync");
+  const current = sync;
+  const currentStaging = current.staging;
+  if (!currentStaging?.workspace_path) return yield* syncEngineError(`Sync ${sync.sync_id} has no staging worktree to validate`);
+  const workspacePath = currentStaging.workspace_path;
+  yield* revalidateSyncLease(context, sync);
+  const inspection = yield* inspectSyncWorktreeEffect({ worktreePath: workspacePath, runGit: runner(context) });
+  if (!inspection.exists || !inspection.head) return yield* syncEngineError(`Sync staging worktree is missing: ${workspacePath}`);
   if (inspection.mergeInProgress || inspection.conflictingPaths.length > 0 || inspection.status.trim()) {
-    throw new Error(`Sync staging worktree is not ready for validation: ${sync.staging.workspace_path}`);
+    return yield* syncEngineError(`Sync staging worktree is not ready for validation: ${workspacePath}`);
   }
-  await initializeSyncWorktreeSubmodules({
-    worktreePath: sync.staging.workspace_path,
+  yield* initializeSyncWorktreeSubmodulesEffect({
+    worktreePath: workspacePath,
     runGit: runner(context),
   });
-  revalidateSyncLease(context, sync);
-  const recursiveInspection = await captureRecursiveWorktreeState({
-    worktreePath: sync.staging.workspace_path,
+  yield* revalidateSyncLease(context, sync);
+  const recursiveInspection = yield* captureRecursiveWorktreeStateEffect({
+    worktreePath: workspacePath,
     runGit: runner(context),
   });
   if (recursiveInspection.recursive_status || recursiveInspection.repositories.some((repository) =>
     repository.local_status || repository.head !== repository.expected_head)) {
-    throw new Error(`Sync staging worktree has dirty or mismatched recursive submodules: ${sync.staging.workspace_path}`);
+    return yield* syncEngineError(`Sync staging worktree has dirty or mismatched recursive submodules: ${workspacePath}`);
   }
-  for (const workspace of sync.staging.pr_workspaces ?? []) {
-    const prInspection = await inspectSyncWorktree({ worktreePath: workspace.workspace_path, runGit: runner(context) });
+  for (const workspace of currentStaging.pr_workspaces ?? []) {
+    const prInspection = yield* inspectSyncWorktreeEffect({ worktreePath: workspace.workspace_path, runGit: runner(context) });
     if (
       !prInspection.exists ||
       prInspection.mergeInProgress ||
       prInspection.conflictingPaths.length > 0 ||
       prInspection.status.trim()
     ) {
-      throw new Error(`PR series staging worktree is not ready for validation: ${workspace.branch}`);
+      return yield* syncEngineError(`PR series staging worktree is not ready for validation: ${workspace.branch}`);
     }
   }
 
-  const linked = linkGameAssets(context.repoRoot, sync.staging.workspace_path);
-  uiLog("stdout", `sync ${sync.sync_id}: linked ${linked} game asset files into staging worktree`);
+  const linked = yield* fromSync(() => linkGameAssets(context.repoRoot, workspacePath));
+  yield* log("stdout", `sync ${sync.sync_id}: linked ${linked} game asset files into staging worktree`);
 
-  let result: SyncValidationResult;
-  try {
-    result = input.validate
-      ? await input.validate(sync.staging.workspace_path, context, sync.staging)
-      : await defaultValidation(sync.staging.workspace_path, context, sync.staging, sync.intake.upstream_from, sync.intake.upstream_to);
-  } catch (error) {
+  const validate = input.validate;
+  const outcome = yield* Effect.exit(validate
+    ? fromPromise(() => validate(workspacePath, context, currentStaging))
+    : defaultValidation(workspacePath, context, currentStaging, current.intake.upstream_from, current.intake.upstream_to));
+  if (Exit.isFailure(outcome)) {
+    // A failed validation blocks the sync, then fails with the reason, as the catch clause did.
+    const error = reason(outcome.cause);
     const message = error instanceof Error ? error.message : String(error);
-    transitionSync(context.store, sync.sync_id, {
+    yield* transitionSyncEffect(context.store, sync.sync_id, {
       actor: context.actor ?? "runner",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -1350,8 +1363,9 @@ export async function validateSync(context: SyncEngineContext, input: ValidateSy
       patch: { status: "blocked", blockers: [validationBlocker(sync, message)] },
       payload: { validation_error: message },
     });
-    throw new Error(`Sync validation failed: ${message}`, { cause: error });
+    return yield* syncEngineError(`Sync validation failed: ${message}`, { cause: error });
   }
+  const result = outcome.value;
   const evidence: JsonObject = {
     what_ran: result.whatRan,
     result: result.result,
@@ -1360,14 +1374,14 @@ export async function validateSync(context: SyncEngineContext, input: ValidateSy
     ...(result.details ?? {}),
   };
   const staging: SyncStagingProgress = {
-    ...sync.staging,
+    ...currentStaging,
     staging_head_sha: inspection.head,
     validated_upstream: sync.intake.upstream_to,
     validation_evidence: evidence,
-    last_durable_stage: result.result === "passed" ? "validated" : sync.staging.last_durable_stage,
+    last_durable_stage: result.result === "passed" ? "validated" : currentStaging.last_durable_stage,
   };
   if (result.result === "failed") {
-    return transitionSync(context.store, sync.sync_id, {
+    return yield* transitionSyncEffect(context.store, sync.sync_id, {
       actor: context.actor ?? "runner",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -1380,7 +1394,7 @@ export async function validateSync(context: SyncEngineContext, input: ValidateSy
       payload: { validation_evidence: evidence },
     });
   }
-  sync = transitionSync(context.store, sync.sync_id, {
+  sync = yield* transitionSyncEffect(context.store, sync.sync_id, {
     actor: context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -1389,23 +1403,22 @@ export async function validateSync(context: SyncEngineContext, input: ValidateSy
     payload: { validation_evidence: evidence },
   });
   return sync;
-}
+});
 
-// TODO(port:A-FN): refreshSyncUpstreamObservation: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function refreshSyncUpstreamObservation(input: {
+export const refreshSyncUpstreamObservationEffect = (input: {
   context: SyncEngineContext;
   syncId: string;
   expectedRevision: number;
   commandId: string;
-}): Promise<{ stale: boolean; sync: SyncState; observedUpstream: string }> {
-  let sync = currentSync(input.context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["validated"], "refreshSyncUpstreamObservation");
-  revalidateSyncLease(input.context, sync);
-  const discovery = await discoverUpstream(input.context, sync);
+}) => Effect.gen(function* () {
+  let sync = yield* currentSync(input.context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["validated"], "refreshSyncUpstreamObservation");
+  yield* revalidateSyncLease(input.context, sync);
+  const discovery = yield* discoverUpstream(input.context, sync);
   if (discovery.afterRef === sync.intake.upstream_to) {
     return { stale: false, sync, observedUpstream: discovery.afterRef };
   }
-  sync = transitionSync(input.context.store, sync.sync_id, {
+  sync = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -1418,26 +1431,25 @@ export async function refreshSyncUpstreamObservation(input: {
     payload: { expected_upstream: sync.intake.upstream_to, observed_upstream: discovery.afterRef },
   });
   return { stale: true, sync, observedUpstream: discovery.afterRef };
-}
+});
 
-// TODO(port:A-FN): cancelSync: it returns `immediateTransaction(input.context.store.db, ...`, which may be a Promise
 /** Reclaims only a crash-left ingest whose owner is proven dead and stale. */
-export async function cancelSync(input: {
+export const cancelSyncEffect = (input: {
   context: SyncEngineContext;
   syncId: string;
   expectedRevision: number;
   commandId: string;
-}): Promise<SyncState> {
-  const sync = currentSync(input.context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["requested", "ingesting", "reconciling", "validating", "validated", "blocked"], "cancelSync");
-  if (sync.status !== "requested" || sync.staging) revalidateSyncLease(input.context, sync);
-  const before = await harnessSnapshot(input.context);
-  const canonicalHead = harnessHead(input.context, sync);
+}) => Effect.gen(function* () {
+  const sync = yield* currentSync(input.context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["requested", "ingesting", "reconciling", "validating", "validated", "blocked"], "cancelSync");
+  if (sync.status !== "requested" || sync.staging) yield* revalidateSyncLease(input.context, sync);
+  const before = yield* harnessSnapshot(input.context);
+  const canonicalHead = yield* harnessHead(input.context, sync);
   if (before.root_head !== canonicalHead) {
-    throw new Error(`Harness worktree HEAD ${before.root_head} does not match canonical head ${canonicalHead}`);
+    return yield* syncEngineError(`Harness worktree HEAD ${before.root_head} does not match canonical head ${canonicalHead}`);
   }
-  if (sync.staging || existsSync(syncStagingPaths(input.context.stateDir, sync.sync_id).root)) {
-    await discardSyncStaging({
+  if (sync.staging || existsSync((yield* syncStagingPathsEffect(input.context.stateDir, sync.sync_id)).root)) {
+    yield* discardSyncStagingEffect({
       repoRoot: input.context.repoRoot,
       stateDir: input.context.stateDir,
       syncId: sync.sync_id,
@@ -1445,9 +1457,9 @@ export async function cancelSync(input: {
       revalidateLease: leaseGuard(input.context, sync),
     });
   }
-  assertHarnessUnchanged(before, await harnessSnapshot(input.context));
-  return immediateTransaction(input.context.store.db, () => {
-    const cancelled = transitionSync(input.context.store, sync.sync_id, {
+  yield* assertHarnessUnchanged(before, yield* harnessSnapshot(input.context));
+  return yield* immediateTransactionEffect(input.context.store.db, Effect.gen(function* () {
+    const cancelled = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
       actor: "operator",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -1460,22 +1472,22 @@ export async function cancelSync(input: {
         untouched_submodule_heads: recursiveSubmodulePointers(before),
       },
     });
-    settleCancelledSyncAuthority(input.context, cancelled, input.commandId);
+    yield* settleCancelledSyncAuthority(input.context, cancelled, input.commandId);
     return cancelled;
-  });
-}
+  }));
+});
 
-export function markSyncRecoveryRequired(input: {
+export const markSyncRecoveryRequiredEffect = (input: {
   context: SyncEngineContext;
   syncId: string;
   expectedRevision: number;
   commandId: string;
   reason: string;
-}): SyncState {
-  const sync = currentSync(input.context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["ingesting", "reconciling", "validating", "validated"], "markSyncRecoveryRequired");
-  revalidateSyncLease(input.context, sync);
-  return transitionSync(input.context.store, sync.sync_id, {
+}) => Effect.gen(function* () {
+  const sync = yield* currentSync(input.context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["ingesting", "reconciling", "validating", "validated"], "markSyncRecoveryRequired");
+  yield* revalidateSyncLease(input.context, sync);
+  return yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: input.context.actor ?? "runner",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -1483,24 +1495,23 @@ export function markSyncRecoveryRequired(input: {
     patch: { status: "blocked", blockers: [recoveryBlocker(sync, input.reason)] },
     payload: { recovery_reason: input.reason, last_durable_stage: sync.staging?.last_durable_stage ?? null },
   });
-}
+});
 
-// TODO(port:A-FN): recoverSync: it returns `immediateTransaction(input.context.store.db, ...`, which may be a Promise
-export async function recoverSync(input: {
+export const recoverSyncEffect = (input: {
   context: SyncEngineContext;
   syncId: string;
   expectedRevision: number;
   commandId: string;
   choice: "resume" | "discard";
   recoveryReason: string;
-}): Promise<SyncState> {
-  const sync = currentSync(input.context, input.syncId, input.expectedRevision);
-  ensureStatus(sync, ["blocked"], "recoverSync");
-  revalidateSyncLease(input.context, sync);
+}) => Effect.gen(function* () {
+  const sync = yield* currentSync(input.context, input.syncId, input.expectedRevision);
+  yield* ensureStatus(sync, ["blocked"], "recoverSync");
+  yield* revalidateSyncLease(input.context, sync);
   if (input.choice === "discard") {
-    const before = await harnessSnapshot(input.context);
-    if (sync.staging || existsSync(syncStagingPaths(input.context.stateDir, sync.sync_id).root)) {
-      await discardSyncStaging({
+    const before = yield* harnessSnapshot(input.context);
+    if (sync.staging || existsSync((yield* syncStagingPathsEffect(input.context.stateDir, sync.sync_id)).root)) {
+      yield* discardSyncStagingEffect({
         repoRoot: input.context.repoRoot,
         stateDir: input.context.stateDir,
         syncId: sync.sync_id,
@@ -1508,9 +1519,9 @@ export async function recoverSync(input: {
         revalidateLease: leaseGuard(input.context, sync),
       });
     }
-    assertHarnessUnchanged(before, await harnessSnapshot(input.context));
-    return immediateTransaction(input.context.store.db, () => {
-      const cancelled = transitionSync(input.context.store, sync.sync_id, {
+    yield* assertHarnessUnchanged(before, yield* harnessSnapshot(input.context));
+    return yield* immediateTransactionEffect(input.context.store.db, Effect.gen(function* () {
+      const cancelled = yield* transitionSyncEffect(input.context.store, sync.sync_id, {
         actor: "operator",
         commandId: input.commandId,
         correlationId: sync.sync_id,
@@ -1526,27 +1537,27 @@ export async function recoverSync(input: {
           untouched_submodule_heads: recursiveSubmodulePointers(before),
         },
       });
-      settleCancelledSyncAuthority(input.context, cancelled, input.commandId);
+      yield* settleCancelledSyncAuthority(input.context, cancelled, input.commandId);
       return cancelled;
-    });
+    }));
   }
 
   if (sync.blockers.some((blocker) => blocker.code === "upstream_moved_after_validation")) {
     if (!sync.staging?.workspace_path) {
-      throw new Error(`Sync ${sync.sync_id} validated candidate is stale; cancel it and request a new sync`);
+      return yield* syncEngineError(`Sync ${sync.sync_id} validated candidate is stale; cancel it and request a new sync`);
     }
-    return extendStaleValidatedCandidate(input, sync);
+    return yield* extendStaleValidatedCandidate(input, sync);
   }
 
   if (sync.blockers.some((blocker) => blocker.code === "conflict_needs_operator")) {
-    throw new Error(`Sync ${sync.sync_id} must use resolveSyncConflict for staged reconciliation conflicts`);
+    return yield* syncEngineError(`Sync ${sync.sync_id} must use resolveSyncConflict for staged reconciliation conflicts`);
   }
-  const origin = getSyncBlockedOriginStatus(input.context.store.db, sync);
-  if (!origin) throw new Error(`Sync ${sync.sync_id} has no durable blocked origin`);
+  const origin = yield* getSyncBlockedOriginStatusEffect(input.context.store.db, sync);
+  if (!origin) return yield* syncEngineError(`Sync ${sync.sync_id} has no durable blocked origin`);
   // After the boundary commits, the harness/timeline and push rows are the
   // authoritative retry inputs. The staging worktree may already be gone.
   if (origin === "publishing" && sync.publication) {
-    return transitionSync(input.context.store, sync.sync_id, {
+    return yield* transitionSyncEffect(input.context.store, sync.sync_id, {
       actor: "operator",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -1564,7 +1575,7 @@ export async function recoverSync(input: {
   }
   if (sync.intake.knowledge_only) {
     if (origin === "publishing" || origin === "validated") {
-      return transitionSync(input.context.store, sync.sync_id, {
+      return yield* transitionSyncEffect(input.context.store, sync.sync_id, {
         actor: "operator",
         commandId: input.commandId,
         correlationId: sync.sync_id,
@@ -1580,7 +1591,7 @@ export async function recoverSync(input: {
         },
       });
     }
-    throw new Error(`Sync ${sync.sync_id} has no retryable publication stage to resume`);
+    return yield* syncEngineError(`Sync ${sync.sync_id} has no retryable publication stage to resume`);
   }
   // Blocked before anything durable was staged. The live shape: the harness
   // worktree check in ensureHarnessStaging threw while entering reconciliation,
@@ -1597,10 +1608,10 @@ export async function recoverSync(input: {
     !sync.staging?.workspace_path &&
     // The staging root also holds durable knowledge artifacts; only the git
     // workspace (root/harness) marks reconciliation as having staged anything.
-    !existsSync(syncStagingPaths(input.context.stateDir, sync.sync_id).harnessWorktree)
+    !existsSync((yield* syncStagingPathsEffect(input.context.stateDir, sync.sync_id)).harnessWorktree)
   ) {
     const bareResumeStage: SyncStatus = origin === "ingesting" ? "ingesting" : "reconciling";
-    return transitionSync(input.context.store, sync.sync_id, {
+    return yield* transitionSyncEffect(input.context.store, sync.sync_id, {
       actor: "operator",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -1616,11 +1627,11 @@ export async function recoverSync(input: {
       },
     });
   }
-  if (!sync.staging?.workspace_path) throw new Error(`Sync ${sync.sync_id} has no durable staging workspace to resume`);
-  const inspection = await inspectSyncWorktree({ worktreePath: sync.staging.workspace_path, runGit: runner(input.context) });
-  if (!inspection.exists) throw new Error(`Sync staging workspace is missing: ${sync.staging.workspace_path}`);
+  if (!sync.staging?.workspace_path) return yield* syncEngineError(`Sync ${sync.sync_id} has no durable staging workspace to resume`);
+  const inspection = yield* inspectSyncWorktreeEffect({ worktreePath: sync.staging.workspace_path, runGit: runner(input.context) });
+  if (!inspection.exists) return yield* syncEngineError(`Sync staging workspace is missing: ${sync.staging.workspace_path}`);
   const resumeStage: SyncStatus = origin === "validated" ? "validating" : origin;
-  return transitionSync(input.context.store, sync.sync_id, {
+  return yield* transitionSyncEffect(input.context.store, sync.sync_id, {
     actor: "operator",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -1636,9 +1647,8 @@ export async function recoverSync(input: {
       last_durable_stage: sync.staging.last_durable_stage ?? null,
     },
   });
-}
+});
 
-// TODO(port:A-FN): extendStaleValidatedCandidate: it returns `transitionSync(context.store, sync.sync_id, {...`, which may be a Promise
 /** Extends a stale validated candidate onto the newly observed upstream tip.
  *
  * A busy upstream can move faster than validation completes; discarding the
@@ -1652,14 +1662,14 @@ export async function recoverSync(input: {
  * resolveSyncConflict complete merges onto the new tip. If upstream moves
  * again during revalidation the same loop applies. The publish-time
  * staleness check stays the last line of defense. */
-async function extendStaleValidatedCandidate(
+const extendStaleValidatedCandidate = (
   input: { context: SyncEngineContext; commandId: string; recoveryReason: string },
   sync: SyncState,
-): Promise<SyncState> {
+) => Effect.gen(function* () {
   const context = input.context;
   const staging = sync.staging!;
   const oldBase = staging.validated_upstream ?? sync.intake.upstream_to;
-  const discovery = await discoverUpstream(context, sync);
+  const discovery = yield* discoverUpstream(context, sync);
   const newBase = discovery.afterRef;
   const recoveredPayload = {
     staging_preserved: true,
@@ -1681,7 +1691,7 @@ async function extendStaleValidatedCandidate(
   if (newBase === oldBase) {
     // Upstream returned to the validated tip; nothing to merge. Re-run
     // validation directly against the unchanged staging heads.
-    sync = transitionSync(context.store, sync.sync_id, {
+    sync = yield* transitionSyncEffect(context.store, sync.sync_id, {
       actor: "operator",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -1690,7 +1700,7 @@ async function extendStaleValidatedCandidate(
       patch: { status: "validating", blockers: [] },
       payload: { ...recoveredPayload, resume_stage: "validating" },
     });
-    return transitionSync(context.store, sync.sync_id, {
+    return yield* transitionSyncEffect(context.store, sync.sync_id, {
       actor: "operator",
       commandId: input.commandId,
       correlationId: sync.sync_id,
@@ -1706,7 +1716,7 @@ async function extendStaleValidatedCandidate(
     });
   }
 
-  sync = transitionSync(context.store, sync.sync_id, {
+  sync = yield* transitionSyncEffect(context.store, sync.sync_id, {
     actor: "operator",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -1715,7 +1725,7 @@ async function extendStaleValidatedCandidate(
     patch: { status: "reconciling", blockers: [] },
     payload: { ...recoveredPayload, resume_stage: "reconciling" },
   });
-  sync = transitionSync(context.store, sync.sync_id, {
+  sync = yield* transitionSyncEffect(context.store, sync.sync_id, {
     actor: "operator",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -1733,14 +1743,14 @@ async function extendStaleValidatedCandidate(
 
   let extended = sync.staging!;
   const conflicts: string[] = [];
-  const commitsBehindText = await gitText(
+  const commitsBehindText = yield* gitText(
     context,
     context.repoRoot,
     ["rev-list", "--count", `${sync.intake.upstream_from}..${newBase}`],
     "Unable to count upstream commits for stale sync extension",
   );
   const commitsBehind = Number.parseInt(commitsBehindText, 10);
-  const harnessMerge = await mergeStagedWorktree({
+  const harnessMerge = yield* mergeStagedWorktree({
     context,
     sync,
     worktreePath: extended.workspace_path!,
@@ -1760,7 +1770,7 @@ async function extendStaleValidatedCandidate(
   const prResults = [...sync.pr_reconciliation];
   const extendedPrWorkspaces: NonNullable<SyncStagingProgress["pr_workspaces"]> = [];
   for (const workspace of extended.pr_workspaces ?? []) {
-    const merged = await mergeStagedWorktree({
+    const merged = yield* mergeStagedWorktree({
       context,
       sync,
       worktreePath: workspace.workspace_path,
@@ -1785,7 +1795,7 @@ async function extendStaleValidatedCandidate(
   extended = { ...extended, pr_workspaces: extendedPrWorkspaces };
 
   if (conflicts.length > 0) {
-    return blockForConflicts(context, sync, extended, conflicts, input.commandId, prResults);
+    return yield* blockForConflicts(context, sync, extended, conflicts, input.commandId, prResults);
   }
   extended = {
     ...extended,
@@ -1793,7 +1803,7 @@ async function extendStaleValidatedCandidate(
     conflicting_paths: [],
     last_durable_stage: extendedPrWorkspaces.length > 0 ? "pr_series_reconciled" : "harness_merged",
   };
-  return transitionSync(context.store, sync.sync_id, {
+  return yield* transitionSyncEffect(context.store, sync.sync_id, {
     actor: context.actor ?? "operator",
     commandId: input.commandId,
     correlationId: sync.sync_id,
@@ -1801,4 +1811,66 @@ async function extendStaleValidatedCandidate(
     patch: { status: "validating", staging: extended, prReconciliation: prResults },
     payload: { revalidate_from_upstream: oldBase, revalidate_to_upstream: newBase },
   });
+});
+
+// The Promise and sync facades: each runs its Effect form once, for callers that are not Effects.
+
+export async function createSyncStagingWorkspace(input: Parameters<typeof createSyncStagingWorkspaceEffect>[0]): Promise<SyncState> {
+  return runPromise(createSyncStagingWorkspaceEffect(input));
+}
+
+export async function inspectSyncStaging(input: Parameters<typeof inspectSyncStagingEffect>[0]): Promise<{
+  harness: SyncWorktreeInspection;
+  prWorktrees: SyncWorktreeInspection[];
+}> {
+  return runPromise(inspectSyncStagingEffect(input));
+}
+
+/** Advances a source-unchanged sync to its confirm-gated publication rest point. */
+export function validateKnowledgeOnlySync(input: Parameters<typeof validateKnowledgeOnlySyncEffect>[0]): SyncState {
+  return runSync(validateKnowledgeOnlySyncEffect(input));
+}
+
+export async function reconcileSync(input: Parameters<typeof reconcileSyncEffect>[0]): Promise<SyncState> {
+  return runPromise(reconcileSyncEffect(input));
+}
+
+export async function resolveSyncConflict(input: Parameters<typeof resolveSyncConflictEffect>[0]): Promise<SyncState> {
+  return runPromise(resolveSyncConflictEffect(input));
+}
+
+export async function syncValidationPolicy(
+  staging: Pick<SyncStagingProgress, "harness_head_sha">,
+  upstreamFrom: string,
+  harnessWorktreePath: string,
+  runGit: SyncGitRunner,
+): Promise<{
+  adoptUpstream: boolean;
+  resetBaseline: boolean;
+  localCommits: number;
+}> {
+  return runPromise(syncValidationPolicyEffect(staging, upstreamFrom, harnessWorktreePath, runGit));
+}
+
+export async function validateSync(context: SyncEngineContext, input: ValidateSyncInput): Promise<SyncState> {
+  return runPromise(validateSyncEffect(context, input));
+}
+
+export async function refreshSyncUpstreamObservation(
+  input: Parameters<typeof refreshSyncUpstreamObservationEffect>[0],
+): Promise<{ stale: boolean; sync: SyncState; observedUpstream: string }> {
+  return runPromise(refreshSyncUpstreamObservationEffect(input));
+}
+
+/** Reclaims only a crash-left ingest whose owner is proven dead and stale. */
+export async function cancelSync(input: Parameters<typeof cancelSyncEffect>[0]): Promise<SyncState> {
+  return runPromise(cancelSyncEffect(input));
+}
+
+export function markSyncRecoveryRequired(input: Parameters<typeof markSyncRecoveryRequiredEffect>[0]): SyncState {
+  return runSync(markSyncRecoveryRequiredEffect(input));
+}
+
+export async function recoverSync(input: Parameters<typeof recoverSyncEffect>[0]): Promise<SyncState> {
+  return runPromise(recoverSyncEffect(input));
 }

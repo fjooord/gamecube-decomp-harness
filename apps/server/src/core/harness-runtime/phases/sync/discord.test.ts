@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { refreshDiscordMirror } from "./discord.js";
 
 const tempDirs: string[] = [];
-const originalKnowledgeRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
+const restoreEnv: Array<() => void> = [];
 
 function tempDir(): string {
   const path = mkdtempSync(join(tmpdir(), "sync-discord-"));
@@ -15,15 +16,14 @@ function tempDir(): string {
 }
 
 afterEach(() => {
-  if (originalKnowledgeRoot === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  else process.env.ORCH_GAME_KNOWLEDGE_ROOT = originalKnowledgeRoot;
+  for (const restore of restoreEnv.splice(0).reverse()) restore();
   for (const path of tempDirs.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
 describe("refreshDiscordMirror", () => {
   test("contains startup failures instead of throwing", async () => {
     const root = tempDir();
-    process.env.ORCH_GAME_KNOWLEDGE_ROOT = resolve(root, "missing-knowledge");
+    restoreEnv.push(applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: resolve(root, "missing-knowledge") }));
     const result = await refreshDiscordMirror({ timeoutMs: 100 });
 
     expect(result.ok).toBe(false);

@@ -36,7 +36,7 @@ function tempState(): { dir: string; store: StateStore } {
 function exactCheckpoint(
   store: StateStore,
   validationState: "tentative" | "confirmed" | "regressed",
-  options: { metadata?: Record<string, unknown>; gameId?: string; unit?: string } = {},
+  options: { metadata?: Record<string, unknown> | undefined; gameId?: string; unit?: string } = {},
 ) {
   const gameId = options.gameId ?? "test";
   initializeHarnessState(store.db, { gameId, worktree: store.stateDir, configurationRevision: "test-config", commandId: "initialize" });

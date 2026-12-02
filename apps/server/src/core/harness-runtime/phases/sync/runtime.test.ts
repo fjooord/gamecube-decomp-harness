@@ -645,8 +645,8 @@ describe("S4 sync operator runtime", () => {
       expect(actionEvents.map((event) => event.parentSpanId)).toEqual([actionRoot, actionRoot, actionRoot]);
       expect(actionEvents.map((event) => event.causationId)).toEqual([
         commandId,
-        actionEvents[0]?.eventId,
-        actionEvents[1]?.eventId,
+        actionEvents[0]?.eventId ?? "",
+        actionEvents[1]?.eventId ?? "",
       ]);
       expect(new Set(actionEvents.map((event) => event.spanId)).size).toBe(3);
     } finally {

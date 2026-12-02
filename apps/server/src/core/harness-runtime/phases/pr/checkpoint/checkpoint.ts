@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import { immediateTransaction, now, withBusyRetry, type StateStore } from "@server/core/orchestrator-state";
 import { gameSteeringGate } from "@server/core/tools/steering-gate.js";
 import { checkpointOwnRunnerValidation, steeringPrHolds, type SteeringPrHold, type SteeringPrHolds } from "./steering-holds.js";
-import { Schema } from "effect"
+import { fromSync, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
 export const CheckpointDisposition = Schema.Literals(["pr_candidate", "improvement_candidate", "deferred_patch", "stalled", "needs_rework", "tool_error", "review_required", "steering_hold"])
 export type CheckpointDisposition = typeof CheckpointDisposition.Type
@@ -71,7 +72,7 @@ export const RunCheckpointResult = Schema.Struct({
 })
 export type RunCheckpointResult = typeof RunCheckpointResult.Type
 
-// TODO(port:S-STRUCT) CreateRunCheckpointOptions stays a TypeScript type: it uses the generic type `Partial<ImprovementPromotionPolicy>`.
+// CreateRunCheckpointOptions stays a TypeScript type: it uses the generic type `Partial<ImprovementPromotionPolicy>`.
 interface CreateRunCheckpointOptions {
   allowActiveClaims?: boolean;
   artifactDir?: string;
@@ -348,11 +349,15 @@ function checkpointCounts(items: RunCheckpointItem[]): Record<string, number> {
     exact_match: 0,
     carry_forward: 0,
   };
+  let exactMatch = 0;
+  let carryForward = 0;
   for (const item of items) {
     counts[item.disposition] = numberValue(counts[item.disposition]) + 1;
-    if (item.exactMatch) counts.exact_match += 1;
-    if (!shipsInPr(item.disposition)) counts.carry_forward += 1;
+    if (item.exactMatch) exactMatch += 1;
+    if (!shipsInPr(item.disposition)) carryForward += 1;
   }
+  counts.exact_match = exactMatch;
+  counts.carry_forward = carryForward;
   return counts;
 }
 
@@ -800,16 +805,30 @@ function runSteeringGame(
   const steeringGate = options.steeringGate !== undefined
     ? options.steeringGate
     : gameId
-      ? gameSteeringGate({ gameId, descriptorPath: stringValue(row?.game_descriptor_path) || undefined })
+      ? gameSteeringGate({ gameId, ...(stringValue(row?.game_descriptor_path) ? { descriptorPath: stringValue(row?.game_descriptor_path) } : {}) })
       : null;
   return { gameId, steeringGate };
 }
 
+/** The run still has active claims: a checkpoint now would miss their work. */
+export class RunCheckpointError extends Data.TaggedError("RunCheckpointError")<{ readonly message: string }> {}
+
 export function createRunCheckpoint(store: StateStore, runId: string, options: CreateRunCheckpointOptions = {}): RunCheckpointResult {
-  const activeClaims = activeClaimCount(store, runId);
+  return runSync(createRunCheckpointEffect(store, runId, options));
+}
+
+export const createRunCheckpointEffect = (store: StateStore, runId: string, options: CreateRunCheckpointOptions = {}) => Effect.gen(function* () {
+  const activeClaims = yield* fromSync(() => activeClaimCount(store, runId));
   if (activeClaims > 0 && !options.allowActiveClaims) {
-    throw new Error(`Run ${runId} still has ${activeClaims} active claim(s); drain or recover them before checkpointing.`);
+    return yield* new RunCheckpointError({
+      message: `Run ${runId} still has ${activeClaims} active claim(s); drain or recover them before checkpointing.`,
+    });
   }
+  // The checkpoint is built, written and persisted (one immediate transaction) as one sync step, as before.
+  return yield* fromSync(() => recordRunCheckpoint(store, runId, options));
+});
+
+function recordRunCheckpoint(store: StateStore, runId: string, options: CreateRunCheckpointOptions): RunCheckpointResult {
 
   const createdAt = options.now ?? now();
   const checkpointId = randomUUID();
@@ -869,7 +888,7 @@ export function createRunCheckpoint(store: StateStore, runId: string, options: C
   return result;
 }
 
-// TODO(port:S-STRUCT) CheckpointPrRecheck stays a TypeScript type: it uses the imported type SteeringPrHold.
+// CheckpointPrRecheck stays a TypeScript type: it uses the imported type SteeringPrHold.
 export interface CheckpointPrRecheck {
   /** Stored `pr_candidate` items no current steering hold covers: what may still ship. */
   shipping: Record<string, unknown>[];

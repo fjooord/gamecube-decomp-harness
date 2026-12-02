@@ -145,7 +145,7 @@ describe("PR sync support manifests", () => {
     fixture.setPrevious(fixture.written());
     fixture.setPlan(matchPlan());
     await fixture.service.syncPrRecords({ runId: "run-1" });
-    const replanned = (fixture.written().records as JsonObject[])[0];
+    const replanned = (fixture.written().records as JsonObject[])[0] ?? {};
     expect("supportFiles" in replanned).toBe(false);
     expect(replanned.local).toMatchObject({ status: "not_prepared" });
     expect(replanned.validation).toMatchObject({ status: "not_run" });

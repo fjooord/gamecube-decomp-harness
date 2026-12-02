@@ -1,11 +1,13 @@
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import type { DispatchLeaseRevalidator } from "@server/core/harness-runtime/dispatch-guard";
-import { Schema } from "effect"
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 type JsonObject = typeof JsonObject.Type
 type GitDiscoveryDeps = { runGit: (cwd: string, args: string[], options?: {check?: boolean; failureHint?: string}) => Promise<{exitCode: number | null; stdout: string; stderr: string}> };
 const GitDiscoveryPaths = Schema.Struct({
-  game: Schema.mutableKey(Schema.NullOr(Schema.Struct({ baseRef: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))),
+  // Undefined is a real value: a game without a configured baseRef uses origin/master.
+  game: Schema.mutableKey(Schema.NullOr(Schema.Struct({ baseRef: Schema.mutableKey(Schema.optional(Schema.String)) }))),
   repoRoot: Schema.mutableKey(Schema.String)
 })
 type GitDiscoveryPaths = typeof GitDiscoveryPaths.Type
@@ -44,7 +46,12 @@ export function mergedPullRequestNumbers(logText: string): number[] {
   return [...numbers].filter(Number.isFinite).sort((a, b) => a - b);
 }
 
-// TODO(port:A-FN): fetchUpstreamAndFindMergedPrs: convertible: no await or throw in try, no runner in reach, no returned Promise
+/** `parseBaseRef` as an Effect (pure; it never fails). */
+export const parseBaseRefEffect = (baseRef: string) => Effect.sync(() => parseBaseRef(baseRef));
+
+/** `mergedPullRequestNumbers` as an Effect (pure; it never fails). */
+export const mergedPullRequestNumbersEffect = (logText: string) => Effect.sync(() => mergedPullRequestNumbers(logText));
+
 /**
  * Fetches the configured upstream and identifies its complete change set.
  *
@@ -56,11 +63,23 @@ export async function fetchUpstreamAndFindMergedPrs(
   revalidateLease?: DispatchLeaseRevalidator,
   options: DiscoverUpstreamChangesOptions = {},
 ): Promise<GitSyncResult> {
+  return runPromise(fetchUpstreamAndFindMergedPrsEffect(deps, paths, revalidateLease, options));
+}
+
+export const fetchUpstreamAndFindMergedPrsEffect = (
+  deps: GitDiscoveryDeps,
+  paths: GitDiscoveryPaths,
+  revalidateLease?: DispatchLeaseRevalidator,
+  options: DiscoverUpstreamChangesOptions = {},
+) => Effect.gen(function* () {
+  const git = (args: string[], gitOptions: { check?: boolean; failureHint?: string }) =>
+    fromPromise(() => deps.runGit(paths.repoRoot, args, gitOptions));
+  const log = (message: string) => Effect.sync(() => uiLog("ui", message));
   const baseRef = paths.game?.baseRef ?? "origin/master";
   const { remote } = parseBaseRef(baseRef);
   const before = options.upstreamFrom
     ? { exitCode: 0, stdout: `${options.upstreamFrom}\n`, stderr: "" }
-    : await deps.runGit(paths.repoRoot, ["rev-parse", "--verify", baseRef], { check: false });
+    : yield* git(["rev-parse", "--verify", baseRef], { check: false });
   const beforeRef = before.exitCode === 0 ? before.stdout.trim() : "";
   const steps: JsonObject[] = [
     {
@@ -72,25 +91,27 @@ export async function fetchUpstreamAndFindMergedPrs(
     },
   ];
 
-  uiLog("ui", `git fetch ${remote} started`);
-  revalidateLease?.();
-  const fetch = await deps.runGit(paths.repoRoot, ["fetch", "--prune", remote], { failureHint: `Unable to fetch ${remote}` });
-  uiLog("ui", `git fetch ${remote} complete`);
+  yield* log(`git fetch ${remote} started`);
+  yield* fromSync(() => revalidateLease?.());
+  const fetch = yield* git(["fetch", "--prune", remote], { failureHint: `Unable to fetch ${remote}` });
+  yield* log(`git fetch ${remote} complete`);
   steps.push({ name: "git_fetch", command: ["git", "fetch", "--prune", remote], exitCode: fetch.exitCode, stdout: outputTail(fetch.stdout, 2000), stderr: outputTail(fetch.stderr, 2000) });
 
-  const after = await deps.runGit(paths.repoRoot, ["rev-parse", "--verify", baseRef], { failureHint: `Unable to read ${baseRef} after sync` });
+  const after = yield* git(["rev-parse", "--verify", baseRef], { failureHint: `Unable to read ${baseRef} after sync` });
   const afterRef = after.stdout.trim();
-  const branchResult = await deps.runGit(paths.repoRoot, ["branch", "--show-current"], { check: false });
+  const branchResult = yield* git(["branch", "--show-current"], { check: false });
   const branch = branchResult.stdout.trim() || "(detached)";
   if (!beforeRef || beforeRef === afterRef) {
-    return { afterRef, baseRef, beforeRef, branch, mergedPrs: [], steps };
+    const unchanged: GitSyncResult = { afterRef, baseRef, beforeRef, branch, mergedPrs: [], steps };
+    return unchanged;
   }
 
   const range = `${beforeRef}..${afterRef}`;
-  const log = await deps.runGit(paths.repoRoot, ["log", "--first-parent", "--format=%s%n%b", range], { failureHint: `Unable to inspect merged PRs in ${range}` });
-  const mergedPrs = mergedPullRequestNumbers(log.stdout);
-  uiLog("ui", mergedPrs.length ? `merged PRs newly landed: ${mergedPrs.map((number) => `#${number}`).join(", ")}` : "no merged PR numbers found in newly pulled commits");
-  steps.push({ name: "discover_merged_prs", command: ["git", "log", "--first-parent", "--format=%s%n%b", range], exitCode: log.exitCode, stdout: outputTail(log.stdout, 4000), stderr: outputTail(log.stderr, 2000), mergedPrs });
-  return { afterRef, baseRef, beforeRef, branch, mergedPrs, steps };
-}
+  const history = yield* git(["log", "--first-parent", "--format=%s%n%b", range], { failureHint: `Unable to inspect merged PRs in ${range}` });
+  const mergedPrs = mergedPullRequestNumbers(history.stdout);
+  yield* log(mergedPrs.length ? `merged PRs newly landed: ${mergedPrs.map((number) => `#${number}`).join(", ")}` : "no merged PR numbers found in newly pulled commits");
+  steps.push({ name: "discover_merged_prs", command: ["git", "log", "--first-parent", "--format=%s%n%b", range], exitCode: history.exitCode, stdout: outputTail(history.stdout, 4000), stderr: outputTail(history.stderr, 2000), mergedPrs });
+  const changed: GitSyncResult = { afterRef, baseRef, beforeRef, branch, mergedPrs, steps };
+  return changed;
+});
 

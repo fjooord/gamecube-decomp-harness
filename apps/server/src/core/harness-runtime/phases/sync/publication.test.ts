@@ -1,3 +1,4 @@
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,8 +41,8 @@ interface PublicationFixture {
   worktree: string;
   stateDir: string;
   store: StateStore;
-  submodulePrior?: string;
-  submoduleTarget?: string;
+  submodulePrior?: string | undefined;
+  submoduleTarget?: string | undefined;
   sync: SyncState;
   upstream: string;
   intakeCalls: Array<{ checkoutRoot: string; expectedHead: string; observedHead: string; prNumbers: number[] }>;
@@ -50,7 +51,7 @@ interface PublicationFixture {
 function git(cwd: string, ...args: string[]): string {
   const result = spawnSync("git", ["-C", cwd, ...args], {
     encoding: "utf8",
-    env: { ...process.env, GIT_ALLOW_PROTOCOL: "file" },
+    env: processEnvWith({ GIT_ALLOW_PROTOCOL: "file" }),
   });
   if (result.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed (${String(result.status)}): ${result.stderr || result.stdout}`);
@@ -212,7 +213,7 @@ function createFixture(input: {
     ? async (cwd: string, args: string[], options: { check?: boolean; failureHint?: string } = {}) => {
         const result = spawnSync("git", ["-C", cwd, ...args], {
           encoding: "utf8",
-          env: { ...process.env, GIT_ALLOW_PROTOCOL: "file" },
+          env: processEnvWith({ GIT_ALLOW_PROTOCOL: "file" }),
         });
         const output = {
           exitCode: result.status,

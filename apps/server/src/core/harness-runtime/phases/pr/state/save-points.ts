@@ -2,14 +2,15 @@ import { randomUUID } from "node:crypto";
 import { desc, eq } from "drizzle-orm";
 import {
   campaigns,
-  immediateTransaction,
+  immediateTransactionEffect,
   now,
   savePoints,
   type CampaignRow,
   type SavePointRow,
   type StateStore,
 } from "@server/core/orchestrator-state";
-import { Schema } from "effect"
+import { fromSync, runSync } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 export const SavePointTrigger = Schema.Literals(["manual", "init", "pause", "checkpoint", "qa", "ship", "sync", "fresh", "epoch", "baseline", "epoch_finish", "pr_sync"])
 export type SavePointTrigger = typeof SavePointTrigger.Type
@@ -104,12 +105,19 @@ function savePointFromRow(row: SavePointRow): SavePointRecord {
  * runs, save points, and ledger all hang off. Returns the existing campaign
  * when present so repeated calls are idempotent.
  */
-export function ensureCampaign(store: StateStore, input: { gameId?: string | null; branch?: string | null; baseRef?: string }): CampaignRecord {
-  const existing = store.orm.select().from(campaigns).orderBy(campaigns.createdAt).limit(1).get();
+export function ensureCampaign(store: StateStore, input: EnsureCampaignInput): CampaignRecord {
+  return runSync(ensureCampaignEffect(store, input));
+}
+
+interface EnsureCampaignInput { gameId?: string | null; branch?: string | null; baseRef?: string }
+
+export const ensureCampaignEffect = (store: StateStore, input: EnsureCampaignInput) => Effect.gen(function* () {
+  const existing = yield* fromSync(() => store.orm.select().from(campaigns).orderBy(campaigns.createdAt).limit(1).get());
   if (existing) {
-    if (input.branch && !existing.branch) {
-      store.orm.update(campaigns).set({ branch: input.branch }).where(eq(campaigns.id, existing.id)).run();
-      existing.branch = input.branch;
+    const branch = input.branch;
+    if (branch && !existing.branch) {
+      yield* fromSync(() => store.orm.update(campaigns).set({ branch }).where(eq(campaigns.id, existing.id)).run());
+      existing.branch = branch;
     }
     return campaignFromRow(existing);
   }
@@ -120,7 +128,7 @@ export function ensureCampaign(store: StateStore, input: { gameId?: string | nul
     baseRef: input.baseRef ?? "origin/master",
     createdAt: now(),
   };
-  immediateTransaction(store.db, () => {
+  yield* immediateTransactionEffect(store.db, fromSync(() => {
     store.orm
       .insert(campaigns)
       .values({
@@ -131,11 +139,15 @@ export function ensureCampaign(store: StateStore, input: { gameId?: string | nul
         createdAt: campaign.createdAt,
       })
       .run();
-  });
+  }));
   return campaign;
-}
+});
 
 export function addSavePoint(store: StateStore, input: SavePointInput): SavePointRecord {
+  return runSync(addSavePointEffect(store, input));
+}
+
+export const addSavePointEffect = (store: StateStore, input: SavePointInput) => Effect.gen(function* () {
   const record: SavePointRecord = {
     id: input.id ?? randomUUID(),
     campaignId: input.campaignId,
@@ -156,7 +168,7 @@ export function addSavePoint(store: StateStore, input: SavePointInput): SavePoin
     payload: input.payload ?? {},
     createdAt: now(),
   };
-  immediateTransaction(store.db, () => {
+  yield* immediateTransactionEffect(store.db, fromSync(() => {
     store.orm
       .insert(savePoints)
       .values({
@@ -201,9 +213,9 @@ export function addSavePoint(store: StateStore, input: SavePointInput): SavePoin
         },
       })
       .run();
-  });
+  }));
   return record;
-}
+});
 
 export function latestSavePoint(store: StateStore): SavePointRecord | null {
   const row = store.orm.select().from(savePoints).orderBy(desc(savePoints.createdAt)).limit(1).get();
@@ -211,6 +223,13 @@ export function latestSavePoint(store: StateStore): SavePointRecord | null {
 }
 
 export function mergeSavePointPayload(store: StateStore, savePointId: string, patch: Record<string, unknown>): void {
+  runSync(mergeSavePointPayloadEffect(store, savePointId, patch));
+}
+
+export const mergeSavePointPayloadEffect = (store: StateStore, savePointId: string, patch: Record<string, unknown>) =>
+  fromSync(() => mergeSavePointPayloadSync(store, savePointId, patch));
+
+function mergeSavePointPayloadSync(store: StateStore, savePointId: string, patch: Record<string, unknown>): void {
   const row = store.orm.select().from(savePoints).where(eq(savePoints.id, savePointId)).limit(1).get();
   if (!row) return;
   store.orm
@@ -221,6 +240,13 @@ export function mergeSavePointPayload(store: StateStore, savePointId: string, pa
 }
 
 export function latestSavePointByTrigger(store: StateStore, triggerKind: SavePointTrigger): SavePointRecord | null {
+  return runSync(latestSavePointByTriggerEffect(store, triggerKind));
+}
+
+export const latestSavePointByTriggerEffect = (store: StateStore, triggerKind: SavePointTrigger) =>
+  fromSync(() => latestSavePointByTriggerSync(store, triggerKind));
+
+function latestSavePointByTriggerSync(store: StateStore, triggerKind: SavePointTrigger): SavePointRecord | null {
   const row = store.orm
     .select()
     .from(savePoints)
@@ -232,11 +258,14 @@ export function latestSavePointByTrigger(store: StateStore, triggerKind: SavePoi
 }
 
 export function listSavePoints(store: StateStore, limit = 50): SavePointRecord[] {
-  return store.orm
+  return runSync(listSavePointsEffect(store, limit));
+}
+
+export const listSavePointsEffect = (store: StateStore, limit = 50) =>
+  fromSync((): SavePointRecord[] => store.orm
     .select()
     .from(savePoints)
     .orderBy(desc(savePoints.createdAt))
     .limit(Math.max(1, limit))
     .all()
-    .map(savePointFromRow);
-}
+    .map(savePointFromRow));

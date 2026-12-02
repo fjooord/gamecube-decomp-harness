@@ -4,19 +4,20 @@ import { basename, dirname, relative, resolve } from "node:path";
 import type { SyncMergePolicy } from "@server/core/game-registry/runtime-options.js";
 import type { GameSyncMergePolicy } from "@server/core/game-registry/resolver.js";
 import {
-  applyCertifiedMergePolicy,
+  applyCertifiedMergePolicyEffect,
   NO_SYNC_CERTIFICATION,
   type SyncCertificationLookup,
 } from "@server/core/harness-runtime/phases/running/epochs/certified-merge.js";
-import { runCommand } from "@server/infrastructure/shell/index.js";
+import { runCommandEffect } from "@server/infrastructure/shell/run-command.js";
 import {
-  applyScoreMergePolicy,
+  applyScoreMergePolicyEffect,
   policyContestedPaths,
   type PolicyMergeFileLog,
   type PolicyMergeGitRunner,
   type PolicyMergeReports,
 } from "../running/epochs/policy-merge.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
 export const SyncGitResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -64,7 +65,7 @@ export const RecursiveWorktreeState = Schema.Struct({
 })
 export type RecursiveWorktreeState = typeof RecursiveWorktreeState.Type
 
-// TODO(port:S-STRUCT) SyncMergeResult stays a TypeScript type: it uses the imported type PolicyMergeFileLog.
+// SyncMergeResult stays a TypeScript type: it uses the imported type PolicyMergeFileLog.
 export interface SyncMergeResult {
   status: "clean" | "auto_resolved" | "needs_operator";
   head: string;
@@ -74,135 +75,157 @@ export interface SyncMergeResult {
   policyMergeFiles: PolicyMergeFileLog[];
 }
 
-// TODO(port:A-FN): defaultSyncGitRunner: its variable has a type annotation that types the parameters
-export const defaultSyncGitRunner: SyncGitRunner = async (cwd, args, options = {}) => {
-  const result = await runCommand(cwd, ["git", ...args]);
+/** A sync git step failed, or a staged worktree is not in the state the step requires. */
+export class SyncGitError extends Data.TaggedError("SyncGitError")<{ readonly message: string }> {}
+
+const gitError = (message: string) => new SyncGitError({ message });
+
+/** One git command through the shell runner; `check` (default on) fails a nonzero exit. */
+export const syncGitEffect = (cwd: string, args: string[], options: { check?: boolean; failureHint?: string } = {}) => Effect.gen(function* () {
+  const result = yield* runCommandEffect(cwd, ["git", ...args]);
   if (options.check !== false && result.exitCode !== 0) {
     const hint = options.failureHint ?? `git ${args.join(" ")} failed`;
-    throw new Error(`${hint} (${String(result.exitCode)}): ${outputTail(result.stderr || result.stdout || "no output")}`);
+    return yield* gitError(`${hint} (${String(result.exitCode)}): ${outputTail(result.stderr || result.stdout || "no output")}`);
   }
-  return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
-};
+  const outcome: SyncGitResult = { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+  return outcome;
+});
+
+// A SyncGitRunner is a Promise callback that tests replace; the default runs the Effect form.
+export const defaultSyncGitRunner: SyncGitRunner = (cwd, args, options = {}) => runPromise(syncGitEffect(cwd, args, options));
 
 function outputTail(value: string, limit = 2000): string {
   return value.length <= limit ? value : `...${value.slice(-limit)}`;
 }
 
-function safeSyncId(syncId: string): string {
-  if (!/^[A-Za-z0-9._-]+$/.test(syncId)) {
-    throw new Error(`Sync id is not safe for a staging path: ${syncId}`);
-  }
-  return syncId;
-}
+const safeSyncId = (syncId: string) =>
+  /^[A-Za-z0-9._-]+$/.test(syncId)
+    ? Effect.succeed(syncId)
+    : Effect.fail(gitError(`Sync id is not safe for a staging path: ${syncId}`));
 
 function isWithin(root: string, candidate: string): boolean {
   const child = relative(resolve(root), resolve(candidate));
   return child !== "" && !child.startsWith("..") && !child.startsWith("/");
 }
 
-// TODO(port:A-FN): checkedGit: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function checkedGit(
+const run = (runner: SyncGitRunner, cwd: string, args: string[], options?: { check?: boolean; failureHint?: string }) =>
+  fromPromise(() => runner(cwd, args, options));
+
+const checkedGit = (
   runner: SyncGitRunner,
   cwd: string,
   args: string[],
   failureHint: string,
-): Promise<SyncGitResult> {
-  const result = await runner(cwd, args, { failureHint });
+) => Effect.gen(function* () {
+  const result = yield* run(runner, cwd, args, { failureHint });
   if (result.exitCode !== 0) {
-    throw new Error(`${failureHint} (${String(result.exitCode)}): ${outputTail(result.stderr || result.stdout || "no output")}`);
+    return yield* gitError(`${failureHint} (${String(result.exitCode)}): ${outputTail(result.stderr || result.stdout || "no output")}`);
   }
   return result;
-}
+});
 
 export function syncStagingPaths(stateDir: string, syncId: string): SyncStagingPaths {
-  const id = safeSyncId(syncId);
+  return runSync(syncStagingPathsEffect(stateDir, syncId));
+}
+
+export const syncStagingPathsEffect = (stateDir: string, syncId: string) => Effect.gen(function* () {
+  const id = yield* safeSyncId(syncId);
   const grouped = basename(stateDir) === "state" && basename(dirname(stateDir)) === "runtime";
   const root = grouped ? resolve(stateDir, "../../workspace/staging", id) : resolve(stateDir, "staging", id);
-  return { root, harnessWorktree: resolve(root, "harness") };
-}
+  const paths: SyncStagingPaths = { root, harnessWorktree: resolve(root, "harness") };
+  return paths;
+});
 
 export function syncPrStagingWorktreePath(stateDir: string, syncId: string, branch: string): string {
-  const slug = branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 72) || "series";
-  const suffix = createHash("sha256").update(branch).digest("hex").slice(0, 10);
-  return resolve(syncStagingPaths(stateDir, syncId).root, "pr_series", `${slug}-${suffix}`);
+  return runSync(syncPrStagingWorktreePathEffect(stateDir, syncId, branch));
 }
 
-// TODO(port:A-FN): createDetachedSyncWorktree: it returns `inspectSyncWorktree({ worktreePath: input.wor...`, which may be a Promise
-export async function createDetachedSyncWorktree(input: {
+export const syncPrStagingWorktreePathEffect = (stateDir: string, syncId: string, branch: string) => Effect.gen(function* () {
+  const slug = branch.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 72) || "series";
+  const suffix = createHash("sha256").update(branch).digest("hex").slice(0, 10);
+  return resolve((yield* syncStagingPathsEffect(stateDir, syncId)).root, "pr_series", `${slug}-${suffix}`);
+});
+
+interface CreateDetachedSyncWorktreeInput {
   repoRoot: string;
   worktreePath: string;
   head: string;
-  runGit?: SyncGitRunner;
+  runGit?: SyncGitRunner | undefined;
   revalidateLease: () => void;
-}): Promise<SyncWorktreeInspection> {
+}
+
+export async function createDetachedSyncWorktree(input: CreateDetachedSyncWorktreeInput): Promise<SyncWorktreeInspection> {
+  return runPromise(createDetachedSyncWorktreeEffect(input));
+}
+
+export const createDetachedSyncWorktreeEffect = (input: CreateDetachedSyncWorktreeInput) => Effect.gen(function* () {
   const runner = input.runGit ?? defaultSyncGitRunner;
   if (existsSync(input.worktreePath)) {
-    throw new Error(`Sync staging path already exists: ${input.worktreePath}`);
+    return yield* gitError(`Sync staging path already exists: ${input.worktreePath}`);
   }
-  mkdirSync(dirname(input.worktreePath), { recursive: true });
-  input.revalidateLease();
-  await runner(input.repoRoot, ["worktree", "prune"], { check: false });
-  input.revalidateLease();
-  await checkedGit(
+  yield* fromSync(() => mkdirSync(dirname(input.worktreePath), { recursive: true }));
+  yield* fromSync(input.revalidateLease);
+  yield* run(runner, input.repoRoot, ["worktree", "prune"], { check: false });
+  yield* fromSync(input.revalidateLease);
+  yield* checkedGit(
     runner,
     input.repoRoot,
     ["worktree", "add", "--detach", input.worktreePath, input.head],
     `Unable to create sync staging worktree at ${input.worktreePath}`,
   );
-  return inspectSyncWorktree({ worktreePath: input.worktreePath, runGit: runner });
-}
+  return yield* inspectSyncWorktreeEffect({ worktreePath: input.worktreePath, runGit: runner });
+});
 
-// TODO(port:A-FN): gitPathExists: it returns `Boolean(path) && existsSync(resolve(worktreeP...`, which may be a Promise
-async function gitPathExists(runner: SyncGitRunner, worktreePath: string, name: string): Promise<boolean> {
-  const result = await runner(worktreePath, ["rev-parse", "--git-path", name], { check: false });
+const gitPathExists = (runner: SyncGitRunner, worktreePath: string, name: string) => Effect.gen(function* () {
+  const result = yield* run(runner, worktreePath, ["rev-parse", "--git-path", name], { check: false });
   if (result.exitCode !== 0) return false;
   const path = result.stdout.trim();
   return Boolean(path) && existsSync(resolve(worktreePath, path));
-}
+});
 
-// TODO(port:A-FN): unmergedPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function unmergedPaths(runner: SyncGitRunner, worktreePath: string): Promise<string[]> {
-  const result = await runner(worktreePath, ["diff", "--name-only", "--diff-filter=U"], { check: false });
+const unmergedPaths = (runner: SyncGitRunner, worktreePath: string) => Effect.gen(function* () {
+  const result = yield* run(runner, worktreePath, ["diff", "--name-only", "--diff-filter=U"], { check: false });
   if (result.exitCode !== 0) {
-    throw new Error(`Unable to inspect sync conflicts: ${outputTail(result.stderr || result.stdout)}`);
+    return yield* gitError(`Unable to inspect sync conflicts: ${outputTail(result.stderr || result.stdout)}`);
   }
   return [...new Set(result.stdout.split(/\r?\n/).map((path) => path.trim()).filter(Boolean))].sort();
-}
+});
 
-function parseGitlinks(output: string): Array<{ path: string; head: string }> {
+const parseGitlinks = (output: string) => Effect.gen(function* () {
   const links: Array<{ path: string; head: string }> = [];
   for (const entry of output.split("\0")) {
     if (!entry) continue;
     const match = /^(160000) ([0-9a-f]{40,64}) 0\t(.+)$/.exec(entry);
     if (!match) continue;
-    const path = match[3]!;
+    const path = match[3] ?? "";
     if (!path || path === "." || path === ".." || path.startsWith("/") || path.split("/").includes("..")) {
-      throw new Error(`Unsafe submodule path in git index: ${path}`);
+      return yield* gitError(`Unsafe submodule path in git index: ${path}`);
     }
-    links.push({ path, head: match[2]! });
+    links.push({ path, head: match[2] ?? "" });
   }
   return links.sort((left, right) => left.path.localeCompare(right.path));
-}
+});
 
-// TODO(port:A-FN): captureRepositoryState: it uses `checkedGit` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-async function captureRepositoryState(input: {
+interface CaptureRepositoryStateInput {
   runner: SyncGitRunner;
   repositoryPath: string;
   relativePath: string;
   expectedHead: string;
   seen: Set<string>;
   records: RecursiveRepositoryState[];
-}): Promise<void> {
+}
+
+const captureRepositoryState = (input: CaptureRepositoryStateInput): Effect.Effect<void, SyncGitError | Rejected> => Effect.gen(function* () {
   if (input.seen.has(input.relativePath)) {
-    throw new Error(`Duplicate recursive repository path: ${input.relativePath || "."}`);
+    return yield* gitError(`Duplicate recursive repository path: ${input.relativePath || "."}`);
   }
   input.seen.add(input.relativePath);
   if (!existsSync(resolve(input.repositoryPath, ".git"))) {
-    throw new Error(`Required submodule is not initialized: ${input.relativePath || "."}`);
+    return yield* gitError(`Required submodule is not initialized: ${input.relativePath || "."}`);
   }
-  const [head, headRef, status, links] = await Promise.all([
+  const [head, headRef, status, links] = yield* Effect.all([
     checkedGit(input.runner, input.repositoryPath, ["rev-parse", "--verify", "HEAD"], `Unable to read ${input.relativePath || "root"} HEAD`),
-    input.runner(input.repositoryPath, ["symbolic-ref", "-q", "HEAD"], { check: false }),
+    run(input.runner, input.repositoryPath, ["symbolic-ref", "-q", "HEAD"], { check: false }),
     checkedGit(
       input.runner,
       input.repositoryPath,
@@ -215,7 +238,7 @@ async function captureRepositoryState(input: {
       ["ls-files", "--stage", "-z"],
       `Unable to inspect ${input.relativePath || "root"} gitlinks`,
     ),
-  ]);
+  ], { concurrency: "unbounded" });
   const resolvedHead = head.stdout.trim();
   input.records.push({
     path: input.relativePath,
@@ -224,37 +247,42 @@ async function captureRepositoryState(input: {
     head_ref: headRef.exitCode === 0 ? headRef.stdout.trim() || null : null,
     local_status: status.stdout,
   });
-  for (const link of parseGitlinks(links.stdout)) {
+  for (const link of yield* parseGitlinks(links.stdout)) {
     const childRelative = input.relativePath ? `${input.relativePath}/${link.path}` : link.path;
-    await captureRepositoryState({
+    yield* captureRepositoryState({
       ...input,
       repositoryPath: resolve(input.repositoryPath, link.path),
       relativePath: childRelative,
       expectedHead: link.head,
     });
   }
+});
+
+interface SyncWorktreeInput {
+  worktreePath: string;
+  runGit?: SyncGitRunner | undefined;
 }
 
-// TODO(port:A-FN): captureRecursiveWorktreeState: it uses `inspectSyncWorktree` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /** Captures root and initialized recursive submodules, including gitlink/checkout agreement. */
-export async function captureRecursiveWorktreeState(input: {
-  worktreePath: string;
-  runGit?: SyncGitRunner;
-}): Promise<RecursiveWorktreeState> {
+export async function captureRecursiveWorktreeState(input: SyncWorktreeInput): Promise<RecursiveWorktreeState> {
+  return runPromise(captureRecursiveWorktreeStateEffect(input));
+}
+
+export const captureRecursiveWorktreeStateEffect = (input: SyncWorktreeInput) => Effect.gen(function* () {
   const runner = input.runGit ?? defaultSyncGitRunner;
-  const inspection = await inspectSyncWorktree(input);
-  if (!inspection.exists || !inspection.head) throw new Error(`Worktree is missing: ${input.worktreePath}`);
+  const inspection = yield* inspectSyncWorktreeEffect(input);
+  if (!inspection.exists || !inspection.head) return yield* gitError(`Worktree is missing: ${input.worktreePath}`);
   if (inspection.mergeInProgress || inspection.conflictingPaths.length > 0) {
-    throw new Error(`Worktree has an in-progress operation: ${input.worktreePath}`);
+    return yield* gitError(`Worktree has an in-progress operation: ${input.worktreePath}`);
   }
-  const recursiveStatus = await checkedGit(
+  const recursiveStatus = yield* checkedGit(
     runner,
     input.worktreePath,
     ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none"],
     `Unable to inspect recursive worktree status at ${input.worktreePath}`,
   );
   const records: RecursiveRepositoryState[] = [];
-  await captureRepositoryState({
+  yield* captureRepositoryState({
     runner,
     repositoryPath: input.worktreePath,
     relativePath: "",
@@ -262,25 +290,30 @@ export async function captureRecursiveWorktreeState(input: {
     seen: new Set(),
     records,
   });
-  return {
+  const state: RecursiveWorktreeState = {
     schema_version: 1,
     root_head: inspection.head,
     recursive_status: recursiveStatus.stdout,
     repositories: records.sort((left, right) => left.path.localeCompare(right.path)),
   };
-}
+  return state;
+});
 
 export function assertRecursiveWorktreeClean(state: RecursiveWorktreeState, label: string): void {
-  if (state.recursive_status) throw new Error(`${label} has recursive worktree changes`);
+  runSync(assertRecursiveWorktreeCleanEffect(state, label));
+}
+
+export const assertRecursiveWorktreeCleanEffect = (state: RecursiveWorktreeState, label: string) => Effect.gen(function* () {
+  if (state.recursive_status) return yield* gitError(`${label} has recursive worktree changes`);
   for (const repository of state.repositories) {
-    if (repository.local_status) throw new Error(`${label} has local changes in ${repository.path || "."}`);
+    if (repository.local_status) return yield* gitError(`${label} has local changes in ${repository.path || "."}`);
     if (repository.head !== repository.expected_head) {
-      throw new Error(
+      return yield* gitError(
         `${label} submodule ${repository.path || "."} is at ${repository.head}, expected ${repository.expected_head}`,
       );
     }
   }
-}
+});
 
 function comparableRecursiveState(state: RecursiveWorktreeState): unknown {
   return {
@@ -314,28 +347,28 @@ export function recursiveSubmodulePointers(state: RecursiveWorktreeState): Array
     }));
 }
 
-// TODO(port:A-FN): initializeSyncWorktreeSubmodules: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function initializeSyncWorktreeSubmodules(input: {
-  worktreePath: string;
-  runGit?: SyncGitRunner;
-}): Promise<void> {
+export async function initializeSyncWorktreeSubmodules(input: SyncWorktreeInput): Promise<void> {
+  return runPromise(initializeSyncWorktreeSubmodulesEffect(input));
+}
+
+export const initializeSyncWorktreeSubmodulesEffect = (input: SyncWorktreeInput) => Effect.gen(function* () {
   const runner = input.runGit ?? defaultSyncGitRunner;
-  await checkedGit(
+  yield* checkedGit(
     runner,
     input.worktreePath,
     ["submodule", "update", "--init", "--recursive", "--checkout"],
     `Unable to initialize sync staging submodules at ${input.worktreePath}`,
   );
+});
+
+export async function inspectSyncWorktree(input: SyncWorktreeInput): Promise<SyncWorktreeInspection> {
+  return runPromise(inspectSyncWorktreeEffect(input));
 }
 
-// TODO(port:A-FN): inspectSyncWorktree: it uses `unmergedPaths` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-export async function inspectSyncWorktree(input: {
-  worktreePath: string;
-  runGit?: SyncGitRunner;
-}): Promise<SyncWorktreeInspection> {
+export const inspectSyncWorktreeEffect = (input: SyncWorktreeInput) => Effect.gen(function* () {
   const runner = input.runGit ?? defaultSyncGitRunner;
   if (!existsSync(resolve(input.worktreePath, ".git"))) {
-    return {
+    const missing: SyncWorktreeInspection = {
       exists: false,
       head: null,
       path: input.worktreePath,
@@ -343,17 +376,18 @@ export async function inspectSyncWorktree(input: {
       status: "",
       conflictingPaths: [],
     };
+    return missing;
   }
-  const [head, status, conflicts, mergeHead] = await Promise.all([
-    runner(input.worktreePath, ["rev-parse", "--verify", "HEAD"], { check: false }),
-    runner(input.worktreePath, ["status", "--porcelain=v1", "--untracked-files=all"], { check: false }),
+  const [head, status, conflicts, mergeHead] = yield* Effect.all([
+    run(runner, input.worktreePath, ["rev-parse", "--verify", "HEAD"], { check: false }),
+    run(runner, input.worktreePath, ["status", "--porcelain=v1", "--untracked-files=all"], { check: false }),
     unmergedPaths(runner, input.worktreePath),
     gitPathExists(runner, input.worktreePath, "MERGE_HEAD"),
-  ]);
+  ], { concurrency: "unbounded" });
   if (head.exitCode !== 0 || status.exitCode !== 0) {
-    throw new Error(`Unable to inspect sync worktree ${input.worktreePath}: ${outputTail(head.stderr || status.stderr)}`);
+    return yield* gitError(`Unable to inspect sync worktree ${input.worktreePath}: ${outputTail(head.stderr || status.stderr)}`);
   }
-  return {
+  const inspection: SyncWorktreeInspection = {
     exists: true,
     head: head.stdout.trim(),
     path: input.worktreePath,
@@ -361,7 +395,8 @@ export async function inspectSyncWorktree(input: {
     status: status.stdout,
     conflictingPaths: conflicts,
   };
-}
+  return inspection;
+});
 
 function listedWorktreePaths(output: string): string[] {
   return output
@@ -371,36 +406,46 @@ function listedWorktreePaths(output: string): string[] {
     .filter(Boolean);
 }
 
-// TODO(port:A-FN): discardSyncStaging: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function discardSyncStaging(input: {
+interface DiscardSyncStagingInput {
   repoRoot: string;
   stateDir: string;
   syncId: string;
-  runGit?: SyncGitRunner;
+  runGit?: SyncGitRunner | undefined;
   revalidateLease: () => void;
-}): Promise<{ discarded: boolean; workspaceId: string }> {
+}
+
+export async function discardSyncStaging(input: DiscardSyncStagingInput): Promise<{ discarded: boolean; workspaceId: string }> {
+  return runPromise(discardSyncStagingEffect(input));
+}
+
+export const discardSyncStagingEffect = (input: DiscardSyncStagingInput) => Effect.gen(function* () {
   const runner = input.runGit ?? defaultSyncGitRunner;
-  const paths = syncStagingPaths(input.stateDir, input.syncId);
-  input.revalidateLease();
-  const list = await runner(input.repoRoot, ["worktree", "list", "--porcelain"], { check: false });
+  const paths = yield* syncStagingPathsEffect(input.stateDir, input.syncId);
+  yield* fromSync(input.revalidateLease);
+  const list = yield* run(runner, input.repoRoot, ["worktree", "list", "--porcelain"], { check: false });
   if (list.exitCode !== 0) {
-    throw new Error(`Unable to list worktrees before sync discard: ${outputTail(list.stderr || list.stdout)}`);
+    return yield* gitError(`Unable to list worktrees before sync discard: ${outputTail(list.stderr || list.stdout)}`);
   }
   const registered = listedWorktreePaths(list.stdout)
     .filter((path) => isWithin(paths.root, path))
     .sort((left, right) => right.length - left.length);
   for (const path of registered) {
-    input.revalidateLease();
-    await checkedGit(runner, input.repoRoot, ["worktree", "remove", "--force", path], `Unable to discard sync worktree ${path}`);
+    yield* fromSync(input.revalidateLease);
+    yield* checkedGit(runner, input.repoRoot, ["worktree", "remove", "--force", path], `Unable to discard sync worktree ${path}`);
   }
   const discarded = existsSync(paths.root) || registered.length > 0;
-  if (existsSync(paths.root)) rmSync(paths.root, { recursive: true, force: true });
-  input.revalidateLease();
-  await runner(input.repoRoot, ["worktree", "prune"], { check: false });
+  if (existsSync(paths.root)) yield* fromSync(() => rmSync(paths.root, { recursive: true, force: true }));
+  yield* fromSync(input.revalidateLease);
+  yield* run(runner, input.repoRoot, ["worktree", "prune"], { check: false });
   return { discarded, workspaceId: input.syncId };
+});
+
+interface AbortAndRemoveSyncWorktreeInput {
+  repoRoot: string;
+  worktreePath: string;
+  runGit?: SyncGitRunner | undefined;
 }
 
-// TODO(port:A-FN): abortAndRemoveSyncWorktree: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Aborts any in-progress merge and removes one staged worktree.
  *
  * Used when a staged PR-series workspace becomes moot (its series merged or
@@ -408,25 +453,26 @@ export async function discardSyncStaging(input: {
  * cleanup — `git worktree remove --force` from the repo root with an rm -rf
  * fallback plus a prune — but scoped to a single workspace and tolerant of a
  * workspace that is not mid-merge or already gone. */
-export async function abortAndRemoveSyncWorktree(input: {
-  repoRoot: string;
-  worktreePath: string;
-  runGit?: SyncGitRunner;
-}): Promise<void> {
+export async function abortAndRemoveSyncWorktree(input: AbortAndRemoveSyncWorktreeInput): Promise<void> {
+  return runPromise(abortAndRemoveSyncWorktreeEffect(input));
+}
+
+export const abortAndRemoveSyncWorktreeEffect = (input: AbortAndRemoveSyncWorktreeInput) => Effect.gen(function* () {
   const runner = input.runGit ?? defaultSyncGitRunner;
   if (existsSync(resolve(input.worktreePath, ".git"))) {
-    await runner(input.worktreePath, ["merge", "--abort"], { check: false });
+    yield* run(runner, input.worktreePath, ["merge", "--abort"], { check: false });
   }
-  const removed = await runner(
+  const removed = yield* run(
+    runner,
     input.repoRoot,
     ["worktree", "remove", "--force", input.worktreePath],
     { check: false },
   );
   if (removed.exitCode !== 0 && existsSync(input.worktreePath)) {
-    rmSync(input.worktreePath, { recursive: true, force: true });
+    yield* fromSync(() => rmSync(input.worktreePath, { recursive: true, force: true }));
   }
-  await runner(input.repoRoot, ["worktree", "prune"], { check: false });
-}
+  yield* run(runner, input.repoRoot, ["worktree", "prune"], { check: false });
+});
 
 function normalizedMechanicalText(value: string): string {
   return value.replace(/\s+/g, "");
@@ -437,13 +483,14 @@ export function resolveTrivialConflictMarkers(content: string): { content: strin
   const output: string[] = [];
   let resolved = 0;
   for (let index = 0; index < lines.length;) {
-    if (!lines[index]!.startsWith("<<<<<<< ")) {
-      output.push(lines[index]!);
+    const line = lines[index] ?? "";
+    if (!line.startsWith("<<<<<<< ")) {
+      output.push(line);
       index += 1;
       continue;
     }
-    const divider = lines.findIndex((line, candidate) => candidate > index && line.startsWith("======="));
-    const end = lines.findIndex((line, candidate) => candidate > divider && line.startsWith(">>>>>>> "));
+    const divider = lines.findIndex((candidateLine, candidate) => candidate > index && candidateLine.startsWith("======="));
+    const end = lines.findIndex((candidateLine, candidate) => candidate > divider && candidateLine.startsWith(">>>>>>> "));
     if (divider < 0 || end < 0) return null;
     const current = lines.slice(index + 1, divider).join("");
     const incoming = lines.slice(divider + 1, end).join("");
@@ -461,54 +508,51 @@ export function hasConflictMarkers(content: string): boolean {
   return /^(?:<<<<<<< |=======\s*$|>>>>>>> )/m.test(content);
 }
 
-// TODO(port:A-FN): tryResolveMechanicalConflicts: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function tryResolveMechanicalConflicts(
+const tryResolveMechanicalConflicts = (
   runner: SyncGitRunner,
   worktreePath: string,
   paths: string[],
-): Promise<string[]> {
+) => Effect.gen(function* () {
   const resolvedPaths: string[] = [];
   for (const path of paths) {
     const absolutePath = resolve(worktreePath, path);
     if (!existsSync(absolutePath)) continue;
-    const resolved = resolveTrivialConflictMarkers(readFileSync(absolutePath, "utf8"));
+    const resolved = resolveTrivialConflictMarkers(yield* fromSync(() => readFileSync(absolutePath, "utf8")));
     if (!resolved) continue;
-    writeFileSync(absolutePath, resolved.content, "utf8");
-    await checkedGit(runner, worktreePath, ["add", "--", path], `Unable to stage mechanical sync resolution for ${path}`);
+    yield* fromSync(() => writeFileSync(absolutePath, resolved.content, "utf8"));
+    yield* checkedGit(runner, worktreePath, ["add", "--", path], `Unable to stage mechanical sync resolution for ${path}`);
     resolvedPaths.push(path);
   }
   return resolvedPaths;
-}
+});
 
 function policyGitRunner(runner: SyncGitRunner): PolicyMergeGitRunner {
   return (worktreePath, args) => runner(worktreePath, args, { check: false });
 }
 
-// TODO(port:A-FN): changedPaths: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function changedPaths(
+const changedPaths = (
   runner: SyncGitRunner,
   worktreePath: string,
   fromRevision: string,
   toRevision: string,
-): Promise<string[]> {
-  const changed = await checkedGit(
+) => Effect.gen(function* () {
+  const changed = yield* checkedGit(
     runner,
     worktreePath,
     ["diff", "--name-only", "-z", fromRevision, toRevision],
     `Unable to inspect sync merge changes from ${fromRevision} to ${toRevision}`,
   );
   return [...new Set(changed.stdout.split("\0").filter(Boolean))].sort();
-}
+});
 
-// TODO(port:A-FN): syncHead: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function syncHead(runner: SyncGitRunner, worktreePath: string): Promise<string> {
-  return (await checkedGit(
+const syncHead = (runner: SyncGitRunner, worktreePath: string) => Effect.gen(function* () {
+  return (yield* checkedGit(
     runner,
     worktreePath,
     ["rev-parse", "--verify", "HEAD"],
     "Unable to resolve staged sync HEAD",
   )).stdout.trim();
-}
+});
 
 const DEFAULT_POLICY_INPUTS: PolicyMergeReports = {
   ours: {},
@@ -517,33 +561,38 @@ const DEFAULT_POLICY_INPUTS: PolicyMergeReports = {
   upstreamReportFallbackReason: "operator sync policy reports unavailable",
 };
 
-// TODO(port:A-FN): mergeSyncWorktree: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function mergeSyncWorktree(input: {
+interface MergeSyncWorktreeInput {
   worktreePath: string;
   newBase: string;
-  mergePolicy?: SyncMergePolicy;
-  policyInputs?: PolicyMergeReports;
+  mergePolicy?: SyncMergePolicy | undefined;
+  policyInputs?: PolicyMergeReports | undefined;
   /** The game's conflict rule under the score policy (`matching.syncMergePolicy`, active steering gate only). */
-  conflictRule?: GameSyncMergePolicy;
+  conflictRule?: GameSyncMergePolicy | undefined;
   /** Certification of our functions at the pre-merge head (certified rule); unset certifies nothing. */
-  certification?: SyncCertificationLookup;
-  runGit?: SyncGitRunner;
+  certification?: SyncCertificationLookup | undefined;
+  runGit?: SyncGitRunner | undefined;
   revalidateLease: () => void;
-}): Promise<SyncMergeResult> {
+}
+
+export async function mergeSyncWorktree(input: MergeSyncWorktreeInput): Promise<SyncMergeResult> {
+  return runPromise(mergeSyncWorktreeEffect(input));
+}
+
+export const mergeSyncWorktreeEffect = (input: MergeSyncWorktreeInput) => Effect.gen(function* () {
   const runner = input.runGit ?? defaultSyncGitRunner;
   const mergePolicy = input.mergePolicy ?? "score";
-  const oursRevision = await syncHead(runner, input.worktreePath);
-  const baseRevision = (await checkedGit(
+  const oursRevision = yield* syncHead(runner, input.worktreePath);
+  const baseRevision = (yield* checkedGit(
     runner,
     input.worktreePath,
     ["merge-base", oursRevision, input.newBase],
     `Unable to identify the sync merge base for ${input.newBase}`,
   )).stdout.trim();
-  const [upstreamChangedFiles, locallyChangedFiles] = await Promise.all([
+  const [upstreamChangedFiles, locallyChangedFiles] = yield* Effect.all([
     changedPaths(runner, input.worktreePath, baseRevision, input.newBase),
     changedPaths(runner, input.worktreePath, baseRevision, oursRevision),
-  ]);
-  input.revalidateLease();
+  ], { concurrency: "unbounded" });
+  yield* fromSync(input.revalidateLease);
   const mergeArgs = [
     "merge",
     "--no-ff",
@@ -552,29 +601,28 @@ export async function mergeSyncWorktree(input: {
     ...(mergePolicy === "theirs" ? ["-X", "theirs"] : []),
     input.newBase,
   ];
-  const started = await runner(input.worktreePath, mergeArgs, { check: false });
-  const mergeInProgress = await gitPathExists(runner, input.worktreePath, "MERGE_HEAD");
+  const started = yield* run(runner, input.worktreePath, mergeArgs, { check: false });
+  const mergeInProgress = yield* gitPathExists(runner, input.worktreePath, "MERGE_HEAD");
   if (!mergeInProgress) {
     if (started.exitCode !== 0) {
-      throw new Error(`Staged merge failed without MERGE_HEAD: ${outputTail(started.stderr || started.stdout || "no output")}`);
+      return yield* gitError(`Staged merge failed without MERGE_HEAD: ${outputTail(started.stderr || started.stdout || "no output")}`);
     }
-    return {
+    const clean: SyncMergeResult = {
       status: "clean",
-      head: await syncHead(runner, input.worktreePath),
+      head: yield* syncHead(runner, input.worktreePath),
       minorConflictsResolved: 0,
       autoResolvedPaths: [],
       conflictingPaths: [],
       policyMergeFiles: [],
     };
+    return clean;
   }
 
-  let minorConflictsResolved = 0;
-  let autoResolvedPaths: string[] = [];
-  let policyMergeFiles: PolicyMergeFileLog[] = [];
-  try {
-    const initialConflicts = await unmergedPaths(runner, input.worktreePath);
-    autoResolvedPaths = await tryResolveMechanicalConflicts(runner, input.worktreePath, initialConflicts);
-    minorConflictsResolved = autoResolvedPaths.length;
+  const resolveMerge = Effect.gen(function* () {
+    const initialConflicts = yield* unmergedPaths(runner, input.worktreePath);
+    const autoResolvedPaths = yield* tryResolveMechanicalConflicts(runner, input.worktreePath, initialConflicts);
+    const minorConflictsResolved = autoResolvedPaths.length;
+    let policyMergeFiles: PolicyMergeFileLog[] = [];
 
     if (mergePolicy === "score" && policyContestedPaths({ upstreamChangedFiles, locallyChangedFiles }).length > 0) {
       const policyInput = {
@@ -589,11 +637,11 @@ export async function mergeSyncWorktree(input: {
       };
       // The certified rule leaves a file it cannot resolve unmerged, with its certification, for the operator.
       const applied = input.conflictRule === "certified"
-        ? await applyCertifiedMergePolicy({ ...policyInput, certification: input.certification ?? NO_SYNC_CERTIFICATION, unresolvable: "leave_unmerged" })
-        : await applyScoreMergePolicy(policyInput);
+        ? yield* applyCertifiedMergePolicyEffect({ ...policyInput, certification: input.certification ?? NO_SYNC_CERTIFICATION, unresolvable: "leave_unmerged" })
+        : yield* applyScoreMergePolicyEffect(policyInput);
       policyMergeFiles = applied.files;
       if (applied.rewrittenPaths.length > 0) {
-        await checkedGit(
+        yield* checkedGit(
           runner,
           input.worktreePath,
           ["add", "--", ...applied.rewrittenPaths],
@@ -602,68 +650,77 @@ export async function mergeSyncWorktree(input: {
       }
     }
 
-    const conflictingPaths = await unmergedPaths(runner, input.worktreePath);
+    const conflictingPaths = yield* unmergedPaths(runner, input.worktreePath);
     if (conflictingPaths.length > 0) {
-      return {
+      const needsOperator: SyncMergeResult = {
         status: "needs_operator",
-        head: await syncHead(runner, input.worktreePath),
+        head: yield* syncHead(runner, input.worktreePath),
         minorConflictsResolved,
         autoResolvedPaths,
         conflictingPaths,
         policyMergeFiles,
       };
+      return needsOperator;
     }
-    input.revalidateLease();
-    await checkedGit(runner, input.worktreePath, ["commit", "--no-edit"], "Unable to commit staged sync merge");
-    return {
+    yield* fromSync(input.revalidateLease);
+    yield* checkedGit(runner, input.worktreePath, ["commit", "--no-edit"], "Unable to commit staged sync merge");
+    const merged: SyncMergeResult = {
       status: started.exitCode === 0 && minorConflictsResolved === 0 ? "clean" : "auto_resolved",
-      head: await syncHead(runner, input.worktreePath),
+      head: yield* syncHead(runner, input.worktreePath),
       minorConflictsResolved,
       autoResolvedPaths,
       conflictingPaths: [],
       policyMergeFiles,
     };
-  } catch (error) {
-    await runner(input.worktreePath, ["merge", "--abort"], { check: false });
-    throw error;
-  }
-}
+    return merged;
+  });
+  // Any failure while resolving aborts the merge, then surfaces unchanged (a failed abort replaces it, as before).
+  return yield* resolveMerge.pipe(Effect.catchCause((cause) =>
+    run(runner, input.worktreePath, ["merge", "--abort"], { check: false }).pipe(Effect.andThen(Effect.failCause(cause))),
+  ));
+});
 
-// TODO(port:A-FN): continueSyncMergeAfterOperator: it uses `inspectSyncWorktree` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-export async function continueSyncMergeAfterOperator(input: {
+interface ContinueSyncMergeInput {
   worktreePath: string;
   expectedConflictPaths: string[];
-  runGit?: SyncGitRunner;
+  runGit?: SyncGitRunner | undefined;
   revalidateLease: () => void;
-}): Promise<SyncMergeResult> {
+}
+
+export async function continueSyncMergeAfterOperator(input: ContinueSyncMergeInput): Promise<SyncMergeResult> {
+  return runPromise(continueSyncMergeAfterOperatorEffect(input));
+}
+
+export const continueSyncMergeAfterOperatorEffect = (input: ContinueSyncMergeInput) => Effect.gen(function* () {
   const runner = input.runGit ?? defaultSyncGitRunner;
-  const inspection = await inspectSyncWorktree({ worktreePath: input.worktreePath, runGit: runner });
-  if (!inspection.mergeInProgress) throw new Error(`No merge is in progress at ${input.worktreePath}`);
+  const inspection = yield* inspectSyncWorktreeEffect({ worktreePath: input.worktreePath, runGit: runner });
+  if (!inspection.mergeInProgress) return yield* gitError(`No merge is in progress at ${input.worktreePath}`);
   for (const path of input.expectedConflictPaths) {
     const absolutePath = resolve(input.worktreePath, path);
-    if (existsSync(absolutePath) && hasConflictMarkers(readFileSync(absolutePath, "utf8"))) {
-      throw new Error(`Conflict markers remain in ${path}`);
+    if (existsSync(absolutePath) && hasConflictMarkers(yield* fromSync(() => readFileSync(absolutePath, "utf8")))) {
+      return yield* gitError(`Conflict markers remain in ${path}`);
     }
   }
-  input.revalidateLease();
-  await checkedGit(
+  yield* fromSync(input.revalidateLease);
+  yield* checkedGit(
     runner,
     input.worktreePath,
     ["add", "-A", "--", ...input.expectedConflictPaths],
     "Unable to stage the operator's sync conflict resolution",
   );
-  const remaining = await unmergedPaths(runner, input.worktreePath);
+  const remaining = yield* unmergedPaths(runner, input.worktreePath);
   if (remaining.length > 0) {
-    throw new Error(`Operator resolution is incomplete; unmerged paths remain: ${remaining.join(", ")}`);
+    return yield* gitError(`Operator resolution is incomplete; unmerged paths remain: ${remaining.join(", ")}`);
   }
-  input.revalidateLease();
-  await checkedGit(runner, input.worktreePath, ["commit", "--no-edit"], "Unable to commit the operator's sync merge resolution");
-  return {
+  yield* fromSync(input.revalidateLease);
+  yield* checkedGit(runner, input.worktreePath, ["commit", "--no-edit"], "Unable to commit the operator's sync merge resolution");
+  const result: SyncMergeResult = {
     status: "clean",
-    head: await syncHead(runner, input.worktreePath),
+    head: yield* syncHead(runner, input.worktreePath),
     minorConflictsResolved: 0,
     autoResolvedPaths: [],
     conflictingPaths: [],
     policyMergeFiles: [],
   };
-}
+  return result;
+});

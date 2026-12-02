@@ -8,9 +8,12 @@ import {
   type UnverifiedMatchRecord,
 } from "@server/core/harness-runtime/run-state/unverified-matches.js";
 import { targetKey, unitKeyedGet, withUnitKeys } from "@server/core/harness-runtime/run-state/unit-key.js";
-import { branchSteeringHolds, steeringHoldLedger, type SteeringPrHoldReason } from "./steering-holds.js";
+import { branchSteeringHoldsEffect, steeringHoldLedger, type SteeringPrHoldReason } from "./steering-holds.js";
+import { fromSync, runPromise } from "@server/core/shared/run";
+import { Effect } from "effect";
 
-// TODO(port:A-FN): steeringCompletionIndex: it returns `withUnitKeys(new Set(holds.map((hold) => targ...`, which may be a Promise
+interface SteeringGameRef { gameId?: string | null; steeringGate?: string | null }
+
 /**
  * Targets with no completion credit at this checkout's HEAD: active
  * unverified matches and rollbacks without a later, landed gate certificate.
@@ -20,18 +23,26 @@ import { branchSteeringHolds, steeringHoldLedger, type SteeringPrHoldReason } fr
  */
 export async function steeringCompletionIndex(
   store: StateStore,
-  game: { gameId?: string | null; steeringGate?: string | null },
+  game: SteeringGameRef,
   repoRoot: string,
 ): Promise<ReadonlySet<string> | undefined> {
+  return runPromise(steeringCompletionIndexEffect(store, game, repoRoot));
+}
+
+export const steeringCompletionIndexEffect = (
+  store: StateStore,
+  game: SteeringGameRef,
+  repoRoot: string,
+) => Effect.gen(function* () {
   if (!game.gameId || !steeringGateActive(game.steeringGate)) return undefined;
-  // TODO(port:A-CALLBACK): branchSteeringHolds callback: convertible: no await or throw in try, no runner in reach, no returned Promise
-  const holds = await branchSteeringHolds(store, game, async (rev) => {
+  // The ancestry callback keeps its Promise shape: branchSteeringHolds takes a Promise predicate.
+  const holds = yield* branchSteeringHoldsEffect(store, game, async (rev) => {
     if (!rev || rev.startsWith("-")) return false;
     return Bun.spawnSync(["git", "-C", repoRoot, "merge-base", "--is-ancestor", rev, "HEAD"],
       { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
   });
   return withUnitKeys(new Set(holds.map((hold) => targetKey(game.gameId, hold.unit, hold.symbol))), game.gameId);
-}
+});
 
 /**
  * The completion holds of saved revisions (save points, epoch reports,
@@ -68,6 +79,10 @@ const ancestry = new Map<string, boolean>();
 export function revisionIsAncestor(repoRoot: string, ancestor: string, descendant: string): boolean {
   return revIsAncestor(repoRoot, ancestor, descendant);
 }
+
+/** `revisionIsAncestor` as an Effect. It never fails: git errors answer false. */
+export const revisionIsAncestorEffect = (repoRoot: string, ancestor: string, descendant: string) =>
+  Effect.sync(() => revIsAncestor(repoRoot, ancestor, descendant));
 
 function revIsAncestor(repoRoot: string, ancestor: string, descendant: string): boolean {
   if (!repoRoot || !ancestor || !descendant || ancestor.startsWith("-") || descendant.startsWith("-")) return false;
@@ -143,10 +158,19 @@ export function steeringCompletionHolds(
   };
 }
 
+/** `steeringCompletionHolds` as an Effect: a store read error fails with Rejected. */
+export const steeringCompletionHoldsEffect = (
+  store: StateStore,
+  game: SteeringGameRef,
+  repoRoot: string | null | undefined,
+) => fromSync(() => steeringCompletionHolds(store, game, repoRoot));
+
 /** Holds of a game whose steering state could not be read: no labels, every completion figure unknown. */
 export function unknownCompletionHolds(): SteeringCompletionHolds {
   return { unknown: true, active: new Map(), at: () => UNKNOWN_COMPLETION_INDEX, reasonAt: () => "unknown" };
 }
+
+export const unknownCompletionHoldsEffect = Effect.sync(unknownCompletionHolds);
 
 /** The checkout's HEAD commit, or null when git cannot read it (`at(null)` clears nothing). */
 export function checkoutHeadRevision(repoRoot: string | null | undefined): string | null {
@@ -159,6 +183,9 @@ export function checkoutHeadRevision(repoRoot: string | null | undefined): strin
   }
 }
 
+/** `checkoutHeadRevision` as an Effect. It never fails: git errors answer null. */
+export const checkoutHeadRevisionEffect = (repoRoot: string | null | undefined) => Effect.sync(() => checkoutHeadRevision(repoRoot));
+
 /** A completion index as `{ unit, symbol }` refs (graph and file-card labels). */
 export function completionHoldRefs(index: UnverifiedIndex | undefined): Array<{ unit: string; symbol: string }> {
   return [...(index?.keys() ?? [])].map((key) => {
@@ -167,3 +194,5 @@ export function completionHoldRefs(index: UnverifiedIndex | undefined): Array<{ 
     return { unit: key.slice(0, separator), symbol: key.slice(separator + 2) };
   });
 }
+
+export const completionHoldRefsEffect = (index: UnverifiedIndex | undefined) => Effect.sync(() => completionHoldRefs(index));

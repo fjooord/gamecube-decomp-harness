@@ -2,17 +2,18 @@ import { gameConfigurationRevision } from "@server/core/game-registry/config-rev
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { immediateTransaction, openState, type StateStore } from "@server/core/orchestrator-state";
+import { immediateTransactionEffect, openState, type StateStore } from "@server/core/orchestrator-state";
 import {
   getDispatchState,
-  initializeDispatchState,
-  requestDispatch,
+  getDispatchStateEffect,
+  initializeDispatchStateEffect,
+  requestDispatchEffect,
   type Blocker,
 } from "@server/core/harness-state";
 import type { JsonObject } from "@server/core/harness-state/events.js";
-import { getRun } from "@server/core/harness-runtime/run-state";
-import { fetchUpstreamAndFindMergedPrs } from "@server/core/harness-runtime/phases/sync/upstream.js";
-import { getHarnessState, initializeHarnessState, transitionHarnessState } from "@server/core/harness-state/state.js";
+import { getRunEffect } from "@server/core/harness-runtime/run-state/runs.js";
+import { fetchUpstreamAndFindMergedPrsEffect } from "@server/core/harness-runtime/phases/sync/upstream.js";
+import { getHarnessStateEffect, initializeHarnessStateEffect, transitionHarnessStateEffect } from "@server/core/harness-state/state.js";
 import { runGameSourcePipeline } from "@server/core/knowledge-v2/ingest/game-sources.js";
 import { extractEntities } from "@server/core/knowledge-v2/ingest/entities.js";
 import { openKnowledgeStore } from "@server/core/knowledge-v2/storage/store.js";
@@ -24,38 +25,43 @@ import type { ResolvedGame } from "@server/core/game-registry";
 import type { SyncMergePolicy } from "@server/core/game-registry/runtime-options.js";
 import type { CliResult } from "@server/infrastructure/shell/ui-command-runner";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
-import { activateAcquiredSync } from "./activation.js";
+import { fromPromise, fromSync, reason, runPromise, runSync } from "@server/core/shared/run";
+import { Data, Effect, Exit, Schema } from "effect";
+import { activateAcquiredSyncEffect } from "./activation.js";
 import { createSyncTraceEmitter, type SubmitSyncWorkflowEvent } from "./trace.js";
 import { refreshDiscordMirror } from "./discord.js";
 import {
-  cancelSync,
+  cancelSyncEffect,
   getSyncBlockedOriginStatus,
   getNonTerminalSyncForGame,
   getSyncState,
-  markSyncRecoveryRequired,
-  publishSync,
-  reconcileInterruptedSyncPublication,
-  reconcileSync,
-  recordSyncRequested,
-  recoverSync,
-  resolveSyncConflict,
-  refreshSyncUpstreamObservation,
-  syncActionSpanId,
-  validateKnowledgeOnlySync,
-  validateSync,
-  continueSyncPublication,
+  markSyncRecoveryRequiredEffect,
+  publishSyncEffect,
+  reconcileInterruptedSyncPublicationEffect,
+  reconcileSyncEffect,
+  recoverSyncEffect,
+  resolveSyncConflictEffect,
+  refreshSyncUpstreamObservationEffect,
+  validateKnowledgeOnlySyncEffect,
+  validateSyncEffect,
+  continueSyncPublicationEffect,
   type SyncEngineContext,
   type SyncPublicationContext,
   type SyncStagingProgress,
   type SyncState,
   type SyncValidationResult,
 } from "./index.js";
-import { Schema } from "effect"
+import {
+  getNonTerminalSyncForGameEffect,
+  getSyncStateEffect,
+  recordSyncRequestedEffect,
+  syncActionSpanIdEffect,
+} from "./state.js";
 
 export const SyncActionId = Schema.Literals(["sync.start", "sync.resolve_conflict", "sync.publish", "sync.cancel", "sync.recover"])
 export type SyncActionId = typeof SyncActionId.Type
 
-// TODO(port:S-STRUCT) SyncActionProjection stays a TypeScript type: it uses the imported type Blocker.
+// SyncActionProjection stays a TypeScript type: it uses the imported type Blocker.
 export interface SyncActionProjection {
   action_id: SyncActionId;
   subject_kind: "sync";
@@ -66,7 +72,7 @@ export interface SyncActionProjection {
   confirmation_required: boolean;
 }
 
-// TODO(port:S-STRUCT) SyncRuntimeGameContext stays a TypeScript type: it uses the imported type ResolvedGame.
+// SyncRuntimeGameContext stays a TypeScript type: it uses the imported type ResolvedGame.
 export interface SyncRuntimeGameContext {
   graphDbPath: string;
   game: ResolvedGame | null;
@@ -108,19 +114,24 @@ export interface SyncRuntimeDeps {
   ) => Promise<SyncValidationResult>;
 }
 
-function syncMergePolicy(
+/** A sync runtime request was refused: bad input, missing game or harness, or a lease it does not own. */
+export class SyncRuntimeError extends Data.TaggedError("SyncRuntimeError")<{ readonly message: string; readonly cause?: unknown }> {}
+
+const runtimeError = (message: string, options?: { cause: unknown }) =>
+  new SyncRuntimeError(options ? { message, cause: options.cause } : { message });
+
+const syncMergePolicy = (
   body: Record<string, unknown>,
   deps: SyncRuntimeDeps,
   sync?: SyncState | null,
-): SyncMergePolicy {
+) => {
   const value = body.mergePolicy ?? sync?.staging?.merge_policy ?? deps.mergePolicy ?? "score";
-  if (value !== "score" && value !== "theirs") {
-    throw new Error("mergePolicy must be one of: score, theirs");
-  }
-  return value;
-}
+  return value === "score" || value === "theirs"
+    ? Effect.succeed<SyncMergePolicy>(value)
+    : Effect.fail(runtimeError("mergePolicy must be one of: score, theirs"));
+};
 
-// TODO(port:S-STRUCT) SyncStartDecision stays a TypeScript type: it uses the imported type SyncState.
+// SyncStartDecision stays a TypeScript type: it uses the imported type SyncState.
 export interface SyncStartDecision {
   queued: boolean;
   run_stopping: boolean;
@@ -128,28 +139,31 @@ export interface SyncStartDecision {
   sync: SyncState;
 }
 
-export class SyncActionBlockedError extends Error {
+/** The sync action's projection is disabled; `action.blocked_by` says why. */
+export class SyncActionBlockedError extends Data.TaggedError("SyncActionBlockedError")<{
   readonly action: SyncActionProjection;
+  readonly message: string;
+}> {}
 
-  constructor(action: SyncActionProjection) {
-    super(`${action.action_id} is blocked: ${action.blocked_by.map((blocker) => blocker.message).join("; ")}`);
-    this.name = "SyncActionBlockedError";
-    this.action = action;
-  }
-}
+const syncActionBlocked = (action: SyncActionProjection) =>
+  new SyncActionBlockedError({
+    action,
+    message: `${action.action_id} is blocked: ${action.blocked_by.map((blocker) => blocker.message).join("; ")}`,
+  });
 
-export class SyncWorkflowBlockedError extends Error {
+/** A sync phase failed and the sync now rests in `sync.status` (normally blocked for recovery). */
+export class SyncWorkflowBlockedError extends Data.TaggedError("SyncWorkflowBlockedError")<{
   readonly sync: SyncState;
+  readonly message: string;
+  readonly cause: unknown;
+}> {}
 
-  constructor(sync: SyncState, cause: unknown) {
-    super(
-      `Sync ${sync.sync_id} stopped in ${sync.status}: ${cause instanceof Error ? cause.message : String(cause)}`,
-      { cause },
-    );
-    this.name = "SyncWorkflowBlockedError";
-    this.sync = sync;
-  }
-}
+const syncWorkflowBlocked = (sync: SyncState, cause: unknown) =>
+  new SyncWorkflowBlockedError({
+    sync,
+    cause,
+    message: `Sync ${sync.sync_id} stopped in ${sync.status}: ${cause instanceof Error ? cause.message : String(cause)}`,
+  });
 
 function text(value: unknown, fallback = ""): string {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
@@ -215,9 +229,9 @@ export function gameSyncAction(
   actionId: SyncActionId,
   explicitSyncId?: string,
   options: {
-    hasActiveProcess?: (stateDir: string) => { active: boolean };
-    now?: Date | number | string;
-    stateDir?: string;
+    hasActiveProcess?: ((stateDir: string) => { active: boolean }) | undefined;
+    now?: Date | number | string | undefined;
+    stateDir?: string | undefined;
   } = {},
 ): SyncActionProjection {
   const sync = currentSync(store, gameId, explicitSyncId);
@@ -384,132 +398,159 @@ export function gameSyncAction(
   );
 }
 
-function requiredGameId(paths: SyncRuntimeGameContext, body: Record<string, unknown>): string {
+const requiredGameId = (paths: SyncRuntimeGameContext, body: Record<string, unknown>) => {
   const gameId = paths.game?.gameId ?? text(body.gameId, text(body.game_id));
-  if (!gameId) throw new Error("Sync action requires a game id");
-  return gameId;
-}
+  return gameId ? Effect.succeed(gameId) : Effect.fail(runtimeError("Sync action requires a game id"));
+};
 
-function durableHarnessWorktreePath(_paths: SyncRuntimeGameContext, store: StateStore, sync: SyncState): string {
-  const harness = getHarnessState(store.db, sync.game_id);
-  if (!harness) throw new Error(`Harness ${sync.game_id} is not initialized`);
+const durableHarnessWorktreePath = (_paths: SyncRuntimeGameContext, store: StateStore, sync: SyncState) => Effect.gen(function* () {
+  const harness = yield* getHarnessStateEffect(store.db, sync.game_id);
+  if (!harness) return yield* runtimeError(`Harness ${sync.game_id} is not initialized`);
   return harness.source.worktree;
+});
+
+/** Open the state store for one step and close it after, as each try/finally did. */
+const withStore = <A, E>(stateDir: string, use: (store: StateStore) => Effect.Effect<A, E>) =>
+  Effect.acquireUseRelease(fromSync(() => openState(stateDir)), use, (store) => Effect.sync(() => store.db.close()));
+
+const log = (stream: "stdout" | "stderr", message: string) => Effect.sync(() => uiLog(stream, message));
+
+function syncEngineGame(game: ResolvedGame | null): NonNullable<SyncEngineContext["game"]> | null {
+  return game ? {
+    baseRef: game.baseRef,
+    steeringGate: game.matching?.steeringGate,
+    syncMergePolicy: game.matching?.syncMergePolicy,
+    reportPath: game.validation?.reportPath,
+    reportChangesPath: game.validation?.reportChangesPath,
+    qaTarget: game.validation?.qaTarget,
+    formatting: game.validation?.formatting ?? null,
+    symbolCheck: game.validation?.symbolCheck ?? null,
+  } : null;
 }
 
-function syncLeaseContext(
+type KnowledgeIntakeInput = Parameters<NonNullable<SyncPublicationContext["runKnowledgeIntake"]>>[0];
+
+/** The V2 knowledge intake of a publication: report, intake lanes, mechanical entities, then the game source pipeline. */
+const publicationKnowledgeIntake = (
   paths: SyncRuntimeGameContext,
   store: StateStore,
   sync: SyncState,
   deps: SyncRuntimeDeps,
+  { checkoutRoot, expectedHead, prNumbers }: KnowledgeIntakeInput,
+) => Effect.gen(function* () {
+  const configuredReportPath = paths.game?.validation?.reportPath ?? "build/GALE01/report.json";
+  const reportPath = isAbsolute(configuredReportPath)
+    ? configuredReportPath
+    : resolve(checkoutRoot, configuredReportPath);
+  const baselinePath = resolve(dirname(reportPath), "baseline.json");
+  yield* fromPromise(() => (deps.forceReportRun ?? forceReportRun)(checkoutRoot, {
+    ...reportRunOptionsForGame(paths.game),
+    resetBaseline: !existsSync(baselinePath),
+    generateChanges: false,
+  }));
+  if (!existsSync(reportPath)) {
+    return yield* runtimeError(`V2 knowledge intake report was not produced at ${reportPath} for ${expectedHead}`);
+  }
+  const result = yield* fromPromise(() => (deps.runKnowledgeIntake ?? runKnowledgeIntake)({
+    knowledgeRoot: resolve(paths.game?.gameDir ?? resolve(deps.packageRoot, "games", sync.game_id), "knowledge"),
+    checkoutRoot,
+    reportPath,
+    expectedHead,
+    prNumbers,
+    orchestratorDbPath: resolve(paths.stateDir, "orchestrator.sqlite"),
+    sourceRoot: paths.game ? resolve(paths.game.gameDir, "knowledge/sources/code_context/past_prs") : deps.sourceRoot("past_prs"),
+    fetch: { enabled: false },
+    lanes: ["reconcile", "attempts"],
+    dryRun: false,
+    log: (message) => uiLog("stdout", `[sync ${sync.sync_id}] ${message}`),
+  }));
+  const gameRoot = paths.game?.gameDir ?? resolve(deps.packageRoot, "games", sync.game_id);
+  const knowledgeRoot = resolve(gameRoot, "knowledge");
+  yield* Effect.acquireUseRelease(
+    fromSync(() => openKnowledgeStore({ knowledgeRoot })),
+    (knowledge) => fromSync(() => (deps.extractEntities ?? extractEntities)(knowledge, { checkoutRoot, reportPath, dryRun: false })),
+    (knowledge) => Effect.sync(() => knowledge.close()),
+  );
+  const harness = yield* getHarnessStateEffect(store.db, sync.game_id);
+  if (!harness) return yield* runtimeError(`Harness ${sync.game_id} is not initialized`);
+  const sources = yield* fromPromise(() => (deps.runGameSourcePipeline ?? runGameSourcePipeline)({
+    gameId: sync.game_id, gameRoot, knowledgeRoot, stateRoot: paths.stateDir,
+    operationId: sync.sync_id, mode: harness.source.upstream_revision ? "sync" : "bootstrap",
+  }));
+  if (!sources.ready) return yield* runtimeError(`Required source intake is blocked: ${JSON.stringify(sources.sources)}`);
+  const verifiedHead = (yield* fromPromise(() => deps.runGit(checkoutRoot, ["rev-parse", "HEAD"], { check: true }))).stdout.trim();
+  if (!verifiedHead.startsWith(expectedHead)) return yield* runtimeError("Checkout moved during source intake");
+  return { ...result, source_pipeline: sources, mechanical_entities: "complete", report_verified: verifiedHead } as unknown as JsonObject;
+});
+
+/**
+ * The publication context's callbacks (configuration check, knowledge intake)
+ * keep the sync and Promise shapes the publication steps call; each runs its
+ * Effect once.
+ */
+function leaseContext(
+  paths: SyncRuntimeGameContext,
+  store: StateStore,
+  sync: SyncState,
+  deps: SyncRuntimeDeps,
+  leaseId: string,
+  harnessWorktreePath: string,
+  expectedConfiguration: string | undefined,
   mergePolicy?: SyncMergePolicy,
 ): SyncPublicationContext {
-  const lease = getDispatchState(store, sync.game_id)?.active_workflow;
-  if (!lease || lease.kind !== "sync" || lease.workflow_id !== sync.sync_id) {
-    throw new Error(`Sync ${sync.sync_id} does not own the dispatch lease`);
-  }
-  const harnessWorktreePath = durableHarnessWorktreePath(paths, store, sync);
-  const expectedConfiguration = getHarnessState(store.db, sync.game_id)?.source.configuration_revision;
-  const verifyConfiguration = () => {
-    if (!paths.game || !expectedConfiguration || gameConfigurationRevision(paths.game) !== expectedConfiguration) {
-      throw new Error("Game configuration changed during Sync; restore the validated configuration to resume, or cancel before publication and start a new Sync. Publication already started must be recovered under its original configuration.");
-    }
-  };
-  // TODO(port:A-CALLBACK): runKnowledgeIntake: it uses `runKnowledgeIntake` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  const configurationUnchanged = Effect.suspend(() =>
+    !paths.game || !expectedConfiguration || gameConfigurationRevision(paths.game) !== expectedConfiguration
+      ? Effect.fail(runtimeError("Game configuration changed during Sync; restore the validated configuration to resume, or cancel before publication and start a new Sync. Publication already started must be recovered under its original configuration."))
+      : Effect.void);
   return {
     store,
     stateDir: paths.stateDir,
     repoRoot: paths.repoRoot,
     harnessWorktreePath,
-    verifyConfiguration,
-    game: paths.game ? {
-      baseRef: paths.game.baseRef,
-      steeringGate: paths.game.matching?.steeringGate,
-      syncMergePolicy: paths.game.matching?.syncMergePolicy,
-      reportPath: paths.game.validation?.reportPath,
-      reportChangesPath: paths.game.validation?.reportChangesPath,
-      qaTarget: paths.game.validation?.qaTarget,
-      formatting: paths.game.validation?.formatting ?? null,
-      symbolCheck: paths.game.validation?.symbolCheck ?? null,
-    } : null,
-    leaseId: lease.lease_id,
+    verifyConfiguration: () => runSync(configurationUnchanged),
+    game: syncEngineGame(paths.game),
+    leaseId,
     runGit: deps.runGit,
     mergePolicy: mergePolicy ?? sync.staging?.merge_policy ?? deps.mergePolicy ?? "score",
-    runKnowledgeIntake: async ({ checkoutRoot, expectedHead, prNumbers }) => {
-      const configuredReportPath = paths.game?.validation?.reportPath ?? "build/GALE01/report.json";
-      const reportPath = isAbsolute(configuredReportPath)
-        ? configuredReportPath
-        : resolve(checkoutRoot, configuredReportPath);
-      {
-        const baselinePath = resolve(dirname(reportPath), "baseline.json");
-        await (deps.forceReportRun ?? forceReportRun)(checkoutRoot, {
-          ...reportRunOptionsForGame(paths.game),
-          resetBaseline: !existsSync(baselinePath),
-          generateChanges: false,
-        });
-      }
-      if (!existsSync(reportPath)) {
-        throw new Error(`V2 knowledge intake report was not produced at ${reportPath} for ${expectedHead}`);
-      }
-      const result = await (deps.runKnowledgeIntake ?? runKnowledgeIntake)({
-        knowledgeRoot: resolve(paths.game?.gameDir ?? resolve(deps.packageRoot, "games", sync.game_id), "knowledge"),
-        checkoutRoot,
-        reportPath,
-        expectedHead,
-        prNumbers,
-        orchestratorDbPath: resolve(paths.stateDir, "orchestrator.sqlite"),
-        sourceRoot: paths.game ? resolve(paths.game.gameDir, "knowledge/sources/code_context/past_prs") : deps.sourceRoot("past_prs"),
-        fetch: { enabled: false },
-        lanes: ["reconcile", "attempts"],
-        dryRun: false,
-        log: (message) => uiLog("stdout", `[sync ${sync.sync_id}] ${message}`),
-      });
-      {
-        const gameRoot = paths.game?.gameDir ?? resolve(deps.packageRoot, "games", sync.game_id);
-        const knowledgeRoot = resolve(gameRoot, "knowledge");
-        const knowledge = openKnowledgeStore({ knowledgeRoot });
-        try { (deps.extractEntities ?? extractEntities)(knowledge, { checkoutRoot, reportPath, dryRun: false }); }
-        finally { knowledge.close(); }
-        const harness = getHarnessState(store.db, sync.game_id)!;
-        const sources = await (deps.runGameSourcePipeline ?? runGameSourcePipeline)({
-          gameId: sync.game_id, gameRoot, knowledgeRoot, stateRoot: paths.stateDir,
-          operationId: sync.sync_id, mode: harness.source.upstream_revision ? "sync" : "bootstrap",
-        });
-        if (!sources.ready) throw new Error(`Required source intake is blocked: ${JSON.stringify(sources.sources)}`);
-        const verifiedHead = (await deps.runGit(checkoutRoot, ["rev-parse", "HEAD"], { check: true })).stdout.trim();
-        if (!verifiedHead.startsWith(expectedHead)) throw new Error("Checkout moved during source intake");
-        return { ...result, source_pipeline: sources, mechanical_entities: "complete", report_verified: verifiedHead } as unknown as JsonObject;
-      }
-    },
+    runKnowledgeIntake: (input) => runPromise(publicationKnowledgeIntake(paths, store, sync, deps, input)),
   };
 }
 
-function requestedSyncContext(
+const syncLeaseContext = (
   paths: SyncRuntimeGameContext,
   store: StateStore,
   sync: SyncState,
   deps: SyncRuntimeDeps,
-): SyncEngineContext {
-  if (sync.status !== "requested") return syncLeaseContext(paths, store, sync, deps);
-  return {
+  mergePolicy?: SyncMergePolicy,
+) => Effect.gen(function* () {
+  const lease = (yield* getDispatchStateEffect(store, sync.game_id))?.active_workflow;
+  if (!lease || lease.kind !== "sync" || lease.workflow_id !== sync.sync_id) {
+    return yield* runtimeError(`Sync ${sync.sync_id} does not own the dispatch lease`);
+  }
+  const harnessWorktreePath = yield* durableHarnessWorktreePath(paths, store, sync);
+  const expectedConfiguration = (yield* getHarnessStateEffect(store.db, sync.game_id))?.source.configuration_revision;
+  return leaseContext(paths, store, sync, deps, lease.lease_id, harnessWorktreePath, expectedConfiguration, mergePolicy);
+});
+
+const requestedSyncContext = (
+  paths: SyncRuntimeGameContext,
+  store: StateStore,
+  sync: SyncState,
+  deps: SyncRuntimeDeps,
+) => Effect.gen(function* () {
+  if (sync.status !== "requested") return yield* syncLeaseContext(paths, store, sync, deps);
+  const context: SyncEngineContext = {
     store,
     stateDir: paths.stateDir,
     repoRoot: paths.repoRoot,
-    harnessWorktreePath: durableHarnessWorktreePath(paths, store, sync),
-    game: paths.game ? {
-      baseRef: paths.game.baseRef,
-      steeringGate: paths.game.matching?.steeringGate,
-      syncMergePolicy: paths.game.matching?.syncMergePolicy,
-      reportPath: paths.game.validation?.reportPath,
-      reportChangesPath: paths.game.validation?.reportChangesPath,
-      qaTarget: paths.game.validation?.qaTarget,
-      formatting: paths.game.validation?.formatting ?? null,
-      symbolCheck: paths.game.validation?.symbolCheck ?? null,
-    } : null,
+    harnessWorktreePath: yield* durableHarnessWorktreePath(paths, store, sync),
+    game: syncEngineGame(paths.game),
     leaseId: "requested-sync-has-no-lease",
     runGit: deps.runGit,
     mergePolicy: deps.mergePolicy ?? "score",
   };
-}
+  return context;
+});
 
 function syncActionOptions(paths: SyncRuntimeGameContext, deps: SyncRuntimeDeps) {
   return {
@@ -519,102 +560,111 @@ function syncActionOptions(paths: SyncRuntimeGameContext, deps: SyncRuntimeDeps)
   };
 }
 
+const commandIdFrom = (body: Record<string, unknown>, prefix: string) =>
+  text(body.commandId, text(body.command_id)) || `${prefix}-${randomUUID()}`;
+
+const explicitSyncId = (body: Record<string, unknown>) => text(body.syncId, text(body.sync_id)) || undefined;
+
 export function createSyncRuntime(deps: SyncRuntimeDeps) {
   const emitSyncMilestone = createSyncTraceEmitter<SyncRuntimeGameContext>({
     submitWorkflowEvent: deps.submitWorkflowEvent,
   });
+  // Trace emission never fails (it logs its own failures), so it is reached as a plain Promise.
+  const emit = (...args: Parameters<typeof emitSyncMilestone>) => fromPromise(() => emitSyncMilestone(...args));
+  const resolvePaths = (body: Record<string, unknown>) => fromSync(() => deps.resolveDashboardGame(body, { useDefaultGame: true }));
+  const actionFor = (store: StateStore, gameId: string, actionId: SyncActionId, syncId: string | undefined, paths: SyncRuntimeGameContext) =>
+    fromSync(() => gameSyncAction(store, gameId, actionId, syncId, syncActionOptions(paths, deps)));
+  const requireEnabled = (action: SyncActionProjection) => action.enabled ? Effect.void : Effect.fail(syncActionBlocked(action));
+  const currentSyncEffect = (store: StateStore, gameId: string, syncId?: string) =>
+    fromSync(() => currentSync(store, gameId, syncId));
 
-  // TODO(port:A-CALLBACK): emitSettledMilestone: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Files whichever terminal-ish milestone the sync actually landed on. */
-  async function emitSettledMilestone(
+  const emitSettledMilestone = (
     paths: SyncRuntimeGameContext,
     sync: SyncState,
     detail?: string,
-  ): Promise<void> {
+  ) => Effect.gen(function* () {
     if (sync.status === "published") {
-      const store = openState(paths.stateDir);
-      try {
-        const harness = getHarnessState(store.db, sync.game_id);
+      yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+        const harness = yield* getHarnessStateEffect(store.db, sync.game_id);
         const eventId = `harness-sync-complete:${sync.sync_id}`;
-        const recorded = store.db.query("SELECT 1 FROM harness_timeline_entries WHERE event_id = ?").get(eventId);
+        const recorded = yield* fromSync(() => store.db.query("SELECT 1 FROM harness_timeline_entries WHERE event_id = ?").get(eventId));
         if (harness && !recorded && harness.source.head === sync.publication?.new_head && harness.execution.workflow !== "run") {
           if (!paths.game || gameConfigurationRevision(paths.game) !== harness.source.configuration_revision) {
-            throw new Error("Game configuration changed before Sync evidence acceptance; restore its validated configuration before recovery");
+            return yield* runtimeError("Game configuration changed before Sync evidence acceptance; restore its validated configuration before recovery");
           }
           const evidence = sync.publication?.knowledge_intake;
           const verified = evidence?.report_verified === sync.publication?.new_head && evidence?.mechanical_entities === "complete";
           const sourcesReady = (evidence?.source_pipeline as JsonObject | undefined)?.ready === true;
           const readiness = { ...harness.readiness, build: verified ? "ready" as const : "blocked" as const, evidence: verified ? "ready" as const : "blocked" as const, sources: sourcesReady ? "ready" as const : "blocked" as const };
           const blockers = Object.entries(readiness).filter(([,status]) => status !== "ready").map(([gate,status]) => blocker(`harness_${gate}_${status}`, `Harness ${gate} readiness is ${status}`, "game", sync.game_id));
-          transitionHarnessState(store.db, { gameId: sync.game_id, expectedRevision: harness.identity.revision,
+          yield* transitionHarnessStateEffect(store.db, { gameId: sync.game_id, expectedRevision: harness.identity.revision,
             commandId: eventId, patch: { readiness, history: { sync_id: sync.sync_id }, execution: { workflow: "none", status: blockers.length ? "blocked" : harness.execution.desired === "paused" ? "paused" : "idle", blockers } },
             boundary: { eventId, kind: "sync_completed", outcome: blockers.length ? "published_awaiting_readiness" : "published", syncId: sync.sync_id, evidence: evidence ?? {} },
           });
         }
-      } finally { store.db.close(); }
+      }));
     }
     if (sync.status === "blocked") {
-      await emitSyncMilestone(paths, sync, "blocked", {
+      yield* emit(paths, sync, "blocked", {
         detail: detail ?? (sync.blockers.map((entry) => entry.message).join("; ") || null),
         metadata: { blockerCodes: sync.blockers.map((entry) => entry.code) },
       });
     }
-  }
+  });
 
-  // TODO(port:A-CALLBACK): ensureHarness: it returns `transitionHarnessState(store.db, { gameId, ex...`, which may be a Promise
-  async function ensureHarness(paths: SyncRuntimeGameContext, store: StateStore, gameId: string) {
-    const existing = getHarnessState(store.db, gameId);
+  const ensureHarness = (paths: SyncRuntimeGameContext, store: StateStore, gameId: string) => Effect.gen(function* () {
+    const existing = yield* getHarnessStateEffect(store.db, gameId);
     if (existing?.source.head) {
-      if (!paths.game) throw new Error("Sync requires resolved game configuration");
+      if (!paths.game) return yield* runtimeError("Sync requires resolved game configuration");
       const revision = gameConfigurationRevision(paths.game);
       if (existing.source.configuration_revision === revision) return existing;
-      const lease = getDispatchState(store, gameId)?.active_workflow;
-      if (lease) throw new Error("Settle active work before accepting changed game configuration");
-      return transitionHarnessState(store.db, { gameId, expectedRevision: existing.identity.revision,
+      const lease = (yield* getDispatchStateEffect(store, gameId))?.active_workflow;
+      if (lease) return yield* runtimeError("Settle active work before accepting changed game configuration");
+      return yield* transitionHarnessStateEffect(store.db, { gameId, expectedRevision: existing.identity.revision,
         commandId: `harness-config:${existing.identity.revision}:${revision}`,
         patch: { source: { configuration_revision: revision }, execution: { workflow: "none", status: "initializing" } } });
     }
-    if (!paths.game) throw new Error(`Game ${gameId} needs a resolved descriptor before initial Sync`);
-    const worktree = existing?.source.worktree ?? paths.game.repoRoot ?? paths.repoRoot;
-    const result = await deps.runGit(worktree, ["rev-parse", "HEAD"], { check: true });
+    if (!paths.game) return yield* runtimeError(`Game ${gameId} needs a resolved descriptor before initial Sync`);
+    const game = paths.game;
+    const worktree = existing?.source.worktree ?? game.repoRoot ?? paths.repoRoot;
+    const result = yield* fromPromise(() => deps.runGit(worktree, ["rev-parse", "HEAD"], { check: true }));
     const head = result.stdout.trim();
-    if (!/^[0-9a-f]{40,64}$/i.test(head)) throw new Error(`Harness checkout has no verified Git HEAD: ${worktree}`);
-    const configurationRevision = gameConfigurationRevision(paths.game);
-    const harness = existing ?? initializeHarnessState(store.db, {
+    if (!/^[0-9a-f]{40,64}$/i.test(head)) return yield* runtimeError(`Harness checkout has no verified Git HEAD: ${worktree}`);
+    const configurationRevision = gameConfigurationRevision(game);
+    const harness = existing ?? (yield* initializeHarnessStateEffect(store.db, {
       gameId, worktree, configurationRevision, commandId: `harness-initialize:${gameId}`,
-    });
-    initializeDispatchState(store, { gameId, traceId: `trace-game-${gameId}` });
-    return transitionHarnessState(store.db, {
+    }));
+    yield* initializeDispatchStateEffect(store, { gameId, traceId: `trace-game-${gameId}` });
+    return yield* transitionHarnessStateEffect(store.db, {
       gameId, expectedRevision: harness.identity.revision, commandId: `harness-initial-head:${head}`,
       patch: { source: { head }, execution: { workflow: "sync", status: "initializing" } },
     });
-  }
+  });
 
-  // TODO(port:A-CALLBACK): observe: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function observe(body: Record<string, unknown>): Promise<SyncState> {
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
-    const gameId = requiredGameId(paths, body);
-    const store = openState(paths.stateDir);
-    try {
-      const existing = getNonTerminalSyncForGame(store, gameId);
-      const commandId = text(body.commandId, text(body.command_id)) || `command-sync-observe-${randomUUID()}`;
-      const actionSpanId = syncActionSpanId(commandId);
+  const observeEffect = (body: Record<string, unknown>) => Effect.gen(function* () {
+    const paths = yield* resolvePaths(body);
+    const gameId = yield* requiredGameId(paths, body);
+    return yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      const existing = yield* getNonTerminalSyncForGameEffect(store, gameId);
+      const commandId = commandIdFrom(body, "command-sync-observe");
+      const actionSpanId = yield* syncActionSpanIdEffect(commandId);
       if (existing?.status === "validated") {
-        return (await refreshSyncUpstreamObservation({
-          context: syncLeaseContext(paths, store, existing, deps),
+        return (yield* refreshSyncUpstreamObservationEffect({
+          context: yield* syncLeaseContext(paths, store, existing, deps),
           syncId: existing.sync_id,
           expectedRevision: existing.revision,
           commandId,
         })).sync;
       }
       if (existing && existing.status !== "requested") return existing;
-      const harness = await ensureHarness(paths, store, gameId);
-      const anchor = store.db
+      const harness = yield* ensureHarness(paths, store, gameId);
+      const anchor = yield* fromSync(() => store.db
         .query("SELECT upstream_revision FROM game_upstream_anchors WHERE game_id = ?")
-        .get(gameId) as { upstream_revision: string } | null;
+        .get(gameId) as { upstream_revision: string } | null);
       const upstreamFrom = anchor?.upstream_revision ?? harness.source.upstream_revision ?? harness.source.head;
-      if (!upstreamFrom) throw new Error(`Harness ${gameId} has no upstream anchor`);
-      const discovery = await fetchUpstreamAndFindMergedPrs(
+      if (!upstreamFrom) return yield* runtimeError(`Harness ${gameId} has no upstream anchor`);
+      const discovery = yield* fetchUpstreamAndFindMergedPrsEffect(
         { runGit: deps.runGit },
         { game: paths.game, repoRoot: paths.repoRoot },
         undefined,
@@ -622,10 +672,10 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
       );
       const syncId = text(body.syncId, text(body.sync_id)) || existing?.sync_id || `sync-${randomUUID()}`;
       const observationSourceIdentity = discovery.baseRef;
-      if (!observationSourceIdentity?.trim()) throw new Error("Upstream discovery returned no baseRef identity");
+      if (!observationSourceIdentity?.trim()) return yield* runtimeError("Upstream discovery returned no baseRef identity");
       const actor = body.actor === "external_observer" ? "external_observer" : "operator";
       const bodyCorpusBatchIds = strings(body.corpusBatchIds ?? body.corpus_batch_ids);
-      let sync = recordSyncRequested(store, {
+      yield* recordSyncRequestedEffect(store, {
         gameId,
         syncId,
         actor,
@@ -645,7 +695,7 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
       // pipeline at publication. Historical Sync retains its old source identity.
       const corpusBatchIds = [...new Set(bodyCorpusBatchIds)]
         .sort((left, right) => left.localeCompare(right));
-      sync = recordSyncRequested(store, {
+      return yield* recordSyncRequestedEffect(store, {
         gameId,
         syncId,
         actor,
@@ -661,20 +711,19 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
           knowledge_only: upstreamFrom === discovery.afterRef,
         },
       });
-      return sync;
-    } finally {
-      store.db.close();
-    }
+    }));
+  });
+
+  async function observe(body: Record<string, unknown>): Promise<SyncState> {
+    return runPromise(observeEffect(body));
   }
 
-  // TODO(port:A-CALLBACK): refreshObservation: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Production observation-path hook used by the dashboard refresh loop. */
-  async function refreshObservation(body: Record<string, unknown>): Promise<SyncState | null> {
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
-    const gameId = requiredGameId(paths, body);
-    const store = openState(paths.stateDir);
-    try {
-      const sync = getNonTerminalSyncForGame(store, gameId);
+  const refreshObservationEffect = (body: Record<string, unknown>) => Effect.gen(function* () {
+    const paths = yield* resolvePaths(body);
+    const gameId = yield* requiredGameId(paths, body);
+    return yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      const sync = yield* getNonTerminalSyncForGameEffect(store, gameId);
       if (!sync || sync.status !== "validated") return sync;
       const observedUpstream = text(body.observedUpstream, text(body.observed_upstream));
       if (
@@ -683,261 +732,278 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
       ) {
         return sync;
       }
-      return (await refreshSyncUpstreamObservation({
-        context: syncLeaseContext(paths, store, sync, deps),
+      return (yield* refreshSyncUpstreamObservationEffect({
+        context: yield* syncLeaseContext(paths, store, sync, deps),
         syncId: sync.sync_id,
         expectedRevision: sync.revision,
-        commandId: text(body.commandId, text(body.command_id)) || `command-sync-refresh-observation-${randomUUID()}`,
+        commandId: commandIdFrom(body, "command-sync-refresh-observation"),
       })).sync;
-    } finally {
-      store.db.close();
-    }
+    }));
+  });
+
+  /** Production observation-path hook used by the dashboard refresh loop. */
+  async function refreshObservation(body: Record<string, unknown>): Promise<SyncState | null> {
+    return runPromise(refreshObservationEffect(body));
   }
 
-  // TODO(port:A-CALLBACK): advance: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function advance(
+  const advanceEffect = (
     paths: SyncRuntimeGameContext,
     body: Record<string, unknown>,
     syncId: string,
-  ): Promise<SyncState> {
-    const store = openState(paths.stateDir);
-    const commandId = text(body.commandId, text(body.command_id)) || `command-sync-advance-${randomUUID()}`;
-    try {
-      let sync = getSyncState(store, syncId);
-      if (!sync) throw new Error(`Sync not found: ${syncId}`);
-      if (sync.status !== "ingesting") return sync;
-      await emitSyncMilestone(paths, sync, "ingest", {
-        detail: `staging ${String(sync.intake.merged_pr_ids.length)} merged PR(s) and ${String(sync.intake.corpus_batch_ids.length)} corpus batch(es)`,
-        metadata: {
-          mergedPrIds: sync.intake.merged_pr_ids,
-          corpusBatchIds: sync.intake.corpus_batch_ids,
-          knowledgeOnly: sync.intake.knowledge_only,
-        },
-      });
-      const context = syncLeaseContext(paths, store, sync, deps, syncMergePolicy(body, deps, sync));
-      context.actor = body.actor === "operator" ? "operator" : "runner";
-      try {
-        if (sync.intake.knowledge_only) {
-          sync = validateKnowledgeOnlySync({
-            context,
-            syncId: sync.sync_id,
-            expectedRevision: sync.revision,
-            commandId,
-          });
-          await emitSyncMilestone(paths, sync, "validated");
-          await emitSettledMilestone(paths, sync);
-          return sync;
-        }
-        sync = await reconcileSync({
+  ) => withStore(paths.stateDir, (store) => Effect.gen(function* () {
+    const commandId = commandIdFrom(body, "command-sync-advance");
+    const found = yield* getSyncStateEffect(store, syncId);
+    if (!found) return yield* runtimeError(`Sync not found: ${syncId}`);
+    let sync: SyncState = found;
+    if (sync.status !== "ingesting") return sync;
+    yield* emit(paths, sync, "ingest", {
+      detail: `staging ${String(sync.intake.merged_pr_ids.length)} merged PR(s) and ${String(sync.intake.corpus_batch_ids.length)} corpus batch(es)`,
+      metadata: {
+        mergedPrIds: sync.intake.merged_pr_ids,
+        corpusBatchIds: sync.intake.corpus_batch_ids,
+        knowledgeOnly: sync.intake.knowledge_only,
+      },
+    });
+    const context = yield* syncLeaseContext(paths, store, sync, deps, yield* syncMergePolicy(body, deps, sync));
+    context.actor = body.actor === "operator" ? "operator" : "runner";
+    const phases = Effect.gen(function* () {
+      if (sync.intake.knowledge_only) {
+        sync = yield* validateKnowledgeOnlySyncEffect({
           context,
           syncId: sync.sync_id,
           expectedRevision: sync.revision,
           commandId,
         });
-        await emitSyncMilestone(paths, sync, "reconciling");
-        if (sync.status !== "validating") {
-          await emitSettledMilestone(paths, sync);
-          return sync;
-        }
-        const validated = await validateSync(context, {
-          syncId: sync.sync_id,
-          expectedRevision: sync.revision,
-          commandId,
-          validate: deps.validate,
-        });
-        if (validated.status === "validated") await emitSyncMilestone(paths, validated, "validated");
-        await emitSettledMilestone(paths, validated);
-        return validated;
-      } catch (error) {
-        let current = getSyncState(store, sync.sync_id) ?? sync;
-        if (["ingesting", "reconciling", "validating", "validated"].includes(current.status)) {
-          try {
-            const recoveryContext = syncLeaseContext(paths, store, current, deps);
-            recoveryContext.actor = context.actor;
-            current = markSyncRecoveryRequired({
-              context: recoveryContext,
-              syncId: current.sync_id,
-              expectedRevision: current.revision,
-              commandId,
-              reason: error instanceof Error ? error.message : String(error),
-            });
-          } catch (markError) {
-            throw new Error(
-              `Sync phase failed and recovery blocker could not be recorded: ${markError instanceof Error ? markError.message : String(markError)}`,
-              { cause: error },
-            );
-          }
-        }
-        await emitSettledMilestone(
-          paths,
-          current,
-          error instanceof Error ? error.message : String(error),
-        );
-        throw new SyncWorkflowBlockedError(current, error);
+        yield* emit(paths, sync, "validated");
+        yield* emitSettledMilestone(paths, sync);
+        return sync;
       }
-    } finally {
-      store.db.close();
-    }
+      sync = yield* reconcileSyncEffect({
+        context,
+        syncId: sync.sync_id,
+        expectedRevision: sync.revision,
+        commandId,
+      });
+      yield* emit(paths, sync, "reconciling");
+      if (sync.status !== "validating") {
+        yield* emitSettledMilestone(paths, sync);
+        return sync;
+      }
+      const validated = yield* validateSyncEffect(context, {
+        syncId: sync.sync_id,
+        expectedRevision: sync.revision,
+        commandId,
+        validate: deps.validate,
+      });
+      if (validated.status === "validated") yield* emit(paths, validated, "validated");
+      yield* emitSettledMilestone(paths, validated);
+      return validated;
+    });
+    // A failed phase records a recovery blocker, files the settled milestone,
+    // then fails with SyncWorkflowBlockedError, as the catch clause did.
+    return yield* phases.pipe(Effect.catchCause((cause) => Effect.gen(function* () {
+      const error = reason(cause);
+      let current = (yield* getSyncStateEffect(store, sync.sync_id)) ?? sync;
+      if (["ingesting", "reconciling", "validating", "validated"].includes(current.status)) {
+        const blocked = current;
+        const marked = yield* Effect.exit(Effect.gen(function* () {
+          const recoveryContext = yield* syncLeaseContext(paths, store, blocked, deps);
+          recoveryContext.actor = context.actor;
+          return yield* markSyncRecoveryRequiredEffect({
+            context: recoveryContext,
+            syncId: blocked.sync_id,
+            expectedRevision: blocked.revision,
+            commandId,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }));
+        if (Exit.isFailure(marked)) {
+          const markError = reason(marked.cause);
+          return yield* runtimeError(
+            `Sync phase failed and recovery blocker could not be recorded: ${markError instanceof Error ? markError.message : String(markError)}`,
+            { cause: error },
+          );
+        }
+        current = marked.value;
+      }
+      yield* emitSettledMilestone(
+        paths,
+        current,
+        error instanceof Error ? error.message : String(error),
+      );
+      return yield* syncWorkflowBlocked(current, error);
+    })));
+  }));
+
+  async function advance(
+    paths: SyncRuntimeGameContext,
+    body: Record<string, unknown>,
+    syncId: string,
+  ): Promise<SyncState> {
+    return runPromise(advanceEffect(paths, body, syncId));
   }
 
-  // TODO(port:A-CALLBACK): start: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function start(body: Record<string, unknown>): Promise<SyncStartDecision> {
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
-    const gameId = requiredGameId(paths, body);
-    const commandId = text(body.commandId, text(body.command_id)) || `command-sync-start-${randomUUID()}`;
-    const actionSpanId = syncActionSpanId(commandId);
+  const startEffect = (body: Record<string, unknown>) => Effect.gen(function* () {
+    const paths = yield* resolvePaths(body);
+    const gameId = yield* requiredGameId(paths, body);
+    const commandId = commandIdFrom(body, "command-sync-start");
+    const actionSpanId = yield* syncActionSpanIdEffect(commandId);
     const actionBody = {
       ...body,
       actor: "operator",
       commandId,
-      mergePolicy: syncMergePolicy(body, deps),
+      mergePolicy: yield* syncMergePolicy(body, deps),
     };
-    let store = openState(paths.stateDir);
-    try { if (!currentSync(store, gameId)) await ensureHarness(paths, store, gameId); }
-    catch (error) { store.db.close(); throw error; }
-    let sync = currentSync(store, gameId, text(body.syncId, text(body.sync_id)) || undefined);
-    let action = gameSyncAction(store, gameId, "sync.start", sync?.sync_id, syncActionOptions(paths, deps));
-    store.db.close();
-    if (!action.enabled) throw new SyncActionBlockedError(action);
-    if (!sync) {
-      sync = deps.withOperation
-        ? await deps.withOperation("sync-pull", "Pulling things down", ["Discovering intake"], () => observe(actionBody))
-        : await observe(actionBody);
-    }
+    const first = yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      if (!(yield* currentSyncEffect(store, gameId))) yield* ensureHarness(paths, store, gameId);
+      const found = yield* currentSyncEffect(store, gameId, explicitSyncId(body));
+      const action = yield* actionFor(store, gameId, "sync.start", found?.sync_id, paths);
+      return { found, action };
+    }));
+    yield* requireEnabled(first.action);
+    // The observation runs through its own facade: deps.withOperation takes a Promise callback.
+    const withOperation = deps.withOperation;
+    const sync = first.found ?? (withOperation
+      ? yield* fromPromise(() => withOperation("sync-pull", "Pulling things down", ["Discovering intake"], () => observe(actionBody)))
+      : yield* observeEffect(actionBody));
 
-    store = openState(paths.stateDir);
-    let decision: SyncStartDecision;
-    let stopRunId: string | null = null;
-    try {
-      action = gameSyncAction(store, gameId, "sync.start", sync.sync_id, syncActionOptions(paths, deps));
-      if (!action.enabled) throw new SyncActionBlockedError(action);
-      decision = immediateTransaction(store.db, () => {
-        initializeDispatchState(store, { gameId, traceId: `trace-game-${gameId}` });
-        const dispatchState = getDispatchState(store, gameId);
+    const { decision, stopRunId } = yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      const action = yield* actionFor(store, gameId, "sync.start", sync.sync_id, paths);
+      yield* requireEnabled(action);
+      // One BEGIN IMMEDIATE transaction, as before: dispatch request or handoff and the activation commit together.
+      return yield* immediateTransactionEffect(store.db, Effect.gen(function* () {
+        yield* initializeDispatchStateEffect(store, { gameId, traceId: `trace-game-${gameId}` });
+        const dispatchState = yield* getDispatchStateEffect(store, gameId);
         const existingLease = dispatchState?.active_workflow;
-        if (existingLease?.kind === "sync" && existingLease.workflow_id === sync!.sync_id) {
-          const activated = activateAcquiredSync({
+        if (existingLease?.kind === "sync" && existingLease.workflow_id === sync.sync_id) {
+          const activated = yield* activateAcquiredSyncEffect({
             actor: "operator",
             store,
             gameId,
-            syncId: sync!.sync_id,
+            syncId: sync.sync_id,
             leaseId: existingLease.lease_id,
             commandId,
-            correlationId: sync!.sync_id,
+            correlationId: sync.sync_id,
             causationId: dispatchState?.caused_by_event_id ?? commandId,
             spanId: actionSpanId,
           });
-          return { queued: false, run_stopping: false, lease_id: existingLease.lease_id, sync: activated };
+          const acquired: SyncStartDecision = { queued: false, run_stopping: false, lease_id: existingLease.lease_id, sync: activated };
+          return { decision: acquired, stopRunId: null };
         }
-        const dispatch = requestDispatch(store, {
+        const dispatch = yield* requestDispatchEffect(store, {
           actor: "operator",
           commandId,
-          correlationId: sync!.sync_id,
+          correlationId: sync.sync_id,
           kind: "sync",
           gameId,
           reason: text(body.reason, "operator started sync"),
-          workflowId: sync!.sync_id,
+          workflowId: sync.sync_id,
           spanId: actionSpanId,
           handoffOnQueue: true,
         });
         if (!dispatch.queued) {
-          const activated = activateAcquiredSync({
+          const activated = yield* activateAcquiredSyncEffect({
             actor: "operator",
             store,
             gameId,
-            syncId: sync!.sync_id,
+            syncId: sync.sync_id,
             leaseId: dispatch.leaseId,
             commandId,
-            correlationId: sync!.sync_id,
+            correlationId: sync.sync_id,
             causationId: dispatch.acquiredEventId,
             spanId: actionSpanId,
           });
-          return { queued: false, run_stopping: false, lease_id: dispatch.leaseId, sync: activated };
+          const acquired: SyncStartDecision = { queued: false, run_stopping: false, lease_id: dispatch.leaseId, sync: activated };
+          return { decision: acquired, stopRunId: null };
         }
         const holder = dispatch.blockedBy;
         if (holder.kind !== "run") {
-          throw new Error(`Only an active run can hand off dispatch authority to sync; found ${holder.kind}:${holder.workflow_id}`);
+          return yield* runtimeError(`Only an active run can hand off dispatch authority to sync; found ${holder.kind}:${holder.workflow_id}`);
         }
         if (holder.status !== "active") {
-          throw new Error(`Run ${holder.workflow_id} cannot hand off to sync while ${holder.status}`);
+          return yield* runtimeError(`Run ${holder.workflow_id} cannot hand off to sync while ${holder.status}`);
         }
-        if (!getRun(store, holder.workflow_id)) throw new Error(`Run not found: ${holder.workflow_id}`);
-        stopRunId = holder.workflow_id;
-        return { queued: true, run_stopping: true, lease_id: null, sync: getSyncState(store, sync!.sync_id)! };
-      });
-    } finally {
-      store.db.close();
-    }
+        if (!(yield* getRunEffect(store, holder.workflow_id))) return yield* runtimeError(`Run not found: ${holder.workflow_id}`);
+        const queuedSync = yield* getSyncStateEffect(store, sync.sync_id);
+        if (!queuedSync) return yield* runtimeError(`Sync not found: ${sync.sync_id}`);
+        const queued: SyncStartDecision = { queued: true, run_stopping: true, lease_id: null, sync: queuedSync };
+        return { decision: queued, stopRunId: holder.workflow_id };
+      }));
+    }));
     if (!decision.queued) {
-      await emitSyncMilestone(paths, decision.sync, "activation", {
+      yield* emit(paths, decision.sync, "activation", {
         detail: `operator started sync ${decision.sync.sync_id}`,
         metadata: { leaseId: decision.lease_id },
       });
     }
     if (stopRunId) {
-      await deps.stopManaged({
+      yield* fromPromise(() => deps.stopManaged({
         ...body,
         commandId,
         reason: text(body.reason, "operator started sync"),
         recoverClaims: false,
         runId: stopRunId,
-      });
+      }));
     }
-    if (!decision.queued) decision.sync = await advance(paths, actionBody, decision.sync.sync_id);
+    if (!decision.queued) decision.sync = yield* advanceEffect(paths, actionBody, decision.sync.sync_id);
     return decision;
+  });
+
+  async function start(body: Record<string, unknown>): Promise<SyncStartDecision> {
+    return runPromise(startEffect(body));
   }
 
-  // TODO(port:A-CALLBACK): resolveConflict: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function resolveConflict(body: Record<string, unknown>): Promise<SyncState> {
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
-    const gameId = requiredGameId(paths, body);
-    const store = openState(paths.stateDir);
-    try {
-      const sync = currentSync(store, gameId, text(body.syncId, text(body.sync_id)) || undefined);
-      const action = gameSyncAction(store, gameId, "sync.resolve_conflict", sync?.sync_id, syncActionOptions(paths, deps));
-      if (!action.enabled) throw new SyncActionBlockedError(action);
-      const commandId = text(body.commandId, text(body.command_id)) || `command-sync-resolve-${randomUUID()}`;
-      const context = syncLeaseContext(paths, store, sync!, deps);
+  const resolveConflictEffect = (body: Record<string, unknown>) => Effect.gen(function* () {
+    const paths = yield* resolvePaths(body);
+    const gameId = yield* requiredGameId(paths, body);
+    return yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      const sync = yield* currentSyncEffect(store, gameId, explicitSyncId(body));
+      const action = yield* actionFor(store, gameId, "sync.resolve_conflict", sync?.sync_id, paths);
+      yield* requireEnabled(action);
+      if (!sync) return yield* syncActionBlocked(action);
+      const commandId = commandIdFrom(body, "command-sync-resolve");
+      const context = yield* syncLeaseContext(paths, store, sync, deps);
       context.actor = "operator";
-      let next = await resolveSyncConflict({
+      let next = yield* resolveSyncConflictEffect({
         context,
-        syncId: sync!.sync_id,
-        expectedRevision: sync!.revision,
+        syncId: sync.sync_id,
+        expectedRevision: sync.revision,
         commandId,
       });
-      await emitSyncMilestone(paths, next, "reconciling", { detail: "operator resolved staged conflicts" });
+      yield* emit(paths, next, "reconciling", { detail: "operator resolved staged conflicts" });
       if (next.status === "validating") {
         context.actor = "operator";
-        next = await validateSync(context, {
+        next = yield* validateSyncEffect(context, {
           syncId: next.sync_id,
           expectedRevision: next.revision,
           commandId,
           validate: deps.validate,
         });
-        if (next.status === "validated") await emitSyncMilestone(paths, next, "validated");
+        if (next.status === "validated") yield* emit(paths, next, "validated");
       }
-      await emitSettledMilestone(paths, next);
+      yield* emitSettledMilestone(paths, next);
       return next;
-    } finally {
-      store.db.close();
-    }
+    }));
+  });
+
+  async function resolveConflict(body: Record<string, unknown>): Promise<SyncState> {
+    return runPromise(resolveConflictEffect(body));
   }
 
-  // TODO(port:A-CALLBACK): publish: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function publish(body: Record<string, unknown>): Promise<{ sync: SyncState; save_point: unknown | null }> {
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
-    const gameId = requiredGameId(paths, body);
-    const store = openState(paths.stateDir);
-    try {
-      const sync = currentSync(store, gameId, text(body.syncId, text(body.sync_id)) || undefined);
-      const action = gameSyncAction(store, gameId, "sync.publish", sync?.sync_id, syncActionOptions(paths, deps));
-      if (!action.enabled) throw new SyncActionBlockedError(action);
-      const context = syncLeaseContext(paths, store, sync!, deps);
-      const published = await publishSync({
+  const publishEffect = (body: Record<string, unknown>) => Effect.gen(function* () {
+    const paths = yield* resolvePaths(body);
+    const gameId = yield* requiredGameId(paths, body);
+    return yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      const sync = yield* currentSyncEffect(store, gameId, explicitSyncId(body));
+      const action = yield* actionFor(store, gameId, "sync.publish", sync?.sync_id, paths);
+      yield* requireEnabled(action);
+      if (!sync) return yield* syncActionBlocked(action);
+      const context = yield* syncLeaseContext(paths, store, sync, deps);
+      const published = yield* publishSyncEffect({
         context,
-        syncId: sync!.sync_id,
-        expectedRevision: sync!.revision,
-        commandId: text(body.commandId, text(body.command_id)) || `command-sync-publish-${randomUUID()}`,
+        syncId: sync.sync_id,
+        expectedRevision: sync.revision,
+        commandId: commandIdFrom(body, "command-sync-publish"),
         confirmed: body.confirmed === true,
       });
       // publishSync crosses validated -> publishing -> published inside one
@@ -946,12 +1012,12 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
       // resting at validated never entered publishing, and must not borrow an
       // earlier attempt's event.
       if (published.status !== "validated") {
-        await emitSyncMilestone(paths, published, "publishing", {
+        yield* emit(paths, published, "publishing", {
           detail: "operator confirmed publication",
         });
       }
       if (published.status === "published") {
-        await emitSyncMilestone(paths, published, "published", {
+        yield* emit(paths, published, "published", {
           detail: published.publication?.new_head ?? null,
           metadata: {
             priorHead: published.publication?.prior_head ?? null,
@@ -960,222 +1026,230 @@ export function createSyncRuntime(deps: SyncRuntimeDeps) {
           },
         });
       }
-      await emitSettledMilestone(paths, published);
-      const savePoint = published.status === "published" && published.publication?.remote_application_id
-        ? store.db.query(
+      yield* emitSettledMilestone(paths, published);
+      const remoteApplicationId = published.status === "published" ? published.publication?.remote_application_id : undefined;
+      const savePoint: unknown = remoteApplicationId
+        ? (yield* fromSync(() => store.db.query(
             `SELECT id, commit_sha, payload_json FROM save_points
              WHERE trigger_kind = 'sync'
                AND json_extract(payload_json, '$.remote_application_id') = ?
              ORDER BY created_at DESC LIMIT 1`,
-          ).get(published.publication.remote_application_id) ?? null
+          ).get(remoteApplicationId))) ?? null
         : null;
       return { sync: published, save_point: savePoint };
-    } finally {
-      store.db.close();
-    }
+    }));
+  });
+
+  async function publish(body: Record<string, unknown>): Promise<{ sync: SyncState; save_point: unknown | null }> {
+    return runPromise(publishEffect(body));
   }
 
-  // TODO(port:A-CALLBACK): cancel: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function cancel(body: Record<string, unknown>): Promise<SyncState> {
-    if (body.confirmed !== true) throw new Error("sync.cancel requires explicit confirmation");
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
-    const gameId = requiredGameId(paths, body);
-    const store = openState(paths.stateDir);
-    try {
-      const sync = currentSync(store, gameId, text(body.syncId, text(body.sync_id)) || undefined);
-      const action = gameSyncAction(store, gameId, "sync.cancel", sync?.sync_id, syncActionOptions(paths, deps));
-      if (!action.enabled) throw new SyncActionBlockedError(action);
-      const context = requestedSyncContext(paths, store, sync!, deps);
-      const cancelled = await cancelSync({
+  const cancelEffect = (body: Record<string, unknown>) => Effect.gen(function* () {
+    if (body.confirmed !== true) return yield* runtimeError("sync.cancel requires explicit confirmation");
+    const paths = yield* resolvePaths(body);
+    const gameId = yield* requiredGameId(paths, body);
+    return yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      const sync = yield* currentSyncEffect(store, gameId, explicitSyncId(body));
+      const action = yield* actionFor(store, gameId, "sync.cancel", sync?.sync_id, paths);
+      yield* requireEnabled(action);
+      if (!sync) return yield* syncActionBlocked(action);
+      const context = yield* requestedSyncContext(paths, store, sync, deps);
+      const cancelled = yield* cancelSyncEffect({
         context,
-        syncId: sync!.sync_id,
-        expectedRevision: sync!.revision,
-        commandId: text(body.commandId, text(body.command_id)) || `command-sync-cancel-${randomUUID()}`,
+        syncId: sync.sync_id,
+        expectedRevision: sync.revision,
+        commandId: commandIdFrom(body, "command-sync-cancel"),
       });
-      await emitSyncMilestone(paths, cancelled, "cancelled", {
+      yield* emit(paths, cancelled, "cancelled", {
         detail: text(body.reason, "operator cancelled sync"),
       });
       return cancelled;
-    } finally {
-      store.db.close();
-    }
+    }));
+  });
+
+  async function cancel(body: Record<string, unknown>): Promise<SyncState> {
+    return runPromise(cancelEffect(body));
   }
 
-  // TODO(port:A-CALLBACK): recover: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function recover(body: Record<string, unknown>): Promise<SyncState> {
-    if (body.confirmed !== true) throw new Error("sync.recover requires explicit confirmation");
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
-    const gameId = requiredGameId(paths, body);
-    const store = openState(paths.stateDir);
-    let recovered: SyncState;
-    const commandId = text(body.commandId, text(body.command_id)) || `command-sync-recover-${randomUUID()}`;
-    try {
-      let sync = currentSync(store, gameId, text(body.syncId, text(body.sync_id)) || undefined);
-      let action = gameSyncAction(store, gameId, "sync.recover", sync?.sync_id, syncActionOptions(paths, deps));
-      if (!action.enabled) throw new SyncActionBlockedError(action);
+  /** One resumed phase of a recovered sync, with its own store, as each resumed try/finally did. */
+  const resumed = <A, E>(paths: SyncRuntimeGameContext, recovered: SyncState, phase: (context: SyncPublicationContext) => Effect.Effect<A, E>) =>
+    withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      return yield* phase(yield* syncLeaseContext(paths, store, recovered, deps));
+    }));
+
+  const recoverEffect = (body: Record<string, unknown>) => Effect.gen(function* () {
+    if (body.confirmed !== true) return yield* runtimeError("sync.recover requires explicit confirmation");
+    const paths = yield* resolvePaths(body);
+    const gameId = yield* requiredGameId(paths, body);
+    const commandId = commandIdFrom(body, "command-sync-recover");
+    const first = yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      let sync = yield* currentSyncEffect(store, gameId, explicitSyncId(body));
+      let action = yield* actionFor(store, gameId, "sync.recover", sync?.sync_id, paths);
+      yield* requireEnabled(action);
       const choice = body.choice === "discard"
         ? "discard"
         : body.choice === "resume"
           ? "resume"
           : null;
-      if (!choice) throw new Error("sync.recover requires choice 'resume' or 'discard'");
+      if (!choice) return yield* runtimeError("sync.recover requires choice 'resume' or 'discard'");
       if (sync?.status === "publishing") {
-        if (choice !== "resume") throw new Error("Publishing recovery requires choice 'resume'");
-        sync = await reconcileInterruptedSyncPublication({
-          context: syncLeaseContext(paths, store, sync, deps),
-          syncId: sync.sync_id,
+        if (choice !== "resume") return yield* runtimeError("Publishing recovery requires choice 'resume'");
+        const publishing: SyncState = sync;
+        sync = yield* reconcileInterruptedSyncPublicationEffect({
+          context: yield* syncLeaseContext(paths, store, publishing, deps),
+          syncId: publishing.sync_id,
           commandId,
           actor: "operator",
         });
         if (sync.status === "published") {
-          await emitSyncMilestone(paths, sync, "published", {
+          yield* emit(paths, sync, "published", {
             detail: "interrupted publication reconciled forward",
           });
-          await emitSettledMilestone(paths, sync);
-          return sync;
+          yield* emitSettledMilestone(paths, sync);
+          return { done: true as const, sync };
         }
-        action = gameSyncAction(store, gameId, "sync.recover", sync.sync_id, syncActionOptions(paths, deps));
-        if (!action.enabled) throw new SyncActionBlockedError(action);
+        action = yield* actionFor(store, gameId, "sync.recover", sync.sync_id, paths);
+        yield* requireEnabled(action);
       }
+      if (!sync) return yield* syncActionBlocked(action);
       const recoveryReason = text(body.recoveryReason, text(body.recovery_reason, "operator recovered sync"));
-      recovered = await recoverSync({
-        context: syncLeaseContext(paths, store, sync!, deps),
-        syncId: sync!.sync_id,
-        expectedRevision: sync!.revision,
+      const recovered = yield* recoverSyncEffect({
+        context: yield* syncLeaseContext(paths, store, sync, deps),
+        syncId: sync.sync_id,
+        expectedRevision: sync.revision,
         commandId,
         choice,
         recoveryReason,
       });
-      await emitSyncMilestone(paths, recovered, "recovered", {
+      yield* emit(paths, recovered, "recovered", {
         detail: recoveryReason,
         metadata: { choice, resumeStatus: recovered.status },
       });
       if (recovered.status === "cancelled") {
-        await emitSyncMilestone(paths, recovered, "cancelled", { detail: recoveryReason });
-        return recovered;
+        yield* emit(paths, recovered, "cancelled", { detail: recoveryReason });
+        return { done: true as const, sync: recovered };
       }
-    } finally {
-      store.db.close();
-    }
-    if (recovered!.status === "ingesting") return advance(paths, { ...body, actor: "operator", commandId }, recovered!.sync_id);
-    if (recovered!.status === "reconciling") {
-      const resumedStore = openState(paths.stateDir);
-      try {
-        const context = syncLeaseContext(paths, resumedStore, recovered!, deps);
+      return { done: false as const, sync: recovered };
+    }));
+    if (first.done) return first.sync;
+    let recovered = first.sync;
+    if (recovered.status === "ingesting") return yield* advanceEffect(paths, { ...body, actor: "operator", commandId }, recovered.sync_id);
+    if (recovered.status === "reconciling") {
+      const resuming = recovered;
+      recovered = yield* resumed(paths, resuming, (context) => {
         context.actor = "operator";
-        recovered = await reconcileSync({
+        return reconcileSyncEffect({
           context,
-          syncId: recovered!.sync_id,
-          expectedRevision: recovered!.revision,
+          syncId: resuming.sync_id,
+          expectedRevision: resuming.revision,
           commandId,
         });
-      } finally {
-        resumedStore.db.close();
-      }
-      await emitSyncMilestone(paths, recovered!, "reconciling", { detail: "resumed after recovery" });
+      });
+      yield* emit(paths, recovered, "reconciling", { detail: "resumed after recovery" });
     }
-    if (recovered!.status === "validating") {
-      const resumedStore = openState(paths.stateDir);
-      try {
-        const context = syncLeaseContext(paths, resumedStore, recovered!, deps);
+    if (recovered.status === "validating") {
+      const resuming = recovered;
+      recovered = yield* resumed(paths, resuming, (context) => {
         context.actor = "operator";
-        recovered = await validateSync(context, {
-          syncId: recovered!.sync_id,
-          expectedRevision: recovered!.revision,
+        return validateSyncEffect(context, {
+          syncId: resuming.sync_id,
+          expectedRevision: resuming.revision,
           commandId,
           validate: deps.validate,
         });
-      } finally {
-        resumedStore.db.close();
-      }
-      if (recovered!.status === "validated") await emitSyncMilestone(paths, recovered!, "validated");
+      });
+      if (recovered.status === "validated") yield* emit(paths, recovered, "validated");
     }
-    if (recovered!.status === "publishing") {
-      const resumedStore = openState(paths.stateDir);
-      try {
-        recovered = await continueSyncPublication({
-          context: syncLeaseContext(paths, resumedStore, recovered!, deps),
-          syncId: recovered!.sync_id,
-          expectedRevision: recovered!.revision,
-          commandId,
-          actor: "operator",
-        });
-      } finally {
-        resumedStore.db.close();
-      }
-      await emitSyncMilestone(paths, recovered!, "publishing", { detail: "resumed after recovery" });
-      if (recovered!.status === "published") {
-        await emitSyncMilestone(paths, recovered!, "published", {
-          detail: recovered!.publication?.new_head ?? null,
+    if (recovered.status === "publishing") {
+      const resuming = recovered;
+      recovered = yield* resumed(paths, resuming, (context) => continueSyncPublicationEffect({
+        context,
+        syncId: resuming.sync_id,
+        expectedRevision: resuming.revision,
+        commandId,
+        actor: "operator",
+      }));
+      yield* emit(paths, recovered, "publishing", { detail: "resumed after recovery" });
+      if (recovered.status === "published") {
+        yield* emit(paths, recovered, "published", {
+          detail: recovered.publication?.new_head ?? null,
         });
       }
     }
-    await emitSettledMilestone(paths, recovered!);
-    return recovered!;
+    yield* emitSettledMilestone(paths, recovered);
+    return recovered;
+  });
+
+  async function recover(body: Record<string, unknown>): Promise<SyncState> {
+    return runPromise(recoverEffect(body));
   }
+
+  const actionEffect = (body: Record<string, unknown>, actionId: SyncActionId) => Effect.gen(function* () {
+    const paths = yield* resolvePaths(body);
+    const gameId = yield* requiredGameId(paths, body);
+    return yield* withStore(paths.stateDir, (store) => actionFor(store, gameId, actionId, explicitSyncId(body), paths));
+  });
 
   function action(body: Record<string, unknown>, actionId: SyncActionId): SyncActionProjection {
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
-    const gameId = requiredGameId(paths, body);
-    const store = openState(paths.stateDir);
-    try {
-      return gameSyncAction(
-        store,
-        gameId,
-        actionId,
-        text(body.syncId, text(body.sync_id)) || undefined,
-        syncActionOptions(paths, deps),
-      );
-    } finally {
-      store.db.close();
-    }
+    return runSync(actionEffect(body, actionId));
   }
 
-  // TODO(port:A-CALLBACK): reconcileStartup: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  async function reconcileStartup(body: Record<string, unknown> = {}): Promise<SyncState | null> {
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
+  const reconcileStartupEffect = (body: Record<string, unknown> = {}) => Effect.gen(function* () {
+    const paths = yield* resolvePaths(body);
     const gameId = paths.game?.gameId ?? text(body.gameId, text(body.game_id));
     if (!gameId) return null;
-    const store = openState(paths.stateDir);
-    try {
-      const sync = getNonTerminalSyncForGame(store, gameId);
+    return yield* withStore(paths.stateDir, (store) => Effect.gen(function* () {
+      const sync = yield* getNonTerminalSyncForGameEffect(store, gameId);
       if (!sync) {
-        const latest = store.db.query("SELECT sync_id FROM sync_state WHERE game_id = ? AND status = 'published' ORDER BY updated_at DESC LIMIT 1").get(gameId) as { sync_id: string } | null;
+        const latest = yield* fromSync(() => store.db.query("SELECT sync_id FROM sync_state WHERE game_id = ? AND status = 'published' ORDER BY updated_at DESC LIMIT 1").get(gameId) as { sync_id: string } | null);
         if (latest) {
-          const published = getSyncState(store, latest.sync_id)!;
-          await emitSettledMilestone(paths, published);
+          const published = yield* getSyncStateEffect(store, latest.sync_id);
+          if (!published) return yield* runtimeError(`Sync not found: ${latest.sync_id}`);
+          yield* emitSettledMilestone(paths, published);
           return published;
         }
         return null;
       }
       if (sync.status !== "publishing") return sync;
-      const reconciled = await reconcileInterruptedSyncPublication({
-        context: syncLeaseContext(paths, store, sync, deps),
+      const reconciled = yield* reconcileInterruptedSyncPublicationEffect({
+        context: yield* syncLeaseContext(paths, store, sync, deps),
         syncId: sync.sync_id,
         commandId: `command-sync-startup-reconcile-${randomUUID()}`,
       });
       if (reconciled.status === "published") {
-        await emitSyncMilestone(paths, reconciled, "published", {
+        yield* emit(paths, reconciled, "published", {
           detail: "interrupted publication reconciled at startup",
         });
       }
-      await emitSettledMilestone(paths, reconciled);
+      yield* emitSettledMilestone(paths, reconciled);
       return reconciled;
-    } finally {
-      store.db.close();
-    }
+    }));
+  });
+
+  async function reconcileStartup(body: Record<string, unknown> = {}): Promise<SyncState | null> {
+    return runPromise(reconcileStartupEffect(body));
   }
 
   return {
     action,
+    actionEffect,
     advance,
+    advanceEffect,
     cancel,
+    cancelEffect,
     observe,
+    observeEffect,
     publish,
+    publishEffect,
     reconcileStartup,
+    reconcileStartupEffect,
     recover,
+    recoverEffect,
     refreshObservation,
+    refreshObservationEffect,
     resolveConflict,
+    resolveConflictEffect,
     start,
+    startEffect,
   };
 }

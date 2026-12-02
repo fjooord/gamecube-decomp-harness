@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { getHarnessState } from "@server/core/harness-state/state.js";
+import { getHarnessStateEffect } from "@server/core/harness-state/state.js";
 import {
   resolveGameEventTraceLinkage,
   type GameEventTraceLinkage,
@@ -7,7 +7,8 @@ import {
 import { openState } from "@server/core/orchestrator-state";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import type { SyncState, SyncWorkflowEventType } from "./types.js";
-import { Schema } from "effect"
+import { fromPromise, fromSync, reason, runPromise } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 /** Trace status vocabulary shared with the kernel bridge, restated locally so
  * the sync phase does not import infrastructure. */
@@ -46,7 +47,7 @@ export type SubmitSyncWorkflowEvent<TPaths> = (
 export const SyncMilestone = Schema.Literals(["activation", "discord_refresh", "ingest", "reconciling", "validated", "publishing", "published", "blocked", "cancelled", "recovered"])
 export type SyncMilestone = typeof SyncMilestone.Type
 
-// TODO(port:S-STRUCT) SyncMilestoneDescriptor stays a TypeScript type: it uses the imported type SyncWorkflowEventType.
+// SyncMilestoneDescriptor stays a TypeScript type: it uses the imported type SyncWorkflowEventType.
 interface SyncMilestoneDescriptor {
   /** Durable sync events that can back this milestone, newest wins. */
   eventTypes: readonly SyncWorkflowEventType[];
@@ -99,7 +100,7 @@ function latestSyncEventId(
 }
 
 export interface SyncTraceEmitterDeps<TPaths> {
-  submitWorkflowEvent?: SubmitSyncWorkflowEvent<TPaths>;
+  submitWorkflowEvent?: SubmitSyncWorkflowEvent<TPaths> | undefined;
 }
 
 export const SyncMilestoneOptions = Schema.Struct({
@@ -121,40 +122,41 @@ export function createSyncTraceEmitter<TPaths extends { stateDir: string }>(
 ): EmitSyncMilestone<TPaths> {
   let missingHarnessLogged = false;
 
-  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  return async function emitSyncMilestone(paths, sync, milestone, options = {}) {
+  const emitSyncMilestoneEffect = (paths: TPaths, sync: SyncState, milestone: SyncMilestone, options: SyncMilestoneOptions = {}) => Effect.gen(function* () {
     const submit = deps.submitWorkflowEvent;
     if (!submit) return;
     const descriptor = MILESTONES[milestone];
     const status = milestone === "discord_refresh" && options.metadata?.ok === false
       ? "failed"
       : descriptor.status;
-    try {
-      let harnessId = "";
-      let linkage: GameEventTraceLinkage | null = null;
-      const store = openState(paths.stateDir);
-      try {
-        const harness = getHarnessState(store.db, sync.game_id);
-        if (!harness) {
-          if (!missingHarnessLogged) {
-            missingHarnessLogged = true;
-            uiLog("stderr", `sync trace emission skipped: harness ${sync.game_id} is not initialized`);
+    const emit = Effect.gen(function* () {
+      const found = yield* Effect.acquireUseRelease(
+        fromSync(() => openState(paths.stateDir)),
+        (store) => Effect.gen(function* () {
+          const harness = yield* getHarnessStateEffect(store.db, sync.game_id);
+          if (!harness) {
+            if (!missingHarnessLogged) {
+              missingHarnessLogged = true;
+              yield* Effect.sync(() => uiLog("stderr", `sync trace emission skipped: harness ${sync.game_id} is not initialized`));
+            }
+            return null;
           }
-          return;
-        }
-        harnessId = harness.identity.harness_id;
-        const gameEventId = latestSyncEventId(
-          store.db,
-          sync.game_id,
-          sync.sync_id,
-          descriptor.eventTypes,
-        );
-        if (!gameEventId) return;
-        linkage = resolveGameEventTraceLinkage(store.db, sync.game_id, gameEventId);
-      } finally {
-        store.db.close();
-      }
-      await submit(paths, {
+          const harnessId = harness.identity.harness_id;
+          const gameEventId = yield* fromSync(() => latestSyncEventId(
+            store.db,
+            sync.game_id,
+            sync.sync_id,
+            descriptor.eventTypes,
+          ));
+          if (!gameEventId) return null;
+          const linkage: GameEventTraceLinkage = yield* fromSync(() => resolveGameEventTraceLinkage(store.db, sync.game_id, gameEventId));
+          return { harnessId, linkage };
+        }),
+        (store) => Effect.sync(() => store.db.close()),
+      );
+      if (!found) return;
+      const { harnessId, linkage } = found;
+      yield* fromPromise(() => submit(paths, {
         kind: "sync-intake",
         operation: descriptor.operation,
         status,
@@ -169,14 +171,21 @@ export function createSyncTraceEmitter<TPaths extends { stateDir: string }>(
           harnessId,
         },
         ...linkage,
-      });
-    } catch (cause) {
-      uiLog(
+      }));
+    });
+    // Trace emission never fails the sync: a failure is logged, as the catch clause did.
+    yield* emit.pipe(Effect.catchCause((cause) => {
+      const error = reason(cause);
+      return Effect.sync(() => uiLog(
         "stderr",
         `sync trace emission failed (${descriptor.operation}/${status}) for ${sync.sync_id}: ${
-          cause instanceof Error ? cause.message : String(cause)
+          error instanceof Error ? error.message : String(error)
         }`,
-      );
-    }
+      ));
+    }));
+  });
+
+  return async function emitSyncMilestone(paths, sync, milestone, options = {}) {
+    return runPromise(emitSyncMilestoneEffect(paths, sync, milestone, options));
   };
 }

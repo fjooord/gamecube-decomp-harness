@@ -38,16 +38,16 @@ export const SYNC_WORKFLOW_EVENT_TYPES = [
 ] as const;
 
 export type SyncWorkflowEventType = (typeof SYNC_WORKFLOW_EVENT_TYPES)[number];
-// TODO(port:S-ALIAS) SyncEventType stays a TypeScript type: it uses SyncWorkflowEventType, which stays a TypeScript type.
+// SyncEventType stays a TypeScript type: it uses SyncWorkflowEventType, which stays a TypeScript type.
 export type SyncEventType = SyncWorkflowEventType;
 
-// TODO(port:S-STRUCT) SyncReconciliationBlockedPayload stays a TypeScript type: it uses the imported type JsonObject.
+// SyncReconciliationBlockedPayload stays a TypeScript type: it uses the imported type JsonObject.
 export interface SyncReconciliationBlockedPayload extends JsonObject {
   conflict_identities: string[];
   conflicts_awaiting_operator: number;
 }
 
-// TODO(port:S-STRUCT) SyncObservationRefreshedPayload stays a TypeScript type: it uses the imported type JsonObject.
+// SyncObservationRefreshedPayload stays a TypeScript type: it uses the imported type JsonObject.
 export interface SyncObservationRefreshedPayload extends JsonObject {
   prior_upstream_revision: string;
   observed_upstream_revision: string;
@@ -58,7 +58,7 @@ export interface SyncObservationRefreshedPayload extends JsonObject {
   state_revision: number;
 }
 
-// TODO(port:S-STRUCT) SyncRecoveredPayload stays a TypeScript type: it uses SyncStatus, which stays a TypeScript type.
+// SyncRecoveredPayload stays a TypeScript type: it uses SyncStatus, which stays a TypeScript type.
 export interface SyncRecoveredPayload {
   staging_preserved: boolean;
   staging_discarded: boolean;
@@ -67,21 +67,21 @@ export interface SyncRecoveredPayload {
   untouched_submodule_heads?: JsonObject[];
 }
 
-// TODO(port:S-STRUCT) SyncCancelledPayload stays a TypeScript type: it uses the imported type JsonObject.
+// SyncCancelledPayload stays a TypeScript type: it uses the imported type JsonObject.
 export interface SyncCancelledPayload {
   discarded_staging_workspace_id: string | null;
   untouched_harness_head: string;
   untouched_submodule_heads: JsonObject[];
 }
 
-// TODO(port:S-STRUCT) SyncSubmodulePointer stays a TypeScript type: it uses the imported type JsonObject.
+// SyncSubmodulePointer stays a TypeScript type: it uses the imported type JsonObject.
 export interface SyncSubmodulePointer extends JsonObject {
   path: string;
   gitlink_head: string;
   checked_out_head: string;
 }
 
-// TODO(port:S-STRUCT) SyncBoundaryPublishedPayload stays a TypeScript type: it uses the imported type JsonObject.
+// SyncBoundaryPublishedPayload stays a TypeScript type: it uses the imported type JsonObject.
 export interface SyncBoundaryPublishedPayload extends JsonObject {
   upstream_revision: string;
   knowledge_intake: JsonObject;
@@ -97,7 +97,7 @@ export const SyncIntake = Schema.Struct({
 })
 export type SyncIntake = typeof SyncIntake.Type
 
-// TODO(port:S-STRUCT) SyncStagingProgress stays a TypeScript type: it uses the imported type SyncMergePolicy.
+// SyncStagingProgress stays a TypeScript type: it uses the imported type SyncMergePolicy.
 export interface SyncStagingProgress {
   workspace_id: string;
   commits_behind: number;
@@ -109,8 +109,8 @@ export interface SyncStagingProgress {
   harness_head_sha?: string;
   staging_head_sha?: string;
   observed_upstream?: string;
-  validated_upstream?: string;
-  last_durable_stage?: "workspace_created" | "harness_merged" | "pr_series_reconciled" | "validated";
+  validated_upstream?: string | undefined;
+  last_durable_stage?: "workspace_created" | "harness_merged" | "pr_series_reconciled" | "validated" | undefined;
   merge_in_progress?: boolean;
   conflicting_paths?: string[];
   pr_workspaces?: Array<{
@@ -122,7 +122,7 @@ export interface SyncStagingProgress {
     auto_resolved_paths?: string[];
     conflicting_paths?: string[];
   }>;
-  validation_evidence?: JsonObject;
+  validation_evidence?: JsonObject | undefined;
 }
 
 export const SyncPrReconciliationResult = Schema.Literals(["clean", "auto_resolved", "needs_operator"])
@@ -136,7 +136,7 @@ export const SyncPrReconciliation = Schema.Struct({
 })
 export type SyncPrReconciliation = typeof SyncPrReconciliation.Type
 
-// TODO(port:S-STRUCT) SyncPublication stays a TypeScript type: it uses the imported type JsonObject.
+// SyncPublication stays a TypeScript type: it uses the imported type JsonObject.
 export interface SyncPublication {
   remote_application_id?: string;
   prior_head: string;
@@ -144,7 +144,7 @@ export interface SyncPublication {
   knowledge_intake: JsonObject;
 }
 
-// TODO(port:S-STRUCT) SyncState stays a TypeScript type: it uses SyncStatus, which stays a TypeScript type.
+// SyncState stays a TypeScript type: it uses SyncStatus, which stays a TypeScript type.
 export interface SyncState {
   sync_id: string;
   game_id: string;
@@ -165,43 +165,43 @@ export interface SyncState {
   resolved_conflict_paths: string[];
 }
 
-// TODO(port:S-STRUCT) SyncTransitionPatch stays a TypeScript type: it uses SyncStatus, which stays a TypeScript type.
+// SyncTransitionPatch stays a TypeScript type: it uses SyncStatus, which stays a TypeScript type.
 export interface SyncTransitionPatch {
-  status?: SyncStatus;
-  blockers?: Blocker[];
-  intake?: SyncIntake;
-  staging?: SyncStagingProgress | null;
-  prReconciliation?: SyncPrReconciliation[];
-  publication?: SyncPublication | null;
-  validationEvidence?: JsonObject | null;
-  resolvedConflictPaths?: string[];
+  status?: SyncStatus | undefined;
+  blockers?: Blocker[] | undefined;
+  intake?: SyncIntake | undefined;
+  staging?: SyncStagingProgress | null | undefined;
+  prReconciliation?: SyncPrReconciliation[] | undefined;
+  publication?: SyncPublication | null | undefined;
+  validationEvidence?: JsonObject | null | undefined;
+  resolvedConflictPaths?: string[] | undefined;
 }
 
-// TODO(port:S-STRUCT) SyncTransitionInput stays a TypeScript type: it uses the imported type EventActor.
+// SyncTransitionInput stays a TypeScript type: it uses the imported type EventActor.
 export interface SyncTransitionInput {
   actor: EventActor;
   commandId: string;
   correlationId: string;
-  causationId?: string;
-  eventType?: SyncWorkflowEventType;
+  causationId?: string | undefined;
+  eventType?: SyncWorkflowEventType | undefined;
   expectedRevision: number;
-  occurredAt?: string;
+  occurredAt?: string | undefined;
   patch: SyncTransitionPatch;
-  payload?: JsonObject;
-  spanId?: string;
-  parentSpanId?: string;
+  payload?: JsonObject | undefined;
+  spanId?: string | undefined;
+  parentSpanId?: string | undefined;
 }
 
-// TODO(port:S-STRUCT) RecordSyncRequestedInput stays a TypeScript type: it uses the imported type EventActor.
+// RecordSyncRequestedInput stays a TypeScript type: it uses the imported type EventActor.
 export interface RecordSyncRequestedInput {
   gameId: string;
   intake: SyncIntake;
   observationSourceIdentity: string;
-  syncId?: string;
-  traceId?: string;
+  syncId?: string | undefined;
+  traceId?: string | undefined;
   actor: EventActor;
   commandId: string;
   correlationId: string;
-  spanId?: string;
-  occurredAt?: string;
+  spanId?: string | undefined;
+  occurredAt?: string | undefined;
 }

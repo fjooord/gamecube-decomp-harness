@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { Schema } from "effect"
 
-// TODO(port:S-ALIAS) SyncEnvelopeValue stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
+// SyncEnvelopeValue stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
 type SyncEnvelopeValue = bigint | boolean | null | number | string | Uint8Array;
 
 export const SyncEnvelopeCasInput = Schema.Struct({
