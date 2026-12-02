@@ -7,6 +7,7 @@
  */
 import type { CommandResult } from "@server/infrastructure/shell/run-command.js";
 import type { GameFormattingConfig } from "@server/core/game-registry/build-layout.js";
+import { Schema } from "effect"
 
 export type { GameFormattingConfig };
 
@@ -17,31 +18,34 @@ export const CLANG_FORMAT_APPLY_ARGS = ["-i", "--style=file", "--fallback-style=
 const FILES_PER_INVOCATION = 200;
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
-export interface ClangFormatViolation {
-  file: string;
-  line: number;
-  message: string;
-}
+export const ClangFormatViolation = Schema.Struct({
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.Number),
+  message: Schema.mutableKey(Schema.String)
+})
+export type ClangFormatViolation = typeof ClangFormatViolation.Type
 
-export interface ClangFormatCheckResult {
-  status: "clean" | "violations" | "tool_unavailable";
+export const ClangFormatCheckResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["clean", "violations", "tool_unavailable"])),
   /** `clang-format --version` as reported by the sandbox; null when the tool did not answer. */
-  version: string | null;
-  files: string[];
-  violations: ClangFormatViolation[];
+  version: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  violations: Schema.mutableKey(Schema.mutable(Schema.Array(ClangFormatViolation))),
   /** Tool/infrastructure failure detail (missing binary, unreadable style file, crash). */
-  toolError: string | null;
-}
+  toolError: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type ClangFormatCheckResult = typeof ClangFormatCheckResult.Type
 
-export interface ClangFormatApplyResult {
-  status: "unchanged" | "changed" | "tool_unavailable";
-  version: string | null;
-  files: string[];
-  changedFiles: string[];
+export const ClangFormatApplyResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["unchanged", "changed", "tool_unavailable"])),
+  version: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  changedFiles: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Unified diff (`git diff` against the pre-format tree) restricted to `files`. */
-  diff: string;
-  toolError: string | null;
-}
+  diff: Schema.mutableKey(Schema.String),
+  toolError: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type ClangFormatApplyResult = typeof ClangFormatApplyResult.Type
 
 export type FormatCommandRunner = (command: string[], options?: { timeoutMs?: number }) => Promise<CommandResult>;
 
@@ -114,6 +118,7 @@ function failureText(result: CommandResult): string {
   return (result.stderr.trim() || result.stdout.trim() || `exit code ${result.exitCode}`).slice(0, 2000);
 }
 
+// TODO(port:A-FN): readVersion: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function readVersion(exec: FormatCommandRunner, timeoutMs: number): Promise<{ version: string | null; error: string | null }> {
   let result: CommandResult;
   try {
@@ -126,6 +131,7 @@ async function readVersion(exec: FormatCommandRunner, timeoutMs: number): Promis
   return version ? { version, error: null } : { version: null, error: `unrecognized clang-format --version output: ${result.stdout.trim().slice(0, 200)}` };
 }
 
+// TODO(port:A-FN): runClangFormatCheck: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Dry-run check from the checkout root. Violations come back parsed; any
  * non-zero exit without parseable violations is a tool failure.
@@ -156,6 +162,7 @@ export async function runClangFormatCheck(params: {
   return { status: violations.length > 0 ? "violations" : "clean", version: tool.version, files, violations, toolError: null };
 }
 
+// TODO(port:A-FN): runClangFormatApply: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** In-place format from the checkout root; the resulting change is returned as a unified diff for the host to apply. */
 export async function runClangFormatApply(params: {
   files: string[];

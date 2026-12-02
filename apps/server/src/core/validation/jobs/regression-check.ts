@@ -61,6 +61,7 @@ function promotionHint(promotion: PrPromotionEvaluation | null, requirePrPromoti
   return "Fix regressions before PR handoff, then rerun the promotion gate.";
 }
 
+// TODO(port:A-FN): regressionCheck: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function regressionCheck(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const target = stringArg(args, "--target", globals.game?.validation.qaTarget ?? "changes_all");
   if (!target || target.startsWith("-") || /\s/.test(target)) {
@@ -110,6 +111,7 @@ export async function regressionCheck(globals: GlobalArgs, args: Map<string, str
   await writeFile(stdoutPath, result.stdout);
   await writeFile(stderrPath, result.stderr);
 
+  // TODO(port:A-CALLBACK): finishBuildFailure: convertible: no await or throw in try, no runner in reach, no returned Promise
   const finishBuildFailure = async (exitCode: number, buildFailure: string, hint: string): Promise<void> => {
     const summary = {
       status: "build_failed",

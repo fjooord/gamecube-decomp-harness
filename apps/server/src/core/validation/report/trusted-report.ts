@@ -9,19 +9,23 @@ import {
   type RegressionReportSummary,
   type ReportEntry,
 } from "@server/core/validation/objdiff/report";
+import { Schema } from "effect"
 
-export type TrustedReportStatus = "ready" | "missing" | "parse_error";
+export const TrustedReportStatus = Schema.Literals(["ready", "missing", "parse_error"])
+export type TrustedReportStatus = typeof TrustedReportStatus.Type
 
-export interface TrustedReportCounts {
-  newMatches: number;
-  brokenMatches: number;
-  improvements: number;
-  fuzzyRegressions: number;
-  metricRegressions: number;
-  metricProgressions: number;
-  movedUnits: number;
-}
+export const TrustedReportCounts = Schema.Struct({
+  newMatches: Schema.mutableKey(Schema.Number),
+  brokenMatches: Schema.mutableKey(Schema.Number),
+  improvements: Schema.mutableKey(Schema.Number),
+  fuzzyRegressions: Schema.mutableKey(Schema.Number),
+  metricRegressions: Schema.mutableKey(Schema.Number),
+  metricProgressions: Schema.mutableKey(Schema.Number),
+  movedUnits: Schema.mutableKey(Schema.Number)
+})
+export type TrustedReportCounts = typeof TrustedReportCounts.Type
 
+// TODO(port:S-STRUCT) TrustedReport stays a TypeScript type: it uses the imported type RegressionReportSummary.
 export interface TrustedReport {
   status: TrustedReportStatus;
   path: string;
@@ -114,6 +118,7 @@ export function trustedReportFromRegressionReport(
   };
 }
 
+// TODO(port:A-FN): loadTrustedReportFile: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function loadTrustedReportFile(path: string, source: string, maxRows = 100): Promise<TrustedReport> {
   if (!existsSync(path)) return emptyTrustedReport(path, source, "missing");
 
@@ -126,6 +131,7 @@ export async function loadTrustedReportFile(path: string, source: string, maxRow
   }
 }
 
+// TODO(port:A-FN): loadTrustedReport: it returns `loadTrustedReportFile(resolve(repoRoot, "buil...`, which may be a Promise
 export async function loadTrustedReport(repoRoot: string, maxRows = 100): Promise<TrustedReport> {
   return loadTrustedReportFile(resolve(repoRoot, "build/GALE01/report_changes.json"), "build/GALE01/report_changes.json", maxRows);
 }

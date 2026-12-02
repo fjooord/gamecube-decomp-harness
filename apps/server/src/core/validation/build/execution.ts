@@ -1,4 +1,5 @@
 import type { CommandResult, RunCommandOptions } from "@server/infrastructure/shell/run-command.js";
+import { Schema } from "effect"
 
 /** Host game builds use Daytona. Local execution is an explicit development override. */
 export function remoteBuildsEnabled(): boolean {
@@ -8,17 +9,24 @@ export function remoteBuildsEnabled(): boolean {
 }
 
 /** `steering`: one `steering_check.py` call (backfill, sandbox placement) behind the IR-oracle clang probe; see `daytona.ts`. */
-export type BuildTaskKind = "report" | "ci" | "precommit" | "autofix" | "object" | "unit-snapshot" | "qa" | "command" | "report-changes" | "format-check" | "format-apply" | "symbol-check" | "steering";
-export interface BuildTask { kind: BuildTaskKind; input: Record<string, unknown> }
+export const BuildTaskKind = Schema.Literals(["report", "ci", "precommit", "autofix", "object", "unit-snapshot", "qa", "command", "report-changes", "format-check", "format-apply", "symbol-check", "steering"])
+export type BuildTaskKind = typeof BuildTaskKind.Type
+export const BuildTask = Schema.Struct({
+  kind: Schema.mutableKey(BuildTaskKind),
+  input: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type BuildTask = typeof BuildTask.Type
 /** Where a `steering` task's host inputs land in the build sandbox: the game's policy and lessons, and per-call files (`input.uploads`). */
 export const REMOTE_STEERING_INPUTS = "/tmp/steering-inputs";
 
+// TODO(port:A-FN): executeBuildTask: it returns `executeDaytonaBuild<T>(repoRoot, task, option...`, which may be a Promise
 /** `options.signal` aborts the build: it rejects at once and its sandbox is deleted. */
 export async function executeBuildTask<T>(repoRoot: string, task: BuildTask, options: { signal?: AbortSignal } = {}): Promise<T> {
   const { executeDaytonaBuild } = await import("./daytona.js");
   return executeDaytonaBuild<T>(repoRoot, task, options.signal ? { signal: options.signal } : {});
 }
 
+// TODO(port:A-FN): runBuildCommand: it returns `executeBuildTask(repoRoot, { kind: "command",...`, which may be a Promise
 export async function runBuildCommand(repoRoot: string, command: string[], options: RunCommandOptions = {}): Promise<CommandResult> {
   if (remoteBuildsEnabled()) return executeBuildTask(repoRoot, { kind: "command", input: { command, options } });
   const { runCommand } = await import("@server/infrastructure/shell/run-command.js");

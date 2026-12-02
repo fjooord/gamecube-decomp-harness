@@ -6,6 +6,7 @@ import {
   partitionUnusedChecksByContent,
   type BoundUnusedCheck,
 } from "@server/core/validation/edit-scope/unused-evidence.js";
+import { Schema } from "effect"
 
 /**
  * UNUSED evidence for the publication gate (`edit_scope.py pr --unused-checks`).
@@ -22,12 +23,14 @@ import {
  * Every certificate is then re-validated by unit content at `head`
  * (`git show head:path`): stale ones are dropped and reported, never passed.
  */
-export interface PrUnusedCheckSource {
-  worker_checkpoint_id: string;
-  run_id: string;
-  integrated_rev: string;
-}
+export const PrUnusedCheckSource = Schema.Struct({
+  worker_checkpoint_id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String),
+  integrated_rev: Schema.mutableKey(Schema.String)
+})
+export type PrUnusedCheckSource = typeof PrUnusedCheckSource.Type
 
+// TODO(port:S-STRUCT) PrUnusedChecks stays a TypeScript type: it uses the imported type BoundUnusedCheck.
 export interface PrUnusedChecks {
   base: string;
   head: string;
@@ -38,6 +41,7 @@ export interface PrUnusedChecks {
 
 export type PrUnusedGitRunner = (repoRoot: string, args: string[]) => Promise<{ exitCode: number | null; stdout: string; stderr: string }>;
 
+// TODO(port:A-FN): defaultGit: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function defaultGit(repoRoot: string, args: string[]): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
   const proc = Bun.spawn(["git", ...args], { cwd: repoRoot, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
@@ -54,6 +58,7 @@ function parseObject(value: unknown): Record<string, unknown> {
   }
 }
 
+// TODO(port:A-FN): collectPrUnusedChecks: it uses `defaultGit` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 export async function collectPrUnusedChecks(params: {
   store: StateStore;
   repoRoot: string;
@@ -83,6 +88,7 @@ export async function collectPrUnusedChecks(params: {
     sources.push({ worker_checkpoint_id: row.checkpoint_id, run_id: row.run_id, integrated_rev: integratedRev });
     for (const check of checks) latest.set(`${check.unit}\u0000${check.function}`, check);
   }
+  // TODO(port:A-CALLBACK): readText: it uses `git` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   const readText = async (path: string): Promise<string | null> => {
     const shown = await git(params.repoRoot, ["show", `${params.head}:${path}`]);
     return shown.exitCode === 0 ? shown.stdout : null;
@@ -91,6 +97,7 @@ export async function collectPrUnusedChecks(params: {
   return { base: params.base, head: params.head, checks: fresh, stale, sources };
 }
 
+// TODO(port:A-FN): writePrUnusedChecks: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Writes the `--unused-checks` file (`{"unused_checks": [...]}` plus provenance); returns its absolute path. */
 export async function writePrUnusedChecks(path: string, collected: PrUnusedChecks): Promise<string> {
   const absolute = resolve(path);
@@ -105,6 +112,7 @@ export async function writePrUnusedChecks(path: string, collected: PrUnusedCheck
   return absolute;
 }
 
+// TODO(port:A-FN): preparePrUnusedChecks: it uses `collectPrUnusedChecks` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /** Collects, re-validates at `head` and writes the file; `stale` are warning lines for the scope check record. */
 export async function preparePrUnusedChecks(params: Parameters<typeof collectPrUnusedChecks>[0] & { outputPath: string }): Promise<{
   path: string;

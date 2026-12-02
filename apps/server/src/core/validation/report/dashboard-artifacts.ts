@@ -9,6 +9,7 @@ import { withholdUnverifiedStoredMeasures } from "@server/core/harness-runtime/p
 import { compactReportMeasures, type ReportRunResult, type ReportRunSummary } from "./run.js";
 import { loadTrustedReportFile } from "./trusted-report.js";
 
+// TODO(port:S-STRUCT) RecordReportRunDashboardArtifactsInput stays a TypeScript type: it uses the imported type ReportRunResult.
 export interface RecordReportRunDashboardArtifactsInput {
   result: ReportRunResult;
   runId?: string | null;
@@ -23,6 +24,7 @@ export interface RecordReportRunDashboardArtifactsInput {
   steeringGate?: SteeringGateMode | null;
 }
 
+// TODO(port:S-STRUCT) PublishedReportRunResult stays a TypeScript type: it uses the imported type ReportRunResult.
 /** A report run as published: `summary` carries the completion metrics, `reportSummary` the report's own. */
 export interface PublishedReportRunResult extends ReportRunResult {
   /** The report's raw summary (evidence), set whenever completion is withheld by steering state. */
@@ -128,6 +130,7 @@ export function publishedReportRunResult(
   return { ...result, summary, reportSummary: result.summary, unverifiedMeasures: unverifiedFigures(completion), measuredRevision: revision };
 }
 
+// TODO(port:A-FN): recordReportRunDashboardArtifacts: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Records the run's dashboard artifacts and returns the run as published (see `publishedReportRunResult`). */
 export async function recordReportRunDashboardArtifacts(
   store: StateStore,

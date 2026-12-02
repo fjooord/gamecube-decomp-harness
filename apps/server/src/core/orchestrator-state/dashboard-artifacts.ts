@@ -1,37 +1,42 @@
 import { randomUUID } from "node:crypto";
 import { immediateTransaction, now, type StateStore } from "./storage/store.js";
+import { Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
-export interface DashboardArtifactRecord {
-  id: string;
-  runId: string | null;
-  gameId: string | null;
-  artifactType: string;
-  artifactKey: string;
-  sourcePath: string | null;
-  sourceLabel: string | null;
-  payload: JsonObject;
-  createdAt: string;
-}
+export const DashboardArtifactRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  gameId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  artifactType: Schema.mutableKey(Schema.String),
+  artifactKey: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  sourceLabel: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  payload: Schema.mutableKey(JsonObject),
+  createdAt: Schema.mutableKey(Schema.String)
+})
+export type DashboardArtifactRecord = typeof DashboardArtifactRecord.Type
 
-export interface DashboardArtifactInput {
-  runId?: string | null;
-  gameId?: string | null;
-  artifactType: string;
-  artifactKey: string;
-  sourcePath?: string | null;
-  sourceLabel?: string | null;
-  payload: JsonObject;
-  createdAt?: string;
-}
+export const DashboardArtifactInput = Schema.Struct({
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  artifactType: Schema.mutableKey(Schema.String),
+  artifactKey: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  sourceLabel: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  payload: Schema.mutableKey(JsonObject),
+  createdAt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type DashboardArtifactInput = typeof DashboardArtifactInput.Type
 
-export interface DashboardArtifactSelector {
-  runId?: string | null;
-  gameId?: string | null;
-  artifactType: string;
-  artifactKey?: string | null;
-}
+export const DashboardArtifactSelector = Schema.Struct({
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  artifactType: Schema.mutableKey(Schema.String),
+  artifactKey: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type DashboardArtifactSelector = typeof DashboardArtifactSelector.Type
 
 function asObject(value: unknown): JsonObject {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {};

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { WorkspaceExec } from "@server/infrastructure/shell";
 import { unitVariants, type UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
 import type { WorkerSteeringResult } from "./steering-check.js";
+import { Schema } from "effect"
 
 /**
  * The compile inputs a certificate was measured on, and the landing check
@@ -19,30 +20,29 @@ import type { WorkerSteeringResult } from "./steering-check.js";
 export const CERTIFIED_INPUTS_KEY = "certified_inputs";
 
 /** A generated input's generating sources (repo-relative path -> sha256), or why they are unknown. */
-export type GeneratedInput = { generators: Record<string, string> } | { error: string };
+export const GeneratedInput = Schema.Union([Schema.Struct({ generators: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))) }), Schema.Struct({ error: Schema.mutableKey(Schema.String) })])
+export type GeneratedInput = typeof GeneratedInput.Type
 
-export type CertifiedInputs =
-  | {
-      kind: "depfile";
-      unit: string;
-      /** Repo-relative path (or `external:<abs>`) -> sha256 of the bytes the candidate compile read. */
-      deps: Record<string, string>;
-      compile: { mw_version: unknown; cflags: unknown; compiler_sha256: unknown };
-      /**
+export const CertifiedInputs = Schema.Union([Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("depfile")),
+  unit: Schema.mutableKey(Schema.String),
+  /** Repo-relative path (or `external:<abs>`) -> sha256 of the bytes the candidate compile read. */
+  deps: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  compile: Schema.mutableKey(Schema.Struct({ mw_version: Schema.mutableKey(Schema.Unknown), cflags: Schema.mutableKey(Schema.Unknown), compiler_sha256: Schema.mutableKey(Schema.Unknown) })),
+  /**
        * Each generated input (`build/...`) among `deps`, bound to what
        * generated it, recorded in the sandbox right after the gate
        * (`sandboxGeneratedInputs`): every tracked file its edge read, through
        * generated intermediates, with the sha256 of its bytes, or why that
        * could not be established.
        */
-      generated?: Record<string, GeneratedInput>;
-    }
-  | {
-      kind: "base_identity";
-      /** The restoration proof's inputs: tracked paths with their git blob, and generated ones. */
-      inputs: Array<{ path: string; blob: string | null; generated?: boolean }>;
-    }
-  | { kind: "unavailable"; reason: string };
+  generated: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(GeneratedInput))))
+}), Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("base_identity")),
+  /** The restoration proof's inputs: tracked paths with their git blob, and generated ones. */
+  inputs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ path: Schema.mutableKey(Schema.String), blob: Schema.mutableKey(Schema.NullOr(Schema.String)), generated: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)) }))))
+}), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("unavailable")), reason: Schema.mutableKey(Schema.String) })])
+export type CertifiedInputs = typeof CertifiedInputs.Type
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -76,6 +76,7 @@ export function certifiedInputsFromMwcc(mwcc: unknown, unit: string, game: UnitK
   };
 }
 
+// TODO(port:A-FN): certifiedInputsFromGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * What the gate's claim-base run compiled for the target unit; `unavailable`
  * with the reason otherwise. `resolveGenerated` binds every generated input
@@ -196,6 +197,7 @@ print(json.dumps({path: resolve(path) for path in sys.argv[1:]}))
 
 /** `GeneratedInputResolver` in the attempt's workspace (the checkout the gate's candidate compile ran in). */
 export function sandboxGeneratedInputs(workspaceExec: WorkspaceExec): GeneratedInputResolver {
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (paths) => {
     const result = await workspaceExec.exec(["python3", "-c", GENERATORS_PY, ...paths], { timeoutMs: 300_000 });
     const parsed = result.exitCode === 0 ? JSON.parse(result.stdout) as Record<string, GeneratedInput> : null;
@@ -204,14 +206,15 @@ export function sandboxGeneratedInputs(workspaceExec: WorkspaceExec): GeneratedI
   };
 }
 
-export interface CompileInputsFreshness {
-  fresh: boolean;
+export const CompileInputsFreshness = Schema.Struct({
+  fresh: Schema.mutableKey(Schema.Boolean),
   /** Inputs compared against the integrated tree. */
-  checked: number;
+  checked: Schema.mutableKey(Schema.Number),
   /** Inputs (or configuration paths) that differ from what was certified, or changed since the claim base. */
-  changed: string[];
-  reason: string | null;
-}
+  changed: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  reason: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type CompileInputsFreshness = typeof CompileInputsFreshness.Type
 
 type CommandRunner = (cwd: string, command: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
@@ -245,6 +248,7 @@ function lines(stdout: string): string[] {
   return stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
+// TODO(port:A-FN): compileInputsFresh: it returns `stale(`the certified build's compile inputs a...`, which may be a Promise
 /**
  * Was the certified build's every compile input the integrated tree's?
  *

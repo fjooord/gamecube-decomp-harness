@@ -2,11 +2,21 @@ import type { Database } from "bun:sqlite";
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { appendGameEvent, newSpanId, type JsonObject } from "@server/core/harness-state/events.js";
+import { Schema } from "effect"
 
-export interface CutoverReconciliation {
-  gameId: string; cycleUuid: string; originalWorktree: string; worktree: string; repository: string;
-  storedHead: string; observedHead: string; syncId: string; leaseId: string; reason: string;
-}
+export const CutoverReconciliation = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  cycleUuid: Schema.mutableKey(Schema.String),
+  originalWorktree: Schema.mutableKey(Schema.String),
+  worktree: Schema.mutableKey(Schema.String),
+  repository: Schema.mutableKey(Schema.String),
+  storedHead: Schema.mutableKey(Schema.String),
+  observedHead: Schema.mutableKey(Schema.String),
+  syncId: Schema.mutableKey(Schema.String),
+  leaseId: Schema.mutableKey(Schema.String),
+  reason: Schema.mutableKey(Schema.String)
+})
+export type CutoverReconciliation = typeof CutoverReconciliation.Type
 export function readReconciliation(file?: string): CutoverReconciliation | undefined {
   if (!file) return undefined;
   const value = JSON.parse(readFileSync(file, "utf8"));

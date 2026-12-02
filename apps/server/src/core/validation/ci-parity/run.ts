@@ -4,22 +4,25 @@ import { runCommand } from "@server/infrastructure/shell/index.js";
 import { actionableFailureOutput } from "../failure-output.js";
 import { localizeConfigureArgs, parseCiBuildMatrix } from "./workflow.js";
 import { executeBuildTask, remoteBuildsEnabled } from "../build/execution.js";
+import { Schema } from "effect"
 
-export interface CiParityStep {
-  name: string;
-  command: string[];
-  exitCode: number;
-  durationMs: number;
-  outputTail: string;
-}
+export const CiParityStep = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  exitCode: Schema.mutableKey(Schema.Number),
+  durationMs: Schema.mutableKey(Schema.Number),
+  outputTail: Schema.mutableKey(Schema.String)
+})
+export type CiParityStep = typeof CiParityStep.Type
 
-export interface CiParityResult {
-  status: "clean" | "failed" | "error";
-  modes: string[];
-  steps: CiParityStep[];
-  reasons: string[];
-  warnings?: string[];
-}
+export const CiParityResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["clean", "failed", "error"])),
+  modes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  steps: Schema.mutableKey(Schema.mutable(Schema.Array(CiParityStep))),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  warnings: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))))
+})
+export type CiParityResult = typeof CiParityResult.Type
 
 export interface CiParityCommandRunner {
   (
@@ -29,15 +32,17 @@ export interface CiParityCommandRunner {
   ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }
 
-export interface PreCommitAutofixResult {
-  status: "finished" | "skipped";
-  reformattedFiles: string[];
-  warnings: string[];
-  steps: CiParityStep[];
-}
+export const PreCommitAutofixResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["finished", "skipped"])),
+  reformattedFiles: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  warnings: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  steps: Schema.mutableKey(Schema.mutable(Schema.Array(CiParityStep)))
+})
+export type PreCommitAutofixResult = typeof PreCommitAutofixResult.Type
 
 const defaultCommandRunner: CiParityCommandRunner = (cwd, command, options) => runCommand(cwd, command, options);
 
+// TODO(port:A-FN): pathExists: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function pathExists(path: string): Promise<boolean> {
   try {
     await stat(path);
@@ -52,6 +57,7 @@ function outputTail(result: { stdout: string; stderr: string }): string {
   return `${result.stdout}${separator}${result.stderr}`.slice(-4_000);
 }
 
+// TODO(port:A-FN): runStep: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function runStep(input: {
   cwd: string;
   name: string;
@@ -93,6 +99,7 @@ function spawnedStepError(name: string, steps: CiParityStep[]): string {
   return detail ? `${name} could not run: ${detail}` : `${name} could not run`;
 }
 
+// TODO(port:A-FN): runCiParityGate: it returns `executeBuildTask(input.worktreeDir, { kind: "...`, which may be a Promise
 export async function runCiParityGate(input: {
   worktreeDir: string;
   sha: string;
@@ -260,6 +267,7 @@ export async function runCiParityGate(input: {
   return result;
 }
 
+// TODO(port:A-FN): runPreCommitGate: it returns `executeBuildTask(input.worktreeDir, { kind: "...`, which may be a Promise
 export async function runPreCommitGate(input: {
   worktreeDir: string;
   cacheDir: string;
@@ -336,6 +344,7 @@ export async function runPreCommitGate(input: {
   return result;
 }
 
+// TODO(port:A-FN): changedFileDigests: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function changedFileDigests(worktreeDir: string, names: string[]): Promise<Map<string, string | null>> {
   const digests = new Map<string, string | null>();
   for (const name of names) {
@@ -352,6 +361,7 @@ function changedNames(result: { stdout: string }): string[] {
   return result.stdout.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
 }
 
+// TODO(port:A-FN): runPreCommitAutofix: it returns `executeBuildTask(input.worktreeDir, { kind: "...`, which may be a Promise
 /** Run the same pinned pre-commit hooks as CI parity, preserving any hook edits. */
 export async function runPreCommitAutofix(input: {
   worktreeDir: string;

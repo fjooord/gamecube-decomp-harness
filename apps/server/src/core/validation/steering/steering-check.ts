@@ -9,6 +9,7 @@ import { runCommand, type CommandResult, type WorkspaceExec } from "@server/infr
 import { evaluateSandboxProbe, STEERING_CLANG_PROBE_PY, STEERING_NO_CLANG_REASON, type SteeringSandboxProbe } from "./clang-probe.js";
 import { steeringGamePolicyError, steeringGamePolicyProblem } from "./game-policy.js";
 import type { SteeringApplyCompile, SteeringApplyVerify } from "./apply-verify.js";
+import { Schema } from "effect"
 
 export type { SteeringApplyCompile, SteeringApplyCompileFailure, SteeringApplyVerify } from "./apply-verify.js";
 
@@ -59,28 +60,31 @@ export function steeringMwccJobs(cpus = sandboxCpuCount()): number {
 }
 
 /** `rule_violation`: the attempt would pass but breaks a matching rule (today: a dead UNUSED body). */
-export type SteeringDecisionKind = "pass" | "steering_located" | "unresolved" | "rule_violation";
+export const SteeringDecisionKind = Schema.Literals(["pass", "steering_located", "unresolved", "rule_violation"])
+export type SteeringDecisionKind = typeof SteeringDecisionKind.Type
 
-export interface SteeringFunctionDecision {
-  unit: string;
-  name: string;
-  decision: SteeringDecisionKind;
-  semantic: "clean" | "steering" | "unresolved";
-  analysis: "complete" | "incomplete";
-  audit_label: string;
-  match: { base: number | null; candidate: number | null; real_only: number | null };
+export const SteeringFunctionDecision = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  name: Schema.mutableKey(Schema.String),
+  decision: Schema.mutableKey(SteeringDecisionKind),
+  semantic: Schema.mutableKey(Schema.Literals(["clean", "steering", "unresolved"])),
+  analysis: Schema.mutableKey(Schema.Literals(["complete", "incomplete"])),
+  audit_label: Schema.mutableKey(Schema.String),
+  match: Schema.mutableKey(Schema.Struct({ base: Schema.mutableKey(Schema.NullOr(Schema.Number)), candidate: Schema.mutableKey(Schema.NullOr(Schema.Number)), real_only: Schema.mutableKey(Schema.NullOr(Schema.Number)) })),
   /**
    * The ids of this attempt's edit groups touching the function (`decide`'s
    * row `groups`). Kept only when it is an array of non-empty strings; empty
    * means the attempt left the function alone.
    */
-  groups?: string[];
+  groups: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
   /** The S* variant the verdict used (`global`, `evidence_sstar`, `steering_sstar`). */
-  sstar_variant?: string;
+  sstar_variant: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** The gate's fidelity record for the function (`steering-function-fidelity-v1`); its `input_hash` keys the explain job. */
-  fidelity?: Record<string, unknown>;
-}
+  fidelity: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SteeringFunctionDecision = typeof SteeringFunctionDecision.Type
 
+// TODO(port:S-STRUCT) SteeringProbe stays a TypeScript type: it mixes an index signature with named keys.
 export interface SteeringProbe {
   function: string;
   unit: string;
@@ -88,13 +92,14 @@ export interface SteeringProbe {
 }
 
 /** `dead_unused_body`: a body given to a map-UNUSED function the original never inlined. */
-export interface SteeringDeadUnusedViolation {
-  kind: "dead_unused_body";
-  unit: string;
-  file: string;
-  function: string;
-  line?: number;
-}
+export const SteeringDeadUnusedViolation = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("dead_unused_body")),
+  unit: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  function: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type SteeringDeadUnusedViolation = typeof SteeringDeadUnusedViolation.Type
 
 /**
  * `out_of_order`: an added line in an order-gated file (MarNameRefGen-style
@@ -103,29 +108,32 @@ export interface SteeringDeadUnusedViolation {
  * whose groups touch `file` when exactly one unit does, else leaves it absent
  * (callers filtering by unit treat it as in every scoped unit: fail closed).
  */
-export interface SteeringOutOfOrderViolation {
-  kind: "out_of_order";
-  file: string;
-  line?: number;
-  class: string;
-  owner_unit: string;
-  owner_progress?: number;
-  reason?: string;
-  unit?: string;
-  function?: string;
-}
+export const SteeringOutOfOrderViolation = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("out_of_order")),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  class: Schema.mutableKey(Schema.String),
+  owner_unit: Schema.mutableKey(Schema.String),
+  owner_progress: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  function: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringOutOfOrderViolation = typeof SteeringOutOfOrderViolation.Type
 
 /** Any other rule `decide` lists; unknown kinds still reject (generic problem). */
-export interface SteeringOtherViolation {
-  kind: string;
-  file: string;
-  unit?: string;
-  function?: string;
-  line?: number;
-}
+export const SteeringOtherViolation = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  function: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type SteeringOtherViolation = typeof SteeringOtherViolation.Type
 
 /** A rule `decide` found broken. */
-export type SteeringViolation = SteeringDeadUnusedViolation | SteeringOutOfOrderViolation | SteeringOtherViolation;
+export const SteeringViolation = Schema.Union([SteeringDeadUnusedViolation, SteeringOutOfOrderViolation, SteeringOtherViolation])
+export type SteeringViolation = typeof SteeringViolation.Type
 
 export function isDeadUnusedViolation(violation: SteeringViolation): violation is SteeringDeadUnusedViolation {
   return violation.kind === "dead_unused_body";
@@ -140,25 +148,27 @@ export function isOutOfOrderViolation(violation: SteeringViolation): violation i
  * `ok` (owner decompiled), `out_of_order` (listed as a violation too) or
  * `unknown` (owner or progress unknown: analysis incomplete).
  */
-export interface SteeringOrderCheck {
-  file: string;
-  line?: number;
-  class: string;
-  via?: string;
-  edit_id?: string;
-  header?: string;
-  owner_unit: string | null;
-  owner_progress: number | null;
-  status: "ok" | "out_of_order" | "unknown";
-  reason?: string;
-}
+export const SteeringOrderCheck = Schema.Struct({
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  class: Schema.mutableKey(Schema.String),
+  via: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  edit_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  header: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  owner_unit: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  owner_progress: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  status: Schema.mutableKey(Schema.Literals(["ok", "out_of_order", "unknown"])),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringOrderCheck = typeof SteeringOrderCheck.Type
 
 /** One function's status/match before and after the stub test emptied the UNUSED body. */
-export interface SteeringUnusedCheckChange {
-  function: string;
-  before?: Record<string, unknown>;
-  after?: Record<string, unknown>;
-}
+export const SteeringUnusedCheckChange = Schema.Struct({
+  function: Schema.mutableKey(Schema.String),
+  before: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  after: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SteeringUnusedCheckChange = typeof SteeringUnusedCheckChange.Type
 
 /**
  * `decide`'s stub test for a map-UNUSED function the attempt gave a body:
@@ -166,45 +176,48 @@ export interface SteeringUnusedCheckChange {
  * (some target function changes: allowed, `changed` is the evidence) or
  * `inconclusive` (the stubbed build failed: analysis incomplete).
  */
-export interface SteeringUnusedCheck {
-  unit: string;
-  file: string;
-  function: string;
-  mangled?: string;
-  status: "dead" | "inlined" | "inconclusive";
-  stub?: string;
-  changed: SteeringUnusedCheckChange[];
-  reason?: string;
+export const SteeringUnusedCheck = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  function: Schema.mutableKey(Schema.String),
+  mangled: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  status: Schema.mutableKey(Schema.Literals(["dead", "inlined", "inconclusive"])),
+  stub: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  changed: Schema.mutableKey(Schema.mutable(Schema.Array(SteeringUnusedCheckChange))),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Line of the definition in `file`. */
-  line?: number;
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
   // Binding (the certificate is valid only for the patch it measured; kept verbatim for integration and publication).
-  base_rev?: string;
-  edits_hash?: string;
-  body_sha256?: string;
+  base_rev: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  edits_hash: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  body_sha256: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Repo-relative paths the unit-content hash covers: the unit source and the changed headers it includes. */
-  unit_inputs?: string[];
+  unit_inputs: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
   /** sha256 of `unit_inputs` at the certified candidate (see `unitInputsSha256`). */
-  unit_inputs_sha256?: string;
+  unit_inputs_sha256: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** sha256 of the unit's objdiff `scratch.c_flags` at certification (null when unknown); edit_scope re-checks it. */
-  unit_flags_sha256?: string | null;
+  unit_flags_sha256: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** The worsened same-unit callers `decide` judged (the evidence), verbatim. */
-  callers?: Array<Record<string, unknown>>;
-}
+  callers: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))))
+})
+export type SteeringUnusedCheck = typeof SteeringUnusedCheck.Type
 
 /** Per-unit build/compare coverage reported by `decide`: a unit that was not built and compared is not certified. */
-export interface SteeringUnitCoverage {
-  unit: string;
-  built: boolean;
-  compared: boolean;
+export const SteeringUnitCoverage = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  built: Schema.mutableKey(Schema.Boolean),
+  compared: Schema.mutableKey(Schema.Boolean),
   /** Present only if `decide` marked the unit as skipped; a skipped unit is never covered. */
-  exempt?: string;
-}
+  exempt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringUnitCoverage = typeof SteeringUnitCoverage.Type
 
 /** The unit is certified only when it was built and compared; no exemption covers a unit. */
 export function unitCovered(row: SteeringUnitCoverage): boolean {
   return row.built && row.compared && row.exempt === undefined;
 }
 
+// TODO(port:S-STRUCT) SteeringDecision stays a TypeScript type: it uses SteeringProbe, which stays a TypeScript type.
 export interface SteeringDecision {
   attempt: SteeringDecisionKind;
   reasons: string[];
@@ -233,27 +246,28 @@ export interface SteeringDecision {
  * unresolved and unapproved. The runner keeps one human-review request per
  * target and `group_digest` (`recordEvidenceReviewRequests`).
  */
-export interface SteeringEvidenceReview {
-  group: string;
-  game: string | null;
-  base_rev: string | null;
-  units: string[];
+export const SteeringEvidenceReview = Schema.Struct({
+  group: Schema.mutableKey(Schema.String),
+  game: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  base_rev: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** The mangled functions the group touches (decide's function rows). */
-  targets: Array<{ unit: string; name: string }>;
+  targets: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ unit: Schema.mutableKey(Schema.String), name: Schema.mutableKey(Schema.String) })))),
   /** Qualified names of the functions the group edits (source side). */
-  functions: string[];
-  site_file: string;
-  site_lines: [number, number];
-  group_digest: string;
-  callee: string;
-  symbol: string;
-  provenance: string | null;
-  patch: string | null;
-  edit_ids: string[];
-  shapes: string[];
-  real_shapes: string[];
-  reason: string | null;
-}
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  site_file: Schema.mutableKey(Schema.String),
+  site_lines: Schema.mutableKey(Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number]))),
+  group_digest: Schema.mutableKey(Schema.String),
+  callee: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  provenance: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patch: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  edit_ids: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  shapes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  real_shapes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  reason: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SteeringEvidenceReview = typeof SteeringEvidenceReview.Type
 
 /** `decide`'s `evidence_reviews`, keeping only well-formed rows (the list feeds review requests, never certification). */
 export function parseEvidenceReviews(value: unknown): SteeringEvidenceReview[] {
@@ -292,15 +306,17 @@ export function parseEvidenceReviews(value: unknown): SteeringEvidenceReview[] {
 }
 
 /** What the gate saw besides `decide`'s output; the certificate check reads it. */
-export interface SteeringCertificateContext {
+export const SteeringCertificateContext = Schema.Struct({
   /** The attempt changed a source text against the base (from `edits`). */
-  sourceChanged: boolean;
+  sourceChanged: Schema.mutableKey(Schema.Boolean),
   /** `reduce`'s `analysis` field. */
-  reduceAnalysis: string | null;
+  reduceAnalysis: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Ids of `reduce` groups with status `unresolved`. */
-  unresolvedGroups: string[];
-}
+  unresolvedGroups: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type SteeringCertificateContext = typeof SteeringCertificateContext.Type
 
+// TODO(port:S-STRUCT) WorkerSteeringResult stays a TypeScript type: it uses the imported type SteeringGateMode.
 export interface WorkerSteeringResult {
   mode: SteeringGateMode;
   decision: SteeringDecision | null;
@@ -313,6 +329,7 @@ export interface WorkerSteeringResult {
   placement?: SteeringPlacement;
 }
 
+// TODO(port:S-STRUCT) SteeringCallOptions stays a TypeScript type: it uses the imported type SteeringApplyVerify.
 /**
  * Runs one `steering_check.py` subcommand. `uploadToSandbox` writes a file
  * into the sandbox workspace (path relative to the workspace root) so a
@@ -333,6 +350,7 @@ export interface SteeringCallOptions {
    */
   verify?: SteeringApplyVerify;
 }
+// TODO(port:S-STRUCT) SteeringRunnerResult stays a TypeScript type: it intersects `CommandResult`, which is not a struct of this file.
 /** A runner call's result; a refused build-sandbox `apply` carries what failed to compile. */
 export type SteeringRunnerResult = CommandResult & { compile?: SteeringApplyCompile };
 export type SteeringRunner = ((args: string[], where: "sandbox" | "host", call?: SteeringCallOptions) => Promise<SteeringRunnerResult>) & {
@@ -347,7 +365,8 @@ export type SteeringRunner = ((args: string[], where: "sandbox" | "host", call?:
 
 /** `ORCH_STEERING_GATE_PLACEMENT`: where the worker gate runs `reduce` and `decide`. */
 export const STEERING_GATE_PLACEMENT_ENV = "ORCH_STEERING_GATE_PLACEMENT";
-export type SteeringGatePlacement = "auto" | "sandbox" | "host";
+export const SteeringGatePlacement = Schema.Literals(["auto", "sandbox", "host"])
+export type SteeringGatePlacement = typeof SteeringGatePlacement.Type
 
 /**
  * The requested placement. Everything but LLM calls runs in sandboxes, so
@@ -363,15 +382,16 @@ export function steeringGatePlacement(env: Record<string, string | undefined> = 
  * why. `where: null` is a sandbox placement the sandbox cannot serve: the
  * gate fails with `reason`.
  */
-export interface SteeringPlacement {
-  requested: SteeringGatePlacement;
-  where: "sandbox" | "host" | null;
-  reason: string;
-  clang?: string | null;
-  clang_version?: string | null;
+export const SteeringPlacement = Schema.Struct({
+  requested: Schema.mutableKey(SteeringGatePlacement),
+  where: Schema.mutableKey(Schema.NullOr(Schema.Literals(["sandbox", "host"]))),
+  reason: Schema.mutableKey(Schema.String),
+  clang: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  clang_version: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** The demangler `ir_oracle.demangle` finds in the sandbox (`c++filt` or `llvm-cxxfilt`). */
-  demangler?: string | null;
-}
+  demangler: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type SteeringPlacement = typeof SteeringPlacement.Type
 
 /** The sandbox-local `reduce` cache (baseRev trees); /tmp outlives the attempt's checkout resets. */
 export const SANDBOX_STEERING_CACHE_DIR = "/tmp/steering-cache";
@@ -392,6 +412,7 @@ export function sandboxInputsDir(attemptIndex: number): string {
   return `build/steering/attempt-${attemptIndex}.inputs`;
 }
 
+// TODO(port:A-FN): probeSandboxSteering: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Runs the probe in the sandbox; never throws. */
 export async function probeSandboxSteering(exec: WorkspaceExec, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Promise<SteeringSandboxProbe> {
   try {
@@ -401,6 +422,7 @@ export async function probeSandboxSteering(exec: WorkspaceExec, timeoutMs = SAND
   }
 }
 
+// TODO(port:A-FN): probeHostSteeringClang: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Runs the same probe on the host (backfill's explicit host opt-in), with `env` over the process env; never throws. */
 export async function probeHostSteeringClang(cwd: string, env?: Record<string, string>, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Promise<SteeringSandboxProbe> {
   try {
@@ -420,6 +442,7 @@ function probeClang(found: SteeringSandboxProbe): Pick<SteeringPlacement, "clang
   return { clang: found.clang, clang_version: found.clangVersion, ...(found.demangler !== undefined ? { demangler: found.demangler } : {}) };
 }
 
+// TODO(port:A-FN): resolveSteeringPlacement: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Resolves a requested placement. `reduce` never runs on an unchecked clang,
  * and never on the host unless asked:
@@ -452,6 +475,7 @@ const SANDBOX_WRITE_CHUNK_PY =
   "import base64,os,sys\np=sys.argv[1]\nos.makedirs(os.path.dirname(p) or '.',exist_ok=True)\nwith open(p,sys.argv[2]) as f: f.write(base64.b64decode(sys.argv[3]))";
 const SANDBOX_SHA256_PY = "import hashlib,sys\nprint(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())";
 
+// TODO(port:A-FN): uploadThroughExec: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Writes `content` to `workspacePath` through `exec` alone (WorkspaceExec has
  * no file API): base64 chunks appended by python3, then a sha256 read-back.
@@ -490,6 +514,7 @@ const SANDBOX_WRITE_FILES_PY = [
   "print(json.dumps(out))",
 ].join("\n");
 
+// TODO(port:A-FN): uploadFilesThroughExec: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Writes several files through `exec`: one command that writes them all and
  * reports each sha256 when they fit one argv string, else one
@@ -563,6 +588,7 @@ export function workspaceSteeringRunner(
 ): SteeringRunner {
   const defaultTimeoutMs = options.timeoutMs ?? steeringGateBudgetMs();
   const mode = options.mode ?? "shadow";
+  // TODO(port:A-CALLBACK): runner: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const runner: SteeringRunner = async (args, where, call) => {
     const timeoutMs = call?.timeoutMs ?? defaultTimeoutMs;
     try {
@@ -611,6 +637,7 @@ export function hostSteeringRunner(
 ): SteeringRunner {
   const defaultTimeoutMs = options.timeoutMs ?? STEERING_STEP_TIMEOUT_MS;
   const mode = options.mode ?? "shadow";
+  // TODO(port:A-CALLBACK): runner: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const runner: SteeringRunner = async (args, _where, call) => {
     try {
       return await runCommand(cwd, ["python3", scriptPath, ...args], { timeoutMs: call?.timeoutMs ?? defaultTimeoutMs, env: steeringEnv(mode, { ...options.env, ...call?.env }) });
@@ -619,6 +646,7 @@ export function hostSteeringRunner(
     }
   };
   // "Sandbox" steps run in `cwd` here, so the upload is a local write.
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   runner.uploadToSandbox = async (workspacePath, content) => {
     const target = isAbsolute(workspacePath) ? workspacePath : resolve(cwd, workspacePath);
     await mkdir(dirname(target), { recursive: true });
@@ -1002,6 +1030,7 @@ export function removableEditIds(reduce: unknown): string[] {
   return ids;
 }
 
+// TODO(port:A-FN): runWorkerSteeringGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * The worker gate: edits(sandbox) -> reduce(host) -> mwcc(sandbox) ->
  * decide(host), or every step in the sandbox when the runner's placement
@@ -1043,6 +1072,7 @@ export async function runWorkerSteeringGate(params: {
   /** What is left of the budget, at least 1 s: the per-call timeout handed to the runner. */
   const remainingMs = () => Math.max(1_000, deadline - Date.now());
 
+  // TODO(port:A-CALLBACK): withBudget: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Starts `start` only once the budget check passes, so no work runs unraced (and unhandled). */
   const withBudget = async <T>(name: string, start: () => Promise<T>): Promise<T> => {
     const remaining = deadline - Date.now();
@@ -1062,6 +1092,7 @@ export async function runWorkerSteeringGate(params: {
     }
   };
 
+  // TODO(port:A-CALLBACK): step: convertible: no await or throw in try, no runner in reach, no returned Promise
   const step = async (name: string, args: string[], where: "sandbox" | "host", env?: Record<string, string>): Promise<CommandResult> => {
     const stepStart = Date.now();
     const result = await withBudget(name, () => params.runner(args, where, { timeoutMs: remainingMs(), ...(env ? { env } : {}) }));
@@ -1070,6 +1101,7 @@ export async function runWorkerSteeringGate(params: {
     return result;
   };
 
+  // TODO(port:A-CALLBACK): readStepJson: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Host steps write `--out`; fall back to stdout when the file is missing (always, for sandbox steps). */
   const readStepJson = async (name: string, outPath: string, result: CommandResult): Promise<Record<string, unknown>> => {
     let parsed: unknown;
@@ -1083,6 +1115,7 @@ export async function runWorkerSteeringGate(params: {
     return parsed;
   };
 
+  // TODO(port:A-CALLBACK): uploadSandboxInputs: it uses `uploadToSandbox` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   /**
    * Sandbox placement: uploads what the host split's `reduce`/`decide` read
    * from the host (approvals, lessons, the review rulings next to them, and
@@ -1093,6 +1126,7 @@ export async function runWorkerSteeringGate(params: {
   const uploadSandboxInputs = async (gameId: string): Promise<{ env: Record<string, string>; approvals?: string; lessons?: string }> => {
     const dir = sandboxInputsDir(params.attemptIndex);
     const files: Record<string, string> = {};
+    // TODO(port:A-CALLBACK): add: convertible: no await or throw in try, no runner in reach, no returned Promise
     const add = async (sandboxPath: string, hostPath: string) => {
       files[sandboxPath] = await readFile(hostPath, "utf8");
       return sandboxPath;
@@ -1109,6 +1143,7 @@ export async function runWorkerSteeringGate(params: {
     const one = params.runner.uploadToSandbox;
     if (Object.keys(files).length > 0) {
       if (!many && !one) throw new Error("steering runner cannot upload the decide inputs into the sandbox");
+      // TODO(port:A-CALLBACK): withBudget callback: it uses `one` where the rule cannot yield an Effect, and a runner must not run inside an Effect
       await withBudget("inputs upload", async () => {
         const call = { timeoutMs: remainingMs(), deadlineMs: deadline };
         if (many) await many(files, call);

@@ -1,4 +1,5 @@
 import type { RevAncestry, UnverifiedMatchRecord } from "@server/core/harness-runtime/run-state/unverified-matches.js";
+import { Schema } from "effect"
 
 /**
  * The checkpoint proof that the enforced steering gate, run target-only
@@ -13,21 +14,22 @@ import type { RevAncestry, UnverifiedMatchRecord } from "@server/core/harness-ru
  */
 export const UNVERIFIED_MATCH_CERTIFICATION_KEY = "unverified_match_certification";
 
-export interface UnverifiedMatchCertification {
-  kind: "unverified_match";
-  game_id: string;
-  unit: string;
-  symbol: string;
-  mode: "enforce";
-  decision: "pass";
+export const UnverifiedMatchCertification = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("unverified_match")),
+  game_id: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  mode: Schema.mutableKey(Schema.Literal("enforce")),
+  decision: Schema.mutableKey(Schema.Literal("pass")),
   /** The trusted base the certifying run compared the complete target version against. */
-  base_rev: string;
+  base_rev: Schema.mutableKey(Schema.String),
   /** That run's artifact. */
-  artifact_path: string | null;
+  artifact_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** The claim base and the claim-base run's artifact (the attempt as a whole). */
-  claim_base_rev?: string | null;
-  claim_artifact_path?: string | null;
-}
+  claim_base_rev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  claim_artifact_path: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type UnverifiedMatchCertification = typeof UnverifiedMatchCertification.Type
 
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value !== "";
@@ -66,6 +68,7 @@ function spawnGit(repoRoot: string, command: string[]): { exitCode: number } {
  * revision that looks like an option) is no.
  */
 export function gitRevAncestry(repoRoot: string, run: GitRunner = spawnGit): RevAncestry {
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (ancestor, descendant) => {
     if (!ancestor || !descendant || ancestor.startsWith("-") || descendant.startsWith("-")) return false;
     const result = await run(repoRoot, ["git", "-C", repoRoot, "merge-base", "--is-ancestor", ancestor, descendant]);
@@ -78,13 +81,15 @@ function usableRev(rev: string | null | undefined): rev is string {
 }
 
 /** What `sourceFreshBeforeApply` established, bound to the row it read. */
-export interface SourceFreshness {
-  sourcePath: string | null;
-  recordedAt: string | null;
+export const SourceFreshness = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  recordedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Why the content cannot be certified (null: the file is the claim base's). */
-  stale: string | null;
-}
+  stale: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SourceFreshness = typeof SourceFreshness.Type
 
+// TODO(port:A-FN): sourceFreshBeforeApply: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Before `git apply` of an integration that would clear `row`: the worker
  * certified its version of the row's source file as the claim base plus its
@@ -142,6 +147,7 @@ export function sourceUnchangedSinceClaim(params: {
   run?: GitRunner;
 }): (row: UnverifiedMatchRecord) => Promise<string | null> {
   const run = params.run ?? spawnGit;
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   return async (row) => {
     const { claimBaseRev, preApplyRev, beforeApply } = params;
     if (!beforeApply) return "content freshness was not checked before the apply";

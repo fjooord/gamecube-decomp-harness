@@ -1,7 +1,10 @@
-export interface CiBuildMatrix {
-  baseArgs: string[];
-  modes: Record<string, string[]>;
-}
+import { Schema } from "effect"
+
+export const CiBuildMatrix = Schema.Struct({
+  baseArgs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  modes: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))))
+})
+export type CiBuildMatrix = typeof CiBuildMatrix.Type
 
 const CONFIG_ARGS_BLOCK = /config_args=\$\(printf[ \t]+'%s '[ \t]*\\\r?\n([\s\S]*?)\)/;
 

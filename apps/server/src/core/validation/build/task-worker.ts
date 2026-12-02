@@ -17,6 +17,7 @@ function shellQuote(value: string): string {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+// TODO(port:A-FN): imageConfigureCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * The image bakes its build with `worker-image.json` `configure_args` (tool
  * paths, version, map). Reconfiguring with the same line keeps the sandbox on
@@ -34,6 +35,7 @@ async function imageConfigureCommand(): Promise<string | null> {
   }
 }
 
+// TODO(port:S-STRUCT) Request stays a TypeScript type: it uses the imported type BuildTask.
 interface Request { repoRoot: string; sourceTree: string; task: BuildTask; reportOptions: { reportPath: string; reportChangesPath: string }; gameKind: string; logDir: string; resultPath: string; artifactRoots: string[]; extraArtifacts: string[] }
 const request: Request = JSON.parse(await readFile(process.argv[2]!, "utf8"));
 process.env.ORCH_BUILD_EXECUTION = "local";
@@ -134,6 +136,7 @@ try {
   failure = { message: e.message, stack: e.stack, buildFixerDiagnostics: e.buildFixerDiagnostics, logPaths: e.logPaths };
 }
 const artifacts: string[] = [];
+// TODO(port:A-FN): collect: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function collect(root: string, logs = false): Promise<void> {
   for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
     const path = resolve(root, entry.name);

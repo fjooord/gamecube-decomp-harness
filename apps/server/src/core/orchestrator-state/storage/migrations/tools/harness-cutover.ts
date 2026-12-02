@@ -11,17 +11,19 @@ import { databaseFingerprints } from "../007-retire-cycle-ownership.js";
 import { transitionHarnessState } from "@server/core/harness-state/state.js";
 import { readReconciliation, verifyReconciliation, applyReconciliation } from "./reconcile-cutover.js";
 import { importLegacyHarness } from "./import-legacy-ownership.js";
+import { Schema } from "effect"
 
-export interface LegacyImportCliOptions {
-  mode: "preview" | "apply";
-  stateDir: string;
-  gameId: string;
-  worktree: string;
-  configurationRevision?: string;
-  orchestratorRoot?: string;
-  commandId: string;
-  reconciliationFile?: string;
-}
+export const LegacyImportCliOptions = Schema.Struct({
+  mode: Schema.mutableKey(Schema.Literals(["preview", "apply"])),
+  stateDir: Schema.mutableKey(Schema.String),
+  gameId: Schema.mutableKey(Schema.String),
+  worktree: Schema.mutableKey(Schema.String),
+  configurationRevision: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  orchestratorRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  commandId: Schema.mutableKey(Schema.String),
+  reconciliationFile: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type LegacyImportCliOptions = typeof LegacyImportCliOptions.Type
 
 export function parseLegacyImportArgs(args: string[]): LegacyImportCliOptions {
   const values = new Map<string, string>();

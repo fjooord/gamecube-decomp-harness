@@ -56,7 +56,9 @@ import {
 import { applyCompileSummary } from "@server/core/validation/steering/apply-verify.js";
 import type { RevAncestry } from "@server/core/harness-runtime/run-state/unverified-matches.js";
 import { isOrderSensitiveReason, unverifiedTolerance, type UnverifiedTolerance } from "./steering-unverified.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) ShardReport stays a TypeScript type: it uses the imported type JsonObject.
 /**
  * Sharded steering backfill (`steering-gate --from-reports`). A whole-tree
  * `check` exceeds every practical budget, so the operator runs `check` in
@@ -135,25 +137,29 @@ export interface ShardReport {
   editsHash: string;
 }
 
-export type SharedGroupClass = "steering" | "unanalysed" | "unresolved" | "real";
+export const SharedGroupClass = Schema.Literals(["steering", "unanalysed", "unresolved", "real"])
+export type SharedGroupClass = typeof SharedGroupClass.Type
 
-export interface SteeringSharedGroup {
-  id: string;
-  file: string;
-  location: string;
-  shapes: string[];
-  text: string;
-  classification: SharedGroupClass;
+export const SteeringSharedGroup = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  location: Schema.mutableKey(Schema.String),
+  shapes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  text: Schema.mutableKey(Schema.String),
+  classification: Schema.mutableKey(SharedGroupClass),
   /** Report path -> the group's status there (`incomplete` when unanalysed). */
-  statuses: Record<string, string>;
-  units: string[];
-}
+  statuses: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type SteeringSharedGroup = typeof SteeringSharedGroup.Type
 
-export interface SteeringRecheckFailure {
-  report: string;
-  error: string;
-}
+export const SteeringRecheckFailure = Schema.Struct({
+  report: Schema.mutableKey(Schema.String),
+  error: Schema.mutableKey(Schema.String)
+})
+export type SteeringRecheckFailure = typeof SteeringRecheckFailure.Type
 
+// TODO(port:S-STRUCT) SteeringShardedBackfillResult stays a TypeScript type: it uses the imported type SteeringBackfillResult.
 export interface SteeringShardedBackfillResult extends SteeringBackfillResult {
   recheckFailures: SteeringRecheckFailure[];
   reports: string[];
@@ -265,6 +271,7 @@ function functionLabel(fn: { name: string; match: SteeringFunctionDecision["matc
   return fn.match.real_only == null ? fn.name : `${fn.name} (without steering: ${fn.match.real_only}%)`;
 }
 
+// TODO(port:S-STRUCT) Finding stays a TypeScript type: it uses the imported type SteeringViolation.
 interface Finding {
   kind: "violation" | "inconclusive" | "unknown_order";
   file: string;
@@ -281,6 +288,7 @@ function reportGroups(report: ShardReport): Array<JsonObject & { id: string; fil
     .map((group) => ({ ...group, finalStatus: typeof statuses[group.id] === "string" ? String(statuses[group.id]) : String(group.status ?? "unresolved") }));
 }
 
+// TODO(port:A-FN): runShardedSteeringBackfill: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runShardedSteeringBackfill(params: {
   store: StateStore | null;
   gameId: string;

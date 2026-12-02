@@ -35,10 +35,12 @@ import {
 
 // Root of the QA assets provisioning syncs into every worker sandbox, and the stamp written once that sync completed.
 import { SANDBOX_QA_ROOT, SANDBOX_QA_STAMP_PATH } from "@server/core/job-queue/provisioning.js";
+import { Schema } from "effect"
 export { SANDBOX_QA_ROOT, SANDBOX_QA_STAMP_PATH };
 
 export const QA_LINT_PLACEMENT_ENV = "ORCH_QA_LINT_PLACEMENT";
-export type QaLintPlacement = "sandbox" | "build";
+export const QaLintPlacement = Schema.Literals(["sandbox", "build"])
+export type QaLintPlacement = typeof QaLintPlacement.Type
 
 /** Per-exec ceiling for the scan itself; the scan reads a single attempt's diff. */
 export const SANDBOX_QA_SCAN_TIMEOUT_MS = 10 * 60_000;
@@ -67,11 +69,12 @@ function mapPath(value: string, mappings: Array<[string, string]>): string {
   return value;
 }
 
-export interface SandboxQaScanPlan {
-  scriptPath: string;
-  toolpackReadyPath: string;
-  env: Record<string, string>;
-}
+export const SandboxQaScanPlan = Schema.Struct({
+  scriptPath: Schema.mutableKey(Schema.String),
+  toolpackReadyPath: Schema.mutableKey(Schema.String),
+  env: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String)))
+})
+export type SandboxQaScanPlan = typeof SandboxQaScanPlan.Type
 
 /**
  * Sandbox script path and env equivalent to what the host/build path computes
@@ -119,6 +122,7 @@ export function sandboxQaScanPlan(params: {
 
 const readyProbes = new WeakMap<WorkspaceExec, Set<string>>();
 
+// TODO(port:A-FN): sandboxQaAssetsReady: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** One cheap exec: the QA stamp, the toolpack stamp and the scanner all exist. Positive results are cached per exec. */
 export async function sandboxQaAssetsReady(exec: WorkspaceExec, plan: Pick<SandboxQaScanPlan, "scriptPath" | "toolpackReadyPath">): Promise<boolean> {
   const key = `${plan.toolpackReadyPath}\0${plan.scriptPath}`;
@@ -142,6 +146,7 @@ function sandboxToolError(command: string[], toolError: string): QaScanInvocatio
   return { exitCode: -1, result: null, stdout: "", stderr: "", toolError, command, executionSurface: "worker_sandbox" };
 }
 
+// TODO(port:A-FN): runSandboxQaScanDiff: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Upload the host-written patch (`options.diffFile`) to `sandboxDiffPath`
  * (unless it was generated there) and run the scanner against the sandbox checkout. Lint policy files that the
@@ -307,6 +312,7 @@ function stringRecord(value: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
+// TODO(port:A-FN): snapshotSandboxQaSources: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Copy the pre-attempt sources into the sandbox snapshot. Returns the paths
  * copied and, for paths whose bytes equal HEAD's blob, the HEAD commit (the
@@ -325,6 +331,7 @@ export async function snapshotSandboxQaSources(exec: WorkspaceExec, params: { di
   }
 }
 
+// TODO(port:A-FN): restoreSandboxQaSnapshotFromGit: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Write `git show <rev>:<path>` into the sandbox snapshot per entry; returns path → resolved commit for those written. */
 export async function restoreSandboxQaSnapshotFromGit(exec: WorkspaceExec, params: { dir: string; entries: Array<{ path: string; rev: string }> }): Promise<Record<string, string>> {
   if (params.entries.length === 0) return {};
@@ -337,10 +344,10 @@ export async function restoreSandboxQaSnapshotFromGit(exec: WorkspaceExec, param
   }
 }
 
-export type SandboxQaDiffResult =
-  | { status: "ok"; sections: number; patchText: string }
-  | { status: "error"; toolError: string };
+export const SandboxQaDiffResult = Schema.Union([Schema.Struct({ status: Schema.mutableKey(Schema.Literal("ok")), sections: Schema.mutableKey(Schema.Number), patchText: Schema.mutableKey(Schema.String) }), Schema.Struct({ status: Schema.mutableKey(Schema.Literal("error")), toolError: Schema.mutableKey(Schema.String) })])
+export type SandboxQaDiffResult = typeof SandboxQaDiffResult.Type
 
+// TODO(port:A-FN): generateSandboxQaDiff: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Generate the attempt's L1 patch inside the sandbox and leave it at `patchPath` (written only when it has sections). */
 export async function generateSandboxQaDiff(exec: WorkspaceExec, params: { snapshotDir: string; scratchDir: string; patchPath: string; paths: string[] }): Promise<SandboxQaDiffResult> {
   let result: { exitCode: number; stdout: string; stderr: string };
@@ -365,11 +372,13 @@ export async function generateSandboxQaDiff(exec: WorkspaceExec, params: { snaps
   return { status: "ok", sections: parsed.sections, patchText: parsed.patch };
 }
 
+// TODO(port:S-ALIAS) WorkerSandboxQaRoute stays a TypeScript type: it uses the imported type QaScanInvocation.
 export type WorkerSandboxQaRoute =
   | { route: "sandbox"; plan: SandboxQaScanPlan }
   | { route: "build" }
   | { route: "failed"; invocation: QaScanInvocation };
 
+// TODO(port:A-FN): routeWorkerQaScan: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Where the worker L1 scan runs: `build` (today's path), `sandbox` (assets
  * provisioned), or `failed` (sandbox placement without assets, or no game).
@@ -414,6 +423,7 @@ export interface WorkerQaScanRequest {
   buildRunner?: (options: RunQaScanDiffOptions) => Promise<QaScanInvocation>;
 }
 
+// TODO(port:A-FN): runWorkerQaScan: it returns `runBuildQaScan(request.options, request.build...`, which may be a Promise
 /** Route the worker L1 scan per placement; every result records its execution surface. */
 export async function runWorkerQaScan(request: WorkerQaScanRequest): Promise<QaScanInvocation> {
   const route = await routeWorkerQaScan(request);
@@ -422,6 +432,7 @@ export async function runWorkerQaScan(request: WorkerQaScanRequest): Promise<QaS
   return runSandboxQaScanDiff(request.exec, { plan: route.plan, options: request.options, sandboxRepoRoot: request.sandboxRepoRoot, sandboxDiffPath: request.sandboxDiffPath });
 }
 
+// TODO(port:A-FN): runBuildQaScan: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Today's path (Daytona build sandbox, or the host under ORCH_BUILD_EXECUTION=local), labelled with its surface. */
 export async function runBuildQaScan(
   options: RunQaScanDiffOptions,

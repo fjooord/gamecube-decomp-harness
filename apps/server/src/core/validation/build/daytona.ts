@@ -21,6 +21,7 @@ const DEFAULT_TIMEOUT = 60 * 60_000;
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const within = (root: string, path: string) => isAbsolute(path) && (resolve(path) === resolve(root) || resolve(path).startsWith(`${resolve(root)}${sep}`));
 
+// TODO(port:A-FN): git: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function git(root: string, args: string[]): Promise<string> {
   const result = await runCommand(root, ["git", ...args], { timeoutMs: 300_000 });
   if (result.exitCode !== 0) throw new Error(`Build source git ${args[0]} failed: ${result.stderr || result.stdout}`);
@@ -29,8 +30,10 @@ async function git(root: string, args: string[]): Promise<string> {
 
 const FINDER_METADATA = /(?:^|\/)\.DS_Store$/;
 
+// TODO(port:S-STRUCT) BuildSourceIdentity stays a TypeScript type: it uses the type Buffer, which has no Schema here.
 type BuildSourceIdentity = { head: string; patch: string; files: Array<{ path: string; bytes: Buffer; executable: boolean }>; digest: string; tree: string };
 
+// TODO(port:A-FN): buildSourceIdentity: it uses `captureSourceIdentity` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /**
  * Host integrations keep writing and committing into the shared checkout, so a
  * single capture can straddle one: its patch and its tree then describe
@@ -50,6 +53,7 @@ export async function buildSourceIdentity(repoRoot: string, attempts = 10): Prom
   throw new Error(`Build source kept changing across ${attempts} captures; refusing an inconsistent snapshot`);
 }
 
+// TODO(port:A-FN): captureSourceIdentity: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function captureSourceIdentity(repoRoot: string): Promise<BuildSourceIdentity> {
   const head = (await git(repoRoot, ["rev-parse", "HEAD"])).trim();
   // Pin every later read to this commit: an integration can move HEAD while the
@@ -79,6 +83,7 @@ async function captureSourceIdentity(repoRoot: string): Promise<BuildSourceIdent
   return { head, patch, files, tree: tree!, digest: digest(JSON.stringify([head, tree!, patch, files.map(file => [file.path, file.executable, digest(file.bytes)])])) };
 }
 
+// TODO(port:A-FN): gameForCheckout: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function gameForCheckout(repoRoot: string): Promise<ResolvedGame> {
   const common = (await git(repoRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim();
   for (const entry of listGames()) {
@@ -97,12 +102,14 @@ export function mapBuildPaths<T>(value: T, mappings: Array<[string, string]>): T
   return value;
 }
 
+// TODO(port:A-FN): buildWorker: it awaits inside the operand of another await
 async function buildWorker(path: string): Promise<void> {
   const result = await Bun.build({ entrypoints: [resolve(import.meta.dir, "task-worker.ts")], target: "bun", format: "esm", minify: false });
   if (!result.success) throw new Error(`Build worker bundle failed: ${result.logs.join("\n")}`);
   await writeFile(path, new Uint8Array(await result.outputs[0]!.arrayBuffer()));
 }
 
+// TODO(port:A-FN): uploadTree: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function uploadTree(sandbox: SandboxHandle, local: string, remote: string, allowedRoot: string): Promise<void> {
   if (!existsSync(local)) return;
   await sandbox.exec(["mkdir", "-p", remote], { timeoutMs: 30_000 });
@@ -121,6 +128,7 @@ async function uploadTree(sandbox: SandboxHandle, local: string, remote: string,
 const STEERING_LESSONS_DIR = "knowledge/sources/injectable/steering_lessons";
 const STEERING_LESSON_FILES = ["evidence_approvals.jsonl", "lessons.jsonl", "review_rulings.jsonl"];
 
+// TODO(port:A-FN): uploadSteeringInputs: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * A `steering` task reads what the host split reads from the host: the game's
  * `game.json` (link-map and stack-frame policy), its evidence approvals,
@@ -155,7 +163,9 @@ async function uploadSteeringInputs(sandbox: SandboxHandle, game: ResolvedGame, 
   return { ORCH_GAME_ID: game.gameId, ORCH_GAME_DIR: gameDir };
 }
 
+// TODO(port:S-STRUCT) BuildResponse stays a TypeScript type: it mixes an index signature with named keys.
 interface BuildResponse { value?: unknown; failure?: { message: string; [key: string]: unknown }; artifacts: string[]; sourcePatch?: string }
+// TODO(port:S-STRUCT) BuildDependencies stays a TypeScript type: it uses the imported type SandboxProvider.
 export interface BuildDependencies {
   provider?: SandboxProvider; game?: ResolvedGame; bundleWorker?: typeof buildWorker;
   /**
@@ -180,6 +190,7 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
   });
 }
 
+// TODO(port:A-FN): executeDaytonaBuild: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function executeDaytonaBuild<T>(checkout: string, task: BuildTask, dependencies: BuildDependencies = {}): Promise<T> {
   const repoRoot = resolve(checkout);
   const game = dependencies.game ?? await gameForCheckout(repoRoot);
@@ -205,6 +216,7 @@ export async function executeDaytonaBuild<T>(checkout: string, task: BuildTask, 
   const toRemote: Array<[string, string]> = [[repoRoot, remoteRoot], [game.orchestratorRoot, REMOTE_ORCHESTRATOR]];
   const toHost: Array<[string, string]> = [[remoteLog, resolve(evidenceDir, "logs")], [remoteRoot, repoRoot], [REMOTE_ORCHESTRATOR, game.orchestratorRoot]];
   const signal = dependencies.signal;
+  // TODO(port:A-CALLBACK): exec: convertible: no await or throw in try, no runner in reach, no returned Promise
   const exec = async (command: string[], timeoutMs = 600_000) => {
     const result = await abortable(sandbox!.exec(command, { cwd: remoteRoot, timeoutMs }), signal);
     if (result.exitCode !== 0) throw new Error(`Daytona build setup failed (${result.exitCode}): ${result.stderr || result.stdout}`);

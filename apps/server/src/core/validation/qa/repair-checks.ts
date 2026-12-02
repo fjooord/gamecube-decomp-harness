@@ -9,30 +9,37 @@ import {
   type GameBuildValidation,
 } from "@server/core/game-registry/build-layout.js";
 import { runCommand } from "@server/infrastructure/shell";
+import { Schema } from "effect"
 
-export interface UnitMatchSnapshot {
-  sourcePath: string;
-  objectPath: string;
-  functions: Array<{ name: string; fuzzyMatchPercent: number; size: number }>;
-  sections: Array<{ name: string; fuzzyMatchPercent: number }>;
-}
+export const UnitMatchSnapshot = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.String),
+  objectPath: Schema.mutableKey(Schema.String),
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), fuzzyMatchPercent: Schema.mutableKey(Schema.Number), size: Schema.mutableKey(Schema.Number) })))),
+  sections: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), fuzzyMatchPercent: Schema.mutableKey(Schema.Number) }))))
+})
+export type UnitMatchSnapshot = typeof UnitMatchSnapshot.Type
 
-export interface RepairCheckResult {
-  ok: boolean;
-  buildOk: boolean;
-  buildLog?: string;
-  exactRegressions: Array<{ name: string; before: number; after: number }>;
-  sectionRegressions: Array<{ name: string; before: number; after: number }>;
-}
+export const RepairCheckResult = Schema.Struct({
+  ok: Schema.mutableKey(Schema.Boolean),
+  buildOk: Schema.mutableKey(Schema.Boolean),
+  buildLog: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  exactRegressions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), before: Schema.mutableKey(Schema.Number), after: Schema.mutableKey(Schema.Number) })))),
+  sectionRegressions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), before: Schema.mutableKey(Schema.Number), after: Schema.mutableKey(Schema.Number) }))))
+})
+export type RepairCheckResult = typeof RepairCheckResult.Type
 
-export type ObjdiffUnitPresence = "present" | "absent" | "unavailable";
+export const ObjdiffUnitPresence = Schema.Literals(["present", "absent", "unavailable"])
+export type ObjdiffUnitPresence = typeof ObjdiffUnitPresence.Type
 
-type JsonRecord = Record<string, unknown>;
+const JsonRecord = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonRecord = typeof JsonRecord.Type
 type RepairCommandRunner = typeof runCommand;
+// TODO(port:S-ALIAS) LayoutOrValidation stays a TypeScript type: it uses the imported type GameBuildLayout.
 type LayoutOrValidation = GameBuildLayout | GameBuildValidation | null;
 
 const ninjaLockTails = new Map<string, Promise<void>>();
 
+// TODO(port:A-FN): withNinjaLock: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function withNinjaLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
   const key = resolve(repoRoot);
   const previous = ninjaLockTails.get(key) ?? Promise.resolve();
@@ -79,6 +86,7 @@ export function objectPathForSource(sourcePath: string, layoutOrValidation?: Lay
   return resolveBuildLayout(layoutOrValidation).objectPathForSource(sourcePath);
 }
 
+// TODO(port:A-FN): buildObjectForSource: it returns `executeBuildTask(opts.repoRoot, { kind: "obje...`, which may be a Promise
 export async function buildObjectForSource(opts: {
   repoRoot: string;
   sourcePath: string;
@@ -129,6 +137,7 @@ function selectUnit(config: JsonRecord, sourcePath: string, layoutOrValidation?:
   return null;
 }
 
+// TODO(port:A-FN): objdiffUnitPresence: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function objdiffUnitPresence(opts: {
   repoRoot: string;
   sourcePath: string;
@@ -165,6 +174,7 @@ function scopedObjdiffConfig(config: JsonRecord, unit: JsonRecord, repoRoot: str
   };
 }
 
+// TODO(port:A-FN): objdiffReportConfigArgs: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function objdiffReportConfigArgs(repoRoot: string): Promise<string[]> {
   try {
     const ninja = await readFile(resolve(repoRoot, "build.ninja"), "utf8");
@@ -205,6 +215,7 @@ function rowsFromReport(unit: JsonRecord): Pick<UnitMatchSnapshot, "functions" |
   return { functions, sections };
 }
 
+// TODO(port:A-FN): captureUnitMatchSnapshot: it returns `executeBuildTask(opts.repoRoot, { kind: "unit...`, which may be a Promise
 export async function captureUnitMatchSnapshot(opts: {
   repoRoot: string;
   sourcePath: string;

@@ -3,8 +3,10 @@ import { forceReportRun, recordReportRunDashboardArtifacts, reportRunOptionsForG
 import { getLatestRun, getRun, openState } from "@server/core/harness-runtime/run-state";
 import type { GameRuntimeContext, GameSummary, ResolvedGame } from "@server/core/game-registry";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 export interface ValidationRuntime {
   runReportNow: (body: JsonObject) => Promise<JsonObject>;
@@ -24,6 +26,7 @@ function stringValue(value: unknown, fallback = ""): string {
 }
 
 export function createValidationRuntime(deps: ValidationRuntimeDeps): ValidationRuntime {
+  // TODO(port:A-CALLBACK): runReportNow: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async function runReportNow(body: JsonObject): Promise<JsonObject> {
     const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
     const repoRoot = paths.repoRoot;

@@ -1,4 +1,5 @@
 import type { CommandResult } from "@server/infrastructure/shell/run-command.js";
+import { Schema } from "effect"
 
 // The build-sandbox check that a steering `apply` (rollback) leaves every
 // affected unit compiling. Dependency-free: the bundled build-task worker runs
@@ -7,29 +8,32 @@ import type { CommandResult } from "@server/infrastructure/shell/run-command.js"
 // returns no patch.
 
 /** File -> the units (and their objects) compiling it: unit sources and the units including a header. */
-export interface SteeringApplyVerify {
-  owners: Record<string, Array<{ unit: string; object: string }>>;
-}
+export const SteeringApplyVerify = Schema.Struct({
+  owners: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ unit: Schema.mutableKey(Schema.String), object: Schema.mutableKey(Schema.String) }))))))
+})
+export type SteeringApplyVerify = typeof SteeringApplyVerify.Type
 
-export interface SteeringApplyCompileFailure {
-  unit: string;
-  object: string;
+export const SteeringApplyCompileFailure = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  object: Schema.mutableKey(Schema.String),
   /** The compile's output, bounded to its last `APPLY_COMPILE_OUTPUT_CHARS` characters. */
-  output: string;
-}
+  output: Schema.mutableKey(Schema.String)
+})
+export type SteeringApplyCompileFailure = typeof SteeringApplyCompileFailure.Type
 
 /** What the post-apply compile found. `ok` false refuses the apply. */
-export interface SteeringApplyCompile {
-  ok: boolean;
+export const SteeringApplyCompile = Schema.Struct({
+  ok: Schema.mutableKey(Schema.Boolean),
   /** Files the apply changed (repo-relative). */
-  changed: string[];
+  changed: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Objects compiled (or that would have been). */
-  objects: string[];
-  failures: SteeringApplyCompileFailure[];
+  objects: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  failures: Schema.mutableKey(Schema.mutable(Schema.Array(SteeringApplyCompileFailure))),
   /** Changed source/header files no known unit compiles: refused, since nothing proves they still build. */
-  unowned: string[];
-  error?: string;
-}
+  unowned: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringApplyCompile = typeof SteeringApplyCompile.Type
 
 export const APPLY_COMPILE_OUTPUT_CHARS = 2_000;
 const COMPILED_FILE = /\.(?:c|cc|cp|cpp|cxx|h|hh|hpp|hxx|inc|inl)$/i;
@@ -41,6 +45,7 @@ function tail(text: string): string {
   return trimmed.length > APPLY_COMPILE_OUTPUT_CHARS ? `…${trimmed.slice(-APPLY_COMPILE_OUTPUT_CHARS)}` : trimmed;
 }
 
+// TODO(port:A-FN): verifyApplyCompiles: it returns `refused({ error: `cannot list the files the a...`, which may be a Promise
 /**
  * Compiles every unit whose source, or an included header, the apply changed
  * (`git diff` against `sourceTree`, the tree the sandbox started from), with

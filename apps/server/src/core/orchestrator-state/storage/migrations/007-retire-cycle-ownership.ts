@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { StorageMigration } from "./types.js";
+import { Schema } from "effect"
 
 export const archivedCycleColumns = [
   { table: "runs", key: "id" },
@@ -10,7 +11,12 @@ export const archivedCycleColumns = [
   { table: "dashboard_artifacts", key: "id" },
 ] as const;
 const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
-export interface TableFingerprint { rows: number; sha256: string; columns: string[] }
+export const TableFingerprint = Schema.Struct({
+  rows: Schema.mutableKey(Schema.Number),
+  sha256: Schema.mutableKey(Schema.String),
+  columns: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type TableFingerprint = typeof TableFingerprint.Type
 /** Hash original values in primary-key order, including opaque JSON and trace IDs. */
 export function tableFingerprint(db: Database, table: string, exclude: readonly string[] = []): TableFingerprint {
   const info = db.query(`PRAGMA table_info(${quote(table)})`).all() as Array<{ name: string; pk: number }>;

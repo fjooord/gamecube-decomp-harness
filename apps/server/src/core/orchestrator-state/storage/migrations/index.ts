@@ -20,6 +20,7 @@ import { evidenceReviewMigration } from "./017-evidence-review.js";
 import { compilerDeltaMigration } from "./018-compiler-delta.js";
 import { SCHEMA_MIGRATIONS_DDL } from "./ddl.js";
 import type { StorageMigration } from "./types.js";
+import { Schema } from "effect"
 
 export type { StorageMigration } from "./types.js";
 
@@ -44,12 +45,14 @@ export const storageMigrations: readonly StorageMigration[] = Object.freeze([
   compilerDeltaMigration,
 ]);
 
-interface AppliedMigrationRow {
-  version: number;
-  name: string;
-}
+const AppliedMigrationRow = Schema.Struct({
+  version: Schema.mutableKey(Schema.Number),
+  name: Schema.mutableKey(Schema.String)
+})
+type AppliedMigrationRow = typeof AppliedMigrationRow.Type
 
-export type MigrationBookkeepingStatus = "behind" | "exact" | "ahead" | "divergent";
+export const MigrationBookkeepingStatus = Schema.Literals(["behind", "exact", "ahead", "divergent"])
+export type MigrationBookkeepingStatus = typeof MigrationBookkeepingStatus.Type
 
 export function classifyMigrationBookkeeping(
   applied: readonly AppliedMigrationRow[],
@@ -69,12 +72,13 @@ export function classifyMigrationBookkeeping(
   return "exact";
 }
 
-interface SchemaObjectRow {
-  type: string;
-  name: string;
-  tbl_name: string;
-  sql: string;
-}
+const SchemaObjectRow = Schema.Struct({
+  type: Schema.mutableKey(Schema.String),
+  name: Schema.mutableKey(Schema.String),
+  tbl_name: Schema.mutableKey(Schema.String),
+  sql: Schema.mutableKey(Schema.String)
+})
+type SchemaObjectRow = typeof SchemaObjectRow.Type
 
 function tableExists(db: Database, table: string): boolean {
   return Boolean(db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table));

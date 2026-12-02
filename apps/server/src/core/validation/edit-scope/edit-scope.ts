@@ -13,6 +13,7 @@ import {
 } from "@server/core/tools/ordering.js";
 import { SANDBOX_TOOLPACK_ROOT } from "@server/core/tools/wrappers/workspace-tool-exec.js";
 import { runCommand, type CommandResult, type WorkspaceExec } from "@server/infrastructure/shell";
+import { Schema } from "effect"
 
 /**
  * Runner side of the order-and-scope fence (plan v3 sections 3-5, contract
@@ -34,6 +35,7 @@ export const EDIT_SCOPE_TIMEOUT_MS = 120_000;
 export { ORDERING_MODE_ENV, ORDERING_POLICY_ENV, orderingActive, orderingEnforced };
 export type { OrderingMode };
 
+// TODO(port:S-ALIAS) EditScopeOrderingPolicy stays a TypeScript type: it uses the imported type GameOrderingConfig.
 /** The game's `ordering` block (`GameDescriptor.ordering`, resolved by `gameOrdering`). */
 export type EditScopeOrderingPolicy = GameOrderingConfig;
 
@@ -55,6 +57,7 @@ export type EditScopeHunkVerdict = typeof EDIT_SCOPE_HUNK_VERDICTS[number];
 /** Hunk verdicts that reject the patch. */
 export const EDIT_SCOPE_REJECT_VERDICTS: readonly EditScopeHunkVerdict[] = ["not_ready", "unresolved", "order_gated", "dead_unused", "unused_unverified"];
 
+// TODO(port:S-STRUCT) EditScopeHunk stays a TypeScript type: it uses EditScopeHunkVerdict, which stays a TypeScript type.
 export interface EditScopeHunk {
   file: string;
   line: number | null;
@@ -65,6 +68,7 @@ export interface EditScopeHunk {
   owner_unit?: string | null;
 }
 
+// TODO(port:S-STRUCT) EditScopeReport stays a TypeScript type: it uses EditScopeHunk, which stays a TypeScript type.
 export interface EditScopeReport {
   identity: { base_rev: string | null; patch_sha256: string | null; readiness: Record<string, unknown> | null; head_rev?: string | null };
   verdict: "pass" | "reject";
@@ -80,10 +84,11 @@ export interface EditScopeReport {
 }
 
 /** `edit_scope.py` `scope_inputs`: the checked files as git blob ids and the judged classes' owner sources. */
-export interface EditScopeInputs {
-  files: Array<{ path: string; before_blob: string | null; after_blob: string | null }>;
-  owner_sources: string[];
-}
+export const EditScopeInputs = Schema.Struct({
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ path: Schema.mutableKey(Schema.String), before_blob: Schema.mutableKey(Schema.NullOr(Schema.String)), after_blob: Schema.mutableKey(Schema.NullOr(Schema.String)) })))),
+  owner_sources: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type EditScopeInputs = typeof EditScopeInputs.Type
 
 function parseScopeInputs(value: unknown): EditScopeInputs | null {
   if (!isRecord(value) || !Array.isArray(value.files) || !Array.isArray(value.owner_sources)) return null;
@@ -100,6 +105,7 @@ function parseScopeInputs(value: unknown): EditScopeInputs | null {
   return { files, owner_sources: value.owner_sources as string[] };
 }
 
+// TODO(port:S-STRUCT) EditScopeResult stays a TypeScript type: it uses the imported type OrderingMode.
 /** One edit-scope gate run, as recorded on a validation, checkpoint or job. */
 export interface EditScopeResult {
   mode: OrderingMode;
@@ -137,6 +143,7 @@ export function workspaceEditScopeRunner(
 ): EditScopeRunner {
   const timeoutMs = options.timeoutMs ?? EDIT_SCOPE_TIMEOUT_MS;
   const env = orderingEnv(policy);
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (args, where) => {
     try {
       if (where === "host" && options.hostScript && options.hostCwd) {
@@ -158,6 +165,7 @@ export function hostEditScopeRunner(
 ): EditScopeRunner {
   const timeoutMs = options.timeoutMs ?? EDIT_SCOPE_TIMEOUT_MS;
   const env = orderingEnv(policy);
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (args) => {
     try {
       return await runCommand(cwd, ["python3", scriptPath, ...args], { timeoutMs, env });
@@ -267,6 +275,7 @@ export function editScopeRejectionReason(result: EditScopeResult): string | null
   return problem ? `${problem}. ${EDIT_SCOPE_INSTRUCTION}` : null;
 }
 
+// TODO(port:A-FN): runEditScope: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Runs one `edit_scope.py` subcommand and parses its JSON. `args` are the
  * subcommand arguments without `--json` / `--policy-json` (added here).
@@ -280,6 +289,7 @@ export async function runEditScope(params: {
   artifactPath?: string | null;
 }): Promise<EditScopeResult> {
   const started = Date.now();
+  // TODO(port:A-CALLBACK): done: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const done = async (report: EditScopeReport | null, error: string | null, raw?: unknown): Promise<EditScopeResult> => {
     let artifactPath: string | null = null;
     if (params.artifactPath) {
@@ -335,6 +345,7 @@ export function hostEditScopeScriptPath(orchestratorRoot: string): string {
   return resolve(orchestratorRoot, "toolpacks/gamecube-decomp", EDIT_SCOPE_TOOLPACK_PATH);
 }
 
+// TODO(port:A-FN): runPrScopeCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The publication gate (`edit_scope.py pr`) over `base...head`, bound to
  * `head`: callers pass an exact commit SHA, and a report whose
@@ -359,6 +370,7 @@ export async function runPrScopeCheck(params: {
   return result;
 }
 
+// TODO(port:S-STRUCT) PrScopeSummary stays a TypeScript type: it uses EditScopeHunk, which stays a TypeScript type.
 /** A `pr` run in the shape operators and publication records read. */
 export interface PrScopeSummary {
   verdict: "pass" | "reject" | null;

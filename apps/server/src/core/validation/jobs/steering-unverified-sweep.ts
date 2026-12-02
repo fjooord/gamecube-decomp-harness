@@ -12,6 +12,7 @@ import { sameUnit } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import type { SteeringProbe } from "@server/core/validation/steering/steering-check.js";
 import { steeringExplainToolHash } from "@server/core/harness-runtime/run-state/steering-explain-tool-hash.js";
+import { Schema } from "effect"
 
 /**
  * `steering-unverified-sweep` (worker-compiler-loop plan 3.4.3): the
@@ -38,20 +39,23 @@ import { steeringExplainToolHash } from "@server/core/harness-runtime/run-state/
  */
 export const STEERING_UNVERIFIED_INVENTORY_SCHEMA = "steering-unverified-inventory-v1";
 
-export type SteeringUnverifiedClass = "distinct" | "identical" | "unavailable";
+export const SteeringUnverifiedClass = Schema.Literals(["distinct", "identical", "unavailable"])
+export type SteeringUnverifiedClass = typeof SteeringUnverifiedClass.Type
 
-export interface SteeringUnverifiedInventoryRow {
-  unit: string;
-  symbol: string;
-  class: SteeringUnverifiedClass;
-  reason?: string;
+export const SteeringUnverifiedInventoryRow = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  class: Schema.mutableKey(SteeringUnverifiedClass),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** The S* variant the gate's verdict used. */
-  variant: string | null;
-  ablations: Array<{ variant: string; label: "ablation" }>;
+  variant: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  ablations: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ variant: Schema.mutableKey(Schema.String), label: Schema.mutableKey(Schema.Literal("ablation")) })))),
   /** `--queue` only: whether the gate job was queued this run, and how many ablations. */
-  queued?: { gate: boolean; ablations: number };
-}
+  queued: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ gate: Schema.mutableKey(Schema.Boolean), ablations: Schema.mutableKey(Schema.Number) })))
+})
+export type SteeringUnverifiedInventoryRow = typeof SteeringUnverifiedInventoryRow.Type
 
+// TODO(port:S-STRUCT) SteeringUnverifiedInventory stays a TypeScript type: it uses `typeof STEERING_UNVERIFIED_INVENTORY_SCHEMA`, which has no exact Schema.
 export interface SteeringUnverifiedInventory {
   schema: typeof STEERING_UNVERIFIED_INVENTORY_SCHEMA;
   gameId: string;
@@ -60,7 +64,8 @@ export interface SteeringUnverifiedInventory {
   rows: SteeringUnverifiedInventoryRow[];
 }
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 const SSTAR_VARIANTS = ["global", "evidence_sstar", "steering_sstar"] as const;
 
@@ -89,11 +94,12 @@ function tracedBuildProblem(capabilities: JsonObject | null, mwVersion: unknown)
   return typeof unavailable === "string" && unavailable ? unavailable : `no validated traced build for ${version}`;
 }
 
-interface Classified {
-  row: SteeringUnverifiedInventoryRow;
+const Classified = Schema.Struct({
+  row: Schema.mutableKey(SteeringUnverifiedInventoryRow),
   /** Set for `distinct` rows: what queueing needs. */
-  queue?: { checkPath: string; decisionRow: JsonObject; fidelity: JsonObject; inputHash: string };
-}
+  queue: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ checkPath: Schema.mutableKey(Schema.String), decisionRow: Schema.mutableKey(JsonObject), fidelity: Schema.mutableKey(JsonObject), inputHash: Schema.mutableKey(Schema.String) })))
+})
+type Classified = typeof Classified.Type
 
 function classify(match: UnverifiedMatchRecord, readReport: (path: string) => JsonObject | null, capabilities: JsonObject | null): Classified {
   const base = { unit: match.unit, symbol: match.symbol };
@@ -221,6 +227,7 @@ export function runSteeringUnverifiedSweep(params: {
   return { schema: STEERING_UNVERIFIED_INVENTORY_SCHEMA, gameId: params.gameId, total: rows.length, counts, rows };
 }
 
+// TODO(port:A-FN): steeringUnverifiedSweepJob: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** CLI: `steering-unverified-sweep [--queue] [--ablations] [--out PATH] [--capabilities PATH] [--force]`. */
 export async function steeringUnverifiedSweepJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const game = globals.game;

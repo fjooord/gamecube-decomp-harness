@@ -17,7 +17,9 @@ import {
   type StackCheckRunner,
   type StackFunctionClass,
 } from "@server/core/validation/stack/stack-check.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) StackClassifiedFunction stays a TypeScript type: it uses the imported type StackFunctionClass.
 /**
  * Backfill for stop_at_frame games: classify every not-yet-exact function of
  * a built checkout with `stack_check.py objects <compiled> <target>` and
@@ -33,13 +35,15 @@ export interface StackClassifiedFunction {
   frameTarget: number | null;
 }
 
+// TODO(port:S-STRUCT) StackClassifyResult stays a TypeScript type: it uses StackClassifiedFunction, which stays a TypeScript type.
 export interface StackClassifyResult {
   unitsChecked: number;
   functions: StackClassifiedFunction[];
   errors: Array<{ unit: string; error: string }>;
 }
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 function asObject(value: unknown): JsonObject {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {};
@@ -70,6 +74,7 @@ function objdiffObjectPaths(objdiff: JsonObject): Map<string, { base: string; ta
   return paths;
 }
 
+// TODO(port:A-FN): classifyStackOnlyFunctions: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function classifyStackOnlyFunctions(params: {
   report: JsonObject;
   objdiff: JsonObject;
@@ -125,6 +130,7 @@ function readJson(path: string): JsonObject {
   return asObject(JSON.parse(readFileSync(path, "utf8")));
 }
 
+// TODO(port:A-FN): stackClassify: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function stackClassify(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const game = globals.game;
   const gameId = game?.gameId ?? globals.gameId ?? "";

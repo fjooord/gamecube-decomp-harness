@@ -16,6 +16,7 @@
  */
 import type { CommandResult, RunCommandOptions } from "@server/infrastructure/shell/run-command.js";
 import type { GameSymbolCheckConfig } from "@server/core/game-registry/build-layout.js";
+import { Schema } from "effect"
 
 export type { GameSymbolCheckConfig };
 
@@ -30,43 +31,46 @@ const OUTPUT_TAIL = 20_000;
 
 export type SymbolCheckCommandRunner = (command: string[], options?: RunCommandOptions) => Promise<CommandResult>;
 
-export interface SymbolCheckUnitResult {
-  source: string;
-  unit: string | null;
+export const SymbolCheckUnitResult = Schema.Struct({
+  source: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** passed/failed come from the validator's RESULT line; skipped is an untracked file; error means the check could not run for this unit. */
-  status: "passed" | "failed" | "skipped" | "error";
+  status: Schema.mutableKey(Schema.Literals(["passed", "failed", "skipped", "error"])),
   /** The validator's `RESULT: ...` line without the prefix. */
-  result: string | null;
-  newErrors: number | null;
-  inheritedErrors: number | null;
-  resolvedErrors: number | null;
+  result: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  newErrors: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  inheritedErrors: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  resolvedErrors: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** `[NEW] kind | symbol ...` lines: errors present now that the baseline object did not have. */
-  newLines: string[];
+  newLines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Strict-mode `[FAIL]` blocks (a unit whose source did not exist at the baseline has no inherited debt). */
-  failLines: string[];
+  failLines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Driver-level reason for skipped/error units. */
-  message: string | null;
-}
+  message: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SymbolCheckUnitResult = typeof SymbolCheckUnitResult.Type
 
-export interface SymbolCheckResult {
-  status: "clean" | "regressions" | "tool_unavailable";
-  files: string[];
-  units: SymbolCheckUnitResult[];
-  mapPath: string;
-  validator: { script: string; revision: string | null };
-  baseline: { revision: string | null; dir: string | null; source: "provided" | "worktree_build" | null };
-  driverExitCode: number | null;
-  toolError: string | null;
+export const SymbolCheckResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["clean", "regressions", "tool_unavailable"])),
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(SymbolCheckUnitResult))),
+  mapPath: Schema.mutableKey(Schema.String),
+  validator: Schema.mutableKey(Schema.Struct({ script: Schema.mutableKey(Schema.String), revision: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
+  baseline: Schema.mutableKey(Schema.Struct({ revision: Schema.mutableKey(Schema.NullOr(Schema.String)), dir: Schema.mutableKey(Schema.NullOr(Schema.String)), source: Schema.mutableKey(Schema.NullOr(Schema.Literals(["provided", "worktree_build"]))) })),
+  driverExitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  toolError: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Tail of the driver's combined output, for evidence. */
-  output: string;
-}
+  output: Schema.mutableKey(Schema.String)
+})
+export type SymbolCheckResult = typeof SymbolCheckResult.Type
 
-export interface SymbolCheckBaseline {
+export const SymbolCheckBaseline = Schema.Struct({
   /** Directory holding baseline objects and objdiff.json; used when it covers every changed unit. */
-  dir?: string | null;
+  dir: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Revision to build baseline objects from when `dir` is missing or incomplete. */
-  revision?: string | null;
-}
+  revision: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type SymbolCheckBaseline = typeof SymbolCheckBaseline.Type
 
 function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -192,7 +196,11 @@ function failureText(result: CommandResult): string {
   return (text || `exit code ${result.exitCode}`).slice(-3000);
 }
 
-interface UnitMapping { unit: string; basePath: string }
+const UnitMapping = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  basePath: Schema.mutableKey(Schema.String)
+})
+type UnitMapping = typeof UnitMapping.Type
 
 function unitsBySource(objdiffText: string): Map<string, UnitMapping> {
   const parsed = JSON.parse(objdiffText) as { units?: Array<{ name?: string; base_path?: string; metadata?: { source_path?: string } }> };
@@ -224,6 +232,7 @@ const SNAPSHOT_SCRIPT = [
   "print('snapshotted %d baseline object(s) into %s' % (copied, target))",
 ].join("\n");
 
+// TODO(port:A-FN): snapshotBaselineObjects: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Copies the current (not yet rebuilt) objects of the given sources plus
  * objdiff.json into `dir`, so they can serve as `--baseline-dir` after HEAD's
@@ -239,6 +248,7 @@ export async function snapshotBaselineObjects(params: { exec: SymbolCheckCommand
   }
 }
 
+// TODO(port:A-FN): runSymbolCheck: it returns `unavailable(`sandbox presence check failed: $...`, which may be a Promise
 /**
  * Builds the changed units at HEAD, resolves or builds the baseline objects,
  * then runs the checkout's CI driver from the checkout root.
@@ -265,6 +275,7 @@ export async function runSymbolCheck(params: {
   };
   const unavailable = (toolError: string): SymbolCheckResult => ({ ...base, status: "tool_unavailable", toolError });
   if (files.length === 0) return { ...base, status: "clean", toolError: null };
+  // TODO(port:A-CALLBACK): run: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const run = async (command: string[], options: RunCommandOptions = {}): Promise<CommandResult> => {
     try {
       return await params.exec(command, { timeoutMs, ...options });

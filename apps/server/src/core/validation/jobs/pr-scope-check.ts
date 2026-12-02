@@ -17,6 +17,7 @@ import {
   type PrScopeSummary,
 } from "@server/core/validation/edit-scope/edit-scope.js";
 
+// TODO(port:S-STRUCT) PrScopeCheckOutput stays a TypeScript type: it uses the imported type PrScopeSummary.
 /**
  * `server:job -- pr-scope-check --game G --base B [--repo R] [--head H]
  * [--unused-checks FILE | --run RUN_ID] [--script PATH] [--out FILE] [--mode shadow|enforce] [--force]`
@@ -69,6 +70,7 @@ function prScopePolicy(globals: GlobalArgs, args: Map<string, string | true>, ga
   return { mode, gatedPaths: [...(ordering?.gatedPaths ?? [])], ...(ordering?.scope ? { scope: { ...ordering.scope } } : {}) };
 }
 
+// TODO(port:A-FN): prScopeCheckJob: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function prScopeCheckJob(
   globals: GlobalArgs,
   args: Map<string, string | true>,

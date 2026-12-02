@@ -1,4 +1,5 @@
 import type { SteeringCertificateContext, SteeringDecision, SteeringFunctionDecision } from "@server/core/validation/steering/steering-check.js";
+import { Schema } from "effect"
 
 /**
  * The steering backfill's `unverified_match` rules (a function `decide`
@@ -23,7 +24,8 @@ import type { SteeringCertificateContext, SteeringDecision, SteeringFunctionDeci
  *    other attempt-level fact still make the run unclean.
  */
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 function asObject(value: unknown): JsonObject {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {};
@@ -137,13 +139,14 @@ export function allUnresolvedUnits(raw: JsonObject): Set<string> {
 }
 
 /** One structured issue (`reduce.incomplete_details`, `decision.attempt_issues`). */
-export interface SteeringIssue {
-  category: string;
-  units: string[];
-  groups: string[];
-  files: string[];
-  detail: string;
-}
+export const SteeringIssue = Schema.Struct({
+  category: Schema.mutableKey(Schema.String),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  groups: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  detail: Schema.mutableKey(Schema.String)
+})
+export type SteeringIssue = typeof SteeringIssue.Type
 
 export function steeringIssues(value: unknown): SteeringIssue[] | null {
   if (!Array.isArray(value)) return null;

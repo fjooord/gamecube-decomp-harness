@@ -23,6 +23,7 @@ import { resolveRegisteredTool } from "@server/core/tools/resolver";
 import { gameOrdering, orderingActive, type GameOrderingSource } from "@server/core/tools/ordering.js";
 import type { AcceptedAdvisoryResolution } from "./accepted-advisories.js";
 import { isAdvisoryFinding } from "./advisory-fingerprint.js";
+import { Schema } from "effect"
 
 /**
  * Environment variable the Python engine reads to compose the global
@@ -38,58 +39,65 @@ export const GLOBAL_STANDARDS_SLICES_RELATIVE_PATH = "knowledge/global/sources/i
 /** Tool error returned when a scan is requested without a game descriptor. */
 export const QA_SCAN_REQUIRES_GAME_ERROR = "qa scan requires a game";
 
-export type QaScanSeverity = "error" | "warning" | "info";
+export const QaScanSeverity = Schema.Literals(["error", "warning", "info"])
+export type QaScanSeverity = typeof QaScanSeverity.Type
 
 /** Scan surface for per-surface severity resolution in scan_diff.py. */
-export type QaScanSurface = "worker" | "pr_gate";
+export const QaScanSurface = Schema.Literals(["worker", "pr_gate"])
+export type QaScanSurface = typeof QaScanSurface.Type
 
-export interface QaScanFinding {
-  rule_id: string;
-  severity: QaScanSeverity;
-  file: string;
-  line: number;
-  excerpt: string;
-  message: string;
-  standard_id: string | null;
+export const QaScanFinding = Schema.Struct({
+  rule_id: Schema.mutableKey(Schema.String),
+  severity: Schema.mutableKey(QaScanSeverity),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.Number),
+  excerpt: Schema.mutableKey(Schema.String),
+  message: Schema.mutableKey(Schema.String),
+  standard_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Extra rule-specific context (ownership verdicts, tombstone refs, ...). */
-  detail?: Record<string, unknown>;
-  disposition?: "suppressed" | "informational";
-}
+  detail: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  disposition: Schema.mutableKey(Schema.optionalKey(Schema.Literals(["suppressed", "informational"])))
+})
+export type QaScanFinding = typeof QaScanFinding.Type
 
-export interface QaScanResult {
-  tool: "review_lint";
-  operation: "review_lint:scan_diff";
-  status: "passed" | "warned" | "failed";
-  repo: string;
-  base: string | null;
-  findings: QaScanFinding[];
-  counts: { errors: number; warnings: number };
-}
+export const QaScanResult = Schema.Struct({
+  tool: Schema.mutableKey(Schema.Literal("review_lint")),
+  operation: Schema.mutableKey(Schema.Literal("review_lint:scan_diff")),
+  status: Schema.mutableKey(Schema.Literals(["passed", "warned", "failed"])),
+  repo: Schema.mutableKey(Schema.String),
+  base: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  findings: Schema.mutableKey(Schema.mutable(Schema.Array(QaScanFinding))),
+  counts: Schema.mutableKey(Schema.Struct({ errors: Schema.mutableKey(Schema.Number), warnings: Schema.mutableKey(Schema.Number) }))
+})
+export type QaScanResult = typeof QaScanResult.Type
 
-export interface QaScanInvocation {
+export const QaScanInvocation = Schema.Struct({
   /** Exit code from scan_diff.py (0 clean / 1 hard fail / 2 warnings; other = tool failure). */
-  exitCode: number;
+  exitCode: Schema.mutableKey(Schema.Number),
   /** Parsed stdout JSON, or null when stdout was not parseable. */
-  result: QaScanResult | null;
+  result: Schema.mutableKey(Schema.NullOr(QaScanResult)),
   /** Raw stdout/stderr for artifact capture. */
-  stdout: string;
-  stderr: string;
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String),
   /** Set when the tool itself failed (script missing, crash, bad JSON). */
-  toolError: string | null;
-  command: string[];
+  toolError: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /**
    * Where the scanner ran. Set only by the worker-sandbox runner and the
    * placement router (`sandbox-scan.ts`); direct `runQaScanDiff` callers leave
    * it unset, so their output is unchanged.
    */
-  executionSurface?: QaScanExecutionSurface;
-}
+  executionSurface: Schema.mutableKey(Schema.optionalKey(Schema.suspend(() => QaScanExecutionSurface)))
+})
+export type QaScanInvocation = typeof QaScanInvocation.Type
 
 /** `worker_sandbox`: the attempt's own sandbox; `build_sandbox`: an ephemeral Daytona build sandbox; `host`: the local process. */
-export type QaScanExecutionSurface = "worker_sandbox" | "build_sandbox" | "host";
+export const QaScanExecutionSurface = Schema.Literals(["worker_sandbox", "build_sandbox", "host"])
+export type QaScanExecutionSurface = typeof QaScanExecutionSurface.Type
 
 export type QaScanProcessRunner = (repoRoot: string, command: string[], env?: Record<string, string>) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
+// TODO(port:S-STRUCT) RunQaScanDiffOptions stays a TypeScript type: it uses the imported type RunGameMetadata.
 export interface RunQaScanDiffOptions {
   /** Target game repo root the diff lives in. */
   repoRoot: string;
@@ -126,6 +134,7 @@ export interface RunQaScanDiffOptions {
   processRunner?: QaScanProcessRunner;
 }
 
+// TODO(port:A-FN): runProcess: it returns `new Promise((resolveProcess) => { const child...`, which may be a Promise
 async function runProcess(repoRoot: string, command: string[], env?: Record<string, string>): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   return new Promise((resolveProcess) => {
     const child = spawn(command[0] ?? "", command.slice(1), { cwd: repoRoot, env: env ? { ...process.env, ...env } : process.env });
@@ -280,6 +289,7 @@ export function qaScanArgs(options: Omit<RunQaScanDiffOptions, "orchestratorRoot
   return args;
 }
 
+// TODO(port:A-FN): runQaScanDiff: it returns `executeBuildTask(options.repoRoot, { kind: "q...`, which may be a Promise
 export async function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaScanInvocation> {
   if (options.game?.gameId && !options.processRunner && remoteBuildsEnabled()) return executeBuildTask(options.repoRoot, { kind: "qa", input: { ...options } });
   // Fail closed: resolveRegisteredTool defaults a missing game to Melee, which

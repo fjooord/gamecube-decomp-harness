@@ -6,11 +6,14 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { configureConnection, ensureSchema, verifySchema } from "./ddl.js";
 import { orchestratorStateSchema } from "./schema.js";
 import { withBusyRetry } from "./transaction.js";
+import { Schema } from "effect"
 
 export { immediateTransaction, withBusyRetry } from "./transaction.js";
 
+// TODO(port:S-ALIAS) OrchestratorStateOrm stays a TypeScript type: it uses the generic type `ReturnType<typeof createOrchestratorStateOrm>`.
 export type OrchestratorStateOrm = ReturnType<typeof createOrchestratorStateOrm>;
 
+// TODO(port:S-STRUCT) StateStore stays a TypeScript type: it uses the imported type Database.
 export interface StateStore {
   db: Database;
   orm: OrchestratorStateOrm;
@@ -18,17 +21,20 @@ export interface StateStore {
   stateDir: string;
 }
 
-export interface StateStoreCloseInfo {
-  closedAt: string;
-  stack: string;
-}
+export const StateStoreCloseInfo = Schema.Struct({
+  closedAt: Schema.mutableKey(Schema.String),
+  stack: Schema.mutableKey(Schema.String)
+})
+export type StateStoreCloseInfo = typeof StateStoreCloseInfo.Type
 
-export interface OpenStateOptions {
-  migrate?: boolean;
-}
+export const OpenStateOptions = Schema.Struct({
+  migrate: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type OpenStateOptions = typeof OpenStateOptions.Type
 
 export const STATE_MIGRATION_MODE_ENV = "ORCHESTRATOR_STATE_MIGRATION_MODE";
 
+// TODO(port:S-STRUCT) StateStoreHandle stays a TypeScript type: it uses the imported type Database.
 interface StateStoreHandle {
   closeInfo: StateStoreCloseInfo | null;
   ownerDb: Database;

@@ -20,6 +20,7 @@ import { executeBuildTask, REMOTE_STEERING_INPUTS } from "@server/core/validatio
 import { SANDBOX_STEERING_EXPLAIN_SCRIPT, STEERING_EXPLAIN_TOOLPACK_PATH } from "@server/core/validation/steering/steering-check.js";
 import { runCommand, type CommandResult } from "@server/infrastructure/shell";
 import type { SteeringBuildTaskExecutor } from "./steering-gate.js";
+import { Schema } from "effect"
 
 /**
  * `steering-explain` (worker-compiler-loop plan 3.4.1, D2): the compiler
@@ -71,17 +72,18 @@ const STEERING_EXPLAIN_REPORT_SLACK_SECONDS = 180;
 /** The tool hash lives in a leaf module the worker's observation hook imports. */
 export { STEERING_EXPLAIN_TOOL_FILES, steeringExplainToolFiles, steeringExplainToolHash } from "@server/core/harness-runtime/run-state/steering-explain-tool-hash.js";
 
-export interface SteeringExplainSummary {
-  claimed: number;
+export const SteeringExplainSummary = Schema.Struct({
+  claimed: Schema.mutableKey(Schema.Number),
   /** Published measured deltas. */
-  done: number;
+  done: Schema.mutableKey(Schema.Number),
   /** Published `{unavailable}` deltas. */
-  unavailable: number;
-  retried: number;
-  failed: number;
+  unavailable: Schema.mutableKey(Schema.Number),
+  retried: Schema.mutableKey(Schema.Number),
+  failed: Schema.mutableKey(Schema.Number),
   /** Jobs whose lease another runner took over before this one finished: nothing was published. */
-  lost: number;
-}
+  lost: Schema.mutableKey(Schema.Number)
+})
+export type SteeringExplainSummary = typeof SteeringExplainSummary.Type
 
 /** `steering_explain.py <args>` on the host; `args` start with the subcommand (`prepare`). */
 export type SteeringExplainPrepare = (args: string[]) => Promise<CommandResult>;
@@ -90,7 +92,8 @@ export function hostSteeringExplainPrepare(script: string, cwd: string, timeoutM
   return (args) => runCommand(cwd, ["python3", script, ...args], { timeoutMs });
 }
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 function isObject(value: unknown): value is JsonObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -141,10 +144,8 @@ function prepareArgs(job: SteeringExplainJob, probePath: string | null, out: str
   ];
 }
 
-type JobOutcome =
-  | { kind: "published"; delta: JsonObject; probe: JsonObject | null }
-  | { kind: "retry"; error: string }
-  | { kind: "fail"; error: string };
+const JobOutcome = Schema.Union([Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("published")), delta: Schema.mutableKey(JsonObject), probe: Schema.mutableKey(Schema.NullOr(JsonObject)) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("retry")), error: Schema.mutableKey(Schema.String) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("fail")), error: Schema.mutableKey(Schema.String) })])
+type JobOutcome = typeof JobOutcome.Type
 
 /** `work`, or a rejection as soon as `signal` aborts (the abandoned `work` settling later is ignored). */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
@@ -157,6 +158,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pro
   });
 }
 
+// TODO(port:A-FN): explainOne: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function explainOne(params: {
   store: StateStore;
   job: SteeringExplainJob;
@@ -262,6 +264,7 @@ function publishedProbe(job: SteeringExplainJob, existing: JsonObject | null, ou
   return { function: job.symbol, symbol: job.symbol, unit: job.unit, compiler_delta: outcome.delta };
 }
 
+// TODO(port:A-FN): runSteeringExplainJobs: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Claims and runs queued explain jobs of a game; never throws for one job's failure. */
 export async function runSteeringExplainJobs(params: {
   store: StateStore;
@@ -426,6 +429,7 @@ export interface SteeringExplainConsumerParams {
 /** The error a claim released at shutdown keeps. */
 export const STEERING_EXPLAIN_CANCELLED = "cancelled at shutdown";
 
+// TODO(port:A-CALLBACK): drain: convertible: no await or throw in try, no runner in reach, no returned Promise
 const DISABLED_CONSUMER: SteeringExplainConsumerHandle = {
   tick() {}, stop() {}, drain: async () => true, close() {}, inFlight: () => 0, enabled: false,
 };
@@ -506,6 +510,7 @@ export function startSteeringExplainConsumer(params: SteeringExplainConsumerPara
   };
   const timer = setInterval(tick, params.intervalMs ?? STEERING_EXPLAIN_DEFAULT_INTERVAL_MS);
   (timer as { unref?: () => void }).unref?.();
+  // TODO(port:A-CALLBACK): drain: convertible: no await or throw in try, no runner in reach, no returned Promise
   return {
     tick,
     stop,
@@ -543,6 +548,7 @@ function positiveInteger(value: string, flag: string): number {
   return parsed;
 }
 
+// TODO(port:A-FN): steeringExplainJob: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** CLI: `steering-explain [--limit N] [--observation ID] [--max-attempts N] [--timeout-ms MS] [--repo DIR] [--script PATH] [--force]`. */
 export async function steeringExplainJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const game = globals.game;

@@ -15,15 +15,12 @@ import { resolve } from "node:path";
 import { openState, type StateStore } from "@server/core/orchestrator-state";
 import { advisoryFingerprint, fullFlaggedLineAtRev, isAdvisoryFinding, normalizeAdvisoryPath } from "./advisory-fingerprint.js";
 import type { QaScanFinding } from "./scan-diff.js";
+import { Schema } from "effect"
 
-export type RejectedReason =
-  | "dirty-file"
-  | "unreadable"
-  | "no-accepted-record"
-  | "not-integrated"
-  | "not-from-accepted-integration"
-  | "credit-exhausted";
+export const RejectedReason = Schema.Literals(["dirty-file", "unreadable", "no-accepted-record", "not-integrated", "not-from-accepted-integration", "credit-exhausted"])
+export type RejectedReason = typeof RejectedReason.Type
 
+// TODO(port:S-STRUCT) AcceptedAdvisoryResolution stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface AcceptedAdvisoryResolution {
   runId: string;
   headRev: string;
@@ -34,13 +31,15 @@ export interface AcceptedAdvisoryResolution {
 /** `regression-check`'s default `--run-id`; it never selects a harness run. */
 export const NO_RUN_SELECTED_RUN_ID = "manual";
 
-interface AcceptedRow {
-  checkpointId: string;
-  occurrences: number;
+const AcceptedRow = Schema.Struct({
+  checkpointId: Schema.mutableKey(Schema.String),
+  occurrences: Schema.mutableKey(Schema.Number),
   /** `metadata.integrated_rev` of the checkpoint's applied or resolved integration in the same run; null otherwise. */
-  integratedRev: string | null;
-}
+  integratedRev: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type AcceptedRow = typeof AcceptedRow.Type
 
+// TODO(port:A-FN): git: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Runs git in `repoRoot`; a spawn failure reads as a failed command. */
 async function git(repoRoot: string, args: string[]): Promise<{ exitCode: number; stdout: string }> {
   try {
@@ -56,6 +55,7 @@ async function git(repoRoot: string, args: string[]): Promise<{ exitCode: number
   }
 }
 
+// TODO(port:A-FN): gitHeadRev: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** `git rev-parse HEAD`, or null when it cannot be resolved. */
 export async function gitHeadRev(repoRoot: string): Promise<string | null> {
   const result = await git(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -63,12 +63,14 @@ export async function gitHeadRev(repoRoot: string): Promise<string | null> {
   return result.exitCode === 0 && rev !== "" ? rev : null;
 }
 
+// TODO(port:A-FN): fileIsClean: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** No staged, unstaged, or untracked change to `file`; a git failure counts as dirty. */
 async function fileIsClean(repoRoot: string, file: string): Promise<boolean> {
   const status = await git(repoRoot, ["--literal-pathspecs", "status", "--porcelain", "--untracked-files=all", "--", file]);
   return status.exitCode === 0 && status.stdout.trim() === "";
 }
 
+// TODO(port:S-STRUCT) QaScanGuard stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 /**
  * Worktree state captured immediately before a QA scan, so the scanned
  * evidence can be tied to the committed tree even if files change while the
@@ -104,6 +106,7 @@ function porcelainPaths(stdout: string): Set<string> {
   return paths;
 }
 
+// TODO(port:A-FN): captureQaScanGuard: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Capture the worktree's dirty paths and the time, before running the scan this guards. */
 export async function captureQaScanGuard(repoRoot: string): Promise<QaScanGuard> {
   const takenAtMs = Date.now();
@@ -111,6 +114,7 @@ export async function captureQaScanGuard(repoRoot: string): Promise<QaScanGuard>
   return { takenAtMs, dirtyPaths: status.exitCode === 0 ? porcelainPaths(status.stdout) : null };
 }
 
+// TODO(port:A-FN): untouchedSinceScan: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The worktree file has not been written since (or just before) the guarded scan started. */
 async function untouchedSinceScan(repoRoot: string, file: string, guard: QaScanGuard): Promise<boolean> {
   try {
@@ -122,6 +126,7 @@ async function untouchedSinceScan(repoRoot: string, file: string, guard: QaScanG
   }
 }
 
+// TODO(port:A-FN): blameLine: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The commit and original line `git blame` attributes line `line` of `file`
  * at `rev` to. The ignore-revs list is cleared so a repo's
@@ -167,6 +172,7 @@ function acceptedRows(store: StateStore, runId: string, fingerprint: string): Ac
   }));
 }
 
+// TODO(port:A-FN): resolveAcceptedAdvisories: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Classify every advisory warning of a scan as exempt or blocking (plan §6.10):
  * 0. the file has no uncommitted change now, nor (with `scanGuard`) before the scan (`dirty-file`);
@@ -289,10 +295,11 @@ export async function resolveAcceptedAdvisories(params: {
   return resolution;
 }
 
-export interface AcceptedAdvisoryStoreSummary {
-  total: number;
-  runIds: string[];
-}
+export const AcceptedAdvisoryStoreSummary = Schema.Struct({
+  total: Schema.mutableKey(Schema.Number),
+  runIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type AcceptedAdvisoryStoreSummary = typeof AcceptedAdvisoryStoreSummary.Type
 
 /** Count of `accepted_advisory` rows across every run, with their distinct run ids. */
 export function acceptedAdvisoryStoreSummary(store: StateStore): AcceptedAdvisoryStoreSummary {
@@ -311,11 +318,13 @@ export function noRunSelectedMessage(summary: AcceptedAdvisoryStoreSummary): str
   );
 }
 
+// TODO(port:S-STRUCT) L2AcceptedAdvisoryOptions stays a TypeScript type: it uses AcceptedAdvisoryResolution, which stays a TypeScript type.
 export interface L2AcceptedAdvisoryOptions {
   acceptedAdvisories?: AcceptedAdvisoryResolution;
   operatorMessage?: string;
 }
 
+// TODO(port:A-FN): l2AcceptedAdvisoryOptions: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * L2 run selection (plan §6.10). Exemptions apply only when `requestedRunId`
  * names a run in the orchestrator store at `stateDir`, opened in verify mode;

@@ -13,6 +13,7 @@ import { dirname } from "node:path";
  */
 export const SITE_BOUND_APPROVAL_SCHEMA = "steering-approval-v2";
 
+// TODO(port:S-STRUCT) SiteBoundApproval stays a TypeScript type: it uses `typeof SITE_BOUND_APPROVAL_SCHEMA`, which has no exact Schema.
 export interface SiteBoundApproval {
   schema: typeof SITE_BOUND_APPROVAL_SCHEMA;
   game: string;
@@ -70,6 +71,7 @@ export function parseSiteBoundApproval(row: unknown): SiteBoundApproval | null {
   };
 }
 
+// TODO(port:A-FN): readSiteBoundApprovals: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The approvals file: site-bound rows, plus the count of legacy/malformed rows the gate ignores. */
 export async function readSiteBoundApprovals(path: string | null | undefined): Promise<{ approvals: SiteBoundApproval[]; legacy: number }> {
   if (!path || !existsSync(path)) return { approvals: [], legacy: 0 };
@@ -101,6 +103,7 @@ function sameRow(a: SiteBoundApproval, b: SiteBoundApproval): boolean {
 const LOCK_WAIT_MS = 10_000;
 const LOCK_STALE_MS = 60_000;
 
+// TODO(port:A-FN): withFileLock: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Runs `work` holding `<path>.lock` (an exclusive create), so every writer of
  * the approvals file, in this process or another, is serialized. A lock older
@@ -134,6 +137,7 @@ async function withFileLock<T>(path: string, work: () => Promise<T>): Promise<T>
   }
 }
 
+// TODO(port:A-FN): publishSiteBoundApprovals: it uses `readSiteBoundApprovals` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /**
  * Publishes approval rows: all or none. Under the file lock, rows already
  * present (`sameRow`, a retried publication) are skipped and the rest are
@@ -143,6 +147,7 @@ async function withFileLock<T>(path: string, work: () => Promise<T>): Promise<T>
 export async function publishSiteBoundApprovals(path: string, rows: SiteBoundApproval[]): Promise<void> {
   for (const row of rows) if (!parseSiteBoundApproval(row)) throw new Error("refusing to write an incomplete site-bound approval");
   await mkdir(dirname(path), { recursive: true });
+  // TODO(port:A-CALLBACK): withFileLock callback: convertible: no await or throw in try, no runner in reach, no returned Promise
   await withFileLock(path, async () => {
     const text = existsSync(path) ? await readFile(path, "utf8") : "";
     const { approvals: present } = await readSiteBoundApprovals(path);
@@ -155,6 +160,7 @@ export async function publishSiteBoundApprovals(path: string, rows: SiteBoundApp
   });
 }
 
+// TODO(port:A-FN): appendSiteBoundApproval: it uses `publishSiteBoundApprovals` where the rule cannot yield an Effect, and a runner must not run inside an Effect
 /** Appends one approval row (the file is append-only). */
 export async function appendSiteBoundApproval(path: string, approval: SiteBoundApproval): Promise<void> {
   await publishSiteBoundApprovals(path, [approval]);

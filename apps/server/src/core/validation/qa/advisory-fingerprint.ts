@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { QaScanFinding } from "./scan-diff.js";
+import { Schema } from "effect"
 
 /**
  * Shared identity for `llm_review` advisories across L1, L2, the epoch scan,
@@ -9,7 +10,8 @@ import type { QaScanFinding } from "./scan-diff.js";
  */
 export const ADVISORY_FINGERPRINT_VERSION = "af2";
 
-type StableDetailValue = string | number | boolean | null;
+const StableDetailValue = Schema.NullOr(Schema.Union([Schema.String, Schema.Number, Schema.Boolean]))
+type StableDetailValue = typeof StableDetailValue.Type
 
 /** True for findings the model may adjudicate: detail.llm_review === true and severity "warning" or "info". */
 export function isAdvisoryFinding(f: QaScanFinding): boolean {
@@ -121,6 +123,7 @@ export function fullFlaggedLineFromText(fileText: string, line: number, excerpt?
   return withExcerptCheck(line <= lines.length ? lines[line - 1]! : null, excerpt);
 }
 
+// TODO(port:A-FN): fullFlaggedLineAtRev: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Line `line` of `file` at `rev` (`git show <rev>:<file>`), or null when unreadable. With `excerpt`, a mismatch is null. */
 export async function fullFlaggedLineAtRev(
   repoRoot: string,

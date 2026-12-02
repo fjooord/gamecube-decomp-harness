@@ -54,6 +54,7 @@ import { executeBuildTask, REMOTE_STEERING_INPUTS } from "@server/core/validatio
 import type { SteeringGateMode } from "@server/core/game-registry/resolver.js";
 import { runShardedSteeringBackfill } from "./steering-gate-sharded.js";
 import { heldGroupIds, steeringGroupIds, unverifiedCertificateView } from "./steering-unverified.js";
+import { Schema } from "effect"
 
 /**
  * Backfill for steering-gated games (plan 3.6). Runs `steering_check.py
@@ -158,7 +159,8 @@ export type SteeringBuildRunner = (command: string[]) => Promise<CommandResult>;
 export const STEERING_BACKFILL_TIMEOUT_MS = 30 * 60_000;
 
 /** After `--apply`: rebuild touched objects + report.json with ninja, or leave the rebuild to the harness sandbox. */
-export type SteeringRebuild = "ninja" | "none";
+export const SteeringRebuild = Schema.Literals(["ninja", "none"])
+export type SteeringRebuild = typeof SteeringRebuild.Type
 
 /** Working-tree facts the job needs from git; injectable for tests. */
 export interface SteeringGitOps {
@@ -193,14 +195,15 @@ export const gitSteeringOps: Required<SteeringGitOps> = {
 };
 
 /** Options handed to `steering_check.py check` (backfill only; the worker gate never sets them). */
-export interface SteeringCheckOptions {
+export const SteeringCheckOptions = Schema.Struct({
   /** `--paths`: scope the check to these repo-relative files or directories. */
-  paths?: string[];
-  budgetSeconds?: number;
-  maxGroups?: number;
-  cacheDir?: string;
-  jobs?: number;
-}
+  paths: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  budgetSeconds: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  maxGroups: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  cacheDir: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  jobs: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type SteeringCheckOptions = typeof SteeringCheckOptions.Type
 
 export function steeringCheckArgs(options: SteeringCheckOptions | undefined): string[] {
   if (!options) return [];
@@ -216,22 +219,26 @@ export function steeringCheckArgs(options: SteeringCheckOptions | undefined): st
 type Match = SteeringFunctionDecision["match"];
 
 /** One behaviour-identical edit group S* removes from a function (see the report shape above). */
-export interface SteeringRemovedEditGroup {
-  id: string;
-  file: string;
-  line: number | null;
-  location: string;
-  shapes: string[];
-  text: string;
-  restored: string;
-}
+export const SteeringRemovedEditGroup = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  location: Schema.mutableKey(Schema.String),
+  shapes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  text: Schema.mutableKey(Schema.String),
+  restored: Schema.mutableKey(Schema.String)
+})
+export type SteeringRemovedEditGroup = typeof SteeringRemovedEditGroup.Type
 
 /** `steering_backfill.report_json`; documented in the module comment. Keep the shape stable. */
 /** A group the gate could not explain for an unresolved function (held removable, unresolved or incomplete). */
-export interface SteeringUnexplainedEditGroup extends SteeringRemovedEditGroup {
-  status: "held" | "unresolved" | "incomplete";
-}
+export const SteeringUnexplainedEditGroup = Schema.Struct({
+  ...SteeringRemovedEditGroup.fields,
+  status: Schema.mutableKey(Schema.Literals(["held", "unresolved", "incomplete"]))
+})
+export type SteeringUnexplainedEditGroup = typeof SteeringUnexplainedEditGroup.Type
 
+// TODO(port:S-STRUCT) SteeringBackfillFunctionReport stays a TypeScript type: it uses `SteeringFunctionDecision["decision"]`, which has no exact Schema.
 export interface SteeringBackfillFunctionReport {
   base_rev: string;
   initial: SteeringFunctionDecision["decision"] | "absent";
@@ -334,14 +341,15 @@ export function unexplainedEditGroups(raw: JsonObject, row: JsonObject | null): 
 }
 
 /** A rule violation attached to a function (see the report shape above). */
-export interface SteeringAppliedViolation {
-  kind: string;
-  file: string;
-  line: number | null;
-  location: string;
-  function: string | null;
-  problem: string;
-}
+export const SteeringAppliedViolation = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  location: Schema.mutableKey(Schema.String),
+  function: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  problem: Schema.mutableKey(Schema.String)
+})
+export type SteeringAppliedViolation = typeof SteeringAppliedViolation.Type
 
 /** decide names a violation's function mangled, demangled, or qualified with or without parameters. */
 function sameFunction(name: string, row: JsonObject): boolean {
@@ -504,6 +512,7 @@ function fidelityInputHash(row: JsonObject | null): string | null {
   return typeof fidelity.input_hash === "string" && fidelity.input_hash ? fidelity.input_hash : null;
 }
 
+// TODO(port:S-STRUCT) SteeringBackfillFunction stays a TypeScript type: it uses `SteeringFunctionDecision["decision"]`, which has no exact Schema.
 export interface SteeringBackfillFunction {
   unit: string;
   name: string;
@@ -513,14 +522,16 @@ export interface SteeringBackfillFunction {
   match: SteeringFunctionDecision["match"];
 }
 
-export interface SteeringBackfillUnit {
-  unit: string;
-  clean: boolean;
-  provisional: boolean;
+export const SteeringBackfillUnit = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  clean: Schema.mutableKey(Schema.Boolean),
+  provisional: Schema.mutableKey(Schema.Boolean),
   /** decide's coverage row for the unit; null when decide did not report it. */
-  coverage: { built: boolean; compared: boolean; exempt?: string } | null;
-}
+  coverage: Schema.mutableKey(Schema.NullOr(Schema.Struct({ built: Schema.mutableKey(Schema.Boolean), compared: Schema.mutableKey(Schema.Boolean), exempt: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))
+})
+export type SteeringBackfillUnit = typeof SteeringBackfillUnit.Type
 
+// TODO(port:S-STRUCT) SteeringBackfillResult stays a TypeScript type: it uses SteeringBackfillFunction, which stays a TypeScript type.
 export interface SteeringBackfillResult {
   gameId: string;
   baseRev: string;
@@ -558,8 +569,10 @@ export interface SteeringBackfillResult {
   nextSteps: string[];
 }
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
+// TODO(port:S-STRUCT) SteeringApplyRefusal stays a TypeScript type: it intersects `SteeringApplyCompile`, which is not a struct of this file.
 export type SteeringApplyRefusal = SteeringApplyCompile & { report?: string };
 
 /**
@@ -594,11 +607,13 @@ export function invocationError(result: CommandResult, label: string): string {
   return `${label} exited ${result.exitCode}${stderr ? `: ${stderr.slice(-600)}` : ""}`;
 }
 
+// TODO(port:S-STRUCT) CheckReport stays a TypeScript type: it uses the imported type SteeringDecision.
 export interface CheckReport {
   raw: JsonObject;
   decision: SteeringDecision;
 }
 
+// TODO(port:A-FN): runCheck: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function runCheck(params: {
   runner: SteeringRunner;
   repoRoot: string;
@@ -821,14 +836,16 @@ function fileSha(repoRoot: string, path: string | undefined): string | null {
   }
 }
 
-export interface UnverifiedClearRefusal {
-  unit: string;
-  symbol: string;
+export const UnverifiedClearRefusal = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
   /** The row's trusted base the run's `--base` did not certify. */
-  row_base_rev: string | null;
-  reason: string;
-}
+  row_base_rev: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  reason: Schema.mutableKey(Schema.String)
+})
+export type UnverifiedClearRefusal = typeof UnverifiedClearRefusal.Type
 
+// TODO(port:A-FN): recordUnverifiedFunctions: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * `--record` (not after `--apply`): every unresolved function becomes
  * `unverified_match`. Only a certified pass leaves that state: the function's
@@ -895,6 +912,7 @@ export async function recordUnverifiedFunctions(store: StateStore, params: {
   return { recorded, cleared, refused };
 }
 
+// TODO(port:A-FN): runSteeringBackfill: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function runSteeringBackfill(params: {
   store: StateStore | null;
   gameId: string;
@@ -1241,6 +1259,7 @@ export function buildSandboxSteeringRunner(params: {
   const probes: SteeringSandboxProbe[] = [];
   const repo = resolve(params.repoRoot);
   const inRepo = (path: string) => resolve(path) === repo || resolve(path).startsWith(`${repo}${sep}`);
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const runner = (async (args: string[], _where: "sandbox" | "host", call?: { timeoutMs?: number; verify?: SteeringApplyVerify }): Promise<SteeringRunnerResult> => {
     const timeoutMs = call?.timeoutMs ?? params.timeoutMs;
     const sandboxArgs: string[] = [];
@@ -1293,6 +1312,7 @@ export function buildSandboxSteeringRunner(params: {
 /** Backfill rebuilds (`ninja`) for the sandbox placement: a `command` build task, whose report.json comes back as an artifact. */
 export function buildSandboxRebuildRunner(params: { repoRoot: string; timeoutMs: number; execute?: SteeringBuildTaskExecutor }): SteeringBuildRunner {
   const execute = params.execute ?? executeBuildTask;
+  // TODO(port:A-CALLBACK): callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   return async (command) => {
     try {
       return await execute<CommandResult>(resolve(params.repoRoot), { kind: "command", input: { command, options: { timeoutMs: params.timeoutMs }, timeoutMs: params.timeoutMs } });
@@ -1302,6 +1322,7 @@ export function buildSandboxRebuildRunner(params: { repoRoot: string; timeoutMs:
   };
 }
 
+// TODO(port:A-FN): backfillSteeringPlacement: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Where the backfill runs `steering_check.py` (plan 3.6: everything but LLM
  * calls runs in sandboxes). The default, `auto` and `sandbox` all mean the
@@ -1337,6 +1358,7 @@ export async function backfillSteeringPlacement(params: {
   };
 }
 
+// TODO(port:A-FN): steeringGateJob: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function steeringGateJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const game = globals.game;
   const gameId = game?.gameId ?? globals.gameId ?? "";

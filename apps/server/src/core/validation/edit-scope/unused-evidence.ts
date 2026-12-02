@@ -14,6 +14,7 @@ import type { SteeringUnusedCheck, WorkerSteeringResult } from "@server/core/val
 /** Checkpoint metadata key holding the bound checks. */
 export const CHECKPOINT_UNUSED_CHECKS_KEY = "unused_checks";
 
+// TODO(port:S-STRUCT) BoundUnusedCheck stays a TypeScript type: it intersects `Omit<SteeringUnusedCheck, "base_rev" | "edits_hash" | "body_sha256" | "callers">`, which is not a struct of this file.
 /**
  * One `unused_checks` row with its binding. The steering parser keeps only the
  * fields it judges; the raw `decide` row also carries `callers` (the worsened,
@@ -39,6 +40,7 @@ function isCheckRow(value: unknown): value is Record<string, unknown> {
     && (value.status === "dead" || value.status === "inlined" || value.status === "inconclusive");
 }
 
+// TODO(port:A-FN): readJson: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function readJson(path: string): Promise<unknown> {
   try {
     return JSON.parse(await readFile(path, "utf8"));
@@ -70,6 +72,7 @@ export function bindUnusedChecks(
   }) as BoundUnusedCheck);
 }
 
+// TODO(port:A-FN): loadBoundUnusedChecks: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The steering run's bound `unused_checks`, for the checkpoint metadata. Null
  * when the gate did not run or produced no decision (nothing was certified).
@@ -162,6 +165,7 @@ export function unitInputsSha256(files: ReadonlyArray<{ path: string; text: stri
   return hash.digest("hex");
 }
 
+// TODO(port:S-STRUCT) UnusedCheckFreshness stays a TypeScript type: it uses BoundUnusedCheck, which stays a TypeScript type.
 export interface UnusedCheckFreshness {
   /** Checks whose unit inputs are byte-identical at the checked texts (or that carry no content binding). */
   fresh: BoundUnusedCheck[];
@@ -169,6 +173,7 @@ export interface UnusedCheckFreshness {
   stale: Array<{ check: BoundUnusedCheck; reason: string }>;
 }
 
+// TODO(port:A-FN): partitionUnusedChecksByContent: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Splits certificates by their unit-content binding against the texts being
  * checked (post-apply texts over HEAD at integration, the PR head at
@@ -193,6 +198,7 @@ export async function partitionUnusedChecksByContent(
       stale.push({ check, reason: `stale certificate for ${check.function}: no unit_inputs recorded; re-certify` });
       continue;
     }
+    // TODO(port:A-CALLBACK): map callback: it sits inside a ported function, and a runner must not run inside an Effect
     const files = await Promise.all(inputs.map(async (path) => ({ path, text: await readText(path) })));
     if (unitInputsSha256(files) === expected) fresh.push(check);
     else stale.push({ check, reason: `stale certificate for ${check.function} (unit inputs changed: ${inputs.join(", ")}); re-certify` });

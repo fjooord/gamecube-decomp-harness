@@ -12,7 +12,9 @@ import {
 import { runCommand, type CommandResult } from "@server/infrastructure/shell/index.js";
 import { actionableFailureOutput } from "../failure-output.js";
 import { executeBuildTask, remoteBuildsEnabled } from "../build/execution.js";
+import { Schema } from "effect"
 
+// TODO(port:S-STRUCT) ReportRunStep stays a TypeScript type: it uses the imported type CommandResult.
 export interface ReportRunStep extends CommandResult {
   command: string[];
   durationMs: number;
@@ -21,25 +23,27 @@ export interface ReportRunStep extends CommandResult {
   stdoutPath?: string;
 }
 
-export interface ReportRunSummary {
-  completeCodePercent: number | null;
-  completeDataPercent: number | null;
-  completeUnits: number | null;
-  fuzzyMatchPercent: number | null;
-  incompleteUnits: number | null;
-  matchedCodeBytes: number | null;
-  matchedCodePercent: number | null;
-  matchedDataBytes: number | null;
-  matchedDataPercent: number | null;
-  matchedFunctions: number | null;
-  matchedFunctionsPercent: number | null;
-  totalCodeBytes: number | null;
-  totalDataBytes: number | null;
-  totalFunctions: number | null;
-  totalUnits: number | null;
-  unmatchedTargets: number | null;
-}
+export const ReportRunSummary = Schema.Struct({
+  completeCodePercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  completeDataPercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  completeUnits: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  fuzzyMatchPercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  incompleteUnits: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedCodeBytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedCodePercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedDataBytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedDataPercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedFunctions: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedFunctionsPercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  totalCodeBytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  totalDataBytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  totalFunctions: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  totalUnits: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  unmatchedTargets: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type ReportRunSummary = typeof ReportRunSummary.Type
 
+// TODO(port:S-STRUCT) ReportRunResult stays a TypeScript type: it uses ReportRunStep, which stays a TypeScript type.
 export interface ReportRunResult {
   baselinePath: string;
   reportChangesPath: string;
@@ -55,6 +59,7 @@ export interface ReportRunResult {
   };
 }
 
+// TODO(port:S-STRUCT) ReportRunOptions stays a TypeScript type: it uses the imported type ToolPlatform.
 export interface ReportRunOptions {
   /** Boundary-specific configure command, executed inside the build sandbox. */
   configureCommand?: string;
@@ -72,13 +77,14 @@ export interface ReportRunOptions {
   toolPlatform?: ToolPlatform;
 }
 
-interface ReportGameConfig {
-  kind?: string;
-  reportPath?: string;
-  reportChangesPath?: string;
-  qaTarget?: string;
-  validation?: { reportPath?: string; reportChangesPath?: string; qaTarget?: string };
-}
+const ReportGameConfig = Schema.Struct({
+  kind: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  reportPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  reportChangesPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  qaTarget: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  validation: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ reportPath: Schema.mutableKey(Schema.optionalKey(Schema.String)), reportChangesPath: Schema.mutableKey(Schema.optionalKey(Schema.String)), qaTarget: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))
+})
+type ReportGameConfig = typeof ReportGameConfig.Type
 
 export function reportRunOptionsForGame(game?: ReportGameConfig | null): ReportRunOptions {
   if (!game) return {};
@@ -91,19 +97,21 @@ export function reportRunOptionsForGame(game?: ReportGameConfig | null): ReportR
   };
 }
 
+// TODO(port:S-STRUCT) ReportReuseKeyInput stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
 export interface ReportReuseKeyInput {
   buildNinja: string | Uint8Array;
   dolConfig: string | Uint8Array;
   headCommit: string;
 }
 
-interface ReportReuseMetadata {
-  buildNinjaSha256: string;
-  dolConfigSha256: string;
-  headCommit: string;
-  key: string;
-  version: 1;
-}
+const ReportReuseMetadata = Schema.Struct({
+  buildNinjaSha256: Schema.mutableKey(Schema.String),
+  dolConfigSha256: Schema.mutableKey(Schema.String),
+  headCommit: Schema.mutableKey(Schema.String),
+  key: Schema.mutableKey(Schema.String),
+  version: Schema.mutableKey(Schema.Literal(1))
+})
+type ReportReuseMetadata = typeof ReportReuseMetadata.Type
 
 function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
@@ -115,10 +123,12 @@ export function computeReportReuseKey(input: ReportReuseKeyInput): string {
   return sha256(`report-reuse-v1\0${input.headCommit.trim()}\0${buildNinjaSha256}\0${dolConfigSha256}`);
 }
 
+// TODO(port:A-FN): removeIfExists: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function removeIfExists(path: string): Promise<void> {
   await rm(path, { force: true });
 }
 
+// TODO(port:A-FN): timestamp: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function timestamp(path: string): Promise<string | undefined> {
   try {
     return (await stat(path)).mtime.toISOString();
@@ -127,6 +137,7 @@ async function timestamp(path: string): Promise<string | undefined> {
   }
 }
 
+// TODO(port:A-FN): pathExists: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function pathExists(path: string): Promise<boolean> {
   try {
     await stat(path);
@@ -136,6 +147,7 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
+// TODO(port:A-FN): pathCommandExists: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function pathCommandExists(command: string): Promise<boolean> {
   const pathValue = process.env.PATH ?? "";
   for (const entry of pathValue.split(":")) {
@@ -145,6 +157,7 @@ async function pathCommandExists(command: string): Promise<boolean> {
   return false;
 }
 
+// TODO(port:A-FN): stateWiboPath: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function stateWiboPath(repoRoot: string, toolPlatform: ToolPlatform): Promise<string | null> {
   const stateDir = process.env.ORCH_GAME_STATE_DIR;
   if (stateDir) {
@@ -172,6 +185,7 @@ async function stateWiboPath(repoRoot: string, toolPlatform: ToolPlatform): Prom
   return null;
 }
 
+// TODO(port:A-FN): preferredConfigureCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function preferredConfigureCommand(repoRoot: string, toolPlatform: ToolPlatform, gameKind?: string): Promise<string[]> {
   const base = baseConfigureCommand({ kind: gameKind });
   const localWibo = resolve(repoRoot, "build", "tools", "wibo");
@@ -237,6 +251,7 @@ export function compactReportMeasures(measures: Record<string, unknown>): Report
   };
 }
 
+// TODO(port:A-FN): readReportSummary: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function readReportSummary(path: string): Promise<ReportRunSummary | undefined> {
   try {
     const report = asObject(JSON.parse(await readFile(path, "utf8")));
@@ -248,10 +263,11 @@ export async function readReportSummary(path: string): Promise<ReportRunSummary 
   }
 }
 
-interface RunStepOptions {
-  logDir?: string;
-  timeoutMs?: number;
-}
+const RunStepOptions = Schema.Struct({
+  logDir: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  timeoutMs: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+type RunStepOptions = typeof RunStepOptions.Type
 
 function stepSlug(name: string): string {
   const slug = name
@@ -262,6 +278,7 @@ function stepSlug(name: string): string {
   return slug || "step";
 }
 
+// TODO(port:A-FN): writeStepLog: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function writeStepLog(path: string, output: string): Promise<string | undefined> {
   try {
     await writeFile(path, output);
@@ -272,6 +289,7 @@ async function writeStepLog(path: string, output: string): Promise<string | unde
   }
 }
 
+// TODO(port:A-FN): persistStepLogs: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function persistStepLogs(
   logDir: string,
   stepIndex: number,
@@ -296,6 +314,7 @@ async function persistStepLogs(
   };
 }
 
+// TODO(port:A-FN): runStep: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function runStep(
   repoRoot: string,
   steps: ReportRunStep[],
@@ -330,6 +349,7 @@ async function runStep(
   }
 }
 
+// TODO(port:A-FN): ensureConfigured: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function ensureConfigured(
   repoRoot: string,
   steps: ReportRunStep[],
@@ -344,6 +364,7 @@ async function ensureConfigured(
   await runStep(repoRoot, steps, "configure", await preferredConfigureCommand(repoRoot, toolPlatform, gameKind), options);
 }
 
+// TODO(port:A-FN): reportReuseMetadata: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function reportReuseMetadata(repoRoot: string, dolConfigPath: string): Promise<ReportReuseMetadata> {
   const head = await runCommand(repoRoot, ["git", "rev-parse", "--verify", "HEAD"]);
   if (head.exitCode !== 0 || !head.stdout.trim()) {
@@ -365,6 +386,7 @@ async function reportReuseMetadata(repoRoot: string, dolConfigPath: string): Pro
   };
 }
 
+// TODO(port:A-FN): storedReportReuseKey: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function storedReportReuseKey(path: string): Promise<string | null> {
   try {
     const value = JSON.parse(await readFile(path, "utf8")) as { key?: unknown; version?: unknown };
@@ -376,6 +398,7 @@ async function storedReportReuseKey(path: string): Promise<string | null> {
 
 const reportRuns = new Map<string, Promise<unknown>>();
 
+// TODO(port:A-FN): runReportUnguarded: it returns `executeBuildTask(repoRoot, { kind: "report", ...`, which may be a Promise
 async function runReportUnguarded(repoRoot: string, options: ReportRunOptions = {}): Promise<ReportRunResult> {
   if (remoteBuildsEnabled()) return executeBuildTask(repoRoot, { kind: "report", input: { ...options } });
   const reportPath = resolve(repoRoot, options.reportPath ?? "build/GALE01/report.json");

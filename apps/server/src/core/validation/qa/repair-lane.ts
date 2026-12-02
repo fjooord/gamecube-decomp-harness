@@ -3,64 +3,63 @@ import type {
   WideningRequest,
   WriteSetEntry,
 } from "@server/core/harness-runtime/run-state/write-set-categories";
+import { Schema } from "effect"
 
 export const QA_REPAIR_QUEUE_SCHEMA_VERSION = "qa_repair_queue_v1";
 export const QA_REPAIR_QUEUE_ITEM_SCHEMA_VERSION = "qa_repair_queue_item_v2";
 export const QA_REPAIR_SUMMARY_SCHEMA_VERSION = "qa_repair_summary_v1";
 export const QA_REPAIR_SHIP_STATUS_SCHEMA_VERSION = "qa_repair_ship_status_v1";
 
-export type QaRepairLane = "match" | "improvement" | "support" | "unknown";
-export type QaRepairItemStatus =
-  | "queued"
-  | "in_progress"
-  | "clean_same_match"
-  | "clean_lower_score"
-  | "needs_rework"
-  | "false_positive"
-  | "blocked"
-  | "blocked_needs_cross_file";
+export const QaRepairLane = Schema.Literals(["match", "improvement", "support", "unknown"])
+export type QaRepairLane = typeof QaRepairLane.Type
+export const QaRepairItemStatus = Schema.Literals(["queued", "in_progress", "clean_same_match", "clean_lower_score", "needs_rework", "false_positive", "blocked", "blocked_needs_cross_file"])
+export type QaRepairItemStatus = typeof QaRepairItemStatus.Type
 
-export interface QaRepairProof {
-  checkpointItemId?: string;
-  disposition?: string;
-  lane: QaRepairLane;
-  sourcePath: string;
-  symbol?: string;
-  unit?: string;
-  exactMatch?: boolean;
-  summaryPath?: string;
-  patchPath?: string;
-}
+export const QaRepairProof = Schema.Struct({
+  checkpointItemId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  disposition: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  lane: Schema.mutableKey(QaRepairLane),
+  sourcePath: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  exactMatch: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  summaryPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  patchPath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type QaRepairProof = typeof QaRepairProof.Type
 
-export interface QaRepairCandidateFile {
-  sourcePath: string;
-  lane: QaRepairLane;
-  proofs: QaRepairProof[];
-  errorCount: number;
-  warningCount: number;
-  ruleCounts: Record<string, number>;
-  status: "clean" | "warning_only" | "needs_qa_repair";
-}
+export const QaRepairCandidateFile = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.String),
+  lane: Schema.mutableKey(QaRepairLane),
+  proofs: Schema.mutableKey(Schema.mutable(Schema.Array(QaRepairProof))),
+  errorCount: Schema.mutableKey(Schema.Number),
+  warningCount: Schema.mutableKey(Schema.Number),
+  ruleCounts: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  status: Schema.mutableKey(Schema.Literals(["clean", "warning_only", "needs_qa_repair"]))
+})
+export type QaRepairCandidateFile = typeof QaRepairCandidateFile.Type
 
-export interface QaRepairAttempt {
-  id: string;
-  status: "dry_run" | "agent_failed" | "invalid_output" | "validation_failed" | "validated";
-  createdAt: string;
-  outputDir: string;
-  systemPromptPath?: string;
-  userPromptPath?: string;
-  agentOutputPath?: string;
-  parsedOutputPath?: string;
-  preScanPath?: string;
-  postScanPath?: string;
-  scoreCheckPath?: string;
-  buildCheckPath?: string;
-  regressionCheckPath?: string;
-  validationPath?: string;
-  summary?: string;
-  error?: string;
-}
+export const QaRepairAttempt = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.Literals(["dry_run", "agent_failed", "invalid_output", "validation_failed", "validated"])),
+  createdAt: Schema.mutableKey(Schema.String),
+  outputDir: Schema.mutableKey(Schema.String),
+  systemPromptPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  userPromptPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  agentOutputPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  parsedOutputPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  preScanPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  postScanPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  scoreCheckPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  buildCheckPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  regressionCheckPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  validationPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  summary: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type QaRepairAttempt = typeof QaRepairAttempt.Type
 
+// TODO(port:S-STRUCT) QaRepairQueueItem stays a TypeScript type: it uses `typeof QA_REPAIR_QUEUE_ITEM_SCHEMA_VERSION`, which has no exact Schema.
 export interface QaRepairQueueItem {
   /** v1 remains readable for previously written queue artifacts; new items are always v2. */
   schema_version: "qa_repair_queue_item_v1" | typeof QA_REPAIR_QUEUE_ITEM_SCHEMA_VERSION;
@@ -88,11 +87,13 @@ export interface QaRepairQueueItem {
   required_cross_file_paths?: string[];
 }
 
+// TODO(port:S-STRUCT) QaRepairIgnoredFinding stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface QaRepairIgnoredFinding {
   finding: QaScanFinding;
   reason: string;
 }
 
+// TODO(port:S-STRUCT) QaRepairQueue stays a TypeScript type: it uses `typeof QA_REPAIR_QUEUE_SCHEMA_VERSION`, which has no exact Schema.
 export interface QaRepairQueue {
   schema_version: typeof QA_REPAIR_QUEUE_SCHEMA_VERSION;
   run_id: string;
@@ -112,6 +113,7 @@ export interface QaRepairQueue {
   };
 }
 
+// TODO(port:S-STRUCT) QaRepairSummary stays a TypeScript type: it uses `typeof QA_REPAIR_SUMMARY_SCHEMA_VERSION`, which has no exact Schema.
 export interface QaRepairSummary {
   schema_version: typeof QA_REPAIR_SUMMARY_SCHEMA_VERSION;
   run_id: string;
@@ -139,6 +141,7 @@ export interface QaRepairSummary {
   recommendation: "clean" | "repair_required" | "blocked";
 }
 
+// TODO(port:S-STRUCT) QaRepairShipStatus stays a TypeScript type: it uses `typeof QA_REPAIR_SHIP_STATUS_SCHEMA_VERSION`, which has no exact Schema.
 export interface QaRepairShipStatus {
   schema_version: typeof QA_REPAIR_SHIP_STATUS_SCHEMA_VERSION;
   status: "qa_repair_clean" | "qa_repair_pending" | "qa_repair_blocked";
@@ -156,6 +159,7 @@ export interface QaRepairShipStatus {
   };
 }
 
+// TODO(port:S-STRUCT) BuildQaRepairQueueOptions stays a TypeScript type: it uses the imported type QaScanResult.
 export interface BuildQaRepairQueueOptions {
   runId: string;
   repoRoot: string;
@@ -171,6 +175,7 @@ export interface BuildQaRepairQueueOptions {
   dryRun?: boolean;
 }
 
+// TODO(port:S-STRUCT) QaRepairValidationInput stays a TypeScript type: it uses QaRepairQueueItem, which stays a TypeScript type.
 export interface QaRepairValidationInput {
   item: QaRepairQueueItem;
   postScan: QaScanResult | null;
@@ -186,6 +191,7 @@ export interface QaRepairValidationInput {
   validationArtifacts?: Record<string, string | null | undefined>;
 }
 
+// TODO(port:S-STRUCT) QaRepairValidationResult stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface QaRepairValidationResult {
   itemId: string;
   sourcePath: string;

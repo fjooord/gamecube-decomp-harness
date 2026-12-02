@@ -2,6 +2,7 @@ import { forceReportRun, recordReportRunDashboardArtifacts, reportRunOptionsForG
 import { getLatestRun, openState } from "@server/core/harness-runtime/run-state";
 import { booleanArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 
+// TODO(port:A-FN): reportRun: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function reportRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   const resetBaseline = booleanArg(args, "--reset-baseline");
   const result = await forceReportRun(globals.repoRoot, { ...reportRunOptionsForGame(globals.game), resetBaseline });

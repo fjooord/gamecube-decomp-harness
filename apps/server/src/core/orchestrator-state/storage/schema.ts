@@ -10,10 +10,13 @@ import type {
   RuntimeAgentRole,
 } from "@server/core/shared/types";
 import type { WriteSetEntry } from "@server/core/harness-runtime/run-state/write-set-categories.js";
+import { Schema } from "effect"
 
 
-export type JsonObject = Record<string, unknown>;
-export type GameEventActor = "operator" | "runner" | "agent" | "guardian" | "external_observer";
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
+export const GameEventActor = Schema.Literals(["operator", "runner", "agent", "guardian", "external_observer"])
+export type GameEventActor = typeof GameEventActor.Type
 
 export const schemaMigrations = sqliteTable("schema_migrations", {
   version: integer("version").primaryKey(),

@@ -1,5 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { EXACT_SCORE } from "./constants.js";
+import { Schema } from "effect"
 
 const UNIT_KEYS_TO_DIFF = [
   "fuzzy_match_percent",
@@ -12,131 +13,147 @@ const UNIT_KEYS_TO_DIFF = [
 const FUNCTION_KEYS_TO_DIFF = ["fuzzy_match_percent"] as const;
 const SECTION_KEYS_TO_DIFF = ["fuzzy_match_percent"] as const;
 
+// TODO(port:S-ALIAS) MetricKey stays a TypeScript type: it uses `(typeof UNIT_KEYS_TO_DIFF)[number]`, which has no exact Schema.
 type MetricKey =
   | (typeof UNIT_KEYS_TO_DIFF)[number]
   | (typeof FUNCTION_KEYS_TO_DIFF)[number]
   | (typeof SECTION_KEYS_TO_DIFF)[number];
 
-export interface MetricValues {
-  fuzzy_match_percent?: unknown;
-  matched_code_percent?: unknown;
-  matched_data_percent?: unknown;
-  complete_code_percent?: unknown;
-  complete_data_percent?: unknown;
-  matched_code?: unknown;
-  matched_data?: unknown;
-  size?: unknown;
-}
+export const MetricValues = Schema.Struct({
+  fuzzy_match_percent: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  matched_code_percent: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  matched_data_percent: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  complete_code_percent: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  complete_data_percent: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  matched_code: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  matched_data: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  size: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+export type MetricValues = typeof MetricValues.Type
 
-interface ReportRow {
-  name: string;
-  from?: MetricValues;
-  to?: MetricValues;
-  metadata?: { virtual_address?: unknown };
-  movedAcrossUnits?: boolean;
-}
+const ReportRow = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  from: Schema.mutableKey(Schema.optionalKey(MetricValues)),
+  to: Schema.mutableKey(Schema.optionalKey(MetricValues)),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ virtual_address: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)) }))),
+  movedAcrossUnits: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+type ReportRow = typeof ReportRow.Type
 
-interface ReportUnit extends ReportRow {
-  sections?: ReportRow[];
-  functions?: ReportRow[];
-}
+const ReportUnit = Schema.Struct({
+  ...ReportRow.fields,
+  sections: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(ReportRow)))),
+  functions: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(ReportRow))))
+})
+type ReportUnit = typeof ReportUnit.Type
 
-interface ObjdiffReportChanges {
-  from?: MetricValues;
-  to?: MetricValues;
-  units?: ReportUnit[];
-}
+const ObjdiffReportChanges = Schema.Struct({
+  from: Schema.mutableKey(Schema.optionalKey(MetricValues)),
+  to: Schema.mutableKey(Schema.optionalKey(MetricValues)),
+  units: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(ReportUnit))))
+})
+type ObjdiffReportChanges = typeof ObjdiffReportChanges.Type
 
-export interface MetricChange {
-  name: string | null;
-  key: string;
-  from: number;
-  to: number;
-}
+export const MetricChange = Schema.Struct({
+  name: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  key: Schema.mutableKey(Schema.String),
+  from: Schema.mutableKey(Schema.Number),
+  to: Schema.mutableKey(Schema.Number)
+})
+export type MetricChange = typeof MetricChange.Type
 
-export interface ReportEntry {
-  unitName: string;
-  itemName: string;
-  sourcePath: string;
-  size: number;
-  fromPercent: number;
-  toPercent: number;
-  bytesDelta: number;
-}
+export const ReportEntry = Schema.Struct({
+  unitName: Schema.mutableKey(Schema.String),
+  itemName: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  size: Schema.mutableKey(Schema.Number),
+  fromPercent: Schema.mutableKey(Schema.Number),
+  toPercent: Schema.mutableKey(Schema.Number),
+  bytesDelta: Schema.mutableKey(Schema.Number)
+})
+export type ReportEntry = typeof ReportEntry.Type
 
-export interface RenamedFunction {
-  unitName: string;
-  fromName: string;
-  toName: string;
-  address: string | null;
-  size: number;
-  fromPercent: number;
-  toPercent: number;
-  pairedBy: "address" | "size";
-}
+export const RenamedFunction = Schema.Struct({
+  unitName: Schema.mutableKey(Schema.String),
+  fromName: Schema.mutableKey(Schema.String),
+  toName: Schema.mutableKey(Schema.String),
+  address: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  size: Schema.mutableKey(Schema.Number),
+  fromPercent: Schema.mutableKey(Schema.Number),
+  toPercent: Schema.mutableKey(Schema.Number),
+  pairedBy: Schema.mutableKey(Schema.Literals(["address", "size"]))
+})
+export type RenamedFunction = typeof RenamedFunction.Type
 
-export interface MovedUnit {
-  from: string;
-  to: string;
-}
+export const MovedUnit = Schema.Struct({
+  from: Schema.mutableKey(Schema.String),
+  to: Schema.mutableKey(Schema.String)
+})
+export type MovedUnit = typeof MovedUnit.Type
 
-export interface RegressionReportSummary {
-  matchedCodePercentFrom: number;
-  matchedCodePercentTo: number;
-  matchedCodePercentDelta: number;
-  matchedCodeBytesFrom: number;
-  matchedCodeBytesTo: number;
-  matchedCodeBytesDelta: number;
-  matchedDataPercentFrom: number;
-  matchedDataPercentTo: number;
-  matchedDataPercentDelta: number;
-  matchedDataBytesFrom: number;
-  matchedDataBytesTo: number;
-  matchedDataBytesDelta: number;
-}
+export const RegressionReportSummary = Schema.Struct({
+  matchedCodePercentFrom: Schema.mutableKey(Schema.Number),
+  matchedCodePercentTo: Schema.mutableKey(Schema.Number),
+  matchedCodePercentDelta: Schema.mutableKey(Schema.Number),
+  matchedCodeBytesFrom: Schema.mutableKey(Schema.Number),
+  matchedCodeBytesTo: Schema.mutableKey(Schema.Number),
+  matchedCodeBytesDelta: Schema.mutableKey(Schema.Number),
+  matchedDataPercentFrom: Schema.mutableKey(Schema.Number),
+  matchedDataPercentTo: Schema.mutableKey(Schema.Number),
+  matchedDataPercentDelta: Schema.mutableKey(Schema.Number),
+  matchedDataBytesFrom: Schema.mutableKey(Schema.Number),
+  matchedDataBytesTo: Schema.mutableKey(Schema.Number),
+  matchedDataBytesDelta: Schema.mutableKey(Schema.Number)
+})
+export type RegressionReportSummary = typeof RegressionReportSummary.Type
 
-export type PrPromotionStatus = "pr_ready" | "local_only" | "blocked";
+export const PrPromotionStatus = Schema.Literals(["pr_ready", "local_only", "blocked"])
+export type PrPromotionStatus = typeof PrPromotionStatus.Type
 
-export interface PrPromotionPolicy {
-  minNewMatches: number;
-  minMatchedCodeBytesDelta: number;
-  minMatchedDataBytesDelta: number;
-  minUnmatchedImprovementBytes: number;
-}
+export const PrPromotionPolicy = Schema.Struct({
+  minNewMatches: Schema.mutableKey(Schema.Number),
+  minMatchedCodeBytesDelta: Schema.mutableKey(Schema.Number),
+  minMatchedDataBytesDelta: Schema.mutableKey(Schema.Number),
+  minUnmatchedImprovementBytes: Schema.mutableKey(Schema.Number)
+})
+export type PrPromotionPolicy = typeof PrPromotionPolicy.Type
 
-export interface PrPromotionEvidence {
-  newMatches: number;
-  matchedCodeBytesDelta: number;
-  matchedDataBytesDelta: number;
-  unmatchedImprovementBytes: number;
-  significantUnmatchedImprovements: number;
-  brokenMatches: number;
-  fuzzyRegressions: number;
-  metricRegressions: number;
-}
+export const PrPromotionEvidence = Schema.Struct({
+  newMatches: Schema.mutableKey(Schema.Number),
+  matchedCodeBytesDelta: Schema.mutableKey(Schema.Number),
+  matchedDataBytesDelta: Schema.mutableKey(Schema.Number),
+  unmatchedImprovementBytes: Schema.mutableKey(Schema.Number),
+  significantUnmatchedImprovements: Schema.mutableKey(Schema.Number),
+  brokenMatches: Schema.mutableKey(Schema.Number),
+  fuzzyRegressions: Schema.mutableKey(Schema.Number),
+  metricRegressions: Schema.mutableKey(Schema.Number)
+})
+export type PrPromotionEvidence = typeof PrPromotionEvidence.Type
 
-export interface PrPromotionEvaluation {
-  status: PrPromotionStatus;
-  label: string;
-  reasons: string[];
-  blockers: string[];
-  evidence: PrPromotionEvidence;
-  policy: PrPromotionPolicy;
-}
+export const PrPromotionEvaluation = Schema.Struct({
+  status: Schema.mutableKey(PrPromotionStatus),
+  label: Schema.mutableKey(Schema.String),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  blockers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  evidence: Schema.mutableKey(PrPromotionEvidence),
+  policy: Schema.mutableKey(PrPromotionPolicy)
+})
+export type PrPromotionEvaluation = typeof PrPromotionEvaluation.Type
 
-export interface RegressionReport {
-  regressions: MetricChange[];
-  progressions: MetricChange[];
-  newMatches: ReportEntry[];
-  brokenMatches: ReportEntry[];
-  improvements: ReportEntry[];
-  fuzzyRegressions: ReportEntry[];
-  renames: RenamedFunction[];
-  movedUnits: MovedUnit[];
-  summary: RegressionReportSummary;
-  promotion: PrPromotionEvaluation;
-  markdown: string;
-}
+export const RegressionReport = Schema.Struct({
+  regressions: Schema.mutableKey(Schema.mutable(Schema.Array(MetricChange))),
+  progressions: Schema.mutableKey(Schema.mutable(Schema.Array(MetricChange))),
+  newMatches: Schema.mutableKey(Schema.mutable(Schema.Array(ReportEntry))),
+  brokenMatches: Schema.mutableKey(Schema.mutable(Schema.Array(ReportEntry))),
+  improvements: Schema.mutableKey(Schema.mutable(Schema.Array(ReportEntry))),
+  fuzzyRegressions: Schema.mutableKey(Schema.mutable(Schema.Array(ReportEntry))),
+  renames: Schema.mutableKey(Schema.mutable(Schema.Array(RenamedFunction))),
+  movedUnits: Schema.mutableKey(Schema.mutable(Schema.Array(MovedUnit))),
+  summary: Schema.mutableKey(RegressionReportSummary),
+  promotion: Schema.mutableKey(PrPromotionEvaluation),
+  markdown: Schema.mutableKey(Schema.String)
+})
+export type RegressionReport = typeof RegressionReport.Type
 
 function sameItem(row: ReportRow, candidate: ReportRow, includeName: boolean): boolean {
   if (includeName && row.name !== candidate.name) return false;
@@ -735,6 +752,7 @@ export function buildRegressionReport(
   };
 }
 
+// TODO(port:A-FN): readRegressionReport: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function readRegressionReport(
   reportChangesPath: string,
   title: string,
@@ -745,6 +763,7 @@ export async function readRegressionReport(
   return buildRegressionReport(raw, title, maxRows, promotionPolicy);
 }
 
+// TODO(port:A-FN): writePrReport: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function writePrReport(
   reportChangesPath: string,
   outputPath: string,

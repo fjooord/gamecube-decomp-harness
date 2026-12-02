@@ -1,21 +1,24 @@
 import type { Database } from "bun:sqlite";
+import { Schema } from "effect"
 
+// TODO(port:S-ALIAS) RunEnvelopeValue stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
 type RunEnvelopeValue = bigint | boolean | null | number | string | Uint8Array;
 
-export interface RunEnvelopeCasInput {
-  allowInputsAfterActivation?: boolean;
-  blockersJson?: string;
-  desiredWorkers?: number;
-  eventId: string;
-  expectedRevision: number;
-  headRevision?: string | null;
-  inputsJson?: string | null;
-  remoteApplicationIdsJson?: string;
-  runId: string;
-  status?: string;
-  stopRequestJson?: string | null;
-  terminalReason?: string | null;
-}
+export const RunEnvelopeCasInput = Schema.Struct({
+  allowInputsAfterActivation: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  blockersJson: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  desiredWorkers: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  eventId: Schema.mutableKey(Schema.String),
+  expectedRevision: Schema.mutableKey(Schema.Number),
+  headRevision: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  inputsJson: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  remoteApplicationIdsJson: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  runId: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stopRequestJson: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  terminalReason: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type RunEnvelopeCasInput = typeof RunEnvelopeCasInput.Type
 
 function canonicalJson(value: unknown): string {
   const sort = (child: unknown): unknown => {
