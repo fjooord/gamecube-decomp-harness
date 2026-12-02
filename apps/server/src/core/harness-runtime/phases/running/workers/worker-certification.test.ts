@@ -328,6 +328,12 @@ describe("an un-landed certificate never blocks a later repair (selection vs bud
 
 describe("a steering_located target's certified repair (lane open: steering_located)", () => {
   /** A rewrite of a target whose latest attempt located steering, accepted on the lane: the claim-base gate certified it. */
+  /** The validation with its certification lane left out. */
+  function withoutCertificationLane(validation: WorkerRunnerValidation): WorkerRunnerValidation {
+    const { certificationLane: _lane, ...rest } = validation;
+    return rest;
+  }
+
   function steeringRepair(before: number, after: number): WorkerRunnerValidation {
     return {
       status: "passed",
@@ -386,7 +392,7 @@ describe("a steering_located target's certified repair (lane open: steering_loca
   test("without the lane, an ordinary target's measured baseline is trusted: a lower certified score is not selectable", () => {
     withClaim(90, (store, claim, runId) => {
       const ordinary = settleAttempt(store, claim, runId, {
-        attemptIndex: 0, validation: { ...steeringRepair(90, 88), certificationLane: undefined }, diffText: diff("d();"),
+        attemptIndex: 0, validation: withoutCertificationLane(steeringRepair(90, 88)), diffText: diff("d();"),
         unverified: null, measuredBaselineScore: 90, budget: "certified", laneOpen: null,
       });
       expect(ordinary.certification?.metadata).toMatchObject({ progress: null, high_water_before: 90 });

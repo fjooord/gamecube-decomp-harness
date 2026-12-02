@@ -162,7 +162,7 @@ import {
   type GlobalArgs,
   type WriteSetWideningMode,
 } from "@server/core/game-registry/runtime-options.js";
-import { assertSchedulableRun } from "@server/core/harness-runtime/phases/running/jobs/shared.js";
+import { assertSchedulableRunEffect } from "@server/core/harness-runtime/phases/running/jobs/shared.js";
 import { CLAIM_TTL_GRACE_SECONDS } from "@server/core/harness-runtime/phases/running/worker-ttl.js";
 import { verifyClaimToken } from "@server/core/job-queue/kernel.js";
 import type { ClaimToken } from "@server/core/job-queue/types.js";
@@ -180,7 +180,28 @@ import {
   createSandboxFileToolDefinitions,
   sandboxBashOperations,
 } from "@server/infrastructure/agent-runtime/sandbox-agent-tools.js";
+import { invariant } from "@server/core/shared/invariant";
+import { fromPromise, fromSync, reason, runPromise, runSync, tryCatch } from "@server/core/shared/run";
+import { getRunEffect } from "@server/core/harness-runtime/run-state/runs.js";
+import { openStateEffect } from "@server/core/orchestrator-state";
+import { Console, Data, Effect, Exit, Schema } from "effect"
 
+/** A worker cycle could not start or finish: a bad task file, a missing run, claim, sandbox or workspace, or an unresolvable base. */
+export class WorkerCycleError extends Data.TaggedError("WorkerCycleError")<{ readonly message: string }> {}
+
+const cycleError = (message: string) => new WorkerCycleError({ message });
+
+/** `T` with each key whose value may be undefined made optional and defined. */
+type DefinedFields<T> =
+  & { [K in keyof T as undefined extends T[K] ? never : K]: T[K] }
+  & { [K in keyof T as undefined extends T[K] ? K : never]?: Exclude<T[K], undefined> };
+
+/** The object without its undefined-valued keys, for targets that leave an unset field out instead of setting it undefined. */
+function definedFields<T extends object>(value: T): DefinedFields<T> {
+  return Object.fromEntries(Object.entries(value).filter((entry) => entry[1] !== undefined)) as DefinedFields<T>;
+}
+
+// WorkerCycleResult stays a TypeScript type: it uses `SandboxSleepStats & { enabled: boolean; debounceMs: number }`, which has no exact Schema.
 export interface WorkerCycleResult {
   runId: string;
   claimId: string;
@@ -188,9 +209,9 @@ export interface WorkerCycleResult {
   epochTargetId: string;
   target: string;
   writeSet: string[];
-  workerOutput?: string;
-  workerSystemPrompt?: string;
-  workerUserPrompt?: string;
+  workerOutput?: string | undefined;
+  workerSystemPrompt?: string | undefined;
+  workerUserPrompt?: string | undefined;
   workerStatePath: string;
   lifecycleStatus: string;
   bestCheckpointId: string | null;
@@ -199,36 +220,39 @@ export interface WorkerCycleResult {
   wakeEvent: string;
   dryRun: boolean;
   sandboxSleep: SandboxSleepStats & { enabled: boolean; debounceMs: number };
-  failed?: boolean;
-  providerFailure?: boolean;
-  providerOutage?: boolean;
-  errorKind?: string;
-  error?: string;
+  failed?: boolean | undefined;
+  providerFailure?: boolean | undefined;
+  providerOutage?: boolean | undefined;
+  errorKind?: string | undefined;
+  error?: string | undefined;
   workerOutputIntegration?: {
     itemId: string;
     processed: WorkerOutputIntegrationApplyResult[];
-  };
+  } | undefined;
 }
 
+// WorkerAttemptEvaluation stays a TypeScript type: it uses the imported type PiRunResult.
 interface WorkerAttemptEvaluation {
   result: PiRunResult;
   agentNote: Record<string, unknown> | null;
-  parsedError?: string;
+  parsedError?: string | undefined;
   runnerValidation: WorkerChangeValidation;
   repairReasons: string[];
   continuationDecision: WorkerContinuationDecision;
   writeSetDiffChanged: boolean;
   outOfWriteSetChanges: OutOfWriteSetChange[];
   postAttemptDiffPath: string;
-  repairFeedbackPath?: string;
+  repairFeedbackPath?: string | undefined;
 }
 
-interface WorkerErrorClassification {
-  kind: string;
-  summary: string;
-  reasons: string[];
-}
+const WorkerErrorClassification = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  summary: Schema.mutableKey(Schema.String),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type WorkerErrorClassification = typeof WorkerErrorClassification.Type
 
+// PostReturnCheckValidation stays a TypeScript type: it intersects `WorkerRunnerValidation`, which is not a struct of this file.
 type PostReturnCheckValidation = WorkerRunnerValidation & { status: "passed" | "failed" | "skipped" };
 
 function shellQuote(value: string): string {
@@ -400,8 +424,10 @@ export function isReworkErrorKind(kind: string): boolean {
 // records make that visible to the worker (repair reason), to QA (snapshot
 // extension), and to telemetry (checkpoint metadata) sizing a future
 // write-set-widening design.
+// OutOfWriteSetCategory stays a TypeScript type: it uses the generic type `Exclude<WriteSetCategory, "target-source">`.
 export type OutOfWriteSetCategory = Exclude<WriteSetCategory, "target-source">;
 
+// OutOfWriteSetChange stays a TypeScript type: it uses OutOfWriteSetCategory, which stays a TypeScript type.
 export interface OutOfWriteSetChange {
   path: string;
   category: OutOfWriteSetCategory;
@@ -447,6 +473,7 @@ export function outOfWriteSetRepairReason(changes: OutOfWriteSetChange[]): strin
   );
 }
 
+// ParsedWorkerWideningRequest stays a TypeScript type: it uses the imported type WideningRequest.
 export interface ParsedWorkerWideningRequest {
   request: WideningRequest | null;
   error?: string;
@@ -478,6 +505,7 @@ function safeRepoRelativePath(repoRoot: string, path: string): string | null {
   return relativePath && !relativePath.startsWith("..") && !isAbsolute(relativePath) ? resolved : null;
 }
 
+// headerDeclaresEvidenceSymbol: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there), and it never rejects on its own.
 export async function headerDeclaresEvidenceSymbol(
   repoRoot: string,
   request: WideningRequest,
@@ -680,6 +708,7 @@ const WORKER_PI_SESSION_RETRYABLE_PATTERNS = [
   /\b50[234]\b/,
 ] as const;
 
+// WorkerPiContextRetryDecision stays a TypeScript type: it uses `typeof WORKER_PI_CONTEXT_RETRY_POLICY.mode`, which has no exact Schema.
 export interface WorkerPiContextRetryDecision {
   policy: typeof WORKER_PI_CONTEXT_RETRY_POLICY.mode;
   shouldRetry: boolean;
@@ -694,6 +723,7 @@ export interface WorkerPiContextRetryDecision {
   budgets: readonly WorkerPromptContextBudget[];
 }
 
+// WorkerPiSessionRetryDecision stays a TypeScript type: it uses `typeof WORKER_PI_SESSION_RETRY_POLICY.mode`, which has no exact Schema.
 export interface WorkerPiSessionRetryDecision {
   policy: typeof WORKER_PI_SESSION_RETRY_POLICY.mode;
   shouldRetry: boolean;
@@ -875,6 +905,7 @@ export function workerFacingRepairRequest(repairRequest: Record<string, unknown>
   return sanitizeWorkerRepairValue(repairRequest) as Record<string, unknown>;
 }
 
+// buildRepairRequestInlineArtifacts: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there), and it never rejects on its own.
 export async function buildRepairRequestInlineArtifacts(params: {
   agentOutputPath: string;
   returnGatePath: string;
@@ -905,6 +936,7 @@ export async function buildRepairRequestInlineArtifacts(params: {
   return artifacts;
 }
 
+// WorkerContinuationDecision stays a TypeScript type: it uses `typeof WORKER_ATTEMPT_BUDGET_POLICY.mode`, which has no exact Schema.
 export interface WorkerContinuationDecision {
   policy: typeof WORKER_ATTEMPT_BUDGET_POLICY.mode;
   shouldContinue: boolean;
@@ -924,6 +956,7 @@ export interface WorkerContinuationDecision {
   latestReasons: string[];
 }
 
+// WorkerContinuationCheckpoint stays a TypeScript type: it uses the generic type `Pick<WorkerCheckpointRecord, "attemptIndex" | "exactMatch" | "hardGatesPassed" | "selectable" | "newScore">`.
 type WorkerContinuationCheckpoint = Pick<WorkerCheckpointRecord, "attemptIndex" | "exactMatch" | "hardGatesPassed" | "selectable" | "newScore">;
 
 function orderedContinuationCheckpoints(checkpoints: WorkerContinuationCheckpoint[], attemptIndex: number): WorkerContinuationCheckpoint[] {
@@ -1000,7 +1033,7 @@ export function workerContinuationDecision(params: {
    */
   budgetExtension?: "score" | "certified";
   /** `certified` only: the claim's budget grants (`certificationGrantCount`). */
-  certifiedGrants?: number;
+  certifiedGrants?: number | undefined;
   /**
    * The game's steering gate is enforced: a measured exact match that is not
    * selectable (uncertified) earns no extension under the `score` rule either.
@@ -1131,6 +1164,7 @@ function renderPostReturnCheckCommand(
   return template.replace(/\{([a-z_]+)\}/g, (match, key: string) => replacements[key] ?? match);
 }
 
+// captureWriteSetDiff: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there).
 async function captureWriteSetDiff(workspaceExec: WorkspaceExec, writeSet: string[], outputPath: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const result = await captureWorkspaceGitDiff(workspaceExec, writeSet, outputPath);
   if (result.stderr) await writeFile(`${outputPath}.stderr.txt`, result.stderr);
@@ -1140,6 +1174,7 @@ async function captureWriteSetDiff(workspaceExec: WorkspaceExec, writeSet: strin
 // Full-worktree changed-path list (tracked files, matching the `git diff`
 // patch-capture view). Compared against the write set, this is what exposes
 // edits that patch capture would silently drop.
+// captureWorktreeChangedPaths: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there).
 async function captureWorktreeChangedPaths(workspaceExec: WorkspaceExec, outputPath: string): Promise<string[]> {
   const result = await workspaceExec.exec(["git", "diff", "--name-only"]);
   await writeFile(outputPath, result.stdout);
@@ -1150,6 +1185,7 @@ async function captureWorktreeChangedPaths(workspaceExec: WorkspaceExec, outputP
     .filter(Boolean);
 }
 
+// runPostReturnCheck: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there).
 async function runPostReturnCheck(params: {
   commandTemplate: string;
   dryRun: boolean;
@@ -1199,7 +1235,7 @@ async function runPostReturnCheck(params: {
 }
 
 function compactPostReturnCheck(validation: PostReturnCheckValidation): NonNullable<WorkerRunnerValidation["postReturnCheck"]> {
-  return {
+  return definedFields({
     status: validation.status,
     reasons: validation.reasons,
     command: validation.command,
@@ -1207,7 +1243,7 @@ function compactPostReturnCheck(validation: PostReturnCheckValidation): NonNulla
     summaryPath: validation.summaryPath,
     stdoutPath: validation.stdoutPath,
     stderrPath: validation.stderrPath,
-  };
+  });
 }
 
 function outputTail(text: string, maxChars = 2000): string {
@@ -1215,22 +1251,26 @@ function outputTail(text: string, maxChars = 2000): string {
 }
 
 export function resolveBaseRev(repoRoot: string, requested: string): string {
+  return runSync(resolveBaseRevEffect(repoRoot, requested));
+}
+
+export const resolveBaseRevEffect = (repoRoot: string, requested: string): Effect.Effect<string, WorkerCycleError> => Effect.suspend(() => {
   const candidate = requested.trim() && requested.trim() !== "unknown" ? requested.trim() : "HEAD";
   const resolved = Bun.spawnSync(["git", "-C", repoRoot, "rev-parse", "--verify", `${candidate}^{commit}`], {
     stdout: "pipe",
     stderr: "pipe",
   });
-  if (resolved.exitCode === 0) return resolved.stdout.toString().trim();
+  if (resolved.exitCode === 0) return Effect.succeed(resolved.stdout.toString().trim());
 
   const fallback = Bun.spawnSync(["git", "-C", repoRoot, "rev-parse", "--verify", "HEAD^{commit}"], {
     stdout: "pipe",
     stderr: "pipe",
   });
   if (fallback.exitCode !== 0) {
-    throw new Error(`Unable to resolve base revision ${requested || "HEAD"}: ${fallback.stderr.toString().trim()}`);
+    return Effect.fail(cycleError(`Unable to resolve base revision ${requested || "HEAD"}: ${fallback.stderr.toString().trim()}`));
   }
-  return fallback.stdout.toString().trim();
-}
+  return Effect.succeed(fallback.stdout.toString().trim());
+});
 
 function envKeyForToolPath(id: string): string {
   return `ORCH_WORKER_TOOL_${id.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase()}`;
@@ -1284,16 +1324,15 @@ export async function probeMwccDebugCompilerProvisioned(
   sandboxHandle: SandboxHandle,
   workerRepoRoot: string,
 ): Promise<boolean> {
-  try {
-    const result = await sandboxHandle.exec([...MWCC_DEBUG_COMPILER_PROBE_COMMAND], {
-      cwd: workerRepoRoot,
-      timeoutMs: MWCC_DEBUG_COMPILER_PROBE_TIMEOUT_MS,
-    });
-    return result.exitCode === 0;
-  } catch {
-    return false;
-  }
+  return runPromise(probeMwccDebugCompilerProvisionedEffect(sandboxHandle, workerRepoRoot));
 }
+
+/** A failed probe reads as not provisioned. */
+export const probeMwccDebugCompilerProvisionedEffect = (sandboxHandle: SandboxHandle, workerRepoRoot: string) =>
+  fromPromise(() => sandboxHandle.exec([...MWCC_DEBUG_COMPILER_PROBE_COMMAND], {
+    cwd: workerRepoRoot,
+    timeoutMs: MWCC_DEBUG_COMPILER_PROBE_TIMEOUT_MS,
+  })).pipe(Effect.map((result) => result.exitCode === 0), Effect.orElseSucceed(() => false));
 
 export const WORKER_CANONICAL_TOOL_PATH_PROBE_TIMEOUT_MS = 10_000;
 
@@ -1301,9 +1340,16 @@ export async function probeExistingWorkerCanonicalToolPaths(
   sandboxHandle: SandboxHandle,
   workerRepoRoot: string,
 ): Promise<Set<string>> {
+  return runPromise(probeExistingWorkerCanonicalToolPathsEffect(sandboxHandle, workerRepoRoot));
+}
+
+export const probeExistingWorkerCanonicalToolPathsEffect = (
+  sandboxHandle: SandboxHandle,
+  workerRepoRoot: string,
+) => Effect.gen(function* () {
   const relativePaths = WORKER_CANONICAL_TOOL_PATHS.map((tool) => tool.relativePath);
   const candidates = new Set<string>(relativePaths);
-  const result = await sandboxHandle.exec(
+  const result = yield* fromPromise(() => sandboxHandle.exec(
     [
       "bash",
       "-lc",
@@ -1315,9 +1361,9 @@ export async function probeExistingWorkerCanonicalToolPaths(
       cwd: workerRepoRoot,
       timeoutMs: WORKER_CANONICAL_TOOL_PATH_PROBE_TIMEOUT_MS,
     },
-  );
+  ));
   if (result.exitCode !== 0) {
-    throw new Error(
+    return yield* cycleError(
       `Unable to probe canonical worker tool paths in ${workerRepoRoot}` +
       (result.stderr.trim() ? `: ${result.stderr.trim()}` : ""),
     );
@@ -1327,8 +1373,9 @@ export async function probeExistingWorkerCanonicalToolPaths(
       .split(/\r?\n/)
       .filter((relativePath) => candidates.has(relativePath)),
   );
-}
+});
 
+// integrateWorkerDiff: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there).
 async function integrateWorkerDiff(params: {
   integrationRepoRoot: string;
   outputDir: string;
@@ -1399,6 +1446,7 @@ function mergeRunnerValidation(changeValidation: WorkerChangeValidation, postRet
   return { ...changeValidation, postReturnCheck: postReturnCheckSummary };
 }
 
+// WorkerAdvisoryMode stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface WorkerAdvisoryMode {
   requested: AdvisoryAdjudicationMode;
   /** What the worker runs: enforce without enforcement-qualified thresholds runs as shadow. */
@@ -1430,6 +1478,7 @@ export function resolveWorkerAdvisoryMode(
   return { requested, ...effectiveMode(requested, resolved), config: resolved };
 }
 
+// WorkerAdvisoryCandidateInput stays a TypeScript type: it uses WorkerAdvisoryMode, which stays a TypeScript type.
 interface WorkerAdvisoryCandidateInput {
   mode: WorkerAdvisoryMode;
   validation: WorkerChangeValidation;
@@ -1465,6 +1514,7 @@ function workerLlmReviewCandidate(input: WorkerAdvisoryCandidateInput): LlmRevie
   });
 }
 
+// DeferredAdvisoryOutcome stays a TypeScript type: it uses the imported type WorkerChangeValidation.
 interface DeferredAdvisoryOutcome {
   /** What the post-return check sees: passed only when adjudication accepted every advisory. */
   validation: WorkerChangeValidation;
@@ -1474,6 +1524,7 @@ interface DeferredAdvisoryOutcome {
   patchText: string | null;
 }
 
+// readAdvisoryPatch: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there), and it never rejects on its own.
 /** Enforce only: the attempt's QA patch when its scan flagged advisories, or null when unreadable. */
 async function readAdvisoryPatch(validation: WorkerChangeValidation): Promise<string | null> {
   const scanPath = validation.qaLint?.scanPath;
@@ -1492,6 +1543,7 @@ function abortedBy(signal: AbortSignal): Promise<null> {
   });
 }
 
+// adjudicateDeferredAdvisories: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there), and it never rejects on its own.
 /**
  * Enforce inline (plan §6.6): adjudicates an attempt's deferred advisory-only
  * QA findings within the claim deadline budget, before the post-return
@@ -1661,6 +1713,7 @@ function clampSummary(text: string, maxChars = 400): string {
   return trimmed.length <= maxChars ? trimmed : `${trimmed.slice(0, maxChars)}…`;
 }
 
+// WorkerTaskFileBase stays a TypeScript type: it uses the imported type ClaimToken.
 interface WorkerTaskFileBase {
   version: 1;
   run_id: string;
@@ -1682,6 +1735,7 @@ interface WorkerTaskFileBase {
   advisory_adjudication: AdvisoryAdjudicationMode;
 }
 
+// WorkerTaskFile stays a TypeScript type: it uses WorkerTaskFileBase, which stays a TypeScript type.
 interface WorkerTaskFile extends WorkerTaskFileBase {
   execution_class: "sandbox";
   sandbox_id: string;
@@ -1690,91 +1744,98 @@ interface WorkerTaskFile extends WorkerTaskFileBase {
   unverified_report_locator: string | null;
 }
 
-function requiredTaskString(value: unknown, field: string): string {
-  if (typeof value !== "string" || !value.trim()) throw new Error(`Worker task is missing required string ${field}`);
-  return value;
-}
+const requiredTaskString = (value: unknown, field: string): Effect.Effect<string, WorkerCycleError> =>
+  typeof value !== "string" || !value.trim()
+    ? Effect.fail(cycleError(`Worker task is missing required string ${field}`))
+    : Effect.succeed(value);
 
 export async function readWorkerTaskFile(args: Map<string, string | true>): Promise<WorkerTaskFile> {
+  return runPromise(readWorkerTaskFileEffect(args));
+}
+
+export const readWorkerTaskFileEffect = (args: Map<string, string | true>) => Effect.gen(function* () {
   const taskFile = stringArg(args, "--task-file", "").trim();
-  if (!taskFile) throw new Error("worker-task requires --task-file");
-  let value: unknown;
-  try {
-    value = JSON.parse(await readFile(taskFile, "utf8"));
-  } catch (error) {
-    throw new Error(`Unable to read worker task file ${taskFile}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Worker task file must contain a JSON object");
+  if (!taskFile) return yield* cycleError("worker-task requires --task-file");
+  const value: unknown = yield* fromPromise(() => readFile(taskFile, "utf8")).pipe(
+    Effect.flatMap((text) => fromSync((): unknown => JSON.parse(text))),
+    Effect.mapError((error) => cycleError(`Unable to read worker task file ${taskFile}: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`)),
+  );
+  if (!value || typeof value !== "object" || Array.isArray(value)) return yield* cycleError("Worker task file must contain a JSON object");
   const row = value as Record<string, unknown>;
-  if (row.version !== 1) throw new Error(`Unsupported worker task version: ${String(row.version)}`);
+  if (row.version !== 1) return yield* cycleError(`Unsupported worker task version: ${String(row.version)}`);
   const rawToken = row.claim_token;
-  if (!rawToken || typeof rawToken !== "object" || Array.isArray(rawToken)) throw new Error("Worker task is missing claim_token");
+  if (!rawToken || typeof rawToken !== "object" || Array.isArray(rawToken)) return yield* cycleError("Worker task is missing claim_token");
   const tokenRow = rawToken as Record<string, unknown>;
   const claimToken: ClaimToken = {
-    jobId: requiredTaskString(tokenRow.jobId, "claim_token.jobId"),
-    kind: requiredTaskString(tokenRow.kind, "claim_token.kind") as ClaimToken["kind"],
-    leaseId: requiredTaskString(tokenRow.leaseId, "claim_token.leaseId"),
+    jobId: yield* requiredTaskString(tokenRow.jobId, "claim_token.jobId"),
+    kind: (yield* requiredTaskString(tokenRow.kind, "claim_token.kind")) as ClaimToken["kind"],
+    leaseId: yield* requiredTaskString(tokenRow.leaseId, "claim_token.leaseId"),
   };
-  if (claimToken.kind !== "worker") throw new Error(`Worker task claim_token has invalid kind: ${claimToken.kind}`);
-  const executionClass = requiredTaskString(row.execution_class, "execution_class");
+  if (claimToken.kind !== "worker") return yield* cycleError(`Worker task claim_token has invalid kind: ${claimToken.kind}`);
+  const executionClass = yield* requiredTaskString(row.execution_class, "execution_class");
   if (executionClass !== "sandbox") {
-    throw new Error(`Worker task has invalid execution_class: ${executionClass}`);
+    return yield* cycleError(`Worker task has invalid execution_class: ${executionClass}`);
   }
   if (typeof row.ttl_seconds !== "number" || !Number.isFinite(row.ttl_seconds) || row.ttl_seconds <= 0) {
-    throw new Error("Worker task requires a positive ttl_seconds");
+    return yield* cycleError("Worker task requires a positive ttl_seconds");
   }
   if (typeof row.sandbox_sleep !== "boolean") {
-    throw new Error("Worker task requires boolean sandbox_sleep");
+    return yield* cycleError("Worker task requires boolean sandbox_sleep");
   }
   if (
     typeof row.sandbox_sleep_debounce_ms !== "number"
     || !Number.isFinite(row.sandbox_sleep_debounce_ms)
     || row.sandbox_sleep_debounce_ms < 0
   ) {
-    throw new Error("Worker task requires a non-negative sandbox_sleep_debounce_ms");
+    return yield* cycleError("Worker task requires a non-negative sandbox_sleep_debounce_ms");
   }
   if (!row.write_set_flags || typeof row.write_set_flags !== "object" || Array.isArray(row.write_set_flags)) {
-    throw new Error("Worker task is missing write_set_flags");
+    return yield* cycleError("Worker task is missing write_set_flags");
   }
   if (typeof row.post_return_check_command !== "string" || typeof row.worker_configure_command !== "string") {
-    throw new Error("Worker task command fields must be strings");
+    return yield* cycleError("Worker task command fields must be strings");
   }
   const common: WorkerTaskFileBase = {
     version: 1,
-    run_id: requiredTaskString(row.run_id, "run_id"),
-    worker_id: requiredTaskString(row.worker_id, "worker_id"),
-    job_id: requiredTaskString(row.job_id, "job_id"),
+    run_id: yield* requiredTaskString(row.run_id, "run_id"),
+    worker_id: yield* requiredTaskString(row.worker_id, "worker_id"),
+    job_id: yield* requiredTaskString(row.job_id, "job_id"),
     claim_token: claimToken,
-    target_claim_id: requiredTaskString(row.target_claim_id, "target_claim_id"),
-    worker_state_id: requiredTaskString(row.worker_state_id, "worker_state_id"),
-    base_rev: requiredTaskString(row.base_rev, "base_rev"),
-    artifact_dir: requiredTaskString(row.artifact_dir, "artifact_dir"),
+    target_claim_id: yield* requiredTaskString(row.target_claim_id, "target_claim_id"),
+    worker_state_id: yield* requiredTaskString(row.worker_state_id, "worker_state_id"),
+    base_rev: yield* requiredTaskString(row.base_rev, "base_rev"),
+    artifact_dir: yield* requiredTaskString(row.artifact_dir, "artifact_dir"),
     ttl_seconds: row.ttl_seconds,
     sandbox_sleep: row.sandbox_sleep,
     sandbox_sleep_debounce_ms: row.sandbox_sleep_debounce_ms,
-    thinking_level: requiredTaskString(row.thinking_level, "thinking_level"),
+    thinking_level: yield* requiredTaskString(row.thinking_level, "thinking_level"),
     post_return_check_command: row.post_return_check_command,
     worker_configure_command: row.worker_configure_command,
-    graph_db_path: requiredTaskString(row.graph_db_path, "graph_db_path"),
+    graph_db_path: yield* requiredTaskString(row.graph_db_path, "graph_db_path"),
     write_set_flags: row.write_set_flags as ReturnType<typeof writeSetIntegrationFlags>,
     // Task files written before the flag existed carry no key and read as the default.
     advisory_adjudication: row.advisory_adjudication === undefined
       ? DEFAULT_ADVISORY_ADJUDICATION_MODE
       : parseAdvisoryAdjudicationMode(row.advisory_adjudication, "Worker task advisory_adjudication"),
   };
-  return {
+  const taskFileValue: WorkerTaskFile = {
     ...common,
     execution_class: "sandbox",
-    sandbox_id: requiredTaskString(row.sandbox_id, "sandbox_id"),
-    workspace_root: requiredTaskString(row.workspace_root, "workspace_root"),
+    sandbox_id: yield* requiredTaskString(row.sandbox_id, "sandbox_id"),
+    workspace_root: yield* requiredTaskString(row.workspace_root, "workspace_root"),
     unverified_report_locator: typeof row.unverified_report_locator === "string" && row.unverified_report_locator
       ? row.unverified_report_locator
       : null,
   };
-}
+  return taskFileValue;
+});
 
 export function reconstructClaimedWorkerTask(store: StateStore, task: WorkerTaskFile): ClaimedTarget & { worktreePath: string } {
-  const row = store.db.query(`
+  return runSync(reconstructClaimedWorkerTaskEffect(store, task));
+}
+
+export const reconstructClaimedWorkerTaskEffect = (store: StateStore, task: WorkerTaskFile) => Effect.gen(function* () {
+  const row = yield* fromSync(() => store.db.query(`
     SELECT epoch_targets.*, target_claims.worker_id AS claim_worker_id,
       target_claims.ttl AS claim_ttl, target_claims.write_set_json,
       target_claims.write_set_entries_json,
@@ -1783,11 +1844,11 @@ export function reconstructClaimedWorkerTask(store: StateStore, task: WorkerTask
     JOIN epoch_targets ON epoch_targets.id = target_claims.epoch_target_id
     JOIN worker_state ON worker_state.target_claim_id = target_claims.id
     WHERE target_claims.id = ? AND target_claims.status = 'active' AND worker_state.id = ?
-  `).get(task.target_claim_id, task.worker_state_id) as Record<string, unknown> | null;
-  if (!row) throw new Error(`Active target claim not found for worker task: ${task.target_claim_id}`);
-  if (String(row.claim_worker_id) !== task.worker_id) throw new Error(`Worker task worker_id does not match target claim ${task.target_claim_id}`);
+  `).get(task.target_claim_id, task.worker_state_id) as Record<string, unknown> | null);
+  if (!row) return yield* cycleError(`Active target claim not found for worker task: ${task.target_claim_id}`);
+  if (String(row.claim_worker_id) !== task.worker_id) return yield* cycleError(`Worker task worker_id does not match target claim ${task.target_claim_id}`);
   const entries = normalizeWriteSetEntries(row.write_set_entries_json, row.write_set_json);
-  return {
+  const reconstructed: ClaimedTarget & { worktreePath: string } = {
     ...epochTargetToClaim(row, {
       claimId: task.target_claim_id,
       workerStateId: task.worker_state_id,
@@ -1798,7 +1859,8 @@ export function reconstructClaimedWorkerTask(store: StateStore, task: WorkerTask
     writeSetEntries: entries,
     worktreePath: task.workspace_root,
   };
-}
+  return reconstructed;
+});
 
 export interface WorkerTaskRuntimeDeps {
   sandboxProvider?: SandboxProvider;
@@ -1827,24 +1889,31 @@ export async function runWorkerCycleFromTask(
   args: Map<string, string | true>,
   deps: WorkerTaskRuntimeDeps = {},
 ): Promise<WorkerCycleResult> {
-  const task = await readWorkerTaskFile(args);
-  const store = openState(globals.stateDir, { migrate: false });
-  try {
-    if (task.claim_token.jobId !== task.job_id) throw new Error("Worker task job_id does not match claim_token.jobId");
-    verifyClaimToken(store, task.claim_token);
-    const run = getRun(store, task.run_id);
-    if (!run) throw new Error(`Run not found: ${task.run_id}`);
-    assertSchedulableRun(run, "worker-task");
+  return runPromise(runWorkerCycleFromTaskEffect(globals, args, deps));
+}
+
+export const runWorkerCycleFromTaskEffect = (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+  deps: WorkerTaskRuntimeDeps = {},
+) => Effect.gen(function* () {
+  const task = yield* readWorkerTaskFileEffect(args);
+  return yield* Effect.acquireUseRelease(openStateEffect(globals.stateDir, { migrate: false }), (store) => Effect.gen(function* () {
+    if (task.claim_token.jobId !== task.job_id) return yield* cycleError("Worker task job_id does not match claim_token.jobId");
+    yield* fromSync(() => verifyClaimToken(store, task.claim_token));
+    const run = yield* getRunEffect(store, task.run_id);
+    if (!run) return yield* cycleError(`Run not found: ${task.run_id}`);
+    yield* assertSchedulableRunEffect(run, "worker-task");
     const sessionGameId = run.gameId ?? globals.game?.gameId ?? globals.gameId;
-    const sessionId = canonicalHarnessSessionId({
+    const sessionId = yield* fromSync(() => canonicalHarnessSessionId({
       db: store.db,
-      gameId: sessionGameId,
+      ...(sessionGameId === undefined ? {} : { gameId: sessionGameId }),
       fallback: task.run_id,
-    });
-    const claimed = reconstructClaimedWorkerTask(store, task);
+    }));
+    const claimed = yield* reconstructClaimedWorkerTaskEffect(store, task);
     const provider = deps.sandboxProvider ?? new DaytonaSandboxProvider();
-    const rawSandboxHandle = await provider.get(task.sandbox_id);
-    if (!rawSandboxHandle) throw new Error(`Worker task sandbox does not exist: ${task.sandbox_id}`);
+    const rawSandboxHandle = yield* fromPromise(() => provider.get(task.sandbox_id));
+    if (!rawSandboxHandle) return yield* cycleError(`Worker task sandbox does not exist: ${task.sandbox_id}`);
     const sleepController = task.sandbox_sleep
       ? wrapSandboxHandleWithSleep(rawSandboxHandle, {
           debounceMs: task.sandbox_sleep_debounce_ms,
@@ -1854,6 +1923,7 @@ export async function runWorkerCycleFromTask(
     const sandboxHandle: SandboxHandle = sleepController ?? rawSandboxHandle;
     let finalizeSleepPromise: Promise<SandboxSleepStats> | null = null;
     const finalizeSandboxSleep = (): Promise<SandboxSleepStats> => {
+      // A memoized Promise callback: executeClaimedWorker (a Promise function) and this cleanup both await it.
       finalizeSleepPromise ??= (async () => {
         await sleepController?.close();
         const stats = sleepController?.stats() ?? disabledSandboxSleepStats();
@@ -1868,27 +1938,23 @@ export async function runWorkerCycleFromTask(
       })();
       return finalizeSleepPromise;
     };
-    let taskFailed = false;
-    try {
-      const workspaceCheck = await sandboxHandle.exec(["test", "-d", "."], {
+    const attempt = Effect.gen(function* () {
+      const workspaceCheck = yield* fromPromise(() => sandboxHandle.exec(["test", "-d", "."], {
         cwd: task.workspace_root,
         timeoutMs: 30_000,
-      });
+      }));
       if (workspaceCheck.exitCode !== 0) {
-        throw new Error(
+        return yield* cycleError(
           `Worker task sandbox workspace does not exist: ${task.workspace_root}` +
           (workspaceCheck.stderr.trim() ? `: ${workspaceCheck.stderr.trim()}` : ""),
         );
       }
       // Re-attaching to an existing sandbox: restore <checkout>/../mwcc -> /opt/mwcc (a no-op on older images).
-      try {
-        await ensureSandboxCompilerSourceLink(sandboxHandle, task.workspace_root);
-      } catch (error) {
-        console.error(`[sandbox] worker ${task.worker_id}: compiler source link not restored: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      yield* tryCatch(fromPromise(() => ensureSandboxCompilerSourceLink(sandboxHandle, task.workspace_root)), (error) =>
+        Console.error(`[sandbox] worker ${task.worker_id}: compiler source link not restored: ${error instanceof Error ? error.message : String(error)}`));
       const workerRepoRoot = task.workspace_root;
       const workspaceExec = sandboxWorkspaceExec(sandboxHandle, workerRepoRoot);
-      return await executeClaimedWorker({
+      return yield* fromPromise(() => executeClaimedWorker({
         store,
         globals,
         run,
@@ -1898,7 +1964,7 @@ export async function runWorkerCycleFromTask(
         workerRepoRoot,
         workspaceExec,
         sandboxHandle,
-        runAgent: deps.runAgent,
+        ...(deps.runAgent ? { runAgent: deps.runAgent } : {}),
         outputDir: task.artifact_dir,
         baseRev: task.base_rev,
         ttlSeconds: task.ttl_seconds,
@@ -1911,30 +1977,29 @@ export async function runWorkerCycleFromTask(
         sandboxSleepDebounceMs: task.sandbox_sleep_debounce_ms,
         finalizeSandboxSleep,
         advisoryAdjudication: task.advisory_adjudication,
-        advisoryConfig: deps.advisoryConfig,
-        qaScanRunner: deps.qaScanRunner,
-        nodeKernel: deps.nodeKernel,
+        ...(deps.advisoryConfig ? { advisoryConfig: deps.advisoryConfig } : {}),
+        ...(deps.qaScanRunner ? { qaScanRunner: deps.qaScanRunner } : {}),
+        ...(deps.nodeKernel ? { nodeKernel: deps.nodeKernel } : {}),
         unverifiedReportLocator: task.unverified_report_locator,
-      });
-    } catch (error) {
-      taskFailed = true;
-      throw error;
-    } finally {
-      try {
-        await finalizeSandboxSleep();
-      } catch (error) {
-        if (!taskFailed) throw error;
-        console.error(
-          `[sandbox-sleep] worker ${task.worker_id}: close failed after worker error: `
-          + (error instanceof Error ? error.message : String(error)),
-        );
-      }
+      }));
+    });
+    // try/catch/finally: the sandbox sleep always finalizes; its failure replaces a
+    // successful result, and after a worker error it is only logged.
+    const outcome = yield* Effect.exit(attempt);
+    const finalized = yield* Effect.exit(fromPromise(() => finalizeSandboxSleep()));
+    if (Exit.isFailure(finalized)) {
+      if (Exit.isSuccess(outcome)) return yield* Effect.failCause(finalized.cause);
+      const error = reason(finalized.cause);
+      yield* Console.error(
+        `[sandbox-sleep] worker ${task.worker_id}: close failed after worker error: `
+        + (error instanceof Error ? error.message : String(error)),
+      );
     }
-  } finally {
-    store.db.close();
-  }
-}
+    return yield* outcome;
+  }), (store) => Effect.sync(() => store.db.close()));
+});
 
+// Not ported: executeClaimedWorker stays a Promise function. Its ~1,700-line attempt loop awaits the agent, the sandbox and the gates; runWorkerCycleFromTaskEffect reaches it through fromPromise.
 async function executeClaimedWorker(params: {
   store: StateStore;
   globals: GlobalArgs;
@@ -1974,17 +2039,18 @@ async function executeClaimedWorker(params: {
     let currentEntries = [...claimed.writeSetEntries];
     const wideningIds: string[] = [];
     const game = gameMetadata(globals, { graphDbPath, repoRoot: workerRepoRoot });
+    const gameValidationFields = globals.game ? definedFields(globals.game.validation) : undefined;
     // Steering-gated games: a function with no completion credit at the claim base (an active
     // `unverified_match`, or a rollback no certifying rev of which is its ancestor) stays
     // unmatched in the measures the worker starts from and is never labelled complete.
     const unverifiedIndex = steeringCompletionHolds(
       store,
-      { gameId: globals.game?.gameId ?? globals.gameId, steeringGate: globals.game?.matching?.steeringGate },
+      { gameId: globals.game?.gameId ?? globals.gameId ?? null, steeringGate: globals.game?.matching?.steeringGate ?? null },
       globals.repoRoot,
     )?.at(baseRev);
     const snapshot = loadKnowledgeBoardSnapshot(globals.repoRoot, {
       graphDbPath,
-      validation: globals.game?.validation,
+      ...(globals.game ? { validation: globals.game.validation } : {}),
       ...(unverifiedIndex ? { unverified: unverifiedIndex } : {}),
     });
     const target = targetPacketTarget(claimed.target);
@@ -2026,6 +2092,7 @@ async function executeClaimedWorker(params: {
     const editScopePolicy = ordering && orderingActive(ordering.mode) ? { ...ordering, mode: ordering.mode } : null;
     // Widening rung 3 never widens a header that defines a not-ready class (enforce);
     // shadow approves as before and records `wouldDeny` on the decision.
+    // readHeader stays a Promise callback: createHeaderReadinessResolver (validation) awaits it.
     const headerReadiness = editScopePolicy
       ? {
           mode: editScopePolicy.mode,
@@ -2045,7 +2112,7 @@ async function executeClaimedWorker(params: {
       outputDir: validationDir,
       target,
       dryRun: globals.dryRunAgents,
-      validation: globals.game?.validation,
+      validation: gameValidationFields,
       stackFramePolicy,
       // Tracked paths already modified outside the write set (e.g. seeded
       // report artifacts) join the QA snapshot so any worker edit to them is
@@ -2134,7 +2201,7 @@ async function executeClaimedWorker(params: {
     await writeFile(baselineSummaryPath, JSON.stringify(workerChangeBaseline, null, 2));
     const targetUnit = String(target.unit ?? "");
     const targetSymbol = String(target.symbol ?? "");
-    appendWorkerActivityEvent(outputDir, {
+    appendWorkerActivityEvent(outputDir, definedFields({
       claim_id: claimed.claimId,
       phase: "setup",
       event_type: "claim_started",
@@ -2148,7 +2215,7 @@ async function executeClaimedWorker(params: {
         score: measuredBaselineScore,
       },
       artifact_path: workerChangeBaseline.snapshotPath,
-    });
+    }));
     if (workerChangeBaseline.status === "build_failed") {
       const buildExitCode = workerChangeBaseline.objectBuild?.exitCode ?? 1;
       const buildStderrTail = outputTail(workerChangeBaseline.objectBuild?.stderr ?? "", 4_000).trim() || null;
@@ -2461,6 +2528,7 @@ async function executeClaimedWorker(params: {
             targetSourceText = null;
           }
         }
+        // onProcessed stays a Promise callback: the widening handler (run-state) awaits it.
         const requestWriteSetWidening = createRequestWriteSetWideningHandler({
           store,
           runId,
@@ -2515,7 +2583,7 @@ async function executeClaimedWorker(params: {
           provider: globals.provider,
           model: globals.model,
           thinkingLevel,
-          timeoutMs: workerAttemptTimeoutMs(globals.agentTimeoutSeconds, agentDeadlineMs),
+          ...definedFields({ timeoutMs: workerAttemptTimeoutMs(globals.agentTimeoutSeconds, agentDeadlineMs) }),
           env: workerAgentEnv,
           // Whole-file writes conflict with the preserve-dirty-work rule and were
           // used in 0% of confirmed exacts (-51pt lift); edit/bash cover the need.
@@ -2523,7 +2591,7 @@ async function executeClaimedWorker(params: {
           bashOperations: sandboxBashOperations(sandboxHandle, workerRepoRoot),
           bashEnvironment: workerAgentEnv,
           customTools: [...createSandboxFileToolDefinitions(sandboxHandle, workerRepoRoot)],
-          toolContext: {
+          toolContext: definedFields({
             cwd: workerRepoRoot,
             repoRoot: workerRepoRoot,
             hostRepoRoot: globals.repoRoot,
@@ -2538,10 +2606,10 @@ async function executeClaimedWorker(params: {
             sandboxHandle,
             mwccDebugProvisioned,
             requestWriteSetWidening,
-          },
+          }),
           kernelContext: createMeleeKernelSpawnContext({
             kind: "worker",
-            gameId: game?.gameId ?? globals.gameId,
+            ...((game?.gameId ?? globals.gameId) === undefined ? {} : { gameId: game?.gameId ?? globals.gameId }),
             // The cycle-derived session id, not the run id: a worker belongs to
             // the cycle its run belongs to, and the two differ.
             sessionId,
@@ -2594,7 +2662,7 @@ async function executeClaimedWorker(params: {
         claimId: claimed.claimId,
         role: "worker",
         sessionId: result.sessionId,
-        sessionFile: result.sessionFile,
+        ...(result.sessionFile === undefined ? {} : { sessionFile: result.sessionFile }),
         provider: globals.provider,
         model: globals.model,
         thinkingLevel,
@@ -2963,7 +3031,7 @@ async function executeClaimedWorker(params: {
         game,
         stateDir: globals.stateDir,
         microGateFlags,
-        validation: globals.game?.validation,
+        validation: gameValidationFields,
         postAttemptDiffText: postAttemptDiff.stdout,
         baseRevision: baseRev,
         workspaceExec,
@@ -2991,7 +3059,7 @@ async function executeClaimedWorker(params: {
                   },
                   // reduce/decide run in the sandbox (pinned clang-21, else fail closed); host only by explicit ORCH_STEERING_GATE_PLACEMENT=host.
                   placement: steeringGatePlacement(),
-                  game: { id: game?.gameId, descriptorPath: game?.descriptorPath },
+                  game: definedFields({ id: game?.gameId, descriptorPath: game?.descriptorPath }),
                 },
               ),
               ...steeringLessonPaths(game, packageRoot()),
@@ -3025,7 +3093,7 @@ async function executeClaimedWorker(params: {
             baseRev,
             runStateDir: resolve(globals.stateDir, "runs", runId),
             changedPaths: diffTouchedPaths(postAttemptDiff.stdout),
-            gameValidation: globals.game?.validation,
+            ...(gameValidationFields ? { gameValidation: gameValidationFields } : {}),
             workspaceExec,
           })
         : targetChangeValidation;
@@ -3258,7 +3326,7 @@ async function executeClaimedWorker(params: {
           ? clampSummary(`worker note parse issue: ${parsedAgentNote.error}`)
           : `worker note status: ${recordString(agentNote?.status) || "missing"}`,
       });
-      appendWorkerActivityEvent(outputDir, {
+      appendWorkerActivityEvent(outputDir, definedFields({
         claim_id: claimed.claimId,
         session_id: result.sessionId,
         attempt_index: attemptIndex,
@@ -3278,7 +3346,7 @@ async function executeClaimedWorker(params: {
           ? { before: runnerValidation.target.before, after: runnerValidation.target.after, exact: runnerValidation.target.exact }
           : undefined,
         artifact_path: runnerValidation.summaryPath,
-      });
+      }));
       const repairReasons = workerAttemptRepairReasons({ runnerValidation, reviewLint, outOfWriteSetChanges, wideningReasons });
       const acceptedCheckpoint = checkpoint.selectable && checkpoint.hardGatesPassed;
       if (stopAtFrame && acceptedCheckpoint) {
@@ -3416,7 +3484,8 @@ async function executeClaimedWorker(params: {
       transientCycleRetryCount = 0;
     }
 
-    if (!finalEvaluation) throw new Error("Worker loop ended without an attempt evaluation");
+    // The loop leaves only through a break after it set finalEvaluation, or by a throw.
+    invariant(finalEvaluation, "Worker loop ended without an attempt evaluation");
 
     const result = finalEvaluation.result;
     const agentNote = finalEvaluation.agentNote;
@@ -3589,7 +3658,7 @@ async function executeClaimedWorker(params: {
     });
     let workerOutputIntegration: WorkerCycleResult["workerOutputIntegration"] | undefined;
     if (bestCheckpoint) {
-      const item = enqueueWorkerOutputIntegration(store, {
+      const item = enqueueWorkerOutputIntegration(store, definedFields({
         runId,
         epochId: claimed.epochId,
         epochTargetId: claimed.epochTargetId,
@@ -3608,10 +3677,10 @@ async function executeClaimedWorker(params: {
           widening_ids: wideningIds,
           target,
         },
-      });
+      }));
       workerOutputIntegration = { itemId: item.id, processed: [] };
     }
-    appendWorkerActivityEvent(outputDir, {
+    appendWorkerActivityEvent(outputDir, definedFields({
       claim_id: claimed.claimId,
       session_id: result.sessionId,
       phase: "worker_state",
@@ -3627,7 +3696,7 @@ async function executeClaimedWorker(params: {
           }
         : undefined,
       artifact_path: summaryPath,
-    });
+    }));
     return {
       runId,
       claimId: claimed.claimId,
@@ -3658,16 +3727,16 @@ async function executeClaimedWorker(params: {
 export function buildWorkerKnowledgeContext(
   sourcePath: string,
   graphDb = resourceGraphDbPath(),
-  v2?: { unit?: string; symbol?: string | null; gameId?: string; unverifiedMatches?: readonly UnverifiedFunctionRef[] },
+  v2?: { unit?: string; symbol?: string | null; gameId?: string | undefined; unverifiedMatches?: readonly UnverifiedFunctionRef[] },
 ): Record<string, unknown> {
   const lookupTools = [...defaultWorkerToolProfile];
   const v2Card = v2?.unit
-    ? loadV2TargetCard({
+    ? loadV2TargetCard(definedFields({
         gameId: v2.gameId,
         unit: v2.unit,
         symbol: v2.symbol,
-        budget: "full",
-      })
+        budget: "full" as const,
+      }))
     : null;
   if (!sourcePath) {
     return {
@@ -3693,7 +3762,7 @@ export function buildWorkerKnowledgeContext(
       graph_db: graphDb,
       generated_at: new Date().toISOString(),
       // Steering-gated games: active `unverified_match` rows overlay a stale stored card, so it never reads `read_only_complete`.
-      file_card: fileGraphCard(store, sourcePath, { unverifiedMatches: v2?.unverifiedMatches, ...(v2?.gameId ? { game: v2.gameId } : {}) }),
+      file_card: fileGraphCard(store, sourcePath, { ...(v2?.unverifiedMatches ? { unverifiedMatches: v2.unverifiedMatches } : {}), ...(v2?.gameId ? { game: v2.gameId } : {}) }),
       ...(related ? { related_functions: related } : {}),
       lookup_tools: lookupTools,
       ...(v2Card ? { knowledge_card_v2: v2Card } : {}),
@@ -3717,12 +3786,12 @@ function workerRelatedFunctions(
   unit?: string,
   symbol?: string | null,
 ): Record<string, unknown> | null {
-  const result = relatedFunctions(store, {
+  const result = relatedFunctions(store, definedFields({
     sourcePath,
     unit: unit?.trim() || undefined,
     symbol: symbol?.trim() || undefined,
     limit: 25,
-  });
+  }));
   if (result.functions.length === 0) return null;
 
   const callers = uniqueCompactRelationships(
@@ -3766,5 +3835,9 @@ function numericValue(value: unknown): number | null {
 }
 
 export async function workerTask(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  console.log(JSON.stringify(await runWorkerCycleFromTask(globals, args), null, 2));
+  return runPromise(workerTaskEffect(globals, args));
 }
+
+export const workerTaskEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.gen(function* () {
+  yield* Console.log(JSON.stringify(yield* runWorkerCycleFromTaskEffect(globals, args), null, 2));
+});

@@ -6,30 +6,34 @@ import type {
   TargetReadiness,
 } from "@server/core/shared/types/index.js";
 import { orderingGatedPath } from "@server/core/tools/ordering.js";
+import { Schema } from "effect"
 
 /**
  * `readiness.py index` identity: the checkout, revision, build version,
  * target objects (stat stamp), link map (sha256) and ordering policy the
  * index was computed from. Every field is required and checked.
  */
-export interface ReadinessIdentity {
-  repo: string;
-  rev: string;
-  version: string;
-  target_stamp: string;
-  map_sha: string;
-  policy_hash: string;
-}
+export const ReadinessIdentity = Schema.Struct({
+  repo: Schema.mutableKey(Schema.String),
+  rev: Schema.mutableKey(Schema.String),
+  version: Schema.mutableKey(Schema.String),
+  target_stamp: Schema.mutableKey(Schema.String),
+  map_sha: Schema.mutableKey(Schema.String),
+  policy_hash: Schema.mutableKey(Schema.String)
+})
+export type ReadinessIdentity = typeof ReadinessIdentity.Type
 
 export const READINESS_IDENTITY_FIELDS = ["repo", "rev", "version", "target_stamp", "map_sha", "policy_hash"] as const;
 
-export interface ReadinessSummaryCounts {
-  blocked: number;
-  deferred: number;
-  ready: number;
-  unresolved_classes: number;
-}
+export const ReadinessSummaryCounts = Schema.Struct({
+  blocked: Schema.mutableKey(Schema.Number),
+  deferred: Schema.mutableKey(Schema.Number),
+  ready: Schema.mutableKey(Schema.Number),
+  unresolved_classes: Schema.mutableKey(Schema.Number)
+})
+export type ReadinessSummaryCounts = typeof ReadinessSummaryCounts.Type
 
+// ReadinessIndex stays a TypeScript type: it uses the generic type `Map<string, TargetReadiness>`.
 /** Parsed `readiness.py index --json`, keyed by `unit::symbol`. */
 export interface ReadinessIndex {
   identity: ReadinessIdentity;
@@ -37,6 +41,7 @@ export interface ReadinessIndex {
   summary: ReadinessSummaryCounts;
 }
 
+// BoardReadinessOptions stays a TypeScript type: it uses ReadinessIndex, which stays a TypeScript type.
 /** What admission needs from the epoch's readiness load. */
 export interface BoardReadinessOptions {
   /** The loaded index; absent when the load failed (`readinessUnavailable`). */
@@ -50,6 +55,7 @@ export interface BoardReadinessOptions {
   readinessRev?: string;
 }
 
+// ReadinessFrontier stays a TypeScript type: it uses the imported type TargetCandidate.
 export interface ReadinessFrontier {
   candidates: TargetCandidate[];
   blocked?: BlockedCandidate[];

@@ -9,6 +9,8 @@ import {
   type EditScopeOrderingPolicy,
   type EditScopeResult,
 } from "@server/core/validation/edit-scope/edit-scope.js";
+import { fromPromise, runPromise, tryCatch } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
 /**
  * Sandbox scope attestation (scale fix S11), advisory only. The worker ran
@@ -38,6 +40,7 @@ import {
 
 export const EDIT_SCOPE_ATTESTATION_KEY = "edit_scope_attestation";
 
+// EditScopeAttestation stays a TypeScript type: it uses `EditScopeInputs["files"]`, which has no exact Schema.
 export interface EditScopeAttestation {
   version: 1;
   /** Full claim base revision the sandbox classified against. */
@@ -122,9 +125,8 @@ function readAttestation(value: unknown): EditScopeAttestation | null {
   return record as unknown as EditScopeAttestation;
 }
 
-export type AttestationCheck =
-  | { ok: true; headRev: string; baseRev: string; changedPaths: string[]; durationMs: number }
-  | { ok: false; reason: string; durationMs: number };
+export const AttestationCheck = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), headRev: Schema.mutableKey(Schema.String), baseRev: Schema.mutableKey(Schema.String), changedPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), durationMs: Schema.mutableKey(Schema.Number) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(Schema.String), durationMs: Schema.mutableKey(Schema.Number) })])
+export type AttestationCheck = typeof AttestationCheck.Type
 
 function filesKey(rows: EditScopeInputs["files"]): string {
   return JSON.stringify([...rows]
@@ -132,13 +134,11 @@ function filesKey(rows: EditScopeInputs["files"]): string {
     .map((row) => [row.path, row.before_blob ?? null, row.after_blob ?? null]));
 }
 
-/**
- * Whether a checkpoint's attestation was made over exactly the inputs the
- * host check sees at the current HEAD (see the module comment); `ok` never
- * means the patch is in scope. Uses a throwaway index under `dir`; never touches the
- * repo's index or working tree. Never throws.
- */
-export async function verifyEditScopeAttestation(params: {
+/** A git step of the attestation re-verification exited non-zero. */
+class AttestationGitError extends Data.TaggedError("AttestationGitError")<{ readonly message: string }> {}
+
+/** What `verifyEditScopeAttestation` reads. */
+export interface VerifyEditScopeAttestationParams {
   attestation: unknown;
   patchText: string;
   patchPath: string;
@@ -147,54 +147,70 @@ export async function verifyEditScopeAttestation(params: {
   commandRunner: CommandRunner;
   repoRoot: string;
   dir: string;
-}): Promise<AttestationCheck> {
-  const started = Date.now();
-  const fail = (reason: string): AttestationCheck => ({ ok: false, reason, durationMs: Date.now() - started });
-  const attestation = readAttestation(params.attestation);
-  if (!attestation) return fail(params.attestation == null ? "no sandbox scope attestation" : "malformed sandbox scope attestation");
-  if (sha256Text(params.patchText) !== attestation.patch_sha256) return fail("the patch differs from the one the sandbox checked");
-  if (attestation.policy_json !== editScopePolicyJson(params.policy)) return fail("the ordering policy changed since the sandbox check");
-  if ((attestation.target_unit ?? null) !== (params.targetUnit || null)) {
-    return fail(`the sandbox checked target unit ${attestation.target_unit ?? "(none)"}, not ${params.targetUnit ?? "(none)"}`);
-  }
-  const env = { GIT_INDEX_FILE: resolve(params.dir, "attest-index") };
-  const git = async (args: string[], label: string, withIndex = false): Promise<string> => {
-    const result = await params.commandRunner(params.repoRoot, ["git", ...args], withIndex ? { env } : undefined);
-    if (result.exitCode !== 0) throw new Error(`${label} exited ${result.exitCode}: ${(result.stderr || result.stdout).trim().slice(-300)}`);
-    return result.stdout;
-  };
-  try {
-    await rm(params.dir, { recursive: true, force: true });
-    await mkdir(params.dir, { recursive: true });
-    const headRev = (await git(["rev-parse", "HEAD"], "git rev-parse HEAD")).trim();
-    await git(["read-tree", headRev], "git read-tree", true);
-    await git(["apply", "--cached", params.patchPath], "git apply --cached", true);
-    const raw = await git(["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", headRev], "git diff --cached --raw", true);
-    const actual: EditScopeInputs["files"] = [];
-    const changedPaths: string[] = [];
-    for (const line of raw.split("\n")) {
-      const [meta, path] = line.split("\t");
-      if (!meta || !path) continue;
-      changedPaths.push(path);
-      if (!editScopeInScope(path)) continue;
-      const fields = meta.split(" ");
-      const before = fields[2] ?? "";
-      const after = fields[3] ?? "";
-      actual.push({ path, before_blob: ZERO_BLOB.test(before) ? null : before, after_blob: ZERO_BLOB.test(after) ? null : after });
-    }
-    if (filesKey(actual) !== filesKey(attestation.files)) return fail("the patch's files over HEAD are not the texts the sandbox checked");
-    if (headRev !== attestation.base_rev) {
-      // Any indexed-source change can alter the verdict (type index, class definitions, readiness).
-      const drift = (await git(["diff", "--name-only", "--no-renames", attestation.base_rev, headRev, "--", "src", "include", "libs"], "git diff --name-only"))
-        .split("\n").filter(Boolean);
-      if (drift.length > 0) {
-        return fail(`indexed sources changed since ${attestation.base_rev.slice(0, 12)}: ${drift.slice(0, 5).join(", ")}${drift.length > 5 ? ` +${drift.length - 5} more` : ""}`);
-      }
-    }
-    return { ok: true, headRev, baseRev: attestation.base_rev, changedPaths, durationMs: Date.now() - started };
-  } catch (error) {
-    return fail(`attestation re-verification failed: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    await rm(params.dir, { recursive: true, force: true }).catch(() => undefined);
-  }
 }
+
+/**
+ * Whether a checkpoint's attestation was made over exactly the inputs the
+ * host check sees at the current HEAD (see the module comment); `ok` never
+ * means the patch is in scope. Uses a throwaway index under `dir`; never touches the
+ * repo's index or working tree. Never throws.
+ */
+export function verifyEditScopeAttestation(params: VerifyEditScopeAttestationParams): Promise<AttestationCheck> {
+  return runPromise(verifyEditScopeAttestationEffect(params));
+}
+
+export const verifyEditScopeAttestationEffect = (params: VerifyEditScopeAttestationParams): Effect.Effect<AttestationCheck> =>
+  Effect.gen(function* () {
+    const started = Date.now();
+    const fail = (reason: string): AttestationCheck => ({ ok: false, reason, durationMs: Date.now() - started });
+    const attestation = readAttestation(params.attestation);
+    if (!attestation) return fail(params.attestation == null ? "no sandbox scope attestation" : "malformed sandbox scope attestation");
+    if (sha256Text(params.patchText) !== attestation.patch_sha256) return fail("the patch differs from the one the sandbox checked");
+    if (attestation.policy_json !== editScopePolicyJson(params.policy)) return fail("the ordering policy changed since the sandbox check");
+    if ((attestation.target_unit ?? null) !== (params.targetUnit || null)) {
+      return fail(`the sandbox checked target unit ${attestation.target_unit ?? "(none)"}, not ${params.targetUnit ?? "(none)"}`);
+    }
+    const env = { GIT_INDEX_FILE: resolve(params.dir, "attest-index") };
+    const git = (args: string[], label: string, withIndex = false) =>
+      Effect.gen(function* () {
+        const result = yield* fromPromise(() => params.commandRunner(params.repoRoot, ["git", ...args], withIndex ? { env } : undefined));
+        if (result.exitCode !== 0) {
+          return yield* new AttestationGitError({ message: `${label} exited ${result.exitCode}: ${(result.stderr || result.stdout).trim().slice(-300)}` });
+        }
+        return result.stdout;
+      });
+    const verify = Effect.gen(function* () {
+      yield* fromPromise(() => rm(params.dir, { recursive: true, force: true }));
+      yield* fromPromise(() => mkdir(params.dir, { recursive: true }));
+      const headRev = (yield* git(["rev-parse", "HEAD"], "git rev-parse HEAD")).trim();
+      yield* git(["read-tree", headRev], "git read-tree", true);
+      yield* git(["apply", "--cached", params.patchPath], "git apply --cached", true);
+      const raw = yield* git(["diff", "--cached", "--raw", "--no-renames", "--no-abbrev", headRev], "git diff --cached --raw", true);
+      const actual: EditScopeInputs["files"] = [];
+      const changedPaths: string[] = [];
+      for (const line of raw.split("\n")) {
+        const [meta, path] = line.split("\t");
+        if (!meta || !path) continue;
+        changedPaths.push(path);
+        if (!editScopeInScope(path)) continue;
+        const fields = meta.split(" ");
+        const before = fields[2] ?? "";
+        const after = fields[3] ?? "";
+        actual.push({ path, before_blob: ZERO_BLOB.test(before) ? null : before, after_blob: ZERO_BLOB.test(after) ? null : after });
+      }
+      if (filesKey(actual) !== filesKey(attestation.files)) return fail("the patch's files over HEAD are not the texts the sandbox checked");
+      if (headRev !== attestation.base_rev) {
+        // Any indexed-source change can alter the verdict (type index, class definitions, readiness).
+        const drift = (yield* git(["diff", "--name-only", "--no-renames", attestation.base_rev, headRev, "--", "src", "include", "libs"], "git diff --name-only"))
+          .split("\n").filter(Boolean);
+        if (drift.length > 0) {
+          return fail(`indexed sources changed since ${attestation.base_rev.slice(0, 12)}: ${drift.slice(0, 5).join(", ")}${drift.length > 5 ? ` +${drift.length - 5} more` : ""}`);
+        }
+      }
+      const verified: AttestationCheck = { ok: true, headRev, baseRev: attestation.base_rev, changedPaths, durationMs: Date.now() - started };
+      return verified;
+    });
+    return yield* tryCatch(verify, (error) =>
+      Effect.succeed(fail(`attestation re-verification failed: ${error instanceof Error ? error.message : String(error)}`)),
+    ).pipe(Effect.ensuring(Effect.ignore(fromPromise(() => rm(params.dir, { recursive: true, force: true })))));
+  });

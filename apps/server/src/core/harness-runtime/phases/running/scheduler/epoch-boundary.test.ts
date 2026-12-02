@@ -519,7 +519,7 @@ describe("boundary Sync evidence", () => {
       gameId: "test",
       matching: { steeringGate: "enforce" },
       validation: { reportPath: "build/GALE01/report.json" },
-    } as unknown as GlobalArgs["game"];
+    } as unknown as NonNullable<GlobalArgs["game"]>;
     let recomputed: { matchedCodePercent?: number | null; measures?: Record<string, unknown> } | undefined;
     type ProductionSync = NonNullable<EpochBoundaryDependencies["productionRunBoundarySync"]>;
     const productionRunBoundarySync = (async (input: Parameters<ProductionSync>[0]) => {

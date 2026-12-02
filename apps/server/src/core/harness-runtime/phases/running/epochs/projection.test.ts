@@ -81,9 +81,9 @@ describe("runningEpochHistory", () => {
     } finally { store.db.close(); }
 
     const [epoch] = runningEpochHistory(stateDir, 48, { unverified });
-    expect(epoch.matchedCodePercent).toBeNull();
-    expect((epoch.measures as Record<string, unknown>).unverified_functions).toBe(1);
-    expect(Number.isNaN((epoch.measures as Record<string, unknown>).matched_code_percent)).toBe(true);
+    expect(epoch?.matchedCodePercent).toBeNull();
+    expect((epoch?.measures as Record<string, unknown>).unverified_functions).toBe(1);
+    expect(Number.isNaN((epoch?.measures as Record<string, unknown>).matched_code_percent)).toBe(true);
   });
 
   test("steering-gated history: each epoch is re-derived from its archived raw report under the current rows, and an epoch whose report is gone shows unknown completion", () => {
@@ -143,7 +143,7 @@ describe("runningEpochHistory", () => {
       reportPath: join(stateDir, "pruned-report.json"),
       payload: { measures },
     });
-    for (const [unit, symbol] of [["sms/A.o", "unverified"], ["sms/B.o", "b_unverified"]]) {
+    for (const [unit, symbol] of [["sms/A.o", "unverified"], ["sms/B.o", "b_unverified"]] as const) {
       recordUnverifiedMatch(store, { gameId: "sms", unit, symbol, analyzedRev: "rev-1", match: { base: 40, candidate: 100, real_only: null }, reasons: ["no steering located"] });
     }
     const unverified = unverifiedMatchIndex(store, "sms");

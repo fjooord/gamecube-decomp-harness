@@ -3,9 +3,11 @@ import { isRecordedStackOnly } from "@server/core/harness-runtime/run-state/stac
 import { unitKeyedHas, unitKeyNormalizer } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { asArray, asObject, numberValue, stringValue, type JsonObject } from "./json.js";
 
+// StackOnlyIndex stays a TypeScript type: it uses the generic type `ReadonlyMap<string, number | null>`.
 /** `unit::symbol` -> recorded score of functions done up to the stack frame (stop_at_frame games only). */
 export type StackOnlyIndex = ReadonlyMap<string, number | null>;
 
+// UnverifiedIndex stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 /** `unit::symbol` keys of functions in the `unverified_match` state (steering-gated games only). */
 export type UnverifiedIndex = ReadonlySet<string> | ReadonlyMap<string, unknown>;
 
@@ -65,9 +67,9 @@ export function candidateFromReportFunction(params: {
   sourcePath: string;
   fn: JsonObject;
   /** Functions recorded as stack-only; a function still at its recorded score is done, not a candidate. */
-  stackOnly?: StackOnlyIndex;
+  stackOnly?: StackOnlyIndex | undefined;
   /** `unverified_match` functions: a candidate even at 100%, and never retired as stack-only. */
-  unverified?: UnverifiedIndex;
+  unverified?: UnverifiedIndex | undefined;
 }): TargetCandidate | null {
   const fuzzy = numberValue(params.fn.fuzzy_match_percent, 100);
   const size = numberValue(params.fn.size);

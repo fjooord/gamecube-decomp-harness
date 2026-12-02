@@ -1,9 +1,10 @@
-import { assertSandboxAdmission } from "@server/core/harness-state/sandbox-admission.js";
-import { assertSteeringGatePreflight } from "@server/core/validation/steering/steering-preflight.js";
+import { assertSandboxAdmissionEffect } from "@server/core/harness-state/sandbox-admission.js";
+import { assertSteeringGatePreflightEffect } from "@server/core/validation/steering/steering-preflight.js";
 import { getHarnessState } from "@server/core/harness-state/state.js";
 import { resolve } from "node:path";
 import { resourceGraphDbPath } from "@server/core/knowledge";
-import { getDispatchState, heartbeatDispatch } from "@server/core/harness-state";
+import { getDispatchState, heartbeatDispatchEffect } from "@server/core/harness-state";
+import { getLatestRunEffect, getRunEffect, setRunSchedulerConditionEffect } from "@server/core/harness-runtime/run-state/runs.js";
 import {
   activeWorkerCount,
   activeSchedulerEpoch,
@@ -29,7 +30,7 @@ import {
 } from "@server/core/harness-runtime/run-state";
 import { withBusyRetry } from "@server/core/orchestrator-state";
 import type { EpochSettlementResult } from "@server/core/harness-runtime/phases/running/epochs";
-import { processWorkerOutputIntegrationQueue } from "@server/core/harness-runtime/phases/running/integration";
+import { processWorkerOutputIntegrationQueue, processWorkerOutputIntegrationQueueEffect } from "@server/core/harness-runtime/phases/running/integration/worker-output-queue.js";
 import { gameOrdering } from "@server/core/tools/ordering.js";
 import { editScopePolicyFromGame } from "@server/core/validation/edit-scope/edit-scope.js";
 import {
@@ -46,8 +47,8 @@ import {
   type WriteSetIntegrationFlags,
 } from "@server/core/game-registry/runtime-options.js";
 import type { AdvisoryAdjudicationConfig } from "@server/core/agent-catalog/agents/running/worker/advisory-adjudication/config.js";
-import { assertSchedulableRun } from "@server/core/harness-runtime/phases/running/jobs/shared.js";
-import { settleRunOnExit } from "@server/core/harness-runtime/phases/running/jobs/settle-supervised-run.js";
+import { assertSchedulableRunEffect } from "@server/core/harness-runtime/phases/running/jobs/shared.js";
+import { settleRunOnExitEffect } from "@server/core/harness-runtime/phases/running/jobs/settle-supervised-run.js";
 import {
   ensureSchedulerEpochFromBoard,
   isReadinessBlockedOnly,
@@ -57,7 +58,7 @@ import {
   schedulerEpochConfigFromArgs,
   type SchedulerTickResult,
 } from "@server/core/harness-runtime/phases/running/scheduler/tick.js";
-import { resolveBaseRev, resolveWorkerAdvisoryMode } from "@server/core/harness-runtime/phases/running/workers/worker-cycle.js";
+import { resolveBaseRevEffect, resolveWorkerAdvisoryMode } from "@server/core/harness-runtime/phases/running/workers/worker-cycle.js";
 import {
   startSteeringExplainConsumer,
   type SteeringExplainConsumerHandle,
@@ -70,7 +71,7 @@ import { DaytonaSandboxProvider, type SandboxProvider } from "@server/core/job-q
 import type { JobRecord, TaskOutcome } from "@server/core/job-queue/types.js";
 import {
   DEFAULT_SANDBOX_SLEEP_DEBOUNCE_MS,
-  reapWorkerJobs,
+  reapWorkerJobsEffect,
   requeueAdmittedWorkerJob,
   workerJobDescriptor,
   workerKernelOps,
@@ -81,23 +82,32 @@ import { startWorkerSummaryProcessor } from "@server/core/knowledge-v2/summarize
 import { startLibrarianConsumerLane } from "@server/core/knowledge-v2/librarian/lane.js";
 import { startModelNodeLanesIfEnabled, type ModelNodeLanes } from "@server/core/model-node-work/index.js";
 import { recoverActiveClaims } from "@server/core/harness-runtime/phases/running/jobs/recover-claims.js";
-import { workerTtlSeconds } from "@server/core/harness-runtime/phases/running/worker-ttl.js";
-import { runEpochBoundary } from "./epoch-boundary.js";
+import { workerTtlSecondsEffect } from "@server/core/harness-runtime/phases/running/worker-ttl.js";
+import { runEpochBoundary, type KnowledgeProgressReporter } from "./epoch-boundary.js";
 import { probeWorkerProvider, type ProviderProbeResult } from "@server/infrastructure/agent-runtime/provider-probe.js";
+import { fromPromise, reason, Rejected, runPromise, runSync, tryCatch } from "@server/core/shared/run";
+import { Config, Console, Data, Effect, Exit, Option, Schema } from "effect"
 
-interface WorkerResultSummary {
-  workerStateId: string;
-  lifecycleStatus: string;
-  bestCheckpointId: string | null;
-  exact: boolean;
-  error?: string;
-  errorKind?: string;
-}
+/** The run loop was refused: a missing lease id or run, or a bad provider circuit flag. */
+export class RunLoopError extends Data.TaggedError("RunLoopError")<{ readonly message: string }> {}
 
-interface WorkerError {
-  workerId: string;
-  error: string;
-}
+const runLoopError = (message: string) => new RunLoopError({ message });
+
+const WorkerResultSummary = Schema.Struct({
+  workerStateId: Schema.mutableKey(Schema.String),
+  lifecycleStatus: Schema.mutableKey(Schema.String),
+  bestCheckpointId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  exact: Schema.mutableKey(Schema.Boolean),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  errorKind: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type WorkerResultSummary = typeof WorkerResultSummary.Type
+
+const WorkerError = Schema.Struct({
+  workerId: Schema.mutableKey(Schema.String),
+  error: Schema.mutableKey(Schema.String)
+})
+type WorkerError = typeof WorkerError.Type
 
 export function workerJobClaimRecoveryFilters(job: JobRecord): {
   claimIdFilter: string | undefined;
@@ -109,38 +119,44 @@ export function workerJobClaimRecoveryFilters(job: JobRecord): {
   };
 }
 
-interface KnowledgeMaintenanceError {
-  error: string;
-}
+const KnowledgeMaintenanceError = Schema.Struct({
+  error: Schema.mutableKey(Schema.String)
+})
+type KnowledgeMaintenanceError = typeof KnowledgeMaintenanceError.Type
 
-interface EpochError {
-  error: string;
-}
+const EpochError = Schema.Struct({
+  error: Schema.mutableKey(Schema.String)
+})
+type EpochError = typeof EpochError.Type
 
-interface TargetPressureSnapshot {
-  admittedTargets: number;
-  activeWorkers: number;
-  maxWorkers: number;
-  openSlots: number;
-  runningWorkers: number;
-  schedulableTargets: number;
-}
+const TargetPressureSnapshot = Schema.Struct({
+  admittedTargets: Schema.mutableKey(Schema.Number),
+  activeWorkers: Schema.mutableKey(Schema.Number),
+  maxWorkers: Schema.mutableKey(Schema.Number),
+  openSlots: Schema.mutableKey(Schema.Number),
+  runningWorkers: Schema.mutableKey(Schema.Number),
+  schedulableTargets: Schema.mutableKey(Schema.Number)
+})
+type TargetPressureSnapshot = typeof TargetPressureSnapshot.Type
 
-interface BoundaryErrorEpoch {
-  id: string;
-  ordinal: number;
-  admitted: number;
-  finished: number;
-  attemptCount: number;
-  nextAttemptAt: string | null;
-  terminal: boolean;
-}
+const BoundaryErrorEpoch = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.Number),
+  admitted: Schema.mutableKey(Schema.Number),
+  finished: Schema.mutableKey(Schema.Number),
+  attemptCount: Schema.mutableKey(Schema.Number),
+  nextAttemptAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  terminal: Schema.mutableKey(Schema.Boolean)
+})
+type BoundaryErrorEpoch = typeof BoundaryErrorEpoch.Type
 
-export interface BoundaryRetryLogState {
-  deadline: string;
-  phase: "waiting" | "due";
-}
+export const BoundaryRetryLogState = Schema.Struct({
+  deadline: Schema.mutableKey(Schema.String),
+  phase: Schema.mutableKey(Schema.Literals(["waiting", "due"]))
+})
+export type BoundaryRetryLogState = typeof BoundaryRetryLogState.Type
 
+// RunLoopResult stays a TypeScript type: it uses the imported type EpochProgressSummary.
 export interface RunLoopResult {
   runId: string;
   mode: "run_loop";
@@ -158,7 +174,7 @@ export interface RunLoopResult {
   epochTargetsAdmitted: number;
   epochErrors: EpochError[];
   epochPaused: boolean;
-  lastEpoch?: EpochSettlementResult;
+  lastEpoch?: EpochSettlementResult | undefined;
   epochTargetsMadeAvailable: number;
   workersStarted: number;
   workerResults: WorkerResultSummary[];
@@ -175,6 +191,7 @@ export interface RunLoopResult {
   };
 }
 
+// TriggerAgentResult stays a TypeScript type: it uses RunLoopResult, which stays a TypeScript type.
 export type TriggerAgentResult = RunLoopResult;
 
 export interface RunLoopDeps {
@@ -190,21 +207,25 @@ export interface RunLoopDeps {
 const STEERING_EXPLAIN_DRAIN_MS = 30_000;
 
 export function providerCircuitConfigFromArgs(args: Map<string, string | true>) {
-  const positive = (flag: string, fallback: number): number => {
-    const value = numberArg(args, flag, fallback);
-    if (!Number.isFinite(value) || value < 1 || !Number.isInteger(value)) {
-      throw new Error(`${flag} must be a positive integer`);
-    }
-    return value;
-  };
-  return {
-    threshold: positive("--provider-outage-threshold", 6),
-    windowSeconds: positive("--provider-outage-window-seconds", 300),
-    probeIntervalSeconds: Math.min(300, positive("--provider-probe-interval-seconds", 60)),
-  };
+  return runSync(providerCircuitConfigFromArgsEffect(args));
 }
 
-type ProviderCircuitEvent = "provider_circuit_opened" | "provider_probe" | "provider_circuit_closed";
+export const providerCircuitConfigFromArgsEffect = (args: Map<string, string | true>) => Effect.gen(function* () {
+  const positive = (flag: string, fallback: number): Effect.Effect<number, RunLoopError> => {
+    const value = numberArg(args, flag, fallback);
+    return !Number.isFinite(value) || value < 1 || !Number.isInteger(value)
+      ? Effect.fail(runLoopError(`${flag} must be a positive integer`))
+      : Effect.succeed(value);
+  };
+  return {
+    threshold: yield* positive("--provider-outage-threshold", 6),
+    windowSeconds: yield* positive("--provider-outage-window-seconds", 300),
+    probeIntervalSeconds: Math.min(300, yield* positive("--provider-probe-interval-seconds", 60)),
+  };
+});
+
+const ProviderCircuitEvent = Schema.Literals(["provider_circuit_opened", "provider_probe", "provider_circuit_closed"])
+type ProviderCircuitEvent = typeof ProviderCircuitEvent.Type
 
 export function createProviderCircuitBreaker(
   config: ReturnType<typeof providerCircuitConfigFromArgs>,
@@ -231,6 +252,7 @@ export function createProviderCircuitBreaker(
     threshold: config.threshold,
     window_seconds: config.windowSeconds,
   });
+  // probeIfDue stays a Promise method: the run loop chains it with .then/.finally, and it never rejects (a probe failure is a value).
   return {
     isOpen: () => openedAt !== null,
     snapshot,
@@ -318,10 +340,10 @@ export function startWorkerSummaryIfEnabled(params: {
   store: StateStore;
   runId: string;
   globals: GlobalArgs;
-  gameId?: string;
-  shouldClaim?: () => boolean;
-  onFatalError?: (cause: unknown, context: { job: JobRecord | null; operation: string }) => void;
-  onShutdownAbandoned?: (count: number) => void;
+  gameId?: string | undefined;
+  shouldClaim?: (() => boolean) | undefined;
+  onFatalError?: ((cause: unknown, context: { job: JobRecord | null; operation: string }) => void) | undefined;
+  onShutdownAbandoned?: ((count: number) => void) | undefined;
   start?: typeof startWorkerSummaryProcessor;
 }): ((options?: { maxWaitMs?: number }) => Promise<void>) | null {
   if (!workerSummaryFlag(params.args)) return null;
@@ -332,10 +354,10 @@ export function startWorkerSummaryIfEnabled(params: {
   });
   markEventHandled(store, flagEvent);
   return (params.start ?? startWorkerSummaryProcessor)(store, { globals }, {
-    gameId,
-    shouldClaim,
-    onFatalError,
-    onShutdownAbandoned,
+    ...(gameId === undefined ? {} : { gameId }),
+    ...(shouldClaim ? { shouldClaim } : {}),
+    ...(onFatalError ? { onFatalError } : {}),
+    ...(onShutdownAbandoned ? { onShutdownAbandoned } : {}),
   });
 }
 
@@ -344,8 +366,8 @@ export function startLibrarianConsumerIfEnabled(params: {
   store: StateStore;
   runId: string;
   globals: GlobalArgs;
-  gameId?: string;
-  shouldClaim?: () => boolean;
+  gameId?: string | undefined;
+  shouldClaim?: (() => boolean) | undefined;
   start?: typeof startLibrarianConsumerLane;
 }): ((options?: { maxWaitMs?: number }) => Promise<void>) | null {
   if (!librarianConsumerFlag(params.args)) return null;
@@ -355,7 +377,12 @@ export function startLibrarianConsumerIfEnabled(params: {
     created_by: "run-loop",
   });
   markEventHandled(store, flagEvent);
-  return (params.start ?? startLibrarianConsumerLane)({ runId, globals, gameId, shouldClaim });
+  return (params.start ?? startLibrarianConsumerLane)({
+    runId,
+    globals,
+    ...(gameId === undefined ? {} : { gameId }),
+    ...(shouldClaim ? { shouldClaim } : {}),
+  });
 }
 
 function sleep(ms: number): Promise<void> {
@@ -496,7 +523,7 @@ export function epochBoundaryWorkPending(
 function knowledgeProgressReporter(
   store: StateStore,
   runId: string,
-  params: { lane: string; mode?: string; epochId?: string | null; epochOrdinal?: number | null; repoRoot?: string },
+  params: Parameters<KnowledgeProgressReporter>[2],
 ): (event: KnowledgeMaintenanceProgressEvent) => void {
   return (event) => {
     try {
@@ -588,13 +615,18 @@ export async function waitForRestingTrigger(
   extras: Array<Promise<void> | null> = [],
   sleepFor: (ms: number) => Promise<void> = sleep,
 ): Promise<void> {
-  const live = extras.filter((task): task is Promise<void> => task != null);
-  if (live.length === 0) {
-    await sleepFor(idleSleepMs);
-    return;
-  }
-  await Promise.race([sleepFor(idleSleepMs), ...live]);
+  return runPromise(waitForRestingTriggerEffect(idleSleepMs, extras, sleepFor));
 }
+
+/** Rests until the sleep ends or any live task settles; the tasks are the loop's own Promises. */
+export const waitForRestingTriggerEffect = (
+  idleSleepMs: number,
+  extras: Array<Promise<void> | null> = [],
+  sleepFor: (ms: number) => Promise<void> = sleep,
+) => {
+  const live = extras.filter((task): task is Promise<void> => task != null);
+  return Effect.asVoid(fromPromise(() => live.length === 0 ? sleepFor(idleSleepMs) : Promise.race([sleepFor(idleSleepMs), ...live])));
+};
 
 export function boundaryRetryRest(
   store: StateStore,
@@ -699,6 +731,20 @@ export async function runRunLoop(
   args: Map<string, string | true>,
   deps: RunLoopDeps = {},
 ): Promise<RunLoopResult> {
+  return runPromise(runRunLoopEffect(globals, args, deps));
+}
+
+/**
+ * The run loop: one Effect that drives the loop's own Promise tasks (worker
+ * settlement, integration drains, epoch boundaries, scheduler ticks), which it
+ * starts without waiting and joins at the end. Its try/catch/finally became
+ * `body`, the failure record and `cleanup`, run in that order.
+ */
+export const runRunLoopEffect = (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+  deps: RunLoopDeps = {},
+) => Effect.gen(function* () {
   const store = openState(globals.stateDir);
   const borrowedStore = borrowState(store);
   const gameId = globals.game?.gameId ?? globals.gameId;
@@ -756,24 +802,34 @@ export async function runRunLoop(
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 
-  try {
+  const body = Effect.gen(function* () {
     const leaseId = stringArg(args, "--lease-id", "").trim();
-    if (!leaseId) throw new Error("run-loop requires --lease-id");
-    const runId = stringArg(args, "--run-id", getLatestRun(store)?.id ?? "");
-    if (!runId) throw new Error("No run found. Run init-run first.");
-    const run = getRun(store, runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
-    assertSchedulableRun(run, "run-loop");
+    if (!leaseId) return yield* runLoopError("run-loop requires --lease-id");
+    const runId = stringArg(args, "--run-id", (yield* getLatestRunEffect(store))?.id ?? "");
+    if (!runId) return yield* runLoopError("No run found. Run init-run first.");
+    const run = yield* getRunEffect(store, runId);
+    if (!run) return yield* runLoopError(`Run not found: ${runId}`);
+    yield* assertSchedulableRunEffect(run, "run-loop");
     const sessionGameId = run.gameId ?? globals.game?.gameId ?? globals.gameId;
     // Start and resume both pass here: enforce needs a clean steering backfill under the integration head.
-    assertSteeringGatePreflight(store, { game: globals.game, gameId: sessionGameId, repoRoot: globals.repoRoot, command: "run-loop" });
-    if (!globals.dryRunAgents) assertSandboxAdmission(store, { game: globals.game, gameId: sessionGameId, profile: globals.sandboxProfile });
+    const sessionScope = {
+      ...(globals.game ? { game: globals.game } : {}),
+      ...(sessionGameId === undefined ? {} : { gameId: sessionGameId }),
+    };
+    yield* assertSteeringGatePreflightEffect(store, { ...sessionScope, repoRoot: globals.repoRoot, command: "run-loop" });
+    if (!globals.dryRunAgents) {
+      yield* assertSandboxAdmissionEffect(store, {
+        ...sessionScope,
+        ...(globals.sandboxProfile === undefined ? {} : { profile: globals.sandboxProfile }),
+      });
+    }
     const sandboxProvider = deps.sandboxProvider
-      ?? (process.env.DAYTONA_API_KEY?.trim() ? new DaytonaSandboxProvider() : undefined);
+      ?? (Option.getOrUndefined(yield* Config.option(Config.String("DAYTONA_API_KEY")))?.trim() ? new DaytonaSandboxProvider() : undefined);
+    const sandboxDeps = sandboxProvider ? { sandboxProvider } : {};
     if (sessionGameId) {
       // Deleting a stalled Daytona sandbox can take minutes per sandbox. Reconciliation only
       // touches sandboxes listed before any claim, so workers start without waiting for it.
-      startupSandboxReconciliation = reconcileSandboxes(store, { gameId: sessionGameId }, { sandboxProvider })
+      startupSandboxReconciliation = reconcileSandboxes(store, { gameId: sessionGameId }, sandboxDeps)
         .catch((cause) => console.warn("[sandbox] startup reconciliation failed", cause));
     }
     observedRunId = runId;
@@ -782,7 +838,7 @@ export async function runRunLoop(
     const maxIterations = booleanArg(args, "--once") ? 1 : numberArg(args, "--max-iterations", 0);
     const maxIdleIterations = numberArg(args, "--max-idle-iterations", 0);
     const idleSleepMs = numberArg(args, "--idle-sleep-ms", 5_000);
-    const providerCircuit = createProviderCircuitBreaker(providerCircuitConfigFromArgs(args), {
+    const providerCircuit = createProviderCircuitBreaker(yield* providerCircuitConfigFromArgsEffect(args), {
       probe: deps.providerProbe ?? (() => probeWorkerProvider({ provider: globals.provider, model: globals.model })),
       emit: (event, payload) => {
         const eventId = addEvent(store, runId, event, "run-loop", {
@@ -795,13 +851,13 @@ export async function runRunLoop(
     let maxWorkers = Math.max(0, Math.min(run.desiredWorkers, requestedMaxWorkers));
     let observedDesiredWorkers = run.desiredWorkers;
     if (requestedMaxWorkers > run.desiredWorkers) {
-      console.error(
+      yield* Console.error(
         `[run-loop] --max-workers ${requestedMaxWorkers} exceeds run desired_workers ${run.desiredWorkers}; clamping to ${maxWorkers}. ` +
           `Raise the run's desired_workers (or re-init with --desired-workers) to use the full pool.`,
       );
     }
-    const baseRev = resolveBaseRev(globals.repoRoot, stringArg(args, "--base-rev", "unknown"));
-    const ttlSeconds = workerTtlSeconds(globals, args);
+    const baseRev = yield* resolveBaseRevEffect(globals.repoRoot, stringArg(args, "--base-rev", "unknown"));
+    const ttlSeconds = yield* workerTtlSecondsEffect(globals, args);
     const { sandboxSleep, sandboxSleepDebounceMs } = sandboxSleepConfigFromArgs(args);
     const postReturnCheckCommand = stringArg(args, "--post-return-check-command", "");
     const graphDbPath = stringArg(args, "--graph-db", globals.graphDbPath ?? resourceGraphDbPath());
@@ -946,8 +1002,8 @@ export async function runRunLoop(
         lifecycleStatus: String(row?.lifecycle_status ?? (settle.status === "failed" ? "error" : "unknown")),
         bestCheckpointId: typeof row?.best_checkpoint_id === "string" ? row.best_checkpoint_id : null,
         exact: Boolean(row?.exact),
-        error,
-        errorKind,
+        ...(error === undefined ? {} : { error }),
+        ...(errorKind === undefined ? {} : { errorKind }),
       });
       workersStarted += 1;
       if (settle.status === "failed") {
@@ -960,7 +1016,8 @@ export async function runRunLoop(
           runId,
           repoRoot: run.game?.repoRoot ?? globals.repoRoot,
           force: true,
-          ...recoveryFilters,
+          ...(recoveryFilters.claimIdFilter === undefined ? {} : { claimIdFilter: recoveryFilters.claimIdFilter }),
+          ...(recoveryFilters.workerIdFilter === undefined ? {} : { workerIdFilter: recoveryFilters.workerIdFilter }),
           reason: `run-loop recovered failed worker job ${job.jobId}: ${(error ?? "unknown failure").slice(0, 500)}`,
           processIntegrations: false,
         }).then((recovery) => {
@@ -998,7 +1055,7 @@ export async function runRunLoop(
     };
     const workerDescriptor = workerJobDescriptor(workerCtx, {
       ...deps.workerJobDeps,
-      sandboxProvider,
+      ...sandboxDeps,
       trackSandboxDeletion: (deletion) => {
         pendingSettleWork.add(deletion);
         void deletion.finally(() => pendingSettleWork.delete(deletion));
@@ -1043,9 +1100,9 @@ export async function runRunLoop(
       );
     };
     while (!stopRequested) {
-      const dispatchLease = heartbeatDispatch(store, {
+      const dispatchLease = yield* heartbeatDispatchEffect(store, {
         leaseId,
-        gameId,
+        ...(gameId === undefined ? {} : { gameId }),
       });
       schedulerBlocked = dispatchLease.status === "blocked";
       // The consumer re-reads the descriptor limit every tick: a raise claims more,
@@ -1054,7 +1111,7 @@ export async function runRunLoop(
       if (liveWorkers !== null) {
         observedDesiredWorkers = liveWorkers;
         if (liveWorkers !== maxWorkers) {
-          console.error(`[run-loop] worker concurrency ${maxWorkers} -> ${liveWorkers}`);
+          yield* Console.error(`[run-loop] worker concurrency ${maxWorkers} -> ${liveWorkers}`);
           maxWorkers = liveWorkers;
           workerCtx.concurrencyLimit = liveWorkers;
           workerDescriptor.concurrencyLimit = liveWorkers;
@@ -1072,9 +1129,9 @@ export async function runRunLoop(
           runningProviderProbe = null;
         });
       }
-      const reaped = await reapWorkerJobs(store, workerCtx, { sandboxProvider });
+      const reaped = yield* reapWorkerJobsEffect(store, workerCtx, sandboxDeps);
       if (reaped.recovered > 0) {
-        console.error(`[run-loop] reaped worker jobs and recovered ${reaped.recovered} active claim(s)`);
+        yield* Console.error(`[run-loop] reaped worker jobs and recovered ${reaped.recovered} active claim(s)`);
         didWork = true;
       }
       // Reaped and expired claims queue their integration jobs without a drain;
@@ -1253,7 +1310,7 @@ export async function runRunLoop(
                 nextAttemptAt: boundaryError.nextAttemptAt,
               }, "due");
               boundaryRetryLogState = transition.state;
-              if (transition.message) console.error(transition.message);
+              if (transition.message) yield* Console.error(transition.message);
             }
             didWork = true;
             launchBoundaryRetryIfDue(store, runId, launchEpochSettlement, Date.now(), noActiveWork);
@@ -1271,7 +1328,7 @@ export async function runRunLoop(
               finished: boundaryError.finished,
               created_by: "run-loop",
             });
-            console.error(
+            yield* Console.error(
               `[run-loop] epoch ${boundaryError.ordinal}: boundary is still failed but only ${boundaryError.finished}/${boundaryError.admitted} targets are finished; waiting before admitting a new epoch`,
             );
           } else if (desiredPause) {
@@ -1289,12 +1346,12 @@ export async function runRunLoop(
             }
           } else if (heldBoundary) {
             didWork = true;
-            console.error(`[run-loop] epoch ${heldBoundary.ordinal}: settled with boundary Sync pending; resuming its boundary`);
+            yield* Console.error(`[run-loop] epoch ${heldBoundary.ordinal}: settled with boundary Sync pending; resuming its boundary`);
             launchEpochSettlement("resume held boundary sync", heldBoundary.id);
           } else if (!epochPaused) {
-            const readiness = await readinessForAdmission({
+            const readiness = yield* fromPromise(() => readinessForAdmission({
               globals, store, runId, rev: workerCtx.baseRev, currentRev: () => workerCtx.baseRev,
-            });
+            }));
             const admissionOutcome = ensureSchedulerEpochFromBoard({
               config: schedulerEpochConfig,
               globals,
@@ -1325,7 +1382,7 @@ export async function runRunLoop(
             epochTargetsMadeAvailable += madeAvailableNow;
 
             if (admittedNow > 0) {
-              console.error(
+              yield* Console.error(
                 `[run-loop] epoch ${epochResult.progress.ordinal}: admitted ${admittedNow} new target(s); ` +
                   `${epochResult.progress.admitted} admitted, ${epochResult.progress.available} available`,
               );
@@ -1410,9 +1467,9 @@ export async function runRunLoop(
       if (retryRest) {
         const transition = boundaryRetryLogTransition(boundaryRetryLogState, retryRest, "waiting", restingSleepMs);
         boundaryRetryLogState = transition.state;
-        if (transition.message) console.error(transition.message);
+        if (transition.message) yield* Console.error(transition.message);
       }
-      await waitForRestingTrigger(restingSleepMs, [
+      yield* waitForRestingTriggerEffect(restingSleepMs, [
         settleWake,
         emptyEpochBoundaryLaunched ? null : runningEpoch,
         runningIntegrationDrain,
@@ -1432,16 +1489,16 @@ export async function runRunLoop(
       });
       const grace = new Promise<void>((resolveGrace) => setTimeout(resolveGrace, 30_000));
       const stopPromise = workerConsumer.stop();
-      await Promise.race([stopPromise, grace]);
-      if (workerConsumer.inFlight() > 0) await workerConsumer.cancelAll();
-      await stopPromise;
+      yield* fromPromise(() => Promise.race([stopPromise, grace]));
+      if (workerConsumer.inFlight() > 0) yield* fromPromise(() => workerConsumer.cancelAll());
+      yield* fromPromise(() => stopPromise);
     } else {
-      await workerConsumer.stop();
+      yield* fromPromise(() => workerConsumer.stop());
     }
-    if (pendingSettleWork.size > 0) await Promise.allSettled([...pendingSettleWork]);
-    if (runningIntegrationDrain) await runningIntegrationDrain;
+    if (pendingSettleWork.size > 0) yield* fromPromise(() => Promise.allSettled([...pendingSettleWork]));
+    if (runningIntegrationDrain) yield* fromPromise(() => runningIntegrationDrain);
     if (integrationFlushPending) {
-      const finalDrain = await processWorkerOutputIntegrationQueue({
+      const finalDrain = yield* processWorkerOutputIntegrationQueueEffect({
         dryRun: globals.dryRunAgents,
         leaseId,
         ...integrationOrdering,
@@ -1454,15 +1511,15 @@ export async function runRunLoop(
       integrationDrains += 1;
       integrationFlushPending = false;
     }
-    if (runningEpoch) await runningEpoch;
-    if (runningScheduler) await runningScheduler;
-    if (runningKnowledgeMaintenance) await runningKnowledgeMaintenance;
-    if (runningProviderProbe) await runningProviderProbe;
+    if (runningEpoch) yield* fromPromise(() => runningEpoch);
+    if (runningScheduler) yield* fromPromise(() => runningScheduler);
+    if (runningKnowledgeMaintenance) yield* fromPromise(() => runningKnowledgeMaintenance);
+    if (runningProviderProbe) yield* fromPromise(() => runningProviderProbe);
     if (stoppedReason === "running") stoppedReason = "complete";
     const finalActiveSchedulerEpoch = activeSchedulerEpoch(store, runId);
     const finalSchedulerEpoch = lastSchedulerEpoch ?? (finalActiveSchedulerEpoch ? schedulerEpochProgress(store, finalActiveSchedulerEpoch.id) : null);
 
-    return {
+    const result: RunLoopResult = {
       runId,
       mode: "run_loop",
       stoppedReason,
@@ -1495,88 +1552,92 @@ export async function runRunLoop(
         unhandledEvents: unhandledEventCount(store, runId),
       },
     };
-  } catch (cause) {
+    return result;
+  });
+  // catch: record the failure (a closed store stops the loop as fatal), then rethrow after cleanup.
+  const recordFailure = (cause: unknown) => Effect.sync(() => {
     runLoopFailure = cause;
     if (isStateStoreClosedError(cause)) {
       onFatalStateError(cause, { job: null, operation: "run-loop" });
     }
-    throw cause;
-  } finally {
+  });
+  // finally: a cleanup failure replaces the loop's outcome, as a throw from finally did.
+  const cleanup = Effect.gen(function* () {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
-    if ((runLoopFailure || fatalStateError) && workerConsumerForCleanup?.inFlight()) {
-      try {
-        await workerConsumerForCleanup.cancelAll();
-      } catch (cause) {
-        console.error(`[run-loop] worker cancellation during error cleanup failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-      }
+    const consumer = workerConsumerForCleanup;
+    if ((runLoopFailure || fatalStateError) && consumer?.inFlight()) {
+      yield* tryCatch(fromPromise(() => consumer.cancelAll()), (cause) =>
+        Console.error(`[run-loop] worker cancellation during error cleanup failed: ${cause instanceof Error ? cause.message : String(cause)}`));
     }
-    if (workerConsumerForCleanup) {
-      try {
-        await workerConsumerForCleanup.stop();
-      } catch (cause) {
-        console.error(`[run-loop] worker consumer cleanup failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-      }
+    if (consumer) {
+      yield* tryCatch(fromPromise(() => consumer.stop()), (cause) =>
+        Console.error(`[run-loop] worker consumer cleanup failed: ${cause instanceof Error ? cause.message : String(cause)}`));
     }
     // Before the store closes: stop claiming, wait for running explain jobs, and past the deadline abort
     // them and hand their claims back (queued again); `close` then keeps any late completion off the store.
-    if (steeringExplainForCleanup) {
-      steeringExplainForCleanup.stop();
-      try {
-        if (!(await steeringExplainForCleanup.drain(STEERING_EXPLAIN_DRAIN_MS))) {
-          console.error(`[run-loop] steering-explain jobs still running after ${STEERING_EXPLAIN_DRAIN_MS} ms were cancelled and requeued`);
-        }
-      } catch (cause) {
-        console.error(`[run-loop] steering-explain drain failed: ${cause instanceof Error ? cause.message : String(cause)}`);
-      } finally {
-        steeringExplainForCleanup.close();
-      }
+    const steeringExplain = steeringExplainForCleanup;
+    if (steeringExplain) {
+      steeringExplain.stop();
+      yield* tryCatch(
+        Effect.gen(function* () {
+          if (!(yield* fromPromise(() => steeringExplain.drain(STEERING_EXPLAIN_DRAIN_MS)))) {
+            yield* Console.error(`[run-loop] steering-explain jobs still running after ${STEERING_EXPLAIN_DRAIN_MS} ms were cancelled and requeued`);
+          }
+        }),
+        (cause) => Console.error(`[run-loop] steering-explain drain failed: ${cause instanceof Error ? cause.message : String(cause)}`),
+      ).pipe(Effect.ensuring(Effect.sync(() => steeringExplain.close())));
     }
-    if (runningProviderProbe) await runningProviderProbe;
-    if (startupSandboxReconciliation) await startupSandboxReconciliation;
-    if (stopWorkerSummary) await stopWorkerSummary({ maxWaitMs: 15_000 });
-    if (stopLibrarianConsumer) await stopLibrarianConsumer({ maxWaitMs: 15_000 });
+    if (runningProviderProbe) yield* fromPromise(() => runningProviderProbe);
+    if (startupSandboxReconciliation) yield* fromPromise(() => startupSandboxReconciliation);
+    const stopSummary = stopWorkerSummary;
+    if (stopSummary) yield* fromPromise(() => stopSummary({ maxWaitMs: 15_000 }));
+    const stopLibrarian = stopLibrarianConsumer;
+    if (stopLibrarian) yield* fromPromise(() => stopLibrarian({ maxWaitMs: 15_000 }));
     // Final synchronous catch-up of both kinds, then stop the lanes.
-    if (modelNodeLanes) await modelNodeLanes.stop({ maxWaitMs: 15_000 });
+    const lanes = modelNodeLanes;
+    if (lanes) yield* fromPromise(() => lanes.stop({ maxWaitMs: 15_000 }));
     const closed = stateStoreCloseInfo(store);
     if (observedRunId && !closed) {
-      try {
-        setRunSchedulerCondition(store, observedRunId, "idle");
-      } catch (cause) {
-        if (isStateStoreClosedError(cause)) onFatalStateError(cause, { job: null, operation: "scheduler-condition-cleanup" });
-        else throw cause;
-      }
+      yield* setRunSchedulerConditionEffect(store, observedRunId, "idle").pipe(Effect.catch((error) => {
+        const cause = error instanceof Rejected ? error.cause : error;
+        if (!isStateStoreClosedError(cause)) return Effect.fail(error);
+        onFatalStateError(cause, { job: null, operation: "scheduler-condition-cleanup" });
+        return Effect.void;
+      }));
     }
     if (!stateStoreCloseInfo(store) && abandonedBackgroundBorrowers === 0) {
       store.db.close();
     } else if (!stateStoreCloseInfo(store) && abandonedBackgroundBorrowers > 0) {
-      console.warn("[run-loop] leaving StateStore owner open because background knowledge still borrows it");
+      yield* Console.warn("[run-loop] leaving StateStore owner open because background knowledge still borrows it");
     }
-  }
-}
+  });
+  const outcome = yield* Effect.exit(body);
+  if (Exit.isFailure(outcome)) yield* recordFailure(reason(outcome.cause));
+  yield* cleanup;
+  return yield* outcome;
+});
 
 export async function runLoop(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(runLoopEffect(globals, args));
+}
+
+export const runLoopEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.gen(function* () {
   const leaseId = stringArg(args, "--lease-id", "").trim();
-  let stoppedReason = "error";
-  let result: RunLoopResult | undefined;
-  let runError: unknown = null;
-  try {
-    result = await runRunLoop(globals, args);
-    stoppedReason = result.stoppedReason;
-  } catch (cause) {
-    runError = cause;
-    if (isStateStoreClosedError(cause)) stoppedReason = "database_closed";
-  }
-  try {
-    await settleRunOnExit({ globals, args, leaseId, stoppedReason });
-  } catch (settlementError) {
-    if (!runError) throw settlementError;
-    console.error(
+  const run = yield* Effect.exit(runRunLoopEffect(globals, args));
+  const runError = Exit.isFailure(run) ? reason(run.cause) : null;
+  const stoppedReason = Exit.isSuccess(run)
+    ? run.value.stoppedReason
+    : isStateStoreClosedError(runError) ? "database_closed" : "error";
+  const settlement = yield* Effect.exit(settleRunOnExitEffect({ globals, args, leaseId, stoppedReason }));
+  if (Exit.isFailure(settlement)) {
+    if (Exit.isSuccess(run)) return yield* settlement;
+    const settlementError = reason(settlement.cause);
+    yield* Console.error(
       `[run-loop] exit settlement failed after preserving the original run-loop error: ` +
         `${settlementError instanceof Error ? settlementError.stack ?? settlementError.message : String(settlementError)}`,
     );
   }
-  if (runError) throw runError;
-  if (!result) throw new Error("run-loop finished without a result");
-  console.log(JSON.stringify(result, null, 2));
-}
+  const result = yield* run;
+  yield* Console.log(JSON.stringify(result, null, 2));
+});

@@ -1,3 +1,4 @@
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { createAcceptedRun as createRun } from "../test-fixture.js";
 import { afterAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -268,7 +269,7 @@ describe("claimed worker task reconstruction", () => {
     expect(provider.execCalls).toEqual([{
       sandboxId: f.sandboxHandle.sandboxId,
       command: ["test", "-d", "."],
-      opts: { cwd: "/workspace/melee", env: undefined, timeoutMs: 30_000 },
+      opts: { cwd: "/workspace/melee", timeoutMs: 30_000 },
     }]);
   });
 
@@ -413,8 +414,7 @@ describe("claimed worker task reconstruction", () => {
       size: 64,
       fuzzy: 90,
     })}\n`);
-    const previousKnowledgeRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-    process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
+    const restoreEnv = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
     try {
       updateRunStatus(f.store, String(f.task.run_id), "active", "operator");
       writeFileSync(taskPath, JSON.stringify(f.task));
@@ -436,8 +436,7 @@ describe("claimed worker task reconstruction", () => {
         },
       );
     } finally {
-      if (previousKnowledgeRoot === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previousKnowledgeRoot;
+      restoreEnv();
     }
 
     const reopened = openState(f.globals.stateDir);
@@ -654,8 +653,7 @@ async function runScriptedCycle(scenario: ScriptedCycle): Promise<ScriptedCycleO
   const functionsIndex = resolve(knowledgeRoot, "sources", "code_graph", "indexes", "functions.jsonl");
   mkdirSync(resolve(functionsIndex, ".."), { recursive: true });
   writeFileSync(functionsIndex, `${JSON.stringify({ unit: "unit", kind: "function", symbol: "fn", sourcePath: "src/a.c", size: 64, fuzzy: 90 })}\n`);
-  const previousKnowledgeRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
+  const restoreEnv = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
   let result: WorkerCycleResult;
   try {
     result = await runWorkerCycleFromTask(f.globals, new Map([["--task-file", taskPath]]), {
@@ -699,8 +697,7 @@ async function runScriptedCycle(scenario: ScriptedCycle): Promise<ScriptedCycleO
       },
     });
   } finally {
-    if (previousKnowledgeRoot === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-    else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previousKnowledgeRoot;
+    restoreEnv();
   }
   const readJson = (path: string) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null);
   const reopened = openState(f.globals.stateDir);

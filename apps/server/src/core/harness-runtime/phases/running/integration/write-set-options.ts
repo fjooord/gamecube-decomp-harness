@@ -8,6 +8,7 @@ export type {
   WriteSetWideningMode,
 } from "@server/core/game-registry/runtime-options.js";
 
+// RuntimeArgs stays a TypeScript type: it uses the generic type `Map<string, string | true>`.
 type RuntimeArgs = Map<string, string | true> | readonly string[];
 
 function argvMap(args: readonly string[]): Map<string, string | true> {

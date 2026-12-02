@@ -1,6 +1,6 @@
 import { publishHarnessEpochSync } from "./harness-sync-publication.js";
-import { requireLease } from "@server/core/harness-state";
-import { getHarnessState, requestHarnessExecution, transitionHarnessState } from "@server/core/harness-state/state.js";
+import { requireLeaseEffect } from "@server/core/harness-state";
+import { getHarnessState, getHarnessStateEffect, requestHarnessExecution, transitionHarnessStateEffect } from "@server/core/harness-state/state.js";
 import { recordUpstreamDrift } from "@server/core/harness-state/upstream-drift.js";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -57,10 +57,10 @@ import {
   activeClaimsForRun,
   blockingWorkerOutputIntegrationCount,
   readRunBoundarySyncHold,
-  recordEpochBoundaryRetryFailure,
   type SchedulerEpochConfig,
   type StateStore,
 } from "@server/core/harness-runtime/run-state";
+import { closeSchedulerEpochEffect, recordEpochBoundaryRetryFailureEffect } from "@server/core/harness-runtime/run-state/epochs.js";
 import {
   runKnowledgeGraphRebuild,
   runKnowledgeMaintenance as runKnowledgeMaintenanceDefault,
@@ -75,11 +75,19 @@ import {
 import type { GlobalArgs, SyncMergePolicy, WriteSetIntegrationFlags } from "@server/core/game-registry/runtime-options.js";
 import { matchingSyncMergePolicy } from "@server/core/game-registry/resolver.js";
 import { syncCertificationReader } from "@server/core/harness-runtime/phases/running/epochs/sync-certification.js";
+import { invariant } from "@server/core/shared/invariant";
+import { fromPromise, fromSync, reason, runPromise, tryCatch } from "@server/core/shared/run";
+import { Console, Data, Effect, Schema } from "effect"
+
+/** An epoch boundary step failed: missing harness or source, unsettled work, a bad reconciliation, or a failed git or source step. */
+export class EpochBoundaryError extends Data.TaggedError("EpochBoundaryError")<{ readonly message: string }> {}
+
+const boundaryError = (message: string) => new EpochBoundaryError({ message });
 
 export type KnowledgeProgressReporter = (
   store: StateStore,
   runId: string,
-  params: { lane: string; mode?: string; epochId?: string | null; epochOrdinal?: number | null; repoRoot?: string },
+  params: { lane: string; mode?: string | undefined; epochId?: string | null | undefined; epochOrdinal?: number | null | undefined; repoRoot?: string | undefined },
 ) => (event: KnowledgeMaintenanceProgressEvent) => void;
 
 type ReconcilePendingIntegrationAttempt = typeof reconcilePendingIntegrationAttemptDefault;
@@ -90,6 +98,7 @@ type EnsureSchedulerEpochFromBoard = typeof ensureSchedulerEpochFromBoardDefault
 type RunBoundarySync = (input: { params: EpochBoundaryParams; epochResult: EpochSettlementResult }) => Promise<BoundarySyncResult | undefined>;
 type ProductionRunBoundarySync = typeof runBoundarySyncDefault;
 type CloseSchedulerEpochWithEvidence = typeof closeSchedulerEpochWithEvidence;
+// BoundaryBreakageDeferral stays a TypeScript type: it uses the imported type MasterBreakageGateResult.
 export interface BoundaryBreakageDeferral {
   gameId: string;
   harnessId: string | null;
@@ -97,19 +106,21 @@ export interface BoundaryBreakageDeferral {
 }
 type WriteBoundaryBreakageDeferrals = (input: BoundaryBreakageDeferral) => void | Promise<void>;
 
+// BoundaryKnowledgeEvent stays a TypeScript type: it uses the imported type EventRefInput.
 export interface BoundaryKnowledgeEvent {
   id: string;
-  stableKey?: string;
-  sourcePath?: string;
-  symbol?: string;
+  stableKey?: string | undefined;
+  sourcePath?: string | undefined;
+  symbol?: string | undefined;
   cause?: "upstream_change";
   summary: string;
   refs: EventRefInput[];
 }
 
-interface BoundaryKnowledgeTarget {
-  id: string;
-}
+const BoundaryKnowledgeTarget = Schema.Struct({
+  id: Schema.mutableKey(Schema.String)
+})
+type BoundaryKnowledgeTarget = typeof BoundaryKnowledgeTarget.Type
 
 export interface EpochBoundaryDependencies {
   reconcilePendingIntegrationAttempt?: ReconcilePendingIntegrationAttempt;
@@ -137,6 +148,7 @@ export interface EpochBoundaryDependencies {
   now?: () => Date;
 }
 
+// EpochBoundaryParams stays a TypeScript type: it uses the imported type StateStore.
 export interface EpochBoundaryParams {
   store: StateStore;
   globals: GlobalArgs;
@@ -144,7 +156,7 @@ export interface EpochBoundaryParams {
   runId: string;
   leaseId: string;
   trigger: string;
-  schedulerEpochId?: string;
+  schedulerEpochId?: string | undefined;
   epochOrdinal: number;
   config: {
     epochConfigureCommand: string;
@@ -173,20 +185,21 @@ export interface EpochBoundaryParams {
     };
   };
   reportKnowledgeProgress: KnowledgeProgressReporter;
-  dependencies?: EpochBoundaryDependencies;
+  dependencies?: EpochBoundaryDependencies | undefined;
 }
 
+// EpochBoundaryOutcome stays a TypeScript type: it uses the imported type EpochSettlementResult.
 export interface EpochBoundaryOutcome {
   ok: boolean;
   error?: string;
-  boundaryResult?: EpochSettlementResult;
+  boundaryResult?: EpochSettlementResult | undefined;
   reconciled: boolean;
   paused: boolean;
-  nextEpoch?: ReturnType<typeof ensureSchedulerEpochFromBoardDefault>;
-  knowledgeMaintenanceRun?: Record<string, unknown>;
-  boundarySync?: BoundarySyncResult;
-  boundaryHeadSha?: string;
-  breakageGate?: MasterBreakageGateResult;
+  nextEpoch?: ReturnType<typeof ensureSchedulerEpochFromBoardDefault> | undefined;
+  knowledgeMaintenanceRun?: Record<string, unknown> | undefined;
+  boundarySync?: BoundarySyncResult | undefined;
+  boundaryHeadSha?: string | undefined;
+  breakageGate?: MasterBreakageGateResult | undefined;
   terminal?: boolean;
 }
 
@@ -195,23 +208,26 @@ export interface EpochBoundaryOutcome {
  * active `unverified_match` and uncertified rollback functions from the done counts. The save point's
  * copied report keeps the raw measures as evidence.
  */
-async function completionMeasuresAt(store: StateStore, game: GlobalArgs["game"], gameId: string, repoRoot: string, reportRelPath: string): Promise<Record<string, unknown>> {
-  const parsed = JSON.parse(readFileSync(resolve(repoRoot, reportRelPath), "utf8")) as Record<string, unknown>;
-  return withholdUnverifiedMeasures(parsed, await steeringCompletionIndex(store, { gameId, steeringGate: game?.matching?.steeringGate }, repoRoot)) as Record<string, unknown>;
-}
+const completionMeasuresAt = (store: StateStore, game: GlobalArgs["game"], gameId: string, repoRoot: string, reportRelPath: string) => Effect.gen(function* () {
+  const parsed = yield* fromSync(() => JSON.parse(readFileSync(resolve(repoRoot, reportRelPath), "utf8")) as Record<string, unknown>);
+  const index = yield* fromPromise(() => steeringCompletionIndex(store, { gameId, steeringGate: game?.matching?.steeringGate ?? null }, repoRoot));
+  return withholdUnverifiedMeasures(parsed, index) as Record<string, unknown>;
+});
 
-async function boundaryGitOutput(repoRoot: string, args: string[]): Promise<string> {
-  const proc = Bun.spawn(["git", "-C", repoRoot, ...args], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+const boundaryGitOutput = (repoRoot: string, args: string[]) => Effect.gen(function* () {
+  const [stdout, stderr, exitCode] = yield* fromPromise(() => {
+    const proc = Bun.spawn(["git", "-C", repoRoot, ...args], { stdout: "pipe", stderr: "pipe" });
+    return Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+  });
   if (exitCode !== 0) {
-    throw new Error(`boundary knowledge intake git ${args[0] ?? "command"} failed: ${(stderr || stdout).trim() || `exit ${exitCode}`}`);
+    return yield* boundaryError(`boundary knowledge intake git ${args[0] ?? "command"} failed: ${(stderr || stdout).trim() || `exit ${exitCode}`}`);
   }
   return stdout.trim();
-}
+});
 
 function boundaryKnowledgeTargets(
   store: ReturnType<typeof openKnowledgeStore>,
@@ -322,19 +338,21 @@ function writeBoundaryFindingsDefault(
   writeBoundaryKnowledgeEvents(gameId, findings.map((finding) => boundaryFindingKnowledgeEvent(harnessId, upstreamSha, finding)));
 }
 
-async function productionBoundarySync(
+const productionBoundarySync = (
   params: EpochBoundaryParams,
   boundaryAttempt: number | null,
-): Promise<BoundarySyncResult | undefined> {
+) => Effect.gen(function* () {
   const gameId = params.globals.game?.gameId ?? params.globals.gameId;
   if (!gameId) return undefined;
-  const harness = getHarnessState(params.store.db, gameId);
-  if (!harness?.source.head || !harness.source.upstream_revision) throw new Error(`boundary sync requires accepted harness source for ${gameId}`);
-  requireLease(params.store, params.leaseId, gameId);
-  if (activeClaimsForRun(params.store, params.runId).length || blockingWorkerOutputIntegrationCount(params.store, params.runId)) {
-    throw new Error("Epoch Sync requires all claims and worker integration to settle");
+  const harness = yield* getHarnessStateEffect(params.store.db, gameId);
+  const priorHead = harness?.source.head;
+  const upstreamRevision = harness?.source.upstream_revision;
+  if (!priorHead || !upstreamRevision) return yield* boundaryError(`boundary sync requires accepted harness source for ${gameId}`);
+  yield* requireLeaseEffect(params.store, params.leaseId, gameId);
+  if ((yield* fromSync(() => activeClaimsForRun(params.store, params.runId).length || blockingWorkerOutputIntegrationCount(params.store, params.runId)))) {
+    return yield* boundaryError("Epoch Sync requires all claims and worker integration to settle");
   }
-  const anchor = { upstream_revision: harness.source.upstream_revision };
+  const anchor = { upstream_revision: upstreamRevision };
   const rows = params.store.db.query(`
     SELECT id, target_key, unit, symbol, source_path, baseline_score
     FROM epoch_targets WHERE run_id = ? AND status = 'finished'
@@ -343,17 +361,20 @@ async function productionBoundarySync(
   const reportPath = resolve(params.globals.repoRoot, reportRelPath);
   const achieved = new Map((existsSync(reportPath)
     ? reportRecoveryTargets(JSON.parse(readFileSync(reportPath, "utf8"))) : []).map((target) => [target.targetKey, target]));
-  const campaign = ensureCampaign(params.store, { gameId, baseRef: params.globals.game?.baseRef });
+  const baseRef = params.globals.game?.baseRef;
+  const campaign = yield* fromSync(() => ensureCampaign(params.store, { gameId, ...(baseRef === undefined ? {} : { baseRef }) }));
   let pendingAnchorSha: string | null = null;
   let sourceManifests: Array<Record<string, unknown>> = [];
   const runBoundarySync = params.dependencies?.productionRunBoundarySync ?? runBoundarySyncDefault;
   const forceReportRun = params.dependencies?.forceReportRun ?? forceReportRunDefault;
   const runKnowledgeIntake = params.dependencies?.runKnowledgeIntake ?? runKnowledgeIntakeDefault;
-  return runBoundarySync({
+  // The hooks stay Promise callbacks: runBoundarySync (the epochs group) calls and awaits them.
+  // A hook that runs an Effect runs it with its own runner, outside this Effect.
+  return yield* fromPromise(() => runBoundarySync({
     repoRoot: params.globals.repoRoot,
     stateDir: params.globals.stateDir,
     anchorSha: anchor.upstream_revision,
-    upstreamRef: params.globals.game?.baseRef,
+    ...(baseRef === undefined ? {} : { upstreamRef: baseRef }),
     reportRelPath,
     targets: rows.map((row) => ({
       epochTargetId: String(row.id),
@@ -368,7 +389,7 @@ async function productionBoundarySync(
     mergePolicy: params.config.syncMergePolicy ?? "score",
     // The certified conflict rule needs gate evidence: without an active steering gate the score rule stays.
     conflictRule: steeringGateActive(params.globals.game?.matching?.steeringGate) ? matchingSyncMergePolicy(params.globals.game) : "score",
-    loadCertification: (oursRevision) => syncCertificationReader(params.store, { gameId, steeringGate: params.globals.game?.matching?.steeringGate }, params.globals.repoRoot, { oursRevision }),
+    loadCertification: (oursRevision) => syncCertificationReader(params.store, { gameId, steeringGate: params.globals.game?.matching?.steeringGate ?? null }, params.globals.repoRoot, { oursRevision }),
     prepareMergeReport: async () => {
       await forceReportRun(params.globals.repoRoot, { ...reportRunOptionsForGame(params.globals.game), resetBaseline: false, generateChanges: false });
     },
@@ -470,14 +491,14 @@ async function productionBoundarySync(
       created_by: "epoch-cycle",
     }),
     hooks: {
-      ingestMergedUpstream: async ({ previousAnchorSha, upstreamHeadSha }) => {
+      ingestMergedUpstream: ({ previousAnchorSha, upstreamHeadSha }) => runPromise(Effect.gen(function* () {
         const range = `${previousAnchorSha}..${upstreamHeadSha}`;
-        const [logText, expectedHead] = await Promise.all([
+        const [logText, expectedHead] = yield* Effect.all([
           boundaryGitOutput(params.globals.repoRoot, ["log", "--first-parent", "--format=%s%n%b", range]),
           boundaryGitOutput(params.globals.repoRoot, ["rev-parse", "--short", "HEAD"]),
-        ]);
+        ], { concurrency: "unbounded" });
         const knowledgeRoot = gameKnowledgeRoot(gameId);
-        await runKnowledgeIntake({
+        yield* fromPromise(() => runKnowledgeIntake({
           knowledgeRoot,
           checkoutRoot: params.globals.repoRoot,
           reportPath: resolve(params.globals.repoRoot, reportRelPath),
@@ -489,16 +510,16 @@ async function productionBoundarySync(
           lanes: ["reconcile", "attempts"],
           dryRun: false,
           log: (message) => console.error(`[run-loop] boundary knowledge intake: ${message}`),
-        });
-        const sourceReadiness = await (params.dependencies?.runGameSourcePipeline ?? runGameSourcePipelineDefault)({
+        }));
+        const sourceReadiness = yield* fromPromise(() => (params.dependencies?.runGameSourcePipeline ?? runGameSourcePipelineDefault)({
           gameId, gameRoot: dirname(knowledgeRoot), knowledgeRoot,
           stateRoot: params.globals.stateDir,
           operationId: `epoch-sync:${params.schedulerEpochId ?? params.epochOrdinal}`,
           mode: "sync",
-        });
+        }));
         sourceManifests = sourceReadiness.sources.map(source => ({ identity: source.identity, capture: source.capture ?? null, readiness: source.readiness }));
-        if (!sourceReadiness.ready) throw new Error(`Source readiness blocked: ${sourceReadiness.sources.filter(source => source.readiness !== "ready" && source.readiness !== "disabled").map(source => `${source.identity.source_id}: ${source.reason ?? source.readiness}`).join("; ")}`);
-      },
+        if (!sourceReadiness.ready) return yield* boundaryError(`Source readiness blocked: ${sourceReadiness.sources.filter(source => source.readiness !== "ready" && source.readiness !== "disabled").map(source => `${source.identity.source_id}: ${source.reason ?? source.readiness}`).join("; ")}`);
+      })),
       appendOverrideNote: (item) => {
         const knowledge = openKnowledgeStore({ gameId });
         try { recordBoundaryRecovery(knowledge, item); }
@@ -512,19 +533,19 @@ async function productionBoundarySync(
           ["--graph-db", params.config.graphDbPath],
         ]));
       },
-      recomputeReport: async () => {
-        await forceReportRun(params.globals.repoRoot, { ...reportRunOptionsForGame(params.globals.game), resetBaseline: false });
-        const measures = await completionMeasuresAt(params.store, params.globals.game, gameId, params.globals.repoRoot, reportRelPath);
+      recomputeReport: () => runPromise(Effect.gen(function* () {
+        yield* fromPromise(() => forceReportRun(params.globals.repoRoot, { ...reportRunOptionsForGame(params.globals.game), resetBaseline: false }));
+        const measures = yield* completionMeasuresAt(params.store, params.globals.game, gameId, params.globals.repoRoot, reportRelPath);
         const score = Number(measures.matched_code_percent);
         const dataScore = Number(measures.matched_data_percent);
-        const sectionMeasures = sectionMeasuresFromReport(resolve(params.globals.repoRoot, reportRelPath));
+        const sectionMeasures = yield* fromSync(() => sectionMeasuresFromReport(resolve(params.globals.repoRoot, reportRelPath)));
         return {
           measures,
           matchedCodePercent: Number.isFinite(score) ? score : null,
           matchedDataPercent: Number.isFinite(dataScore) ? dataScore : null,
           sectionMeasures,
         };
-      },
+      })),
       writePrSyncSavePoint: (value) => {
         const liveReportPath = resolve(params.globals.repoRoot, reportRelPath);
         let reportPath = liveReportPath;
@@ -539,7 +560,7 @@ async function productionBoundarySync(
           triggerKind: "pr_sync",
           label: `epoch-${params.epochOrdinal}-pr-sync`,
           commitSha: value.commitSha,
-          baseRef: params.globals.game?.baseRef,
+          ...(baseRef === undefined ? {} : { baseRef }),
           baseSha: value.upstreamHeadSha,
           matchedCodePercent: value.matchedCodePercent,
           reportPath,
@@ -560,15 +581,16 @@ async function productionBoundarySync(
         pendingAnchorSha = upstreamHeadSha;
       },
       advanceHarnessHead: ({ headSha }) => {
-        if (!pendingAnchorSha) throw new Error("boundary sync anchor advance was not prepared");
+        // runBoundarySync calls advanceAnchor before advanceHarnessHead.
+        invariant(pendingAnchorSha, "boundary sync anchor advance was not prepared");
         publishHarnessEpochSync(params.store, { gameId, runId: params.runId,
-          epochId: params.schedulerEpochId ?? String(params.epochOrdinal), priorHead: harness.source.head!,
+          epochId: params.schedulerEpochId ?? String(params.epochOrdinal), priorHead,
           head: headSha, upstream: pendingAnchorSha,
           savePointId: `epoch-pr-sync-save-point-${params.schedulerEpochId ?? params.epochOrdinal}` });
       },
     },
-  });
-}
+  }));
+});
 
 function knowledgeMaintenanceArgs(args: Map<string, string | true>, runId: string): Map<string, string | true> {
   const next = new Map<string, string | true>([["--run-id", runId]]);
@@ -647,31 +669,31 @@ function scopeRefusedPublishEvent(publish: HarnessDraftPrPublishResult, base: Re
  * collection failure is a warning and the check runs without evidence
  * (enforce then refuses UNUSED bodies: fail closed).
  */
-async function publicationUnusedChecks(params: {
+type PublicationUnusedChecks = { commitSha?: string; unusedChecksPath?: string; unusedChecksStale?: string[] };
+
+const publicationUnusedChecks = (params: {
   store: StateStore;
   globals: GlobalArgs;
   commitSha: string | null | undefined;
   artifactDir: string;
-}): Promise<{ commitSha?: string; unusedChecksPath?: string; unusedChecksStale?: string[] }> {
+}): Effect.Effect<PublicationUnusedChecks> => Effect.gen(function* () {
   if (!orderingActive(gameOrdering(params.globals.game)?.mode)) return {};
   const repoRoot = params.globals.repoRoot;
   const ref = params.commitSha?.trim() || "HEAD";
   const resolved = Bun.spawnSync(["git", "-C", repoRoot, "rev-parse", "--verify", `${ref}^{commit}`], { stdout: "pipe", stderr: "pipe" });
   if (resolved.exitCode !== 0) return { unusedChecksStale: [`unused checks unavailable: cannot resolve ${ref}: ${resolved.stderr.toString().trim().slice(-300)}`] };
   const head = resolved.stdout.toString().trim();
-  try {
-    const prepared = await preparePrUnusedChecks({
+  return yield* tryCatch(
+    fromPromise(() => preparePrUnusedChecks({
       store: params.store,
       repoRoot,
       base: params.globals.game?.baseRef?.trim() || "origin/master",
       head,
       outputPath: resolve(params.artifactDir, `pr_unused_checks_${head}.json`),
-    });
-    return { commitSha: head, unusedChecksPath: prepared.path, unusedChecksStale: prepared.stale };
-  } catch (error) {
-    return { commitSha: head, unusedChecksStale: [`unused checks unavailable: ${error instanceof Error ? error.message : String(error)}`] };
-  }
-}
+    })).pipe(Effect.map((prepared): PublicationUnusedChecks => ({ commitSha: head, unusedChecksPath: prepared.path, unusedChecksStale: prepared.stale }))),
+    (error) => Effect.succeed<PublicationUnusedChecks>({ commitSha: head, unusedChecksStale: [`unused checks unavailable: ${error instanceof Error ? error.message : String(error)}`] }),
+  );
+});
 
 function completedBoundaryEvent(
   store: StateStore,
@@ -704,6 +726,7 @@ function hasPrSyncSavePoint(store: StateStore, runId: string, epochId: string, b
   ).get(runId, epochId, boundaryAttempt));
 }
 
+// BoundaryProgressEvent stays a TypeScript type: it mixes an index signature with named keys.
 interface BoundaryProgressEvent {
   label: string | null;
   message: string;
@@ -747,6 +770,10 @@ function holdBoundarySync(params: EpochBoundaryParams, held: { boundaryAttempt: 
 }
 
 export async function runEpochBoundary(params: EpochBoundaryParams): Promise<EpochBoundaryOutcome> {
+  return runPromise(runEpochBoundaryEffect(params));
+}
+
+export const runEpochBoundaryEffect = (params: EpochBoundaryParams) => Effect.gen(function* () {
   const {
     store,
     globals,
@@ -760,8 +787,9 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
     reportKnowledgeProgress,
   } = params;
   const harnessGameId = globals.game?.gameId ?? globals.gameId;
+  const integrationGame = harnessGameId === undefined ? {} : { gameId: harnessGameId };
   const canonicalState = harnessGameId ? getHarnessState(store.db, harnessGameId) : null;
-  if (!globals.dryRunAgents && !canonicalState) throw new Error("Epoch boundary requires a harness");
+  if (!globals.dryRunAgents && !canonicalState) return yield* boundaryError("Epoch boundary requires a harness");
   config.boundarySyncEnabled = true;
   const reconcilePendingIntegrationAttempt = params.dependencies?.reconcilePendingIntegrationAttempt ?? reconcilePendingIntegrationAttemptDefault;
   const boundaryRetry = config.boundaryRetry ?? { enabled: true, maxAttempts: 5, baseMs: 120_000, maxMs: 1_800_000 };
@@ -774,7 +802,9 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
   let epochEvidenceRecorded = false;
   const writeEpochEvidence: CloseSchedulerEpochWithEvidence = (state, epochId, evidence) => {
     if (epochEvidenceRecorded) return closeSchedulerEpoch(state, epochId, {
-      status: evidence.status, boundaryStatus: evidence.boundaryStatus, routingSummary: evidence.routingSummary,
+      status: evidence.status,
+      ...(evidence.boundaryStatus === undefined ? {} : { boundaryStatus: evidence.boundaryStatus }),
+      ...(evidence.routingSummary === undefined ? {} : { routingSummary: evidence.routingSummary }),
     });
     const recorded = persistEpochEvidence(state, epochId, evidence);
     epochEvidenceRecorded = true;
@@ -800,7 +830,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
   ];
   const reconcileRerunSteps: string[] = [];
 
-  try {
+  return yield* tryCatch(Effect.gen(function* () {
     if (globals.dryRunAgents) {
       // Dry runs skip the snapshot/build but still close/start scheduler epochs
       // so tests exercise deterministic admission.
@@ -812,12 +842,12 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
         : { status: "none" as const };
       if (retained.status === "completed") {
         if (!schedulerEpochId || retained.completed.epochId !== schedulerEpochId) {
-          throw new Error(
+          return yield* boundaryError(
             `Pending integration reconciliation returned epoch ${retained.completed.epochId}, expected ${schedulerEpochId ?? "none"}`,
           );
         }
         if (!Number.isInteger(retained.completed.attempt) || retained.completed.attempt < 1) {
-          throw new Error(`Pending integration reconciliation returned invalid attempt ${retained.completed.attempt}`);
+          return yield* boundaryError(`Pending integration reconciliation returned invalid attempt ${retained.completed.attempt}`);
         }
         boundaryAttempt = retained.completed.attempt;
         reconciled = true;
@@ -844,10 +874,11 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
         if (config.boundarySyncEnabled && (!boundarySyncEvidence || !prSyncRecorded)) {
           reconcileRerunSteps.push("boundary_sync");
           trackPhase("boundary_sync", "started");
+          const settledResult = boundaryResult;
           boundarySync = runBoundarySync
-            ? await runBoundarySync({ params, epochResult: boundaryResult })
-            : await productionBoundarySync(params, boundaryAttempt);
-          if (!boundarySync) throw new Error("Required epoch Sync is unavailable");
+            ? yield* fromPromise(() => runBoundarySync({ params, epochResult: settledResult }))
+            : yield* productionBoundarySync(params, boundaryAttempt);
+          if (!boundarySync) return yield* boundaryError("Required epoch Sync is unavailable");
           if (!boundarySync.plan.drifted) {
             addEvent(store, runId, "boundary_sync", "run-loop", {
               epoch: epochOrdinal,
@@ -880,7 +911,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
           reconcileRerunSteps.push("master_breakage_gate");
           const gate = params.dependencies?.runMasterBreakageGate ?? runMasterBreakageGateDefault;
           trackPhase("master_breakage_gate", "started");
-          breakageGate = await gate({
+          let gateResult = yield* fromPromise(() => gate({
             repoRoot: globals.repoRoot,
             stateDir: globals.stateDir,
             worktreeDir: globals.repoRoot,
@@ -889,31 +920,32 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
             reportRelPath,
             changesOutPath: resolve(globals.stateDir, `${label}-master-breakage-changes.json`),
             prSyncFallbackReportPath: latestSavePointByTrigger(store, "pr_sync")?.reportPath ?? null,
-          });
+          }));
           // Steering-gated games: open-verification targets are judged against their certified baseline.
-          breakageGate = await judgeMasterBreakageGate(breakageGate, {
+          gateResult = yield* fromPromise(() => judgeMasterBreakageGate(gateResult, {
             store,
             gameId: globals.game?.gameId ?? globals.gameId,
             steeringGateActive: steeringGateActive(globals.game?.matching?.steeringGate),
             // The published report: the Sync merge when this attempt synced, else the settled epoch commit.
             measuredRev: boundarySync?.headSha ?? retained.completed.commitSha,
             isAncestor: gitRevAncestry(globals.repoRoot),
-          });
+          }));
+          breakageGate = gateResult;
           addEvent(store, runId, "boundary_breakage_gate", "run-loop", {
-            epoch: epochOrdinal, epoch_id: retained.completed.epochId, boundary_attempt: boundaryAttempt, status: breakageGate.status,
-            baseline_kind: breakageGate.baselineKind, baseline_sha: breakageGate.baselineSha,
-            baseline_report_path: breakageGate.baselineReportPath, ours_report_path: breakageGate.oursReportPath,
-            changes_path: breakageGate.changesPath, breakages: breakageGate.breakages.slice(0, 50),
-            moved: breakageGate.moved.slice(0, 50), reasons: breakageGate.reasons, created_by: "run-loop",
+            epoch: epochOrdinal, epoch_id: retained.completed.epochId, boundary_attempt: boundaryAttempt, status: gateResult.status,
+            baseline_kind: gateResult.baselineKind, baseline_sha: gateResult.baselineSha,
+            baseline_report_path: gateResult.baselineReportPath, ours_report_path: gateResult.oursReportPath,
+            changes_path: gateResult.changesPath, breakages: gateResult.breakages.slice(0, 50),
+            moved: gateResult.moved.slice(0, 50), reasons: gateResult.reasons, created_by: "run-loop",
           });
-          if (breakageGate.status === "breakage") {
-            await (params.dependencies?.writeBoundaryBreakageDeferrals ?? writeBoundaryBreakageDeferralsDefault)({
+          if (gateResult.status === "breakage") {
+            yield* fromPromise(() => (params.dependencies?.writeBoundaryBreakageDeferrals ?? writeBoundaryBreakageDeferralsDefault)({
               gameId: globals.game?.gameId ?? globals.gameId ?? "melee",
               harnessId: canonicalState?.identity.harness_id ?? null,
-              gate: breakageGate,
-            });
+              gate: gateResult,
+            }));
             boundaryResult.repair.paused = true;
-            boundaryResult.repair.reasons.push(`master breakage gate: ${breakageGate.breakages.length} item(s)`);
+            boundaryResult.repair.reasons.push(`master breakage gate: ${gateResult.breakages.length} item(s)`);
           }
           trackPhase("master_breakage_gate", "finished");
         } else reconcileSkippedSteps.push("master_breakage_gate");
@@ -929,7 +961,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
         if (rerunCiParity) {
           reconcileRerunSteps.push("ci_parity_gate");
           trackPhase("ci_parity_gate", "started");
-          ciParity = await (params.dependencies?.runCiParityGate ?? runCiParityGateDefault)({ worktreeDir: globals.repoRoot, sha: acceptedHead });
+          ciParity = yield* fromPromise(() => (params.dependencies?.runCiParityGate ?? runCiParityGateDefault)({ worktreeDir: globals.repoRoot, sha: acceptedHead }));
           trackPhase("ci_parity_gate", "finished");
         } else reconcileSkippedSteps.push("ci_parity_gate");
         const gitSwitchFailed = ciParity?.status === "error"
@@ -937,7 +969,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
         if (rerunPreCommit && !gitSwitchFailed) {
           reconcileRerunSteps.push("pre_commit_gate");
           trackPhase("pre_commit_gate", "started");
-          preCommit = await (params.dependencies?.runPreCommitGate ?? runPreCommitGateDefault)({ worktreeDir: globals.repoRoot, cacheDir: resolve(globals.stateDir, "pre-commit-cache") });
+          preCommit = yield* fromPromise(() => (params.dependencies?.runPreCommitGate ?? runPreCommitGateDefault)({ worktreeDir: globals.repoRoot, cacheDir: resolve(globals.stateDir, "pre-commit-cache") }));
           trackPhase("pre_commit_gate", "finished");
         } else reconcileSkippedSteps.push("pre_commit_gate");
         const ciParityStatus = ciParity?.status ?? (config.ciParityEnabled ? gateEvidence?.ci_parity_status ?? "skipped" : "disabled");
@@ -967,15 +999,17 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
           } else {
             reconcileRerunSteps.push("draft_pr_publish");
             trackPhase("draft_pr_publish", "started");
-            const publish = await publishHarnessDraftPr({
-              baseRef: globals.game?.baseRef, commitSha: acceptedHead,
-              ...(await publicationUnusedChecks({ store, globals, commitSha: acceptedHead, artifactDir: boundaryResult.artifactDir })),
+            const unusedChecks = yield* publicationUnusedChecks({ store, globals, commitSha: acceptedHead, artifactDir: boundaryResult.artifactDir });
+            const settledRegressions = boundaryResult.regressions;
+            const publish = yield* fromPromise(() => publishHarnessDraftPr({
+              ...(globals.game?.baseRef === undefined ? {} : { baseRef: globals.game.baseRef }), commitSha: acceptedHead,
+              ...unusedChecks,
               epochLabel: label, epochOrdinal, matchedCodePercent: null,
               gameId: globals.game?.gameId ?? globals.gameId ?? null, qaGate: null,
               ordering: gameOrdering(globals.game),
-              regressions: boundaryResult.regressions as unknown as Record<string, unknown>, repoRoot: globals.repoRoot,
+              regressions: settledRegressions as unknown as Record<string, unknown>, repoRoot: globals.repoRoot,
               runId, savePointId: null, stateDir: globals.stateDir, store,
-            });
+            }));
             addEvent(store, runId, "draft_pr_publish", "run-loop", publish.status === "scope_refused"
               ? scopeRefusedPublishEvent(publish, { epoch: epochOrdinal, epoch_id: retained.completed.epochId, boundary_attempt: boundaryAttempt })
               : publish.status === "failed"
@@ -986,20 +1020,20 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
             trackPhase("draft_pr_publish", "finished");
           }
         } else reconcileSkippedSteps.push("draft_pr_publish");
-        console.error(`[run-loop] epoch ${epochOrdinal}: pending integration attempt reconciled; skipped: ${reconcileSkippedSteps.join(", ")}; re-ran: ${reconcileRerunSteps.join(", ") || "none"}`);
+        yield* Console.error(`[run-loop] epoch ${epochOrdinal}: pending integration attempt reconciled; skipped: ${reconcileSkippedSteps.join(", ")}; re-ran: ${reconcileRerunSteps.join(", ") || "none"}`);
         addEvent(store, runId, "epoch_boundary_reconciled", "run-loop", {
           epoch: epochOrdinal, epoch_id: retained.completed.epochId, boundary_attempt: boundaryAttempt, commit_sha: retained.completed.commitSha,
           skipped_steps: reconcileSkippedSteps, rerun_steps: reconcileRerunSteps, created_by: "run-loop",
         });
       } else {
-        console.error(`[run-loop] epoch ${epochOrdinal}: ${trigger}; snapshotting and rebuilding report`);
+        yield* Console.error(`[run-loop] epoch ${epochOrdinal}: ${trigger}; snapshotting and rebuilding report`);
         const boundaryGameId = globals.game?.gameId ?? globals.gameId ?? "unknown";
         const boundaryUpstreamSha = canonicalState?.source.upstream_revision ?? null;
-        const result = await runEpochSettlement(store, runId, globals.repoRoot, globals.stateDir, {
-          baseRef: globals.game?.baseRef,
+        const result = yield* fromPromise(() => runEpochSettlement(store, runId, globals.repoRoot, globals.stateDir, {
+          ...(globals.game?.baseRef === undefined ? {} : { baseRef: globals.game.baseRef }),
           ...(globals.game ? { orderingPolicy: editScopePolicyFromGame({ ordering: gameOrdering(globals.game) }) } : {}),
           configureCommand: config.epochConfigureCommand,
-          epochId: schedulerEpochId,
+          ...(schedulerEpochId === undefined ? {} : { epochId: schedulerEpochId }),
           label,
           leaseId,
           linkPaths: config.epochLinkPaths,
@@ -1007,21 +1041,23 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
           steeringGate: globals.game?.matching?.steeringGate ?? null,
           preCommitAutofixEnabled: config.preCommitAutofixEnabled,
           linkCompleteUnitsEnabled: config.linkCompleteUnitsEnabled !== false,
-          runPreCommitAutofix: params.dependencies?.runPreCommitAutofix,
+          ...(params.dependencies?.runPreCommitAutofix ? { runPreCommitAutofix: params.dependencies.runPreCommitAutofix } : {}),
           boundaryBuildFixerEnabled: config.boundaryBuildFixerEnabled,
-          runBoundaryBuildFixer: params.dependencies?.runBoundaryBuildFixer,
+          ...(params.dependencies?.runBoundaryBuildFixer ? { runBoundaryBuildFixer: params.dependencies.runBoundaryBuildFixer } : {}),
           deferBoundaryFindings: params.dependencies?.deferBoundaryFindings
             ?? ((findings) => writeBoundaryFindingsDefault(boundaryGameId, canonicalState?.identity.harness_id ?? null, boundaryUpstreamSha, findings)),
           qaScan: {
             orchestratorRoot: packageRoot(),
-            addressNamedStaticDataAllowlist: globals.game?.validation.addressNamedStaticDataAllowlist,
+            ...(globals.game?.validation.addressNamedStaticDataAllowlist === undefined
+              ? {}
+              : { addressNamedStaticDataAllowlist: globals.game.validation.addressNamedStaticDataAllowlist }),
           },
           regressionPauseThreshold: config.epochPauseThreshold,
           regressionRequeueLimit: config.epochRequeueLimit,
-          reportRelPath: globals.game?.validation.reportPath,
-          reportChangesRelPath: globals.game?.validation.reportChangesPath,
+          ...(globals.game?.validation.reportPath === undefined ? {} : { reportRelPath: globals.game.validation.reportPath }),
+          ...(globals.game?.validation.reportChangesPath === undefined ? {} : { reportChangesRelPath: globals.game.validation.reportChangesPath }),
           worktreeDir: config.epochWorktreeDir,
-        });
+        }));
         boundaryResult = result;
         if (schedulerEpochId) {
           const pending = store.db.query(
@@ -1038,7 +1074,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
               status: "completed", boundaryStatus: "sync_pending",
               routingSummary: { trigger, save_point_id: result.savePointId },
               integration: {
-                gameId: globals.game?.gameId ?? globals.gameId, runId,
+                ...integrationGame, runId,
                 integrationCommit: result.commitSha!, scoreDelta: result.scoreDelta,
                 commandId: `command-epoch-integrated-${schedulerEpochId}`, correlationId: runId,
                 payload: { ordinal: epochOrdinal, boundary_status: "success", save_point_id: result.savePointId },
@@ -1065,23 +1101,24 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
             created_by: "run-loop",
           });
           trackPhase("boundary_sync", "started");
-          try {
-            boundarySync = runBoundarySync
-              ? await runBoundarySync({ params, epochResult: result })
-              : await productionBoundarySync(params, boundaryAttempt);
-            if (!boundarySync) throw new Error("Required epoch Sync is unavailable");
-          if (!boundarySync.plan.drifted) {
+          yield* Effect.gen(function* () {
+            const synced = runBoundarySync
+              ? yield* fromPromise(() => runBoundarySync({ params, epochResult: result }))
+              : yield* productionBoundarySync(params, boundaryAttempt);
+            boundarySync = synced;
+            if (!synced) return yield* boundaryError("Required epoch Sync is unavailable");
+          if (!synced.plan.drifted) {
               addEvent(store, runId, "boundary_sync", "run-loop", {
                 epoch: epochOrdinal,
                 epoch_id: schedulerEpochId ?? null,
                 boundary_attempt: boundaryAttempt,
                 status: "finished",
                 outcome: "no_source_change",
-                head_sha: boundarySync.headSha,
+                head_sha: synced.headSha,
                 created_by: "run-loop",
               });
             } else {
-              const plan = boundarySync.plan;
+              const plan = synced.plan;
               addEvent(store, runId, "boundary_sync", "run-loop", {
                 epoch: epochOrdinal,
                 epoch_id: schedulerEpochId ?? null,
@@ -1089,7 +1126,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
                 status: "finished",
                 anchor_before: plan.anchorSha,
                 anchor_after: plan.upstreamHeadSha,
-                merge_commit_sha: boundarySync.headSha,
+                merge_commit_sha: synced.headSha,
                 drifted: plan.drifted,
                 upstream_taken_file_count: plan.upstreamTakenFiles.length,
                 displaced_count: plan.targetsToRequeue.length,
@@ -1105,7 +1142,8 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
               });
             }
             trackPhase("boundary_sync", "finished");
-          } catch (error) {
+          }).pipe(Effect.tapCause((cause) => Effect.gen(function* () {
+            const error = reason(cause);
             const message = error instanceof Error ? error.message : String(error);
             addEvent(store, runId, "boundary_sync", "run-loop", {
               epoch: epochOrdinal,
@@ -1117,7 +1155,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
               created_by: "run-loop",
             });
             if (config.harnessDraftPrEnabled) {
-              console.error(`[run-loop] epoch ${epochOrdinal}: harness draft PR skipped (boundary_sync_failed)`);
+              yield* Console.error(`[run-loop] epoch ${epochOrdinal}: harness draft PR skipped (boundary_sync_failed)`);
               addEvent(store, runId, "draft_pr_publish", "run-loop", {
                 epoch: epochOrdinal,
                 epoch_id: schedulerEpochId ?? null,
@@ -1127,8 +1165,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
                 created_by: "run-loop",
               });
             }
-            throw error;
-          }
+          })));
         } else {
           addEvent(store, runId, "boundary_sync", "run-loop", {
             epoch: epochOrdinal,
@@ -1145,7 +1182,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
           const reportRelPath = globals.game?.validation.reportPath ?? "build/GALE01/report.json";
           const gate = params.dependencies?.runMasterBreakageGate ?? runMasterBreakageGateDefault;
           trackPhase("master_breakage_gate", "started");
-          breakageGate = await gate({
+          let gateResult = yield* fromPromise(() => gate({
             repoRoot: globals.repoRoot,
             stateDir: globals.stateDir,
             worktreeDir: result.worktreeDir ?? null,
@@ -1156,51 +1193,52 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
             reportRelPath,
             changesOutPath: resolve(result.artifactDir, "master_breakage_changes.json"),
             prSyncFallbackReportPath: latestSavePointByTrigger(store, "pr_sync")?.reportPath ?? null,
-          });
+          }));
           // Steering-gated games: open-verification targets are judged against their certified baseline.
-          breakageGate = await judgeMasterBreakageGate(breakageGate, {
+          gateResult = yield* fromPromise(() => judgeMasterBreakageGate(gateResult, {
             store,
             gameId: globals.game?.gameId ?? globals.gameId,
             steeringGateActive: steeringGateActive(globals.game?.matching?.steeringGate),
             // The report the gate read: the Sync merge's when it changed source, else the epoch commit's.
             measuredRev: boundarySync?.changed ? boundarySync.headSha : result.commitSha,
             isAncestor: gitRevAncestry(globals.repoRoot),
-          });
+          }));
+          breakageGate = gateResult;
           addEvent(store, runId, "boundary_breakage_gate", "run-loop", {
             epoch: epochOrdinal,
             epoch_id: schedulerEpochId ?? null,
             boundary_attempt: boundaryAttempt,
-            status: breakageGate.status,
-            baseline_kind: breakageGate.baselineKind,
-            baseline_sha: breakageGate.baselineSha,
-            baseline_report_path: breakageGate.baselineReportPath,
-            ours_report_path: breakageGate.oursReportPath,
-            changes_path: breakageGate.changesPath,
-            breakages: breakageGate.breakages.slice(0, 50),
-            moved: breakageGate.moved.slice(0, 50),
-            reasons: breakageGate.reasons,
+            status: gateResult.status,
+            baseline_kind: gateResult.baselineKind,
+            baseline_sha: gateResult.baselineSha,
+            baseline_report_path: gateResult.baselineReportPath,
+            ours_report_path: gateResult.oursReportPath,
+            changes_path: gateResult.changesPath,
+            breakages: gateResult.breakages.slice(0, 50),
+            moved: gateResult.moved.slice(0, 50),
+            reasons: gateResult.reasons,
             created_by: "run-loop",
           });
-          if (result.savePointId) mergeSavePointPayload(store, result.savePointId, { master_breakage_gate: breakageGate });
-          for (const item of breakageGate.moved) {
-            console.error(`[run-loop] boundary breakage exempt (moved): ${item.unitName}::${item.itemName} -> ${item.movedToUnit}`);
+          if (result.savePointId) mergeSavePointPayload(store, result.savePointId, { master_breakage_gate: gateResult });
+          for (const item of gateResult.moved) {
+            yield* Console.error(`[run-loop] boundary breakage exempt (moved): ${item.unitName}::${item.itemName} -> ${item.movedToUnit}`);
           }
-          if (breakageGate.status === "breakage") {
-            await (params.dependencies?.writeBoundaryBreakageDeferrals ?? writeBoundaryBreakageDeferralsDefault)({
+          if (gateResult.status === "breakage") {
+            yield* fromPromise(() => (params.dependencies?.writeBoundaryBreakageDeferrals ?? writeBoundaryBreakageDeferralsDefault)({
               gameId: globals.game?.gameId ?? globals.gameId ?? "melee",
               harnessId: canonicalState?.identity.harness_id ?? null,
-              gate: breakageGate,
-            });
-            for (const item of breakageGate.breakages) {
-              console.error(`[run-loop] boundary breakage: ${item.unitName}::${item.itemName} ${item.fromPercent}% -> ${item.toPercent}% (${item.kind}, baseline ${breakageGate.baselineKind} ${breakageGate.baselineSha?.slice(0, 10) ?? "n/a"})`);
+              gate: gateResult,
+            }));
+            for (const item of gateResult.breakages) {
+              yield* Console.error(`[run-loop] boundary breakage: ${item.unitName}::${item.itemName} ${item.fromPercent}% -> ${item.toPercent}% (${item.kind}, baseline ${gateResult.baselineKind} ${gateResult.baselineSha?.slice(0, 10) ?? "n/a"})`);
             }
             result.repair = {
               ...result.repair,
               paused: true,
-              reasons: [...(result.repair.reasons ?? []), `master breakage gate: ${breakageGate.breakages.length} item(s) went 100 -> <100 vs ${breakageGate.baselineKind}`],
+              reasons: [...(result.repair.reasons ?? []), `master breakage gate: ${gateResult.breakages.length} item(s) went 100 -> <100 vs ${gateResult.baselineKind}`],
             };
-          } else if (breakageGate.status === "skipped" || breakageGate.status === "error") {
-            console.error(`[run-loop] epoch ${epochOrdinal}: master breakage gate ${breakageGate.status}: ${breakageGate.reasons.join("; ")}`);
+          } else if (gateResult.status === "skipped" || gateResult.status === "error") {
+            yield* Console.error(`[run-loop] epoch ${epochOrdinal}: master breakage gate ${gateResult.status}: ${gateResult.reasons.join("; ")}`);
           }
           trackPhase("master_breakage_gate", "finished");
         }
@@ -1211,7 +1249,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
           if (config.ciParityEnabled && result.worktreeDir && pushSha) {
             const runCiParityGate = params.dependencies?.runCiParityGate ?? runCiParityGateDefault;
             trackPhase("ci_parity_gate", "started");
-            ciParity = await runCiParityGate({ worktreeDir: result.worktreeDir, sha: pushSha });
+            ciParity = yield* fromPromise(() => runCiParityGate({ worktreeDir: result.worktreeDir, sha: pushSha }));
             trackPhase("ci_parity_gate", "finished");
           }
           const gitSwitchFailed = ciParity?.status === "error"
@@ -1219,10 +1257,10 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
           if (config.preCommitGateEnabled && result.worktreeDir && pushSha && !gitSwitchFailed) {
             const runPreCommitGate = params.dependencies?.runPreCommitGate ?? runPreCommitGateDefault;
             trackPhase("pre_commit_gate", "started");
-            preCommit = await runPreCommitGate({
+            preCommit = yield* fromPromise(() => runPreCommitGate({
               worktreeDir: result.worktreeDir,
               cacheDir: resolve(globals.stateDir, "pre-commit-cache"),
-            });
+            }));
             trackPhase("pre_commit_gate", "finished");
           }
           if (config.ciParityEnabled || config.preCommitGateEnabled) {
@@ -1258,7 +1296,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
               reason,
               created_by: "run-loop",
             });
-            console.error(
+            yield* Console.error(
               `[run-loop] epoch ${epochOrdinal}: harness draft PR skipped (ci_parity_failed: ${reasons.join("; ") || blockingGates.map((gate) => gate.status).join(", ")})`,
             );
           } else {
@@ -1270,12 +1308,11 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
               created_by: "run-loop",
             });
             trackPhase("draft_pr_publish", "started");
-            let publish;
-            try {
-              publish = await publishHarnessDraftPr({
-                baseRef: globals.game?.baseRef,
+            const unusedChecks = yield* publicationUnusedChecks({ store, globals, commitSha: pushSha, artifactDir: result.artifactDir });
+            const publish = yield* fromPromise(() => publishHarnessDraftPr({
+                ...(globals.game?.baseRef === undefined ? {} : { baseRef: globals.game.baseRef }),
                 commitSha: pushSha,
-                ...(await publicationUnusedChecks({ store, globals, commitSha: pushSha, artifactDir: result.artifactDir })),
+                ...unusedChecks,
                 epochLabel: result.label,
                 epochOrdinal,
                 matchedCodePercent: result.matchedCodePercent,
@@ -1288,8 +1325,8 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
                 savePointId: result.savePointId,
                 stateDir: globals.stateDir,
                 store,
-              });
-            } catch (error) {
+              })).pipe(Effect.tapCause((cause) => Effect.sync(() => {
+              const error = reason(cause);
               addEvent(store, runId, "draft_pr_publish", "run-loop", {
                 epoch: epochOrdinal,
                 epoch_id: schedulerEpochId ?? null,
@@ -1298,8 +1335,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
                 error: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
                 created_by: "run-loop",
               });
-              throw error;
-            }
+            })));
             addEvent(store, runId, "draft_pr_publish", "run-loop", publish.status === "scope_refused"
               ? scopeRefusedPublishEvent(publish, { epoch: epochOrdinal, epoch_id: schedulerEpochId ?? null, boundary_attempt: boundaryAttempt })
               : publish.status === "failed"
@@ -1308,7 +1344,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
                 ? { epoch: epochOrdinal, epoch_id: schedulerEpochId ?? null, boundary_attempt: boundaryAttempt, status: "skipped", reason: publish.reason ?? "publisher_skipped", created_by: "run-loop" }
                 : { epoch: epochOrdinal, epoch_id: schedulerEpochId ?? null, boundary_attempt: boundaryAttempt, status: "finished", pr_url: publish.url ?? undefined, head_sha: publish.commitSha ?? pushSha ?? undefined, ...draftPrScopeEventFields(publish), created_by: "run-loop" });
             trackPhase("draft_pr_publish", "finished");
-            console.error(
+            yield* Console.error(
               `[run-loop] epoch ${epochOrdinal}: harness draft PR ${publish.status}` +
                 `${publish.url ? ` ${publish.url}` : publish.reason ? ` (${publish.reason})` : publish.error ? ` (${publish.error})` : ""}`,
             );
@@ -1323,7 +1359,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
             created_by: "run-loop",
           });
         }
-        console.error(
+        yield* Console.error(
           `[run-loop] epoch ${epochOrdinal}: matched_code ${result.matchedCodePercent ?? "?"}%, ` +
             `${result.regressions.regressedFunctions} regressed functions, ${result.repair.requeued} repairs readmitted, ` +
             `qa gate ${result.qaGate === null ? "not run" : `${result.qaGate.status} (${result.qaGate.errors} errors, ${result.qaGate.warnings} warnings)`} ` +
@@ -1338,7 +1374,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
             save_point_id: result.savePointId,
             created_by: "run-loop",
           });
-          console.error(`[run-loop] epoch ${epochOrdinal}: paused on regressions`);
+          yield* Console.error(`[run-loop] epoch ${epochOrdinal}: paused on regressions`);
           if (schedulerEpochId) {
             writeEpochEvidence(store, schedulerEpochId, {
               status: "paused",
@@ -1352,7 +1388,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
                 breakage_gate: breakageGate ?? null,
               },
               integration: {
-                gameId: globals.game?.gameId ?? globals.gameId,
+                ...integrationGame,
                 runId,
                 integrationCommit: result.commitSha!,
                 scoreDelta: result.scoreDelta,
@@ -1381,10 +1417,10 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
     if (!globals.dryRunAgents && config.fullKgMaintenanceMode !== "skip" && config.fullKgMaintenanceMode !== "none" && config.fullKgMaintenanceMode !== "off") {
       // A Sync that moved source left the accepted report in the checkout, which
       // admission checks the board against; the settlement worktree is stale then.
-      const acceptedHead = harnessGameId ? getHarnessState(store.db, harnessGameId)?.source.head : null;
+      const acceptedHead = harnessGameId ? (yield* getHarnessStateEffect(store.db, harnessGameId))?.source.head : null;
       const syncMovedSource = Boolean(acceptedHead && boundaryResult?.commitSha && acceptedHead !== boundaryResult.commitSha);
       const maintenanceGlobals = boundaryResult?.worktreeDir && !syncMovedSource ? { ...globals, repoRoot: boundaryResult.worktreeDir } : globals;
-      console.error(`[run-loop] epoch ${epochOrdinal}: full knowledge refresh started (${config.fullKgMaintenanceMode})`);
+      yield* Console.error(`[run-loop] epoch ${epochOrdinal}: full knowledge refresh started (${config.fullKgMaintenanceMode})`);
       addEvent(store, runId, "epoch_full_refresh_started", "run-loop", {
         epoch: epochOrdinal,
         lane: "full_boundary",
@@ -1393,7 +1429,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
         created_by: "run-loop",
       });
       trackPhase("knowledge_maintenance", "started");
-      const maintenance = await runKnowledgeMaintenance(
+      const maintenance = yield* fromPromise(() => runKnowledgeMaintenance(
         maintenanceGlobals,
         fullBoundaryKnowledgeMaintenanceArgs(args, runId, config.fullKgMaintenanceMode),
         {
@@ -1405,14 +1441,14 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
             repoRoot: maintenanceGlobals.repoRoot,
           }),
         },
-      );
+      ));
       knowledgeMaintenanceRun = {
         ...maintenance,
         lane: "full_boundary",
         mode: config.fullKgMaintenanceMode,
         repo_root: maintenanceGlobals.repoRoot,
       };
-      console.error(`[run-loop] epoch ${epochOrdinal}: full knowledge refresh finished`);
+      yield* Console.error(`[run-loop] epoch ${epochOrdinal}: full knowledge refresh finished`);
       addEvent(store, runId, "epoch_full_refresh_finished", "run-loop", {
         epoch: epochOrdinal,
         lane: "full_boundary",
@@ -1424,7 +1460,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
     }
 
     if (schedulerEpochId && reconciled) {
-      closeSchedulerEpoch(store, schedulerEpochId, {
+      yield* closeSchedulerEpochEffect(store, schedulerEpochId, {
         status: boundaryResult?.repair.paused ? "paused" : "completed",
         boundaryStatus: boundaryResult?.repair.paused ? "regression_pause" : "success",
         routingSummary: {
@@ -1450,7 +1486,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
           boundaryStatus: "success",
           routingSummary,
           integration: {
-            gameId: globals.game?.gameId ?? globals.gameId,
+            ...integrationGame,
             runId,
             integrationCommit: boundaryResult.commitSha,
             scoreDelta: boundaryResult.scoreDelta,
@@ -1465,7 +1501,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
           savePointEvidence: boundaryResult.savePointEvidence,
         });
       } else {
-        closeSchedulerEpoch(store, schedulerEpochId, {
+        yield* closeSchedulerEpochEffect(store, schedulerEpochId, {
           status: "completed",
           boundaryStatus: "dry_run",
           routingSummary,
@@ -1475,22 +1511,21 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
 
     // Readiness at the accepted post-Sync head, loaded before the admission transaction
     // (and before the pause check, so a paused boundary still refreshes the readiness artifact).
-    const admissionHead = (harnessGameId ? getHarnessState(store.db, harnessGameId)?.source.head : null) ?? boundarySync?.headSha ?? boundaryResult?.commitSha ?? undefined;
-    const readiness = await (params.dependencies?.readinessForAdmission ?? readinessForAdmissionDefault)({
+    const admissionHead = (harnessGameId ? (yield* getHarnessStateEffect(store.db, harnessGameId))?.source.head : null) ?? boundarySync?.headSha ?? boundaryResult?.commitSha ?? undefined;
+    const readiness = yield* fromPromise(() => (params.dependencies?.readinessForAdmission ?? readinessForAdmissionDefault)({
       globals, store, runId, ...(admissionHead ? { rev: admissionHead } : {}),
-    });
+    }));
     const currentRun = store.db.query("SELECT status, stop_request_json FROM runs WHERE id = ?").get(runId) as { status: string; stop_request_json: string | null } | undefined;
-    const currentHarness = harnessGameId ? getHarnessState(store.db, harnessGameId) : null;
+    const currentHarness = harnessGameId ? yield* getHarnessStateEffect(store.db, harnessGameId) : null;
     if (currentHarness?.execution.desired === "paused" || currentRun?.status === "paused" || (currentRun?.stop_request_json && currentRun.stop_request_json !== "null")) {
       if (readiness) {
-        try {
-          (params.dependencies?.refreshReadinessArtifact ?? refreshReadinessArtifactDefault)({ globals, graphDbPath: config.graphDbPath, runId, store, readiness });
-        } catch (error) {
-          console.error(`[run-loop] epoch ${epochOrdinal}: readiness artifact refresh failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
+        yield* tryCatch(
+          fromSync(() => (params.dependencies?.refreshReadinessArtifact ?? refreshReadinessArtifactDefault)({ globals, graphDbPath: config.graphDbPath, runId, store, readiness })),
+          (error) => Console.error(`[run-loop] epoch ${epochOrdinal}: readiness artifact refresh failed: ${error instanceof Error ? error.message : String(error)}`),
+        );
       }
       return { ok: true, boundaryResult, reconciled, paused: true, knowledgeMaintenanceRun, boundarySync,
-        boundaryHeadSha: (harnessGameId ? getHarnessState(store.db, harnessGameId)?.source.head : null) ?? boundarySync?.headSha ?? boundaryResult?.commitSha ?? undefined, breakageGate };
+        boundaryHeadSha: (harnessGameId ? (yield* getHarnessStateEffect(store.db, harnessGameId))?.source.head : null) ?? boundarySync?.headSha ?? boundaryResult?.commitSha ?? undefined, breakageGate };
     }
     trackPhase("admission", "started");
     nextEpoch = ensureSchedulerEpochFromBoard({
@@ -1503,14 +1538,14 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
     });
     if (isReadinessBlockedOnly(nextEpoch)) {
       // Parked: no epoch and no settlement; the run-loop retries admission when readiness can change.
-      console.error(`[run-loop] admission parked: all ${nextEpoch.blocked.length} remaining target(s) are blocked by class readiness`);
+      yield* Console.error(`[run-loop] admission parked: all ${nextEpoch.blocked.length} remaining target(s) are blocked by class readiness`);
       trackPhase("admission", "finished");
       return {
         ok: true, boundaryResult, reconciled, paused: false, nextEpoch, knowledgeMaintenanceRun, boundarySync,
         boundaryHeadSha: admissionHead, breakageGate,
       };
     }
-    console.error(
+    yield* Console.error(
       `[run-loop] epoch ${nextEpoch.progress.ordinal}: admitted ${nextEpoch.progress.admitted} targets, ` +
         `${nextEpoch.progress.available} available`,
     );
@@ -1530,14 +1565,14 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
       nextEpoch,
       knowledgeMaintenanceRun,
       boundarySync,
-      boundaryHeadSha: (harnessGameId ? getHarnessState(store.db, harnessGameId)?.source.head : null) ?? boundarySync?.headSha ?? boundaryResult?.commitSha ?? undefined,
+      boundaryHeadSha: (harnessGameId ? (yield* getHarnessStateEffect(store.db, harnessGameId))?.source.head : null) ?? boundarySync?.headSha ?? boundaryResult?.commitSha ?? undefined,
       breakageGate,
     };
-  } catch (error) {
+  }), (error) => Effect.gen(function* () {
     const message = error instanceof Error ? error.message : String(error);
     if (harnessGameId) {
-      const current = getHarnessState(store.db, harnessGameId);
-      if (current) transitionHarnessState(store.db, {
+      const current = yield* getHarnessStateEffect(store.db, harnessGameId);
+      if (current) yield* transitionHarnessStateEffect(store.db, {
         gameId: harnessGameId, expectedRevision: current.identity.revision,
         commandId: `epoch-failed:${schedulerEpochId ?? runId}:${current.identity.revision}`,
         patch: {
@@ -1545,7 +1580,7 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
             ? { readiness: { evidence: "blocked" as const } } : {}),
           execution: { workflow: "sync", status: "blocked", blockers: [{ code: "epoch_boundary_failed", message, source_kind: "epoch", source_id: schedulerEpochId ?? runId, recoverable: true }] },
         },
-        boundary: { eventId: `epoch-failed:${schedulerEpochId ?? runId}:${current.identity.revision}`, kind: "failed", outcome: "blocked", runId, epochId: schedulerEpochId,
+        boundary: { eventId: `epoch-failed:${schedulerEpochId ?? runId}:${current.identity.revision}`, kind: "failed", outcome: "blocked", runId, epochId: schedulerEpochId ?? null,
           recovery: { stage: phaseTracker.current(), error: message } },
       });
     }
@@ -1555,19 +1590,20 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
     const failureCheckpoint = stepFailureCheckpoint(error, boundaryResult?.artifactDir);
     const artifactDir = carriedFailure?.artifactDir ?? failureCheckpoint.artifact_dir ?? null;
     if (outerFailedPhase) {
-      try {
-        phaseTracker.progress({
+      yield* tryCatch(
+        fromSync(() => phaseTracker.progress({
           label,
           phase: outerFailedPhase,
           status: "failed",
           ...failureCheckpoint,
-        });
-      } catch (checkpointError) {
-        const checkpointMessage = checkpointError instanceof Error ? checkpointError.message : String(checkpointError);
-        console.error(`[run-loop] epoch ${epochOrdinal}: failed checkpoint emission for ${outerFailedPhase}: ${checkpointMessage}`);
-      }
+        })),
+        (checkpointError) => {
+          const checkpointMessage = checkpointError instanceof Error ? checkpointError.message : String(checkpointError);
+          return Console.error(`[run-loop] epoch ${epochOrdinal}: failed checkpoint emission for ${outerFailedPhase}: ${checkpointMessage}`);
+        },
+      );
     }
-    console.error(`[run-loop] epoch ${epochOrdinal} failed: ${message}`);
+    yield* Console.error(`[run-loop] epoch ${epochOrdinal} failed: ${message}`);
     addEvent(store, runId, "epoch_cycle_error", "run-loop", {
       epoch: epochOrdinal,
       error: message.slice(0, 8000),
@@ -1576,14 +1612,14 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
       created_by: "run-loop",
     });
     if (schedulerEpochId) {
-      closeSchedulerEpoch(store, schedulerEpochId, {
+      yield* closeSchedulerEpochEffect(store, schedulerEpochId, {
         status: "error",
         boundaryStatus: "error",
         routingSummary: { trigger, error: message.slice(0, 8000), failed_phase: failedPhase },
       });
     }
     const retry = schedulerEpochId
-      ? recordEpochBoundaryRetryFailure(
+      ? yield* recordEpochBoundaryRetryFailureEffect(
           store,
           schedulerEpochId,
           boundaryRetry,
@@ -1604,9 +1640,9 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
       };
       addEvent(store, runId, retry.terminal ? "epoch_boundary_retry_exhausted" : "epoch_boundary_retry_scheduled", "run-loop", payload);
       if (retry.terminal) {
-        console.error(`[run-loop] EPOCH BOUNDARY TERMINAL: epoch ${epochOrdinal} exhausted ${retry.attemptCount}/${boundaryRetry.maxAttempts} attempts; run will park paused for operator recovery`);
+        yield* Console.error(`[run-loop] EPOCH BOUNDARY TERMINAL: epoch ${epochOrdinal} exhausted ${retry.attemptCount}/${boundaryRetry.maxAttempts} attempts; run will park paused for operator recovery`);
       } else {
-        console.error(`[run-loop] epoch ${epochOrdinal}: boundary retry ${retry.attemptCount + 1}/${boundaryRetry.maxAttempts} scheduled for ${retry.nextAttemptAt}`);
+        yield* Console.error(`[run-loop] epoch ${epochOrdinal}: boundary retry ${retry.attemptCount + 1}/${boundaryRetry.maxAttempts} scheduled for ${retry.nextAttemptAt}`);
       }
     }
     return {
@@ -1622,5 +1658,5 @@ export async function runEpochBoundary(params: EpochBoundaryParams): Promise<Epo
       breakageGate,
       terminal: retry?.terminal ?? false,
     };
-  }
-}
+  }));
+});

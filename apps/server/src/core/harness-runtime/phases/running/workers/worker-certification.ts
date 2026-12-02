@@ -77,9 +77,11 @@ function trustedBaseline(params: { unverified: UnverifiedMatchRecord | null; lan
   return params.unverified || params.laneOpen ? null : params.measuredBaselineScore;
 }
 
+// RestorationCertification stays a TypeScript type: it intersects `UnverifiedMatchCertification`, which is not a struct of this file.
 /** Restoration evidence on the integration's unverified-match proof (`worker_checkpoints.metadata_json`). */
 export type RestorationCertification = UnverifiedMatchCertification & { proof: "base_identity"; proof_hash: string };
 
+// WorkerAttemptCertification stays a TypeScript type: it uses the imported type CheckpointCertification.
 export interface WorkerAttemptCertification {
   /** `metadata_json.certification`. */
   metadata: CheckpointCertification;

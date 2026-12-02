@@ -1,4 +1,7 @@
-export type JsonObject = Record<string, unknown>;
+import { Schema } from "effect"
+
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
 export function asObject(value: unknown): JsonObject {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {};

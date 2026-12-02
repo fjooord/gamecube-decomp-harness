@@ -7,6 +7,8 @@ import { candidateFromReportFunction, isUnverifiedTarget, objdiffSourceMap, rank
 import { asArray, asObject, numberValue, stringValue, type JsonObject } from "./json.js";
 import { applyReadinessFrontier, type BoardReadinessOptions } from "./readiness.js";
 import { withholdUnverifiedMeasures } from "./unverified-measures.js";
+import { fromSync, runSync, type Rejected } from "@server/core/shared/run";
+import { Data, Effect } from "effect";
 
 /** The central unverified metrics helper; sync publication and settlement import it from here. */
 export { withholdUnverifiedMeasures } from "./unverified-measures.js";
@@ -15,6 +17,7 @@ function readJson(path: string): JsonObject {
   return JSON.parse(readFileSync(path, "utf8")) as JsonObject;
 }
 
+// LoadBoardSnapshotOptions stays a TypeScript type: it uses the imported type BoardReadinessOptions.
 export interface LoadBoardSnapshotOptions extends BoardReadinessOptions {
   codeGraphFunctionsIndexPath?: string;
   reportPath?: string;
@@ -33,11 +36,29 @@ function excludedSource(sourcePath: string, options: LoadBoardSnapshotOptions): 
   return (options.targetExcludePrefixes ?? []).some(prefix => path === prefix.replace(/\/$/, "") || path.startsWith(`${prefix.replace(/\/$/, "")}/`));
 }
 
-export function loadBoardSnapshot(repoRoot: string, options: LoadBoardSnapshotOptions = {}): BoardSnapshot {
-  const reportPath = resolve(repoRoot, options.reportPath ?? "build/GALE01/report.json");
-  const objdiffPath = resolve(repoRoot, options.objdiffPath ?? "objdiff.json");
-  if (!existsSync(reportPath)) return loadBoardSnapshotFromCodeGraphIndex(reportPath, objdiffPath, options);
+/** The board inputs are missing: no report, and no code graph functions index to fall back on. */
+export class BoardSnapshotInputsMissing extends Data.TaggedError("BoardSnapshotInputsMissing")<{
+  readonly message: string;
+  readonly missing: string[];
+}> {}
 
+export function loadBoardSnapshot(repoRoot: string, options: LoadBoardSnapshotOptions = {}): BoardSnapshot {
+  return runSync(loadBoardSnapshotEffect(repoRoot, options));
+}
+
+export const loadBoardSnapshotEffect = (
+  repoRoot: string,
+  options: LoadBoardSnapshotOptions = {},
+): Effect.Effect<BoardSnapshot, BoardSnapshotInputsMissing | Rejected> =>
+  Effect.suspend((): Effect.Effect<BoardSnapshot, BoardSnapshotInputsMissing | Rejected> => {
+    const reportPath = resolve(repoRoot, options.reportPath ?? "build/GALE01/report.json");
+    const objdiffPath = resolve(repoRoot, options.objdiffPath ?? "objdiff.json");
+    return existsSync(reportPath)
+      ? fromSync(() => loadBoardSnapshotFromReport(reportPath, objdiffPath, options))
+      : loadBoardSnapshotFromCodeGraphIndex(reportPath, objdiffPath, options);
+  });
+
+function loadBoardSnapshotFromReport(reportPath: string, objdiffPath: string, options: LoadBoardSnapshotOptions): BoardSnapshot {
   const report = readJson(reportPath);
   const sourceByUnit = existsSync(objdiffPath) ? objdiffSourceMap(readJson(objdiffPath)) : new Map<string, string>();
   const candidates: TargetCandidate[] = [];
@@ -134,17 +155,20 @@ export function loadStackOnlyTargetKeys(repoRoot: string, options: LoadBoardSnap
   return keys;
 }
 
-function loadBoardSnapshotFromCodeGraphIndex(
+const loadBoardSnapshotFromCodeGraphIndex = (
   reportPath: string,
   objdiffPath: string,
-  options: LoadBoardSnapshotOptions = {},
-): BoardSnapshot {
+  options: LoadBoardSnapshotOptions,
+): Effect.Effect<BoardSnapshot, BoardSnapshotInputsMissing | Rejected> => Effect.suspend((): Effect.Effect<BoardSnapshot, BoardSnapshotInputsMissing | Rejected> => {
   const functionsIndex = options.codeGraphFunctionsIndexPath ?? "";
   if (!functionsIndex || !existsSync(functionsIndex)) {
     const missing = [reportPath, objdiffPath, functionsIndex || "code graph functions index path"].filter((path) => !existsSync(path));
-    throw new Error(`Missing board snapshot inputs: ${missing.join(", ")}`);
+    return Effect.fail(new BoardSnapshotInputsMissing({ message: `Missing board snapshot inputs: ${missing.join(", ")}`, missing }));
   }
+  return fromSync(() => snapshotFromCodeGraphIndex(functionsIndex, options));
+});
 
+function snapshotFromCodeGraphIndex(functionsIndex: string, options: LoadBoardSnapshotOptions): BoardSnapshot {
   const rows = readJsonl(functionsIndex);
   const candidates: TargetCandidate[] = [];
   let totalFunctions = 0;

@@ -164,7 +164,7 @@ describe("apply-on-accept worker output integration", () => {
       expect(readFileSync(join(repo, "src/a.c"), "utf8")).toBe("int value = 1;\n");
       expect(Number(git(repo, ["rev-list", "--count", "HEAD"]))).toBe(2);
       expect(result.headRev).toBe(git(repo, ["rev-parse", "HEAD"]));
-      expect(result.processed[0].integratedRev).toBe(result.headRev);
+      expect(result.processed[0]?.integratedRev).toBe(result.headRev);
       expect(git(repo, ["log", "-1", "--format=%s"])).toContain("worker-integration(");
       expect(git(repo, ["log", "-1", "--format=%s"])).toContain("unit::symbol");
       const row = integration(store);
@@ -1276,7 +1276,7 @@ describe("integration clears a certified unverified_match", () => {
         }
         // The worker claimed at H; only the trusted base its target-only run used varies.
         certify(store, repo, { base_rev: revs[certifiedAt], claim_base_rev: revs.H });
-        recordUnverifiedMatch(store, { ...target, analyzedRev: revs.H!, baseRev: revs[rowAt], sourcePath: "src/a.c", match: { base: 96, candidate: 100, real_only: 98 }, reasons: ["IR oracle failed for the unit"] });
+        recordUnverifiedMatch(store, { ...target, analyzedRev: revs.H!, baseRev: revs[rowAt] ?? null, sourcePath: "src/a.c", match: { base: 96, candidate: 100, real_only: 98 }, reasons: ["IR oracle failed for the unit"] });
         const result = await processWorkerOutputIntegrationQueue({ dryRun: false, leaseId, repoRoot: repo, runId: run.id, stateDir, store, ordering: null });
         outcomes.push({
           name,

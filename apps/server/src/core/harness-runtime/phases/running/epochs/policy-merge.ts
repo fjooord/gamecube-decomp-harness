@@ -3,57 +3,53 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EXACT_SCORE, objdiffRowScore } from "@server/core/validation/objdiff/constants.js";
 import type { CertifiedFunctionDecision } from "./certified-merge.js";
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
-export type PolicyMergeSide = "ours" | "upstream";
+/** The policy merge stopped: a git step failed, or a contested file would lose accepted local changes. */
+export class PolicyMergeError extends Data.TaggedError("PolicyMergeError")<{ readonly message: string }> {}
 
-export type PolicyMergeScoreMode = "reports" | "upstream-diff-fallback";
+const policyMergeError = (message: string) => new PolicyMergeError({ message });
 
+export const PolicyMergeSide = Schema.Literals(["ours", "upstream"])
+export type PolicyMergeSide = typeof PolicyMergeSide.Type
+
+export const PolicyMergeScoreMode = Schema.Literals(["reports", "upstream-diff-fallback"])
+export type PolicyMergeScoreMode = typeof PolicyMergeScoreMode.Type
+
+// FunctionScoreMap stays a TypeScript type: it uses the generic type `Readonly<Record<string, number | null | undefined>>`.
 export type FunctionScoreMap = Readonly<Record<string, number | null | undefined>>;
 
-export type FunctionMergeReason =
-  | "unchanged"
-  | "parents_identical"
-  | "upstream_exact"
-  | "ours_exact"
-  | "upstream_higher_score"
-  | "ours_higher_score"
-  | "score_tie_upstream"
-  | "score_missing"
-  | "upstream_report_fallback_upstream_changed"
-  | "upstream_report_fallback_keep_ours";
+export const FunctionMergeReason = Schema.Literals(["unchanged", "parents_identical", "upstream_exact", "ours_exact", "upstream_higher_score", "ours_higher_score", "score_tie_upstream", "score_missing", "upstream_report_fallback_upstream_changed", "upstream_report_fallback_keep_ours"])
+export type FunctionMergeReason = typeof FunctionMergeReason.Type
 
-export interface FunctionMergeDecision {
-  functionName: string;
+export const FunctionMergeDecision = Schema.Struct({
+  functionName: Schema.mutableKey(Schema.String),
   /** The side written to the result. A whole-file fallback can override policySide. */
-  side: PolicyMergeSide;
+  side: Schema.mutableKey(PolicyMergeSide),
   /** The function policy's preferred side before any whole-file fallback. */
-  policySide: PolicyMergeSide | null;
-  reason: FunctionMergeReason;
-  contested: boolean;
-  oursChanged: boolean;
-  upstreamChanged: boolean;
-  oursScore: number | null;
-  upstreamScore: number | null;
-  upstreamReportFallback: boolean;
-}
+  policySide: Schema.mutableKey(Schema.NullOr(PolicyMergeSide)),
+  reason: Schema.mutableKey(FunctionMergeReason),
+  contested: Schema.mutableKey(Schema.Boolean),
+  oursChanged: Schema.mutableKey(Schema.Boolean),
+  upstreamChanged: Schema.mutableKey(Schema.Boolean),
+  oursScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  upstreamScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  upstreamReportFallback: Schema.mutableKey(Schema.Boolean)
+})
+export type FunctionMergeDecision = typeof FunctionMergeDecision.Type
 
-export interface PolicyMergeFallback {
-  side: PolicyMergeSide;
-  reason:
-    | "function_alignment"
-    | "context_ownership"
-    | "c_parse"
-    | "missing_scores"
-    | "no_functions"
-    | "majority_fallback_upstream_protected"
-    | "majority_fallback_ours_protected"
-    | "majority_fallback_conflicting_protected";
-  detail: string;
-  contestedVotes: { ours: number; upstream: number };
-  unresolvedFunctions: string[];
-  lostProtectedFunctions: string[];
-}
+export const PolicyMergeFallback = Schema.Struct({
+  side: Schema.mutableKey(PolicyMergeSide),
+  reason: Schema.mutableKey(Schema.Literals(["function_alignment", "context_ownership", "c_parse", "missing_scores", "no_functions", "majority_fallback_upstream_protected", "majority_fallback_ours_protected", "majority_fallback_conflicting_protected"])),
+  detail: Schema.mutableKey(Schema.String),
+  contestedVotes: Schema.mutableKey(Schema.Struct({ ours: Schema.mutableKey(Schema.Number), upstream: Schema.mutableKey(Schema.Number) })),
+  unresolvedFunctions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  lostProtectedFunctions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type PolicyMergeFallback = typeof PolicyMergeFallback.Type
 
+// PolicyMergeInput stays a TypeScript type: it uses FunctionScoreMap, which stays a TypeScript type.
 export interface PolicyMergeInput {
   path: string;
   baseText: string;
@@ -69,35 +65,39 @@ export interface PolicyMergeInput {
   scoreMode?: PolicyMergeScoreMode;
 }
 
-export interface PolicyMergeResult {
-  path: string;
-  text: string;
-  fileTouch: "unchanged" | "ours_only" | "upstream_only" | "both";
-  strategy: "ours_whole" | "upstream_whole" | "reconstructed" | "majority_fallback";
-  scoreMode: PolicyMergeScoreMode;
-  decisions: FunctionMergeDecision[];
-  fallback: PolicyMergeFallback | null;
-  droppedUnreferencedHelpers?: string[];
-}
+export const PolicyMergeResult = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  text: Schema.mutableKey(Schema.String),
+  fileTouch: Schema.mutableKey(Schema.Literals(["unchanged", "ours_only", "upstream_only", "both"])),
+  strategy: Schema.mutableKey(Schema.Literals(["ours_whole", "upstream_whole", "reconstructed", "majority_fallback"])),
+  scoreMode: Schema.mutableKey(PolicyMergeScoreMode),
+  decisions: Schema.mutableKey(Schema.mutable(Schema.Array(FunctionMergeDecision))),
+  fallback: Schema.mutableKey(Schema.NullOr(PolicyMergeFallback)),
+  droppedUnreferencedHelpers: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))))
+})
+export type PolicyMergeResult = typeof PolicyMergeResult.Type
 
-export interface PolicyMergeGitResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const PolicyMergeGitResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type PolicyMergeGitResult = typeof PolicyMergeGitResult.Type
 
 export type PolicyMergeGitRunner = (
   worktreePath: string,
   args: string[],
 ) => Promise<PolicyMergeGitResult>;
 
-export interface PolicyMergeReports {
-  ours: unknown;
-  upstream: unknown;
-  scoreMode: PolicyMergeScoreMode;
-  upstreamReportFallbackReason: string | null;
-}
+export const PolicyMergeReports = Schema.Struct({
+  ours: Schema.mutableKey(Schema.Unknown),
+  upstream: Schema.mutableKey(Schema.Unknown),
+  scoreMode: Schema.mutableKey(PolicyMergeScoreMode),
+  upstreamReportFallbackReason: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type PolicyMergeReports = typeof PolicyMergeReports.Type
 
+// PolicyMergeFileLog stays a TypeScript type: it uses the imported type CertifiedFunctionDecision.
 export interface PolicyMergeFileLog {
   path: string;
   message: string;
@@ -112,6 +112,7 @@ export interface PolicyMergeFileLog {
   operatorCertification?: string;
 }
 
+// ApplyScoreMergePolicyInput stays a TypeScript type: it uses PolicyMergeGitRunner, which stays a TypeScript type.
 export interface ApplyScoreMergePolicyInput {
   worktreePath: string;
   baseRevision: string;
@@ -123,38 +124,45 @@ export interface ApplyScoreMergePolicyInput {
   runGit: PolicyMergeGitRunner;
 }
 
+// ApplyScoreMergePolicyResult stays a TypeScript type: it uses PolicyMergeFileLog, which stays a TypeScript type.
 export interface ApplyScoreMergePolicyResult {
   files: PolicyMergeFileLog[];
   rewrittenPaths: string[];
 }
 
-interface CFunctionSpan {
-  name: string;
-  spliceStart: number;
-  start: number;
-  end: number;
-}
+const CFunctionSpan = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  spliceStart: Schema.mutableKey(Schema.Number),
+  start: Schema.mutableKey(Schema.Number),
+  end: Schema.mutableKey(Schema.Number)
+})
+type CFunctionSpan = typeof CFunctionSpan.Type
 
-interface ParsedCFile {
-  functions: CFunctionSpan[];
-  errors: string[];
-}
+const ParsedCFile = Schema.Struct({
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(CFunctionSpan))),
+  errors: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type ParsedCFile = typeof ParsedCFile.Type
 
+// PendingDecision stays a TypeScript type: it extends the generic type `Omit<FunctionMergeDecision, "side">`.
 interface PendingDecision extends Omit<FunctionMergeDecision, "side"> {
   side: PolicyMergeSide | null;
 }
 
-interface SelectedFunction {
-  name: string;
-  side: PolicyMergeSide;
-  span: CFunctionSpan;
-}
+const SelectedFunction = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  side: Schema.mutableKey(PolicyMergeSide),
+  span: Schema.mutableKey(CFunctionSpan)
+})
+type SelectedFunction = typeof SelectedFunction.Type
 
-interface RequiredHelperFailure {
-  side: PolicyMergeSide;
-  helperNames: string[];
-}
+const RequiredHelperFailure = Schema.Struct({
+  side: Schema.mutableKey(PolicyMergeSide),
+  helperNames: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type RequiredHelperFailure = typeof RequiredHelperFailure.Type
 
+// UnalignedReconstruction stays a TypeScript type: it uses the generic type `Map<string, PolicyMergeSide>`.
 type UnalignedReconstruction = {
   kind: "success";
   text: string;
@@ -1105,30 +1113,62 @@ function gitOutput(result: PolicyMergeGitResult): string {
   return (result.stderr || result.stdout || "no output").trim();
 }
 
-async function checkedPolicyGit(
+const runPolicyGit = (runGit: PolicyMergeGitRunner, worktreePath: string, args: string[]) =>
+  fromPromise(() => runGit(worktreePath, args));
+
+const checkedPolicyGit = (
   runGit: PolicyMergeGitRunner,
   worktreePath: string,
   args: string[],
   operation: string,
-): Promise<string> {
-  const result = await runGit(worktreePath, args);
-  if (result.exitCode !== 0) throw new Error(`policy merge ${operation} failed: ${gitOutput(result)}`);
-  return result.stdout.trim();
-}
+) =>
+  Effect.gen(function* () {
+    const result = yield* runPolicyGit(runGit, worktreePath, args);
+    if (result.exitCode !== 0) return yield* policyMergeError(`policy merge ${operation} failed: ${gitOutput(result)}`);
+    return result.stdout.trim();
+  });
 
 export async function gitFileText(
   runGit: PolicyMergeGitRunner,
   worktreePath: string,
   revision: string,
   path: string,
-): Promise<{ text: string; exists: boolean; error: string | null }> {
-  const exists = await runGit(worktreePath, ["cat-file", "-e", `${revision}:${path}`]);
-  if (exists.exitCode !== 0) return { text: "", exists: false, error: null };
-  const result = await runGit(worktreePath, ["show", `${revision}:${path}`]);
-  return result.exitCode === 0
-    ? { text: result.stdout, exists: true, error: null }
-    : { text: "", exists: true, error: gitOutput(result) };
+): Promise<GitFileText> {
+  return runPromise(gitFileTextEffect(runGit, worktreePath, revision, path));
 }
+
+/** A parent's text of one path: absent, read, or unreadable (`error`). */
+export interface GitFileText {
+  text: string;
+  exists: boolean;
+  error: string | null;
+}
+
+export const gitFileTextEffect = (
+  runGit: PolicyMergeGitRunner,
+  worktreePath: string,
+  revision: string,
+  path: string,
+): Effect.Effect<GitFileText, Rejected> =>
+  Effect.gen(function* () {
+    const exists = yield* runPolicyGit(runGit, worktreePath, ["cat-file", "-e", `${revision}:${path}`]);
+    if (exists.exitCode !== 0) return { text: "", exists: false, error: null };
+    const result = yield* runPolicyGit(runGit, worktreePath, ["show", `${revision}:${path}`]);
+    return result.exitCode === 0
+      ? { text: result.stdout, exists: true, error: null }
+      : { text: "", exists: true, error: gitOutput(result) };
+  });
+
+/** The three parents' texts of one path, read side by side. */
+export const parentTextsEffect = (
+  input: Pick<ApplyScoreMergePolicyInput, "runGit" | "worktreePath" | "baseRevision" | "oursRevision" | "upstreamRevision">,
+  path: string,
+) =>
+  Effect.all([
+    gitFileTextEffect(input.runGit, input.worktreePath, input.baseRevision, path),
+    gitFileTextEffect(input.runGit, input.worktreePath, input.oursRevision, path),
+    gitFileTextEffect(input.runGit, input.worktreePath, input.upstreamRevision, path),
+  ], { concurrency: "unbounded" });
 
 export function policyMergeFileMessage(entry: Omit<PolicyMergeFileLog, "message">): string {
   const wholeFileFallback = entry.wholeFileFallbackReason
@@ -1168,114 +1208,141 @@ export async function takeUpstreamFileWhole(
   upstreamRevision: string,
   path: string,
 ): Promise<void> {
-  const existsUpstream = await runGit(worktreePath, ["cat-file", "-e", `${upstreamRevision}:${path}`]);
-  if (existsUpstream.exitCode === 0) {
-    await checkedPolicyGit(
+  return runPromise(takeUpstreamFileWholeEffect(runGit, worktreePath, upstreamRevision, path));
+}
+
+export const takeUpstreamFileWholeEffect = (
+  runGit: PolicyMergeGitRunner,
+  worktreePath: string,
+  upstreamRevision: string,
+  path: string,
+): Effect.Effect<void, PolicyMergeError | Rejected> =>
+  Effect.gen(function* () {
+    const existsUpstream = yield* runPolicyGit(runGit, worktreePath, ["cat-file", "-e", `${upstreamRevision}:${path}`]);
+    if (existsUpstream.exitCode === 0) {
+      yield* checkedPolicyGit(
+        runGit,
+        worktreePath,
+        ["restore", `--source=${upstreamRevision}`, "--staged", "--worktree", "--", path],
+        `whole-file upstream fallback for ${path}`,
+      );
+      return;
+    }
+    yield* checkedPolicyGit(
       runGit,
       worktreePath,
-      ["restore", `--source=${upstreamRevision}`, "--staged", "--worktree", "--", path],
-      `whole-file upstream fallback for ${path}`,
+      ["rm", "-f", "--ignore-unmatch", "--", path],
+      `upstream deletion fallback for ${path}`,
     );
-    return;
-  }
-  await checkedPolicyGit(
-    runGit,
-    worktreePath,
-    ["rm", "-f", "--ignore-unmatch", "--", path],
-    `upstream deletion fallback for ${path}`,
-  );
-}
+  });
 
 /**
  * Resolves a contested path the C function policy cannot parse (C++ sources,
  * headers, data) with a line-based three-way merge. Upstream is taken whole
  * only when ours left the file as it was at base. A conflict that would drop
  * accepted local changes fails closed: a path git already left unmerged stays
- * unmerged for the caller's operator review, and anything else throws so the
+ * unmerged for the caller's operator review, and anything else fails so the
  * caller aborts the merge.
  */
 export async function mergeNonCContestedFile(
   input: ApplyScoreMergePolicyInput,
   path: string,
 ): Promise<{ entry: PolicyMergeFileLog; rewritten: boolean }> {
-  const logEntry = (fields: { wholeFileFallbackReason?: string; textMergeReason?: string }): PolicyMergeFileLog => {
-    const partial = {
-      path,
-      result: null,
-      wholeFileFallbackReason: fields.wholeFileFallbackReason ?? null,
-      upstreamReportFallbackReason: input.reports.upstreamReportFallbackReason,
-      textMergeReason: fields.textMergeReason ?? null,
-    };
-    return { ...partial, message: policyMergeFileMessage(partial) };
-  };
-  const [base, ours, upstream] = await Promise.all([
-    gitFileText(input.runGit, input.worktreePath, input.baseRevision, path),
-    gitFileText(input.runGit, input.worktreePath, input.oursRevision, path),
-    gitFileText(input.runGit, input.worktreePath, input.upstreamRevision, path),
-  ]);
-  const unavailable = [
-    base.error ? `base: ${base.error}` : null,
-    ours.error ? `ours: ${ours.error}` : null,
-    upstream.error ? `upstream: ${upstream.error}` : null,
-  ].filter((value): value is string => value !== null);
-  if (unavailable.length > 0) {
-    throw new Error(`policy merge cannot read parent text for contested file ${path} (${unavailable.join("; ")}); refusing to discard accepted local changes`);
-  }
+  return runPromise(mergeNonCContestedFileEffect(input, path));
+}
 
-  const oursUnchanged = ours.exists === base.exists && ours.text === base.text;
-  const parentsIdentical = ours.exists === upstream.exists && ours.text === upstream.text;
-  if (oursUnchanged || parentsIdentical) {
-    await takeUpstreamFileWhole(input.runGit, input.worktreePath, input.upstreamRevision, path);
-    return {
-      entry: logEntry({
-        wholeFileFallbackReason: oursUnchanged
-          ? "non-C contested file: ours unchanged from base"
-          : "non-C contested file: ours and upstream identical",
+/** The three-way merge of a file both sides changed: merged text, or the conflict it stopped at. */
+const threeWayMergeText = (
+  input: ApplyScoreMergePolicyInput,
+  path: string,
+  texts: { base: GitFileText; ours: GitFileText; upstream: GitFileText },
+) =>
+  Effect.acquireUseRelease(
+    fromPromise(() => mkdtemp(join(tmpdir(), "policy-merge-"))),
+    (scratch) =>
+      Effect.gen(function* () {
+        const files = { ours: join(scratch, "ours"), base: join(scratch, "base"), upstream: join(scratch, "upstream") };
+        yield* fromPromise(() => Promise.all([
+          writeFile(files.ours, texts.ours.text),
+          writeFile(files.base, texts.base.exists ? texts.base.text : ""),
+          writeFile(files.upstream, texts.upstream.text),
+        ]));
+        const merged = yield* runPolicyGit(input.runGit, input.worktreePath, [
+          "merge-file", "-p", "-L", "ours", "-L", "base", "-L", "upstream", files.ours, files.base, files.upstream,
+        ]);
+        if (merged.exitCode === 0) return { merged: merged.stdout, conflictDetail: null };
+        if (merged.exitCode === null || merged.exitCode < 1 || merged.exitCode > 127) {
+          return yield* policyMergeError(`policy merge three-way merge for ${path} failed: ${gitOutput(merged)}; refusing to discard accepted local changes`);
+        }
+        return { merged: null, conflictDetail: `${merged.exitCode} conflicting hunk(s)` };
       }),
-      rewritten: false,
-    };
-  }
+    (scratch) => Effect.ignore(fromPromise(() => rm(scratch, { recursive: true, force: true }))),
+  );
 
-  let conflictDetail: string;
-  if (!ours.exists || !upstream.exists) {
-    conflictDetail = `${ours.exists ? "upstream" : "ours"} deleted the file while the other side changed it`;
-  } else {
-    const scratch = await mkdtemp(join(tmpdir(), "policy-merge-"));
-    try {
-      const files = { ours: join(scratch, "ours"), base: join(scratch, "base"), upstream: join(scratch, "upstream") };
-      await Promise.all([
-        writeFile(files.ours, ours.text),
-        writeFile(files.base, base.exists ? base.text : ""),
-        writeFile(files.upstream, upstream.text),
-      ]);
-      const merged = await input.runGit(input.worktreePath, [
-        "merge-file", "-p", "-L", "ours", "-L", "base", "-L", "upstream", files.ours, files.base, files.upstream,
-      ]);
-      if (merged.exitCode === 0) {
-        await writeFile(resolve(input.worktreePath, path), merged.stdout);
+export const mergeNonCContestedFileEffect = (
+  input: ApplyScoreMergePolicyInput,
+  path: string,
+): Effect.Effect<{ entry: PolicyMergeFileLog; rewritten: boolean }, PolicyMergeError | Rejected> =>
+  Effect.gen(function* () {
+    const logEntry = (fields: { wholeFileFallbackReason?: string; textMergeReason?: string }): PolicyMergeFileLog => {
+      const partial = {
+        path,
+        result: null,
+        wholeFileFallbackReason: fields.wholeFileFallbackReason ?? null,
+        upstreamReportFallbackReason: input.reports.upstreamReportFallbackReason,
+        textMergeReason: fields.textMergeReason ?? null,
+      };
+      return { ...partial, message: policyMergeFileMessage(partial) };
+    };
+    const [base, ours, upstream] = yield* parentTextsEffect(input, path);
+    const unavailable = [
+      base.error ? `base: ${base.error}` : null,
+      ours.error ? `ours: ${ours.error}` : null,
+      upstream.error ? `upstream: ${upstream.error}` : null,
+    ].filter((value): value is string => value !== null);
+    if (unavailable.length > 0) {
+      return yield* policyMergeError(`policy merge cannot read parent text for contested file ${path} (${unavailable.join("; ")}); refusing to discard accepted local changes`);
+    }
+
+    const oursUnchanged = ours.exists === base.exists && ours.text === base.text;
+    const parentsIdentical = ours.exists === upstream.exists && ours.text === upstream.text;
+    if (oursUnchanged || parentsIdentical) {
+      yield* takeUpstreamFileWholeEffect(input.runGit, input.worktreePath, input.upstreamRevision, path);
+      return {
+        entry: logEntry({
+          wholeFileFallbackReason: oursUnchanged
+            ? "non-C contested file: ours unchanged from base"
+            : "non-C contested file: ours and upstream identical",
+        }),
+        rewritten: false,
+      };
+    }
+
+    let conflictDetail: string;
+    if (!ours.exists || !upstream.exists) {
+      conflictDetail = `${ours.exists ? "upstream" : "ours"} deleted the file while the other side changed it`;
+    } else {
+      const outcome = yield* threeWayMergeText(input, path, { base, ours, upstream });
+      if (outcome.merged !== null) {
+        const mergedText = outcome.merged;
+        yield* fromPromise(() => writeFile(resolve(input.worktreePath, path), mergedText));
         return { entry: logEntry({ textMergeReason: "non-C contested file: clean three-way merge" }), rewritten: true };
       }
-      if (merged.exitCode === null || merged.exitCode < 1 || merged.exitCode > 127) {
-        throw new Error(`policy merge three-way merge for ${path} failed: ${gitOutput(merged)}; refusing to discard accepted local changes`);
-      }
-      conflictDetail = `${merged.exitCode} conflicting hunk(s)`;
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
+      conflictDetail = outcome.conflictDetail;
     }
-  }
 
-  const unmerged = await input.runGit(input.worktreePath, ["ls-files", "-u", "--", path]);
-  if (unmerged.exitCode === 0 && unmerged.stdout.trim() !== "") {
-    return {
-      entry: logEntry({ textMergeReason: `non-C contested file: three-way merge conflict (${conflictDetail}) left unmerged for operator review` }),
-      rewritten: false,
-    };
-  }
-  throw new Error(
-    `policy merge stopped at contested file ${path}: three-way merge conflict (${conflictDetail}) between accepted local changes and upstream; `
-    + "refusing to take upstream wholesale, resolve it for operator review",
-  );
-}
+    const unmerged = yield* runPolicyGit(input.runGit, input.worktreePath, ["ls-files", "-u", "--", path]);
+    if (unmerged.exitCode === 0 && unmerged.stdout.trim() !== "") {
+      return {
+        entry: logEntry({ textMergeReason: `non-C contested file: three-way merge conflict (${conflictDetail}) left unmerged for operator review` }),
+        rewritten: false,
+      };
+    }
+    return yield* policyMergeError(
+      `policy merge stopped at contested file ${path}: three-way merge conflict (${conflictDetail}) between accepted local changes and upstream; `
+      + "refusing to take upstream wholesale, resolve it for operator review",
+    );
+  });
 
 export function policyContestedPaths(input: {
   upstreamChangedFiles: string[];
@@ -1289,74 +1356,82 @@ export function policyContestedPaths(input: {
 export async function applyScoreMergePolicy(
   input: ApplyScoreMergePolicyInput,
 ): Promise<ApplyScoreMergePolicyResult> {
-  const contestedPaths = policyContestedPaths(input);
-  const files: PolicyMergeFileLog[] = [];
-  const rewrittenPaths: string[] = [];
-  for (const path of contestedPaths) {
-    // The function policy parses plain C only; C++ member functions, overloads,
-    // and mangled report names would collide or misparse, so other files merge by line.
-    if (!path.endsWith(".c")) {
-      const merged = await mergeNonCContestedFile(input, path);
-      files.push(merged.entry);
-      if (merged.rewritten) rewrittenPaths.push(path);
-      continue;
-    }
-    const [base, ours, upstream] = await Promise.all([
-      gitFileText(input.runGit, input.worktreePath, input.baseRevision, path),
-      gitFileText(input.runGit, input.worktreePath, input.oursRevision, path),
-      gitFileText(input.runGit, input.worktreePath, input.upstreamRevision, path),
-    ]);
-    if (base.error || ours.error || upstream.error) {
-      await takeUpstreamFileWhole(input.runGit, input.worktreePath, input.upstreamRevision, path);
-      const unavailable = [
-        base.error ? `base: ${base.error}` : null,
-        ours.error ? `ours: ${ours.error}` : null,
-        upstream.error ? `upstream: ${upstream.error}` : null,
-      ].filter((value): value is string => value !== null).join("; ");
+  return runPromise(applyScoreMergePolicyEffect(input));
+}
+
+/** The worktree's text of a path; a missing file reads as empty. */
+export const worktreeTextEffect = (worktreePath: string, path: string): Effect.Effect<string, Rejected> =>
+  fromPromise(() => readFile(resolve(worktreePath, path), "utf8")).pipe(
+    Effect.catch((error) => {
+      const cause = error.cause;
+      return cause && typeof cause === "object" && "code" in cause && cause.code === "ENOENT" ? Effect.succeed("") : Effect.fail(error);
+    }),
+  );
+
+export const applyScoreMergePolicyEffect = (
+  input: ApplyScoreMergePolicyInput,
+): Effect.Effect<ApplyScoreMergePolicyResult, PolicyMergeError | Rejected> =>
+  Effect.gen(function* () {
+    const contestedPaths = policyContestedPaths(input);
+    const files: PolicyMergeFileLog[] = [];
+    const rewrittenPaths: string[] = [];
+    for (const path of contestedPaths) {
+      // The function policy parses plain C only; C++ member functions, overloads,
+      // and mangled report names would collide or misparse, so other files merge by line.
+      if (!path.endsWith(".c")) {
+        const merged = yield* mergeNonCContestedFileEffect(input, path);
+        files.push(merged.entry);
+        if (merged.rewritten) rewrittenPaths.push(path);
+        continue;
+      }
+      const [base, ours, upstream] = yield* parentTextsEffect(input, path);
+      if (base.error || ours.error || upstream.error) {
+        yield* takeUpstreamFileWholeEffect(input.runGit, input.worktreePath, input.upstreamRevision, path);
+        const unavailable = [
+          base.error ? `base: ${base.error}` : null,
+          ours.error ? `ours: ${ours.error}` : null,
+          upstream.error ? `upstream: ${upstream.error}` : null,
+        ].filter((value): value is string => value !== null).join("; ");
+        const partial = {
+          path,
+          result: null,
+          wholeFileFallbackReason: `parent text unavailable (${unavailable})`,
+          upstreamReportFallbackReason: input.reports.upstreamReportFallbackReason,
+        };
+        files.push({ ...partial, message: policyMergeFileMessage(partial) });
+        continue;
+      }
+      const result = yield* fromSync(() => mergeCFileByPolicy({
+        path,
+        baseText: base.text,
+        oursText: ours.text,
+        upstreamText: upstream.text,
+        oursScores: functionScoresForSourcePath(input.reports.ours, path),
+        upstreamScores: functionScoresForSourcePath(input.reports.upstream, path),
+        scoreMode: input.reports.scoreMode,
+      }));
       const partial = {
         path,
-        result: null,
-        wholeFileFallbackReason: `parent text unavailable (${unavailable})`,
+        result,
+        wholeFileFallbackReason: null,
         upstreamReportFallbackReason: input.reports.upstreamReportFallbackReason,
       };
       files.push({ ...partial, message: policyMergeFileMessage(partial) });
-      continue;
-    }
-    const result = mergeCFileByPolicy({
-      path,
-      baseText: base.text,
-      oursText: ours.text,
-      upstreamText: upstream.text,
-      oursScores: functionScoresForSourcePath(input.reports.ours, path),
-      upstreamScores: functionScoresForSourcePath(input.reports.upstream, path),
-      scoreMode: input.reports.scoreMode,
-    });
-    const partial = {
-      path,
-      result,
-      wholeFileFallbackReason: null,
-      upstreamReportFallbackReason: input.reports.upstreamReportFallbackReason,
-    };
-    files.push({ ...partial, message: policyMergeFileMessage(partial) });
-    let mergedText = "";
-    try {
-      mergedText = await readFile(resolve(input.worktreePath, path), "utf8");
-    } catch (error) {
-      if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error;
-    }
-    if (mergedText !== result.text) {
-      const selectedSide = result.fallback?.side
-        ?? (result.strategy === "ours_whole" ? "ours" : result.strategy === "upstream_whole" ? "upstream" : null);
-      const selectedParentMissing = selectedSide === "ours"
-        ? !ours.exists
-        : selectedSide === "upstream" ? !upstream.exists : false;
-      if (selectedParentMissing && result.text === "") {
-        await rm(resolve(input.worktreePath, path), { force: true });
-      } else {
-        await writeFile(resolve(input.worktreePath, path), result.text);
+      const mergedText = yield* worktreeTextEffect(input.worktreePath, path);
+      if (mergedText !== result.text) {
+        const selectedSide = result.fallback?.side
+          ?? (result.strategy === "ours_whole" ? "ours" : result.strategy === "upstream_whole" ? "upstream" : null);
+        const selectedParentMissing = selectedSide === "ours"
+          ? !ours.exists
+          : selectedSide === "upstream" ? !upstream.exists : false;
+        if (selectedParentMissing && result.text === "") {
+          yield* fromPromise(() => rm(resolve(input.worktreePath, path), { force: true }));
+        } else {
+          yield* fromPromise(() => writeFile(resolve(input.worktreePath, path), result.text));
+        }
+        rewrittenPaths.push(path);
       }
-      rewrittenPaths.push(path);
     }
-  }
-  return { files, rewrittenPaths };
-}
+    const applied: ApplyScoreMergePolicyResult = { files, rewrittenPaths };
+    return applied;
+  });

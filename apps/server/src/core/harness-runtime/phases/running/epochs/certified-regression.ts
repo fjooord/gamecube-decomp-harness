@@ -3,6 +3,7 @@ import { landedCertificates, type LandedCertificate } from "@server/core/harness
 import { unverifiedMatchKey, type RevAncestry } from "@server/core/harness-runtime/run-state/unverified-matches.js";
 import { unitKeyedGet, withUnitKeys } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { evaluatePrPromotion, renderRegressionMarkdown, type MetricChange, type RegressionReport, type ReportEntry } from "@server/core/validation/objdiff/report.js";
+import { Schema } from "effect"
 
 /**
  * Regression judgement for certification-lane repairs (plan §3.1, the
@@ -24,11 +25,10 @@ import { evaluatePrPromotion, renderRegressionMarkdown, type MetricChange, type 
  * PR-slice readiness and Sync keep raw scores (they measure what upstream
  * accepts); they name such a row with `CERTIFIED_REPAIR_HOLD_REASON`.
  */
-export type VerificationJudgement =
-  | { kind: "ordinary" }
-  /** A certification-lane (or restoration) integration of this target landed; its certified score is the baseline. */
-  | { kind: "certified"; score: number };
+export const VerificationJudgement = Schema.Union([Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("ordinary")) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("certified")), score: Schema.mutableKey(Schema.Number) })])
+export type VerificationJudgement = typeof VerificationJudgement.Type
 
+// CertifiedRegressionOptions stays a TypeScript type: it uses the imported type StateStore.
 export interface CertifiedRegressionOptions {
   store: StateStore;
   gameId: string;
@@ -42,7 +42,7 @@ export interface CertifiedRegressionOptions {
   scope: "epoch" | "upstream";
   sinceRev?: string | null;
   /** The revision the report measured. Without it (or `isAncestor`) no landing is in scope and every regression stays. */
-  measuredRev?: string | null;
+  measuredRev?: string | null | undefined;
   isAncestor?: RevAncestry;
 }
 
@@ -52,6 +52,7 @@ export const CERTIFIED_REPAIR_HOLD_REASON = "certified repair below upstream sco
 const SCORE_EPSILON = 1e-9;
 const CODE_METRIC_KEYS = new Set(["fuzzy_match", "matched_code", "complete_code"]);
 
+// landedIn stays a Promise function: it never fails (a failed ancestry check is no), and RevAncestry is a Promise API.
 /**
  * Is the landing in the measured tree? Positive ancestry only: the landing's
  * integrated revision is `measuredRev` or one of its ancestors. A missing
@@ -68,6 +69,7 @@ async function landedIn(rev: string, measuredRev: string | null | undefined, isA
   }
 }
 
+// verificationJudgements stays a Promise function: it never fails (unknown provenance keeps the regression).
 /**
  * The baseline of every target with a landed lane acceptance in scope. Only
  * landings with a positive freshness proof (`landedCertificates`) whose
@@ -87,6 +89,7 @@ export async function verificationJudgements(options: CertifiedRegressionOptions
   } catch {
     return judgements;
   }
+  // inScope stays a Promise callback: it never fails (a failed ancestry check is out of scope).
   const inScope = async (certificate: LandedCertificate): Promise<boolean> => {
     if (!(await landedIn(certificate.integratedRev, options.measuredRev, options.isAncestor))) return false;
     if (options.scope === "upstream") return true;
@@ -119,6 +122,7 @@ export async function verificationJudgements(options: CertifiedRegressionOptions
   return judgements;
 }
 
+// VerificationSetAside stays a TypeScript type: it intersects `ReportEntry`, which is not a struct of this file.
 /** One regression row set aside: a landed certification-lane repair that holds its certified score. */
 export type VerificationSetAside = ReportEntry & { verification: "certified_baseline_held"; certifiedBaseline: number };
 
@@ -130,6 +134,7 @@ export function setAsideReason(entry: Pick<ReportEntry, "itemName" | "toPercent"
 
 export type JudgedRegressionReport<T extends RegressionReport> = T & { verificationSetAside?: VerificationSetAside[] };
 
+// RawChangesRow stays a TypeScript type: it refers to itself, and a recursive Schema needs Schema.suspend.
 /** The raw objdiff report changes (`report_changes.json`), for the sizes and totals metric attribution needs. */
 interface RawChangesRow {
   name?: unknown;
@@ -279,11 +284,13 @@ export function applyVerificationJudgements<T extends RegressionReport>(
   return { ...report, ...entries, promotion, markdown, verificationSetAside: setAside };
 }
 
+// judgeRegressionReport stays a Promise function: it throws nothing itself, and settlement and sync await it.
 /** `verificationJudgements` then `applyVerificationJudgements` (`raw`: the report changes the report was built from). */
 export async function judgeRegressionReport<T extends RegressionReport>(report: T, options: CertifiedRegressionOptions, raw?: unknown): Promise<JudgedRegressionReport<T>> {
   return applyVerificationJudgements(report, await verificationJudgements(options), raw);
 }
 
+// judgeMasterBreakages stays a Promise function: it throws nothing itself and reads no environment.
 /**
  * Master breakage gate rows (upstream 100% -> ours below) of landed lane
  * repairs that hold their certified score are not breakages. Returns the rows
@@ -305,6 +312,7 @@ export async function judgeMasterBreakages<T extends { unitName: string; itemNam
   return { kept, setAside };
 }
 
+// judgeMasterBreakageGate stays a Promise function: it throws nothing itself and reads no environment.
 /**
  * The master breakage gate's result with held lane repairs set aside
  * (`judgeMasterBreakages`), for a game whose steering gate is active: a gate

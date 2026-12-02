@@ -1,8 +1,12 @@
 import { beforeAll as beforeBuildTests, afterAll as afterBuildTests } from "bun:test";
 // These fixtures exercise local tool behavior. Production defaults to Daytona.
-let previousBuildMode: string | undefined;
-beforeBuildTests(() => { previousBuildMode = process.env.ORCH_BUILD_EXECUTION; process.env.ORCH_BUILD_EXECUTION = "local"; });
-afterBuildTests(() => { if (previousBuildMode === undefined) delete process.env.ORCH_BUILD_EXECUTION; else process.env.ORCH_BUILD_EXECUTION = previousBuildMode; });
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { runSync } from "@server/core/shared/run";
+import { Config, Effect, Option } from "effect";
+let restoreBuildMode = (): void => {};
+beforeBuildTests(() => { restoreBuildMode = applyProcessEnvPatch({ ORCH_BUILD_EXECUTION: "local" }); });
+afterBuildTests(() => restoreBuildMode());
+const hostPath = () => runSync(Config.option(Config.String("PATH")).pipe(Effect.map((path) => Option.getOrElse(path, () => ""))));
 import { createAcceptedRun as createRun } from "../test-fixture.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -488,10 +492,7 @@ describe("runEpochSettlement failure checkpoints", () => {
     git(repoRoot, ["commit", "-m", "initial"]);
 
     const store = openState(stateDir);
-    const oldPath = process.env.PATH;
-    const oldReportReuse = process.env.ORCH_REPORT_REUSE;
-    process.env.PATH = `${binDir}:${oldPath ?? ""}`;
-    delete process.env.ORCH_REPORT_REUSE;
+    const restoreEnv = applyProcessEnvPatch({ PATH: `${binDir}:${hostPath()}`, ORCH_REPORT_REUSE: undefined });
     try {
       const run = createRun(
         store,
@@ -556,10 +557,7 @@ describe("runEpochSettlement failure checkpoints", () => {
       expect(logPaths.every((path) => existsSync(path))).toBeTrue();
       expect(payloads.filter((payload) => payload.phase === "report_build" && payload.status === "finished")).toHaveLength(0);
     } finally {
-      if (oldPath === undefined) delete process.env.PATH;
-      else process.env.PATH = oldPath;
-      if (oldReportReuse === undefined) delete process.env.ORCH_REPORT_REUSE;
-      else process.env.ORCH_REPORT_REUSE = oldReportReuse;
+      restoreEnv();
       store.db.close();
     }
   });
@@ -648,12 +646,7 @@ printf '%s\\n' '{}' > build/GALE01/report_changes.json
 `);
     chmodSync(ninjaPath, 0o755);
     const fullOutput = `fixer-start\n${"x".repeat(5_000)}\nfixer-tail`;
-    const oldPath = process.env.PATH;
-    const oldMarker = process.env.EPOCH_FIXER_REPORT_MARKER;
-    const oldReportReuse = process.env.ORCH_REPORT_REUSE;
-    process.env.PATH = `${value.binDir}:${oldPath ?? ""}`;
-    process.env.EPOCH_FIXER_REPORT_MARKER = markerPath;
-    delete process.env.ORCH_REPORT_REUSE;
+    const restoreEnv = applyProcessEnvPatch({ PATH: `${value.binDir}:${hostPath()}`, EPOCH_FIXER_REPORT_MARKER: markerPath, ORCH_REPORT_REUSE: undefined });
     try {
       let caught: unknown;
       try {
@@ -684,16 +677,11 @@ printf '%s\\n' '{}' > build/GALE01/report_changes.json
       expect(failures[0]).toMatchObject({ phase: "report_build_fixer" });
       const finished = payloads.find((payload) => payload.phase === "report_build_fixer" && payload.status === "finished");
       expect(finished?.output).toBe(fullOutput.slice(-4_000));
-      const [outputLogPath] = finished?.log_paths as string[];
+      const [outputLogPath = ""] = finished?.log_paths as string[];
       expect(outputLogPath).toEndWith("boundary-build-fixer.output.log");
       expect(readFileSync(outputLogPath, "utf8")).toBe(fullOutput);
     } finally {
-      if (oldPath === undefined) delete process.env.PATH;
-      else process.env.PATH = oldPath;
-      if (oldMarker === undefined) delete process.env.EPOCH_FIXER_REPORT_MARKER;
-      else process.env.EPOCH_FIXER_REPORT_MARKER = oldMarker;
-      if (oldReportReuse === undefined) delete process.env.ORCH_REPORT_REUSE;
-      else process.env.ORCH_REPORT_REUSE = oldReportReuse;
+      restoreEnv();
       value.store.db.close();
     }
   });
@@ -750,10 +738,7 @@ fi
 printf '%s\\n' '${JSON.stringify(changes)}' > build/GALE01/report_changes.json
 `);
     chmodSync(ninjaPath, 0o755);
-    const oldPath = process.env.PATH;
-    const oldReportReuse = process.env.ORCH_REPORT_REUSE;
-    process.env.PATH = `${value.binDir}:${oldPath ?? ""}`;
-    delete process.env.ORCH_REPORT_REUSE;
+    const restoreEnv = applyProcessEnvPatch({ PATH: `${value.binDir}:${hostPath()}`, ORCH_REPORT_REUSE: undefined });
     try {
       const result = await runEpochSettlement(value.store, value.runId, value.repoRoot, value.stateDir, {
         boundaryBuildFixerEnabled: false,
@@ -776,10 +761,7 @@ printf '%s\\n' '${JSON.stringify(changes)}' > build/GALE01/report_changes.json
       const prReport = readFileSync(join(result.artifactDir, "pr_report.md"), "utf8");
       return { result, savePoint, payload: JSON.parse(savePoint.payload_json) as Record<string, unknown>, board, trusted, summary, prReport };
     } finally {
-      if (oldPath === undefined) delete process.env.PATH;
-      else process.env.PATH = oldPath;
-      if (oldReportReuse === undefined) delete process.env.ORCH_REPORT_REUSE;
-      else process.env.ORCH_REPORT_REUSE = oldReportReuse;
+      restoreEnv();
       value.store.db.close();
     }
   }

@@ -6,17 +6,20 @@ import {
   withholdUnverifiedStoredMeasures,
   type CompletionIndexSource,
 } from "@server/core/harness-runtime/phases/running/board/unverified-measures.js";
+import { Schema } from "effect"
 
-export type RunningEpochJsonObject = Record<string, unknown>;
+export const RunningEpochJsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type RunningEpochJsonObject = typeof RunningEpochJsonObject.Type
 
-export interface RunningEpochCheckpointProgress {
-  building: boolean;
-  buildingSince: string | null;
-  completionsSinceCheckpoint: number;
-  interval: number;
-  lastCheckpointAt: string | null;
-  remaining: number;
-}
+export const RunningEpochCheckpointProgress = Schema.Struct({
+  building: Schema.mutableKey(Schema.Boolean),
+  buildingSince: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  completionsSinceCheckpoint: Schema.mutableKey(Schema.Number),
+  interval: Schema.mutableKey(Schema.Number),
+  lastCheckpointAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  remaining: Schema.mutableKey(Schema.Number)
+})
+export type RunningEpochCheckpointProgress = typeof RunningEpochCheckpointProgress.Type
 
 const CHECKPOINT_ROTATIONS = 4;
 const CHECKPOINT_FALLBACK_WORKERS = 32;
@@ -62,6 +65,7 @@ function compactMeasures(measures: RunningEpochJsonObject): RunningEpochJsonObje
   };
 }
 
+// RunningEpochHistoryOptions stays a TypeScript type: it uses the imported type CompletionIndexSource.
 export interface RunningEpochHistoryOptions {
   /**
    * Steering-gated games' completion holds: active `unverified_match`
@@ -166,7 +170,8 @@ export function runningEpochCheckpointProgress(params: {
 }): RunningEpochCheckpointProgress {
   const workers = Number.isFinite(params.desiredWorkers) && params.desiredWorkers > 0 ? params.desiredWorkers : CHECKPOINT_FALLBACK_WORKERS;
   const interval = workers * CHECKPOINT_ROTATIONS;
-  const lastEpochAt = params.epochs.length > 0 ? stringValue(params.epochs[params.epochs.length - 1].createdAt) : "";
+  const lastEpoch = params.epochs.at(-1);
+  const lastEpochAt = lastEpoch ? stringValue(lastEpoch.createdAt) : "";
   const since = lastEpochAt || params.runCreatedAt;
   const completions = params.workerStates.filter(
     (workerState) => stringValue(workerState.lifecycleStatus) !== "error" && stringValue(workerState.createdAt) > since,

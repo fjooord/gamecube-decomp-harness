@@ -1,3 +1,6 @@
+import { Data, Schema } from "effect"
+
+// PhaseProgressEvent stays a TypeScript type: it mixes an index signature with named keys.
 export interface PhaseProgressEvent {
   phase: string;
   status: string;
@@ -38,36 +41,29 @@ export class PhaseTracker<T extends PhaseProgressEvent = PhaseProgressEvent> {
   }
 }
 
-export interface BoundaryStepFailureMetadata {
-  phase: string;
-  exitCode?: number;
-  stdoutTail?: string;
-  stderrTail?: string;
-  logPaths?: string[];
-  artifactDir?: string;
-}
+export const BoundaryStepFailureMetadata = Schema.Struct({
+  phase: Schema.mutableKey(Schema.String),
+  exitCode: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  stdoutTail: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stderrTail: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  logPaths: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  artifactDir: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type BoundaryStepFailureMetadata = typeof BoundaryStepFailureMetadata.Type
 
+// BoundaryStepErrorLike stays a TypeScript type: it uses the type Error, which has no Schema here.
 export interface BoundaryStepErrorLike extends Error, BoundaryStepFailureMetadata {}
 
-export class BoundaryStepError extends Error implements BoundaryStepFailureMetadata {
-  override readonly name = "BoundaryStepError";
+/** A boundary step failed; it carries the phase and the command output evidence. */
+export class BoundaryStepError extends Data.TaggedError("BoundaryStepError")<{
+  readonly message: string;
   readonly phase: string;
   readonly exitCode?: number;
   readonly stdoutTail?: string;
   readonly stderrTail?: string;
   readonly logPaths?: string[];
   readonly artifactDir?: string;
-
-  constructor(message: string, metadata: BoundaryStepFailureMetadata, options?: ErrorOptions) {
-    super(message, options);
-    this.phase = metadata.phase;
-    this.exitCode = metadata.exitCode;
-    this.stdoutTail = metadata.stdoutTail;
-    this.stderrTail = metadata.stderrTail;
-    this.logPaths = metadata.logPaths;
-    this.artifactDir = metadata.artifactDir;
-  }
-}
+}> {}
 
 function objectValue(error: unknown): Record<string, unknown> | null {
   return error !== null && typeof error === "object" ? error as Record<string, unknown> : null;
@@ -89,16 +85,22 @@ function optionalStringArray(value: unknown): string[] | undefined {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : undefined;
 }
 
-function compatibleMetadata(error: unknown): Omit<BoundaryStepFailureMetadata, "phase"> & { phase?: string } {
+function compatibleMetadata(error: unknown): Partial<BoundaryStepFailureMetadata> {
   const value = objectValue(error);
   if (!value) return {};
+  const phase = optionalString(value.phase);
+  const exitCode = optionalNumber(value.exitCode);
+  const stdoutTail = optionalString(value.stdoutTail);
+  const stderrTail = optionalString(value.stderrTail);
+  const logPaths = optionalStringArray(value.logPaths);
+  const artifactDir = optionalString(value.artifactDir);
   return {
-    phase: optionalString(value.phase),
-    exitCode: optionalNumber(value.exitCode),
-    stdoutTail: optionalString(value.stdoutTail),
-    stderrTail: optionalString(value.stderrTail),
-    logPaths: optionalStringArray(value.logPaths),
-    artifactDir: optionalString(value.artifactDir),
+    ...(phase === undefined ? {} : { phase }),
+    ...(exitCode === undefined ? {} : { exitCode }),
+    ...(stdoutTail === undefined ? {} : { stdoutTail }),
+    ...(stderrTail === undefined ? {} : { stderrTail }),
+    ...(logPaths === undefined ? {} : { logPaths }),
+    ...(artifactDir === undefined ? {} : { artifactDir }),
   };
 }
 
@@ -121,25 +123,25 @@ export function asBoundaryStepError(
     });
     return error as BoundaryStepErrorLike;
   }
-  return new BoundaryStepError(errorMessage(error), {
+  const artifactDir = metadata.artifactDir ?? compatible.artifactDir;
+  return new BoundaryStepError({
+    message: errorMessage(error),
+    ...compatible,
     phase: metadata.phase,
-    exitCode: compatible.exitCode,
-    stdoutTail: compatible.stdoutTail,
-    stderrTail: compatible.stderrTail,
-    logPaths: compatible.logPaths,
-    artifactDir: metadata.artifactDir ?? compatible.artifactDir,
+    ...(artifactDir === undefined ? {} : { artifactDir }),
   });
 }
 
-export interface StepFailureCheckpoint {
-  message: string;
-  error: string;
-  exit_code?: number;
-  stdout_tail?: string;
-  stderr_tail?: string;
-  log_paths?: string[];
-  artifact_dir?: string;
-}
+export const StepFailureCheckpoint = Schema.Struct({
+  message: Schema.mutableKey(Schema.String),
+  error: Schema.mutableKey(Schema.String),
+  exit_code: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  stdout_tail: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stderr_tail: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  log_paths: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  artifact_dir: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type StepFailureCheckpoint = typeof StepFailureCheckpoint.Type
 
 /** Builds the fixed projection payload for a failed epoch or boundary step. */
 export function stepFailureCheckpoint(error: unknown, artifactDir?: string): StepFailureCheckpoint {

@@ -216,7 +216,7 @@ describe("publishHarnessDraftPr scope check", () => {
     test(`off (${ordering === undefined ? "absent" : ordering === null ? "null" : "mode off"}): today's commands, no scope check`, async () => {
       const { calls, runCommand, input } = setup();
       const scope = scopeRunner(ok(REJECT));
-      const result = await publishHarnessDraftPr({ ...input, commitSha: "abc123", ordering }, { runCommand, editScopeRunner: scope.runner });
+      const result = await publishHarnessDraftPr({ ...input, commitSha: "abc123", ...(ordering === undefined ? {} : { ordering }) }, { runCommand, editScopeRunner: scope.runner });
 
       expect(result.status).toBe("created");
       expect(result.commitSha).toBe("abc123");

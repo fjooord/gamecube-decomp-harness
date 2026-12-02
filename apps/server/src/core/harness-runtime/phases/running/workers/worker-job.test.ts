@@ -1,3 +1,4 @@
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { createAcceptedRun as createRun } from "../test-fixture.js";
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -638,7 +639,7 @@ describe("worker job kind", () => {
     const f = fixture();
     const provider = new FakeSandboxProvider();
     const trackedDeletions: Promise<void>[] = [];
-    const previousKnowledgeRoot = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
+    let restoreEnv = () => {};
     let consumer: ReturnType<typeof startJobConsumer> | undefined;
     try {
       configureSandbox(f);
@@ -657,7 +658,7 @@ describe("worker job kind", () => {
         size: 64,
         fuzzy: 90,
       })}\n`);
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
+      restoreEnv = applyProcessEnvPatch({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
 
       let capturedTask: TaskSpec | undefined;
       let childResult: WorkerCycleResult | undefined;
@@ -785,8 +786,7 @@ describe("worker job kind", () => {
         ]);
     } finally {
       await consumer?.stop();
-      if (previousKnowledgeRoot === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previousKnowledgeRoot;
+      restoreEnv();
       f.store.db.close();
     }
   }, 15_000);
@@ -836,7 +836,7 @@ describe("worker job kind", () => {
       expect(descriptor.terminalOnFailure(claimed, new Error("failed"))).toBeTrue();
       expect(descriptor.terminalOnFailure({
         ...claimed,
-        payload: { target_claim_id: claimed.payload.target_claim_id },
+        payload: { target_claim_id: String(claimed.payload.target_claim_id) },
       }, new Error("failed"))).toBeTrue();
       expect(descriptor.terminalOnFailure({ ...claimed, payload: {} }, new Error("failed"))).toBeFalse();
     } finally { f.store.db.close(); }
@@ -916,7 +916,7 @@ describe("worker job kind", () => {
         trackSandboxDeletion: (deletion) => tracked.push(deletion),
       });
 
-      workerKernelOps(f.ctx).completeJob(f.store, result.token, {}, { onComplete: descriptor.onComplete });
+      workerKernelOps(f.ctx).completeJob(f.store, result.token, {}, (descriptor.onComplete ? { onComplete: descriptor.onComplete } : {}));
       expect(tracked).toHaveLength(1);
       await tracked[0];
       expect(provider.deletedSandboxes).toHaveLength(1);
@@ -928,10 +928,10 @@ describe("worker job kind", () => {
         sandbox_id: result.sandbox.sandboxId,
         reason: "settlement",
         job_id: result.job.jobId,
-        claim_id: result.job.payload.target_claim_id,
+        claim_id: String(result.job.payload.target_claim_id),
       }]);
 
-      expect(() => workerKernelOps(f.ctx).completeJob(f.store, result.token, {}, { onComplete: descriptor.onComplete })).toThrow("stale claim token");
+      expect(() => workerKernelOps(f.ctx).completeJob(f.store, result.token, {}, (descriptor.onComplete ? { onComplete: descriptor.onComplete } : {}))).toThrow("stale claim token");
       expect(provider.deletedSandboxes).toHaveLength(1);
     } finally { f.store.db.close(); }
   });
@@ -963,7 +963,7 @@ describe("worker job kind", () => {
       });
 
       f.store.db.query("UPDATE epoch_targets SET status = 'finished' WHERE id = ?").run(f.epochTargetId);
-      workerKernelOps(f.ctx).completeJob(f.store, result.token, {}, { onComplete: descriptor.onComplete });
+      workerKernelOps(f.ctx).completeJob(f.store, result.token, {}, (descriptor.onComplete ? { onComplete: descriptor.onComplete } : {}));
       await Promise.all(tracked);
 
       expect(provider.deletedSandboxes).toHaveLength(1);

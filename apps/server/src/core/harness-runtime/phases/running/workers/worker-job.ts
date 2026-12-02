@@ -1,4 +1,4 @@
-import { assertSandboxAdmission } from "@server/core/harness-state/sandbox-admission.js";
+import { assertSandboxAdmission, assertSandboxAdmissionEffect } from "@server/core/harness-state/sandbox-admission.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -66,7 +66,15 @@ import { cachedUnverifiedMatchesEvidenceJson } from "./unverified-evidence-cache
 import { resolveRegisteredTool } from "@server/core/tools/resolver.js";
 import { ASM_WINDOW_INDEX_FILES, ASM_WINDOW_SEARCH_TOOL_ID } from "@server/core/tools/wrappers/asm-window-search.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
+import { fromPromise, fromSync, runPromise, tryCatch } from "@server/core/shared/run";
+import { Console, Data, Effect } from "effect";
 
+/** A worker job could not be built: a missing payload field or artifact dir, a bad report path, or failed provisioning. */
+export class WorkerJobError extends Data.TaggedError("WorkerJobError")<{ readonly message: string; readonly cause?: unknown }> {}
+
+const workerJobError = (message: string) => new WorkerJobError({ message });
+
+// WorkerJobRunContext stays a TypeScript type: it uses the imported type StateStore.
 export interface WorkerJobRunContext {
   store: StateStore;
   globals: GlobalArgs;
@@ -88,13 +96,21 @@ export interface WorkerJobRunContext {
 
 export const DEFAULT_SANDBOX_SLEEP_DEBOUNCE_MS = 250;
 
+/** The game and game id a sandbox admission check reads, without unset keys. */
+function sandboxGameScope(globals: GlobalArgs): { game?: NonNullable<GlobalArgs["game"]>; gameId?: string } {
+  return {
+    ...(globals.game ? { game: globals.game } : {}),
+    ...(globals.gameId === undefined ? {} : { gameId: globals.gameId }),
+  };
+}
+
 export function workerKernelOps(ctx: WorkerJobRunContext): JobQueueKernelOps {
   return {
     claimNextJob(store, input) {
       while (true) {
         const result = immediateTransaction(store.db, () => {
           requireActiveLease(store, ctx.dispatchLeaseId);
-          if (!ctx.globals.dryRunAgents) assertSandboxAdmission(store, { game: ctx.globals.game, gameId: ctx.globals.gameId, runId: ctx.runId, profile: ctx.globals.sandboxProfile });
+          if (!ctx.globals.dryRunAgents) assertSandboxAdmission(store, { ...sandboxGameScope(ctx.globals), runId: ctx.runId, ...(ctx.globals.sandboxProfile === undefined ? {} : { profile: ctx.globals.sandboxProfile }) });
           const claimedJob = claimNextJob(store, { ...input, kind: "worker" });
           if (!claimedJob) return null;
           if (workerJobHasEnrichment(claimedJob.job.payload)) {
@@ -127,7 +143,7 @@ export function workerKernelOps(ctx: WorkerJobRunContext): JobQueueKernelOps {
             const completed = completeJob(store, claimedJob.token, {
               resultRef: "no_target_available",
               detail: { outcome: "no_target_available" },
-            }, { at: input.at, actor: input.actor });
+            }, { ...(input.at === undefined ? {} : { at: input.at }), ...(input.actor === undefined ? {} : { actor: input.actor }) });
             const epochId = completed.payload.epoch_id;
             const epoch = typeof epochId === "string"
               ? store.db.query("SELECT ordinal FROM epochs WHERE id = ?").get(epochId) as { ordinal: number } | null
@@ -168,31 +184,33 @@ function latestArtifactSourcePath(store: StateStore, runId: string, artifactType
 }
 
 /** Copy only the selected game's report artifacts into its sandbox. */
-function reportArtifactSources(ctx: WorkerJobRunContext): WorkerReportArtifactSource[] {
+const reportArtifactSources = (ctx: WorkerJobRunContext) => Effect.gen(function* () {
   const game = ctx.globals.game;
   const report = game ? game.validation?.reportPath : "build/GALE01/report.json";
   const changes = game ? game.validation?.reportChangesPath : "build/GALE01/report_changes.json";
-  if (!report || !changes) throw new Error("Selected game must configure reportPath and reportChangesPath");
-  const reportPaths = [report, changes, resolve(ctx.globals.repoRoot, dirname(report), "baseline.json")].map((path) => {
+  if (!report || !changes) return yield* workerJobError("Selected game must configure reportPath and reportChangesPath");
+  const insideCheckout = (path: string) => {
     const value = relative(ctx.globals.repoRoot, resolve(ctx.globals.repoRoot, path));
-    if (!value || isAbsolute(value) || value === ".." || value.startsWith(`..${sep}`)) {
-      throw new Error(`Sandbox report artifact must be inside the checkout: ${path}`);
-    }
-    return value;
-  });
+    return !value || isAbsolute(value) || value === ".." || value.startsWith(`..${sep}`)
+      ? Effect.fail(workerJobError(`Sandbox report artifact must be inside the checkout: ${path}`))
+      : Effect.succeed(value);
+  };
+  const reportPath = yield* insideCheckout(report);
+  const changesPath = yield* insideCheckout(changes);
+  const baselinePath = yield* insideCheckout(resolve(ctx.globals.repoRoot, dirname(report), "baseline.json"));
   const gameDir = ctx.globals.game?.gameDir ?? dirname(ctx.globals.repoRoot);
   const fallbackRoots = [ctx.globals.repoRoot, resolve(gameDir, "worktrees", "upstream-current")];
-  const dashboard: Record<string, Array<string | null>> = {
-    [reportPaths[0]]: [latestArtifactSourcePath(ctx.store, ctx.runId, "board_snapshot", "current"), latestArtifactSourcePath(ctx.store, ctx.runId, "board_snapshot", "initial")],
-    [reportPaths[1]]: [latestArtifactSourcePath(ctx.store, ctx.runId, "trusted_report", "current"), latestArtifactSourcePath(ctx.store, ctx.runId, "trusted_report", "baseline")],
-    [reportPaths[2]]: [],
-  };
-  return reportPaths.flatMap((relativePath) => {
-    const sourcePath = [...dashboard[relativePath], ...fallbackRoots.map((root) => resolve(root, relativePath))]
+  const dashboard: Array<[string, Array<string | null>]> = [
+    [reportPath, [latestArtifactSourcePath(ctx.store, ctx.runId, "board_snapshot", "current"), latestArtifactSourcePath(ctx.store, ctx.runId, "board_snapshot", "initial")]],
+    [changesPath, [latestArtifactSourcePath(ctx.store, ctx.runId, "trusted_report", "current"), latestArtifactSourcePath(ctx.store, ctx.runId, "trusted_report", "baseline")]],
+    [baselinePath, []],
+  ];
+  return dashboard.flatMap(([relativePath, recorded]): WorkerReportArtifactSource[] => {
+    const sourcePath = [...recorded, ...fallbackRoots.map((root) => resolve(root, relativePath))]
       .find((candidate): candidate is string => typeof candidate === "string" && candidate.length > 0 && existsSync(candidate));
     return sourcePath ? [{ relativePath, sourcePath }] : [];
   });
-}
+});
 
 /** Prebuilt tool data the worker sandbox needs: the game's asm-window index (searched in the sandbox). */
 function sandboxToolData(ctx: WorkerJobRunContext): SandboxToolDataTree[] {
@@ -224,11 +242,12 @@ function claimUnverifiedMatch(ctx: WorkerJobRunContext, job: JobRecord, gameId: 
   }
 }
 
-function payloadString(job: JobRecord, key: string): string {
+const payloadString = (job: JobRecord, key: string): Effect.Effect<string, WorkerJobError> => {
   const value = job.payload[key];
-  if (typeof value !== "string" || !value) throw new Error(`Worker job ${job.jobId} is missing ${key}`);
-  return value;
-}
+  return typeof value !== "string" || !value
+    ? Effect.fail(workerJobError(`Worker job ${job.jobId} is missing ${key}`))
+    : Effect.succeed(value);
+};
 
 interface WorkerJobDeps {
   provisionSandbox?: typeof provisionSandboxWorkspace;
@@ -244,27 +263,28 @@ export function buildWorkerTask(
   deps: WorkerJobDeps = {},
 ): JobKindDescriptor["execution"] extends never ? never : (job: JobRecord, handlerCtx: { store: StateStore; token: import("@server/core/job-queue/types.js").ClaimToken }) => Promise<TaskSpec> {
   let defaultSandboxProvider: SandboxProvider | undefined;
-  return async (job, handlerCtx) => {
-    const workerStateId = payloadString(job, "worker_state_id");
-    const targetClaimId = payloadString(job, "target_claim_id");
-    const workerId = payloadString(job, "worker_id");
+  // The job consumer awaits the task builder, so each call runs its Effect with its own runner.
+  return (job, handlerCtx) => runPromise(Effect.gen(function* () {
+    const workerStateId = yield* payloadString(job, "worker_state_id");
+    const targetClaimId = yield* payloadString(job, "target_claim_id");
+    const workerId = yield* payloadString(job, "worker_id");
     // The claim-time baseRev is authoritative for the whole job: reading
-    // ctx.baseRev again after the multi-minute provision await could name a
+    // ctx.baseRev again after the multi-minute provision yield* fromPromise(() => could name a)
     // commit the sandbox never fetched. Jobs claimed before base_rev was
     // recorded in the payload fall back to the current ctx value, read once.
-    const baseRev = payloadString(job, "base_rev") || ctx.baseRev;
-    const row = ctx.store.db.query("SELECT artifact_dir FROM worker_state WHERE id = ?").get(workerStateId) as { artifact_dir: string | null } | null;
-    if (!row?.artifact_dir) throw new Error(`Worker state ${workerStateId} has no artifact_dir`);
+    const baseRev = (yield* payloadString(job, "base_rev")) || ctx.baseRev;
+    const row = yield* fromSync(() => ctx.store.db.query("SELECT artifact_dir FROM worker_state WHERE id = ?").get(workerStateId) as { artifact_dir: string | null } | null);
+    if (!row?.artifact_dir) return yield* workerJobError(`Worker state ${workerStateId} has no artifact_dir`);
     const artifactDir = row.artifact_dir;
     const priorSandboxId = job.attempts > 1 && typeof job.payload.sandbox_id === "string" && job.payload.sandbox_id
       ? job.payload.sandbox_id
       : undefined;
-    let provisionedSandbox: { provider: SandboxProvider; sandboxId: string } | undefined;
-    try {
+    const held: { provisionedSandbox?: { provider: SandboxProvider; sandboxId: string } } = {};
+    return yield* tryCatch(Effect.gen(function* () {
       const sandbox = readSandboxProvenance(job.payload.sandbox_provenance)
         ?? captureSandboxProvenance(ctx.globals.game, ctx.globals.sandboxProfile);
       // Older claims acquire provenance before provisioning; retries retain it.
-      if (!ctx.globals.dryRunAgents) assertSandboxAdmission(ctx.store, { game: ctx.globals.game, gameId: ctx.globals.gameId, runId: ctx.runId, provenance: sandbox });
+      if (!ctx.globals.dryRunAgents) yield* assertSandboxAdmissionEffect(ctx.store, { ...sandboxGameScope(ctx.globals), runId: ctx.runId, provenance: sandbox });
       if (job.payload.sandbox_provenance === undefined) {
         attachJobPayload(ctx.store, handlerCtx.token, { sandbox_provenance: { ...sandbox } });
       }
@@ -276,7 +296,7 @@ export function buildWorkerTask(
       const traceId = job.traceId ?? `trace-job-${job.jobId}`;
       const unverifiedMatch = claimUnverifiedMatch(ctx, job, ctx.globals.game?.gameId ?? job.gameId);
       const unverifiedReport = unverifiedMatch
-        ? await unverifiedReportSandboxFile(unverifiedMatch, { hostRepoRoot: ctx.globals.repoRoot })
+        ? yield* fromPromise(() => unverifiedReportSandboxFile(unverifiedMatch, { hostRepoRoot: ctx.globals.repoRoot }))
         : null;
       // Provisioning can queue for a long time (create admission waits out a provider quota).
       // Keep the claim alive meanwhile, so claim recovery never takes it from a job still waiting.
@@ -288,7 +308,15 @@ export function buildWorkerTask(
         }
       }, Math.max(1_000, Math.min(60_000, Math.floor(ctx.ttlSeconds * 1000 / 3))));
       keepClaim.unref?.();
-      const provisioned = await (deps.provisionSandbox ?? provisionSandboxWorkspace)({
+      const artifactSources = yield* reportArtifactSources(ctx);
+      const game = ctx.globals.game;
+      const evidenceGame = game ? { gameId: game.gameId, matching: { steeringGate: game.matching?.steeringGate ?? null } } : { gameId: job.gameId };
+      const evidenceJson = yield* fromPromise(() => cachedUnverifiedMatchesEvidenceJson(
+        ctx.store,
+        evidenceGame,
+        { revision: baseRev, repoRoot: ctx.globals.repoRoot },
+      ));
+      const provisioned = yield* fromPromise(() => (deps.provisionSandbox ?? provisionSandboxWorkspace)({
         provider,
         sourceRepoRoot: ctx.globals.repoRoot,
         baseRev,
@@ -311,7 +339,7 @@ export function buildWorkerTask(
           worker_state_id: workerStateId,
           trace_id: traceId,
         },
-        reportArtifactSources: reportArtifactSources(ctx),
+        reportArtifactSources: artifactSources,
         requiredRevs: unverifiedMatch?.baseRev ? [unverifiedMatch.baseRev] : [],
         toolData: sandboxToolData(ctx),
         sandboxFiles: [
@@ -319,11 +347,7 @@ export function buildWorkerTask(
           {
             relativePath: UNVERIFIED_MATCHES_EVIDENCE_PATH,
             // Shared across workers on the same base and hold state; ancestry runs on async git.
-            content: await cachedUnverifiedMatchesEvidenceJson(
-              ctx.store,
-              ctx.globals.game ?? { gameId: job.gameId },
-              { revision: baseRev, repoRoot: ctx.globals.repoRoot },
-            ),
+            content: evidenceJson,
           },
           ...(unverifiedReport ? [unverifiedReport] : []),
         ],
@@ -339,16 +363,17 @@ export function buildWorkerTask(
             workerStateId,
           },
         },
-      }).finally(() => clearInterval(keepClaim));
-      provisionedSandbox = { provider, sandboxId: provisioned.sandboxId };
+      }).finally(() => clearInterval(keepClaim)));
+      const provisionedSandbox = { provider, sandboxId: provisioned.sandboxId };
+      held.provisionedSandbox = provisionedSandbox;
       const workerRepoRoot = provisioned.workspaceRoot;
       let sandboxReprovision;
       if (priorSandboxId && priorSandboxId !== provisioned.sandboxId) {
-        const deletion = await deleteSandboxForRetryReprovision(ctx.store, job, priorSandboxId, {
+        const deletion = yield* fromPromise(() => deleteSandboxForRetryReprovision(ctx.store, job, priorSandboxId, {
           sandboxProvider: provider,
-          warn: deps.warn,
-          retryDelay: deps.retryDelay,
-        });
+          ...(deps.warn ? { warn: deps.warn } : {}),
+          ...(deps.retryDelay ? { retryDelay: deps.retryDelay } : {}),
+        }));
         sandboxReprovision = {
           attempt: job.attempts,
           previous_sandbox_id: priorSandboxId,
@@ -372,9 +397,9 @@ export function buildWorkerTask(
       // is added back to the claim TTL the worker derives its agent deadline from.
       const dispatchTtl = extendClaimTtl(ctx.store, targetClaimId, workerStateId, new Date(Date.now() + ctx.ttlSeconds * 1000).toISOString(), handlerCtx.token);
       if (job.payload.ttl !== dispatchTtl) attachJobPayload(ctx.store, handlerCtx.token, { ttl: dispatchTtl });
-      await mkdir(artifactDir, { recursive: true });
+      yield* fromPromise(() => mkdir(artifactDir, { recursive: true }));
       const taskFile = resolve(artifactDir, "task_spec.json");
-      await writeFile(taskFile, JSON.stringify({
+      yield* fromPromise(() => writeFile(taskFile, JSON.stringify({
         version: 1,
         run_id: ctx.runId,
         worker_id: workerId,
@@ -398,7 +423,7 @@ export function buildWorkerTask(
         sandbox_provenance: sandbox,
         workspace_root: workerRepoRoot,
         unverified_report_locator: unverifiedReport?.relativePath ?? null,
-      }, null, 2));
+      }, null, 2)));
       const command = ["bun", resolve(packageRoot(), "apps/server/src/job-runner.ts")];
       if (ctx.globals.gameId) command.push("--game", ctx.globals.gameId);
       command.push("--repo-root", ctx.globals.repoRoot, "--state-dir", ctx.globals.stateDir, "--provider", ctx.globals.provider, "--model", ctx.globals.model, "--thinking-level", ctx.thinkingLevel);
@@ -406,7 +431,7 @@ export function buildWorkerTask(
       if (ctx.globals.agentTimeoutSeconds != null) command.push("--agent-timeout-seconds", String(ctx.globals.agentTimeoutSeconds));
       if (ctx.globals.sandboxProfile) command.push("--sandbox-profile", ctx.globals.sandboxProfile);
       command.push("worker-task", "--task-file", taskFile);
-      return {
+      const task: TaskSpec = {
         jobId: job.jobId,
         kind: "worker",
         executionClass: "sandbox",
@@ -422,32 +447,31 @@ export function buildWorkerTask(
         cwd: packageRoot(),
         timeoutMs: Math.max(60_000, ctx.ttlSeconds * 1000),
       };
-    } catch (error) {
+      return task;
+    }), (error) => Effect.gen(function* () {
+      const provisionedSandbox = held.provisionedSandbox;
       if (provisionedSandbox) {
-        let deleted = false;
-        try {
-          await provisionedSandbox.provider.delete(provisionedSandbox.sandboxId, "provision_failure");
-          deleted = true;
-        } catch {}
+        const deleted = yield* fromPromise(() => provisionedSandbox.provider.delete(provisionedSandbox.sandboxId, "provision_failure")).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
         if (deleted) {
-          try {
-            emitSandboxDeletedEvent(ctx.store, {
-              gameId: job.gameId,
-              sandboxId: provisionedSandbox.sandboxId,
-              correlationId: job.jobId,
-              causationId: job.causedByEventId ?? job.jobId,
-              traceId: job.traceId ?? `trace-job-${job.jobId}`,
-              reason: "provision_failure",
-              jobId: job.jobId,
-              claimId: targetClaimId,
-            });
-          } catch {}
+          yield* Effect.ignore(fromSync(() => emitSandboxDeletedEvent(ctx.store, {
+            gameId: job.gameId,
+            sandboxId: provisionedSandbox.sandboxId,
+            correlationId: job.jobId,
+            causationId: job.causedByEventId ?? job.jobId,
+            traceId: job.traceId ?? `trace-job-${job.jobId}`,
+            reason: "provision_failure",
+            jobId: job.jobId,
+            claimId: targetClaimId,
+          })));
         }
       }
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Sandbox provisioning failed before worker execution: ${message}`, { cause: error });
-    }
-  };
+      return yield* new WorkerJobError({ message: `Sandbox provisioning failed before worker execution: ${message}`, cause: error });
+    }));
+  }));
 }
 
 export function onWorkerJobComplete(
@@ -497,6 +521,7 @@ export function workerJobDescriptor(
   deps: WorkerJobDeps = {},
 ): JobKindDescriptor {
   const sandboxDeletionFired = new Set<string>();
+  // onTaskFailure stays an async callback: the job consumer awaits it, and it never rejects on its own.
   return {
     kind: "worker",
     concurrencyLimit: ctx.concurrencyLimit,
@@ -559,23 +584,35 @@ export function workerJobDescriptor(
   };
 }
 
+type ReapWorkerJobsDeps = { recover?: typeof recoverActiveClaims | undefined; sandboxProvider?: SandboxProvider | undefined };
+
 export async function reapWorkerJobs(
   store: StateStore,
   ctx: WorkerJobRunContext,
-  deps: { recover?: typeof recoverActiveClaims; sandboxProvider?: SandboxProvider } = {},
+  deps: ReapWorkerJobsDeps = {},
 ): Promise<{ reaped: JobRecord[]; recovered: number; expiredClaimsRecovered: number }> {
-  const reaped = reapExpiredJobs(store, { kind: "worker" });
+  return runPromise(reapWorkerJobsEffect(store, ctx, deps));
+}
+
+export const reapWorkerJobsEffect = (
+  store: StateStore,
+  ctx: WorkerJobRunContext,
+  deps: ReapWorkerJobsDeps = {},
+) => Effect.gen(function* () {
+  const reaped = yield* fromSync(() => reapExpiredJobs(store, { kind: "worker" }));
+  const lifecycleDeps = deps.sandboxProvider ? { sandboxProvider: deps.sandboxProvider } : {};
   const sandboxDeletions = reaped.map((job) =>
-    deleteSandboxForJob(store, job, "reap", deps)
+    deleteSandboxForJob(store, job, "reap", lifecycleDeps)
       .catch((error) => console.warn(`[sandbox] reap teardown failed for job ${job.jobId}`, error))
   );
-  let recovered = 0;
-  let expiredClaimsRecovered = 0;
-  try {
+  const recover = deps.recover ?? recoverActiveClaims;
+  const recoverAll = Effect.gen(function* () {
+    let recovered = 0;
+    let expiredClaimsRecovered = 0;
     for (const job of reaped) {
       const claimId = job.payload.target_claim_id;
       if (typeof claimId !== "string" || !claimId) continue;
-      const result = await (deps.recover ?? recoverActiveClaims)({
+      const result = yield* fromPromise(() => recover({
         globals: ctx.globals,
         store,
         runId: ctx.runId,
@@ -588,12 +625,12 @@ export async function reapWorkerJobs(
         leaseId: ctx.dispatchLeaseId,
         reason: "worker job lease expired (queue reap)",
         processIntegrations: false,
-      });
+      }));
       recovered += result.recoveredClaims;
     }
-    if (activeClaimsForRun(store, ctx.runId).some((claim) => Date.parse(claim.ttl) < Date.now())) {
-      try {
-        const result = await (deps.recover ?? recoverActiveClaims)({
+    if ((yield* fromSync(() => activeClaimsForRun(store, ctx.runId))).some((claim) => Date.parse(claim.ttl) < Date.now())) {
+      expiredClaimsRecovered = yield* tryCatch(
+        fromPromise(() => recover({
           globals: ctx.globals,
           store,
           runId: ctx.runId,
@@ -602,14 +639,12 @@ export async function reapWorkerJobs(
           leaseId: ctx.dispatchLeaseId,
           reason: "expired worker claim recovery (queue reap lane)",
           processIntegrations: false,
-        });
-        expiredClaimsRecovered = result.recoveredClaims;
-      } catch (error) {
-        console.warn("Skipped expired worker claim recovery while run-control recovery owns the journal", error);
-      }
+        })).pipe(Effect.map((result) => result.recoveredClaims)),
+        (error) => Console.warn("Skipped expired worker claim recovery while run-control recovery owns the journal", error).pipe(Effect.as(0)),
+      );
     }
-  } finally {
-    await Promise.allSettled(sandboxDeletions);
-  }
-  return { reaped, recovered, expiredClaimsRecovered };
-}
+    return { reaped, recovered, expiredClaimsRecovered };
+  });
+  // finally: the reap teardowns settle (they never reject) before the result returns.
+  return yield* recoverAll.pipe(Effect.ensuring(Effect.promise(() => Promise.allSettled(sandboxDeletions))));
+});

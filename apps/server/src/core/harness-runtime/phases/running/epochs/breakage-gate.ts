@@ -4,43 +4,49 @@ import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, rename, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { buildRegressionReport } from "@server/core/validation/objdiff/report.js";
+import { Schema } from "effect"
 
-export interface MasterBreakage {
-  unitName: string;
-  itemName: string;
-  kind: "function" | "section";
-  fromPercent: number;
-  toPercent: number;
-  bytesDelta: number;
-}
+export const MasterBreakage = Schema.Struct({
+  unitName: Schema.mutableKey(Schema.String),
+  itemName: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["function", "section"])),
+  fromPercent: Schema.mutableKey(Schema.Number),
+  toPercent: Schema.mutableKey(Schema.Number),
+  bytesDelta: Schema.mutableKey(Schema.Number)
+})
+export type MasterBreakage = typeof MasterBreakage.Type
 
-export interface MovedMatch {
-  unitName: string;
-  itemName: string;
-  movedToUnit: string;
-  matchedAs: string;
-  fromPercent: number;
-  toPercent: number;
-}
+export const MovedMatch = Schema.Struct({
+  unitName: Schema.mutableKey(Schema.String),
+  itemName: Schema.mutableKey(Schema.String),
+  movedToUnit: Schema.mutableKey(Schema.String),
+  matchedAs: Schema.mutableKey(Schema.String),
+  fromPercent: Schema.mutableKey(Schema.Number),
+  toPercent: Schema.mutableKey(Schema.Number)
+})
+export type MovedMatch = typeof MovedMatch.Type
 
-export type MasterBaselineKind = "upstream_ci" | "pr_sync_artifact";
+export const MasterBaselineKind = Schema.Literals(["upstream_ci", "pr_sync_artifact"])
+export type MasterBaselineKind = typeof MasterBaselineKind.Type
 
-export interface MasterBreakageGateResult {
-  status: "clean" | "breakage" | "skipped" | "error";
-  baselineKind: MasterBaselineKind | null;
-  baselineSha: string | null;
-  baselineReportPath: string | null;
-  oursReportPath: string | null;
-  changesPath: string | null;
-  breakages: MasterBreakage[];
-  moved: MovedMatch[];
-  reasons: string[];
-}
+export const MasterBreakageGateResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["clean", "breakage", "skipped", "error"])),
+  baselineKind: Schema.mutableKey(Schema.NullOr(MasterBaselineKind)),
+  baselineSha: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  baselineReportPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  oursReportPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  changesPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  breakages: Schema.mutableKey(Schema.mutable(Schema.Array(MasterBreakage))),
+  moved: Schema.mutableKey(Schema.mutable(Schema.Array(MovedMatch))),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type MasterBreakageGateResult = typeof MasterBreakageGateResult.Type
 
 export interface BreakageGateCommandRunner {
   (cmd: string[], opts: { cwd: string }): Promise<{ exitCode: number; stdout: string; stderr: string }>;
 }
 
+// defaultCommandRunner stays a Promise function: it is the default BreakageGateCommandRunner, a Promise API.
 const defaultCommandRunner: BreakageGateCommandRunner = async (cmd, opts) => {
   const process = Bun.spawn(cmd, { cwd: opts.cwd, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([
@@ -51,6 +57,7 @@ const defaultCommandRunner: BreakageGateCommandRunner = async (cmd, opts) => {
   return { exitCode, stdout, stderr };
 };
 
+// exists stays a Promise function: it never fails (a stat error reads as absent).
 async function exists(path: string): Promise<boolean> {
   try {
     await stat(path);
@@ -155,6 +162,7 @@ export function classifyMasterBreakages(
   return { breakages, moved };
 }
 
+// fetchUpstreamMasterReport stays a Promise function: it never fails (every failure is a reason in its result), and callers inject it as a Promise API.
 export async function fetchUpstreamMasterReport(input: {
   repoRoot: string;
   stateDir: string;
@@ -213,6 +221,7 @@ export async function fetchUpstreamMasterReport(input: {
   }
 }
 
+// runMasterBreakageGate stays a Promise function: it never fails (every failure is a skipped result with reasons).
 export async function runMasterBreakageGate(input: {
   repoRoot: string;
   stateDir: string;
@@ -244,7 +253,7 @@ export async function runMasterBreakageGate(input: {
         stateDir: input.stateDir,
         anchorSha: input.anchorSha,
         version,
-        runCommand: input.runCommand,
+        ...(input.runCommand ? { runCommand: input.runCommand } : {}),
       });
       if (!("reason" in fetched)) {
         baselineKind = "upstream_ci";
