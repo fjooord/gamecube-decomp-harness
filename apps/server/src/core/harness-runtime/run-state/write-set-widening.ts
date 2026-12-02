@@ -662,7 +662,7 @@ export function recordWriteSetWideningValidation(
   return runSync(recordWriteSetWideningValidationEffect(store, id, input));
 }
 
-const recordWriteSetWideningValidationEffect = (
+export const recordWriteSetWideningValidationEffect = (
   store: StateStore,
   id: string,
   input: {
@@ -782,7 +782,7 @@ export function executeWriteSetWidening(
   return runSync(executeWriteSetWideningEffect(input));
 }
 
-const executeWriteSetWideningEffect = (
+export const executeWriteSetWideningEffect = (
   input: ExecuteWriteSetWideningRequestInput,
 ): Effect.Effect<ExecuteWriteSetWideningRequestResult, WriteSetWideningError | WorkerStateError | Rejected> =>
   Effect.gen(function* () {

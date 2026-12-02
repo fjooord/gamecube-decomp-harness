@@ -908,7 +908,7 @@ export function captureWorkerChangeBaseline(params: CaptureWorkerChangeBaselineP
   return runPromise(captureWorkerChangeBaselineEffect(params));
 }
 
-const captureWorkerChangeBaselineEffect = (params: CaptureWorkerChangeBaselineParams) => Effect.gen(function* () {
+export const captureWorkerChangeBaselineEffect = (params: CaptureWorkerChangeBaselineParams) => Effect.gen(function* () {
   yield* makeDir(params.outputDir);
   const unit = stringValue(params.target.unit);
   const symbol = stringValue(params.target.symbol);
@@ -1103,7 +1103,7 @@ const captureWorkerChangeBaselineEffect = (params: CaptureWorkerChangeBaselinePa
  * object is threaded through every attempt of the worker loop) and returns
  * the paths actually added.
  */
-const extendWorkerChangeBaselineSourceSnapshotEffect = (params: ExtendBaselineSnapshotParams) => Effect.gen(function* () {
+export const extendWorkerChangeBaselineSourceSnapshotEffect = (params: ExtendBaselineSnapshotParams) => Effect.gen(function* () {
   const dir = params.baseline.sourceSnapshotDir;
   const added: string[] = [];
   if (!dir) return added;
@@ -1469,7 +1469,7 @@ function applyStackPolicyToValidation<T extends WorkerRunnerValidation>(validati
 }
 
 /** stop_at_frame: an accepted attempt's object becomes the reference for the next perturbation check. */
-const promoteWorkerStackReferenceEffect = (params: {
+export const promoteWorkerStackReferenceEffect = (params: {
   workspaceExec: WorkspaceExec;
   baseline: WorkerChangeBaseline;
 }): Effect.Effect<void> => Effect.gen(function* () {
@@ -2017,7 +2017,7 @@ export function validateWidenedChange(params: ValidateWidenedChangeParams): Prom
  * This function never runs a full build. A passing result is explicitly only
  * tentative; the epoch-boundary confirmation pass owns global confirmation.
  */
-const validateWidenedChangeEffect = (params: ValidateWidenedChangeParams) => Effect.gen(function* () {
+export const validateWidenedChangeEffect = (params: ValidateWidenedChangeParams) => Effect.gen(function* () {
   yield* makeDir(params.outputDir);
   const evidencePath = resolve(params.outputDir, `attempt-${params.attemptIndex}.widened_validation.json`);
   if (params.validation.status !== "passed") {
@@ -2368,7 +2368,7 @@ export function validateWorkerChange(params: ValidateWorkerChangeParams): Promis
   return runPromise(validateWorkerChangeEffect(params));
 }
 
-const validateWorkerChangeEffect = (params: ValidateWorkerChangeParams) => Effect.gen(function* () {
+export const validateWorkerChangeEffect = (params: ValidateWorkerChangeParams) => Effect.gen(function* () {
   yield* makeDir(params.outputDir);
   const summaryPath = resolve(params.outputDir, `attempt-${params.attemptIndex}.runner_validation.summary.json`);
   const skipped = (reason: string): WorkerChangeValidation => {

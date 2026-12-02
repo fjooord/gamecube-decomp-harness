@@ -385,7 +385,7 @@ export type SteeringGatePlacement = typeof SteeringGatePlacement.Type
  * the default (unset, `auto`, anything unknown) is `sandbox`; `host` is only
  * ever an explicit opt-in.
  */
-const steeringGatePlacementEffect = (env?: Record<string, string | undefined>): Effect.Effect<SteeringGatePlacement> => {
+export const steeringGatePlacementEffect = (env?: Record<string, string | undefined>): Effect.Effect<SteeringGatePlacement> => {
   const read = envValue(STEERING_GATE_PLACEMENT_ENV).pipe(
     Effect.map((raw): SteeringGatePlacement => (raw?.trim().toLowerCase() === "host" ? "host" : "sandbox")),
   );

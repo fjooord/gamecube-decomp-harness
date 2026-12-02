@@ -771,7 +771,7 @@ export function appendWorkerSessionId(
   runSync(appendWorkerSessionIdEffect(store, workerStateId, sessionId, authority));
 }
 
-const appendWorkerSessionIdEffect = (
+export const appendWorkerSessionIdEffect = (
   store: StateStore,
   workerStateId: string,
   sessionId: string,
@@ -796,7 +796,7 @@ export function updateWorkerStateBaselineScore(
   runSync(updateWorkerStateBaselineScoreEffect(store, workerStateId, score, authority));
 }
 
-const updateWorkerStateBaselineScoreEffect = (
+export const updateWorkerStateBaselineScoreEffect = (
   store: StateStore,
   workerStateId: string,
   score: number | null,
@@ -942,7 +942,7 @@ export function recordWorkerCheckpoint(store: StateStore, input: WorkerCheckpoin
   return runSync(recordWorkerCheckpointEffect(store, input));
 }
 
-const recordWorkerCheckpointEffect = (
+export const recordWorkerCheckpointEffect = (
   store: StateStore,
   input: WorkerCheckpointInput,
 ): Effect.Effect<WorkerCheckpointRecord, WorkerStateError | Rejected> =>
