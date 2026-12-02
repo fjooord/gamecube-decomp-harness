@@ -23,6 +23,8 @@ import type {
   TraceSessionMeta,
 } from "@agent-kernel/viewer-core";
 
+import { Effect } from "effect";
+import { fromPromise, runPromise } from "@server/core/shared/run";
 import type { MeleeKernelDatabase } from "./database.js";
 
 export type KernelTraceRowsReader = (
@@ -44,13 +46,11 @@ export type KernelTraceRowsReadPort = (
   options: KernelTraceReadOptions,
 ) => Promise<KernelTraceReadRows | undefined>;
 
-// TODO(port:S-STRUCT) CreateDbKernelTraceRowsReaderOptions stays a TypeScript type: it uses KernelTraceRowsReadPort, which stays a TypeScript type.
 export interface CreateDbKernelTraceRowsReaderOptions {
   db: unknown;
   readRows?: KernelTraceRowsReadPort;
 }
 
-// TODO(port:S-STRUCT) CreateMeleeKernelTraceReadServiceOptions stays a TypeScript type: it uses KernelTraceRowsReader, which stays a TypeScript type.
 export interface CreateMeleeKernelTraceReadServiceOptions {
   readRows: KernelTraceRowsReader;
   listRows?: KernelTraceRowsLister;
@@ -78,17 +78,26 @@ function latestTimestamp(rows: Array<{ timestamp?: string | null }>): string | n
   return latest;
 }
 
-// TODO(port:A-FN): getMeleeKernelTraceReadRows: it returns `getKernelTraceReadRows( db as MeleeKernelData...`, which may be a Promise
-export async function getMeleeKernelTraceReadRows(
+export const getMeleeKernelTraceReadRowsEffect = (
+  db: unknown,
+  rootContainerId: string,
+  options: KernelTraceReadOptions = {},
+) => fromPromise(() => getKernelTraceReadRows(db as MeleeKernelDatabase, rootContainerId, options));
+
+export function getMeleeKernelTraceReadRows(
   db: unknown,
   rootContainerId: string,
   options: KernelTraceReadOptions = {},
 ): Promise<KernelTraceReadRows | undefined> {
-  return getKernelTraceReadRows(
-    db as MeleeKernelDatabase,
-    rootContainerId,
-    options,
-  );
+  return runPromise(getMeleeKernelTraceReadRowsEffect(db, rootContainerId, options));
+}
+
+/** The read options of a query: `after` and `limit` only when the query sets them. */
+export function traceReadOptions(query: { after?: string | null | undefined; limit?: number | undefined }): KernelTraceReadOptions {
+  return {
+    ...(query.after === undefined ? {} : { after: query.after }),
+    ...(query.limit === undefined ? {} : { limit: query.limit }),
+  };
 }
 
 export function createDbKernelTraceRowsReader({
@@ -244,24 +253,25 @@ export function createMeleeKernelTraceReadService({
   KernelTraceSessionDetail,
   KernelTraceSessionListResponse
 > {
-  // TODO(port:A-CALLBACK): listSessionContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): getContainerTrace: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // The read API calls these methods and awaits their Promises.
   return {
     ...(listRows
       ? {
-          async listSessionContainers(query: KernelTraceReadQuery): Promise<KernelTraceSessionListResponse> {
-            const rows = await listRows(query);
-            return { trace_sessions: rows.map(toKernelTraceSessionSummary) };
-          },
+          listSessionContainers: (query: KernelTraceReadQuery): Promise<KernelTraceSessionListResponse> =>
+            runPromise(
+              fromPromise(() => listRows(query)).pipe(
+                Effect.map((rows) => ({ trace_sessions: rows.map(toKernelTraceSessionSummary) })),
+              ),
+            ),
         }
       : {}),
-    async getContainerTrace(containerId, query) {
-      const identity = await resolveIdentity(containerId);
-      const rows = await readRows(identity, {
-        after: query.after,
-        limit: query.limit,
-      });
-      return rows ? toKernelTraceSessionDetail(rows) : null;
-    },
+    getContainerTrace: (containerId, query) =>
+      runPromise(
+        Effect.gen(function* () {
+          const identity = yield* fromPromise(() => resolveIdentity(containerId));
+          const rows = yield* fromPromise(() => readRows(identity, traceReadOptions(query)));
+          return rows ? toKernelTraceSessionDetail(rows) : null;
+        }),
+      ),
   };
 }

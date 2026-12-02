@@ -120,26 +120,25 @@ export const MeleeContainerDescriptor = Schema.Struct({
 })
 export type MeleeContainerDescriptor = typeof MeleeContainerDescriptor.Type
 
-// TODO(port:S-STRUCT) BuildMeleeContainerInput stays a TypeScript type: it uses `NewContainer["status"]`, which has no exact Schema.
 export interface BuildMeleeContainerInput {
   kind: MeleeContainerKind;
   ref: MeleeCycleRef;
-  parentContainerId?: string | null;
-  label?: string;
-  phase?: string;
-  workingDir?: string | null;
-  worktreePath?: string | null;
-  status?: NewContainer["status"];
-  metadata?: Record<string, unknown>;
-  startedAt?: string | null;
+  parentContainerId?: string | null | undefined;
+  label?: string | undefined;
+  phase?: string | undefined;
+  workingDir?: string | null | undefined;
+  worktreePath?: string | null | undefined;
+  status?: NewContainer["status"] | undefined;
+  metadata?: Record<string, unknown> | undefined;
+  startedAt?: string | null | undefined;
 }
 
 function stableUuid(namespace: string, name: string): string {
   const namespaceBytes = Buffer.from(namespace.replace(/-/g, ""), "hex");
   const hash = createHash("sha1").update(namespaceBytes).update(name).digest();
   const bytes = Buffer.from(hash.subarray(0, 16));
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  bytes[6] = (bytes.readUInt8(6) & 0x0f) | 0x50;
+  bytes[8] = (bytes.readUInt8(8) & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

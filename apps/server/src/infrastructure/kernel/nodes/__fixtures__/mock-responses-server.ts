@@ -117,7 +117,7 @@ export function startMockResponsesServer(initial: MockResponsesReply = { kind: "
   const requests: MockResponsesRequest[] = [];
   let next: MockResponsesReply | ((request: MockResponsesRequest) => MockResponsesReply) = initial;
 
-  // TODO(port:A-CALLBACK): fetch: it returns `Response.json({ error: { message: `unexpected...`, which may be a Promise
+  // fetch stays async: a test fixture for the Bun.serve handler contract.
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -158,7 +158,7 @@ export function startMockResponsesServer(initial: MockResponsesReply = { kind: "
     },
   });
 
-  // TODO(port:A-CALLBACK): stop: it uses `stop` where the rule cannot yield an Effect, and a runner must not run inside an Effect
+  // stop stays async: a test fixture; the tests await it.
   return {
     get port() {
       return server.port!;

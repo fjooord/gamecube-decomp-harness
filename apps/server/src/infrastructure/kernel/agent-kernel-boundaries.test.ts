@@ -258,7 +258,7 @@ function collectBoundaryFailures(): string[] {
 
       let match: RegExpExecArray | null;
       while ((match = importPattern.exec(text))) {
-        const specifier = match[1];
+        const specifier = match[1] ?? "";
         observedSpecifiers.add(specifier);
         assert(specifier !== "@agent-kernel/tailer", `removed import @agent-kernel/tailer in ${repoRelative(file)}`);
         assert(allowedSpecifiers.has(specifier), `unknown or unexported @agent-kernel import ${specifier} in ${repoRelative(file)}`);

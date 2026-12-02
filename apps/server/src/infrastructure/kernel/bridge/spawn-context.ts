@@ -1,5 +1,6 @@
 import type { NewContainer } from "@agent-kernel/db";
 
+import { invariant } from "@server/core/shared/invariant";
 import { MELEE_KERNEL_ID } from "./config.js";
 
 import type { MeleeKernelSpawnContext } from "./kernel.js";
@@ -82,8 +83,8 @@ function containerRecord(input: {
   ref: MeleeCycleRef;
   appSessionId: string;
   kind: string;
-  workingDir?: string;
-  metadata?: Record<string, unknown>;
+  workingDir?: string | undefined;
+  metadata?: Record<string, unknown> | undefined;
 }): NewContainer {
   const createdAt = new Date().toISOString();
   return {
@@ -124,8 +125,8 @@ function describedRecord(input: {
   kind: MeleeContainerKind;
   ref: MeleeCycleRef;
   appSessionId: string;
-  workingDir?: string;
-  metadata?: Record<string, unknown>;
+  workingDir?: string | undefined;
+  metadata?: Record<string, unknown> | undefined;
 }): NewContainer {
   const descriptor = describeMeleeContainer(input.kind, input.ref, input.metadata ?? {});
   return containerRecord({
@@ -413,14 +414,15 @@ export function createMeleeKernelSpawnContext(
   // of recomputing an id beside the lineage) is what keeps the two in sync.
   const lineage = containerLineage(input, ref, appSessionId);
   const container = lineage.at(-1);
-  if (!container) throw new Error(`Unable to build Melee spawn lineage for kind ${input.kind}`);
+  invariant(container, `Unable to build Melee spawn lineage for kind ${input.kind}`);
+  const workingDir = nonEmpty(input.workingDir);
 
   return {
     appSessionId,
     containerId: container.id,
     containerLineage: lineage,
     phase: nonEmpty(input.phase) ?? defaultPhase(input.kind),
-    workingDir: nonEmpty(input.workingDir),
+    ...(workingDir ? { workingDir } : {}),
     metadata: {
       containerKind: input.kind,
       gameId: ref.gameId,

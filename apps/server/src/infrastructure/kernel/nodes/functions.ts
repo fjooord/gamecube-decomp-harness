@@ -5,7 +5,6 @@
 import type { CallManifest, FnName } from "@agent-kernel/kernel/model-nodes";
 import type { b } from "@server/generated/baml_client";
 
-// TODO(port:S-ALIAS) NodeFunctionName stays a TypeScript type: it uses the generic type `FnName<typeof b>`.
 export type NodeFunctionName = FnName<typeof b>;
 
 /** Default model for every node call. */

@@ -84,7 +84,7 @@ const engine = bamlEngine({
   retryPolicy: NODE_CALL_RETRY_POLICY,
 });
 
-// TODO(port:A-FN): scenario: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+// scenario stays async: this child script drives the kernel engine's Promise API and runs no Effect.
 async function scenario(
   name: string,
   opts: {

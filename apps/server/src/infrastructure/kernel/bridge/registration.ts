@@ -1,10 +1,10 @@
+import { fromPromise, runPromise } from "@server/core/shared/run";
 import {
   createMeleeKernelBridgeConfig,
   type CreateMeleeKernelBridgeConfigInput,
   type MeleeKernelBridgeConfig,
 } from "./config.js";
 
-// TODO(port:S-STRUCT) NewKernelRegistration stays a TypeScript type: it uses `MeleeKernelBridgeConfig["markerConfig"]`, which has no exact Schema.
 export interface NewKernelRegistration {
   kernelId: string;
   displayName: string;
@@ -17,7 +17,6 @@ export interface NewKernelRegistration {
   metadata: Record<string, unknown>;
 }
 
-// TODO(port:S-STRUCT) KernelRegistration stays a TypeScript type: it uses NewKernelRegistration, which stays a TypeScript type.
 export interface KernelRegistration extends NewKernelRegistration {
   registeredAt: string;
   lastSeenAt: string;
@@ -30,8 +29,7 @@ export type KernelRegistrationUpsertPort = (
   data: NewKernelRegistration,
 ) => Promise<KernelRegistration>;
 
-// TODO(port:A-FN): snapshotKernelRegistration: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function snapshotKernelRegistration(
+function snapshotKernelRegistration(
   _db: unknown,
   data: NewKernelRegistration,
 ): Promise<KernelRegistration> {
@@ -39,13 +37,13 @@ async function snapshotKernelRegistration(
   // shared registration table. The Melee runtime retains this in-memory
   // snapshot for its existing status endpoint.
   const now = new Date().toISOString();
-  return {
+  return Promise.resolve({
     ...data,
     registeredAt: now,
     lastSeenAt: now,
     createdAt: now,
     updatedAt: now,
-  };
+  });
 }
 
 export function buildMeleeKernelRegistration(
@@ -64,19 +62,19 @@ export function buildMeleeKernelRegistration(
   };
 }
 
-// TODO(port:S-STRUCT) UpsertMeleeKernelRegistrationOptions stays a TypeScript type: it uses the imported type CreateMeleeKernelBridgeConfigInput.
 export interface UpsertMeleeKernelRegistrationOptions {
   db: unknown;
   config?: CreateMeleeKernelBridgeConfigInput | MeleeKernelBridgeConfig;
   upsert?: KernelRegistrationUpsertPort;
 }
 
-// TODO(port:A-FN): upsertMeleeKernelRegistration: it returns `upsert(db, buildMeleeKernelRegistration(resol...`, which may be a Promise
-export async function upsertMeleeKernelRegistration({
+export const upsertMeleeKernelRegistrationEffect = ({
   db,
   config,
   upsert = snapshotKernelRegistration,
-}: UpsertMeleeKernelRegistrationOptions): Promise<KernelRegistration> {
-  const resolvedConfig = createMeleeKernelBridgeConfig(config);
-  return upsert(db, buildMeleeKernelRegistration(resolvedConfig));
+}: UpsertMeleeKernelRegistrationOptions) =>
+  fromPromise(() => upsert(db, buildMeleeKernelRegistration(createMeleeKernelBridgeConfig(config))));
+
+export function upsertMeleeKernelRegistration(options: UpsertMeleeKernelRegistrationOptions): Promise<KernelRegistration> {
+  return runPromise(upsertMeleeKernelRegistrationEffect(options));
 }

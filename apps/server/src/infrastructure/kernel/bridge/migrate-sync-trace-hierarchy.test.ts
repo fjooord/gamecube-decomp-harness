@@ -201,7 +201,7 @@ describe("sync trace hierarchy migration", () => {
     expect(rewrites.has(otherSyncKnowledgeJob)).toBeFalse();
     expect(port.agentRunRewrites).toEqual(port.traceRewrites);
     expect(port.sessionRewrites).toEqual(port.traceRewrites);
-    expect(port.inserted[0][0].id).toBe(meleeSyncWorkflowContainerId(ref, syncId));
+    expect(port.inserted[0]?.[0]?.id).toBe(meleeSyncWorkflowContainerId(ref, syncId));
     expect(port.inserted.flat().every((inserted) => inserted.appKey[0] === inserted.id)).toBeTrue();
     expect(port.calls).toEqual([
       "discover",

@@ -17,12 +17,13 @@ import { join } from "node:path";
 import type { CreateKernelConfig, KernelInstance, KernelLogger, ModelPriceTable } from "@agent-kernel/kernel";
 import type { b } from "@server/generated/baml_client";
 
+import { Config, Effect, Option } from "effect";
+import { fromPromise, fromSync, runPromise, withEnv } from "@server/core/shared/run";
 import { MELEE_KERNEL_ID } from "../bridge/config.js";
 import { getDefaultMeleeKernelRuntime } from "../bridge/runtime.js";
 import { NODE_CALL_MANIFESTS, NODE_CALL_MODEL } from "./functions.js";
 
 export type NodeCalls = typeof b;
-// TODO(port:S-ALIAS) WorkerNodeKernel stays a TypeScript type: it uses the generic type `Pick<KernelInstance<unknown, NodeCalls>, "call" | "decide" | "step" | "gate">`.
 export type WorkerNodeKernel = Pick<KernelInstance<unknown, NodeCalls>, "call" | "decide" | "step" | "gate">;
 
 /** Pinned Jev release for decisions (owner D4/O8). */
@@ -44,10 +45,11 @@ function expandTilde(path: string): string {
   return path;
 }
 
-function nodePiAgentDir(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.PI_CODING_AGENT_DIR;
-  return configured ? expandTilde(configured) : join(homedir(), ".pi", "agent");
-}
+const nodePiAgentDir = Config.option(Config.String("PI_CODING_AGENT_DIR")).pipe(
+  Config.map((configured) =>
+    Option.isSome(configured) && configured.value ? expandTilde(configured.value) : join(homedir(), ".pi", "agent"),
+  ),
+);
 
 // Model-node logs carry only ids, names, model refs, sizes, durations and
 // error kinds (plan §4.7), so they are safe to print.
@@ -60,38 +62,47 @@ const nodeKernelLogger: KernelLogger = {
 
 let nodeKernelPromise: Promise<KernelInstance<unknown, NodeCalls> | null> | null = null;
 
-// TODO(port:A-FN): createNodeKernel: it returns `createKernel<unknown, NodeCalls>({ id: MELEE_...`, which may be a Promise
-async function createNodeKernel(stateDir: string): Promise<KernelInstance<unknown, NodeCalls> | null> {
-  const runtime = await getDefaultMeleeKernelRuntime({ database: { stateDir } });
+type EnvRecord = Record<string, string | undefined>;
+
+const createNodeKernel = Effect.fn("createNodeKernel")(function* (stateDir: string, env: EnvRecord | undefined) {
+  const runtime = yield* fromPromise(() =>
+    getDefaultMeleeKernelRuntime({ database: { stateDir, ...(env ? { env } : {}) } }),
+  );
   if (!runtime) return null;
-  const [{ createKernel }, { bamlEngine }, baml, { b: client }, { getBamlFiles }] = await Promise.all([
-    import("@agent-kernel/kernel"),
-    import("@agent-kernel/kernel/baml-engine"),
-    import("@boundaryml/baml"),
-    import("@server/generated/baml_client"),
-    import("@server/generated/baml_client/inlinedbaml"),
-  ]);
-  return createKernel<unknown, NodeCalls>({
-    id: MELEE_KERNEL_ID,
-    db: runtime.db as CreateKernelConfig["db"],
-    piAgentDir: nodePiAgentDir(),
-    models: {
-      defaults: { call: NODE_CALL_MODEL, decide: NODE_DECIDE_MODEL },
-      prices: NODE_MODEL_PRICES,
-    },
-    calls: {
-      engine: bamlEngine({
-        client,
-        baml,
-        sources: getBamlFiles(),
-        manifests: NODE_CALL_MANIFESTS,
-        retryPolicy: NODE_CALL_RETRY_POLICY,
-      }),
-      defaultTimeoutMs: NODE_CALL_TIMEOUT_MS,
-    },
-    logger: nodeKernelLogger,
-  });
-}
+  const [{ createKernel }, { bamlEngine }, baml, { b: client }, { getBamlFiles }] = yield* fromPromise(() =>
+    Promise.all([
+      import("@agent-kernel/kernel"),
+      import("@agent-kernel/kernel/baml-engine"),
+      import("@boundaryml/baml"),
+      import("@server/generated/baml_client"),
+      import("@server/generated/baml_client/inlinedbaml"),
+    ]),
+  );
+  const db = runtime.db as CreateKernelConfig["db"];
+  const piAgentDir = yield* (env ? nodePiAgentDir.pipe(withEnv(env)) : nodePiAgentDir);
+  return yield* fromSync(() =>
+    createKernel<unknown, NodeCalls>({
+      id: MELEE_KERNEL_ID,
+      ...(db === undefined ? {} : { db }),
+      piAgentDir,
+      models: {
+        defaults: { call: NODE_CALL_MODEL, decide: NODE_DECIDE_MODEL },
+        prices: NODE_MODEL_PRICES,
+      },
+      calls: {
+        engine: bamlEngine({
+          client,
+          baml,
+          sources: getBamlFiles(),
+          manifests: NODE_CALL_MANIFESTS,
+          retryPolicy: NODE_CALL_RETRY_POLICY,
+        }),
+        defaultTimeoutMs: NODE_CALL_TIMEOUT_MS,
+      },
+      logger: nodeKernelLogger,
+    }),
+  );
+});
 
 /**
  * Returns the process's node kernel, creating it on first use over the
@@ -99,10 +110,11 @@ async function createNodeKernel(stateDir: string): Promise<KernelInstance<unknow
  * ORCH_AGENT_KERNEL_DB_PATH is set). Null when the kernel runtime is disabled
  * or unavailable. A null or failed attempt is not cached, so a later call
  * retries; the first successful call's `stateDir` wins for the process.
+ * `env`, when given, replaces the process environment for the kernel settings.
  */
-export function getNodeKernel({ stateDir }: { stateDir: string }): Promise<WorkerNodeKernel | null> {
+export function getNodeKernel({ stateDir, env }: { stateDir: string; env?: EnvRecord }): Promise<WorkerNodeKernel | null> {
   if (!nodeKernelPromise) {
-    const pending = createNodeKernel(stateDir);
+    const pending = runPromise(createNodeKernel(stateDir, env));
     nodeKernelPromise = pending;
     const forget = () => {
       if (nodeKernelPromise === pending) nodeKernelPromise = null;
@@ -114,20 +126,20 @@ export function getNodeKernel({ stateDir }: { stateDir: string }): Promise<Worke
   return nodeKernelPromise;
 }
 
-// TODO(port:A-FN): closeNodeKernel: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Flushes and drops the node kernel; a no-op that loads nothing when none was
  * created. Call before closeDefaultMeleeKernelRuntime(), which closes the
  * database the node kernel writes to.
  */
-export async function closeNodeKernel(): Promise<void> {
+export function closeNodeKernel(): Promise<void> {
   const pending = nodeKernelPromise;
   nodeKernelPromise = null;
-  const kernel = await pending?.catch(() => null);
-  if (!kernel) return;
-  try {
-    await kernel.traceWriter.flush();
-  } finally {
-    kernel.dispose();
-  }
+  return runPromise(
+    Effect.gen(function* () {
+      if (!pending) return;
+      const kernel = yield* fromPromise(() => pending).pipe(Effect.orElseSucceed(() => null));
+      if (!kernel) return;
+      yield* fromPromise(() => kernel.traceWriter.flush()).pipe(Effect.ensuring(Effect.sync(() => kernel.dispose())));
+    }),
+  );
 }

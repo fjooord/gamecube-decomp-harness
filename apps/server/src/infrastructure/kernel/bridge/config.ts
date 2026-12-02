@@ -34,7 +34,6 @@ export const MeleeKernelBridgeConfig = Schema.Struct({
 })
 export type MeleeKernelBridgeConfig = typeof MeleeKernelBridgeConfig.Type
 
-// TODO(port:S-STRUCT) CreateMeleeKernelBridgeConfigInput stays a TypeScript type: it uses the generic type `Partial<MeleeKernelMarkerConfig>`.
 export interface CreateMeleeKernelBridgeConfigInput {
   kernelId?: string;
   displayName?: string;

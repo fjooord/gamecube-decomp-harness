@@ -15,18 +15,17 @@ import {
   type MeleeCycleRef,
 } from "./session-mapping.js";
 import type { AppTraceEventInput } from "./trace-writer.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, runPromise } from "@server/core/shared/run";
 
 export const MeleeWorkflowTraceStatus = Schema.Literals(["started", "completed", "failed", "skipped"])
 export type MeleeWorkflowTraceStatus = typeof MeleeWorkflowTraceStatus.Type
 
-// TODO(port:S-STRUCT) MeleeWorkflowTraceRuntime stays a TypeScript type: it uses `MeleeKernelRuntime["upsertSpawnContainers"]`, which has no exact Schema.
 export interface MeleeWorkflowTraceRuntime {
   upsertSpawnContainers: MeleeKernelRuntime["upsertSpawnContainers"];
   traceWriter: Pick<MeleeKernelRuntime["traceWriter"], "createAppEvent" | "submit">;
 }
 
-// TODO(port:S-STRUCT) SubmitMeleeWorkflowTraceEventInput stays a TypeScript type: it uses MeleeWorkflowTraceRuntime, which stays a TypeScript type.
 export interface SubmitMeleeWorkflowTraceEventInput {
   runtime: MeleeWorkflowTraceRuntime;
   kind: Extract<
@@ -54,18 +53,17 @@ export interface SubmitMeleeWorkflowTraceEventInput {
   gameEventId: string;
   causedByEventId: string | null;
   operation: string;
-  status?: MeleeWorkflowTraceStatus;
-  prId?: string | null;
-  workingDir?: string | null;
-  worktreePath?: string | null;
-  detail?: string | null;
-  metadata?: Record<string, unknown>;
-  traceLevel?: AppTraceEventInput["traceLevel"];
-  type?: string;
-  timestamp?: string;
+  status?: MeleeWorkflowTraceStatus | undefined;
+  prId?: string | null | undefined;
+  workingDir?: string | null | undefined;
+  worktreePath?: string | null | undefined;
+  detail?: string | null | undefined;
+  metadata?: Record<string, unknown> | undefined;
+  traceLevel?: AppTraceEventInput["traceLevel"] | undefined;
+  type?: string | undefined;
+  timestamp?: string | undefined;
 }
 
-// TODO(port:S-STRUCT) SubmittedMeleeWorkflowTraceEvent stays a TypeScript type: it uses the imported type NewContainer.
 export interface SubmittedMeleeWorkflowTraceEvent {
   appSessionId: string;
   containerId: string;
@@ -89,10 +87,16 @@ function eventTypePhase(phase: string): string {
   return phase.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").toLowerCase() || "workflow";
 }
 
-function requiredText(value: string, label: string): string {
+/** A workflow trace input is blank or cannot build its container lineage. */
+export class MeleeWorkflowTraceError extends Data.TaggedError("MeleeWorkflowTraceError")<{
+  readonly message: string;
+}> {}
+
+function requiredText(value: string, label: string): Effect.Effect<string, MeleeWorkflowTraceError> {
   const normalized = value.trim();
-  if (!normalized) throw new Error(`${label} must be a nonblank string`);
-  return normalized;
+  return normalized
+    ? Effect.succeed(normalized)
+    : Effect.fail(new MeleeWorkflowTraceError({ message: `${label} must be a nonblank string` }));
 }
 
 function optionalText(value: unknown): string | undefined {
@@ -104,7 +108,7 @@ function optionalText(value: unknown): string | undefined {
 function syncWorkflowId(input: {
   kind: SubmitMeleeWorkflowTraceEventInput["kind"];
   correlationId: string;
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> | undefined;
 }): string | undefined {
   if (
     input.kind !== "sync" &&
@@ -132,7 +136,7 @@ function syncWorkflowId(input: {
 function withEventStatus(
   container: NewContainer,
   status: MeleeWorkflowTraceStatus,
-  timestamp?: string,
+  timestamp?: string | undefined,
 ): NewContainer {
   const endedAt =
     status === "completed" || status === "failed" || status === "skipped"
@@ -149,11 +153,11 @@ function childContainerLineage(input: {
   ref: MeleeCycleRef;
   kind: SubmitMeleeWorkflowTraceEventInput["kind"];
   status: MeleeWorkflowTraceStatus;
-  prId?: string | null;
-  workingDir?: string | null;
-  worktreePath?: string | null;
-  timestamp?: string;
-  metadata?: Record<string, unknown>;
+  prId?: string | null | undefined;
+  workingDir?: string | null | undefined;
+  worktreePath?: string | null | undefined;
+  timestamp?: string | undefined;
+  metadata?: Record<string, unknown> | undefined;
 }): NewContainer[] {
   const root = buildMeleeContainer({
     kind: "session",
@@ -300,18 +304,17 @@ function childContainerLineage(input: {
   return [root, child];
 }
 
-// TODO(port:A-FN): submitMeleeWorkflowTraceEvent: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function submitMeleeWorkflowTraceEvent(
+export const submitMeleeWorkflowTraceEventEffect = Effect.fn("submitMeleeWorkflowTraceEvent")(function* (
   input: SubmitMeleeWorkflowTraceEventInput,
-): Promise<SubmittedMeleeWorkflowTraceEvent> {
-  const gameId = requiredText(input.gameId, "gameId");
-  const sessionId = requiredText(input.sessionId, "sessionId");
-  const correlationId = requiredText(input.correlationId, "correlationId");
-  const gameEventId = requiredText(input.gameEventId, "gameEventId");
-  const operation = requiredText(input.operation, "operation");
+) {
+  const gameId = yield* requiredText(input.gameId, "gameId");
+  const sessionId = yield* requiredText(input.sessionId, "sessionId");
+  const correlationId = yield* requiredText(input.correlationId, "correlationId");
+  const gameEventId = yield* requiredText(input.gameEventId, "gameEventId");
+  const operation = yield* requiredText(input.operation, "operation");
   const causedByEventId = input.causedByEventId === null
     ? null
-    : requiredText(input.causedByEventId, "causedByEventId");
+    : yield* requiredText(input.causedByEventId, "causedByEventId");
   const status = input.status ?? "completed";
   const ref = { gameId, sessionId };
   const appSessionId = meleeAppSessionId(ref);
@@ -343,7 +346,9 @@ export async function submitMeleeWorkflowTraceEvent(
     metadata: protectedMetadata,
   });
   const container = containers.at(-1);
-  if (!container) throw new Error("Unable to build Melee workflow trace container lineage");
+  if (!container) {
+    return yield* new MeleeWorkflowTraceError({ message: "Unable to build Melee workflow trace container lineage" });
+  }
   const phase = String(container.phase ?? input.kind);
   const eventData: EventData = {
     ...scopedMetadata,
@@ -366,11 +371,11 @@ export async function submitMeleeWorkflowTraceEvent(
     containerId: container.id,
     containerLineage: containers,
     phase,
-    workingDir: input.workingDir ?? undefined,
+    ...(input.workingDir ? { workingDir: input.workingDir } : {}),
     metadata: eventData,
   };
 
-  await input.runtime.upsertSpawnContainers(context);
+  yield* fromPromise(() => input.runtime.upsertSpawnContainers(context));
   const eventType = input.type ?? `melee:${eventTypePhase(phase)}_${status}`;
   const eventId = meleeWorkflowTraceEventId({
     gameId,
@@ -388,16 +393,23 @@ export async function submitMeleeWorkflowTraceEvent(
       type: eventType,
       eventData,
       traceLevel: input.traceLevel ?? TraceLevel.SUMMARY,
-      timestamp: input.timestamp,
+      ...(input.timestamp === undefined ? {} : { timestamp: input.timestamp }),
     }),
     eventId,
   };
-  await input.runtime.traceWriter.submit(event);
+  yield* fromPromise(() => input.runtime.traceWriter.submit(event));
 
-  return {
+  const submitted: SubmittedMeleeWorkflowTraceEvent = {
     appSessionId,
     containerId: container.id,
     containers,
     event,
   };
+  return submitted;
+});
+
+export function submitMeleeWorkflowTraceEvent(
+  input: SubmitMeleeWorkflowTraceEventInput,
+): Promise<SubmittedMeleeWorkflowTraceEvent> {
+  return runPromise(submitMeleeWorkflowTraceEventEffect(input));
 }

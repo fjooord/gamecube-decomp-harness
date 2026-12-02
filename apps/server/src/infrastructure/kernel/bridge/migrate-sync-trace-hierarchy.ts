@@ -33,7 +33,14 @@ import {
   meleeSyncWorkflowKnowledgeContainerId,
   type MeleeCycleRef,
 } from "./session-mapping.js";
-import { Schema } from "effect"
+import { Console, Data, Effect, Schema } from "effect"
+import { invariant } from "@server/core/shared/invariant";
+import { fromPromise, fromSync, runPromise, runSync } from "@server/core/shared/run";
+
+/** The migration was given a bad sync id or found nothing to migrate. */
+export class SyncTraceMigrationError extends Data.TaggedError("SyncTraceMigrationError")<{
+  readonly message: string;
+}> {}
 
 export const SyncTraceMigrationContainerRow = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
@@ -71,7 +78,6 @@ export const SyncTraceScopedEventMove = Schema.Struct({
 })
 export type SyncTraceScopedEventMove = typeof SyncTraceScopedEventMove.Type
 
-// TODO(port:S-STRUCT) SyncTraceMigrationPlan stays a TypeScript type: it uses the imported type MeleeCycleRef.
 export interface SyncTraceMigrationPlan {
   syncId: string;
   refs: MeleeCycleRef[];
@@ -93,7 +99,6 @@ export interface SyncTraceMigrationDatabasePort {
   deleteEmptyContainers(oldIds: string[]): Promise<number>;
 }
 
-// TODO(port:S-STRUCT) RunSyncTraceMigrationOptions stays a TypeScript type: it uses SyncTraceMigrationDatabasePort, which stays a TypeScript type.
 export interface RunSyncTraceMigrationOptions {
   syncId: string;
   claimIntakeItems?: boolean;
@@ -119,12 +124,11 @@ export const SyncTraceMigrationSummary = Schema.Struct({
 })
 export type SyncTraceMigrationSummary = typeof SyncTraceMigrationSummary.Type
 
-function assertSyncId(syncId: string): string {
+function assertSyncId(syncId: string): Effect.Effect<string, SyncTraceMigrationError> {
   const normalized = syncId.trim();
-  if (!/^sync-[a-z0-9][a-z0-9._-]*$/i.test(normalized)) {
-    throw new Error("--sync-id must be a nonblank id beginning with 'sync-'");
-  }
-  return normalized;
+  return /^sync-[a-z0-9][a-z0-9._-]*$/i.test(normalized)
+    ? Effect.succeed(normalized)
+    : Effect.fail(new SyncTraceMigrationError({ message: "--sync-id must be a nonblank id beginning with 'sync-'" }));
 }
 
 function metadataText(row: SyncTraceMigrationContainerRow): string {
@@ -157,9 +161,9 @@ function prIdForPostmortem(row: SyncTraceMigrationContainerRow): string | null {
   if (explicit) return explicit.replace(/^#/, "");
   const claimId = metadataString(row, "claimId") ?? metadataString(row, "itemId");
   const claimMatch = claimId?.match(/^pr[-:#]?([0-9]+)(?:\b|-)/i);
-  if (claimMatch) return claimMatch[1];
+  if (claimMatch?.[1]) return claimMatch[1];
   const labelMatch = row.label?.match(/\bPR\s*#?([0-9]+)\b/i);
-  if (labelMatch) return labelMatch[1];
+  if (labelMatch?.[1]) return labelMatch[1];
   const idMatch = row.id.match(/:postmortem:pr[-:#]?([0-9]+)(?:\b|-)/i);
   return idMatch?.[1] ?? null;
 }
@@ -244,15 +248,23 @@ function copiedRow(
   };
 }
 
-/** Pure rewrite planner. It never reads from or writes to the database. */
-export function planSyncTraceHierarchyMigration(input: {
+export interface PlanSyncTraceHierarchyMigrationInput {
   syncId: string;
   refs: MeleeCycleRef[];
   containers: SyncTraceMigrationContainerRow[];
-  claimIntakeItems?: boolean;
-  now?: string;
-}): SyncTraceMigrationPlan {
-  const syncId = assertSyncId(input.syncId);
+  claimIntakeItems?: boolean | undefined;
+  now?: string | undefined;
+}
+
+/** Pure rewrite planner. It never reads from or writes to the database. */
+export function planSyncTraceHierarchyMigration(input: PlanSyncTraceHierarchyMigrationInput): SyncTraceMigrationPlan {
+  return runSync(planSyncTraceHierarchyMigrationEffect(input));
+}
+
+const planSyncTraceHierarchyMigrationEffect = Effect.fn("planSyncTraceHierarchyMigration")(function* (
+  input: PlanSyncTraceHierarchyMigrationInput,
+) {
+  const syncId = yield* assertSyncId(input.syncId);
   const now = input.now ?? new Date().toISOString();
   const refsByRoot = new Map(input.refs.map((ref) => [meleeRootContainerId(ref), ref]));
   const parents = new Map<string, SyncTraceMigrationContainerRow>();
@@ -324,7 +336,8 @@ export function planSyncTraceHierarchyMigration(input: {
   const rowsById = new Map(input.containers.map((row) => [row.id, row]));
   const rewrites = [...rewriteIds.entries()].map(([oldId, newId]) => {
     const row = rowsById.get(oldId);
-    if (!row) throw new Error(`Missing planned source container ${oldId}`);
+    // Every rewrite id comes from a row of input.containers.
+    invariant(row, `Missing planned source container ${oldId}`);
     const mappedParent = row.parentContainerId ? rewriteIds.get(row.parentContainerId) : null;
     let newParentContainerId = mappedParent ?? row.parentContainerId;
     for (const [root, ref] of refsByRoot) {
@@ -377,14 +390,15 @@ export function planSyncTraceHierarchyMigration(input: {
     .filter((row) => usedParentIds.has(row.id) && !rewriteTargetIds.has(row.id))
     .sort((a, b) => rowDepth(a) - rowDepth(b));
 
-  return {
+  const plan: SyncTraceMigrationPlan = {
     syncId,
     refs: [...refsByRoot.values()],
     parents: selectedParents,
     rewrites,
     scopedEventMoves: [...scopedEventMoves.values()],
   };
-}
+  return plan;
+});
 
 function databaseRow(row: Record<string, unknown>): SyncTraceMigrationContainerRow {
   return {
@@ -410,177 +424,207 @@ function databaseRow(row: Record<string, unknown>): SyncTraceMigrationContainerR
   };
 }
 
+/** A sync SQLite step as a port Promise: a throw rejects it. */
+const asPort = <A>(step: () => A): Promise<A> => runPromise(fromSync(step));
+
 function createSqlitePort(db: KernelDatabase, inTransaction = false): SyncTraceMigrationDatabasePort {
   const database = db as any;
   const childContainers = alias(containers, "child") as any;
-  // TODO(port:A-CALLBACK): transaction: it returns `operation(createSqlitePort(db, true))`, which may be a Promise
-  // TODO(port:A-CALLBACK): findContainersReferencingSync: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): findContainersUnderRoots: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): insertContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): repointChildContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): repointTraceEvents: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): repointAgentRuns: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): repointPiAgentSessions: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): repointScopedTraceEvents: convertible: no await or throw in try, no runner in reach, no returned Promise
-  // TODO(port:A-CALLBACK): deleteEmptyContainers: convertible: no await or throw in try, no runner in reach, no returned Promise
+  const run = (statement: ReturnType<typeof sql>) => fromSync(() => database.run(statement));
+  // The port methods return Promises: the migration and its tests call them through that contract.
   const port: SyncTraceMigrationDatabasePort = {
-    async transaction(operation) {
-      if (inTransaction) return operation(createSqlitePort(db, true));
-      database.run(sql`BEGIN IMMEDIATE`);
-      try {
-        const result = await operation(createSqlitePort(db, true));
-        database.run(sql`COMMIT`);
-        return result;
-      } catch (error) {
-        database.run(sql`ROLLBACK`);
-        throw error;
-      }
-    },
-    async findContainersReferencingSync(syncId) {
-      const pattern = `%${syncId}%`;
-      const eventReferencesSync = database.select({ one: sql<number>`1` })
-        .from(traceEvents)
-        .where(and(
-          eq(traceEvents.containerId, containers.id),
-          or(
-            eq(traceEvents.runId, syncId),
-            sql<boolean>`cast(${traceEvents.eventData} as text) like ${pattern}`,
+    transaction: <T>(operation: (tx: SyncTraceMigrationDatabasePort) => Promise<T>): Promise<T> => {
+      const inner = fromPromise(() => operation(createSqlitePort(db, true)));
+      if (inTransaction) return runPromise(inner);
+      return runPromise(
+        run(sql`BEGIN IMMEDIATE`).pipe(
+          Effect.andThen(
+            inner.pipe(
+              Effect.tap(() => run(sql`COMMIT`)),
+              Effect.tapError(() => run(sql`ROLLBACK`)),
+            ),
           ),
-        ));
-      const rows = database.select().from(containers).where(and(
-        eq(containers.kernelId, MELEE_KERNEL_ID),
-        or(
-          like(containers.id, pattern),
-          sql<boolean>`coalesce(cast(${containers.metadata} as text), '{}') like ${pattern}`,
-          exists(eventReferencesSync),
         ),
-      )).orderBy(containers.id).all();
-      return rows.map((row: Record<string, unknown>) => databaseRow(row));
+      );
     },
-    async findContainersUnderRoots(rootIds) {
-      if (rootIds.length === 0) return [];
-      const clauses = rootIds.map((rootId) => or(
-        eq(containers.id, rootId),
-        like(containers.id, `${rootId}:%`),
-      ));
-      const rows = database.select().from(containers).where(and(
-        eq(containers.kernelId, MELEE_KERNEL_ID),
-        or(...clauses),
-      )).orderBy(containers.id).all();
-      return rows.map((row: Record<string, unknown>) => databaseRow(row));
-    },
-    async insertContainers(rows) {
-      let inserted = 0;
-      for (const row of rows) {
-        const result = database.insert(containers)
-          .values(row as unknown as NewContainer)
-          .onConflictDoNothing()
-          .returning({ id: containers.id })
-          .all();
-        inserted += result.length;
-      }
-      return inserted;
-    },
-    async repointChildContainers(rewrites) {
-      let updated = 0;
-      for (const rewrite of rewrites) {
-        updated += database.update(containers)
-          .set({ parentContainerId: rewrite.newId })
+    findContainersReferencingSync: (syncId) =>
+      asPort(() => {
+        const pattern = `%${syncId}%`;
+        const eventReferencesSync = database.select({ one: sql<number>`1` })
+          .from(traceEvents)
           .where(and(
-            eq(containers.parentContainerId, rewrite.oldId),
-            not(eq(containers.id, rewrite.newId)),
-          ))
-          .returning({ id: containers.id })
-          .all().length;
-      }
-      return updated;
-    },
-    async repointTraceEvents(rewrites) {
-      let updated = 0;
-      for (const rewrite of rewrites) {
-        updated += database.update(traceEvents)
-          .set({ containerId: rewrite.newId })
-          .where(eq(traceEvents.containerId, rewrite.oldId))
-          .returning({ id: traceEvents.eventId })
-          .all().length;
-      }
-      return updated;
-    },
-    async repointAgentRuns(rewrites) {
-      let updated = 0;
-      for (const rewrite of rewrites) {
-        updated += database.update(agentRuns)
-          .set({ containerId: rewrite.newId })
-          .where(eq(agentRuns.containerId, rewrite.oldId))
-          .returning({ id: agentRuns.id })
-          .all().length;
-      }
-      return updated;
-    },
-    async repointPiAgentSessions(rewrites) {
-      let updated = 0;
-      for (const rewrite of rewrites) {
-        updated += database.update(piAgentSessions)
-          .set({ containerId: rewrite.newId })
-          .where(eq(piAgentSessions.containerId, rewrite.oldId))
-          .returning({ id: piAgentSessions.id })
-          .all().length;
-      }
-      return updated;
-    },
-    async repointScopedTraceEvents(syncId, moves) {
-      let updated = 0;
-      const pattern = `%${syncId}%`;
-      for (const move of moves) {
-        updated += database.update(traceEvents)
-          .set({ containerId: move.newContainerId })
-          .where(and(
-            eq(traceEvents.containerId, move.oldContainerId),
-            sql<boolean>`cast(${traceEvents.eventData} as text) like ${pattern}`,
-          ))
-          .returning({ id: traceEvents.eventId })
-          .all().length;
-      }
-      return updated;
-    },
-    async deleteEmptyContainers(oldIds) {
-      let deleted = 0;
-      const deepestFirst = [...oldIds].sort((a, b) => b.split(":").length - a.split(":").length);
-      for (const oldId of deepestFirst) {
-        deleted += database.delete(containers).where(and(
-          eq(containers.id, oldId),
-          notExists(
-            database.select({ id: childContainers.id }).from(childContainers)
-              .where(eq(childContainers.parentContainerId, containers.id)),
+            eq(traceEvents.containerId, containers.id),
+            or(
+              eq(traceEvents.runId, syncId),
+              sql<boolean>`cast(${traceEvents.eventData} as text) like ${pattern}`,
+            ),
+          ));
+        const rows = database.select().from(containers).where(and(
+          eq(containers.kernelId, MELEE_KERNEL_ID),
+          or(
+            like(containers.id, pattern),
+            sql<boolean>`coalesce(cast(${containers.metadata} as text), '{}') like ${pattern}`,
+            exists(eventReferencesSync),
           ),
-          notExists(
-            database.select({ id: traceEvents.eventId }).from(traceEvents)
-              .where(eq(traceEvents.containerId, containers.id)),
-          ),
-          notExists(
-            database.select({ id: agentRuns.id }).from(agentRuns)
-              .where(eq(agentRuns.containerId, containers.id)),
-          ),
-          notExists(
-            database.select({ id: piAgentSessions.id }).from(piAgentSessions)
-              .where(eq(piAgentSessions.containerId, containers.id)),
-          ),
-        )).returning({ id: containers.id }).all().length;
-      }
-      return deleted;
-    },
+        )).orderBy(containers.id).all();
+        return rows.map((row: Record<string, unknown>) => databaseRow(row));
+      }),
+    findContainersUnderRoots: (rootIds) =>
+      asPort(() => {
+        if (rootIds.length === 0) return [];
+        const clauses = rootIds.map((rootId) => or(
+          eq(containers.id, rootId),
+          like(containers.id, `${rootId}:%`),
+        ));
+        const rows = database.select().from(containers).where(and(
+          eq(containers.kernelId, MELEE_KERNEL_ID),
+          or(...clauses),
+        )).orderBy(containers.id).all();
+        return rows.map((row: Record<string, unknown>) => databaseRow(row));
+      }),
+    insertContainers: (rows) =>
+      asPort(() => {
+        let inserted = 0;
+        for (const row of rows) {
+          const result = database.insert(containers)
+            .values(row as unknown as NewContainer)
+            .onConflictDoNothing()
+            .returning({ id: containers.id })
+            .all();
+          inserted += result.length;
+        }
+        return inserted;
+      }),
+    repointChildContainers: (rewrites) =>
+      asPort(() => {
+        let updated = 0;
+        for (const rewrite of rewrites) {
+          updated += database.update(containers)
+            .set({ parentContainerId: rewrite.newId })
+            .where(and(
+              eq(containers.parentContainerId, rewrite.oldId),
+              not(eq(containers.id, rewrite.newId)),
+            ))
+            .returning({ id: containers.id })
+            .all().length;
+        }
+        return updated;
+      }),
+    repointTraceEvents: (rewrites) =>
+      asPort(() => {
+        let updated = 0;
+        for (const rewrite of rewrites) {
+          updated += database.update(traceEvents)
+            .set({ containerId: rewrite.newId })
+            .where(eq(traceEvents.containerId, rewrite.oldId))
+            .returning({ id: traceEvents.eventId })
+            .all().length;
+        }
+        return updated;
+      }),
+    repointAgentRuns: (rewrites) =>
+      asPort(() => {
+        let updated = 0;
+        for (const rewrite of rewrites) {
+          updated += database.update(agentRuns)
+            .set({ containerId: rewrite.newId })
+            .where(eq(agentRuns.containerId, rewrite.oldId))
+            .returning({ id: agentRuns.id })
+            .all().length;
+        }
+        return updated;
+      }),
+    repointPiAgentSessions: (rewrites) =>
+      asPort(() => {
+        let updated = 0;
+        for (const rewrite of rewrites) {
+          updated += database.update(piAgentSessions)
+            .set({ containerId: rewrite.newId })
+            .where(eq(piAgentSessions.containerId, rewrite.oldId))
+            .returning({ id: piAgentSessions.id })
+            .all().length;
+        }
+        return updated;
+      }),
+    repointScopedTraceEvents: (syncId, moves) =>
+      asPort(() => {
+        let updated = 0;
+        const pattern = `%${syncId}%`;
+        for (const move of moves) {
+          updated += database.update(traceEvents)
+            .set({ containerId: move.newContainerId })
+            .where(and(
+              eq(traceEvents.containerId, move.oldContainerId),
+              sql<boolean>`cast(${traceEvents.eventData} as text) like ${pattern}`,
+            ))
+            .returning({ id: traceEvents.eventId })
+            .all().length;
+        }
+        return updated;
+      }),
+    deleteEmptyContainers: (oldIds) =>
+      asPort(() => {
+        let deleted = 0;
+        const deepestFirst = [...oldIds].sort((a, b) => b.split(":").length - a.split(":").length);
+        for (const oldId of deepestFirst) {
+          deleted += database.delete(containers).where(and(
+            eq(containers.id, oldId),
+            notExists(
+              database.select({ id: childContainers.id }).from(childContainers)
+                .where(eq(childContainers.parentContainerId, containers.id)),
+            ),
+            notExists(
+              database.select({ id: traceEvents.eventId }).from(traceEvents)
+                .where(eq(traceEvents.containerId, containers.id)),
+            ),
+            notExists(
+              database.select({ id: agentRuns.id }).from(agentRuns)
+                .where(eq(agentRuns.containerId, containers.id)),
+            ),
+            notExists(
+              database.select({ id: piAgentSessions.id }).from(piAgentSessions)
+                .where(eq(piAgentSessions.containerId, containers.id)),
+            ),
+          )).returning({ id: containers.id }).all().length;
+        }
+        return deleted;
+      }),
   };
   return port;
 }
 
-// TODO(port:A-FN): runSyncTraceHierarchyMigration: it returns `port.transaction(async (tx) => { summary.cont...`, which may be a Promise
-export async function runSyncTraceHierarchyMigration(
+/** Apply a migration plan inside a port transaction. The transaction awaits its Promise. */
+const applyMigrationPlan = (
+  tx: SyncTraceMigrationDatabasePort,
+  syncId: string,
+  plan: SyncTraceMigrationPlan,
+  summary: SyncTraceMigrationSummary,
+): Promise<SyncTraceMigrationSummary> =>
+  runPromise(
+    Effect.gen(function* () {
+      summary.containersInserted += yield* fromPromise(() => tx.insertContainers(plan.parents));
+      summary.containersInserted += yield* fromPromise(() => tx.insertContainers(plan.rewrites.map((rewrite) => rewrite.row)));
+      summary.childContainersRepointed += yield* fromPromise(() => tx.repointChildContainers(plan.rewrites));
+      summary.traceEventsRepointed += yield* fromPromise(() => tx.repointTraceEvents(plan.rewrites));
+      summary.agentRunsRepointed += yield* fromPromise(() => tx.repointAgentRuns(plan.rewrites));
+      summary.piAgentSessionsRepointed += yield* fromPromise(() => tx.repointPiAgentSessions(plan.rewrites));
+      summary.traceEventsRepointed += yield* fromPromise(() => tx.repointScopedTraceEvents(syncId, plan.scopedEventMoves));
+      summary.containersDeleted += yield* fromPromise(() =>
+        tx.deleteEmptyContainers(plan.rewrites.map((rewrite) => rewrite.oldId)),
+      );
+      return summary;
+    }),
+  );
+
+const runSyncTraceHierarchyMigrationEffect = Effect.fn("runSyncTraceHierarchyMigration")(function* (
   options: RunSyncTraceMigrationOptions,
-): Promise<SyncTraceMigrationSummary> {
-  const syncId = assertSyncId(options.syncId);
-  if (!options.port && !options.db) throw new Error("Migration requires a database or database port");
+) {
+  const syncId = yield* assertSyncId(options.syncId);
+  if (!options.port && !options.db) {
+    return yield* new SyncTraceMigrationError({ message: "Migration requires a database or database port" });
+  }
   const port = options.port ?? createSqlitePort(options.db as KernelDatabase);
-  const discovery = await port.findContainersReferencingSync(syncId);
+  const discovery = yield* fromPromise(() => port.findContainersReferencingSync(syncId));
   const refsByKey = new Map<string, MeleeCycleRef>();
   for (const row of discovery) {
     const ref = refForRow(row);
@@ -588,11 +632,13 @@ export async function runSyncTraceHierarchyMigration(
   }
   const refs = [...refsByKey.values()];
   if (refs.length === 0) {
-    throw new Error(`No kernel containers with gameId/sessionId metadata reference ${syncId}`);
+    return yield* new SyncTraceMigrationError({
+      message: `No kernel containers with gameId/sessionId metadata reference ${syncId}`,
+    });
   }
   const rootIds = refs.map(meleeRootContainerId);
-  const containers = await port.findContainersUnderRoots(rootIds);
-  const plan = planSyncTraceHierarchyMigration({
+  const containers = yield* fromPromise(() => port.findContainersUnderRoots(rootIds));
+  const plan = yield* planSyncTraceHierarchyMigrationEffect({
     syncId,
     refs,
     containers,
@@ -615,18 +661,13 @@ export async function runSyncTraceHierarchyMigration(
   };
   if (options.dryRun) return summary;
 
-  // TODO(port:A-CALLBACK): transaction callback: it uses `deleteEmptyContainers` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-  return port.transaction(async (tx) => {
-    summary.containersInserted += await tx.insertContainers(plan.parents);
-    summary.containersInserted += await tx.insertContainers(plan.rewrites.map((rewrite) => rewrite.row));
-    summary.childContainersRepointed += await tx.repointChildContainers(plan.rewrites);
-    summary.traceEventsRepointed += await tx.repointTraceEvents(plan.rewrites);
-    summary.agentRunsRepointed += await tx.repointAgentRuns(plan.rewrites);
-    summary.piAgentSessionsRepointed += await tx.repointPiAgentSessions(plan.rewrites);
-    summary.traceEventsRepointed += await tx.repointScopedTraceEvents(syncId, plan.scopedEventMoves);
-    summary.containersDeleted += await tx.deleteEmptyContainers(plan.rewrites.map((rewrite) => rewrite.oldId));
-    return summary;
-  });
+  return yield* fromPromise(() => port.transaction((tx) => applyMigrationPlan(tx, syncId, plan, summary)));
+});
+
+export function runSyncTraceHierarchyMigration(
+  options: RunSyncTraceMigrationOptions,
+): Promise<SyncTraceMigrationSummary> {
+  return runPromise(runSyncTraceHierarchyMigrationEffect(options));
 }
 
 const CliArgs = Schema.Struct({
@@ -636,13 +677,12 @@ const CliArgs = Schema.Struct({
 })
 type CliArgs = typeof CliArgs.Type
 
-function usage(): never {
-  throw new Error(
-    "Usage: bun migrate-sync-trace-hierarchy.ts --sync-id <sync-id> [--claim-intake-items] [--dry-run]",
-  );
-}
+const usageError = () =>
+  new SyncTraceMigrationError({
+    message: "Usage: bun migrate-sync-trace-hierarchy.ts --sync-id <sync-id> [--claim-intake-items] [--dry-run]",
+  });
 
-export function parseSyncTraceMigrationArgs(argv: string[]): CliArgs {
+const parseSyncTraceMigrationArgsEffect = Effect.fn("parseSyncTraceMigrationArgs")(function* (argv: string[]) {
   let syncId: string | null = null;
   let claimIntakeItems = false;
   let dryRun = false;
@@ -650,35 +690,37 @@ export function parseSyncTraceMigrationArgs(argv: string[]): CliArgs {
     const arg = argv[index];
     if (arg === "--sync-id") {
       const value = argv[++index];
-      if (!value) usage();
+      if (!value) return yield* usageError();
       syncId = value;
     } else if (arg === "--claim-intake-items") {
       claimIntakeItems = true;
     } else if (arg === "--dry-run") {
       dryRun = true;
     } else {
-      usage();
+      return yield* usageError();
     }
   }
-  if (!syncId) usage();
-  return { syncId: assertSyncId(syncId), claimIntakeItems, dryRun };
+  if (!syncId) return yield* usageError();
+  const args: CliArgs = { syncId: yield* assertSyncId(syncId), claimIntakeItems, dryRun };
+  return args;
+});
+
+export function parseSyncTraceMigrationArgs(argv: string[]): CliArgs {
+  return runSync(parseSyncTraceMigrationArgsEffect(argv));
 }
 
-// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function main(): Promise<void> {
-  const args = parseSyncTraceMigrationArgs(process.argv.slice(2));
-  const runtime = await getDefaultMeleeKernelRuntime();
-  if (!runtime) throw new Error("Melee kernel runtime is unavailable");
-  try {
-    const summary = await runSyncTraceHierarchyMigration({ db: runtime.db, ...args });
-    console.log(JSON.stringify(summary, null, 2));
-  } finally {
-    await runtime.close();
-  }
-}
+const main = Effect.gen(function* () {
+  const args = yield* parseSyncTraceMigrationArgsEffect(process.argv.slice(2));
+  const runtime = yield* fromPromise(() => getDefaultMeleeKernelRuntime());
+  if (!runtime) return yield* new SyncTraceMigrationError({ message: "Melee kernel runtime is unavailable" });
+  yield* runSyncTraceHierarchyMigrationEffect({ db: runtime.db, ...args }).pipe(
+    Effect.flatMap((summary) => Console.log(JSON.stringify(summary, null, 2))),
+    Effect.ensuring(fromPromise(() => runtime.close()).pipe(Effect.orDie)),
+  );
+});
 
 if (import.meta.main) {
-  main().catch((error) => {
+  runPromise(main).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });
