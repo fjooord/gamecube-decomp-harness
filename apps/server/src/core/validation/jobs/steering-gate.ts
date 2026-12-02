@@ -17,9 +17,9 @@ import {
 } from "@server/core/harness-runtime/run-state/steering.js";
 import {
   activeUnverifiedMatch,
-  clearUnverifiedMatchIfCertified,
+  clearUnverifiedMatchIfCertifiedEffect,
   recordUnverifiedMatch,
-  unverifiedBaseCertified,
+  unverifiedBaseCertifiedEffect,
   type RevAncestry,
 } from "@server/core/harness-runtime/run-state/unverified-matches.js";
 import { gitRevAncestry } from "@server/core/validation/steering/unverified-certification.js";
@@ -920,7 +920,7 @@ export function recordUnverifiedFunctions(
   return runPromise(recordUnverifiedFunctionsEffect(store, params));
 }
 
-/** core/harness-runtime (a later slice) owns the `unverified_match` rows: its functions are called here. */
+/** core/harness-runtime/run-state owns the `unverified_match` rows. Its plain sync row reads and writes run through fromSync (a SQLite error throws). */
 export const recordUnverifiedFunctionsEffect = Effect.fn("recordUnverifiedFunctions")(function* (
   store: StateStore,
   params: RecordUnverifiedFunctionsParams,
@@ -933,9 +933,9 @@ export const recordUnverifiedFunctionsEffect = Effect.fn("recordUnverifiedFuncti
   for (const fn of params.functions) {
     if (fn.final !== "unresolved") {
       if (fn.final !== "pass" || !params.certifiedUnits.has(fn.unit)) continue;
-      const result = yield* fromPromise(() => clearUnverifiedMatchIfCertified(store, {
+      const result = yield* clearUnverifiedMatchIfCertifiedEffect(store, {
         gameId: params.gameId, unit: fn.unit, symbol: fn.name, clearedBy: `backfill:${params.headRev}`, clearedRev: params.headRev, certifiedBaseRev: params.baseRev, isAncestor,
-      }));
+      });
       if (result.cleared) cleared += 1;
       else if (result.active) refused.push({ unit: fn.unit, symbol: fn.name, row_base_rev: result.rowBaseRev, reason: result.refused ?? "not cleared" });
       continue;
@@ -947,7 +947,7 @@ export const recordUnverifiedFunctionsEffect = Effect.fn("recordUnverifiedFuncti
     // This run compares from an ancestor of the active row's trusted base: it covers more, so it becomes the base.
     const rowBaseRev = active?.baseRev;
     const widenBaseFrom = rowBaseRev && rowBaseRev !== params.baseRev
-      && (yield* fromPromise(() => unverifiedBaseCertified({ rowBaseRev, certifiedBaseRev: params.baseRev, isAncestor })))
+      && (yield* unverifiedBaseCertifiedEffect({ rowBaseRev, certifiedBaseRev: params.baseRev, isAncestor }))
       ? rowBaseRev
       : null;
     yield* fromSync(() => recordUnverifiedMatch(store, {
@@ -1079,7 +1079,7 @@ export const runSteeringBackfillEffect = Effect.fn("runSteeringBackfill")(functi
       // The sources are rewritten: record the rollback events before anything that can fail.
       if (writes) {
         const attachedNow = attachViolations(initial.raw, { ...initial.decision, violations });
-        // core/harness-runtime (a later slice) writes the rollback rows.
+        // The rollback ledger (core/harness-runtime/run-state) writes its rows with plain sync calls.
         yield* fromSync(() => ledger.open(considered.filter((fn) => touchedUnits.has(fn.unit)).map((fn) => {
           const row: SteeringBackfillFunction = { unit: fn.unit, name: fn.name, initial: fn.decision, final: fn.decision, applied: false, match: fn.match };
           return {
@@ -1202,7 +1202,7 @@ export const runSteeringBackfillEffect = Effect.fn("runSteeringBackfill")(functi
     unverifiedClearRefused = recordedState.refused;
   }
   if (store && writes) {
-    // core/harness-runtime (a later slice) writes the backfill, coverage and run rows.
+    // core/harness-runtime/run-state writes the backfill, coverage and run rows with plain sync calls.
     yield* fromSync(() => {
       for (const fn of functions) {
         recordSteeringBackfill(store, {

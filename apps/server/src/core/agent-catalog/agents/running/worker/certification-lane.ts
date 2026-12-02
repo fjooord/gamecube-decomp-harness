@@ -1,6 +1,6 @@
 import { isAbsolute, normalize, relative } from "node:path";
 import { Effect } from "effect";
-import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { fromPromise, runPromise, type Rejected } from "@server/core/shared/run";
 import { attempt } from "@server/core/agent-catalog/attempt";
 import { runCommand, type CommandResult, type WorkspaceExec } from "@server/infrastructure/shell";
 import { baseIdentityProofHash, type BaseIdentityInput, type BaseIdentityProof } from "@server/core/harness-runtime/run-state/certification.js";
@@ -445,8 +445,7 @@ export const proveWorkspaceBaseIdentity = (
     ...generatedPaths.map((path) => ({ path, blob: generatedHashes.get(path)!, generated: true })),
   ].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
   const proof = { trustedBaseRev, claimBaseRev, sourcePath: source, inputs, dependenciesKnown: true };
-  // baseIdentityProofHash lives in harness-runtime/run-state (not yet ported).
-  const proofHash = yield* fromSync(() => baseIdentityProofHash(proof));
+  const proofHash = baseIdentityProofHash(proof);
   const identity: BaseIdentityProof = { ...proof, proofHash };
   return identity;
 });

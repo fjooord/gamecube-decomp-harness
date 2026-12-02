@@ -1,9 +1,9 @@
 import { forceReportRunEffect, recordReportRunDashboardArtifactsEffect, reportRunOptionsForGame } from "@server/core/validation/report";
-import { getLatestRun } from "@server/core/harness-runtime/run-state";
+import { getLatestRunEffect } from "@server/core/harness-runtime/run-state/runs";
 import { openStateEffect } from "@server/core/orchestrator-state";
 import { booleanArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { Console, Effect } from "effect";
-import { fromSync, runPromise } from "@server/core/shared/run";
+import { runPromise } from "@server/core/shared/run";
 
 export const reportRunEffect = Effect.fn("reportRun")(function* (globals: GlobalArgs, args: Map<string, string | true>) {
   const resetBaseline = booleanArg(args, "--reset-baseline");
@@ -11,8 +11,7 @@ export const reportRunEffect = Effect.fn("reportRun")(function* (globals: Global
   const published = yield* Effect.acquireUseRelease(
     openStateEffect(globals.stateDir),
     (store) => Effect.gen(function* () {
-      // core/harness-runtime (a later slice) reads the latest run.
-      const run = yield* fromSync(() => getLatestRun(store));
+      const run = yield* getLatestRunEffect(store);
       return yield* recordReportRunDashboardArtifactsEffect(store, {
         result,
         repoRoot: globals.repoRoot,

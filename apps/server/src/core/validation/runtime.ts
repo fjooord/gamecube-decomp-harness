@@ -1,6 +1,7 @@
 import { compactReportRunResult } from "@server/core/validation/report/summary";
 import { forceReportRunEffect, recordReportRunDashboardArtifactsEffect, reportRunOptionsForGame } from "@server/core/validation/report";
-import { getLatestRun, getRun, openState } from "@server/core/harness-runtime/run-state";
+import { getLatestRunEffect, getRunEffect } from "@server/core/harness-runtime/run-state/runs";
+import { openStateEffect } from "@server/core/orchestrator-state";
 import type { GameRuntimeContext, GameSummary, ResolvedGame } from "@server/core/game-registry";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import { Effect, Schema } from "effect"
@@ -27,7 +28,6 @@ function stringValue(value: unknown, fallback = ""): string {
 }
 
 export function createValidationRuntime(deps: ValidationRuntimeDeps): ValidationRuntime {
-  // core/harness-runtime (a later slice) owns the run state: its store and run reads are reached through fromSync.
   const runReportNowEffect = (body: JsonObject) => Effect.gen(function* () {
     const paths = yield* fromSync(() => deps.resolveDashboardGame(body, { useDefaultGame: true }));
     const repoRoot = paths.repoRoot;
@@ -35,10 +35,10 @@ export function createValidationRuntime(deps: ValidationRuntimeDeps): Validation
     uiLog("ui", `report-run${resetBaseline ? " --reset-baseline" : ""} started`);
     const result = yield* forceReportRunEffect(repoRoot, { ...reportRunOptionsForGame(paths.game), resetBaseline });
     const published = yield* Effect.acquireUseRelease(
-      fromSync(() => openState(paths.stateDir)),
+      openStateEffect(paths.stateDir),
       (store) => Effect.gen(function* () {
         const requestedRunId = stringValue(body.runId);
-        const run = yield* fromSync(() => requestedRunId ? getRun(store, requestedRunId) : getLatestRun(store));
+        const run = yield* (requestedRunId ? getRunEffect(store, requestedRunId) : getLatestRunEffect(store));
         return yield* recordReportRunDashboardArtifactsEffect(store, {
           result,
           repoRoot: paths.repoRoot,
