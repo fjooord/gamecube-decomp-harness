@@ -11,9 +11,9 @@ import { latestSteeringProbe, steeringCoverageFor, type SteeringCoverage } from 
 import { gitIsAncestor, type GitAncestorCheck } from "@server/core/validation/steering/steering-preflight.js";
 import {
   STEERING_CHECK_TOOLPACK_PATH,
-  steeringGatePlacement,
+  steeringGatePlacementEffect,
   steeringRepairInstruction,
-  uploadThroughExec,
+  uploadThroughExecEffect,
   workspaceSteeringRunner,
   type SteeringProbe,
 } from "@server/core/validation/steering/steering-check.js";
@@ -23,7 +23,7 @@ import {
   workspaceEditScopeRunner,
 } from "@server/core/validation/edit-scope/edit-scope.js";
 import { editScopeUnusedRepairInstruction, sandboxUnusedChecksPath } from "@server/core/agent-catalog/agents/running/worker/edit-scope-validation.js";
-import { CHECKPOINT_UNUSED_CHECKS_KEY, loadBoundUnusedChecks } from "@server/core/validation/edit-scope/unused-evidence.js";
+import { CHECKPOINT_UNUSED_CHECKS_KEY, loadBoundUnusedChecksEffect } from "@server/core/validation/edit-scope/unused-evidence.js";
 import { createHeaderReadinessResolver } from "@server/core/harness-runtime/run-state/header-readiness.js";
 import { gameOrdering, orderingActive } from "@server/core/tools/ordering.js";
 import {
@@ -41,18 +41,16 @@ import { activeUnverifiedMatch, type UnverifiedMatchRecord } from "@server/core/
 import { budgetExtensionMode, certificationGrantCount, CHECKPOINT_CERTIFICATION_KEY } from "@server/core/harness-runtime/run-state/certification.js";
 import { workspaceBaseIdentityProver } from "@server/core/agent-catalog/agents/running/worker/certification-lane.js";
 import { commitWorkerAttemptCertification, workerAttemptCertification, workerCertificationLane } from "./worker-certification.js";
-import { CERTIFIED_INPUTS_KEY, certifiedInputsFromGate, sandboxGeneratedInputs, type CertifiedInputs } from "@server/core/validation/steering/certified-inputs.js";
+import { CERTIFIED_INPUTS_KEY, certifiedInputsFromGateEffect, sandboxGeneratedInputs, type CertifiedInputs } from "@server/core/validation/steering/certified-inputs.js";
 import { completionHoldRefs, steeringCompletionHolds } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
 import { standaloneOpenReviews, steeringPreviousAttempt, type OpenEvidenceReview, type PreviousAttempt } from "@server/core/agent-catalog/agents/running/worker/previous-attempt.js";
 import { packageRoot } from "@server/core/knowledge";
 import { EXACT_SCORE } from "@server/core/validation/objdiff/constants.js";
 import {
   appendWorkerActivityEvent,
-  captureWorkerChangeBaseline,
   lintWorkerReviewDiff,
   parseWorkerCheckpointNote,
   targetPacketTarget,
-  validateWorkerChange,
   workerPrompt,
   WORKER_CANONICAL_TOOL_PATHS,
   workerPacket,
@@ -62,18 +60,21 @@ import {
   type WorkerRunnerValidation,
 } from "@server/core/agent-catalog/agents/running/worker";
 import {
+  captureWorkerChangeBaselineEffect,
   effectiveQaLint,
   extendWorkerChangeBaselineSourceSnapshot,
+  extendWorkerChangeBaselineSourceSnapshotEffect,
   failForPendingAdvisories,
-  promoteWorkerStackReference,
+  promoteWorkerStackReferenceEffect,
   qaLintRepairReasons,
   diffTouchedPaths,
-  validateWidenedChange,
+  validateWidenedChangeEffect,
+  validateWorkerChangeEffect,
   type QaScanRunner,
   type WorkerChangeValidation,
 } from "@server/core/agent-catalog/agents/running/worker/change-validation";
 import {
-  adjudicateAdvisories,
+  adjudicateAdvisoriesEffect,
   buildLlmReviewCandidate,
   effectiveMode,
   failClosedAdjudication,
@@ -109,7 +110,6 @@ import type { UnverifiedFunctionRef } from "@server/core/knowledge/graph/builder
 import { loadV2TargetCard } from "@server/core/knowledge-v2/card.js";
 import {
   captureWorkspaceGitDiff,
-  runCommand,
   sandboxWorkspaceExec,
   type WorkspaceExec,
 } from "@server/infrastructure/shell";
@@ -118,22 +118,25 @@ import { canonicalHarnessSessionId } from "@server/core/harness-state/session.js
 import { infrastructureFailureReason, providerOutageReason } from "@server/core/harness-runtime/run-state/infrastructure-failure.js";
 import {
   addEvent,
-  appendWorkerSessionId,
   bestCheckpointForWorkerState,
-  closeWorkerState,
-  enqueueWorkerOutputIntegration,
   epochTargetNotReadyClasses,
   latestOutOfScopeRejection,
   getRun,
   openState,
-  recordWorkerCheckpoint,
-  updateWorkerStateBaselineScore,
   workerCheckpointsForWorkerState,
   type ClaimedTarget,
   type StateStore,
   type WorkerCheckpointRecord,
 } from "@server/core/harness-runtime/run-state";
-import { epochTargetToClaim, normalizeWriteSetEntries } from "@server/core/harness-runtime/run-state/worker-state.js";
+import {
+  appendWorkerSessionIdEffect,
+  closeWorkerStateEffect,
+  epochTargetToClaim,
+  normalizeWriteSetEntries,
+  recordWorkerCheckpointEffect,
+  updateWorkerStateBaselineScoreEffect,
+} from "@server/core/harness-runtime/run-state/worker-state.js";
+import { enqueueWorkerOutputIntegrationEffect } from "@server/core/harness-runtime/run-state/worker-output-integration.js";
 import {
   categorizePath,
   type WideningDecision,
@@ -143,9 +146,9 @@ import {
 import {
   createRequestWriteSetWideningHandler,
   draftWideningRequestFromOutOfWriteSet,
-  executeWriteSetWidening,
+  executeWriteSetWideningEffect,
   parseWideningRequest,
-  recordWriteSetWideningValidation,
+  recordWriteSetWideningValidationEffect,
 } from "@server/core/harness-runtime/run-state/write-set-widening.js";
 export { shouldApplyWideningDecision } from "@server/core/harness-runtime/run-state/write-set-widening.js";
 import type { WorkerOutputIntegrationApplyResult } from "@server/core/harness-runtime/phases/running/integration/worker-output-queue.js";
@@ -181,10 +184,10 @@ import {
   sandboxBashOperations,
 } from "@server/infrastructure/agent-runtime/sandbox-agent-tools.js";
 import { invariant } from "@server/core/shared/invariant";
-import { fromPromise, fromSync, reason, runPromise, runSync, tryCatch } from "@server/core/shared/run";
+import { fromPromise, fromSync, reason, runPromise, runSync, tryCatch, type Rejected } from "@server/core/shared/run";
 import { getRunEffect } from "@server/core/harness-runtime/run-state/runs.js";
 import { openStateEffect } from "@server/core/orchestrator-state";
-import { Console, Data, Effect, Exit, Schema } from "effect"
+import { Console, Data, Duration, Effect, Exit, Scheduler, Schema } from "effect"
 
 /** A worker cycle could not start or finish: a bad task file, a missing run, claim, sandbox or workspace, or an unresolvable base. */
 export class WorkerCycleError extends Data.TaggedError("WorkerCycleError")<{ readonly message: string }> {}
@@ -505,24 +508,33 @@ function safeRepoRelativePath(repoRoot: string, path: string): string | null {
   return relativePath && !relativePath.startsWith("..") && !isAbsolute(relativePath) ? resolved : null;
 }
 
-// headerDeclaresEvidenceSymbol: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there), and it never rejects on its own.
-export async function headerDeclaresEvidenceSymbol(
+/** The widening handler's Promise callback; it never rejects. */
+export function headerDeclaresEvidenceSymbol(
   repoRoot: string,
   request: WideningRequest,
   sandboxHandle: SandboxHandle,
 ): Promise<boolean | undefined> {
+  return runPromise(headerDeclaresEvidenceSymbolEffect(repoRoot, request, sandboxHandle));
+}
+
+/** Rung 3 with one path: whether the header names the evidence symbol. An unreadable header reads as false. */
+const headerDeclaresEvidenceSymbolEffect = Effect.fnUntraced(function* (
+  repoRoot: string,
+  request: WideningRequest,
+  sandboxHandle: SandboxHandle,
+) {
   if (request.rung !== 3 || request.paths.length !== 1) return undefined;
   const headerPath = safeRepoRelativePath(repoRoot, request.paths[0] ?? "");
   if (!headerPath) return false;
-  try {
-    const contents = await sandboxHandle.readFile(headerPath);
-    const symbol = request.evidence.mismatched_declaration.symbol;
-    const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return new RegExp(`\\b${escaped}\\b`).test(contents);
-  } catch {
-    return false;
-  }
-}
+  return yield* tryCatch(
+    fromPromise(() => sandboxHandle.readFile(headerPath)).pipe(Effect.flatMap((contents) => fromSync(() => {
+      const symbol = request.evidence.mismatched_declaration.symbol;
+      const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`\\b${escaped}\\b`).test(contents);
+    }))),
+    () => Effect.succeed(false),
+  );
+});
 
 // All repair feedback for one attempt: the shared return-gate reasons, any
 // out-of-write-set edit warning, plus the L1 QA lint findings, formatted
@@ -905,36 +917,44 @@ export function workerFacingRepairRequest(repairRequest: Record<string, unknown>
   return sanitizeWorkerRepairValue(repairRequest) as Record<string, unknown>;
 }
 
-// buildRepairRequestInlineArtifacts: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there), and it never rejects on its own.
-export async function buildRepairRequestInlineArtifacts(params: {
+interface RepairRequestArtifactPaths {
   agentOutputPath: string;
   returnGatePath: string;
   postAttemptDiffPath: string;
-}): Promise<Record<string, unknown>> {
-  const artifacts: Record<string, unknown> = {};
-
-  try {
-    artifacts.previous_return_gate = JSON.parse(await readFile(params.returnGatePath, "utf8"));
-  } catch {}
-
-  try {
-    const diff = await readFile(params.postAttemptDiffPath, "utf8");
-    artifacts.previous_post_attempt_diff =
-      diff.length > REPAIR_REQUEST_DIFF_INLINE_LIMIT
-        ? `${diff.slice(0, REPAIR_REQUEST_DIFF_INLINE_LIMIT)}\n[truncated: showing first ${REPAIR_REQUEST_DIFF_INLINE_LIMIT} of ${diff.length} characters]`
-        : diff;
-  } catch {}
-
-  try {
-    const output = await readFile(params.agentOutputPath, "utf8");
-    artifacts.previous_agent_output_tail =
-      output.length > REPAIR_REQUEST_OUTPUT_TAIL_LIMIT
-        ? `[truncated: showing last ${REPAIR_REQUEST_OUTPUT_TAIL_LIMIT} of ${output.length} characters]\n${output.slice(-REPAIR_REQUEST_OUTPUT_TAIL_LIMIT)}`
-        : output;
-  } catch {}
-
-  return artifacts;
 }
+
+/** Never rejects: an unreadable artifact is left out. */
+export function buildRepairRequestInlineArtifacts(params: RepairRequestArtifactPaths): Promise<Record<string, unknown>> {
+  return runPromise(buildRepairRequestInlineArtifactsEffect(params));
+}
+
+/** Read one artifact and add it under its key; a read or parse failure leaves the key out. */
+const inlineArtifact = (
+  artifacts: Record<string, unknown>,
+  key: string,
+  path: string,
+  shape: (text: string) => unknown,
+): Effect.Effect<void> =>
+  tryCatch(
+    fromPromise(() => readFile(path, "utf8")).pipe(Effect.flatMap((text) => fromSync(() => {
+      artifacts[key] = shape(text);
+    }))),
+    () => Effect.void,
+  );
+
+const buildRepairRequestInlineArtifactsEffect = Effect.fnUntraced(function* (params: RepairRequestArtifactPaths) {
+  const artifacts: Record<string, unknown> = {};
+  yield* inlineArtifact(artifacts, "previous_return_gate", params.returnGatePath, (text): unknown => JSON.parse(text));
+  yield* inlineArtifact(artifacts, "previous_post_attempt_diff", params.postAttemptDiffPath, (diff) =>
+    diff.length > REPAIR_REQUEST_DIFF_INLINE_LIMIT
+      ? `${diff.slice(0, REPAIR_REQUEST_DIFF_INLINE_LIMIT)}\n[truncated: showing first ${REPAIR_REQUEST_DIFF_INLINE_LIMIT} of ${diff.length} characters]`
+      : diff);
+  yield* inlineArtifact(artifacts, "previous_agent_output_tail", params.agentOutputPath, (output) =>
+    output.length > REPAIR_REQUEST_OUTPUT_TAIL_LIMIT
+      ? `[truncated: showing last ${REPAIR_REQUEST_OUTPUT_TAIL_LIMIT} of ${output.length} characters]\n${output.slice(-REPAIR_REQUEST_OUTPUT_TAIL_LIMIT)}`
+      : output);
+  return artifacts;
+});
 
 // WorkerContinuationDecision stays a TypeScript type: it uses `typeof WORKER_ATTEMPT_BUDGET_POLICY.mode`, which has no exact Schema.
 export interface WorkerContinuationDecision {
@@ -1164,29 +1184,31 @@ function renderPostReturnCheckCommand(
   return template.replace(/\{([a-z_]+)\}/g, (match, key: string) => replacements[key] ?? match);
 }
 
-// captureWriteSetDiff: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there).
-async function captureWriteSetDiff(workspaceExec: WorkspaceExec, writeSet: string[], outputPath: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const result = await captureWorkspaceGitDiff(workspaceExec, writeSet, outputPath);
-  if (result.stderr) await writeFile(`${outputPath}.stderr.txt`, result.stderr);
-  return result;
+/** The widening handler's onProcessed callback is a Promise callback, so it calls this facade. */
+function captureWriteSetDiff(workspaceExec: WorkspaceExec, writeSet: string[], outputPath: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  return runPromise(captureWriteSetDiffEffect(workspaceExec, writeSet, outputPath));
 }
+
+const captureWriteSetDiffEffect = Effect.fnUntraced(function* (workspaceExec: WorkspaceExec, writeSet: string[], outputPath: string) {
+  const result = yield* fromPromise(() => captureWorkspaceGitDiff(workspaceExec, writeSet, outputPath));
+  if (result.stderr) yield* fromPromise(() => writeFile(`${outputPath}.stderr.txt`, result.stderr));
+  return result;
+});
 
 // Full-worktree changed-path list (tracked files, matching the `git diff`
 // patch-capture view). Compared against the write set, this is what exposes
 // edits that patch capture would silently drop.
-// captureWorktreeChangedPaths: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there).
-async function captureWorktreeChangedPaths(workspaceExec: WorkspaceExec, outputPath: string): Promise<string[]> {
-  const result = await workspaceExec.exec(["git", "diff", "--name-only"]);
-  await writeFile(outputPath, result.stdout);
-  if (result.stderr) await writeFile(`${outputPath}.stderr.txt`, result.stderr);
+const captureWorktreeChangedPathsEffect = Effect.fnUntraced(function* (workspaceExec: WorkspaceExec, outputPath: string) {
+  const result = yield* fromPromise(() => workspaceExec.exec(["git", "diff", "--name-only"]));
+  yield* fromPromise(() => writeFile(outputPath, result.stdout));
+  if (result.stderr) yield* fromPromise(() => writeFile(`${outputPath}.stderr.txt`, result.stderr));
   return result.stdout
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
-}
+});
 
-// runPostReturnCheck: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there).
-async function runPostReturnCheck(params: {
+const runPostReturnCheckEffect = Effect.fnUntraced(function* (params: {
   commandTemplate: string;
   dryRun: boolean;
 	  repoRoot: string;
@@ -1199,7 +1221,7 @@ async function runPostReturnCheck(params: {
   attemptIndex: number;
   shouldRun: boolean;
   workspaceExec: WorkspaceExec;
-}): Promise<PostReturnCheckValidation> {
+}): Effect.fn.Return<PostReturnCheckValidation, Rejected> {
   if (!params.commandTemplate) {
     return { status: "skipped", reasons: ["no --post-return-check-command configured"] };
   }
@@ -1212,15 +1234,15 @@ async function runPostReturnCheck(params: {
 
   const command = renderPostReturnCheckCommand(params.commandTemplate, params);
   const validationDir = resolve(params.outputDir, "runner_validation");
-  await mkdir(validationDir, { recursive: true });
+  yield* fromPromise(() => mkdir(validationDir, { recursive: true }));
   const stdoutPath = resolve(validationDir, `attempt-${params.attemptIndex}.post_return.stdout.txt`);
   const stderrPath = resolve(validationDir, `attempt-${params.attemptIndex}.post_return.stderr.txt`);
   const summaryPath = resolve(validationDir, `attempt-${params.attemptIndex}.post_return.summary.json`);
-  const result = await params.workspaceExec.exec(
+  const result = yield* fromPromise(() => params.workspaceExec.exec(
     ["/bin/sh", "-lc", command],
-  );
-  await writeFile(stdoutPath, result.stdout);
-  await writeFile(stderrPath, result.stderr);
+  ));
+  yield* fromPromise(() => writeFile(stdoutPath, result.stdout));
+  yield* fromPromise(() => writeFile(stderrPath, result.stderr));
   const validation: WorkerRunnerValidation = {
     status: result.exitCode === 0 ? "passed" : "failed",
     reasons: result.exitCode === 0 ? [] : [`post-return check command exited ${result.exitCode}`],
@@ -1230,9 +1252,9 @@ async function runPostReturnCheck(params: {
     stdoutPath,
     stderrPath,
   };
-  await writeFile(summaryPath, JSON.stringify(validation, null, 2));
+  yield* fromPromise(() => writeFile(summaryPath, JSON.stringify(validation, null, 2)));
   return validation as PostReturnCheckValidation;
-}
+});
 
 function compactPostReturnCheck(validation: PostReturnCheckValidation): NonNullable<WorkerRunnerValidation["postReturnCheck"]> {
   return definedFields({
@@ -1375,61 +1397,6 @@ export const probeExistingWorkerCanonicalToolPathsEffect = (
   );
 });
 
-// integrateWorkerDiff: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there).
-async function integrateWorkerDiff(params: {
-  integrationRepoRoot: string;
-  outputDir: string;
-  patchPath: string;
-  shouldApply: boolean;
-}): Promise<{
-  attempted: boolean;
-  applied: boolean;
-  patchPath: string | null;
-  reasons: string[];
-  checkStdoutPath?: string;
-  checkStderrPath?: string;
-  applyStdoutPath?: string;
-  applyStderrPath?: string;
-}> {
-  if (!params.shouldApply) return { attempted: false, applied: false, patchPath: null, reasons: [] };
-  const patchText = existsSync(params.patchPath) ? await readFile(params.patchPath, "utf8") : "";
-  if (!patchText.trim()) {
-    return { attempted: true, applied: true, patchPath: params.patchPath, reasons: ["worker diff was empty"] };
-  }
-
-  const checkStdoutPath = resolve(params.outputDir, "integration_git_apply_check.stdout.txt");
-  const checkStderrPath = resolve(params.outputDir, "integration_git_apply_check.stderr.txt");
-  const check = await runCommand(params.integrationRepoRoot, ["git", "apply", "--check", params.patchPath]);
-  await writeFile(checkStdoutPath, check.stdout);
-  await writeFile(checkStderrPath, check.stderr);
-  if (check.exitCode !== 0) {
-    return {
-      attempted: true,
-      applied: false,
-      patchPath: params.patchPath,
-      reasons: [`git apply --check exited ${check.exitCode}: ${outputTail(check.stderr || check.stdout, 1000)}`],
-      checkStdoutPath,
-      checkStderrPath,
-    };
-  }
-
-  const applyStdoutPath = resolve(params.outputDir, "integration_git_apply.stdout.txt");
-  const applyStderrPath = resolve(params.outputDir, "integration_git_apply.stderr.txt");
-  const apply = await runCommand(params.integrationRepoRoot, ["git", "apply", params.patchPath]);
-  await writeFile(applyStdoutPath, apply.stdout);
-  await writeFile(applyStderrPath, apply.stderr);
-  return {
-    attempted: true,
-    applied: apply.exitCode === 0,
-    patchPath: params.patchPath,
-    reasons: apply.exitCode === 0 ? [] : [`git apply exited ${apply.exitCode}: ${outputTail(apply.stderr || apply.stdout, 1000)}`],
-    checkStdoutPath,
-    checkStderrPath,
-    applyStdoutPath,
-    applyStderrPath,
-  };
-}
-
 function mergeRunnerValidation(changeValidation: WorkerChangeValidation, postReturnCheck: PostReturnCheckValidation): WorkerChangeValidation {
   const postReturnCheckSummary = compactPostReturnCheck(postReturnCheck);
   if (changeValidation.status !== "passed") {
@@ -1524,17 +1491,12 @@ interface DeferredAdvisoryOutcome {
   patchText: string | null;
 }
 
-// readAdvisoryPatch: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there), and it never rejects on its own.
 /** Enforce only: the attempt's QA patch when its scan flagged advisories, or null when unreadable. */
-async function readAdvisoryPatch(validation: WorkerChangeValidation): Promise<string | null> {
+const readAdvisoryPatchEffect = (validation: WorkerChangeValidation): Effect.Effect<string | null> => {
   const scanPath = validation.qaLint?.scanPath;
-  if (!scanPath || !validation.qaLint?.findings.some(isAdvisoryFinding)) return null;
-  try {
-    return await readFile(scanPath, "utf8");
-  } catch {
-    return null;
-  }
-}
+  if (!scanPath || !validation.qaLint?.findings.some(isAdvisoryFinding)) return Effect.succeed(null);
+  return tryCatch(fromPromise(() => readFile(scanPath, "utf8")), () => Effect.succeed(null));
+};
 
 function abortedBy(signal: AbortSignal): Promise<null> {
   return new Promise((resolve) => {
@@ -1543,7 +1505,6 @@ function abortedBy(signal: AbortSignal): Promise<null> {
   });
 }
 
-// adjudicateDeferredAdvisories: Stays a Promise: its caller executeClaimedWorker stays a Promise function (see there), and it never rejects on its own.
 /**
  * Enforce inline (plan §6.6): adjudicates an attempt's deferred advisory-only
  * QA findings within the claim deadline budget, before the post-return
@@ -1553,7 +1514,7 @@ function abortedBy(signal: AbortSignal): Promise<null> {
  * accepted. Never throws, and no node error leaves this function except as
  * data on the adjudication record.
  */
-async function adjudicateDeferredAdvisories(params: {
+const adjudicateDeferredAdvisoriesEffect = Effect.fnUntraced(function* (params: {
   validation: WorkerChangeValidation;
   candidateInput: Omit<WorkerAdvisoryCandidateInput, "mode" | "validation" | "patchText" | "inlineResult">;
   mode: WorkerAdvisoryMode;
@@ -1561,14 +1522,14 @@ async function adjudicateDeferredAdvisories(params: {
   claimDeadlineMs: number | null;
   nodeKernel: () => Promise<WorkerNodeKernel | null>;
   requestIdPrefix: string;
-}): Promise<DeferredAdvisoryOutcome> {
+}): Effect.fn.Return<DeferredAdvisoryOutcome, Rejected> {
   const { validation, mode } = params;
   // Another gate (the widened checks) already failed the attempt: nothing to adjudicate.
   if (validation.status !== "passed" || !mode.config) {
     return { validation: failForPendingAdvisories(validation), adjudication: null, patchText: null };
   }
   const config = mode.config;
-  const patchText = await readAdvisoryPatch(validation);
+  const patchText = yield* readAdvisoryPatchEffect(validation);
   const candidate = workerLlmReviewCandidate({
     ...params.candidateInput,
     mode,
@@ -1586,30 +1547,31 @@ async function adjudicateDeferredAdvisories(params: {
       () => controller.abort(new DOMException("inline advisory adjudication budget exhausted", "TimeoutError")),
       budget.ms,
     );
-    try {
-      const kernel = await Promise.race([params.nodeKernel().catch(() => null), abortedBy(controller.signal)]);
-      adjudication = await adjudicateAdvisories({
-        kernel,
-        candidate,
-        noteText: params.noteText,
-        patchText,
-        signal: controller.signal,
-        requestIdPrefix: params.requestIdPrefix,
-        config,
-        budgetMs: budget.ms,
-      });
-    } catch (error) {
-      adjudication = failClosedAdjudication({
+    // try/catch/finally: any failure fails closed, and the budget timer is always cleared.
+    adjudication = yield* tryCatch(
+      Effect.gen(function* () {
+        // nodeKernel is an injectable Promise dependency raced against the budget signal.
+        const kernel = yield* fromPromise(() => Promise.race([params.nodeKernel().catch(() => null), abortedBy(controller.signal)]));
+        return yield* adjudicateAdvisoriesEffect({
+          kernel,
+          candidate,
+          noteText: params.noteText,
+          patchText,
+          signal: controller.signal,
+          requestIdPrefix: params.requestIdPrefix,
+          config,
+          budgetMs: budget.ms,
+        });
+      }),
+      (error) => Effect.succeed(failClosedAdjudication({
         candidate,
         reason: "exception",
         // A fixed code only: exception messages can carry prompts or credentials (§4.7).
         error: failureCode(error),
         config,
         budgetMs: budget.ms,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+      })),
+    ).pipe(Effect.ensuring(Effect.sync(() => clearTimeout(timer))));
   }
 
   const accepted = new Set(adjudication.accepted_fingerprints);
@@ -1634,7 +1596,7 @@ async function adjudicateDeferredAdvisories(params: {
     adjudication,
     patchText,
   };
-}
+});
 
 /**
  * Enforce-mode acceptance evidence (plan §6.10), written after
@@ -1921,23 +1883,19 @@ export const runWorkerCycleFromTaskEffect = (
         })
       : null;
     const sandboxHandle: SandboxHandle = sleepController ?? rawSandboxHandle;
-    let finalizeSleepPromise: Promise<SandboxSleepStats> | null = null;
-    const finalizeSandboxSleep = (): Promise<SandboxSleepStats> => {
-      // A memoized Promise callback: executeClaimedWorker (a Promise function) and this cleanup both await it.
-      finalizeSleepPromise ??= (async () => {
-        await sleepController?.close();
-        const stats = sleepController?.stats() ?? disabledSandboxSleepStats();
-        await mkdir(task.artifact_dir, { recursive: true });
-        await writeFile(resolve(task.artifact_dir, "sandbox_sleep_stats.json"), `${JSON.stringify(stats, null, 2)}\n`);
-        console.error(
-          `[sandbox-sleep] worker ${task.worker_id}: enabled=${task.sandbox_sleep} `
-          + `stops=${stats.stopCount} starts=${stats.startCount} stopped_ms=${stats.stoppedMs} `
-          + `stop_failures=${stats.stopFailures} start_failures=${stats.startFailures}`,
-        );
-        return stats;
-      })();
-      return finalizeSleepPromise;
-    };
+    // Memoized: the worker loop and the cleanup below both run it, and only the first run closes and writes.
+    const finalizeSandboxSleep = yield* Effect.cached(Effect.gen(function* () {
+      if (sleepController) yield* fromPromise(() => sleepController.close());
+      const stats = sleepController?.stats() ?? disabledSandboxSleepStats();
+      yield* fromPromise(() => mkdir(task.artifact_dir, { recursive: true }));
+      yield* fromPromise(() => writeFile(resolve(task.artifact_dir, "sandbox_sleep_stats.json"), `${JSON.stringify(stats, null, 2)}\n`));
+      yield* Console.error(
+        `[sandbox-sleep] worker ${task.worker_id}: enabled=${task.sandbox_sleep} `
+        + `stops=${stats.stopCount} starts=${stats.startCount} stopped_ms=${stats.stoppedMs} `
+        + `stop_failures=${stats.stopFailures} start_failures=${stats.startFailures}`,
+      );
+      return stats;
+    }));
     const attempt = Effect.gen(function* () {
       const workspaceCheck = yield* fromPromise(() => sandboxHandle.exec(["test", "-d", "."], {
         cwd: task.workspace_root,
@@ -1954,7 +1912,10 @@ export const runWorkerCycleFromTaskEffect = (
         Console.error(`[sandbox] worker ${task.worker_id}: compiler source link not restored: ${error instanceof Error ? error.message : String(error)}`));
       const workerRepoRoot = task.workspace_root;
       const workspaceExec = sandboxWorkspaceExec(sandboxHandle, workerRepoRoot);
-      return yield* fromPromise(() => executeClaimedWorker({
+      // The loop was an async function: it gave the event loop a turn only at an await. It runs the same way here,
+      // without the scheduler's yield every 2048 operations (each one an event-loop turn), which made a fixture
+      // cycle about 2x slower. Every sandbox, agent and file step is still an async boundary.
+      return yield* executeClaimedWorkerEffect({
         store,
         globals,
         run,
@@ -1981,12 +1942,12 @@ export const runWorkerCycleFromTaskEffect = (
         ...(deps.qaScanRunner ? { qaScanRunner: deps.qaScanRunner } : {}),
         ...(deps.nodeKernel ? { nodeKernel: deps.nodeKernel } : {}),
         unverifiedReportLocator: task.unverified_report_locator,
-      }));
+      }).pipe(Effect.provideService(Scheduler.PreventSchedulerYield, true));
     });
     // try/catch/finally: the sandbox sleep always finalizes; its failure replaces a
     // successful result, and after a worker error it is only logged.
     const outcome = yield* Effect.exit(attempt);
-    const finalized = yield* Effect.exit(fromPromise(() => finalizeSandboxSleep()));
+    const finalized = yield* Effect.exit(finalizeSandboxSleep);
     if (Exit.isFailure(finalized)) {
       if (Exit.isSuccess(outcome)) return yield* Effect.failCause(finalized.cause);
       const error = reason(finalized.cause);
@@ -1999,8 +1960,7 @@ export const runWorkerCycleFromTaskEffect = (
   }), (store) => Effect.sync(() => store.db.close()));
 });
 
-// Not ported: executeClaimedWorker stays a Promise function. Its ~1,700-line attempt loop awaits the agent, the sandbox and the gates; runWorkerCycleFromTaskEffect reaches it through fromPromise.
-async function executeClaimedWorker(params: {
+interface ExecuteClaimedWorkerParams {
   store: StateStore;
   globals: GlobalArgs;
   run: NonNullable<ReturnType<typeof getRun>>;
@@ -2021,14 +1981,23 @@ async function executeClaimedWorker(params: {
   token: ClaimToken;
   sandboxSleepEnabled: boolean;
   sandboxSleepDebounceMs: number;
-  finalizeSandboxSleep: () => Promise<SandboxSleepStats>;
+  /** Closes the sandbox sleep wrapper and writes its stats, once: later runs return the first result. */
+  finalizeSandboxSleep: Effect.Effect<SandboxSleepStats, Rejected>;
   advisoryAdjudication: AdvisoryAdjudicationMode;
   advisoryConfig?: AdvisoryAdjudicationConfig;
   qaScanRunner?: QaScanRunner;
   nodeKernel?: () => Promise<WorkerNodeKernel | null>;
   /** The unverified-match report path provisioning delivered (task file); the packet names exactly this. */
   unverifiedReportLocator?: string | null;
-}): Promise<WorkerCycleResult> {
+}
+
+/**
+ * The worker attempt loop for one claimed target: baseline, agent attempts with
+ * repair, context and transient retries, runner validation, checkpoints, and
+ * the worker state close. The steps keep main's order; every store write is the
+ * same call with the same transaction.
+ */
+const executeClaimedWorkerEffect = Effect.fnUntraced(function* (params: ExecuteClaimedWorkerParams) {
     const { store, globals, run, runId, sessionId, claimed, workerRepoRoot, workspaceExec,
       sandboxHandle, runAgent, outputDir, baseRev, ttlSeconds, thinkingLevel, postReturnCheckCommand,
       graphDbPath, writeSetFlags, token, sandboxSleepEnabled, sandboxSleepDebounceMs,
@@ -2062,19 +2031,19 @@ async function executeClaimedWorker(params: {
     });
     const initialBoardPath = resolve(globals.stateDir, "runs", runId, "snapshots", "initial_board.json");
     const reportDir = resolve(outputDir, "state");
-    await mkdir(reportDir, { recursive: true });
+    yield* fromPromise(() => mkdir(reportDir, { recursive: true }));
     const validationDir = resolve(outputDir, "runner_validation");
-    await mkdir(validationDir, { recursive: true });
+    yield* fromPromise(() => mkdir(validationDir, { recursive: true }));
     const runnerCwd = resolve(outputDir, "host-cwd");
-    await mkdir(runnerCwd, { recursive: true });
+    yield* fromPromise(() => mkdir(runnerCwd, { recursive: true }));
     const workerAgentEnv = workerAgentToolEnvironment({ workerRepoRoot });
-    const mwccDebugProvisioned = await probeMwccDebugCompilerProvisioned(sandboxHandle, workerRepoRoot);
-    await probeExistingWorkerCanonicalToolPaths(sandboxHandle, workerRepoRoot);
+    const mwccDebugProvisioned = yield* probeMwccDebugCompilerProvisionedEffect(sandboxHandle, workerRepoRoot);
+    yield* probeExistingWorkerCanonicalToolPathsEffect(sandboxHandle, workerRepoRoot);
     const summaryPath = resolve(reportDir, "worker_state.json");
     const factsPath = resolve(reportDir, "facts.json");
     let preAttemptDiffPath = resolve(validationDir, "pre_worker_write_set.diff");
-    let preAttemptDiff = await captureWriteSetDiff(workspaceExec, currentWriteSet, preAttemptDiffPath);
-    const preAttemptChangedPaths = await captureWorktreeChangedPaths(workspaceExec, resolve(validationDir, "pre_worker_changed_paths.txt"));
+    let preAttemptDiff = yield* captureWriteSetDiffEffect(workspaceExec, currentWriteSet, preAttemptDiffPath);
+    const preAttemptChangedPaths = yield* captureWorktreeChangedPathsEffect(workspaceExec, resolve(validationDir, "pre_worker_changed_paths.txt"));
     const microGateFlags: WorkerMicroGateFlags = {
       sectionParity: globals.game?.validation?.workerSectionParityGate ?? true,
       undefinedSymbols: globals.game?.validation?.workerUndefinedSymbolGate ?? true,
@@ -2107,7 +2076,7 @@ async function executeClaimedWorker(params: {
           }),
         }
       : undefined;
-    const workerChangeBaseline: WorkerChangeBaseline = await captureWorkerChangeBaseline({
+    const workerChangeBaseline: WorkerChangeBaseline = yield* captureWorkerChangeBaselineEffect({
       repoRoot: workerRepoRoot,
       outputDir: validationDir,
       target,
@@ -2124,7 +2093,7 @@ async function executeClaimedWorker(params: {
     const measuredBaselineScore = finiteNumber(workerChangeBaseline.snapshot?.targetScore);
     const boardBaselineScore = finiteNumber(target.fuzzy_match_percent);
     if (measuredBaselineScore !== null) {
-      updateWorkerStateBaselineScore(store, claimed.workerStateId, measuredBaselineScore, token);
+      yield* updateWorkerStateBaselineScoreEffect(store, claimed.workerStateId, measuredBaselineScore, token);
       target.fuzzy_match_percent = measuredBaselineScore;
     }
     // Steering gate on: hash the target source at the claim base (the sandbox
@@ -2140,11 +2109,10 @@ async function executeClaimedWorker(params: {
     if (steeringActive) {
       const claimSourcePath = safeRepoRelativePath(workerRepoRoot, String(target.source_path ?? ""));
       if (claimSourcePath) {
-        try {
-          claimSourceSha = steeringSourceSha(await sandboxHandle.readFile(claimSourcePath));
-        } catch {
-          claimSourceSha = null;
-        }
+        claimSourceSha = yield* tryCatch(
+          fromPromise(() => sandboxHandle.readFile(claimSourcePath)).pipe(Effect.flatMap((text) => fromSync(() => steeringSourceSha(text)))),
+          () => Effect.succeed(null),
+        );
       }
       claimSteeringProbe = latestSteeringProbe(store, {
         gameId: stackGameId,
@@ -2153,21 +2121,20 @@ async function executeClaimedWorker(params: {
         functionSourceSha: claimSourceSha,
       });
       if (steeringGateEnforced(steeringGate) && stackGameId) {
-        try {
-          claimUnverifiedMatch = activeUnverifiedMatch(store, {
+        claimUnverifiedMatch = yield* tryCatch(
+          fromSync(() => activeUnverifiedMatch(store, {
             gameId: stackGameId,
             unit: String(target.unit ?? ""),
             symbol: String(target.symbol ?? ""),
-          });
-        } catch (error) {
+          })),
           // Unreadable state fails closed: treated as unverified with no trusted base, so no attempt can retire it.
-          claimUnverifiedMatch = {
+          (error) => Effect.succeed<UnverifiedMatchRecord>({
             gameId: stackGameId, unit: String(target.unit ?? ""), symbol: String(target.symbol ?? ""), analyzedRev: "", baseRev: null,
             sourcePath: null, functionSourceSha: null, match: { base: null, candidate: null, real_only: null },
             reasons: [`unverified_match state unreadable: ${error instanceof Error ? error.message : String(error)}`],
             report: {}, recordedAt: "", clearedAt: null, clearedBy: null, clearedRev: null,
-          };
-        }
+          }),
+        );
       }
       // A backfill rollback rewrote the source, so this lookup ignores the hash;
       // it is shown only while the function is not done.
@@ -2198,7 +2165,7 @@ async function executeClaimedWorker(params: {
     if (claimOpenReviews.length > 0) packet.open_reviews = claimOpenReviews;
     Object.assign(packet, workerPacketReadinessFields(store, claimed.epochTargetId, editScopePolicy?.mode));
     const baselineSummaryPath = resolve(validationDir, "pre_worker_baseline.summary.json");
-    await writeFile(baselineSummaryPath, JSON.stringify(workerChangeBaseline, null, 2));
+    yield* fromPromise(() => writeFile(baselineSummaryPath, JSON.stringify(workerChangeBaseline, null, 2)));
     const targetUnit = String(target.unit ?? "");
     const targetSymbol = String(target.symbol ?? "");
     appendWorkerActivityEvent(outputDir, definedFields({
@@ -2242,7 +2209,7 @@ async function executeClaimedWorker(params: {
         stderr_tail: buildStderrTail,
         artifact_path: workerChangeBaseline.objectBuild?.stderrPath ?? baselineSummaryPath,
       });
-      const sandboxSleepStats = await finalizeSandboxSleep();
+      const sandboxSleepStats = yield* finalizeSandboxSleep;
       const sandboxSleepSummary = {
         enabled: sandboxSleepEnabled,
         debounceMs: sandboxSleepDebounceMs,
@@ -2303,8 +2270,8 @@ async function executeClaimedWorker(params: {
         continuation_attempts: continuationAttempts,
         created_at: new Date().toISOString(),
       };
-      await writeFile(summaryPath, JSON.stringify(workerStateSummary, null, 2));
-      await writeFile(
+      yield* fromPromise(() => writeFile(summaryPath, JSON.stringify(workerStateSummary, null, 2)));
+      yield* fromPromise(() => writeFile(
         resolve(reportDir, "blocker.json"),
         JSON.stringify(
           {
@@ -2318,8 +2285,8 @@ async function executeClaimedWorker(params: {
           null,
           2,
         ),
-      );
-      closeWorkerState(store, {
+      ));
+      yield* closeWorkerStateEffect(store, {
         authority: token,
         workerStateId: claimed.workerStateId,
         lifecycleStatus: "error",
@@ -2327,7 +2294,7 @@ async function executeClaimedWorker(params: {
         summary: workerStateSummary,
         infrastructureFailure: { reason: summaryText },
       });
-      const wakeEvent = addEvent(store, runId, "worker_error", "worker", {
+      const wakeEvent = yield* fromSync(() => addEvent(store, runId, "worker_error", "worker", {
         worker_state_id: claimed.workerStateId,
         target_claim_id: claimed.claimId,
         epoch_target_id: claimed.epochTargetId,
@@ -2336,7 +2303,7 @@ async function executeClaimedWorker(params: {
         selected_checkpoint_id: null,
         exact: false,
         summary_path: summaryPath,
-      });
+      }));
       return {
         runId,
         claimId: claimed.claimId,
@@ -2377,7 +2344,7 @@ async function executeClaimedWorker(params: {
       const remaining = workerChangeBaseline.stackRemaining;
       const summaryText = `Target ${targetSymbol} differs from the target only in the stack frame (${remaining.frameCompiled ?? "?"} vs ${remaining.frameTarget ?? "?"}); done for this game's stop_at_frame policy.`;
       if (stackGameId) {
-        recordStackOnlyFunction(store, {
+        yield* fromSync(() => recordStackOnlyFunction(store, {
           gameId: stackGameId,
           unit: targetUnit,
           symbol: targetSymbol,
@@ -2388,7 +2355,7 @@ async function executeClaimedWorker(params: {
           source: "claim",
           runId,
           evidence: { worker_state_id: claimed.workerStateId, baseline_summary_path: baselineSummaryPath, measured_score: measuredBaselineScore },
-        });
+        }));
       }
       appendWorkerActivityEvent(outputDir, {
         claim_id: claimed.claimId,
@@ -2399,7 +2366,7 @@ async function executeClaimedWorker(params: {
         summary: clampSummary(summaryText),
         artifact_path: baselineSummaryPath,
       });
-      const sandboxSleepStats = await finalizeSandboxSleep();
+      const sandboxSleepStats = yield* finalizeSandboxSleep;
       const workerStateSummary = {
         run_id: runId,
         epoch_id: claimed.epochId,
@@ -2427,14 +2394,14 @@ async function executeClaimedWorker(params: {
         sandbox_sleep: { enabled: sandboxSleepEnabled, debounce_ms: sandboxSleepDebounceMs, ...sandboxSleepStats },
         created_at: new Date().toISOString(),
       };
-      await writeFile(summaryPath, JSON.stringify(workerStateSummary, null, 2));
-      closeWorkerState(store, {
+      yield* fromPromise(() => writeFile(summaryPath, JSON.stringify(workerStateSummary, null, 2)));
+      yield* closeWorkerStateEffect(store, {
         authority: token,
         workerStateId: claimed.workerStateId,
         lifecycleStatus: "finished",
         summary: workerStateSummary,
       });
-      const wakeEvent = addEvent(store, runId, "worker_finished", "worker", {
+      const wakeEvent = yield* fromSync(() => addEvent(store, runId, "worker_finished", "worker", {
         worker_state_id: claimed.workerStateId,
         target_claim_id: claimed.claimId,
         epoch_target_id: claimed.epochTargetId,
@@ -2444,7 +2411,7 @@ async function executeClaimedWorker(params: {
         exact: false,
         stack_only: true,
         summary_path: summaryPath,
-      });
+      }));
       return {
         runId,
         claimId: claimed.claimId,
@@ -2514,21 +2481,17 @@ async function executeClaimedWorker(params: {
             ? `worker cycle ${attemptIndex} retry ${cycleRetryIndex}/${WORKER_PI_SESSION_RETRY_POLICY.maxTransientRetries} started with ${contextBudget} context`
             : `worker cycle ${attemptIndex} started with ${contextBudget} context`,
       });
-      let result: PiRunResult;
-      try {
-        const runWorkerAgent = runAgent ?? (await import("@server/infrastructure/agent-runtime/kernel-pi-runner")).runMeleeKernelPiAgent;
-        let targetSourceText: string | null;
+      // try/catch: any failure to launch or run the agent becomes a failed result with its message.
+      const result: PiRunResult = yield* tryCatch(Effect.gen(function* () {
+        // runAgent is an injectable Promise dependency, and the default runner's Effect form is internal to
+        // createMeleeKernelPiAgentRunner, so the agent run stays behind fromPromise.
+        const runWorkerAgent = runAgent ?? (yield* fromPromise(() => import("@server/infrastructure/agent-runtime/kernel-pi-runner"))).runMeleeKernelPiAgent;
         const targetSourcePath = safeRepoRelativePath(workerRepoRoot, String(target.source_path ?? ""));
-        if (!targetSourcePath) {
-          targetSourceText = null;
-        } else {
-          try {
-            targetSourceText = await sandboxHandle.readFile(targetSourcePath);
-          } catch {
-            targetSourceText = null;
-          }
-        }
-        // onProcessed stays a Promise callback: the widening handler (run-state) awaits it.
+        const targetSourceText: string | null = !targetSourcePath
+          ? null
+          : yield* tryCatch(fromPromise(() => sandboxHandle.readFile(targetSourcePath)), () => Effect.succeed(null));
+        // onProcessed stays a Promise callback: the widening handler (run-state) awaits it. It calls the Promise
+        // facades, which run their Effect forms.
         const requestWriteSetWidening = createRequestWriteSetWideningHandler({
           store,
           runId,
@@ -2561,7 +2524,7 @@ async function executeClaimedWorker(params: {
             preAttemptDiff = await captureWriteSetDiff(workspaceExec, currentWriteSet, preAttemptDiffPath);
           },
         });
-        result = await runWorkerAgent({
+        return yield* fromPromise(() => runWorkerAgent({
           role: "worker",
           cwd: runnerCwd,
           prompt: workerPrompt({
@@ -2634,14 +2597,14 @@ async function executeClaimedWorker(params: {
               workerRepoRoot,
             },
           }),
-        });
-      } catch (error) {
+        }));
+      }), (error) => Effect.gen(function* () {
         const message = error instanceof Error ? error.message : String(error);
         const launchFailureSuffix = [
           contextRetryIndex > 0 ? `.context-${contextRetryIndex}` : "",
           cycleRetryIndex > 0 ? `.retry-${cycleRetryIndex}` : "",
         ].join("");
-        result = {
+        const failed: PiRunResult = {
           sessionId: `worker-launch-failed-${randomUUID()}`,
           outputPath: resolve(outputDir, `worker_launch_failed_${attemptIndex}${launchFailureSuffix}.txt`),
           systemPromptPath: resolve(outputDir, `worker_launch_failed_${attemptIndex}${launchFailureSuffix}.system.md`),
@@ -2651,12 +2614,13 @@ async function executeClaimedWorker(params: {
           failed: true,
           error: message,
         };
-        await writeFile(result.outputPath, result.rawText);
-        await writeFile(result.systemPromptPath, "");
-        await writeFile(result.userPromptPath, "");
-      }
+        yield* fromPromise(() => writeFile(failed.outputPath, failed.rawText));
+        yield* fromPromise(() => writeFile(failed.systemPromptPath, ""));
+        yield* fromPromise(() => writeFile(failed.userPromptPath, ""));
+        return failed;
+      }));
 
-      addPiSession({
+      yield* fromSync(() => addPiSession({
         store,
         runId,
         claimId: claimed.claimId,
@@ -2668,8 +2632,8 @@ async function executeClaimedWorker(params: {
         thinkingLevel,
         status: result.failed || result.providerError ? "failed" : result.dryRun ? "dry_run" : "succeeded",
         outputPath: result.outputPath,
-      });
-      appendWorkerSessionId(store, claimed.workerStateId, result.sessionId, token);
+      }));
+      yield* appendWorkerSessionIdEffect(store, claimed.workerStateId, result.sessionId, token);
       appendWorkerActivityEvent(outputDir, {
         claim_id: claimed.claimId,
         session_id: result.sessionId,
@@ -2696,11 +2660,11 @@ async function executeClaimedWorker(params: {
       const agentNote = parsedAgentNote.note;
       const workerSessionTimedOut = isWorkerSessionTimeoutFailure(result);
       const postAttemptDiffPath = resolve(validationDir, `attempt-${attemptIndex}.write_set.diff`);
-      const postAttemptDiff = await captureWriteSetDiff(workspaceExec, currentWriteSet, postAttemptDiffPath);
+      const postAttemptDiff = yield* captureWriteSetDiffEffect(workspaceExec, currentWriteSet, postAttemptDiffPath);
       const writeSetDiffChanged = postAttemptDiff.stdout !== preAttemptDiff.stdout;
       const reviewLint = lintWorkerReviewDiff(postAttemptDiff.stdout);
       const attemptChangedPathsPath = resolve(validationDir, `attempt-${attemptIndex}.changed_paths.txt`);
-      const attemptChangedPaths = await captureWorktreeChangedPaths(workspaceExec, attemptChangedPathsPath);
+      const attemptChangedPaths = yield* captureWorktreeChangedPathsEffect(workspaceExec, attemptChangedPathsPath);
       // Edits outside the write set are dropped from the banked patch, but must
       // not stay invisible: extend the QA baseline snapshot so worker-level
       // Python QA diffs them, and surface them below as a repair reason plus
@@ -2711,7 +2675,7 @@ async function executeClaimedWorker(params: {
         writeSet: currentWriteSet,
       });
       if (outOfWriteSetChanges.length > 0) {
-        await extendWorkerChangeBaselineSourceSnapshot({
+        yield* extendWorkerChangeBaselineSourceSnapshotEffect({
           repoRoot: workerRepoRoot,
           baseline: workerChangeBaseline,
           extraPaths: outOfWriteSetChanges.map((change) => change.path),
@@ -2729,7 +2693,7 @@ async function executeClaimedWorker(params: {
           if (writeSetWideningMode !== "shadow") wideningReasons.push(`widening_denied: ${parsedWidening.error}`);
         } else if (parsedWidening.request) {
           const request = parsedWidening.request;
-          const widening = executeWriteSetWidening({
+          const widening = yield* executeWriteSetWideningEffect({
             store,
             runId,
             epochId: claimed.epochId,
@@ -2740,9 +2704,9 @@ async function executeClaimedWorker(params: {
             sourcePath: String(target.source_path ?? ""),
             mode: writeSetWideningMode,
             authority: token,
-            headerDeclaresEvidenceSymbol: await headerDeclaresEvidenceSymbol(workerRepoRoot, request, sandboxHandle),
+            headerDeclaresEvidenceSymbol: yield* headerDeclaresEvidenceSymbolEffect(workerRepoRoot, request, sandboxHandle),
             ...(headerReadiness && request.rung === 3
-              ? { headerReadiness: { mode: headerReadiness.mode, verdicts: await headerReadiness.resolve(request.paths) } }
+              ? { headerReadiness: { mode: headerReadiness.mode, verdicts: yield* fromPromise(() => headerReadiness.resolve(request.paths)) } }
               : {}),
           });
           const wideningId = widening.wideningId;
@@ -2757,14 +2721,14 @@ async function executeClaimedWorker(params: {
               // The validation module's scope-following widening hook lands in
               // parallel. Until it is importable, extend the source snapshot so
               // QA sees the newly authorized paths; do not run a full build here.
-              await extendWorkerChangeBaselineSourceSnapshot({
+              yield* extendWorkerChangeBaselineSourceSnapshotEffect({
                 repoRoot: workerRepoRoot,
                 baseline: workerChangeBaseline,
                 extraPaths: newPaths,
                 workspaceExec,
               });
               preAttemptDiffPath = resolve(validationDir, `attempt-${attemptIndex}.pre_widening_write_set.diff`);
-              preAttemptDiff = await captureWriteSetDiff(workspaceExec, currentWriteSet, preAttemptDiffPath);
+              preAttemptDiff = yield* captureWriteSetDiffEffect(workspaceExec, currentWriteSet, preAttemptDiffPath);
 
               const continuationReason = `write_set_widened: approved ${newPaths.join(", ")} at rung ${request.rung}; scoped validation tier ${wideningDecision.validationTier} applies`;
               const repairFeedbackPath = resolve(validationDir, `attempt-${attemptIndex}.widening_continuation.json`);
@@ -2780,15 +2744,16 @@ async function executeClaimedWorker(params: {
                   `Make the canonical fix, remove any local shim used to work around it, and return a compact validation-ready JSON note. ` +
                   `The runner will apply scope-following tier ${wideningDecision.validationTier} checks; do not run a full build.`,
               };
-              await writeFile(repairFeedbackPath, JSON.stringify(repairRequest, null, 2));
-              addEvent(store, runId, "write_set_widened" as Parameters<typeof addEvent>[2], "worker", {
+              const widenedRequest = repairRequest;
+              yield* fromPromise(() => writeFile(repairFeedbackPath, JSON.stringify(widenedRequest, null, 2)));
+              yield* fromSync(() => addEvent(store, runId, "write_set_widened" as Parameters<typeof addEvent>[2], "worker", {
                 worker_state_id: claimed.workerStateId,
                 target_claim_id: claimed.claimId,
                 widening_id: wideningId,
                 paths: newPaths,
                 category: request.category,
                 rung: request.rung,
-              });
+              }));
               appendWorkerActivityEvent(outputDir, {
                 claim_id: claimed.claimId,
                 session_id: result.sessionId,
@@ -2809,13 +2774,14 @@ async function executeClaimedWorker(params: {
             if (reason) wideningReasons.push(reason);
             if (wideningDecision.status === "routed_cross_module") {
               wideningRoutedCrossModule = true;
-              addEvent(store, runId, "widening_routed_cross_module" as Parameters<typeof addEvent>[2], "worker", {
+              const routedDecision = wideningDecision;
+              yield* fromSync(() => addEvent(store, runId, "widening_routed_cross_module" as Parameters<typeof addEvent>[2], "worker", {
                 worker_state_id: claimed.workerStateId,
                 target_claim_id: claimed.claimId,
                 widening_id: wideningId,
                 request,
-                decision: wideningDecision,
-              });
+                decision: routedDecision,
+              }));
             }
           }
         }
@@ -2848,7 +2814,7 @@ async function executeClaimedWorker(params: {
           const nextBudget = contextRetryDecision.nextBudget ?? workerPromptContextBudget(nextRetryIndex);
           const retrySummaryPath = resolve(validationDir, `attempt-${attemptIndex}.worker_context_retry-${nextRetryIndex}.summary.json`);
           const retryReason = result.providerError ?? result.error ?? "unknown context-window failure";
-          await writeFile(
+          yield* fromPromise(() => writeFile(
             retrySummaryPath,
             JSON.stringify(
               {
@@ -2874,7 +2840,7 @@ async function executeClaimedWorker(params: {
               null,
               2,
             ),
-          );
+          ));
           appendWorkerActivityEvent(outputDir, {
             claim_id: claimed.claimId,
             session_id: result.sessionId,
@@ -2905,7 +2871,7 @@ async function executeClaimedWorker(params: {
           const nextRetryIndex = retryDecision.nextRetryIndex ?? transientCycleRetryCount + 1;
           const retrySummaryPath = resolve(validationDir, `attempt-${attemptIndex}.worker_session_retry-${nextRetryIndex}.summary.json`);
           const retryReason = result.providerError ?? result.error ?? "unknown Pi cycle failure";
-          await writeFile(
+          yield* fromPromise(() => writeFile(
             retrySummaryPath,
             JSON.stringify(
               {
@@ -2928,7 +2894,7 @@ async function executeClaimedWorker(params: {
               null,
               2,
             ),
-          );
+          ));
           appendWorkerActivityEvent(outputDir, {
             claim_id: claimed.claimId,
             session_id: result.sessionId,
@@ -2946,7 +2912,7 @@ async function executeClaimedWorker(params: {
             ),
             artifact_path: retrySummaryPath,
           });
-          if (retryDecision.backoffMs > 0) await Bun.sleep(retryDecision.backoffMs);
+          if (retryDecision.backoffMs > 0) yield* Effect.sleep(Duration.millis(retryDecision.backoffMs));
           transientCycleRetryCount = nextRetryIndex;
           continue;
         }
@@ -2960,7 +2926,7 @@ async function executeClaimedWorker(params: {
           summaryPath: errorValidationPath,
           qaLint: null,
         };
-        await writeFile(errorValidationPath, JSON.stringify(runnerValidation, null, 2));
+        yield* fromPromise(() => writeFile(errorValidationPath, JSON.stringify(runnerValidation, null, 2)));
         appendWorkerActivityEvent(outputDir, {
           claim_id: claimed.claimId,
           session_id: result.sessionId,
@@ -2997,12 +2963,13 @@ async function executeClaimedWorker(params: {
       const shouldRunRunnerValidation = shouldRunRunnerValidationForWorkerSession(result);
       let unusedChecksPath: string | undefined;
       if (editScopePolicy && previousUnusedChecks && shouldRunRunnerValidation && !globals.dryRunAgents) {
-        try {
-          await uploadThroughExec(workspaceExec, sandboxUnusedChecksPath(attemptIndex), JSON.stringify(previousUnusedChecks));
-          unusedChecksPath = sandboxUnusedChecksPath(attemptIndex);
-        } catch {
-          // Without prior evidence the fence leaves UNUSED to integration/publication.
-        }
+        const unusedChecks = previousUnusedChecks;
+        // Without prior evidence the fence leaves UNUSED to integration/publication.
+        const uploaded = yield* tryCatch(
+          uploadThroughExecEffect(workspaceExec, sandboxUnusedChecksPath(attemptIndex), JSON.stringify(unusedChecks)).pipe(Effect.as(true)),
+          () => Effect.succeed(false),
+        );
+        if (uploaded) unusedChecksPath = sandboxUnusedChecksPath(attemptIndex);
       }
       // Enforce: a target with open verification goes through the certification lane (plan §3.1).
       const certificationLane = workerCertificationLane({
@@ -3018,7 +2985,7 @@ async function executeClaimedWorker(params: {
         openedEarlier: claimCertificationLane,
       });
       claimCertificationLane = certificationLane;
-      const targetChangeValidation = await validateWorkerChange({
+      const targetChangeValidation = yield* validateWorkerChangeEffect({
         repoRoot: workerRepoRoot,
         hostRepoRoot: globals.repoRoot,
         outputDir: validationDir,
@@ -3058,7 +3025,7 @@ async function executeClaimedWorker(params: {
                     ...(game?.descriptorPath ? { ORCH_GAME_DIR: dirname(game.descriptorPath) } : {}),
                   },
                   // reduce/decide run in the sandbox (pinned clang-21, else fail closed); host only by explicit ORCH_STEERING_GATE_PLACEMENT=host.
-                  placement: steeringGatePlacement(),
+                  placement: yield* steeringGatePlacementEffect(),
                   game: definedFields({ id: game?.gameId, descriptorPath: game?.descriptorPath }),
                 },
               ),
@@ -3083,7 +3050,7 @@ async function executeClaimedWorker(params: {
         previousUnusedChecks = targetChangeValidation.steering.decision.unused_checks;
       }
       const changeValidation = currentEntries.some((entry) => entry.addedBy === "widening")
-        ? await validateWidenedChange({
+        ? yield* validateWidenedChangeEffect({
             validation: targetChangeValidation,
             repoRoot: workerRepoRoot,
             outputDir: validationDir,
@@ -3100,7 +3067,7 @@ async function executeClaimedWorker(params: {
       if (changeValidation.scopedChecks?.status !== undefined && changeValidation.scopedChecks.status !== "skipped") {
         const status = changeValidation.scopedChecks.status === "passed" ? "validated" : "validation_failed";
         for (const wideningId of wideningIds) {
-          recordWriteSetWideningValidation(store, wideningId, {
+          yield* recordWriteSetWideningValidationEffect(store, wideningId, {
             status,
             evidence: { ...changeValidation.scopedChecks },
           });
@@ -3116,7 +3083,7 @@ async function executeClaimedWorker(params: {
       // deadline-bounded, before the post-return check, so an advisory that is
       // not accepted skips the command exactly as a QA failure does today.
       const inlineAdvisories = advisoryMode.mode === "enforce" && changeValidation.advisoryGate === "pending"
-        ? await adjudicateDeferredAdvisories({
+        ? yield* adjudicateDeferredAdvisoriesEffect({
             validation: changeValidation,
             candidateInput: advisoryCandidateInput,
             mode: advisoryMode,
@@ -3127,7 +3094,7 @@ async function executeClaimedWorker(params: {
           })
         : null;
       const gatedChangeValidation = inlineAdvisories?.validation ?? changeValidation;
-      const postReturnCheck = await runPostReturnCheck({
+      const postReturnCheck = yield* runPostReturnCheckEffect({
         commandTemplate: postReturnCheckCommand,
         dryRun: globals.dryRunAgents,
         repoRoot: workerRepoRoot,
@@ -3142,10 +3109,11 @@ async function executeClaimedWorker(params: {
         workspaceExec,
       });
       const runnerValidation = mergeRunnerValidation(gatedChangeValidation, postReturnCheck);
-      if (runnerValidation.summaryPath) await writeFile(runnerValidation.summaryPath, JSON.stringify(runnerValidation, null, 2));
+      const runnerSummaryPath = runnerValidation.summaryPath;
+      if (runnerSummaryPath) yield* fromPromise(() => writeFile(runnerSummaryPath, JSON.stringify(runnerValidation, null, 2)));
       // Enforce fingerprints every advisory from the attempt's QA patch.
       const enforcePatchText = advisoryMode.mode === "enforce"
-        ? (inlineAdvisories?.patchText ?? (await readAdvisoryPatch(runnerValidation)))
+        ? (inlineAdvisories?.patchText ?? (yield* readAdvisoryPatchEffect(runnerValidation)))
         : null;
       // Shadow and enforce: the attempt's advisories as pure data from
       // in-memory objects (in shadow no await and no I/O on this path); the
@@ -3161,7 +3129,7 @@ async function executeClaimedWorker(params: {
           });
       // The steering run's UNUSED stub tests, bound to the claim base and the
       // measured patch: integration re-checks them and writes Evidence trailers.
-      const boundUnusedChecks = await loadBoundUnusedChecks(targetChangeValidation.steering, { baseRev });
+      const boundUnusedChecks = yield* loadBoundUnusedChecksEffect(targetChangeValidation.steering, { baseRev });
       // Enforce, unverified target: the gate's own-target pass for this attempt (integration clears on it).
       // Enforce: what the gate certified for the target (or the lane's restoration proof), and its progress.
       const attemptCertification = workerAttemptCertification({
@@ -3186,7 +3154,7 @@ async function executeClaimedWorker(params: {
             policy: editScopePolicy,
             baseRev,
             targetUnit,
-            patchText: existsSync(postAttemptDiffPath) ? await readFile(postAttemptDiffPath, "utf8") : "",
+            patchText: existsSync(postAttemptDiffPath) ? yield* fromPromise(() => readFile(postAttemptDiffPath, "utf8")) : "",
           })
         : null;
       // What the certified build compiled (every input with its hash, or the restoration proof's inputs):
@@ -3194,13 +3162,13 @@ async function executeClaimedWorker(params: {
       const certifiedInputs: CertifiedInputs | null = attemptCertification?.restoration
         ? { kind: "base_identity", inputs: attemptCertification.restoration.inputs }
         : targetChangeValidation.steering
-          ? await certifiedInputsFromGate(targetChangeValidation.steering, targetUnit, stackGameId, sandboxGeneratedInputs(workspaceExec))
+          ? yield* certifiedInputsFromGateEffect(targetChangeValidation.steering, targetUnit, stackGameId, sandboxGeneratedInputs(workspaceExec))
           : null;
       const unverifiedCertification = claimUnverifiedMatch
         ? (attemptCertification?.unverifiedCertification
           ?? unverifiedMatchCertification({ validation: runnerValidation, gameId: stackGameId, unit: targetUnit, symbol: targetSymbol, baseRev }))
         : null;
-      const checkpoint = recordWorkerCheckpoint(store, {
+      const checkpoint = yield* recordWorkerCheckpointEffect(store, {
         authority: token,
         workerStateId: claimed.workerStateId,
         runId,
@@ -3272,7 +3240,7 @@ async function executeClaimedWorker(params: {
       });
       // The certified high-water mark and, for `budgetExtension: "certified"`, the claim's budget ledger.
       const budgetExtension = budgetExtensionMode(globals.game);
-      commitWorkerAttemptCertification({
+      yield* fromSync(() => commitWorkerAttemptCertification({
         store,
         certification: attemptCertification,
         checkpoint,
@@ -3283,11 +3251,13 @@ async function executeClaimedWorker(params: {
         grant: budgetExtension === "certified",
         runId,
         targetClaimId: claimed.claimId,
-      });
+      }));
       // Shadow and enforce: every gated attempt leaves observation rows (probes for the next claim, dashboard history).
       if (targetChangeValidation.steering && stackGameId) {
-        recordWorkerSteeringObservations(store, {
-          result: targetChangeValidation.steering,
+        const steeringResult = targetChangeValidation.steering;
+        const unverifiedTarget = targetChangeValidation.unverifiedTarget;
+        yield* fromSync(() => recordWorkerSteeringObservations(store, {
+          result: steeringResult,
           gameId: stackGameId,
           unit: targetUnit,
           symbol: targetSymbol,
@@ -3298,18 +3268,19 @@ async function executeClaimedWorker(params: {
           // Cited evidence for an evidence-review request, when the gate rejected one (plan 3.1).
           workerNote: agentNote,
           // An unverified_match target's trusted-base run certifies it: its evidence reviews bind to the trusted base.
-          trustedBaseline: targetChangeValidation.unverifiedTarget
-            ? { result: targetChangeValidation.unverifiedTarget.baseline, trustedBaseRev: targetChangeValidation.unverifiedTarget.trustedBaseRev }
+          trustedBaseline: unverifiedTarget
+            ? { result: unverifiedTarget.baseline, trustedBaseRev: unverifiedTarget.trustedBaseRev }
             : null,
-        });
+        }));
       }
       if (inlineAdvisories?.adjudication?.verdict === "pass" && inlineAdvisories.patchText !== null) {
-        recordAcceptedAdvisories(store, {
+        const { adjudication, patchText } = inlineAdvisories;
+        yield* fromSync(() => recordAcceptedAdvisories(store, {
           checkpointId: checkpoint.id,
           runId,
-          adjudication: inlineAdvisories.adjudication,
-          patchText: inlineAdvisories.patchText,
-        });
+          adjudication,
+          patchText,
+        }));
       }
       appendWorkerActivityEvent(outputDir, {
         claim_id: claimed.claimId,
@@ -3350,7 +3321,7 @@ async function executeClaimedWorker(params: {
       const repairReasons = workerAttemptRepairReasons({ runnerValidation, reviewLint, outOfWriteSetChanges, wideningReasons });
       const acceptedCheckpoint = checkpoint.selectable && checkpoint.hardGatesPassed;
       if (stopAtFrame && acceptedCheckpoint) {
-        await promoteWorkerStackReference({ workspaceExec, baseline: workerChangeBaseline });
+        yield* promoteWorkerStackReferenceEffect({ workspaceExec, baseline: workerChangeBaseline });
       }
       const policyContinuationDecision = workerContinuationDecision({
         attemptIndex,
@@ -3384,7 +3355,7 @@ async function executeClaimedWorker(params: {
         outOfWriteSetChanges,
         postAttemptDiffPath,
       };
-      await writeFile(
+      yield* fromPromise(() => writeFile(
         attemptGatePath,
         JSON.stringify(
           {
@@ -3421,7 +3392,7 @@ async function executeClaimedWorker(params: {
           null,
           2,
         ),
-      );
+      ));
 
       finalEvaluation = evaluation;
       if (!continuationDecision.shouldContinue) break;
@@ -3451,7 +3422,7 @@ async function executeClaimedWorker(params: {
         previous_return_gate_path: attemptGatePath,
         previous_post_attempt_diff_path: postAttemptDiffPath,
         paths_note: REPAIR_REQUEST_PATHS_NOTE,
-        ...(await buildRepairRequestInlineArtifacts({
+        ...(yield* buildRepairRequestInlineArtifactsEffect({
           agentOutputPath: result.outputPath,
           returnGatePath: attemptGatePath,
           postAttemptDiffPath,
@@ -3465,7 +3436,8 @@ async function executeClaimedWorker(params: {
         instruction: repairInstruction,
       };
       evaluation.repairFeedbackPath = repairFeedbackPath;
-      await writeFile(repairFeedbackPath, JSON.stringify(repairRequest, null, 2));
+      const nextRepairRequest = repairRequest;
+      yield* fromPromise(() => writeFile(repairFeedbackPath, JSON.stringify(nextRepairRequest, null, 2)));
       appendWorkerActivityEvent(outputDir, {
         claim_id: claimed.claimId,
         session_id: result.sessionId,
@@ -3527,7 +3499,7 @@ async function executeClaimedWorker(params: {
     const lifecycleStatus = errorClassification ? "error" : bestCheckpoint?.exactMatch ? "exact" : stoppedStackOnly ? "finished" : "timeout";
     if (stoppedStackOnly && !errorClassification && stackGameId && bestCheckpoint) {
       const remaining = finalEvaluation.runnerValidation.stackPolicy?.remaining ?? null;
-      recordStackOnlyFunction(store, {
+      yield* fromSync(() => recordStackOnlyFunction(store, {
         gameId: stackGameId,
         unit: targetUnit,
         symbol: targetSymbol,
@@ -3538,7 +3510,7 @@ async function executeClaimedWorker(params: {
         source: "attempt",
         runId,
         evidence: { worker_state_id: claimed.workerStateId, checkpoint_id: bestCheckpoint.id },
-      });
+      }));
     }
     const summaryText =
       errorClassification?.summary ??
@@ -3549,7 +3521,7 @@ async function executeClaimedWorker(params: {
         : bestCheckpoint
           ? `Runner closed (${finalEvaluation.continuationDecision.stopReason}) and selected best checkpoint ${bestCheckpoint.id} (${bestCheckpoint.newScore ?? "unknown"}).`
           : `Runner closed (${finalEvaluation.continuationDecision.stopReason}) at baseline; no checkpoint passed hard gates and improved over baseline.`);
-    const sandboxSleepStats = await finalizeSandboxSleep();
+    const sandboxSleepStats = yield* finalizeSandboxSleep;
     const sandboxSleepSummary = {
       enabled: sandboxSleepEnabled,
       debounceMs: sandboxSleepDebounceMs,
@@ -3612,16 +3584,17 @@ async function executeClaimedWorker(params: {
       },
       created_at: new Date().toISOString(),
     };
-    await writeFile(summaryPath, JSON.stringify(workerStateSummary, null, 2));
-    await writeFile(factsPath, JSON.stringify(agentFacts, null, 2));
+    yield* fromPromise(() => writeFile(summaryPath, JSON.stringify(workerStateSummary, null, 2)));
+    yield* fromPromise(() => writeFile(factsPath, JSON.stringify(agentFacts, null, 2)));
     if (errorClassification || agentBlockers.length > 0 || finalEvaluation.repairReasons.length > 0) {
-      await writeFile(
+      const blockerEvaluation = finalEvaluation;
+      yield* fromPromise(() => writeFile(
         resolve(reportDir, "blocker.json"),
         JSON.stringify(
           {
             reason: errorClassification?.kind ?? lifecycleStatus,
             note: summaryText,
-            runner_validation: finalEvaluation.runnerValidation,
+            runner_validation: blockerEvaluation.runnerValidation,
             continuation_attempts: workerStateSummary.continuation_attempts,
             error: errorClassification,
             blockers: agentBlockers,
@@ -3629,10 +3602,10 @@ async function executeClaimedWorker(params: {
           null,
           2,
         ),
-      );
+      ));
     }
 
-    closeWorkerState(store, {
+    yield* closeWorkerStateEffect(store, {
       authority: token,
       workerStateId: claimed.workerStateId,
       lifecycleStatus,
@@ -3643,7 +3616,7 @@ async function executeClaimedWorker(params: {
         ? { reason: summaryText, countsTowardCap: !providerOutage }
         : null,
     });
-    const wakeEvent = addEvent(store, runId, providerOutage ? "worker_provider_error" : lifecycleStatus === "error" ? "worker_error" : "worker_finished", "worker", {
+    const wakeEvent = yield* fromSync(() => addEvent(store, runId, providerOutage ? "worker_provider_error" : lifecycleStatus === "error" ? "worker_error" : "worker_finished", "worker", {
       worker_state_id: claimed.workerStateId,
       target_claim_id: claimed.claimId,
       epoch_target_id: claimed.epochTargetId,
@@ -3655,10 +3628,10 @@ async function executeClaimedWorker(params: {
       error_kind: errorClassification?.kind ?? null,
       provider_outage: providerOutage,
       provider_outage_reason: providerOutage ? summaryText : null,
-    });
+    }));
     let workerOutputIntegration: WorkerCycleResult["workerOutputIntegration"] | undefined;
     if (bestCheckpoint) {
-      const item = enqueueWorkerOutputIntegration(store, definedFields({
+      const item = yield* enqueueWorkerOutputIntegrationEffect(store, definedFields({
         runId,
         epochId: claimed.epochId,
         epochTargetId: claimed.epochTargetId,
@@ -3722,7 +3695,7 @@ async function executeClaimedWorker(params: {
       error: errorClassification?.summary,
       workerOutputIntegration,
     };
-}
+});
 
 export function buildWorkerKnowledgeContext(
   sourcePath: string,

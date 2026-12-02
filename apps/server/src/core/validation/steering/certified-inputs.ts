@@ -87,7 +87,7 @@ export function certifiedInputsFromMwcc(mwcc: unknown, unit: string, game: UnitK
  * (`sandboxGeneratedInputs`); without it they stay unbound (not fresh at
  * integration).
  */
-const certifiedInputsFromGateEffect = Effect.fn("certifiedInputsFromGate")(function* (
+export const certifiedInputsFromGateEffect = Effect.fn("certifiedInputsFromGate")(function* (
   steering: WorkerSteeringResult | null | undefined,
   unit: string,
   game: UnitKeyGame,
