@@ -23,6 +23,8 @@
     "apps/server/src/core/tools",
     "apps/server/src/core/harness-state",
     "apps/server/src/core/orchestrator-state",
-    "apps/server/src/core/validation"
+    "apps/server/src/core/validation",
+    "apps/server/src/core/agent-catalog",
+    "apps/server/src/core/harness-runtime/run-state"
   ]
 }

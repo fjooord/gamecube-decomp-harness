@@ -8,7 +8,10 @@
  * ASCII word boundaries. `ORCH_UNIT_REPORT_PLACEMENT=host` (unit-report-summary.ts)
  * is the explicit opt-in to the old host reads.
  */
+import { Effect } from "effect";
 import type { WorkspaceExec } from "@server/infrastructure/shell";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 
 const QUERY_TIMEOUT_MS = 120_000;
 
@@ -48,28 +51,31 @@ const SYMBOLS_QUERY_PY = [
   "print(json.dumps({'all': present, 'globals': globals_}))",
 ].join("\n");
 
+// SymbolsQueryResult stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 export type SymbolsQueryResult =
   | { all: ReadonlySet<string>; globals: ReadonlySet<string>; error: null }
   | { all: null; globals: null; error: string };
 
 /** Which of `names` symbols.txt defines (and which as `scope:global`), answered in the sandbox. */
-export async function querySymbolsTxtInSandbox(workspaceExec: WorkspaceExec, symbolsTxtPath: string, names: string[]): Promise<SymbolsQueryResult> {
-  let result: { exitCode: number; stdout: string; stderr: string };
-  try {
-    result = await workspaceExec.exec(["python3", "-c", SYMBOLS_QUERY_PY, symbolsTxtPath, JSON.stringify(names)], { timeoutMs: QUERY_TIMEOUT_MS });
-  } catch (error) {
-    return { all: null, globals: null, error: error instanceof Error ? error.message : String(error) };
+export const querySymbolsTxtInSandboxEffect = (workspaceExec: WorkspaceExec, symbolsTxtPath: string, names: string[]): Effect.Effect<SymbolsQueryResult> => Effect.gen(function* () {
+  const run = yield* attempt(fromPromise(() => workspaceExec.exec(["python3", "-c", SYMBOLS_QUERY_PY, symbolsTxtPath, JSON.stringify(names)], { timeoutMs: QUERY_TIMEOUT_MS })));
+  if (!run.ok) {
+    return { all: null, globals: null, error: run.failure instanceof Error ? run.failure.message : String(run.failure) };
   }
+  const result = run.value;
   if (result.exitCode !== 0) {
     return { all: null, globals: null, error: result.stderr.trim() || `symbols.txt query of ${symbolsTxtPath} exited with code ${result.exitCode}` };
   }
-  try {
-    const parsed = JSON.parse(result.stdout) as { all?: unknown; globals?: unknown };
-    if (!Array.isArray(parsed.all) || !Array.isArray(parsed.globals)) throw new Error("malformed answer");
-    return { all: new Set(parsed.all.map(String)), globals: new Set(parsed.globals.map(String)), error: null };
-  } catch {
+  const parsed = yield* attempt(fromSync(() => JSON.parse(result.stdout) as { all?: unknown; globals?: unknown }));
+  if (!parsed.ok || !Array.isArray(parsed.value.all) || !Array.isArray(parsed.value.globals)) {
     return { all: null, globals: null, error: `symbols.txt query of ${symbolsTxtPath} returned no answer: ${result.stdout.trim().slice(0, 200)}` };
   }
+  return { all: new Set(parsed.value.all.map(String)), globals: new Set(parsed.value.globals.map(String)), error: null };
+});
+
+/** Which of `names` symbols.txt defines (and which as `scope:global`), answered in the sandbox. */
+export function querySymbolsTxtInSandbox(workspaceExec: WorkspaceExec, symbolsTxtPath: string, names: string[]): Promise<SymbolsQueryResult> {
+  return runPromise(querySymbolsTxtInSandboxEffect(workspaceExec, symbolsTxtPath, names));
 }
 
 /**
@@ -111,17 +117,25 @@ const OBJDIFF_UNIT_NAMES_PY = [
 ].join("\n");
 
 /** Source path → objdiff unit name, resolved in the sandbox; null entries for unmatched sources, null overall when objdiff.json is unusable or the query failed. */
-export async function objdiffUnitNamesInSandbox(workspaceExec: WorkspaceExec, sourcePaths: string[]): Promise<Record<string, string | null> | null> {
-  try {
-    const result = await workspaceExec.exec(["python3", "-c", OBJDIFF_UNIT_NAMES_PY, JSON.stringify(sourcePaths)], { timeoutMs: QUERY_TIMEOUT_MS });
-    if (result.exitCode !== 0) return null;
-    const units = (JSON.parse(result.stdout) as { units?: unknown }).units;
+export const objdiffUnitNamesInSandboxEffect = (workspaceExec: WorkspaceExec, sourcePaths: string[]): Effect.Effect<Record<string, string | null> | null> =>
+  queryOrNull(workspaceExec, ["python3", "-c", OBJDIFF_UNIT_NAMES_PY, JSON.stringify(sourcePaths)], (stdout) => {
+    const units = (JSON.parse(stdout) as { units?: unknown }).units;
     if (!units || typeof units !== "object") return null;
     return Object.fromEntries(Object.entries(units).map(([source, name]) => [source, typeof name === "string" ? name : null]));
-  } catch {
-    return null;
-  }
+  });
+
+/** Source path → objdiff unit name, resolved in the sandbox; null entries for unmatched sources, null overall when objdiff.json is unusable or the query failed. */
+export function objdiffUnitNamesInSandbox(workspaceExec: WorkspaceExec, sourcePaths: string[]): Promise<Record<string, string | null> | null> {
+  return runPromise(objdiffUnitNamesInSandboxEffect(workspaceExec, sourcePaths));
 }
+
+/** Runs one sandbox query and reads its stdout; null when the command failed, exited non-zero or printed no readable answer. */
+const queryOrNull = <A>(workspaceExec: WorkspaceExec, command: string[], read: (stdout: string) => A | null): Effect.Effect<A | null> =>
+  attempt(Effect.gen(function* () {
+    const result = yield* fromPromise(() => workspaceExec.exec(command, { timeoutMs: QUERY_TIMEOUT_MS }));
+    if (result.exitCode !== 0) return null;
+    return yield* fromSync(() => read(result.stdout));
+  })).pipe(Effect.map((outcome) => (outcome.ok ? outcome.value : null)));
 
 /**
  * `resolveConfigUnitsFromHunks` in the sandbox: the metadata diff against the
@@ -194,15 +208,15 @@ const CONFIG_UNITS_PY = [
 ].join("\n");
 
 /** Units whose split ranges a metadata edit touches, resolved in the sandbox; null when the query did not answer. */
-export async function configUnitsInSandbox(workspaceExec: WorkspaceExec, params: { baseRev: string; metadataPath: string; splitsPath: string }): Promise<string[] | null> {
-  try {
-    const result = await workspaceExec.exec(["python3", "-c", CONFIG_UNITS_PY, params.baseRev, params.metadataPath, params.splitsPath], { timeoutMs: QUERY_TIMEOUT_MS });
-    if (result.exitCode !== 0) return null;
-    const units = (JSON.parse(result.stdout) as { units?: unknown }).units;
+export const configUnitsInSandboxEffect = (workspaceExec: WorkspaceExec, params: { baseRev: string; metadataPath: string; splitsPath: string }): Effect.Effect<string[] | null> =>
+  queryOrNull(workspaceExec, ["python3", "-c", CONFIG_UNITS_PY, params.baseRev, params.metadataPath, params.splitsPath], (stdout) => {
+    const units = (JSON.parse(stdout) as { units?: unknown }).units;
     return Array.isArray(units) ? units.map(String).sort() : null;
-  } catch {
-    return null;
-  }
+  });
+
+/** Units whose split ranges a metadata edit touches, resolved in the sandbox; null when the query did not answer. */
+export function configUnitsInSandbox(workspaceExec: WorkspaceExec, params: { baseRev: string; metadataPath: string; splitsPath: string }): Promise<string[] | null> {
+  return runPromise(configUnitsInSandboxEffect(workspaceExec, params));
 }
 
 /**
@@ -233,13 +247,13 @@ const OBJDIFF_REPORT_ARGS_PY = [
 ].join("\n");
 
 /** The objdiff `--config` arguments from the sandbox build.ninja; null when the query did not answer. */
-export async function objdiffReportArgsInSandbox(workspaceExec: WorkspaceExec): Promise<string[] | null> {
-  try {
-    const result = await workspaceExec.exec(["python3", "-c", OBJDIFF_REPORT_ARGS_PY], { timeoutMs: QUERY_TIMEOUT_MS });
-    if (result.exitCode !== 0) return null;
-    const args = (JSON.parse(result.stdout) as { args?: unknown }).args;
+export const objdiffReportArgsInSandboxEffect = (workspaceExec: WorkspaceExec): Effect.Effect<string[] | null> =>
+  queryOrNull(workspaceExec, ["python3", "-c", OBJDIFF_REPORT_ARGS_PY], (stdout) => {
+    const args = (JSON.parse(stdout) as { args?: unknown }).args;
     return Array.isArray(args) ? args.map(String) : null;
-  } catch {
-    return null;
-  }
+  });
+
+/** The objdiff `--config` arguments from the sandbox build.ninja; null when the query did not answer. */
+export function objdiffReportArgsInSandbox(workspaceExec: WorkspaceExec): Promise<string[] | null> {
+  return runPromise(objdiffReportArgsInSandboxEffect(workspaceExec));
 }

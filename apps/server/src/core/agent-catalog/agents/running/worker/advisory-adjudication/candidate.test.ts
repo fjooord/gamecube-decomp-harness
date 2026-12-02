@@ -17,6 +17,12 @@ const DETERMINISTIC_INFO: QaScanFinding = {
   standard_id: null,
 };
 
+/** `value` without `key` (the field absent, not undefined). */
+function omit<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
+  const { [key]: _omitted, ...rest } = value;
+  return rest;
+}
+
 function validation(overrides: Partial<WorkerChangeValidation> = {}): WorkerChangeValidation {
   const findings = [CAST_A, CAST_B, LOCAL_INFO, DETERMINISTIC_INFO];
   return {
@@ -103,7 +109,7 @@ describe("buildLlmReviewCandidate", () => {
 
   test("eligibility fails on the first unmet condition, in §6.4 order", () => {
     const cases: Array<[Partial<BuildLlmReviewCandidateInput>, string]> = [
-      [{ validation: validation({ qaLint: { ...validation().qaLint!, advisory: undefined } }) }, "not-advisory-only"],
+      [{ validation: validation({ qaLint: omit(validation().qaLint!, "advisory") }) }, "not-advisory-only"],
       [
         {
           validation: validation({
@@ -114,7 +120,7 @@ describe("buildLlmReviewCandidate", () => {
         "not-advisory-only",
       ],
       [{ validation: validation({ preQa: { status: "failed", reasons: ["regressed"] } }), reviewLint: { status: "failed" } }, "pre-qa-failed"],
-      [{ validation: validation({ preQa: undefined }) }, "pre-qa-failed"],
+      [{ validation: omit(validation(), "preQa") }, "pre-qa-failed"],
       [{ reviewLint: { status: "failed" }, outOfWriteSetChanges: [{ path: "x.c" }] }, "review-lint-failed"],
       [{ outOfWriteSetChanges: [{ path: "x.c" }], kernel: null }, "out-of-write-set"],
       [{ kernel: null }, "no-kernel-run"],
@@ -140,11 +146,11 @@ describe("buildLlmReviewCandidate", () => {
   });
 
   test("without a QA partition, advisories still list llm_review findings but the candidate is ineligible", () => {
-    const candidate = buildLlmReviewCandidate(input({ validation: validation({ qaLint: { ...validation().qaLint!, advisory: undefined } }) }));
+    const candidate = buildLlmReviewCandidate(input({ validation: validation({ qaLint: omit(validation().qaLint!, "advisory") }) }));
     expect(candidate.advisories.map((a) => a.finding.rule_id)).toEqual(["type_erasing_cast", "type_erasing_cast", "stack_local_name"]);
     expect(candidate.eligible).toBe(false);
 
-    const noScan = buildLlmReviewCandidate(input({ validation: validation({ qaLint: null, target: undefined }) }));
+    const noScan = buildLlmReviewCandidate(input({ validation: omit(validation({ qaLint: null }), "target") }));
     expect(noScan).toMatchObject({ advisories: [], scan_path: null, code_facts: { exact: false, old_score: null, new_score: null } });
   });
 

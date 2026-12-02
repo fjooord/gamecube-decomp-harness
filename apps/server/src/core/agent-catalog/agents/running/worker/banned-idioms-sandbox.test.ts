@@ -6,6 +6,7 @@ import type { WorkspaceExec } from "@server/infrastructure/shell";
 import { captureWorkerChangeBaseline, validateWorkerChange } from "./change-validation.js";
 import * as microGates from "./micro-gates.js";
 import { UNIT_REPORT_PLACEMENT_ENV } from "./unit-report-summary.js";
+import { envPatches } from "@server/core/agent-catalog/test-env.test-support";
 
 const SYMBOLS_PATH = "config/GALE01/symbols.txt";
 const SYMBOLS_TXT = [
@@ -121,11 +122,8 @@ function localSandbox(directory: string, received: string[]): WorkspaceExec {
   return { exec } as WorkspaceExec;
 }
 
-const saved = process.env[UNIT_REPORT_PLACEMENT_ENV];
-afterAll(() => {
-  if (saved === undefined) delete process.env[UNIT_REPORT_PLACEMENT_ENV];
-  else process.env[UNIT_REPORT_PLACEMENT_ENV] = saved;
-});
+const env = envPatches();
+afterAll(() => env.restore());
 
 describe("banned-idiom lint run whole in the sandbox", () => {
   test("gives today's host findings on every attempt and target, returning only the verdict", async () => {
@@ -143,13 +141,13 @@ describe("banned-idiom lint run whole in the sandbox", () => {
       for (const [index, attempt] of ATTEMPTS.entries()) {
         const outputDir = mkdtempSync(join(tmpdir(), "banned-idioms-out-"));
         writeFileSync(join(directory, "src/a.c"), BASE);
-        process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+        env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
         const baseline = await captureWorkerChangeBaseline({
           repoRoot: directory, outputDir, target, extraPaths: ["include/a.h"], workspaceExec: localSandbox(directory, []),
         });
         writeFileSync(join(directory, "src/a.c"), attempt.post);
         const run = async (placement: "sandbox" | "host", attemptIndex: number) => {
-          process.env[UNIT_REPORT_PLACEMENT_ENV] = placement;
+          env.set({ [UNIT_REPORT_PLACEMENT_ENV]: placement });
           const received: string[] = [];
           const validation = await validateWorkerChange({
             repoRoot: directory, hostRepoRoot: directory, outputDir, attemptIndex, baseline, target,
@@ -185,8 +183,7 @@ describe("banned-idiom lint run whole in the sandbox", () => {
     try {
       const calls: Record<string, number> = {};
       for (const placement of [undefined, "sandbox", "host"] as const) {
-        if (placement === undefined) delete process.env[UNIT_REPORT_PLACEMENT_ENV];
-        else process.env[UNIT_REPORT_PLACEMENT_ENV] = placement;
+        env.set({ [UNIT_REPORT_PLACEMENT_ENV]: placement });
         writeFileSync(join(directory, "src/a.c"), BASE);
         const outputDir = mkdtempSync(join(tmpdir(), "banned-idioms-spy-out-"));
         const baseline = await captureWorkerChangeBaseline({ repoRoot: directory, outputDir, target, workspaceExec: localSandbox(directory, []) });

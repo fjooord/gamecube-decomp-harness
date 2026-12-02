@@ -23,6 +23,7 @@ const loaders = [
   },
 ] as const satisfies readonly LoaderDeclaration[];
 
+// BackfillLibrarianPromptOptions stays a TypeScript type: it uses the imported type LibrarianSourceContextOptions.
 export interface BackfillLibrarianPromptOptions extends LibrarianSourceContextOptions {
   task: unknown;
   fillOutSubjects: unknown;

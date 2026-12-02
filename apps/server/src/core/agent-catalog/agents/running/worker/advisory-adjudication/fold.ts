@@ -3,7 +3,9 @@
 // verdict is fail closed: one rejected warning fails it, and it passes only
 // when every warning was accepted with a readable fingerprint.
 import type { AdjudicatedAdvisory, AdvisoryVerdict } from "./types.js";
+import { Schema } from "effect"
 
+// FoldResult stays a TypeScript type: it uses the imported type AdvisoryVerdict.
 export interface FoldResult {
   verdict: AdvisoryVerdict;
   /** Fingerprints of the warnings accepted on their own, in advisory order, without duplicates. */
@@ -82,14 +84,15 @@ export function foldVerdicts(advisories: readonly AdjudicatedAdvisory[]): FoldRe
   return { verdict, acceptedFingerprints, repairReasons };
 }
 
-export interface AdvisoryJudgeOutcome {
+export const AdvisoryJudgeOutcome = Schema.Struct({
   /** "ACCEPTED" | "REJECTED" | "NEEDS_INFO", or "error" when the judge call failed. */
-  verdict: string;
-  rationale: string;
+  verdict: Schema.mutableKey(Schema.String),
+  rationale: Schema.mutableKey(Schema.String),
   /** The judgement's confidence passed its in-range check. */
-  valid: boolean;
-  run_id?: string;
-}
+  valid: Schema.mutableKey(Schema.Boolean),
+  run_id: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type AdvisoryJudgeOutcome = typeof AdvisoryJudgeOutcome.Type
 
 /**
  * Applies an escalation judgement to a low-confidence abstain: REJECTED

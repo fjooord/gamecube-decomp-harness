@@ -20,8 +20,11 @@
  * difference over the shared corpus in __fixtures__/banned-idioms/.
  */
 import type { WorkspaceExec } from "@server/infrastructure/shell";
-import { uploadThroughExec } from "@server/core/validation/steering/steering-check.js";
+import { uploadThroughExecEffect } from "@server/core/validation/steering/steering-check.js";
 import type { WorkerMicroGateResult } from "./micro-gates.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 
 const BANNED_IDIOMS_TIMEOUT_MS = 120_000;
 
@@ -374,46 +377,55 @@ if __name__ == '__main__':
     print(json.dumps(lint(request['diff'], context_for(request))))
 `;
 
-export interface BannedIdiomSandboxRequest {
+export const BannedIdiomSandboxRequest = Schema.Struct({
   /** The attempt's write-set diff (what the host lint receives). */
-  diff: string;
-  targetFunction?: string;
+  diff: Schema.mutableKey(Schema.String),
+  targetFunction: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Workspace-relative pre-attempt snapshot (the QA twin) and the paths it holds. */
-  snapshotDir: string | null;
-  snapshotPaths: string[];
-  symbolsPath: string;
-}
+  snapshotDir: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  snapshotPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  symbolsPath: Schema.mutableKey(Schema.String)
+})
+export type BannedIdiomSandboxRequest = typeof BannedIdiomSandboxRequest.Type
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
  * Run the banned-idiom lint in the sandbox. The request (diff included) is
  * uploaded to `requestPath`; a job that does not answer is `tool_unavailable`,
  * never a host lint.
  */
-export async function lintBannedIdiomsInSandbox(
+export const lintBannedIdiomsInSandboxEffect = (
+  workspaceExec: WorkspaceExec,
+  request: BannedIdiomSandboxRequest,
+  requestPath: string,
+): Effect.Effect<WorkerMicroGateResult> => Effect.gen(function* () {
+  const gate = "banned_idioms" as const;
+  const unavailable = (toolError: string): WorkerMicroGateResult => ({ gate, status: "tool_unavailable", reasons: [], toolError });
+  const upload = yield* attempt(uploadThroughExecEffect(workspaceExec, requestPath, JSON.stringify(request)));
+  if (!upload.ok) return unavailable(`banned-idiom request upload failed: ${message(upload.failure)}`);
+  const run = yield* attempt(fromPromise(() => workspaceExec.exec(["python3", "-c", BANNED_IDIOMS_PY, requestPath], { timeoutMs: BANNED_IDIOMS_TIMEOUT_MS })));
+  if (!run.ok) return unavailable(`banned-idiom lint failed: ${message(run.failure)}`);
+  const result = run.value;
+  const notAnswered = unavailable(`banned-idiom lint did not answer (exit ${result.exitCode}): ${result.stderr.trim().slice(-400)}`);
+  const read = yield* attempt(fromSync(() => JSON.parse(result.stdout) as { gate?: unknown; status?: unknown; reasons?: unknown }));
+  if (!read.ok) return notAnswered;
+  const parsed = read.value;
+  if (result.exitCode !== 0 || parsed.gate !== gate || (parsed.status !== "passed" && parsed.status !== "failed" && parsed.status !== "skipped") || !Array.isArray(parsed.reasons)) {
+    return notAnswered;
+  }
+  return { gate, status: parsed.status, reasons: parsed.reasons.map(String) };
+});
+
+/**
+ * Run the banned-idiom lint in the sandbox. The request (diff included) is
+ * uploaded to `requestPath`; a job that does not answer is `tool_unavailable`,
+ * never a host lint.
+ */
+export function lintBannedIdiomsInSandbox(
   workspaceExec: WorkspaceExec,
   request: BannedIdiomSandboxRequest,
   requestPath: string,
 ): Promise<WorkerMicroGateResult> {
-  const gate = "banned_idioms" as const;
-  const unavailable = (toolError: string): WorkerMicroGateResult => ({ gate, status: "tool_unavailable", reasons: [], toolError });
-  try {
-    await uploadThroughExec(workspaceExec, requestPath, JSON.stringify(request));
-  } catch (error) {
-    return unavailable(`banned-idiom request upload failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  let result: { exitCode: number; stdout: string; stderr: string };
-  try {
-    result = await workspaceExec.exec(["python3", "-c", BANNED_IDIOMS_PY, requestPath], { timeoutMs: BANNED_IDIOMS_TIMEOUT_MS });
-  } catch (error) {
-    return unavailable(`banned-idiom lint failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  try {
-    const parsed = JSON.parse(result.stdout) as { gate?: unknown; status?: unknown; reasons?: unknown };
-    if (result.exitCode !== 0 || parsed.gate !== gate || (parsed.status !== "passed" && parsed.status !== "failed" && parsed.status !== "skipped") || !Array.isArray(parsed.reasons)) {
-      throw new Error("malformed answer");
-    }
-    return { gate, status: parsed.status, reasons: parsed.reasons.map(String) };
-  } catch {
-    return unavailable(`banned-idiom lint did not answer (exit ${result.exitCode}): ${result.stderr.trim().slice(-400)}`);
-  }
+  return runPromise(lintBannedIdiomsInSandboxEffect(workspaceExec, request, requestPath));
 }

@@ -149,6 +149,7 @@ export function bool(probability: number): FakeReply {
   return { answers: { justified: { type: "bool", probability } }, usage: { input: 500, output: 20 } };
 }
 
+// Stays async: a test fixture that only awaits the agent-kernel test helpers, with no failure of its own.
 export async function createAdjudicationHarness(opts: {
   calls?: CallScript;
   decisions?: DecisionScript;

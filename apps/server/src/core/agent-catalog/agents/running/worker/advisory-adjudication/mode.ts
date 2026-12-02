@@ -11,17 +11,14 @@ import {
   thresholdsFor,
   type AdvisoryAdjudicationConfig,
 } from "./config.js";
+import { Schema } from "effect"
 
 export type { AdvisoryAdjudicationMode };
 
-export type ModeDowngradeReason =
-  /** The config has no thresholds for the decision model. */
-  | "no-thresholds"
-  /** The thresholds are recorded as exploratory (uncalibrated or failing a bar). */
-  | "not-enforcement-qualified"
-  /** Marked enforcement-qualified, but the recorded evidence misses a bar of §6.9. */
-  | "qualification-evidence-insufficient";
+export const ModeDowngradeReason = Schema.Literals(["no-thresholds", "not-enforcement-qualified", "qualification-evidence-insufficient"])
+export type ModeDowngradeReason = typeof ModeDowngradeReason.Type
 
+// EffectiveMode stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface EffectiveMode {
   mode: AdvisoryAdjudicationMode;
   downgradedReason?: ModeDowngradeReason;

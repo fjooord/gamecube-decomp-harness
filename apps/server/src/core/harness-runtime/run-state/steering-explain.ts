@@ -2,6 +2,7 @@ import { immediateTransaction, now, type StateStore } from "@server/core/orchest
 import { setSteeringObservationProbe, steeringObservation } from "./steering.js";
 import { canonicalUnit, sqlPlaceholders, targetKey, unitVariants, withUnitKeys } from "./unit-key.js";
 import { listUnverifiedMatches } from "./unverified-matches.js";
+import { Schema } from "effect"
 
 /**
  * Compiler-delta explain jobs (migration 018, worker-compiler-loop plan
@@ -24,54 +25,59 @@ import { listUnverifiedMatches } from "./unverified-matches.js";
  * writer is a no-op there. Jobs store the canonical unit (`canonicalUnit`, like
  * the observations they explain); a lookup by unit matches either spelling.
  */
-export type SteeringExplainJobStatus = "queued" | "running" | "done" | "failed";
-export type SteeringExplainSource = "observation" | "sweep";
-export type SteeringExplainLabel = "gate" | "ablation";
+export const SteeringExplainJobStatus = Schema.Literals(["queued", "running", "done", "failed"])
+export type SteeringExplainJobStatus = typeof SteeringExplainJobStatus.Type
+export const SteeringExplainSource = Schema.Literals(["observation", "sweep"])
+export type SteeringExplainSource = typeof SteeringExplainSource.Type
+export const SteeringExplainLabel = Schema.Literals(["gate", "ablation"])
+export type SteeringExplainLabel = typeof SteeringExplainLabel.Type
 
-export interface SteeringExplainJobInput {
-  observationId: number;
-  gameId: string;
-  unit: string;
+export const SteeringExplainJobInput = Schema.Struct({
+  observationId: Schema.mutableKey(Schema.Number),
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
   /** Mangled function symbol. */
-  symbol: string;
+  symbol: Schema.mutableKey(Schema.String),
   /** The decide row's `fidelity.input_hash` (or a stand-in when the row has none). */
-  inputHash: string;
+  inputHash: Schema.mutableKey(Schema.String),
   /** `steeringExplainToolHash()`: the toolpack files that compute the delta. */
-  toolHash: string;
-  source?: SteeringExplainSource;
-  label?: SteeringExplainLabel;
+  toolHash: Schema.mutableKey(Schema.String),
+  source: Schema.mutableKey(Schema.optionalKey(SteeringExplainSource)),
+  label: Schema.mutableKey(Schema.optionalKey(SteeringExplainLabel)),
   /** The S* variant measured (`global`, `evidence_sstar`, `steering_sstar`). */
-  variant?: string | null;
+  variant: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** The decide row's fidelity record. */
-  fidelity?: Record<string, unknown>;
+  fidelity: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
   /** Host artifact paths: `{edits, mwcc, decision}` or `{check}`, plus `baseRev`. */
-  inputs?: Record<string, unknown>;
-}
+  inputs: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SteeringExplainJobInput = typeof SteeringExplainJobInput.Type
 
-export interface SteeringExplainJob {
-  id: number;
-  observationId: number;
-  gameId: string;
-  unit: string;
-  symbol: string;
-  inputHash: string;
-  toolHash: string;
-  source: SteeringExplainSource | string;
-  label: SteeringExplainLabel | string;
-  variant: string | null;
-  fidelity: Record<string, unknown>;
-  inputs: Record<string, unknown>;
-  status: SteeringExplainJobStatus | string;
-  attempts: number;
+export const SteeringExplainJob = Schema.Struct({
+  id: Schema.mutableKey(Schema.Number),
+  observationId: Schema.mutableKey(Schema.Number),
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  inputHash: Schema.mutableKey(Schema.String),
+  toolHash: Schema.mutableKey(Schema.String),
+  source: Schema.mutableKey(Schema.Union([SteeringExplainSource, Schema.String])),
+  label: Schema.mutableKey(Schema.Union([SteeringExplainLabel, Schema.String])),
+  variant: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  fidelity: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  inputs: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  status: Schema.mutableKey(Schema.Union([SteeringExplainJobStatus, Schema.String])),
+  attempts: Schema.mutableKey(Schema.Number),
   /** The runner holding the claim (kept after it ends, for diagnosis). */
-  claimOwner: string | null;
+  claimOwner: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** ISO end of the claim lease while running. */
-  claimExpiresAt: string | null;
-  compilerDelta: Record<string, unknown> | null;
-  error: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+  claimExpiresAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  compilerDelta: Schema.mutableKey(Schema.NullOr(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  error: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  createdAt: Schema.mutableKey(Schema.String),
+  updatedAt: Schema.mutableKey(Schema.String)
+})
+export type SteeringExplainJob = typeof SteeringExplainJob.Type
 
 const TABLE = "steering_explain_jobs";
 

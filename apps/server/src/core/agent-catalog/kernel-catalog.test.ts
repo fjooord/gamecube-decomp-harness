@@ -34,6 +34,7 @@ import {
 import { createMeleeLoaderCatalog } from "@server/infrastructure/kernel/bridge/loaders.js";
 import { formatLocator, parseLocator } from "@server/core/knowledge-v2/locator.js";
 import { renderXmlMarkdown } from "@codecaine-ai/prompt-kit";
+import { envPatches } from "@server/core/agent-catalog/test-env.test-support";
 
 const repoRoot = fileURLToPath(new URL("../../../../..", import.meta.url));
 const sampleRepoRoot = resolve(repoRoot, "apps/server/testdata/smoke_repo");
@@ -538,9 +539,9 @@ describe("meleeKernelAgentCatalog", () => {
       const worker = payload.agents.find((agent) => agent.name === "worker");
       return `${worker?.renderedPrompt?.content ?? ""}\n${worker?.context?.renderedContext ?? ""}`;
     };
-    const previous = process.env.ORCH_ADVISORY_ADJUDICATION;
+    const env = envPatches();
     try {
-      delete process.env.ORCH_ADVISORY_ADJUDICATION;
+      env.set({ ORCH_ADVISORY_ADJUDICATION: undefined });
       // Unconfigured: what a run gets by default (shadow).
       const unconfigured = loadKernelAgentsPayload(paths);
       expect(unconfigured.advisoryAdjudication).toBe("shadow");
@@ -558,13 +559,13 @@ describe("meleeKernelAgentCatalog", () => {
       expect(workerText(shadow)).toContain("findings still block acceptance today");
       expect(workerText(enforce)).toContain("A reviewer judges each justification");
 
-      process.env.ORCH_ADVISORY_ADJUDICATION = "enforce";
+      env.set({ ORCH_ADVISORY_ADJUDICATION: "enforce" });
       const configured = loadKernelAgentsPayload(paths);
       expect(configured.advisoryAdjudication).toBe("enforce");
       expect(workerText(configured)).toContain("A reviewer judges each justification");
       expect(loadKernelAgentsPayload(paths, { advisoryAdjudication: "off" }).advisoryAdjudication).toBe("off");
 
-      process.env.ORCH_ADVISORY_ADJUDICATION = "sometimes";
+      env.set({ ORCH_ADVISORY_ADJUDICATION: "sometimes" });
       const invalid = loadKernelAgentsPayload(paths);
       expect(invalid.advisoryAdjudication).toBe("shadow");
       expect(invalid.warnings).toEqual([
@@ -572,8 +573,7 @@ describe("meleeKernelAgentCatalog", () => {
       ]);
       expect(workerText(invalid)).toContain("findings still block acceptance today");
     } finally {
-      if (previous === undefined) delete process.env.ORCH_ADVISORY_ADJUDICATION;
-      else process.env.ORCH_ADVISORY_ADJUDICATION = previous;
+      env.restore();
     }
   });
 

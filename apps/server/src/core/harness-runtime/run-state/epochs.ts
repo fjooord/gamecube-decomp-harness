@@ -1,54 +1,70 @@
-import { getHarnessState, transitionHarnessState } from "@server/core/harness-state/state.js";
+import { getHarnessStateEffect, type HarnessStateError, transitionHarnessStateEffect } from "@server/core/harness-state/state.js";
 import { randomUUID } from "node:crypto";
 import type { ReadinessClassRef, TargetCandidate, TargetReadiness } from "@server/core/shared/types/index.js";
-import { immediateTransaction, now, type StateStore } from "@server/core/orchestrator-state";
+import { immediateTransaction, immediateTransactionEffect, now, nowEffect, type StateStore } from "@server/core/orchestrator-state";
 import {
-  recordEpochCompletedInTransaction,
+  type EpochIntegrationError,
+  recordEpochCompletedInTransactionEffect,
 } from "@server/core/harness-state/epoch-integration.js";
 import type { DeferredSavePointEvidence } from "@server/core/harness-state/evidence.js";
 import type { JsonObject } from "@server/core/harness-state";
 import {
   cancelJob,
+  cancelJobEffect,
   enqueueJob,
   getJob,
   getJobByDedupeKey,
+  type JobStateError,
   requeueJob,
+  requeueJobEffect,
 } from "@server/core/job-queue/kernel.js";
 import { enqueuePayloadForWorkerJob } from "@server/core/harness-runtime/phases/running/workers/worker-job-payload.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
-export type EpochStatus = "active" | "completed" | "error" | "paused";
+/** An epoch command was refused: its epoch, target or run is missing or in the wrong state. */
+export class EpochStateError extends Data.TaggedError("EpochStateError")<{ readonly message: string }> {}
 
-export interface SchedulerEpochConfig {
-  workerPoolSize: number;
-  freshReportGate?: boolean;
+const epochError = (message: string) => new EpochStateError({ message });
+
+export const EpochStatus = Schema.Literals(["active", "completed", "error", "paused"])
+export type EpochStatus = typeof EpochStatus.Type
+
+export const SchedulerEpochConfig = Schema.Struct({
+  workerPoolSize: Schema.mutableKey(Schema.Number),
+  freshReportGate: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   /** Optional cap on targets admitted to one epoch; unset admits every candidate. */
-  epochTargetCap?: number | null;
-}
+  epochTargetCap: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number)))
+})
+export type SchedulerEpochConfig = typeof SchedulerEpochConfig.Type
 
-export interface SchedulerEpochRecord {
-  id: string;
-  runId: string;
-  ordinal: number;
-  workerPoolSize: number;
-  status: string;
-  admittedCount: number;
-  finishedCount: number;
-  boundaryStatus: string | null;
-  boundaryAttemptCount: number;
-  boundaryNextAttemptAt: string | null;
-  routingSummary: Record<string, unknown>;
-  createdAt: string;
-  closedAt: string | null;
-}
+export const SchedulerEpochRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.Number),
+  workerPoolSize: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String),
+  admittedCount: Schema.mutableKey(Schema.Number),
+  finishedCount: Schema.mutableKey(Schema.Number),
+  boundaryStatus: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  boundaryAttemptCount: Schema.mutableKey(Schema.Number),
+  boundaryNextAttemptAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  routingSummary: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  createdAt: Schema.mutableKey(Schema.String),
+  closedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SchedulerEpochRecord = typeof SchedulerEpochRecord.Type
 
-export interface SchedulerEpochCloseResult {
-  epochId: string;
-  status: string;
-  finishedCount: number;
-  closedAt: string;
-  integrationEventId: string | null;
-}
+export const SchedulerEpochCloseResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(Schema.String),
+  finishedCount: Schema.mutableKey(Schema.Number),
+  closedAt: Schema.mutableKey(Schema.String),
+  integrationEventId: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SchedulerEpochCloseResult = typeof SchedulerEpochCloseResult.Type
 
+// SchedulerEpochIntegrationResult stays a TypeScript type: it uses the imported type JsonObject.
 export interface SchedulerEpochIntegrationResult {
   commandId: string;
   correlationId: string;
@@ -61,50 +77,55 @@ export interface SchedulerEpochIntegrationResult {
   spanId?: string;
 }
 
-export interface EpochAdmissionResult {
-  epochId: string;
-  candidateCount: number;
-  admitted: number;
-  skippedExisting: number;
-  skippedMissingSource: number;
-}
+export const EpochAdmissionResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  candidateCount: Schema.mutableKey(Schema.Number),
+  admitted: Schema.mutableKey(Schema.Number),
+  skippedExisting: Schema.mutableKey(Schema.Number),
+  skippedMissingSource: Schema.mutableKey(Schema.Number)
+})
+export type EpochAdmissionResult = typeof EpochAdmissionResult.Type
 
-export interface EpochAvailabilityRefreshResult {
-  epochId: string;
-  availableBefore: number;
-  availableAfter: number;
-  retiredExact: number;
-}
+export const EpochAvailabilityRefreshResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  availableBefore: Schema.mutableKey(Schema.Number),
+  availableAfter: Schema.mutableKey(Schema.Number),
+  retiredExact: Schema.mutableKey(Schema.Number)
+})
+export type EpochAvailabilityRefreshResult = typeof EpochAvailabilityRefreshResult.Type
 
-export interface RequeueEpochTargetResult {
-  epochId: string;
-  epochTargetId: string;
-  infraFailureCountAfter: number;
-  infraFailureCountBefore: number;
-  jobId: string;
-  targetKey: string;
-}
+export const RequeueEpochTargetResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  epochTargetId: Schema.mutableKey(Schema.String),
+  infraFailureCountAfter: Schema.mutableKey(Schema.Number),
+  infraFailureCountBefore: Schema.mutableKey(Schema.Number),
+  jobId: Schema.mutableKey(Schema.String),
+  targetKey: Schema.mutableKey(Schema.String)
+})
+export type RequeueEpochTargetResult = typeof RequeueEpochTargetResult.Type
 
-export interface ReconcileEpochTargetJobsResult {
-  epochId: string;
-  added: number;
-  removed: number;
-  liveJobs: number;
-  unfinishedTargets: number;
-}
+export const ReconcileEpochTargetJobsResult = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  added: Schema.mutableKey(Schema.Number),
+  removed: Schema.mutableKey(Schema.Number),
+  liveJobs: Schema.mutableKey(Schema.Number),
+  unfinishedTargets: Schema.mutableKey(Schema.Number)
+})
+export type ReconcileEpochTargetJobsResult = typeof ReconcileEpochTargetJobsResult.Type
 
-export interface EpochProgressSummary {
-  epochId: string;
-  ordinal: number;
-  workerPoolSize: number;
-  admitted: number;
-  available: number;
-  claimed: number;
-  finished: number;
-  remaining: number;
-  boundaryStatus: string | null;
-  routingSummary: Record<string, unknown>;
-}
+export const EpochProgressSummary = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.Number),
+  workerPoolSize: Schema.mutableKey(Schema.Number),
+  admitted: Schema.mutableKey(Schema.Number),
+  available: Schema.mutableKey(Schema.Number),
+  claimed: Schema.mutableKey(Schema.Number),
+  finished: Schema.mutableKey(Schema.Number),
+  remaining: Schema.mutableKey(Schema.Number),
+  boundaryStatus: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  routingSummary: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type EpochProgressSummary = typeof EpochProgressSummary.Type
 
 function targetKey(unit: string, symbol: string): string {
   return `${unit}::${symbol}`;
@@ -180,12 +201,13 @@ function rowToEpoch(row: Record<string, unknown>): SchedulerEpochRecord {
   };
 }
 
-export interface EpochBoundaryRetryFailure {
-  attemptCount: number;
-  delayMs: number | null;
-  nextAttemptAt: string | null;
-  terminal: boolean;
-}
+export const EpochBoundaryRetryFailure = Schema.Struct({
+  attemptCount: Schema.mutableKey(Schema.Number),
+  delayMs: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  nextAttemptAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  terminal: Schema.mutableKey(Schema.Boolean)
+})
+export type EpochBoundaryRetryFailure = typeof EpochBoundaryRetryFailure.Type
 
 export function recordEpochBoundaryRetryFailure(
   store: StateStore,
@@ -193,11 +215,20 @@ export function recordEpochBoundaryRetryFailure(
   config: { enabled: boolean; maxAttempts: number; baseMs: number; maxMs: number },
   occurredAt = new Date(),
 ): EpochBoundaryRetryFailure {
-  return immediateTransaction(store.db, () => {
-    const row = store.db.query("SELECT boundary_attempt_count FROM epochs WHERE id = ?").get(epochId) as
+  return runSync(recordEpochBoundaryRetryFailureEffect(store, epochId, config, occurredAt));
+}
+
+export const recordEpochBoundaryRetryFailureEffect = (
+  store: StateStore,
+  epochId: string,
+  config: { enabled: boolean; maxAttempts: number; baseMs: number; maxMs: number },
+  occurredAt = new Date(),
+): Effect.Effect<EpochBoundaryRetryFailure, EpochStateError | Rejected> =>
+  immediateTransactionEffect(store.db, Effect.gen(function* () {
+    const row = yield* fromSync(() => store.db.query("SELECT boundary_attempt_count FROM epochs WHERE id = ?").get(epochId) as
       | { boundary_attempt_count: number }
-      | undefined;
-    if (!row) throw new Error(`Epoch not found: ${epochId}`);
+      | null);
+    if (!row) return yield* epochError(`Epoch not found: ${epochId}`);
     const attemptCount = Number(row.boundary_attempt_count ?? 0) + 1;
     const terminal = !config.enabled || attemptCount >= Math.max(1, Math.floor(config.maxAttempts));
     const delayMs = terminal
@@ -207,12 +238,11 @@ export function recordEpochBoundaryRetryFailure(
           Math.max(0, Math.floor(config.baseMs)) * 2 ** Math.max(0, attemptCount - 1),
         );
     const nextAttemptAt = delayMs === null ? null : new Date(occurredAt.getTime() + delayMs).toISOString();
-    store.db.query(`UPDATE epochs
+    yield* fromSync(() => store.db.query(`UPDATE epochs
       SET status = 'error', boundary_status = ?, boundary_attempt_count = ?, boundary_next_attempt_at = ?
-      WHERE id = ?`).run(terminal ? "retry_exhausted" : "retry_scheduled", attemptCount, nextAttemptAt, epochId);
+      WHERE id = ?`).run(terminal ? "retry_exhausted" : "retry_scheduled", attemptCount, nextAttemptAt, epochId));
     return { attemptCount, delayMs, nextAttemptAt, terminal };
-  });
-}
+  }));
 
 export function resetEpochBoundaryRetries(store: StateStore, runId: string): void {
   store.db.query(`UPDATE epochs
@@ -259,117 +289,142 @@ export function startSchedulerEpoch(store: StateStore, runId: string, config: Sc
   });
 }
 
+type CloseSchedulerEpochParams = {
+  status: EpochStatus;
+  boundaryStatus?: string | null;
+  routingSummary?: Record<string, unknown>;
+  integration?: SchedulerEpochIntegrationResult;
+};
+
 export function closeSchedulerEpoch(
   store: StateStore,
   epochId: string,
-  params: {
-    status: EpochStatus;
-    boundaryStatus?: string | null;
-    routingSummary?: Record<string, unknown>;
-    integration?: SchedulerEpochIntegrationResult;
-  },
+  params: CloseSchedulerEpochParams,
 ): SchedulerEpochCloseResult {
-  const closedAt = now();
-  return immediateTransaction(store.db, () => {
-    const row = store.db.query("SELECT id FROM epochs WHERE id = ?").get(epochId) as Record<string, unknown> | undefined;
-    if (!row) throw new Error(`Epoch not found: ${epochId}`);
-    store.db
-      .query(
-        `
-          UPDATE epochs
-          SET status = ?,
-              finished_count = (
-                SELECT COUNT(*)
-                FROM epoch_targets
-                WHERE epoch_targets.epoch_id = epochs.id
-                  AND epoch_targets.status = 'finished'
-              ),
-              boundary_status = ?,
-              routing_summary_json = ?,
-              closed_at = ?
-          WHERE id = ?
-        `,
-      )
-      .run(params.status, params.boundaryStatus ?? params.status, JSON.stringify(params.routingSummary ?? {}), closedAt, epochId);
-    const pendingWorkerJobs = store.db
-      .query(
-        `
-          SELECT jobs.job_id
-          FROM jobs
-          JOIN epoch_targets ON epoch_targets.id = jobs.dedupe_key
-          WHERE epoch_targets.epoch_id = ?
-            AND jobs.kind = 'worker'
-            AND jobs.status IN ('queued', 'waiting')
-            AND NOT EXISTS (
-              SELECT 1
-              FROM target_claims
-              WHERE target_claims.id = json_extract(jobs.payload_json, '$.target_claim_id')
-                AND target_claims.worker_id = json_extract(jobs.payload_json, '$.worker_id')
-                AND target_claims.status = 'active'
-            )
-        `,
-      )
-      .all(epochId) as Array<{ job_id: string }>;
-    for (const job of pendingWorkerJobs) {
-      cancelJob(store, { jobId: job.job_id, reason: "epoch_closed", actor: "runner" });
-    }
-    let integrationEventId: string | null = null;
-    if (params.integration) {
-      const integrationEntry = recordEpochCompletedInTransaction(store.db, {
-        ...params.integration,
-        actor: "runner",
-        epochId,
-        occurredAt: params.integration.occurredAt ?? closedAt,
-      });
-      integrationEventId = integrationEntry.caused_by_event_id;
-    }
-    const updated = store.db.query("SELECT finished_count, status FROM epochs WHERE id = ?").get(epochId) as Record<string, unknown>;
-    return {
-      epochId,
-      status: String(updated.status),
-      finishedCount: Number(updated.finished_count ?? 0),
-      closedAt,
-      integrationEventId,
-    };
-  });
+  return runSync(closeSchedulerEpochEffect(store, epochId, params));
 }
+
+export const closeSchedulerEpochEffect = (
+  store: StateStore,
+  epochId: string,
+  params: CloseSchedulerEpochParams,
+): Effect.Effect<SchedulerEpochCloseResult, EpochStateError | JobStateError | EpochIntegrationError | Rejected> =>
+  Effect.gen(function* () {
+    const closedAt = yield* nowEffect;
+    return yield* immediateTransactionEffect(store.db, Effect.gen(function* () {
+      const row = yield* fromSync(() => store.db.query("SELECT id FROM epochs WHERE id = ?").get(epochId) as Record<string, unknown> | null);
+      if (!row) return yield* epochError(`Epoch not found: ${epochId}`);
+      const pendingWorkerJobs = yield* fromSync(() => {
+        store.db
+          .query(
+            `
+              UPDATE epochs
+              SET status = ?,
+                  finished_count = (
+                    SELECT COUNT(*)
+                    FROM epoch_targets
+                    WHERE epoch_targets.epoch_id = epochs.id
+                      AND epoch_targets.status = 'finished'
+                  ),
+                  boundary_status = ?,
+                  routing_summary_json = ?,
+                  closed_at = ?
+              WHERE id = ?
+            `,
+          )
+          .run(params.status, params.boundaryStatus ?? params.status, JSON.stringify(params.routingSummary ?? {}), closedAt, epochId);
+        return store.db
+          .query(
+            `
+              SELECT jobs.job_id
+              FROM jobs
+              JOIN epoch_targets ON epoch_targets.id = jobs.dedupe_key
+              WHERE epoch_targets.epoch_id = ?
+                AND jobs.kind = 'worker'
+                AND jobs.status IN ('queued', 'waiting')
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM target_claims
+                  WHERE target_claims.id = json_extract(jobs.payload_json, '$.target_claim_id')
+                    AND target_claims.worker_id = json_extract(jobs.payload_json, '$.worker_id')
+                    AND target_claims.status = 'active'
+                )
+            `,
+          )
+          .all(epochId) as Array<{ job_id: string }>;
+      });
+      for (const job of pendingWorkerJobs) {
+        yield* cancelJobEffect(store, { jobId: job.job_id, reason: "epoch_closed", actor: "runner" });
+      }
+      let integrationEventId: string | null = null;
+      if (params.integration) {
+        const integrationEntry = yield* recordEpochCompletedInTransactionEffect(store.db, {
+          ...params.integration,
+          actor: "runner",
+          epochId,
+          occurredAt: params.integration.occurredAt ?? closedAt,
+        });
+        integrationEventId = integrationEntry.caused_by_event_id;
+      }
+      const updated = yield* fromSync(() => store.db.query("SELECT finished_count, status FROM epochs WHERE id = ?").get(epochId) as Record<string, unknown>);
+      return {
+        epochId,
+        status: String(updated.status),
+        finishedCount: Number(updated.finished_count ?? 0),
+        closedAt,
+        integrationEventId,
+      };
+    }));
+  });
 
 /**
  * Accepts the head-advancing epoch boundary before appending its save-point
  * evidence. Each event keeps its owning workflow correlation while sharing
  * one command/root span and linking the harness evidence to the run event.
  */
+type CloseSchedulerEpochWithEvidenceParams = {
+  status: EpochStatus;
+  boundaryStatus?: string | null;
+  routingSummary?: Record<string, unknown>;
+  integration: SchedulerEpochIntegrationResult;
+  savePointEvidence: DeferredSavePointEvidence;
+};
+
 export function closeSchedulerEpochWithEvidence(
   store: StateStore,
   epochId: string,
-  params: {
-    status: EpochStatus;
-    boundaryStatus?: string | null;
-    routingSummary?: Record<string, unknown>;
-    integration: SchedulerEpochIntegrationResult;
-    savePointEvidence: DeferredSavePointEvidence;
-  },
+  params: CloseSchedulerEpochWithEvidenceParams,
 ): SchedulerEpochCloseResult {
-  const run = store.db.query("SELECT game_id FROM runs WHERE id = ?").get(params.integration.runId) as { game_id: string } | null;
-  const gameId = params.integration.gameId ?? run?.game_id;
-  const harness = gameId ? getHarnessState(store.db, gameId) : null;
-  if (harness && gameId) {
-    if (params.savePointEvidence?.status !== "recorded") throw new Error("Epoch evidence capture failed; Sync admission is blocked");
-    const evidence = params.savePointEvidence;
-    const closed = closeSchedulerEpoch(store, epochId, params);
-    const eventId = `epoch-save-point:${epochId}`;
-    const existing = store.db.query("SELECT event_id FROM harness_timeline_entries WHERE game_id = ? AND event_id = ?").get(gameId, eventId);
-    const current = getHarnessState(store.db, gameId)!;
-    if (!existing) transitionHarnessState(store.db, {
-      gameId, expectedRevision: current.identity.revision, commandId: eventId,
-      patch: { readiness: { build: "ready", evidence: "ready" }, history: { save_point_id: evidence.savePointId }, execution: { workflow: "sync", status: "active" } },
-      boundary: { eventId, kind: "save_point", outcome: "recorded", runId: params.integration.runId, epochId,
-        evidence: { save_point_id: evidence.savePointId, artifacts: evidence.artifactPaths, score_delta: params.integration.scoreDelta, freshness: "valid" } },
-    });
-    return closed;
-  }
-  throw new Error("Epoch evidence requires an initialized harness");
+  return runSync(closeSchedulerEpochWithEvidenceEffect(store, epochId, params));
 }
+
+export const closeSchedulerEpochWithEvidenceEffect = (
+  store: StateStore,
+  epochId: string,
+  params: CloseSchedulerEpochWithEvidenceParams,
+): Effect.Effect<SchedulerEpochCloseResult, EpochStateError | JobStateError | EpochIntegrationError | HarnessStateError | Rejected> =>
+  Effect.gen(function* () {
+    const run = yield* fromSync(() => store.db.query("SELECT game_id FROM runs WHERE id = ?").get(params.integration.runId) as { game_id: string } | null);
+    const gameId = params.integration.gameId ?? run?.game_id;
+    const harness = gameId ? yield* getHarnessStateEffect(store.db, gameId) : null;
+    if (!harness || !gameId) return yield* epochError("Epoch evidence requires an initialized harness");
+    if (params.savePointEvidence?.status !== "recorded") return yield* epochError("Epoch evidence capture failed; Sync admission is blocked");
+    const evidence = params.savePointEvidence;
+    const closed = yield* closeSchedulerEpochEffect(store, epochId, params);
+    const eventId = `epoch-save-point:${epochId}`;
+    const existing = yield* fromSync(() => store.db.query("SELECT event_id FROM harness_timeline_entries WHERE game_id = ? AND event_id = ?").get(gameId, eventId));
+    if (!existing) {
+      const current = yield* getHarnessStateEffect(store.db, gameId);
+      if (!current) return yield* epochError("Epoch evidence requires an initialized harness");
+      yield* transitionHarnessStateEffect(store.db, {
+        gameId, expectedRevision: current.identity.revision, commandId: eventId,
+        patch: { readiness: { build: "ready", evidence: "ready" }, history: { save_point_id: evidence.savePointId }, execution: { workflow: "sync", status: "active" } },
+        boundary: { eventId, kind: "save_point", outcome: "recorded", runId: params.integration.runId, epochId,
+          evidence: { save_point_id: evidence.savePointId, artifacts: evidence.artifactPaths, score_delta: params.integration.scoreDelta, freshness: "valid" } },
+      });
+    }
+    return closed;
+  });
 
 /**
  * `epoch_targets.reason` for an admitted target with not-ready classes:
@@ -420,85 +475,94 @@ export function epochTargetNotReadyClasses(store: StateStore, epochTargetId: str
   return loadEpochTargetReadiness(store, epochTargetId)?.unmet ?? [];
 }
 
-export function admitEpochTargets(
-  store: StateStore,
-  params: {
-    epochId: string;
-    runId: string;
-    candidates: TargetCandidate[];
-    workerPoolSize: number;
-  },
-): EpochAdmissionResult {
-  const insertTarget = store.db.query(
-    `
-      INSERT INTO epoch_targets (
-        id, epoch_id, run_id, target_key, unit, symbol, source_path, size,
-        baseline_score, priority, reason, admission_index, status, admitted_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'admitted', ?)
-    `,
-  );
+type AdmitEpochTargetsParams = {
+  epochId: string;
+  runId: string;
+  candidates: TargetCandidate[];
+  workerPoolSize: number;
+};
 
-  return immediateTransaction(store.db, () => {
-    const epoch = store.db.query("SELECT run_id FROM epochs WHERE id = ?").get(params.epochId) as Record<string, unknown> | undefined;
-    if (!epoch) throw new Error(`Epoch not found: ${params.epochId}`);
-    const runId = String(epoch.run_id);
-    const run = store.db
-      .query("SELECT COALESCE(game_id, 'melee') AS game_id, trace_id FROM runs WHERE id = ?")
-      .get(runId) as Record<string, unknown> | undefined;
-    if (!run) throw new Error(`Run not found: ${runId}`);
-    const startIndexRow = store.db
-      .query("SELECT COALESCE(MAX(admission_index), -1) + 1 AS start_index FROM epoch_targets WHERE epoch_id = ?")
-      .get(params.epochId) as Record<string, unknown> | undefined;
-    const startIndex = Number(startIndexRow?.start_index ?? 0);
-    const selected = selectEpochAdmissionCandidates({
-      candidates: params.candidates,
-      existingKeys: existingTargetKeys(store, params.epochId),
-    });
-    const admittedAt = now();
-    selected.selected.forEach((candidate, index) => {
-      const key = targetKey(candidate.unit, candidate.symbol);
-      const epochTargetId = randomUUID();
-      insertTarget.run(
-        epochTargetId,
-        params.epochId,
-        runId,
-        key,
-        candidate.unit,
-        candidate.symbol,
-        candidate.sourcePath,
-        candidate.size,
-        candidate.fuzzy,
-        0,
-        epochTargetReadinessReason(candidate.readiness),
-        startIndex + index,
-        admittedAt,
-      );
-      enqueueJob(store, {
-        kind: "worker",
-        dedupeKey: epochTargetId,
-        gameId: String(run.game_id),
-        runId,
-        priority: 0,
-        payload: {
-          epoch_target_id: epochTargetId,
-          epoch_id: params.epochId,
-          target_key: key,
-        },
-        traceId: run.trace_id == null ? undefined : String(run.trace_id),
-        executionClass: "sandbox",
-      });
-    });
-    store.db.query("UPDATE epochs SET admitted_count = admitted_count + ? WHERE id = ?").run(selected.selected.length, params.epochId);
-    return {
-      epochId: params.epochId,
-      candidateCount: params.candidates.length,
-      admitted: selected.selected.length,
-      skippedExisting: selected.skippedExisting,
-      skippedMissingSource: selected.skippedMissingSource,
-    };
-  });
+export function admitEpochTargets(store: StateStore, params: AdmitEpochTargetsParams): EpochAdmissionResult {
+  return runSync(admitEpochTargetsEffect(store, params));
 }
+
+export const admitEpochTargetsEffect = (
+  store: StateStore,
+  params: AdmitEpochTargetsParams,
+): Effect.Effect<EpochAdmissionResult, EpochStateError | Rejected> =>
+  Effect.gen(function* () {
+    const insertTarget = yield* fromSync(() => store.db.query(
+      `
+        INSERT INTO epoch_targets (
+          id, epoch_id, run_id, target_key, unit, symbol, source_path, size,
+          baseline_score, priority, reason, admission_index, status, admitted_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'admitted', ?)
+      `,
+    ));
+
+    return yield* immediateTransactionEffect(store.db, Effect.gen(function* () {
+      const epoch = yield* fromSync(() => store.db.query("SELECT run_id FROM epochs WHERE id = ?").get(params.epochId) as Record<string, unknown> | null);
+      if (!epoch) return yield* epochError(`Epoch not found: ${params.epochId}`);
+      const runId = String(epoch.run_id);
+      const run = yield* fromSync(() => store.db
+        .query("SELECT COALESCE(game_id, 'melee') AS game_id, trace_id FROM runs WHERE id = ?")
+        .get(runId) as Record<string, unknown> | null);
+      if (!run) return yield* epochError(`Run not found: ${runId}`);
+      return yield* fromSync(() => {
+        const startIndexRow = store.db
+          .query("SELECT COALESCE(MAX(admission_index), -1) + 1 AS start_index FROM epoch_targets WHERE epoch_id = ?")
+          .get(params.epochId) as Record<string, unknown> | undefined;
+        const startIndex = Number(startIndexRow?.start_index ?? 0);
+        const selected = selectEpochAdmissionCandidates({
+          candidates: params.candidates,
+          existingKeys: existingTargetKeys(store, params.epochId),
+        });
+        const admittedAt = now();
+        selected.selected.forEach((candidate, index) => {
+          const key = targetKey(candidate.unit, candidate.symbol);
+          const epochTargetId = randomUUID();
+          insertTarget.run(
+            epochTargetId,
+            params.epochId,
+            runId,
+            key,
+            candidate.unit,
+            candidate.symbol,
+            candidate.sourcePath,
+            candidate.size,
+            candidate.fuzzy,
+            0,
+            epochTargetReadinessReason(candidate.readiness),
+            startIndex + index,
+            admittedAt,
+          );
+          enqueueJob(store, {
+            kind: "worker",
+            dedupeKey: epochTargetId,
+            gameId: String(run.game_id),
+            runId,
+            priority: 0,
+            payload: {
+              epoch_target_id: epochTargetId,
+              epoch_id: params.epochId,
+              target_key: key,
+            },
+            ...(run.trace_id == null ? {} : { traceId: String(run.trace_id) }),
+            executionClass: "sandbox",
+          });
+        });
+        store.db.query("UPDATE epochs SET admitted_count = admitted_count + ? WHERE id = ?").run(selected.selected.length, params.epochId);
+        return {
+          epochId: params.epochId,
+          candidateCount: params.candidates.length,
+          admitted: selected.selected.length,
+          skippedExisting: selected.skippedExisting,
+          skippedMissingSource: selected.skippedMissingSource,
+        };
+      });
+    }));
+  });
 
 /** Keeps fungible worker-job coverage close to the epoch's unfinished target count. */
 export function reconcileEpochTargetJobs(
@@ -571,7 +635,7 @@ export function reconcileEpochTargetJobs(
           epoch_id: String(row.epoch_id),
           target_key: String(row.target_key),
         },
-        traceId: row.trace_id == null ? undefined : String(row.trace_id),
+        ...(row.trace_id == null ? {} : { traceId: String(row.trace_id) }),
         executionClass: "sandbox",
       });
     }
@@ -616,52 +680,64 @@ function refreshEpochFinishedCount(store: StateStore, epochId: string): void {
     .run(epochId);
 }
 
+type RequeueEpochTargetParams = {
+  epochTargetId: string;
+  actor?: Parameters<typeof requeueJob>[1]["actor"];
+  at?: string;
+};
+
 /** Reopens a finished epoch target and ensures its worker job is queued for another attempt. */
-export function requeueEpochTarget(
+export function requeueEpochTarget(store: StateStore, params: RequeueEpochTargetParams): RequeueEpochTargetResult {
+  return runSync(requeueEpochTargetEffect(store, params));
+}
+
+export const requeueEpochTargetEffect = (
   store: StateStore,
-  params: {
-    epochTargetId: string;
-    actor?: Parameters<typeof requeueJob>[1]["actor"];
-    at?: string;
-  },
-): RequeueEpochTargetResult {
-  return immediateTransaction(store.db, () => {
-    const target = store.db
+  params: RequeueEpochTargetParams,
+): Effect.Effect<RequeueEpochTargetResult, EpochStateError | JobStateError | Rejected> =>
+  immediateTransactionEffect(store.db, Effect.gen(function* () {
+    const target = yield* fromSync(() => store.db
       .query("SELECT id, epoch_id, target_key, status, infra_failure_count FROM epoch_targets WHERE id = ?")
-      .get(params.epochTargetId) as Record<string, unknown> | undefined;
-    if (!target) throw new Error(`Epoch target not found: ${params.epochTargetId}`);
+      .get(params.epochTargetId) as Record<string, unknown> | null);
+    if (!target) return yield* epochError(`Epoch target not found: ${params.epochTargetId}`);
     if (target.status !== "finished") {
-      throw new Error(`Only finished epoch targets can be requeued: ${params.epochTargetId} is ${String(target.status)}`);
+      return yield* epochError(`Only finished epoch targets can be requeued: ${params.epochTargetId} is ${String(target.status)}`);
     }
-    const associatedJobRow = store.db.query(`SELECT job_id FROM jobs
-      WHERE kind = 'worker'
-        AND status IN ('queued', 'waiting')
-        AND (
-          json_extract(payload_json, '$.claimed_epoch_target_id') = ?
-          OR (
-            json_extract(payload_json, '$.claimed_epoch_target_id') IS NULL
-            AND json_extract(payload_json, '$.epoch_target_id') = ?
+    const { associatedJob, terminalJob } = yield* fromSync(() => {
+      const associatedJobRow = store.db.query(`SELECT job_id FROM jobs
+        WHERE kind = 'worker'
+          AND status IN ('queued', 'waiting')
+          AND (
+            json_extract(payload_json, '$.claimed_epoch_target_id') = ?
+            OR (
+              json_extract(payload_json, '$.claimed_epoch_target_id') IS NULL
+              AND json_extract(payload_json, '$.epoch_target_id') = ?
+            )
           )
-        )
-      ORDER BY created_at ASC, job_id ASC
-      LIMIT 1`).get(params.epochTargetId, params.epochTargetId) as { job_id: string } | undefined;
-    const associatedJob = associatedJobRow ? getJob(store, associatedJobRow.job_id) : null;
-    const terminalJob = getJobByDedupeKey(store, "worker", params.epochTargetId);
+        ORDER BY created_at ASC, job_id ASC
+        LIMIT 1`).get(params.epochTargetId, params.epochTargetId) as { job_id: string } | null;
+      return {
+        associatedJob: associatedJobRow ? getJob(store, associatedJobRow.job_id) : null,
+        terminalJob: getJobByDedupeKey(store, "worker", params.epochTargetId),
+      };
+    });
     const job = associatedJob
       ? associatedJob
-      : requeueJob(store, {
+      : yield* requeueJobEffect(store, {
           kind: "worker",
           dedupeKey: params.epochTargetId,
           payload: enqueuePayloadForWorkerJob(terminalJob?.payload ?? {}),
           actor: params.actor ?? "runner",
-          at: params.at,
+          ...(params.at === undefined ? {} : { at: params.at }),
         });
     const infraFailureCountBefore = Number(target.infra_failure_count ?? 0);
-    store.db
-      .query("UPDATE epoch_targets SET status = 'admitted', claimed_at = NULL, finished_at = NULL, infra_failure_count = 0 WHERE id = ?")
-      .run(params.epochTargetId);
     const epochId = String(target.epoch_id);
-    refreshEpochFinishedCount(store, epochId);
+    yield* fromSync(() => {
+      store.db
+        .query("UPDATE epoch_targets SET status = 'admitted', claimed_at = NULL, finished_at = NULL, infra_failure_count = 0 WHERE id = ?")
+        .run(params.epochTargetId);
+      refreshEpochFinishedCount(store, epochId);
+    });
     return {
       epochId,
       epochTargetId: params.epochTargetId,
@@ -670,8 +746,7 @@ export function requeueEpochTarget(
       jobId: job.jobId,
       targetKey: String(target.target_key),
     };
-  });
-}
+  }));
 
 export function refreshEpochTargetAvailability(
   store: StateStore,
@@ -717,9 +792,14 @@ function availableCountForEpoch(store: StateStore, epochId: string): number {
 }
 
 export function schedulerEpochProgress(store: StateStore, epochId: string): EpochProgressSummary {
-  const epoch = store.db.query("SELECT * FROM epochs WHERE id = ?").get(epochId) as Record<string, unknown> | undefined;
-  if (!epoch) throw new Error(`Epoch not found: ${epochId}`);
-  const counts = store.db
+  return runSync(schedulerEpochProgressEffect(store, epochId));
+}
+
+export const schedulerEpochProgressEffect = (store: StateStore, epochId: string): Effect.Effect<EpochProgressSummary, EpochStateError | Rejected> =>
+  Effect.gen(function* () {
+  const epoch = yield* fromSync(() => store.db.query("SELECT * FROM epochs WHERE id = ?").get(epochId) as Record<string, unknown> | null);
+  if (!epoch) return yield* epochError(`Epoch not found: ${epochId}`);
+  const counts = yield* fromSync(() => store.db
     .query(
       `
         SELECT status, COUNT(*) AS count
@@ -728,7 +808,7 @@ export function schedulerEpochProgress(store: StateStore, epochId: string): Epoc
         GROUP BY status
       `,
     )
-    .all(epochId) as Record<string, unknown>[];
+    .all(epochId) as Record<string, unknown>[]);
   const byStatus = new Map(counts.map((row) => [String(row.status), Number(row.count)]));
   const record = rowToEpoch(epoch);
   const admitted = Number(epoch.admitted_count ?? 0);
@@ -747,4 +827,4 @@ export function schedulerEpochProgress(store: StateStore, epochId: string): Epoc
     boundaryStatus: record.boundaryStatus,
     routingSummary: record.routingSummary,
   };
-}
+  });

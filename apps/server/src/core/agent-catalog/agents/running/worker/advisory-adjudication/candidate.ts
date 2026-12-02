@@ -16,6 +16,7 @@ import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
 import type { AdvisoryAdjudication, LlmReviewCandidate, LlmReviewIneligibleReason, LlmReviewKernelRun } from "./types.js";
 
+// BuildLlmReviewCandidateInput stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface BuildLlmReviewCandidateInput {
   /** Effective mode (after effectiveMode). */
   mode: "shadow" | "enforce";

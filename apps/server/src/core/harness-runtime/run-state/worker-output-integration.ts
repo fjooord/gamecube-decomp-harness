@@ -1,38 +1,80 @@
 import { randomUUID } from "node:crypto";
 import { enqueueJob, getJob, getJobByDedupeKey } from "@server/core/job-queue/kernel.js";
 import type { JobRecord } from "@server/core/job-queue/types.js";
-import { immediateTransaction, now, withBusyRetry, type StateStore } from "@server/core/orchestrator-state";
+import { immediateTransactionEffect, now, withBusyRetry, type StateStore } from "@server/core/orchestrator-state";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Data, Effect, Result, Schema } from "effect"
 
-export type WorkerOutputIntegrationStatus =
-  | "queued" | "applying" | "applied" | "conflict" | "skipped" | "failed"
-  | "resolved" | "needs_rework" | "blocked" | "rejected" | "resolver_failed";
+/** An integration write was refused: its run, record or status does not allow it. */
+export class WorkerOutputIntegrationError extends Data.TaggedError("WorkerOutputIntegrationError")<{ readonly message: string }> {}
 
+const integrationError = (message: string) => new WorkerOutputIntegrationError({ message });
+
+export const WorkerOutputIntegrationStatus = Schema.Literals(["queued", "applying", "applied", "conflict", "skipped", "failed", "resolved", "needs_rework", "blocked", "rejected", "resolver_failed"])
+export type WorkerOutputIntegrationStatus = typeof WorkerOutputIntegrationStatus.Type
+
+// OutcomeStatus stays a TypeScript type: it uses the generic type `Exclude<WorkerOutputIntegrationStatus, "queued" | "applying">`.
 type OutcomeStatus = Exclude<WorkerOutputIntegrationStatus, "queued" | "applying">;
 
-export interface WorkerOutputIntegrationInput {
-  runId: string; epochId: string; epochTargetId: string; targetClaimId: string;
-  workerStateId: string; workerCheckpointId: string; targetKey?: string | null;
-  patchPath?: string | null; diffPath?: string | null; writeSet?: string[];
-  metadata?: Record<string, unknown>;
-}
+export const WorkerOutputIntegrationInput = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  epochTargetId: Schema.mutableKey(Schema.String),
+  targetClaimId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  workerCheckpointId: Schema.mutableKey(Schema.String),
+  targetKey: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  patchPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  diffPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  writeSet: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type WorkerOutputIntegrationInput = typeof WorkerOutputIntegrationInput.Type
 
-export interface WorkerOutputIntegrationRecord {
-  id: string; runId: string; epochId: string; epochTargetId: string; targetClaimId: string;
-  workerStateId: string; workerCheckpointId: string | null; status: WorkerOutputIntegrationStatus;
-  disposition: string | null; targetKey: string | null; patchPath: string | null;
-  diffPath: string | null; itemPath: string | null; summaryPath: string | null;
-  checkStdoutPath: string | null; checkStderrPath: string | null; applyStdoutPath: string | null;
-  applyStderrPath: string | null; writeSet: string[]; conflictPaths: string[];
-  failureReasons: string[]; metadata: Record<string, unknown>; createdAt: string;
-  updatedAt: string; resolvedAt: string | null;
-}
+export const WorkerOutputIntegrationRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  epochTargetId: Schema.mutableKey(Schema.String),
+  targetClaimId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  workerCheckpointId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  status: Schema.mutableKey(WorkerOutputIntegrationStatus),
+  disposition: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  targetKey: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patchPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  diffPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  itemPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  summaryPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  checkStdoutPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  checkStderrPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  applyStdoutPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  applyStderrPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  writeSet: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  conflictPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  failureReasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  createdAt: Schema.mutableKey(Schema.String),
+  updatedAt: Schema.mutableKey(Schema.String),
+  resolvedAt: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type WorkerOutputIntegrationRecord = typeof WorkerOutputIntegrationRecord.Type
 
-export interface WorkerOutputIntegrationUpdate {
-  status?: WorkerOutputIntegrationStatus; disposition?: string | null; itemPath?: string | null;
-  summaryPath?: string | null; checkStdoutPath?: string | null; checkStderrPath?: string | null;
-  applyStdoutPath?: string | null; applyStderrPath?: string | null; conflictPaths?: string[];
-  failureReasons?: string[]; metadata?: Record<string, unknown>; resolvedAt?: string | null;
-}
+export const WorkerOutputIntegrationUpdate = Schema.Struct({
+  status: Schema.mutableKey(Schema.optionalKey(WorkerOutputIntegrationStatus)),
+  disposition: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  itemPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  summaryPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  checkStdoutPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  checkStderrPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  applyStdoutPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  applyStderrPath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  conflictPaths: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  failureReasons: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
+  metadata: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  resolvedAt: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type WorkerOutputIntegrationUpdate = typeof WorkerOutputIntegrationUpdate.Type
 
 const ACTIVE_JOB_STATUSES = ["queued", "claimed", "running", "waiting"] as const;
 const BLOCKING_OUTCOMES = ["conflict", "failed", "needs_rework", "blocked", "resolver_failed"] as const;
@@ -104,12 +146,20 @@ export function getWorkerOutputIntegration(store: StateStore, id: string): Worke
 }
 
 export function enqueueWorkerOutputIntegration(store: StateStore, input: WorkerOutputIntegrationInput): WorkerOutputIntegrationRecord {
+  return runSync(enqueueWorkerOutputIntegrationEffect(store, input));
+}
+
+export const enqueueWorkerOutputIntegrationEffect = (
+  store: StateStore,
+  input: WorkerOutputIntegrationInput,
+): Effect.Effect<WorkerOutputIntegrationRecord, WorkerOutputIntegrationError | Rejected> =>
+  fromSync((): Result.Result<WorkerOutputIntegrationRecord, WorkerOutputIntegrationError> => {
   const existingOutcome = store.db.query("SELECT * FROM integration_outcomes WHERE worker_checkpoint_id = ?").get(input.workerCheckpointId) as Record<string, unknown> | undefined;
   const existingJob = getJobByDedupeKey(store, "integration", input.workerCheckpointId);
-  if (existingJob && ACTIVE_JOB_STATUSES.includes(existingJob.status as typeof ACTIVE_JOB_STATUSES[number])) return jobRecord(store, existingJob);
-  if (existingOutcome && existingJob?.status === "succeeded") return outcomeFromRow(existingOutcome);
+  if (existingJob && ACTIVE_JOB_STATUSES.includes(existingJob.status as typeof ACTIVE_JOB_STATUSES[number])) return Result.succeed(jobRecord(store, existingJob));
+  if (existingOutcome && existingJob?.status === "succeeded") return Result.succeed(outcomeFromRow(existingOutcome));
   const game = store.db.query("SELECT game_id FROM runs WHERE id = ?").get(input.runId) as { game_id?: string } | undefined;
-  if (!game?.game_id) throw new Error(`Run ${input.runId} has no game id`);
+  if (!game?.game_id) return Result.fail(integrationError(`Run ${input.runId} has no game id`));
   const job = enqueueJob(store, {
     kind: "integration", dedupeKey: input.workerCheckpointId, gameId: game.game_id, runId: input.runId,
     priority: 0, concurrencyKey: input.runId, executionClass: "local",
@@ -118,16 +168,24 @@ export function enqueueWorkerOutputIntegration(store: StateStore, input: WorkerO
       worker_checkpoint_id: input.workerCheckpointId, target_key: input.targetKey ?? null,
       metadata: (input.metadata ?? {}) as never },
   });
-  return jobRecord(store, job);
-}
+  return Result.succeed(jobRecord(store, job));
+  }).pipe(Effect.flatMap(Effect.fromResult));
 
 export function updateWorkerOutputIntegration(store: StateStore, id: string, patch: WorkerOutputIntegrationUpdate): WorkerOutputIntegrationRecord {
-  return immediateTransaction(store.db, () => {
+  return runSync(updateWorkerOutputIntegrationEffect(store, id, patch));
+}
+
+export const updateWorkerOutputIntegrationEffect = (
+  store: StateStore,
+  id: string,
+  patch: WorkerOutputIntegrationUpdate,
+): Effect.Effect<WorkerOutputIntegrationRecord, WorkerOutputIntegrationError | Rejected> =>
+  immediateTransactionEffect(store.db, fromSync((): Result.Result<WorkerOutputIntegrationRecord, WorkerOutputIntegrationError> => {
     const currentRow = store.db.query("SELECT * FROM integration_outcomes WHERE id=?").get(id) as Record<string, unknown> | undefined;
     const base = currentRow ? outcomeFromRow(currentRow) : getWorkerOutputIntegration(store, id);
-    if (!base || !base.workerCheckpointId) throw new Error(`Worker output integration not found: ${id}`);
+    if (!base || !base.workerCheckpointId) return Result.fail(integrationError(`Worker output integration not found: ${id}`));
     const status = patch.status ?? base.status;
-    if (status === "queued" || status === "applying") throw new Error(`Dispatch status ${status} belongs to the job kernel`);
+    if (status === "queued" || status === "applying") return Result.fail(integrationError(`Dispatch status ${status} belongs to the job kernel`));
     const at = now(); const metadata = patch.metadata ? { ...base.metadata, ...patch.metadata } : base.metadata;
     store.db.query(`INSERT INTO integration_outcomes (id,run_id,epoch_id,epoch_target_id,target_claim_id,worker_state_id,worker_checkpoint_id,status,disposition,target_key,patch_path,diff_path,item_path,summary_path,check_stdout_path,check_stderr_path,apply_stdout_path,apply_stderr_path,write_set_json,conflict_paths_json,failure_reasons_json,metadata_json,created_at,updated_at,resolved_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -139,9 +197,8 @@ export function updateWorkerOutputIntegration(store: StateStore, id: string, pat
       patch.applyStdoutPath === undefined ? base.applyStdoutPath : patch.applyStdoutPath,patch.applyStderrPath === undefined ? base.applyStderrPath : patch.applyStderrPath,
       JSON.stringify(base.writeSet),JSON.stringify(patch.conflictPaths ?? base.conflictPaths),JSON.stringify(patch.failureReasons ?? base.failureReasons),JSON.stringify(metadata),
       currentRow ? base.createdAt : at,at,patch.resolvedAt === undefined ? base.resolvedAt : patch.resolvedAt);
-    return outcomeFromRow(store.db.query("SELECT * FROM integration_outcomes WHERE worker_checkpoint_id=?").get(base.workerCheckpointId) as Record<string, unknown>);
-  });
-}
+    return Result.succeed(outcomeFromRow(store.db.query("SELECT * FROM integration_outcomes WHERE worker_checkpoint_id=?").get(base.workerCheckpointId) as Record<string, unknown>));
+  }).pipe(Effect.flatMap(Effect.fromResult)));
 
 export function workerOutputIntegrationQueueSummary(store: StateStore, runId: string): Record<string, unknown> {
   const outcomeRows = store.db.query("SELECT status,COUNT(*) count FROM integration_outcomes WHERE run_id=? GROUP BY status").all(runId) as Record<string, unknown>[];

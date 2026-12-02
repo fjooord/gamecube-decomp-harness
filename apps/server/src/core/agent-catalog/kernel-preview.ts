@@ -43,6 +43,8 @@ import { buildWorkerKnowledgeContext } from "@server/core/harness-runtime/phases
 import { gameRoot } from "@server/core/knowledge/paths.js";
 import { resolveKnowledgeCheckout } from "@server/core/knowledge-v2/checkout.js";
 import type { DriftReport } from "@server/core/knowledge-v2/drift/flagger.js";
+import { Config, Effect, Option, Schema } from "effect"
+import { fromSync, runSync } from "@server/core/shared/run";
 
 const sampleSourceReading = {
   sourceFiles: [{ path: "src/melee/ft/chara/ftDemo.c", source: "void ftDemo_KernelViewerSample(void) { /* guarded state update */ }", symbol: "ftDemo_KernelViewerSample" }],
@@ -54,13 +56,15 @@ const sampleSourceReading = {
 };
 
 /** Which `compiler_delta` the worker sample's `steering_probe` carries: a measured delta, one marked unavailable, or none yet. */
-export type CompilerDeltaPreviewVariant = "present" | "unavailable" | "absent";
+export const CompilerDeltaPreviewVariant = Schema.Literals(["present", "unavailable", "absent"])
+export type CompilerDeltaPreviewVariant = typeof CompilerDeltaPreviewVariant.Type
 export const COMPILER_DELTA_PREVIEW_VARIANTS: readonly CompilerDeltaPreviewVariant[] = ["present", "unavailable", "absent"];
 
 export function isCompilerDeltaPreviewVariant(value: unknown): value is CompilerDeltaPreviewVariant {
   return typeof value === "string" && (COMPILER_DELTA_PREVIEW_VARIANTS as readonly string[]).includes(value);
 }
 
+// KernelAgentCatalogContext stays a TypeScript type: it uses the imported type ResolvedGame.
 export interface KernelAgentCatalogContext {
   game: ResolvedGame | null;
   repoRoot: string;
@@ -68,6 +72,7 @@ export interface KernelAgentCatalogContext {
   graphDbPath: string;
 }
 
+// KernelAgentsPayload stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface KernelAgentsPayload {
   generatedAt: string;
   source: "sample";
@@ -87,6 +92,7 @@ export interface KernelAgentsPayload {
   warnings: string[];
 }
 
+// BackfillPreviewContext stays a TypeScript type: it intersects `Pick<BackfillPassContext, "fillOut" | "supporting">`, which is not a struct of this file.
 type BackfillPreviewContext = Pick<BackfillPassContext, "fillOut" | "supporting"> & { headRevision?: string; outputCorrection?: { previous_output: string; parse_error: string } };
 
 export interface KernelPreviewDeps {
@@ -109,13 +115,16 @@ export interface KernelPreviewDeps {
   loadFirstDiff?: (target: KernelPreviewTarget) => Record<string, unknown>;
 }
 
-export interface KernelPreviewTarget {
-  unit: string;
-  symbol: string;
-}
+export const KernelPreviewTarget = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String)
+})
+export type KernelPreviewTarget = typeof KernelPreviewTarget.Type
 
+// KernelPreviewOptions stays a TypeScript type: it uses the generic type `Pick<KernelPreviewDeps, "target" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "previousAttempt" | "compilerDelta">`.
 export type KernelPreviewOptions = Pick<KernelPreviewDeps, "target" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "previousAttempt" | "compilerDelta">;
 
+// WorkerPreviewMode stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 /** Shared by the worker prompt bundle and the viewer's prompt document so both show one variant. */
 interface WorkerPreviewMode {
   advisoryAdjudication: AdvisoryAdjudicationMode;
@@ -364,10 +373,22 @@ function previewSteeringPacket(mode: WorkerPreviewMode, target: { unit: string; 
 // The server knows no run's `--advisory-adjudication` flag, only the env
 // override that wins over it; without one the preview shows what a run gets
 // by default (`DEFAULT_ADVISORY_ADJUDICATION_MODE`, shadow).
-function previewAdvisoryAdjudication(deps: KernelPreviewDeps): AdvisoryAdjudicationMode {
+const previewAdvisoryAdjudication = (deps: KernelPreviewDeps) => Effect.gen(function* () {
   if (deps.advisoryAdjudication) return deps.advisoryAdjudication;
-  const configured = process.env[ADVISORY_ADJUDICATION_ENV];
-  return configured === undefined ? DEFAULT_ADVISORY_ADJUDICATION_MODE : parseAdvisoryAdjudicationMode(configured, ADVISORY_ADJUDICATION_ENV);
+  const configured = yield* Config.option(Config.String(ADVISORY_ADJUDICATION_ENV));
+  return Option.isNone(configured)
+    ? DEFAULT_ADVISORY_ADJUDICATION_MODE
+    : yield* fromSync(() => parseAdvisoryAdjudicationMode(configured.value, ADVISORY_ADJUDICATION_ENV));
+});
+
+/** `{ gameId }` for a selected game, else no key. */
+function gameIdKey(gameId: string | undefined): { gameId?: string } {
+  return gameId === undefined ? {} : { gameId };
+}
+
+/** `{ game }` for a selected game, else no key. */
+function gameKey(game: RunGameMetadata | undefined): { game?: RunGameMetadata } {
+  return game === undefined ? {} : { game };
 }
 
 const DEFAULT_WORKER_PREVIEW_TARGET: KernelPreviewTarget = {
@@ -375,10 +396,11 @@ const DEFAULT_WORKER_PREVIEW_TARGET: KernelPreviewTarget = {
   symbol: "mnVibration_HandleInput",
 };
 
-interface LegacyTargetLocation {
-  sourcePath: string;
-  fuzzyMatchPercent: number | null;
-}
+const LegacyTargetLocation = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.String),
+  fuzzyMatchPercent: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+type LegacyTargetLocation = typeof LegacyTargetLocation.Type
 
 function legacyTargetLocation(graphDbPath: string, target: KernelPreviewTarget): LegacyTargetLocation | null {
   if (!existsSync(graphDbPath)) return null;
@@ -450,7 +472,7 @@ function realWorkerPrompt(
   const game = gameMetadata(paths);
   const cardLoader = deps.loadTargetCard ?? (game
     ? ((selected: KernelPreviewTarget, gameId?: string) => loadV2TargetCard({
-        gameId,
+        ...gameIdKey(gameId),
         unit: selected.unit,
         symbol: selected.symbol,
         budget: "full",
@@ -469,7 +491,7 @@ function realWorkerPrompt(
   const knowledgeContext = (deps.buildWorkerKnowledgeContext ?? buildWorkerKnowledgeContext)(
     sourcePath,
     paths.graphDbPath,
-    { unit: target.unit, symbol: target.symbol, gameId: game?.gameId },
+    { unit: target.unit, symbol: target.symbol, ...gameIdKey(game?.gameId) },
   );
   return workerPrompt({
     packet: {
@@ -488,7 +510,7 @@ function realWorkerPrompt(
     },
     repoRoot: paths.repoRoot,
     stateDir: paths.stateDir,
-    game,
+    ...gameKey(game),
     initialBoardPath: resolve(paths.stateDir, "runs/kernel-viewer/snapshots/initial_board.json"),
     workerLogDir: resolve(paths.stateDir, "runs/kernel-viewer/worker_logs/preview"),
     targetSourceText: checkoutPath && existsSync(checkoutPath)
@@ -542,7 +564,7 @@ function toolContext(entry: ReturnType<typeof meleeKernelAgent>, paths: KernelAg
     cwd: paths.repoRoot,
     repoRoot: paths.repoRoot,
     stateDir: paths.stateDir,
-    game: gameMetadata(paths),
+    ...gameKey(gameMetadata(paths)),
   };
 }
 
@@ -552,7 +574,7 @@ function toolContext(entry: ReturnType<typeof meleeKernelAgent>, paths: KernelAg
  * names them, so the viewer's tool list and the prompt agree.
  */
 function workerPreviewToolIds(paths: KernelAgentCatalogContext, mode: WorkerPreviewMode): string[] {
-  return workerPromptToolIds({ game: gameMetadata(paths), steeringGate: mode.steeringGate });
+  return workerPromptToolIds({ ...gameKey(gameMetadata(paths)), steeringGate: mode.steeringGate });
 }
 
 function renderedTools(
@@ -703,7 +725,7 @@ function samplePrompt(
         },
         repoRoot: paths.repoRoot,
         stateDir: paths.stateDir,
-        game,
+        ...gameKey(game),
         initialBoardPath: resolve(paths.stateDir, "runs/kernel-viewer/snapshots/initial_board.json"),
         workerLogDir: resolve(paths.stateDir, "runs/kernel-viewer/worker_logs/sample"),
         targetSourceText: [
@@ -800,7 +822,7 @@ function samplePrompt(
         ],
         repoRoot: paths.repoRoot,
         stateDir: paths.stateDir,
-        game,
+        ...gameKey(game),
       });
     }
     case "librarian-v2":
@@ -866,7 +888,7 @@ function samplePrompt(
         headRevision: "1e28b4203b",
         repoRoot: paths.repoRoot,
         stateDir: paths.stateDir,
-        game,
+        ...gameKey(game),
       });
     case "backfill-librarian": {
       let context: BackfillPreviewContext | null = null;
@@ -908,10 +930,10 @@ function samplePrompt(
           },
         ],
         supportingSubjects: context?.supporting ?? [],
-        decompStandards: librarianStandardsView(globalStandardsContext({ gameId: game?.gameId })),
+        decompStandards: librarianStandardsView(globalStandardsContext(gameIdKey(game?.gameId))),
         repoRoot: paths.repoRoot,
         stateDir: paths.stateDir,
-        game,
+        ...gameKey(game),
       });
     }
   }
@@ -925,7 +947,7 @@ export function loadKernelAgentsPayload(
   const warnings: string[] = [];
   let advisoryAdjudication: AdvisoryAdjudicationMode = DEFAULT_ADVISORY_ADJUDICATION_MODE;
   try {
-    advisoryAdjudication = previewAdvisoryAdjudication(deps);
+    advisoryAdjudication = runSync(previewAdvisoryAdjudication(deps));
   } catch (error) {
     warnings.push(`Rendering the worker sample as ${DEFAULT_ADVISORY_ADJUDICATION_MODE}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -947,7 +969,7 @@ export function loadKernelAgentsPayload(
         ...(workerTools
           ? {
               tools: workerTools,
-              promptDocument: workerSystemPromptDocument({ packet: { target: { kind: "function" } }, game: gameMetadata(paths), ...promptMode(mode) }),
+              promptDocument: workerSystemPromptDocument({ packet: { target: { kind: "function" } }, ...gameKey(gameMetadata(paths)), ...promptMode(mode) }),
             }
           : {}),
       });

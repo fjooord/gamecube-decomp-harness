@@ -4,28 +4,28 @@
 // `inline_result` in enforce). Both are JSON stored on worker_checkpoints.
 import type { AdvisoryAdjudicationMode } from "@server/core/game-registry/runtime-options.js";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
+import { Schema } from "effect"
 
-export type LlmReviewIneligibleReason =
-  | "not-advisory-only"
-  | "pre-qa-failed"
-  | "review-lint-failed"
-  | "out-of-write-set"
-  | "no-kernel-run";
+export const LlmReviewIneligibleReason = Schema.Literals(["not-advisory-only", "pre-qa-failed", "review-lint-failed", "out-of-write-set", "no-kernel-run"])
+export type LlmReviewIneligibleReason = typeof LlmReviewIneligibleReason.Type
 
 /** A type alias (not an interface) so it stays assignable to a decision's JSON state. */
-export type LlmReviewCodeFacts = {
-  exact: boolean;
-  old_score: number | null;
-  new_score: number | null;
-};
+export const LlmReviewCodeFacts = Schema.Struct({
+  exact: Schema.mutableKey(Schema.Boolean),
+  old_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  new_score: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type LlmReviewCodeFacts = typeof LlmReviewCodeFacts.Type
 
 /** The worker's kernel run the adjudication nests under. */
-export interface LlmReviewKernelRun {
-  run_id: string;
-  container_id: string;
-  pi_session_id: string;
-}
+export const LlmReviewKernelRun = Schema.Struct({
+  run_id: Schema.mutableKey(Schema.String),
+  container_id: Schema.mutableKey(Schema.String),
+  pi_session_id: Schema.mutableKey(Schema.String)
+})
+export type LlmReviewKernelRun = typeof LlmReviewKernelRun.Type
 
+// LlmReviewCandidate stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface LlmReviewCandidate {
   schema: "llm_review_candidate_v1";
   /** Effective mode (after `effectiveMode`). */
@@ -56,104 +56,70 @@ export interface LlmReviewCandidate {
  * error: none rejected, at least one could not be adjudicated (reviewer
  * unavailable, timeout, missing evidence, insufficient time).
  */
-export type AdvisoryVerdict = "pass" | "fail" | "abstain" | "error";
+export const AdvisoryVerdict = Schema.Literals(["pass", "fail", "abstain", "error"])
+export type AdvisoryVerdict = typeof AdvisoryVerdict.Type
 
 /** "noted" for info advisories, which are recorded from extraction only and never block. */
-export type AdvisoryResult = "pass" | "fail" | "abstain" | "noted";
+export const AdvisoryResult = Schema.Literals(["pass", "fail", "abstain", "noted"])
+export type AdvisoryResult = typeof AdvisoryResult.Type
 
-export type AdvisoryFailReason =
-  /** The note gives no reason for keeping the flagged code. */
-  | "justification-missing"
-  /** The decision fell at or below failAt. */
-  | "judged-unjustified"
-  /** Escalation judge: REJECTED. */
-  | "judge-rejected"
-  /** The complete flagged line could not be read from the patch, so it has no fingerprint (§6.10). */
-  | "evidence-unreadable";
+export const AdvisoryFailReason = Schema.Literals(["justification-missing", "judged-unjustified", "judge-rejected", "evidence-unreadable"])
+export type AdvisoryFailReason = typeof AdvisoryFailReason.Type
 
-export type AdvisoryAbstainReason =
-  /** Between failAt and passAt: the only abstain that is a real "unclear". */
-  | "low-confidence"
-  | "refusal"
-  /** Decision engine failure: missing key (not-configured), timeout, 429, 5xx, malformed answer, too-large. */
-  | "engine-error"
-  /** The decide check rejected inside the gate (kernel write failure, in flight elsewhere). */
-  | "kernel-error"
-  /** The signal fired before this advisory was decided. */
-  | "aborted"
-  /** The gate stopped before this check (after a rejected check). */
-  | "skipped"
-  /** A pass served by a model whose thresholds were not calibrated, or whose served model is unknown. */
-  | "served-model-unverified"
-  | "extraction-error"
-  | "insufficient-time"
-  | "no-kernel-run"
-  | "no-node-kernel"
-  | "evidence-missing"
-  | "ineligible"
-  | "no-thresholds"
-  | "exception";
+export const AdvisoryAbstainReason = Schema.Literals(["low-confidence", "refusal", "engine-error", "kernel-error", "aborted", "skipped", "served-model-unverified", "extraction-error", "insufficient-time", "no-kernel-run", "no-node-kernel", "evidence-missing", "ineligible", "no-thresholds", "exception"])
+export type AdvisoryAbstainReason = typeof AdvisoryAbstainReason.Type
 
-export interface AdjudicatedAdvisory {
+export const AdjudicatedAdvisory = Schema.Struct({
   /** af2 fingerprint of the complete flagged line; null when that line is unreadable from the patch. */
-  fingerprint: string | null;
-  rule_id: string;
-  standard_id: string | null;
-  severity: "warning" | "info";
-  file: string;
-  line: number;
-  excerpt: string;
+  fingerprint: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  rule_id: Schema.mutableKey(Schema.String),
+  standard_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  severity: Schema.mutableKey(Schema.Literals(["warning", "info"])),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.Number),
+  excerpt: Schema.mutableKey(Schema.String),
   /** Bounded hunk kept for the librarian payload (A3-F7). */
-  hunk: string | null;
-  hunk_sha256: string | null;
-  justification: string | null;
-  evidence: string[];
-  result: AdvisoryResult;
-  fail_reason?: AdvisoryFailReason;
-  probability?: number;
-  abstain_reason?: AdvisoryAbstainReason;
+  hunk: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  hunk_sha256: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  justification: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  evidence: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  result: Schema.mutableKey(AdvisoryResult),
+  fail_reason: Schema.mutableKey(Schema.optionalKey(AdvisoryFailReason)),
+  probability: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  abstain_reason: Schema.mutableKey(Schema.optionalKey(AdvisoryAbstainReason)),
   /** The decision; engine, served model and confidence source are known for answered (done) decisions only. */
-  decision?: {
-    run_id: string;
-    engine?: string;
-    served_model?: string;
-    confidence_source?: string;
-    thresholds: { passAt: number; failAt: number };
-  };
+  decision: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ run_id: Schema.mutableKey(Schema.String), engine: Schema.mutableKey(Schema.optionalKey(Schema.String)), served_model: Schema.mutableKey(Schema.optionalKey(Schema.String)), confidence_source: Schema.mutableKey(Schema.optionalKey(Schema.String)), thresholds: Schema.mutableKey(Schema.Struct({ passAt: Schema.mutableKey(Schema.Number), failAt: Schema.mutableKey(Schema.Number) })) }))),
   /** Escalation judge (enforce, `escalateLowConfidence`); run_id absent when the call replayed. */
-  judge?: { verdict: string; rationale: string; run_id?: string };
-}
+  judge: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ verdict: Schema.mutableKey(Schema.String), rationale: Schema.mutableKey(Schema.String), run_id: Schema.mutableKey(Schema.optionalKey(Schema.String)) })))
+})
+export type AdjudicatedAdvisory = typeof AdjudicatedAdvisory.Type
 
-export interface AdvisoryAdjudication {
-  schema: "llm_review_adjudication_v1";
-  requested_mode: "shadow" | "enforce";
-  mode: "shadow" | "enforce";
-  downgraded_reason?: string;
-  verdict: AdvisoryVerdict;
+export const AdvisoryAdjudication = Schema.Struct({
+  schema: Schema.mutableKey(Schema.Literal("llm_review_adjudication_v1")),
+  requested_mode: Schema.mutableKey(Schema.Literals(["shadow", "enforce"])),
+  mode: Schema.mutableKey(Schema.Literals(["shadow", "enforce"])),
+  downgraded_reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  verdict: Schema.mutableKey(AdvisoryVerdict),
   /** True only in enforce. */
-  applied: boolean;
-  advisories: AdjudicatedAdvisory[];
+  applied: Schema.mutableKey(Schema.Boolean),
+  advisories: Schema.mutableKey(Schema.mutable(Schema.Array(AdjudicatedAdvisory))),
   /** Warnings accepted on their own (enforce writes accepted_advisory rows only when `verdict` is "pass"). */
-  accepted_fingerprints: string[];
-  extraction: {
-    status: "ok" | "error" | "skipped";
-    run_id?: string;
-    error_kind?: string;
-    structured_field_used?: boolean;
-  };
-  gate_span_id?: string;
-  sources: { note_sha256: string | null; patch_sha256: string | null };
-  model: { requested: string; served?: string };
-  thresholds: { passAt: number; failAt: number; qualification: string };
+  accepted_fingerprints: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  extraction: Schema.mutableKey(Schema.Struct({ status: Schema.mutableKey(Schema.Literals(["ok", "error", "skipped"])), run_id: Schema.mutableKey(Schema.optionalKey(Schema.String)), error_kind: Schema.mutableKey(Schema.optionalKey(Schema.String)), structured_field_used: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)) })),
+  gate_span_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  sources: Schema.mutableKey(Schema.Struct({ note_sha256: Schema.mutableKey(Schema.NullOr(Schema.String)), patch_sha256: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
+  model: Schema.mutableKey(Schema.Struct({ requested: Schema.mutableKey(Schema.String), served: Schema.mutableKey(Schema.optionalKey(Schema.String)) })),
+  thresholds: Schema.mutableKey(Schema.Struct({ passAt: Schema.mutableKey(Schema.Number), failAt: Schema.mutableKey(Schema.Number), qualification: Schema.mutableKey(Schema.String) })),
   /** Enforce only. */
-  budget_ms?: number;
-  duration_ms: number;
+  budget_ms: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  duration_ms: Schema.mutableKey(Schema.Number),
   /** Exception class and message, or a "reviewer-unavailable: <kind>" / "evidence-missing: <file>" code; never payloads. */
-  error?: string;
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /**
    * An infrastructure failure (node kernel missing, kernel write failure,
    * unexpected exception), not an engine result: the shadow lane retries the
    * job; enforce fails closed regardless.
    */
-  retryable?: boolean;
-}
+  retryable: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type AdvisoryAdjudication = typeof AdvisoryAdjudication.Type

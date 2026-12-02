@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
-import { immediateTransaction, now, type StateStore } from "@server/core/orchestrator-state";
+import { immediateTransaction, now, nowEffect, type StateStore } from "@server/core/orchestrator-state";
 import {
-  publishSiteBoundApprovals,
+  publishSiteBoundApprovalsEffect,
   SITE_BOUND_APPROVAL_SCHEMA,
   type SiteBoundApproval,
 } from "@server/core/validation/steering/approvals.js";
-import { requeueEpochTarget } from "./epochs.js";
+import { fromSync, type Rejected, runPromise, runSync, tryCatch } from "@server/core/shared/run";
+import { type EpochStateError, requeueEpochTargetEffect } from "./epochs.js";
+import type { JobStateError } from "@server/core/job-queue/kernel.js";
 import { canonicalUnit, sqlPlaceholders, unitVariants } from "./unit-key.js";
+import { Data, Effect, Schema } from "effect"
 
 /**
  * Evidence-review requests (migration 017, worker-compiler-loop plan 3.1).
@@ -33,7 +36,8 @@ import { canonicalUnit, sqlPlaceholders, unitVariants } from "./unit-key.js";
  * unit match either spelling, and epoch targets (named with the prefix) too.
  */
 /** `approving`: an approval claimed the request and is publishing its rows (no other decision can win). */
-export type EvidenceReviewStatus = "open" | "approving" | "approved" | "rejected";
+export const EvidenceReviewStatus = Schema.Literals(["open", "approving", "approved", "rejected"])
+export type EvidenceReviewStatus = typeof EvidenceReviewStatus.Type
 export const EVIDENCE_REVIEW_STATUSES: readonly EvidenceReviewStatus[] = ["open", "approving", "approved", "rejected"];
 /**
  * An `approving` claim older than this is a crashed publication (its rows may already be live). Only an
@@ -42,35 +46,38 @@ export const EVIDENCE_REVIEW_STATUSES: readonly EvidenceReviewStatus[] = ["open"
 export const APPROVING_CLAIM_STALE_MS = 10 * 60_000;
 
 /** The site and digest the gate run against `base_rev` observed for the construct. */
-export interface EvidenceReviewBaseSite {
-  base_rev: string;
-  site_file: string;
-  site_lines: [number, number];
-  group_digest: string;
-}
+export const EvidenceReviewBaseSite = Schema.Struct({
+  base_rev: Schema.mutableKey(Schema.String),
+  site_file: Schema.mutableKey(Schema.String),
+  site_lines: Schema.mutableKey(Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number]))),
+  group_digest: Schema.mutableKey(Schema.String)
+})
+export type EvidenceReviewBaseSite = typeof EvidenceReviewBaseSite.Type
 
-export interface EvidenceReviewRequestInput {
-  gameId: string;
-  unit: string;
+export const EvidenceReviewRequestInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
   /** Mangled target function the edit group edits. */
-  symbol: string;
+  symbol: Schema.mutableKey(Schema.String),
   /** The base of the gate run that rejected the construct. */
-  baseRev: string;
+  baseRev: Schema.mutableKey(Schema.String),
   /** `unverified_match` target: both bases that certify it (the claim base and the trusted base). */
-  claimBaseRev?: string | null;
-  trustedBaseRev?: string | null;
-  siteFile: string;
-  siteLines: [number, number];
-  groupDigest: string;
-  callee: string | null;
-  calleeSymbol: string | null;
-  patch: string;
+  claimBaseRev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  trustedBaseRev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  siteFile: Schema.mutableKey(Schema.String),
+  siteLines: Schema.mutableKey(Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number]))),
+  groupDigest: Schema.mutableKey(Schema.String),
+  callee: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  calleeSymbol: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patch: Schema.mutableKey(Schema.String),
   /** `{ gate: {...}, worker: {...} | null }`: the gate's evidence and what the worker cited. */
-  evidence: Record<string, unknown>;
-  runId?: string | null;
-  attemptRef?: string | null;
-}
+  evidence: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  attemptRef: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type EvidenceReviewRequestInput = typeof EvidenceReviewRequestInput.Type
 
+// EvidenceReviewRequest stays a TypeScript type: it uses the imported type SiteBoundApproval.
 /** The dashboard/API shape (snake_case, like the gate's own records). */
 export interface EvidenceReviewRequest {
   id: string;
@@ -108,7 +115,8 @@ export interface EvidenceReviewRequest {
 }
 
 /** What recording one request did: a new row, a reopened approved row (the approval no longer covers it), or a repeat. */
-export type EvidenceReviewRecordOutcome = "created" | "reopened" | "repeated";
+export const EvidenceReviewRecordOutcome = Schema.Literals(["created", "reopened", "repeated"])
+export type EvidenceReviewRecordOutcome = typeof EvidenceReviewRecordOutcome.Type
 
 const TABLE = "steering_evidence_reviews";
 
@@ -310,10 +318,20 @@ export function openEvidenceReviewsForTarget(store: StateStore, params: { gameId
  * for both runs of one attempt). Every row binds exactly one base.
  */
 export function approvalsForRequest(request: EvidenceReviewRequest, params: { approvedBy: string; note: string; at: string }): SiteBoundApproval[] {
+  return runSync(approvalsForRequestEffect(request, params));
+}
+
+/** The request names no callee, so no approval row can bind one. */
+export class EvidenceReviewApprovalError extends Data.TaggedError("EvidenceReviewApprovalError")<{ readonly message: string }> {}
+
+export const approvalsForRequestEffect = (
+  request: EvidenceReviewRequest,
+  params: { approvedBy: string; note: string; at: string },
+): Effect.Effect<SiteBoundApproval[], EvidenceReviewApprovalError> => {
   const { callee, callee_symbol: calleeSymbol } = request;
-  if (!callee || !calleeSymbol) throw new Error(`evidence review ${request.id} has no callee to approve`);
+  if (!callee || !calleeSymbol) return Effect.fail(new EvidenceReviewApprovalError({ message: `evidence review ${request.id} has no callee to approve` }));
   const bases = [...new Set([request.base_rev, request.claim_base_rev, request.trusted_base_rev].filter((rev): rev is string => Boolean(rev)))];
-  return bases.map((baseRev) => {
+  return Effect.succeed(bases.map((baseRev) => {
     const site = request.base_sites.find((entry) => entry.base_rev === baseRev)
       ?? { site_file: request.site_file, site_lines: request.site_lines, group_digest: request.group_digest };
     return {
@@ -333,14 +351,15 @@ export function approvalsForRequest(request: EvidenceReviewRequest, params: { ap
       note: params.note,
       approved_at: params.at,
     };
-  });
+  }));
 }
 
-export interface EvidenceReviewRequeue {
-  status: "requeued" | "deferred" | "none";
-  message: string;
-  epochTargetIds: string[];
-}
+export const EvidenceReviewRequeue = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["requeued", "deferred", "none"])),
+  message: Schema.mutableKey(Schema.String),
+  epochTargetIds: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type EvidenceReviewRequeue = typeof EvidenceReviewRequeue.Type
 
 /**
  * Puts an approved target back on the board: its finished epoch targets in
@@ -352,30 +371,59 @@ export function requeueReviewedTarget(
   store: StateStore,
   params: { gameId: string; unit: string; symbol: string; requeueAllowed: boolean },
 ): EvidenceReviewRequeue {
+  return runSync(requeueReviewedTargetEffect(store, params));
+}
+
+export const requeueReviewedTargetEffect = (
+  store: StateStore,
+  params: { gameId: string; unit: string; symbol: string; requeueAllowed: boolean },
+): Effect.Effect<EvidenceReviewRequeue, EpochStateError | JobStateError | Rejected> =>
+  Effect.gen(function* () {
   // Epoch targets carry the report's (module-prefixed) unit; the request the gate's.
   const units = unitClause(params.gameId, params.unit, "et.unit");
-  const rows = store.db
+  const rows = yield* fromSync(() => store.db
     .query(`SELECT et.id AS id FROM epoch_targets et
         JOIN epochs e ON e.id = et.epoch_id
         JOIN runs r ON r.id = et.run_id
       WHERE r.game_id = ? AND ${units.sql} AND et.symbol = ? AND et.status = 'finished' AND e.status = 'active'
       ORDER BY et.admitted_at ASC`)
-    .all(params.gameId, ...units.units, params.symbol) as Array<{ id: string }>;
+    .all(params.gameId, ...units.units, params.symbol) as Array<{ id: string }>);
   if (rows.length === 0) {
     return { status: "none", message: `${params.symbol} has no finished target in an active epoch; it re-admits at the next board admission.`, epochTargetIds: [] };
   }
   if (!params.requeueAllowed) {
     return { status: "deferred", message: `A live run process owns the board; ${params.symbol} re-admits at the next board admission.`, epochTargetIds: [] };
   }
-  const ids = rows.map((row) => requeueEpochTarget(store, { epochTargetId: row.id, actor: "operator" }).epochTargetId);
-  return { status: "requeued", message: `${params.symbol} is back on the board (${ids.length} epoch target${ids.length === 1 ? "" : "s"} requeued); a fresh attempt must pass the gate.`, epochTargetIds: ids };
-}
+  const ids: string[] = [];
+  for (const row of rows) ids.push((yield* requeueEpochTargetEffect(store, { epochTargetId: row.id, actor: "operator" })).epochTargetId);
+  const requeued: EvidenceReviewRequeue = { status: "requeued", message: `${params.symbol} is back on the board (${ids.length} epoch target${ids.length === 1 ? "" : "s"} requeued); a fresh attempt must pass the gate.`, epochTargetIds: ids };
+  return requeued;
+  });
 
-export class EvidenceReviewDecisionError extends Error {
-  constructor(message: string, readonly status: 400 | 404 | 409) {
-    super(message);
-  }
-}
+/** An operator's decision was refused; `status` is the HTTP status the dashboard answers with. */
+export class EvidenceReviewDecisionError extends Data.TaggedError("EvidenceReviewDecisionError")<{
+  readonly message: string;
+  readonly status: 400 | 404 | 409;
+}> {}
+
+/** Publishing the approval rows failed; the request is open again. */
+export class EvidenceReviewPublishError extends Data.TaggedError("EvidenceReviewPublishError")<{ readonly message: string }> {}
+
+const decisionError = (message: string, status: 400 | 404 | 409) => new EvidenceReviewDecisionError({ message, status });
+
+type DecideEvidenceReviewParams = {
+  gameId: string;
+  id: string;
+  decision: "approved" | "rejected";
+  note: string;
+  /** The request revision the operator decided on. */
+  revision: number;
+  decidedBy?: string | null;
+  approvalsPath: string | null;
+  requeueAllowed: boolean;
+};
+
+type DecideEvidenceReviewResult = { review: EvidenceReviewRequest; approval: SiteBoundApproval | null; approvals: SiteBoundApproval[]; requeue: EvidenceReviewRequeue };
 
 /**
  * An operator's decision on an open request, at the `revision` the operator
@@ -395,73 +443,78 @@ export class EvidenceReviewDecisionError extends Error {
  *   finalizing; a rejection of an `approving` row is always refused.
  * Nothing is accepted here: a fresh attempt must pass the gate.
  */
-export async function decideEvidenceReview(
-  store: StateStore,
-  params: {
-    gameId: string;
-    id: string;
-    decision: "approved" | "rejected";
-    note: string;
-    /** The request revision the operator decided on. */
-    revision: number;
-    decidedBy?: string | null;
-    approvalsPath: string | null;
-    requeueAllowed: boolean;
-  },
-): Promise<{ review: EvidenceReviewRequest; approval: SiteBoundApproval | null; approvals: SiteBoundApproval[]; requeue: EvidenceReviewRequeue }> {
-  const note = params.note.trim();
-  if (!note) throw new EvidenceReviewDecisionError("a decision needs a note", 400);
-  if (params.decision !== "approved" && params.decision !== "rejected") throw new EvidenceReviewDecisionError("decision must be approved or rejected", 400);
-  if (!Number.isInteger(params.revision)) throw new EvidenceReviewDecisionError("a decision needs the request revision it was made on", 400);
-  const request = getEvidenceReview(store, params.id);
-  if (!request || request.game !== params.gameId) throw new EvidenceReviewDecisionError(`evidence review not found: ${params.id}`, 404);
-  const decidedBy = params.decidedBy?.trim() || "operator";
-  const at = now();
-  let approvals: SiteBoundApproval[] = [];
-  if (params.decision === "approved") {
-    if (!params.approvalsPath) throw new EvidenceReviewDecisionError(`game ${params.gameId} has no steering approvals file`, 409);
-    try {
-      approvals = approvalsForRequest(request, { approvedBy: decidedBy, note, at });
-    } catch (error) {
-      throw new EvidenceReviewDecisionError(error instanceof Error ? error.message : String(error), 409);
-    }
-  }
-  // The claim runs synchronously before any await, so no other decision interleaves with it. A stale
-  // `approving` claim may hold published rows, so only an approval (which republishes idempotently) resumes it.
-  const claimRevision = params.revision + 1;
-  const staleBefore = new Date(Date.parse(at) - APPROVING_CLAIM_STALE_MS).toISOString();
-  const resumable = params.decision === "approved" ? 1 : 0;
-  const claimed = store.db
-    .query(`UPDATE ${TABLE} SET status = ?, decided_by = ?, note = ?, decided_at = ?, revision = ?, updated_at = ?
-      WHERE id = ? AND revision = ? AND (status = 'open' OR (? = 1 AND status = 'approving' AND decided_at < ?))`)
-    .run(params.decision === "approved" ? "approving" : "rejected", decidedBy, note, at, claimRevision, at, request.id, params.revision, resumable, staleBefore);
-  if (claimed.changes === 0) {
-    const latest = getEvidenceReview(store, request.id) ?? request;
-    if (latest.revision !== params.revision) {
-      throw new EvidenceReviewDecisionError(
-        `evidence review ${params.id} changed since revision ${params.revision} (now ${latest.revision}, ${latest.status}): reload it before deciding`, 409);
-    }
-    throw new EvidenceReviewDecisionError(`evidence review ${params.id} is already ${latest.status}`, 409);
-  }
-  if (params.decision === "rejected") {
-    const review = getEvidenceReview(store, request.id)!;
-    return { review, approval: null, approvals: [], requeue: { status: "none", message: "Rejected; the target stays as it is.", epochTargetIds: [] } };
-  }
-  try {
-    await publishSiteBoundApprovals(params.approvalsPath!, approvals);
-  } catch (error) {
-    store.db
-      .query(`UPDATE ${TABLE} SET status = 'open', decided_by = NULL, note = NULL, decided_at = NULL, revision = revision + 1, updated_at = ?
-        WHERE id = ? AND status = 'approving' AND revision = ?`)
-      .run(now(), request.id, claimRevision);
-    throw new Error(`publishing the approval of ${params.id} failed, so it is open again: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  const done = store.db
-    .query(`UPDATE ${TABLE} SET status = 'approved', approval_json = ?, revision = revision + 1, updated_at = ?
-      WHERE id = ? AND status = 'approving' AND revision = ?`)
-    .run(JSON.stringify(approvals), now(), request.id, claimRevision);
-  if (done.changes === 0) throw new EvidenceReviewDecisionError(`evidence review ${params.id} was taken over while its approval was published`, 409);
-  const requeue = requeueReviewedTarget(store, { gameId: request.game, unit: request.unit, symbol: request.symbol, requeueAllowed: params.requeueAllowed });
-  const review = getEvidenceReview(store, request.id)!;
-  return { review, approval: review.approval, approvals, requeue };
+export function decideEvidenceReview(store: StateStore, params: DecideEvidenceReviewParams): Promise<DecideEvidenceReviewResult> {
+  return runPromise(decideEvidenceReviewEffect(store, params));
 }
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+export const decideEvidenceReviewEffect = (
+  store: StateStore,
+  params: DecideEvidenceReviewParams,
+): Effect.Effect<DecideEvidenceReviewResult, EvidenceReviewDecisionError | EvidenceReviewPublishError | EpochStateError | JobStateError | Rejected> =>
+  Effect.gen(function* () {
+    const note = params.note.trim();
+    if (!note) return yield* decisionError("a decision needs a note", 400);
+    if (params.decision !== "approved" && params.decision !== "rejected") return yield* decisionError("decision must be approved or rejected", 400);
+    if (!Number.isInteger(params.revision)) return yield* decisionError("a decision needs the request revision it was made on", 400);
+    const request = yield* fromSync(() => getEvidenceReview(store, params.id));
+    if (!request || request.game !== params.gameId) return yield* decisionError(`evidence review not found: ${params.id}`, 404);
+    const decidedBy = params.decidedBy?.trim() || "operator";
+    const at = yield* nowEffect;
+    let approvals: SiteBoundApproval[] = [];
+    const approvalsPath = params.approvalsPath;
+    if (params.decision === "approved") {
+      if (!approvalsPath) return yield* decisionError(`game ${params.gameId} has no steering approvals file`, 409);
+      approvals = yield* approvalsForRequestEffect(request, { approvedBy: decidedBy, note, at }).pipe(
+        Effect.mapError((error) => decisionError(error.message, 409)),
+      );
+    }
+    // The claim runs synchronously before any await, so no other decision interleaves with it. A stale
+    // `approving` claim may hold published rows, so only an approval (which republishes idempotently) resumes it.
+    const claimRevision = params.revision + 1;
+    const staleBefore = new Date(Date.parse(at) - APPROVING_CLAIM_STALE_MS).toISOString();
+    const resumable = params.decision === "approved" ? 1 : 0;
+    const claimed = yield* fromSync(() => store.db
+      .query(`UPDATE ${TABLE} SET status = ?, decided_by = ?, note = ?, decided_at = ?, revision = ?, updated_at = ?
+        WHERE id = ? AND revision = ? AND (status = 'open' OR (? = 1 AND status = 'approving' AND decided_at < ?))`)
+      .run(params.decision === "approved" ? "approving" : "rejected", decidedBy, note, at, claimRevision, at, request.id, params.revision, resumable, staleBefore));
+    if (claimed.changes === 0) {
+      const latest = (yield* fromSync(() => getEvidenceReview(store, request.id))) ?? request;
+      if (latest.revision !== params.revision) {
+        return yield* decisionError(
+          `evidence review ${params.id} changed since revision ${params.revision} (now ${latest.revision}, ${latest.status}): reload it before deciding`, 409);
+      }
+      return yield* decisionError(`evidence review ${params.id} is already ${latest.status}`, 409);
+    }
+    if (params.decision === "rejected" || !approvalsPath) {
+      const review = yield* reviewAfterDecision(store, request.id);
+      return { review, approval: null, approvals: [], requeue: { status: "none", message: "Rejected; the target stays as it is.", epochTargetIds: [] } };
+    }
+    yield* tryCatch(publishSiteBoundApprovalsEffect(approvalsPath, approvals), (error) =>
+      Effect.gen(function* () {
+        const reopenedAt = yield* nowEffect;
+        yield* fromSync(() => store.db
+          .query(`UPDATE ${TABLE} SET status = 'open', decided_by = NULL, note = NULL, decided_at = NULL, revision = revision + 1, updated_at = ?
+            WHERE id = ? AND status = 'approving' AND revision = ?`)
+          .run(reopenedAt, request.id, claimRevision));
+        return yield* new EvidenceReviewPublishError({ message: `publishing the approval of ${params.id} failed, so it is open again: ${errorText(error)}` });
+      }));
+    const doneAt = yield* nowEffect;
+    const done = yield* fromSync(() => store.db
+      .query(`UPDATE ${TABLE} SET status = 'approved', approval_json = ?, revision = revision + 1, updated_at = ?
+        WHERE id = ? AND status = 'approving' AND revision = ?`)
+      .run(JSON.stringify(approvals), doneAt, request.id, claimRevision));
+    if (done.changes === 0) return yield* decisionError(`evidence review ${params.id} was taken over while its approval was published`, 409);
+    const requeue = yield* requeueReviewedTargetEffect(store, { gameId: request.game, unit: request.unit, symbol: request.symbol, requeueAllowed: params.requeueAllowed });
+    const review = yield* reviewAfterDecision(store, request.id);
+    return { review, approval: review.approval, approvals, requeue };
+  });
+
+/** The request a decision just wrote; it exists, since the decision's own update matched it. */
+const reviewAfterDecision = (store: StateStore, id: string): Effect.Effect<EvidenceReviewRequest, EvidenceReviewDecisionError | Rejected> =>
+  Effect.gen(function* () {
+    const review = yield* fromSync(() => getEvidenceReview(store, id));
+    if (!review) return yield* decisionError(`evidence review not found: ${id}`, 404);
+    return review;
+  });

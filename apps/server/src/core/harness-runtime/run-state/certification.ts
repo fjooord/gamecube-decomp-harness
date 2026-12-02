@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { immediateTransaction, now, type StateStore } from "@server/core/orchestrator-state";
 import { canonicalTargetKey, canonicalUnit, sqlPlaceholders, targetKey as canonicalKey, unitVariants } from "./unit-key.js";
+import { Schema } from "effect"
 
 /**
  * Certification lane state (migration 016, plan §3.1, decision D1): the
@@ -20,7 +21,8 @@ import { canonicalTargetKey, canonicalUnit, sqlPlaceholders, targetKey as canoni
  * hash, revision), so resubmitting the same certified code earns nothing, in
  * any claim. A restoration never grants and never moves the high-water mark.
  */
-export type BudgetExtensionMode = "score" | "certified";
+export const BudgetExtensionMode = Schema.Literals(["score", "certified"])
+export type BudgetExtensionMode = typeof BudgetExtensionMode.Type
 
 /**
  * The game's budget rule, read defensively (`matching.budgetExtension`,
@@ -32,37 +34,41 @@ export function budgetExtensionMode(game: { matching?: unknown } | null | undefi
   return (matching as { budgetExtension?: unknown }).budgetExtension === "certified" ? "certified" : "score";
 }
 
-export type CertifiedProgressKind = "raised_high_water" | "first_certificate";
+export const CertifiedProgressKind = Schema.Literals(["raised_high_water", "first_certificate"])
+export type CertifiedProgressKind = typeof CertifiedProgressKind.Type
 
-export interface CertifiedBaselineRecord {
-  gameId: string;
-  unit: string;
-  symbol: string;
-  certifiedScore: number | null;
-  revision: string;
-  certificateHash: string;
-  attemptId: string | null;
-  runId: string | null;
-  targetClaimId: string | null;
-  recordedAt: string;
-  updatedAt: string;
-}
+export const CertifiedBaselineRecord = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  certifiedScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  revision: Schema.mutableKey(Schema.String),
+  certificateHash: Schema.mutableKey(Schema.String),
+  attemptId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  runId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  targetClaimId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  recordedAt: Schema.mutableKey(Schema.String),
+  updatedAt: Schema.mutableKey(Schema.String)
+})
+export type CertifiedBaselineRecord = typeof CertifiedBaselineRecord.Type
 
-export interface CertificationTarget {
-  gameId: string;
-  unit: string;
-  symbol: string;
-}
+export const CertificationTarget = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String)
+})
+export type CertificationTarget = typeof CertificationTarget.Type
 
 /** What the gate certified for one attempt (the checkpoint's `certification` metadata). */
-export interface AttemptCertificate {
+export const AttemptCertificate = Schema.Struct({
   /** The certified score of the target (the attempt's measured `after`). */
-  score: number | null;
+  score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** sha256 of the certified content (`certificateHash`). */
-  certificateHash: string;
+  certificateHash: Schema.mutableKey(Schema.String),
   /** The revision the certificate was measured against: the trusted base for an unverified target, else the claim base. */
-  revision: string;
-}
+  revision: Schema.mutableKey(Schema.String)
+})
+export type AttemptCertificate = typeof AttemptCertificate.Type
 
 /** Checkpoint metadata key for the attempt's certification (`CheckpointCertification`). */
 export const CHECKPOINT_CERTIFICATION_KEY = "certification";
@@ -74,21 +80,21 @@ export const CHECKPOINT_CERTIFICATION_KEY = "certification";
  * certified progress). Checkpoint selection ranks a gate pass first, then a
  * restoration, then everything else.
  */
-export interface CheckpointCertification {
-  certified: true;
-  kind: "gate_pass" | "restoration";
-  unit: string;
-  symbol: string;
-  score: number | null;
-  certificate_hash: string;
-  revision: string;
+export const CheckpointCertification = Schema.Struct({
+  certified: Schema.mutableKey(Schema.Literal(true)),
+  kind: Schema.mutableKey(Schema.Literals(["gate_pass", "restoration"])),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  certificate_hash: Schema.mutableKey(Schema.String),
+  revision: Schema.mutableKey(Schema.String),
   /**
    * Selection progress when recorded: against the best landed certificate of
    * the target and the claim base's trusted score (null: none, or a
    * restoration). The budget grant is judged against the stored mark instead.
    */
-  progress: CertifiedProgressKind | null;
-  high_water_before: number | null;
+  progress: Schema.mutableKey(Schema.NullOr(CertifiedProgressKind)),
+  high_water_before: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /**
    * The attempt was accepted on the certification lane (without a score gain:
    * `certificationLane.outcome` certified or restored), and why the lane was
@@ -96,8 +102,9 @@ export interface CheckpointCertification {
    * certified score, not against the score it replaced. Absent: an ordinary
    * certified attempt.
    */
-  lane?: "unverified_match" | "steering_located";
-}
+  lane: Schema.mutableKey(Schema.optionalKey(Schema.Literals(["unverified_match", "steering_located"])))
+})
+export type CheckpointCertification = typeof CheckpointCertification.Type
 
 const SCORE_EPSILON = 1e-9;
 
@@ -155,6 +162,7 @@ export function certifiedBaseline(store: StateStore, target: CertificationTarget
   };
 }
 
+// CertifiedProgressInput stays a TypeScript type: it uses the generic type `Pick<CertifiedBaselineRecord, "certifiedScore">`.
 export interface CertifiedProgressInput {
   /** The stored high-water mark (`certifiedBaseline`), if any. */
   stored: Pick<CertifiedBaselineRecord, "certifiedScore"> | null;
@@ -189,20 +197,21 @@ function boundValue(value: unknown): string | null {
 }
 
 /** A certificate that landed with a positive freshness proof and was not reverted. */
-export interface LandedCertificate {
-  integrationId: string;
-  checkpointId: string;
-  unit: string;
-  symbol: string;
-  kind: "gate_pass" | "restoration";
-  score: number | null;
+export const LandedCertificate = Schema.Struct({
+  integrationId: Schema.mutableKey(Schema.String),
+  checkpointId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["gate_pass", "restoration"])),
+  score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** The canonical `unit::symbol` key (`unit-key.ts`). */
-  key: string;
+  key: Schema.mutableKey(Schema.String),
   /** Why the certification lane was open, for a lane acceptance (null: an ordinary certified attempt). */
-  lane: string | null;
-  integratedRev: string;
-  createdAt: string;
-}
+  lane: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  integratedRev: Schema.mutableKey(Schema.String),
+  createdAt: Schema.mutableKey(Schema.String)
+})
+export type LandedCertificate = typeof LandedCertificate.Type
 
 function parseRecord(text: unknown): Record<string, unknown> {
   try {
@@ -331,24 +340,28 @@ export function gatePassCertification(
   };
 }
 
-export interface CommitCertifiedProgressInput extends CertificationTarget, AttemptCertificate {
-  implicitHighWater: number | null;
+export const CommitCertifiedProgressInput = Schema.Struct({
+  ...CertificationTarget.fields,
+  ...AttemptCertificate.fields,
+  implicitHighWater: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** `certified` games record a budget grant for the progress; `score` games only move the mark. */
-  grant: boolean;
-  runId?: string | null;
-  targetClaimId?: string | null;
-  attemptId?: string | null;
-  attemptIndex?: number | null;
-}
+  grant: Schema.mutableKey(Schema.Boolean),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  targetClaimId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  attemptId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  attemptIndex: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number)))
+})
+export type CommitCertifiedProgressInput = typeof CommitCertifiedProgressInput.Type
 
-export interface CommitCertifiedProgressResult {
-  progress: CertifiedProgressKind | null;
-  highWaterBefore: number | null;
+export const CommitCertifiedProgressResult = Schema.Struct({
+  progress: Schema.mutableKey(Schema.NullOr(CertifiedProgressKind)),
+  highWaterBefore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** The high-water mark moved to this attempt. */
-  raised: boolean;
+  raised: Schema.mutableKey(Schema.Boolean),
   /** A new ledger row: false for no progress, a `score` game, or a certificate already granted. */
-  granted: boolean;
-}
+  granted: Schema.mutableKey(Schema.Boolean)
+})
+export type CommitCertifiedProgressResult = typeof CommitCertifiedProgressResult.Type
 
 /**
  * After a selectable certified checkpoint: re-judges the progress against the
@@ -409,12 +422,13 @@ export function certificationGrantCount(store: StateStore, targetClaimId: string
 }
 
 /** One input of a base-identity proof: its path and its blob at the trusted base (null: absent there and in the candidate). */
-export interface BaseIdentityInput {
-  path: string;
-  blob: string | null;
+export const BaseIdentityInput = Schema.Struct({
+  path: Schema.mutableKey(Schema.String),
+  blob: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** A build output (generated header, precompiled header): its blob is the workspace's, verified through its own inputs. */
-  generated?: boolean;
-}
+  generated: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type BaseIdentityInput = typeof BaseIdentityInput.Type
 
 /**
  * The revision-bound proof that an `unverified_match` attempt restored the
@@ -422,16 +436,17 @@ export interface BaseIdentityInput {
  * could differ (changed since the trusted base, or by the attempt) equal their
  * content at `trustedBaseRev`.
  */
-export interface BaseIdentityProof {
-  trustedBaseRev: string;
-  claimBaseRev: string;
-  sourcePath: string;
+export const BaseIdentityProof = Schema.Struct({
+  trustedBaseRev: Schema.mutableKey(Schema.String),
+  claimBaseRev: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
   /** The checked inputs, sorted by path. */
-  inputs: BaseIdentityInput[];
+  inputs: Schema.mutableKey(Schema.mutable(Schema.Array(BaseIdentityInput))),
   /** The compile inputs came from the build's recorded dependencies (always true for a proof the default prover accepts). */
-  dependenciesKnown: boolean;
-  proofHash: string;
-}
+  dependenciesKnown: Schema.mutableKey(Schema.Boolean),
+  proofHash: Schema.mutableKey(Schema.String)
+})
+export type BaseIdentityProof = typeof BaseIdentityProof.Type
 
 /** sha256 over the trusted base, the target source and the checked inputs: what the proof binds. */
 export function baseIdentityProofHash(proof: Pick<BaseIdentityProof, "trustedBaseRev" | "sourcePath" | "inputs">): string {
@@ -495,14 +510,15 @@ export function latestEnforcedSteeringVerdict(store: StateStore, target: Certifi
 export const STEERING_CONTENT_FRESHNESS_KEY = "steering_content_freshness";
 
 /** What a landed-content proof must bind: the landing's own records. */
-export interface LandedContentExpectation {
-  gameId: string;
+export const LandedContentExpectation = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
   /** Canonical `unit::symbol`; the proof may spell it with the module prefix. */
-  targetKey: string;
-  sourcePath: string;
-  claimBaseRev: string;
-  integratedRev: string;
-}
+  targetKey: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  claimBaseRev: Schema.mutableKey(Schema.String),
+  integratedRev: Schema.mutableKey(Schema.String)
+})
+export type LandedContentExpectation = typeof LandedContentExpectation.Type
 
 function presentString(value: unknown): value is string {
   return typeof value === "string" && value !== "";

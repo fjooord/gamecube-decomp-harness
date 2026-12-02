@@ -37,8 +37,10 @@ import {
   promptKernelContext,
   rootContextLoaderDeclaration,
 } from "@server/core/agent-catalog/kernel-context.js";
+import { Schema } from "effect"
 
-export type WorkerPromptContextBudget = "full" | "compact" | "minimal";
+export const WorkerPromptContextBudget = Schema.Literals(["full", "compact", "minimal"])
+export type WorkerPromptContextBudget = typeof WorkerPromptContextBudget.Type
 
 export const WORKER_TARGET_FILE_INLINE_CHAR_LIMIT = 32_000;
 export const WORKER_COMPACT_TARGET_FILE_INLINE_CHAR_LIMIT = 12_000;
@@ -74,18 +76,19 @@ export const context = defineContext(
   createInlineAgentContextResolver(loaders, defaultKernelTurnPrompt("worker")),
 );
 
+// WorkerPromptOptions stays a TypeScript type: it uses the imported type RunGameMetadata.
 export interface WorkerPromptOptions {
   packet: Record<string, unknown>;
   repoRoot: string;
   stateDir: string;
-  game?: RunGameMetadata;
+  game?: RunGameMetadata | undefined;
   initialBoardPath: string;
   workerLogDir: string;
   contextBudget?: WorkerPromptContextBudget;
   /** Sandbox-prefetched target source; undefined keeps local rendering unchanged. */
-  targetSourceText?: string | null;
+  targetSourceText?: string | null | undefined;
   /** Explicit catalog/test fixtures; real workers load current names from the KB. */
-  sourceNames?: readonly SourceName[];
+  sourceNames?: readonly SourceName[] | undefined;
   /** Shadow and enforce ask for the `kept_advisories` note field; omitted renders `off`, today's text. */
   advisoryAdjudication?: AdvisoryAdjudicationMode;
   /** The game's `matching.stackFramePolicy`; omitted resolves it from `game`, else `match_frame` (today's text). */
@@ -93,7 +96,7 @@ export interface WorkerPromptOptions {
   /** The game's `matching.steeringGate`; omitted resolves it from `game`, else `off` (today's text). */
   steeringGate?: SteeringGateMode;
   /** The game's `ordering.mode`; omitted resolves it from `game`, else `off` (today's text). */
-  ordering?: OrderingMode;
+  ordering?: OrderingMode | undefined;
   /** The worker's tool ids; omitted resolves the game's default worker list. The prompt names only these tools. */
   toolIds?: readonly string[];
   /** The game's base ref (`baseRef`); omitted resolves it from `game`, else `origin/master`. */
@@ -165,21 +168,28 @@ export function workerOrdering(
   return options.ordering ?? gameOrdering(options.game)?.mode ?? "off";
 }
 
+/** `{ gameId }` for a game with an id, else no key. */
+function gameIdKey(game: RunGameMetadata | undefined): { gameId?: string } {
+  return game?.gameId === undefined ? {} : { gameId: game.gameId };
+}
+
+// WorkerPromptInputXmlOptions stays a TypeScript type: it uses the imported type RunGameMetadata.
 export interface WorkerPromptInputXmlOptions {
   packet: Record<string, unknown>;
   repoRoot: string;
-  game?: RunGameMetadata;
+  game?: RunGameMetadata | undefined;
   contextBudget?: WorkerPromptContextBudget;
-  targetSourceText?: string | null;
-  sourceNames?: readonly SourceName[];
+  targetSourceText?: string | null | undefined;
+  sourceNames?: readonly SourceName[] | undefined;
   /** The game's `matching.steeringGate`; omitted resolves it from `game`, else `off`. */
   steeringGate?: SteeringGateMode;
 }
 
-export interface WorkerPromptInputXml {
-  targetXml: string;
-  firstDiffXml: string;
-}
+export const WorkerPromptInputXml = Schema.Struct({
+  targetXml: Schema.mutableKey(Schema.String),
+  firstDiffXml: Schema.mutableKey(Schema.String)
+})
+export type WorkerPromptInputXml = typeof WorkerPromptInputXml.Type
 
 const WORKER_PACKET_CONTEXT_TEMPLATE = `
 {{REPAIR_REQUEST_XML}}
@@ -247,18 +257,12 @@ function jsonBlockXml(
   ].join("\n");
 }
 
-interface TargetContextHints {
-  editability: {
-    mode: string | null;
-    reason: string | null;
-  } | null;
-  sameFileSymbols: string[];
-  relatedFunctions: {
-    callers: Array<Record<string, unknown>>;
-    callees: Array<Record<string, unknown>>;
-    analogs: Array<Record<string, unknown>>;
-  } | null;
-}
+const TargetContextHints = Schema.Struct({
+  editability: Schema.mutableKey(Schema.NullOr(Schema.Struct({ mode: Schema.mutableKey(Schema.NullOr(Schema.String)), reason: Schema.mutableKey(Schema.NullOr(Schema.String)) }))),
+  sameFileSymbols: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  relatedFunctions: Schema.mutableKey(Schema.NullOr(Schema.Struct({ callers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), callees: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))), analogs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))) })))
+})
+type TargetContextHints = typeof TargetContextHints.Type
 
 function targetFileXml(
   target: Record<string, unknown>,
@@ -985,7 +989,7 @@ function workerTargetKnowledgeXml(
       ? packetCard
       : unit
         ? loadV2TargetCard({
-            gameId: game?.gameId,
+            ...gameIdKey(game),
             unit,
             symbol: optionalString(target.symbol) ?? null,
             budget: contextBudget,
@@ -1018,7 +1022,7 @@ function decompStandardsBudgetXml(
   // Games with their own standards always get the full composed XML; a
   // global-only set can be summarized under tighter budgets.
   if (mode === "full" || (game?.gameId && hasGameScopedStandards({ gameId: game.gameId }))) {
-    return globalStandardsPromptXml({ gameId: game?.gameId }, { advisoryAdjudication });
+    return globalStandardsPromptXml(gameIdKey(game), { advisoryAdjudication });
   }
   const rules =
     mode === "summary"
@@ -1064,7 +1068,7 @@ export function workerPromptInputXml(
     };
     const view = options.sourceNames
       ? renderSourceView({ ...viewOptions, path: primarySourcePath, source, names: options.sourceNames })
-      : sourceViewForText(primarySourcePath, source, { ...viewOptions, gameId: options.game?.gameId });
+      : sourceViewForText(primarySourcePath, source, { ...viewOptions, ...gameIdKey(options.game) });
     if (view.substitutions > 0) proposedView = formatSourceView(view);
   }
   return {

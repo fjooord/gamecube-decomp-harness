@@ -56,6 +56,9 @@ import type {
   AdvisoryAdjudication,
   LlmReviewCandidate,
 } from "./types.js";
+import { Effect, Fiber, Schema } from "effect"
+import { fromPromise, runPromise } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 
 export * from "./budget.js";
 export * from "./candidate.js";
@@ -68,6 +71,7 @@ export * from "./question.js";
 export * from "./state.js";
 export type * from "./types.js";
 
+// AdjudicationKernel stays a TypeScript type: it uses the imported type WorkerNodeKernel.
 /** The node-kernel surface adjudication uses (`getNodeKernel` returns it). */
 export type AdjudicationKernel = WorkerNodeKernel;
 
@@ -103,6 +107,7 @@ export const adjudicationRequestIds = {
   fold: (prefix: string) => `${prefix}:fold`,
 };
 
+// AdjudicateAdvisoriesParams stays a TypeScript type: it uses AdjudicationKernel, which stays a TypeScript type.
 export interface AdjudicateAdvisoriesParams {
   /** Null when the node kernel is unavailable: fail closed (retryable). */
   kernel: AdjudicationKernel | null;
@@ -127,6 +132,7 @@ export interface AdjudicateAdvisoriesParams {
 
 // ── shared record building ────────────────────────────────────────────────────
 
+// AdvisoryItem stays a TypeScript type: it uses the imported type QaScanFinding.
 interface AdvisoryItem {
   /** Stable id within the candidate: "A1", "A2", … in candidate order. */
   id: string;
@@ -137,11 +143,13 @@ interface AdvisoryItem {
   hunkSha256: string | null;
 }
 
-interface Extracted {
-  justification: string | null;
-  evidence: string[];
-}
+const Extracted = Schema.Struct({
+  justification: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  evidence: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+type Extracted = typeof Extracted.Type
 
+// RecordContext stays a TypeScript type: it uses the imported type LlmReviewCandidate.
 interface RecordContext {
   candidate: LlmReviewCandidate;
   config: AdvisoryAdjudicationConfig | null;
@@ -272,6 +280,7 @@ function loadConfig(config: AdvisoryAdjudicationConfig | undefined): { config: A
   }
 }
 
+// FailClosedAdjudicationParams stays a TypeScript type: it uses the imported type LlmReviewCandidate.
 export interface FailClosedAdjudicationParams {
   candidate: LlmReviewCandidate;
   /** e.g. "insufficient-time" (enforce budget below inline.minMs; no node call). */
@@ -309,35 +318,34 @@ export function failClosedAdjudication(params: FailClosedAdjudicationParams): Ad
 
 const ABANDONED: unique symbol = Symbol("adjudication-abandoned");
 
-/** `work`, or ABANDONED once `graceMs` have passed since `signal` fired without `work` settling. */
-function settleWithin<T>(work: Promise<T>, signal: AbortSignal | undefined, graceMs: number): Promise<T | typeof ABANDONED> {
+/**
+ * `work`, or ABANDONED once `graceMs` have passed since `signal` fired without
+ * `work` settling. Abandoned work keeps running detached; its late result is
+ * discarded.
+ */
+function settleWithin<A, E>(work: Effect.Effect<A, E>, signal: AbortSignal | undefined, graceMs: number): Effect.Effect<A | typeof ABANDONED, E> {
   if (!signal) return work;
-  return new Promise<T | typeof ABANDONED>((resolve, reject) => {
+  const abandoned = Effect.callback<typeof ABANDONED>((resume) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onAbort = () => {
-      timer = setTimeout(() => resolve(ABANDONED), Math.max(0, graceMs));
-    };
-    const cleanup = () => {
-      if (timer !== undefined) clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
+      timer = setTimeout(() => resume(Effect.succeed(ABANDONED)), Math.max(0, graceMs));
     };
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
-    work.then(
-      (value) => {
-        cleanup();
-        resolve(value);
-      },
-      (error: unknown) => {
-        cleanup();
-        reject(error);
-      },
-    );
+    return Effect.sync(() => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+    });
+  });
+  return Effect.gen(function* () {
+    const fiber = yield* Effect.forkDetach(work);
+    return yield* Effect.raceFirst(Fiber.join(fiber), abandoned);
   });
 }
 
 // ── the adjudication ──────────────────────────────────────────────────────────
 
+// Progress stays a TypeScript type: it uses AdvisoryItem, which stays a TypeScript type.
 interface Progress {
   items: AdvisoryItem[];
   extracted: Map<string, Extracted>;
@@ -445,15 +453,22 @@ function judgementValid(judgement: AdvisoryJudgement): boolean {
   return Object.values(confidence.checks ?? {}).every((check) => check?.status === "succeeded");
 }
 
-async function runAdjudication(
+/** The checked inputs of a run: the kernel, the worker's kernel run and the note text. */
+interface RunInputs {
+  kernel: AdjudicationKernel;
+  parentRunId: string;
+  noteText: string;
+}
+
+const runAdjudication = (
   params: AdjudicateAdvisoriesParams,
+  inputs: RunInputs,
   ctx: RecordContext & { config: AdvisoryAdjudicationConfig; thresholds: AdvisoryThresholds },
   progress: Progress,
-): Promise<AdvisoryAdjudication> {
-  const { candidate, noteText, patchText, signal, requestIdPrefix: prefix } = params;
+): Effect.Effect<AdvisoryAdjudication> => Effect.gen(function* () {
+  const { candidate, signal, requestIdPrefix: prefix } = params;
+  const { kernel, parentRunId, noteText } = inputs;
   const { config, thresholds } = ctx;
-  const kernel = params.kernel!;
-  const parentRunId = candidate.kernel!.run_id;
   const items = progress.items;
   const warnings = items.filter((item) => item.severity === "warning");
   let retryable = false;
@@ -462,8 +477,8 @@ async function runAdjudication(
   // 1. Extraction.
   progress.extractionStarted = true;
   let extractionRunId: string | undefined;
-  try {
-    const knowledge = await kernel.call(EXTRACTION_FUNCTION, [boundNote(noteText!), items.map(findingRef)], {
+  const extractionRun = yield* attempt(Effect.map(
+    fromPromise(() => kernel.call(EXTRACTION_FUNCTION, [boundNote(noteText), items.map(findingRef)], {
       parentRunId,
       trigger: "post-run",
       requestId: adjudicationRequestIds.extract(prefix),
@@ -471,19 +486,23 @@ async function runAdjudication(
       onNodeStarted: (ids) => {
         extractionRunId = ids.runId;
       },
-    });
-    progress.extracted = extractedJustifications(items, knowledge);
-    progress.extraction = {
-      status: "ok",
-      ...(extractionRunId !== undefined && { run_id: extractionRunId }),
-      structured_field_used: knowledge?.structured_field_used === true,
-    };
-  } catch (failure) {
+    })),
+    (knowledge) => {
+      progress.extracted = extractedJustifications(items, knowledge);
+      progress.extraction = {
+        status: "ok",
+        ...(extractionRunId !== undefined && { run_id: extractionRunId }),
+        structured_field_used: knowledge?.structured_field_used === true,
+      };
+    },
+  ));
+  if (!extractionRun.ok) {
+    const failure = extractionRun.failure;
     const kind = callFailureKind(failure);
     const runId = extractionRunId ?? (isCallError(failure) ? failure.runId : undefined);
     progress.extraction = { status: "error", ...(runId !== undefined && { run_id: runId }), error_kind: kind };
     const advisories = items.map((item) => undecided(baseAdvisory(item, undefined), "extraction-error"));
-    return finish(kernel, ctx, advisories, {
+    return yield* finish(kernel, ctx, advisories, {
       extraction: progress.extraction,
       error: kind === "aborted" ? `reviewer-unavailable: ${abortKind(signal)}` : `reviewer-unavailable: extraction-${kind}`,
       retryable: !isCallError(failure) && !isTerminalFailure(failure),
@@ -497,7 +516,7 @@ async function runAdjudication(
   let advisories = items.map((item) => baseAdvisory(item, extracted.get(item.id)));
   if (signal?.aborted) {
     advisories = advisories.map((a) => undecided(a, "aborted"));
-    return finish(kernel, ctx, advisories, {
+    return yield* finish(kernel, ctx, advisories, {
       extraction: progress.extraction,
       error: `reviewer-unavailable: ${abortKind(signal)}`,
       parentRunId,
@@ -531,26 +550,30 @@ async function runAdjudication(
     });
   }
 
+  const gateRun = yield* attempt(
+    fromPromise(() => kernel.gate(ADVISORY_GATE_NAME, { parentRunId, requestId: adjudicationRequestIds.gate(prefix), ...(signal !== undefined && { signal }) }, checks)),
+  );
   let gate: GateResult | null = null;
-  try {
-    gate = await kernel.gate(ADVISORY_GATE_NAME, { parentRunId, requestId: adjudicationRequestIds.gate(prefix), ...(signal !== undefined && { signal }) }, checks);
-  } catch (failure) {
-    retryable = !isTerminalFailure(failure);
-    error = failureCode(failure);
+  if (gateRun.ok) {
+    gate = gateRun.value;
+  } else {
+    retryable = !isTerminalFailure(gateRun.failure);
+    error = failureCode(gateRun.failure);
     // A decide check rejected: gate_end holds the recorded result. Any other failure (including an
     // unpersisted gate_end) yields no verdict the caller may use.
-    if (isGateError(failure)) gate = failure.gateResult;
+    if (isGateError(gateRun.failure)) gate = gateRun.failure.gateResult;
   }
   if (gate) progress.gateSpanId = gate.spanId;
 
   if (!gate) {
     advisories = advisories.map((a) => undecided(a, "kernel-error"));
   } else {
-    const byName = new Map(gate.checks.map((check) => [check.name, check]));
+    const recordedGate = gate;
+    const byName = new Map(recordedGate.checks.map((check) => [check.name, check]));
     advisories = items.map((item, index) => {
       const base = advisories[index]!;
       if (item.severity === "info") return base;
-      return resolveWarning(base, byName.get(justificationCheckName(item.id)), byName.get(judgeDecisionName(item.id)), gate!, thresholds);
+      return resolveWarning(base, byName.get(justificationCheckName(item.id)), byName.get(judgeDecisionName(item.id)), recordedGate, thresholds);
     });
   }
   // A cancelled gate never accepts, even for decisions that finished before the signal fired.
@@ -568,33 +591,30 @@ async function runAdjudication(
     const advisory = advisories[index]!;
     const state = states.get(item.id);
     if (!state || !advisory.decision || !answered(advisory)) continue;
-    let outcome: DecisionOutcome<typeof questions> | null = null;
-    try {
-      outcome = await kernel.decide(judgeDecisionName(item.id), state, {
-        questions,
-        model: config.model,
-        parentRunId,
-        requestId: adjudicationRequestIds.decision(prefix, item.id),
-        // A replay never reaches the engine; should this ever not be one, nothing is sent either.
-        signal: AbortSignal.abort(),
-      });
-    } catch {
-      outcome = null;
-    }
-    const replayed = outcome !== null && outcome.replayed && outcome.ids.runId === advisory.decision.run_id;
-    if (replayed) {
-      served ??= outcome!.model;
+    const decision = advisory.decision;
+    const replay = yield* attempt(fromPromise(() => kernel.decide(judgeDecisionName(item.id), state, {
+      questions,
+      model: config.model,
+      parentRunId,
+      requestId: adjudicationRequestIds.decision(prefix, item.id),
+      // A replay never reaches the engine; should this ever not be one, nothing is sent either.
+      signal: AbortSignal.abort(),
+    })));
+    const outcome: DecisionOutcome<typeof questions> | null = replay.ok ? replay.value : null;
+    const replayed = outcome !== null && outcome.replayed && outcome.ids.runId === decision.run_id;
+    if (outcome !== null && replayed) {
+      served ??= outcome.model;
       advisories[index] = {
         ...advisory,
         decision: {
-          ...advisory.decision,
-          engine: outcome!.engine,
-          served_model: outcome!.model,
-          confidence_source: outcome!.confidenceSource,
+          ...decision,
+          engine: outcome.engine,
+          served_model: outcome.model,
+          confidence_source: outcome.confidenceSource,
         },
       };
     }
-    if (advisory.result === "pass" && (!replayed || outcome!.model !== config.model)) {
+    if (advisory.result === "pass" && (outcome === null || !replayed || outcome.model !== config.model)) {
       advisories[index] = undecided(advisories[index]!, "served-model-unverified");
     }
   }
@@ -611,13 +631,13 @@ async function runAdjudication(
     for (const [index, item] of items.entries()) {
       const advisory = advisories[index]!;
       if (advisory.result !== "abstain" || advisory.abstain_reason !== "low-confidence" || signal?.aborted) continue;
-      const judged = await escalate(kernel, item, advisory, { candidate, parentRunId, prefix, signal });
+      const judged = yield* escalate(kernel, item, advisory, { candidate, parentRunId, prefix, signal });
       if (judged.retryable) retryable = true;
       advisories[index] = applyJudgement(advisory, judged.outcome, { judgeCanAccept: config.judgeCanAccept });
     }
   }
 
-  return finish(kernel, ctx, advisories, {
+  return yield* finish(kernel, ctx, advisories, {
     extraction: progress.extraction,
     ...(progress.gateSpanId !== undefined && { gateSpanId: progress.gateSpanId }),
     ...(served !== undefined && { served }),
@@ -627,7 +647,7 @@ async function runAdjudication(
     prefix,
     signal,
   });
-}
+});
 
 /** Every accepted warning back to undecided for `reason`; rejections and info advisories stay as they are. */
 function invalidateAcceptance(advisories: AdjudicatedAdvisory[], reason: AdvisoryAbstainReason): AdjudicatedAdvisory[] {
@@ -653,12 +673,12 @@ function sealRecord(record: AdvisoryAdjudication, signal: AbortSignal | undefine
   };
 }
 
-async function escalate(
+const escalate = (
   kernel: AdjudicationKernel,
   item: AdvisoryItem,
   advisory: AdjudicatedAdvisory,
   opts: { candidate: LlmReviewCandidate; parentRunId: string; prefix: string; signal: AbortSignal | undefined },
-): Promise<{ outcome: AdvisoryJudgeOutcome; retryable: boolean }> {
+): Effect.Effect<{ outcome: AdvisoryJudgeOutcome; retryable: boolean }> => Effect.gen(function* () {
   const detail = advisoryDetail(item.finding.detail);
   const facts = opts.candidate.code_facts;
   const advisoryCase: AdvisoryCase = {
@@ -669,8 +689,8 @@ async function escalate(
     code_facts: { exact: facts.exact === true, old_score: facts.old_score, new_score: facts.new_score },
   };
   let runId: string | undefined;
-  try {
-    const judgement = await kernel.call(JUDGE_FUNCTION, [advisoryCase], {
+  const judged = yield* attempt(Effect.map(
+    fromPromise(() => kernel.call(JUDGE_FUNCTION, [advisoryCase], {
       parentRunId: opts.parentRunId,
       trigger: "judge",
       requestId: adjudicationRequestIds.escalation(opts.prefix, item.id),
@@ -678,29 +698,27 @@ async function escalate(
       onNodeStarted: (ids) => {
         runId = ids.runId;
       },
-    });
-    return {
-      outcome: {
-        verdict: typeof judgement?.verdict === "string" ? judgement.verdict : "error",
-        rationale: truncate(typeof judgement?.rationale === "string" ? judgement.rationale : "", MAX_RATIONALE_CHARS),
-        valid: judgementValid(judgement),
-        ...(runId !== undefined && { run_id: runId }),
-      },
-      retryable: false,
-    };
-  } catch (failure) {
-    const failedRunId = runId ?? (isCallError(failure) ? failure.runId : undefined);
-    return {
-      outcome: {
-        verdict: `error:${callFailureKind(failure)}`,
-        rationale: "",
-        valid: false,
-        ...(failedRunId !== undefined && { run_id: failedRunId }),
-      },
-      retryable: !isCallError(failure) && !isTerminalFailure(failure),
-    };
-  }
-}
+    })),
+    (judgement): AdvisoryJudgeOutcome => ({
+      verdict: typeof judgement?.verdict === "string" ? judgement.verdict : "error",
+      rationale: truncate(typeof judgement?.rationale === "string" ? judgement.rationale : "", MAX_RATIONALE_CHARS),
+      valid: judgementValid(judgement),
+      ...(runId !== undefined && { run_id: runId }),
+    }),
+  ));
+  if (judged.ok) return { outcome: judged.value, retryable: false };
+  const failure = judged.failure;
+  const failedRunId = runId ?? (isCallError(failure) ? failure.runId : undefined);
+  return {
+    outcome: {
+      verdict: `error:${callFailureKind(failure)}`,
+      rationale: "",
+      valid: false,
+      ...(failedRunId !== undefined && { run_id: failedRunId }),
+    },
+    retryable: !isCallError(failure) && !isTerminalFailure(failure),
+  };
+});
 
 function foldCheckOutcome(fold: FoldResult): Exclude<GateStepOutcome, boolean> {
   const value = fold.verdict;
@@ -717,7 +735,7 @@ function foldCheckOutcome(fold: FoldResult): Exclude<GateStepOutcome, boolean> {
  * that was not recorded, a gate that disagrees with it, or a signal that
  * fired before or during it accepts nothing (retryable for write failures).
  */
-async function finish(
+const finish = (
   kernel: AdjudicationKernel,
   ctx: RecordContext,
   input: AdjudicatedAdvisory[],
@@ -731,7 +749,7 @@ async function finish(
     prefix: string;
     signal: AbortSignal | undefined;
   },
-): Promise<AdvisoryAdjudication> {
+): Effect.Effect<AdvisoryAdjudication> => Effect.gen(function* () {
   const { signal } = fields;
   let advisories = input;
   let error = fields.error;
@@ -744,9 +762,7 @@ async function finish(
 
   const fold = foldVerdicts(advisories);
   const warnings = advisories.filter((a) => a.severity === "warning").length;
-  let recorded: GateResult | null = null;
-  try {
-    recorded = await kernel.gate(
+  const recording = yield* attempt(fromPromise(() => kernel.gate(
       ADVISORY_VERDICT_GATE_NAME,
       { parentRunId: fields.parentRunId, requestId: adjudicationRequestIds.fold(fields.prefix), ...(signal !== undefined && { signal }) },
       [
@@ -764,10 +780,11 @@ async function finish(
           },
         },
       ],
-    );
-  } catch (failure) {
-    error ??= failureCode(failure);
-    retryable ||= !isTerminalFailure(failure);
+  )));
+  const recorded: GateResult | null = recording.ok ? recording.value : null;
+  if (!recording.ok) {
+    error ??= failureCode(recording.failure);
+    retryable ||= !isTerminalFailure(recording.failure);
   }
   const expected = foldCheckOutcome(fold).result;
   if (recorded === null || recorded.aborted || recorded.verdict !== expected) {
@@ -789,21 +806,21 @@ async function finish(
     ...(error !== undefined && { error }),
     ...(retryable && { retryable: true }),
   });
-}
+});
 
 /**
- * Adjudicates a checkpoint's kept llm_review advisories. Never throws: every
+ * Adjudicates a checkpoint's kept llm_review advisories. Never fails: every
  * failure is a fail-closed record (verdict "error", or "fail" when a warning
  * was rejected), with `retryable` set for infrastructure failures.
  */
-export async function adjudicateAdvisories(params: AdjudicateAdvisoriesParams): Promise<AdvisoryAdjudication> {
+export const adjudicateAdvisoriesEffect = (params: AdjudicateAdvisoriesParams): Effect.Effect<AdvisoryAdjudication> => Effect.suspend(() => {
   const startedAtMs = Date.now();
   let ctx: RecordContext | null = null;
   let progress: Progress | null = null;
-  try {
+  const adjudicate = Effect.gen(function* () {
     const { candidate } = params;
     const loaded = loadConfig(params.config);
-    ctx = {
+    const context: RecordContext = {
       candidate,
       config: loaded.config,
       thresholds: loaded.config ? thresholdsFor(loaded.config) : null,
@@ -811,82 +828,111 @@ export async function adjudicateAdvisories(params: AdjudicateAdvisoriesParams): 
       ...(params.budgetMs !== undefined && { budgetMs: params.budgetMs }),
       sources: defaultSources(params),
     };
-    progress = {
+    ctx = context;
+    const started: Progress = {
       items: candidateItems(candidate, params.patchText),
       extracted: new Map(),
       extraction: { status: "skipped" },
       extractionStarted: false,
     };
-    const items = progress.items;
+    progress = started;
+    const items = started.items;
 
     // Fail-closed preconditions: no node call is made.
-    if (!ctx.config) return unavailableRecord(ctx, items, "exception", { error: failureCode(loaded.error) });
-    if (!ctx.thresholds) return unavailableRecord(ctx, items, "no-thresholds", { error: "reviewer-unavailable: no-thresholds" });
+    if (!context.config) return unavailableRecord(context, items, "exception", { error: failureCode(loaded.error) });
+    if (!context.thresholds) return unavailableRecord(context, items, "no-thresholds", { error: "reviewer-unavailable: no-thresholds" });
     if (!candidate.eligible) {
-      return unavailableRecord(ctx, items, "ineligible", { error: `ineligible: ${candidate.ineligible_reason ?? "unknown"}` });
+      return unavailableRecord(context, items, "ineligible", { error: `ineligible: ${candidate.ineligible_reason ?? "unknown"}` });
     }
     if (items.length === 0 || !items.some((item) => item.severity === "warning")) {
-      return unavailableRecord(ctx, items, "ineligible", { error: "ineligible: no-advisory-warnings" });
+      return unavailableRecord(context, items, "ineligible", { error: "ineligible: no-advisory-warnings" });
     }
     if (candidate.advisories.some(({ finding }) => !isAdvisoryFinding(finding))) {
-      return unavailableRecord(ctx, items, "ineligible", { error: "ineligible: not-advisory-only" });
+      return unavailableRecord(context, items, "ineligible", { error: "ineligible: not-advisory-only" });
     }
-    if (!candidate.kernel?.run_id) return unavailableRecord(ctx, items, "no-kernel-run", { error: "reviewer-unavailable: no-kernel-run" });
+    const parentRunId = candidate.kernel?.run_id;
+    if (!parentRunId) return unavailableRecord(context, items, "no-kernel-run", { error: "reviewer-unavailable: no-kernel-run" });
     if (!params.kernel) {
-      return unavailableRecord(ctx, items, "no-node-kernel", { error: "reviewer-unavailable: no-node-kernel", retryable: true });
+      return unavailableRecord(context, items, "no-node-kernel", { error: "reviewer-unavailable: no-node-kernel", retryable: true });
     }
-    if (params.noteText === null) return unavailableRecord(ctx, items, "evidence-missing", { error: "evidence-missing: note" });
-    if (params.patchText === null) return unavailableRecord(ctx, items, "evidence-missing", { error: "evidence-missing: patch" });
+    if (params.noteText === null) return unavailableRecord(context, items, "evidence-missing", { error: "evidence-missing: note" });
+    if (params.patchText === null) return unavailableRecord(context, items, "evidence-missing", { error: "evidence-missing: patch" });
     if (params.signal?.aborted) {
-      return unavailableRecord(ctx, items, "aborted", { error: `reviewer-unavailable: ${abortKind(params.signal)}` });
+      return unavailableRecord(context, items, "aborted", { error: `reviewer-unavailable: ${abortKind(params.signal)}` });
     }
 
-    const work = runAdjudication(params, { ...ctx, config: ctx.config, thresholds: ctx.thresholds }, progress);
-    const settled = await settleWithin(work, params.signal, params.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS);
+    const work = runAdjudication(
+      params,
+      { kernel: params.kernel, parentRunId, noteText: params.noteText },
+      { ...context, config: context.config, thresholds: context.thresholds },
+      started,
+    );
+    const settled = yield* settleWithin(work, params.signal, params.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS);
     if (settled !== ABANDONED) return sealRecord(settled, params.signal);
     // Something ignored the signal: discard whatever it yields later and fail closed now.
     const extraction: AdvisoryAdjudication["extraction"] =
-      progress.extraction.status === "skipped" && progress.extractionStarted
+      started.extraction.status === "skipped" && started.extractionStarted
         ? { status: "error", error_kind: "aborted" }
-        : progress.extraction;
-    return unavailableRecord(ctx, items, "aborted", {
-      extracted: progress.extracted,
+        : started.extraction;
+    return unavailableRecord(context, items, "aborted", {
+      extracted: started.extracted,
       extraction,
-      ...(progress.gateSpanId !== undefined && { gateSpanId: progress.gateSpanId }),
+      ...(started.gateSpanId !== undefined && { gateSpanId: started.gateSpanId }),
       error: `reviewer-unavailable: ${abortKind(params.signal)}`,
     });
-  } catch (failure) {
-    const fallbackCtx: RecordContext = ctx ?? {
-      candidate: params.candidate,
-      config: null,
-      thresholds: null,
-      startedAtMs,
+  });
+  return attempt(adjudicate).pipe(
+    Effect.map((outcome) => (outcome.ok ? outcome.value : exceptionRecord(params, startedAtMs, ctx, progress, outcome.failure))),
+  );
+});
+
+/** The record for a failure the adjudication did not expect: fail closed, retryable. */
+function exceptionRecord(
+  params: AdjudicateAdvisoriesParams,
+  startedAtMs: number,
+  ctx: RecordContext | null,
+  progress: Progress | null,
+  failure: unknown,
+): AdvisoryAdjudication {
+  const fallbackCtx: RecordContext = ctx ?? {
+    candidate: params.candidate,
+    config: null,
+    thresholds: null,
+    startedAtMs,
+    sources: { note_sha256: null, patch_sha256: null },
+  };
+  try {
+    return unavailableRecord(fallbackCtx, progress?.items ?? [], "exception", {
+      ...(progress && { extraction: progress.extraction }),
+      error: failureCode(failure),
+      retryable: true,
+    });
+  } catch {
+    // The candidate itself is malformed: the minimal record still fails closed.
+    return {
+      schema: "llm_review_adjudication_v1",
+      requested_mode: params.candidate?.mode === "enforce" ? "enforce" : "shadow",
+      mode: params.candidate?.mode === "enforce" ? "enforce" : "shadow",
+      verdict: "error",
+      applied: params.candidate?.mode === "enforce",
+      advisories: [],
+      accepted_fingerprints: [],
+      extraction: { status: "skipped" },
       sources: { note_sha256: null, patch_sha256: null },
+      model: { requested: "" },
+      thresholds: { passAt: 1, failAt: 0, qualification: "none" },
+      duration_ms: Math.max(0, Date.now() - startedAtMs),
+      error: failureCode(failure),
+      retryable: true,
     };
-    try {
-      return unavailableRecord(fallbackCtx, progress?.items ?? [], "exception", {
-        ...(progress && { extraction: progress.extraction }),
-        error: failureCode(failure),
-        retryable: true,
-      });
-    } catch {
-      // The candidate itself is malformed: the minimal record still fails closed.
-      return {
-        schema: "llm_review_adjudication_v1",
-        requested_mode: params.candidate?.mode === "enforce" ? "enforce" : "shadow",
-        mode: params.candidate?.mode === "enforce" ? "enforce" : "shadow",
-        verdict: "error",
-        applied: params.candidate?.mode === "enforce",
-        advisories: [],
-        accepted_fingerprints: [],
-        extraction: { status: "skipped" },
-        sources: { note_sha256: null, patch_sha256: null },
-        model: { requested: "" },
-        thresholds: { passAt: 1, failAt: 0, qualification: "none" },
-        duration_ms: Math.max(0, Date.now() - startedAtMs),
-        error: failureCode(failure),
-        retryable: true,
-      };
-    }
   }
+}
+
+/**
+ * Adjudicates a checkpoint's kept llm_review advisories. Never throws: every
+ * failure is a fail-closed record (verdict "error", or "fail" when a warning
+ * was rejected), with `retryable` set for infrastructure failures.
+ */
+export function adjudicateAdvisories(params: AdjudicateAdvisoriesParams): Promise<AdvisoryAdjudication> {
+  return runPromise(adjudicateAdvisoriesEffect(params));
 }

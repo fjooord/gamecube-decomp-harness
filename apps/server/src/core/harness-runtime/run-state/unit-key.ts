@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { gamesRoot } from "@server/core/game-registry/resolver.js";
+import { Schema } from "effect"
 
 /**
  * One unit name per function, whichever side wrote it.
@@ -28,15 +29,8 @@ import { gamesRoot } from "@server/core/game-registry/resolver.js";
  */
 
 /** A game id, or anything carrying one (and optionally its resolved `matching`). */
-export type UnitKeyGame =
-  | string
-  | {
-    gameId?: string | null;
-    id?: string | null;
-    matching?: { unitModulePrefixes?: readonly string[] | null } | null;
-  }
-  | null
-  | undefined;
+export const UnitKeyGame = Schema.NullishOr(Schema.Union([Schema.String, Schema.Struct({ gameId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))), id: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))), matching: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Struct({ unitModulePrefixes: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))) })))) })]))
+export type UnitKeyGame = typeof UnitKeyGame.Type
 
 const prefixCache = new Map<string, readonly string[]>();
 const NONE: readonly string[] = Object.freeze([]);
@@ -132,6 +126,7 @@ function keyNormalizer(prefixes: readonly string[]): (key: string) => string {
 
 const UNIT_KEYS = Symbol.for("gamecube-decomp.unit-keys");
 
+// KeyedIndex stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 type KeyedIndex = ReadonlySet<string> | ReadonlyMap<string, unknown>;
 
 /**

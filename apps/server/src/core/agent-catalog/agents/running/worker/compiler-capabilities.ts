@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Schema } from "effect"
 
 /**
  * Per-version trace points of the traced MWCC builds (`mwcc-native-capabilities-v1`),
@@ -8,12 +9,13 @@ import { resolve } from "node:path";
  * its event-presence check passed, so an unlisted point is unavailable, never
  * empty. The worker prompt's `<compiler>` section renders this per version.
  */
-export interface CompilerCapabilities {
-  schema: string;
-  pin: string | null;
+export const CompilerCapabilities = Schema.Struct({
+  schema: Schema.mutableKey(Schema.String),
+  pin: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** `<ver>` (`1.2.5`, `1.2.5n`, `1.1p1`) -> the trace points that version records. */
-  versions: Record<string, { points: string[] }>;
-}
+  versions: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Struct({ points: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))) }))))
+})
+export type CompilerCapabilities = typeof CompilerCapabilities.Type
 
 /** Every trace point, in the order the prompt names missing ones. */
 export const TRACE_POINTS = [

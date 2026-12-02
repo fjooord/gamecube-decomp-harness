@@ -1,16 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { immediateTransaction, now, withBusyRetry, writeSetHash, type StateStore } from "@server/core/orchestrator-state";
+import { immediateTransactionEffect, now, nowEffect, withBusyRetry, writeSetHash, type StateStore } from "@server/core/orchestrator-state";
 import type { WriteSetEntry } from "./write-set-categories.js";
 import { verifyClaimToken } from "@server/core/job-queue/kernel.js";
 import type { ClaimToken } from "@server/core/job-queue/types.js";
 import { MAX_CONSECUTIVE_TARGET_INFRA_FAILURES } from "./infrastructure-failure.js";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { Data, Effect, Result, Schema } from "effect"
 
-export type EpochTargetStatus = "admitted" | "claimed" | "finished";
-export type TargetClaimStatus = "active" | "closed";
-export type WorkerLifecycleStatus = "running" | "exact" | "timeout" | "error" | "cancelled" | "finished";
+export const EpochTargetStatus = Schema.Literals(["admitted", "claimed", "finished"])
+export type EpochTargetStatus = typeof EpochTargetStatus.Type
+export const TargetClaimStatus = Schema.Literals(["active", "closed"])
+export type TargetClaimStatus = typeof TargetClaimStatus.Type
+export const WorkerLifecycleStatus = Schema.Literals(["running", "exact", "timeout", "error", "cancelled", "finished"])
+export type WorkerLifecycleStatus = typeof WorkerLifecycleStatus.Type
+// WorkerWriteAuthority stays a TypeScript type: it uses the imported type ClaimToken.
 export type WorkerWriteAuthority = ClaimToken | { host: string };
 
+// ClaimedTarget stays a TypeScript type: it uses the imported type WriteSetEntry.
 export interface ClaimedTarget {
   claimId: string;
   workerStateId: string;
@@ -26,12 +33,14 @@ export interface ClaimedTarget {
   ttl: string;
 }
 
+// ActiveClaimRecord stays a TypeScript type: it uses ClaimedTarget, which stays a TypeScript type.
 export interface ActiveClaimRecord extends ClaimedTarget {
   baseRev: string;
   heartbeatAt: string;
   claimedAt: string;
 }
 
+// WorkerCheckpointInput stays a TypeScript type: it uses WorkerWriteAuthority, which stays a TypeScript type.
 export interface WorkerCheckpointInput {
   workerStateId: string;
   runId: string;
@@ -76,6 +85,7 @@ export interface WorkerCheckpointInput {
   authority: WorkerWriteAuthority;
 }
 
+// WorkerCheckpointRecord stays a TypeScript type: it extends the generic type `Omit<WorkerCheckpointInput, "authority">`.
 export interface WorkerCheckpointRecord extends Omit<WorkerCheckpointInput, "authority"> {
   id: string;
   validationTime: string;
@@ -87,6 +97,7 @@ export interface WorkerCheckpointRecord extends Omit<WorkerCheckpointInput, "aut
   validationState: "tentative" | "confirmed" | "regressed";
 }
 
+// WorkerStateCloseInput stays a TypeScript type: it uses the generic type `Exclude<WorkerLifecycleStatus, "running">`.
 export interface WorkerStateCloseInput {
   workerStateId: string;
   lifecycleStatus: Exclude<WorkerLifecycleStatus, "running">;
@@ -98,24 +109,52 @@ export interface WorkerStateCloseInput {
   authority: WorkerWriteAuthority;
 }
 
-function verifyWorkerWriteAuthority(store: StateStore, authority: WorkerWriteAuthority, workerStateId?: string): void {
-  if ("host" in authority) return;
-  const job = verifyClaimToken(store, authority);
-  if (workerStateId === undefined) return;
-  // Claim recovery can close an expired claim while its worker is still settling, and the
-  // next claim of that target reuses the worker state for another worker. A job may only
-  // write a worker state that still names the worker it claimed.
-  const jobWorkerId = job.payload.worker_id;
-  if (typeof jobWorkerId !== "string" || !jobWorkerId) return;
-  const row = store.db.query("SELECT worker_id FROM worker_state WHERE id = ?").get(workerStateId) as
-    | { worker_id: unknown }
-    | null;
-  if (row && String(row.worker_id) !== jobWorkerId) {
-    throw new Error(
-      `Worker state ${workerStateId} was reclaimed by ${String(row.worker_id)}; job ${job.jobId} (${jobWorkerId}) no longer owns it`,
-    );
-  }
-}
+/** A worker-state write was refused: its claim, worker state or owner does not match. */
+export class WorkerStateError extends Data.TaggedError("WorkerStateError")<{ readonly message: string }> {}
+
+const workerStateError = (message: string) => new WorkerStateError({ message });
+
+const verifyWorkerWriteAuthority = (
+  store: StateStore,
+  authority: WorkerWriteAuthority,
+  workerStateId?: string,
+): Effect.Effect<void, WorkerStateError | Rejected> =>
+  Effect.gen(function* () {
+    if ("host" in authority) return;
+    const job = yield* fromSync(() => verifyClaimToken(store, authority));
+    if (workerStateId === undefined) return;
+    // Claim recovery can close an expired claim while its worker is still settling, and the
+    // next claim of that target reuses the worker state for another worker. A job may only
+    // write a worker state that still names the worker it claimed.
+    const jobWorkerId = job.payload.worker_id;
+    if (typeof jobWorkerId !== "string" || !jobWorkerId) return;
+    const row = yield* fromSync(() => store.db.query("SELECT worker_id FROM worker_state WHERE id = ?").get(workerStateId) as
+      | { worker_id: unknown }
+      | null);
+    if (row && String(row.worker_id) !== jobWorkerId) {
+      return yield* workerStateError(
+        `Worker state ${workerStateId} was reclaimed by ${String(row.worker_id)}; job ${job.jobId} (${jobWorkerId}) no longer owns it`,
+      );
+    }
+  });
+
+/**
+ * Runs a worker-state write in one BEGIN IMMEDIATE transaction, after the
+ * write authority is verified. The body returns its refusal as a Result.
+ */
+const authorizedWrite = <A>(
+  store: StateStore,
+  authority: WorkerWriteAuthority,
+  workerStateId: string | undefined,
+  body: () => Result.Result<A, WorkerStateError>,
+): Effect.Effect<A, WorkerStateError | Rejected> =>
+  immediateTransactionEffect(
+    store.db,
+    verifyWorkerWriteAuthority(store, authority, workerStateId).pipe(
+      Effect.andThen(fromSync(body)),
+      Effect.flatMap(Effect.fromResult),
+    ),
+  );
 
 function parseStringArray(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((item) => String(item)).filter(Boolean);
@@ -326,7 +365,8 @@ export function workerStateHasExecutionEvidence(store: StateStore, workerStateId
   return Number(checkpoints?.count ?? 0) > 0;
 }
 
-export function claimNextEpochTarget(params: {
+/** The operator-facing console warning (a contract tests observe) for a finished re-admitted target. */
+type ClaimNextEpochTargetParams = {
   store: StateStore;
   runId: string;
   workerId: string;
@@ -334,14 +374,21 @@ export function claimNextEpochTarget(params: {
   ttlSeconds: number;
   artifactDir?: string | null;
   artifactDirRoot?: string;
-}): ClaimedTarget | null {
+};
+
+export function claimNextEpochTarget(params: ClaimNextEpochTargetParams): ClaimedTarget | null {
+  return runSync(claimNextEpochTargetEffect(params));
+}
+
+export const claimNextEpochTargetEffect = (params: ClaimNextEpochTargetParams): Effect.Effect<ClaimedTarget | null, WorkerStateError | Rejected> =>
+  Effect.gen(function* () {
   if (!Number.isFinite(params.ttlSeconds) || params.ttlSeconds <= 0) {
-    throw new Error("claimNextEpochTarget requires a positive ttlSeconds value");
+    return yield* workerStateError("claimNextEpochTarget requires a positive ttlSeconds value");
   }
-  return immediateTransaction(params.store.db, () => {
+  return yield* immediateTransactionEffect(params.store.db, Effect.gen(function* () {
     // Repair old infra-failure re-admissions before choosing a claim. Reusing
     // these claims would discard selectable checkpoints, including applied ones.
-    const finishedWorkers = params.store.db
+    const finishedWorkers = yield* fromSync(() => params.store.db
       .query(
         `
           SELECT worker_state.*
@@ -361,20 +408,21 @@ export function claimNextEpochTarget(params: {
           ORDER BY epoch_targets.admission_index ASC
         `,
       )
-      .all(params.runId) as Record<string, unknown>[];
+      .all(params.runId) as Record<string, unknown>[]);
     for (const worker of finishedWorkers) {
-      closeWorkerState(params.store, {
+      yield* closeWorkerStateEffect(params.store, {
         workerStateId: String(worker.id),
         authority: { host: "claim-next-epoch-target" },
         lifecycleStatus: worker.lifecycle_status as Exclude<WorkerLifecycleStatus, "running">,
         epochTargetStatus: "finished",
-        summary: JSON.parse(String(worker.summary_json)),
+        summary: yield* fromSync(() => JSON.parse(String(worker.summary_json)) as Record<string, unknown>),
         timeoutSummary: worker.timeout_summary == null ? null : String(worker.timeout_summary),
         errorSummary: worker.error_summary == null ? null : String(worker.error_summary),
       });
-      console.warn(`[worker-state] Finished re-admitted target ${String(worker.epoch_target_id)} with selectable execution evidence; skipping claim recycling`);
+      yield* Effect.logWarning(`[worker-state] Finished re-admitted target ${String(worker.epoch_target_id)} with selectable execution evidence; skipping claim recycling`);
     }
 
+    return yield* fromSync((): Result.Result<ClaimedTarget | null, WorkerStateError> => {
     const claimableAt = now();
     // A file is also held while a finished worker's output on it still waits
     // for integration: until that job settles, the run-loop's baseRev lacks
@@ -424,10 +472,10 @@ export function claimNextEpochTarget(params: {
         `,
       )
       .get(claimableAt, params.runId) as Record<string, unknown> | undefined;
-    if (!target) return null;
+    if (!target) return Result.succeed(null);
 
     const sourcePath = String(target.source_path ?? "").trim();
-    if (!sourcePath) throw new Error(`Cannot claim epoch target ${String(target.id)} without a source_path`);
+    if (!sourcePath) return Result.fail(workerStateError(`Cannot claim epoch target ${String(target.id)} without a source_path`));
 
     const claimId = randomUUID();
     const workerStateId = randomUUID();
@@ -527,7 +575,7 @@ export function claimNextEpochTarget(params: {
           reusableWorkerStateId,
         );
       params.store.db.query("UPDATE epoch_targets SET status = 'claimed', claimed_at = ?, finished_at = NULL WHERE id = ?").run(claimedAt, String(target.id));
-      return epochTargetToClaim(target, { claimId: reusableClaimId, workerStateId: reusableWorkerStateId, workerId: params.workerId, ttl });
+      return Result.succeed(epochTargetToClaim(target, { claimId: reusableClaimId, workerStateId: reusableWorkerStateId, workerId: params.workerId, ttl }));
     }
 
     params.store.db
@@ -587,9 +635,10 @@ export function claimNextEpochTarget(params: {
       );
 
     params.store.db.query("UPDATE epoch_targets SET status = 'claimed', claimed_at = ? WHERE id = ?").run(claimedAt, String(target.id));
-    return epochTargetToClaim(target, { claimId, workerStateId, workerId: params.workerId, ttl });
+    return Result.succeed(epochTargetToClaim(target, { claimId, workerStateId, workerId: params.workerId, ttl }));
+    }).pipe(Effect.flatMap(Effect.fromResult));
+  }));
   });
-}
 
 export function widenClaimWriteSet(
   store: StateStore,
@@ -597,8 +646,16 @@ export function widenClaimWriteSet(
   entries: WriteSetEntry[],
   authority: WorkerWriteAuthority,
 ): { writeSet: string[]; entries: WriteSetEntry[] } {
-  return immediateTransaction(store.db, () => {
-    verifyWorkerWriteAuthority(store, authority);
+  return runSync(widenClaimWriteSetEffect(store, claimId, entries, authority));
+}
+
+export const widenClaimWriteSetEffect = (
+  store: StateStore,
+  claimId: string,
+  entries: WriteSetEntry[],
+  authority: WorkerWriteAuthority,
+): Effect.Effect<{ writeSet: string[]; entries: WriteSetEntry[] }, WorkerStateError | Rejected> =>
+  authorizedWrite(store, authority, undefined, () => {
     const row = store.db
       .query(
         `
@@ -609,7 +666,7 @@ export function widenClaimWriteSet(
         `,
       )
       .get(claimId) as Record<string, unknown> | undefined;
-    if (!row) throw new Error(`Active target claim not found: ${claimId}`);
+    if (!row) return Result.fail(workerStateError(`Active target claim not found: ${claimId}`));
 
     const merged = normalizeWriteSetEntries(row.write_set_entries_json, row.write_set_json);
     const existingPaths = new Set(merged.map((entry) => entry.path));
@@ -639,10 +696,9 @@ export function widenClaimWriteSet(
         `,
       )
       .run(jsonArray(writeSet), entriesJson, claimId);
-    if (updated.changes !== 1) throw new Error(`Running worker state not found for active claim: ${claimId}`);
-    return { writeSet, entries: merged };
+    if (updated.changes !== 1) return Result.fail(workerStateError(`Running worker state not found for active claim: ${claimId}`));
+    return Result.succeed({ writeSet, entries: merged });
   });
-}
 
 export function setClaimWorktreePath(
   store: StateStore,
@@ -651,12 +707,21 @@ export function setClaimWorktreePath(
   worktreePath: string,
   authority: WorkerWriteAuthority,
 ): void {
-  immediateTransaction(store.db, () => {
-    verifyWorkerWriteAuthority(store, authority, workerStateId);
+  runSync(setClaimWorktreePathEffect(store, claimId, workerStateId, worktreePath, authority));
+}
+
+export const setClaimWorktreePathEffect = (
+  store: StateStore,
+  claimId: string,
+  workerStateId: string,
+  worktreePath: string,
+  authority: WorkerWriteAuthority,
+): Effect.Effect<void, WorkerStateError | Rejected> =>
+  authorizedWrite(store, authority, workerStateId, () => {
     store.db.query("UPDATE target_claims SET worktree_path = ? WHERE id = ?").run(worktreePath, claimId);
     store.db.query("UPDATE worker_state SET worktree_path = ? WHERE id = ?").run(worktreePath, workerStateId);
+    return Result.succeed(undefined);
   });
-}
 
 /**
  * Push an active claim's TTL out to `ttl` (never shorter), fenced to its
@@ -673,21 +738,29 @@ export function extendClaimTtl(
   ttl: string,
   authority: WorkerWriteAuthority,
 ): string {
-  return immediateTransaction(store.db, () => {
-    verifyWorkerWriteAuthority(store, authority, workerStateId);
+  return runSync(extendClaimTtlEffect(store, claimId, workerStateId, ttl, authority));
+}
+
+export const extendClaimTtlEffect = (
+  store: StateStore,
+  claimId: string,
+  workerStateId: string,
+  ttl: string,
+  authority: WorkerWriteAuthority,
+): Effect.Effect<string, WorkerStateError | Rejected> =>
+  authorizedWrite(store, authority, workerStateId, () => {
     const row = store.db.query("SELECT ttl, status, worker_id FROM target_claims WHERE id = ?").get(claimId) as
       | { ttl: string; status: string; worker_id: string }
       | null;
-    if (!row || row.status !== "active") throw new Error(`Target claim ${claimId} is not active; its TTL cannot be extended`);
+    if (!row || row.status !== "active") return Result.fail(workerStateError(`Target claim ${claimId} is not active; its TTL cannot be extended`));
     const ownerWorkerId = "host" in authority ? null : verifyClaimToken(store, authority).payload.worker_id;
     if (typeof ownerWorkerId === "string" && ownerWorkerId && row.worker_id !== ownerWorkerId) {
-      throw new Error(`Target claim ${claimId} now belongs to ${row.worker_id}, not ${ownerWorkerId}`);
+      return Result.fail(workerStateError(`Target claim ${claimId} now belongs to ${row.worker_id}, not ${ownerWorkerId}`));
     }
-    if (Date.parse(ttl) <= Date.parse(row.ttl)) return row.ttl;
+    if (Date.parse(ttl) <= Date.parse(row.ttl)) return Result.succeed(row.ttl);
     store.db.query("UPDATE target_claims SET ttl = ? WHERE id = ? AND status = 'active'").run(ttl, claimId);
-    return ttl;
+    return Result.succeed(ttl);
   });
-}
 
 export function appendWorkerSessionId(
   store: StateStore,
@@ -695,16 +768,24 @@ export function appendWorkerSessionId(
   sessionId: string,
   authority: WorkerWriteAuthority,
 ): void {
-  immediateTransaction(store.db, () => {
-    verifyWorkerWriteAuthority(store, authority, workerStateId);
+  runSync(appendWorkerSessionIdEffect(store, workerStateId, sessionId, authority));
+}
+
+export const appendWorkerSessionIdEffect = (
+  store: StateStore,
+  workerStateId: string,
+  sessionId: string,
+  authority: WorkerWriteAuthority,
+): Effect.Effect<void, WorkerStateError | Rejected> =>
+  authorizedWrite(store, authority, workerStateId, () => {
     const row = store.db.query("SELECT worker_session_ids_json FROM worker_state WHERE id = ?").get(workerStateId) as
       | Record<string, unknown>
       | undefined;
     const ids = parseStringArray(row?.worker_session_ids_json);
     if (!ids.includes(sessionId)) ids.push(sessionId);
     store.db.query("UPDATE worker_state SET worker_session_ids_json = ? WHERE id = ?").run(jsonArray(ids), workerStateId);
+    return Result.succeed(undefined);
   });
-}
 
 export function updateWorkerStateBaselineScore(
   store: StateStore,
@@ -712,10 +793,18 @@ export function updateWorkerStateBaselineScore(
   score: number | null,
   authority: WorkerWriteAuthority,
 ): void {
+  runSync(updateWorkerStateBaselineScoreEffect(store, workerStateId, score, authority));
+}
+
+export const updateWorkerStateBaselineScoreEffect = (
+  store: StateStore,
+  workerStateId: string,
+  score: number | null,
+  authority: WorkerWriteAuthority,
+): Effect.Effect<void, WorkerStateError | Rejected> => {
   const baseline = finiteOrNull(score);
-  if (baseline === null) return;
-  immediateTransaction(store.db, () => {
-    verifyWorkerWriteAuthority(store, authority, workerStateId);
+  if (baseline === null) return Effect.void;
+  return authorizedWrite(store, authority, workerStateId, () => {
     store.db
       .query(
         `
@@ -726,8 +815,9 @@ export function updateWorkerStateBaselineScore(
         `,
       )
       .run(baseline, baseline, workerStateId);
+    return Result.succeed(undefined);
   });
-}
+};
 
 function baselineScore(store: StateStore, workerStateId: string): number | null {
   const row = store.db.query("SELECT baseline_score FROM worker_state WHERE id = ?").get(workerStateId) as Record<string, unknown> | undefined;
@@ -849,24 +939,31 @@ function certifiedLaneImprovement(store: StateStore, input: WorkerCheckpointInpu
 }
 
 export function recordWorkerCheckpoint(store: StateStore, input: WorkerCheckpointInput): WorkerCheckpointRecord {
+  return runSync(recordWorkerCheckpointEffect(store, input));
+}
+
+export const recordWorkerCheckpointEffect = (
+  store: StateStore,
+  input: WorkerCheckpointInput,
+): Effect.Effect<WorkerCheckpointRecord, WorkerStateError | Rejected> =>
+  Effect.gen(function* () {
   const { authority, ...recordInput } = input;
   const id = randomUUID();
-  const validationTime = now();
+  const validationTime = yield* nowEffect;
   const oldScore = finiteOrNull(input.oldScore);
   const newScore = finiteOrNull(input.newScore);
-  const baseline = baselineScore(store, input.workerStateId);
+  const baseline = yield* fromSync(() => baselineScore(store, input.workerStateId));
   const delta = oldScore !== null && newScore !== null ? newScore - oldScore : null;
   const improvedOverStoredBaseline = baseline !== null && newScore !== null && newScore > baseline;
   const improvedOverValidationBaseline = delta === null ? improvedOverStoredBaseline : delta > 0;
   const exactAgainstStaleBaseline = input.exactMatch && improvedOverStoredBaseline;
   const scoreImproved = improvedOverStoredBaseline && (improvedOverValidationBaseline || exactAgainstStaleBaseline);
   const improvedOverBaseline = scoreImproved
-    || certifiedVerificationImprovement(store, input, { baseline, oldScore, newScore })
-    || certifiedLaneImprovement(store, input);
+    || (yield* fromSync(() => certifiedVerificationImprovement(store, input, { baseline, oldScore, newScore })))
+    || (yield* fromSync(() => certifiedLaneImprovement(store, input)));
   const selectable = input.hardGatesPassed && improvedOverBaseline;
 
-  immediateTransaction(store.db, () => {
-    verifyWorkerWriteAuthority(store, authority, input.workerStateId);
+  yield* authorizedWrite(store, authority, input.workerStateId, () => {
     store.db
       .query(
         `
@@ -910,9 +1007,10 @@ export function recordWorkerCheckpoint(store: StateStore, input: WorkerCheckpoin
       );
 
     selectBestCheckpointForWorkerState(store, input.workerStateId);
+    return Result.succeed(undefined);
   });
 
-  return {
+  const record: WorkerCheckpointRecord = {
     ...recordInput,
     id,
     validationTime,
@@ -925,12 +1023,15 @@ export function recordWorkerCheckpoint(store: StateStore, input: WorkerCheckpoin
     writeSet: input.writeSet ?? [],
     validationState: input.validationState ?? "tentative",
   };
-}
+  return record;
+  });
 
 export function closeWorkerState(store: StateStore, input: WorkerStateCloseInput): void {
-  const endedAt = now();
-  immediateTransaction(store.db, () => {
-    verifyWorkerWriteAuthority(store, input.authority, input.workerStateId);
+  runSync(closeWorkerStateEffect(store, input));
+}
+
+export const closeWorkerStateEffect = (store: StateStore, input: WorkerStateCloseInput): Effect.Effect<void, WorkerStateError | Rejected> =>
+  nowEffect.pipe(Effect.flatMap((endedAt) => authorizedWrite(store, input.authority, input.workerStateId, () => {
     const row = store.db
       .query(
         `
@@ -940,7 +1041,7 @@ export function closeWorkerState(store: StateStore, input: WorkerStateCloseInput
         `,
       )
       .get(input.workerStateId) as Record<string, unknown> | undefined;
-    if (!row) throw new Error(`Worker state not found: ${input.workerStateId}`);
+    if (!row) return Result.fail(workerStateError(`Worker state not found: ${input.workerStateId}`));
 
     const best = selectBestCheckpointForWorkerState(store, input.workerStateId);
     let summary = input.summary ?? {};
@@ -1020,5 +1121,5 @@ export function closeWorkerState(store: StateStore, input: WorkerStateCloseInput
         `,
       )
       .run(String(row.epoch_id));
-  });
-}
+    return Result.succeed(undefined);
+  })));

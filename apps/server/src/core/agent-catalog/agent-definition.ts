@@ -6,6 +6,8 @@ import {
 } from "@agent-kernel/kernel/agent-definition";
 import type { AgentContextResolver } from "@agent-kernel/kernel/context";
 import type { PromptDocument } from "@codecaine-ai/prompt-kit";
+import { Data, Effect } from "effect";
+import { fromSync, runSync } from "@server/core/shared/run";
 
 export interface HarnessAgentSidecars<TRuntime = unknown> {
   prompt: PromptDocument | string;
@@ -20,23 +22,32 @@ export type HarnessAgentDefinition<TRuntime = unknown> =
 export type HarnessAgentConfig<TRuntime = unknown> =
   AgentManifest & HarnessAgentSidecars<TRuntime>;
 
+/** A harness catalog agent definition breaks a catalog rule. */
+export class HarnessAgentDefinitionError extends Data.TaggedError("HarnessAgentDefinitionError")<{ readonly message: string }> {}
+
 /**
  * Validate the live kernel's pure manifest, then retain the harness-owned
  * prompt/context/tools sidecars used by the in-process catalog conversion.
  */
+export const defineHarnessAgentEffect = <TRuntime = unknown>(config: HarnessAgentConfig<TRuntime>) =>
+  Effect.gen(function* () {
+    const { prompt, context, tools, canSpawnSubagent, ...manifest } = config;
+    if (canSpawnSubagent !== false) {
+      return yield* new HarnessAgentDefinitionError({ message: "Harness catalog agents cannot spawn subagents" });
+    }
+    const normalized = yield* fromSync(() => defineKernelAgent(manifest));
+    const definition: HarnessAgentDefinition<TRuntime> = {
+      ...normalized,
+      prompt,
+      context,
+      tools,
+      canSpawnSubagent: false,
+    };
+    return definition;
+  });
+
 export function defineHarnessAgent<TRuntime = unknown>(
   config: HarnessAgentConfig<TRuntime>,
 ): HarnessAgentDefinition<TRuntime> {
-  const { prompt, context, tools, canSpawnSubagent, ...manifest } = config;
-  if (canSpawnSubagent !== false) {
-    throw new Error("Harness catalog agents cannot spawn subagents");
-  }
-
-  return {
-    ...defineKernelAgent(manifest),
-    prompt,
-    context,
-    tools,
-    canSpawnSubagent: false,
-  };
+  return runSync(defineHarnessAgentEffect(config));
 }

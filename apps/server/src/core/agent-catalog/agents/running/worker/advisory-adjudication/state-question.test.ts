@@ -21,6 +21,12 @@ test("the module's bounds stay within the contract limits", () => {
   expect(MAX_STATE_JUSTIFICATION_CHARS).toBeLessThanOrEqual(CONTRACT_JUSTIFICATION_CHARS);
 });
 
+/** `value` without `key` (the field absent, not undefined). */
+function omit<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
+  const { [key]: _omitted, ...rest } = value;
+  return rest;
+}
+
 function finding(overrides: Partial<QaScanFinding> = {}): QaScanFinding {
   return {
     rule_id: "type_erasing_cast",
@@ -78,7 +84,7 @@ describe("advisory decision state", () => {
     expect(Object.keys(built.detail!)).toEqual(["alpha", "beta", "gamma", "zeta"]);
 
     expect(state({ finding: { detail: { llm_review: true, nested: { a: 1 } } } }).detail).toBeNull();
-    expect(state({ finding: { detail: undefined } }).detail).toBeNull();
+    expect(buildAdvisoryState({ finding: omit(finding(), "detail"), hunk: null, justification: null, facts: FACTS }).detail).toBeNull();
   });
 
   test("cuts a long hunk to the line bound, ending in a marker for the lines cut", () => {

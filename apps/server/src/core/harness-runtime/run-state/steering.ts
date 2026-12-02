@@ -1,6 +1,7 @@
 import { now, type StateStore } from "@server/core/orchestrator-state";
 import type { SteeringProbe } from "@server/core/validation/steering/steering-check.js";
 import { canonicalUnit, sqlPlaceholders, unitVariants } from "./unit-key.js";
+import { Schema } from "effect"
 
 /**
  * Steering gate state (migrations 013, 014). Observations are attempt
@@ -15,8 +16,10 @@ import { canonicalUnit, sqlPlaceholders, unitVariants } from "./unit-key.js";
  * (`canonicalUnit`: no module prefix); lookups by unit also match rows
  * written with a prefixed spelling (`unitVariants`).
  */
-export type SteeringObservationMode = "shadow" | "enforce";
+export const SteeringObservationMode = Schema.Literals(["shadow", "enforce"])
+export type SteeringObservationMode = typeof SteeringObservationMode.Type
 
+// SteeringObservationInput stays a TypeScript type: it uses the imported type SteeringProbe.
 export interface SteeringObservationInput {
   gameId: string;
   unit: string;
@@ -32,39 +35,43 @@ export interface SteeringObservationInput {
   mode: SteeringObservationMode;
 }
 
-export interface SteeringBackfillInput {
-  gameId: string;
-  unit: string;
-  symbol: string;
-  analyzedRev: string;
-  functionSourceSha?: string | null;
-  verdict: string;
-  applied?: boolean;
-  appliedRev?: string | null;
-  report?: Record<string, unknown>;
-}
+export const SteeringBackfillInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  analyzedRev: Schema.mutableKey(Schema.String),
+  functionSourceSha: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  verdict: Schema.mutableKey(Schema.String),
+  applied: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  appliedRev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  report: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SteeringBackfillInput = typeof SteeringBackfillInput.Type
 
+// SteeringBackfillRecord stays a TypeScript type: it extends the generic type `Required<Omit<SteeringBackfillInput, "report">>`.
 export interface SteeringBackfillRecord extends Required<Omit<SteeringBackfillInput, "report">> {
   report: Record<string, unknown>;
   recordedAt: string;
 }
 
-export interface SteeringCoverageInput {
-  gameId: string;
-  unit: string;
-  analyzedRev: string;
-  baselineRev: string;
-  clean: boolean;
-  applied?: boolean;
+export const SteeringCoverageInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  analyzedRev: Schema.mutableKey(Schema.String),
+  baselineRev: Schema.mutableKey(Schema.String),
+  clean: Schema.mutableKey(Schema.Boolean),
+  applied: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   /** The unit's coverage as decide reported it (built/compared). */
-  report?: Record<string, unknown>;
-}
+  report: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SteeringCoverageInput = typeof SteeringCoverageInput.Type
 
-export interface SteeringCoverage {
-  baselineRev: string;
-  clean: boolean;
-  analyzedRev: string;
-}
+export const SteeringCoverage = Schema.Struct({
+  baselineRev: Schema.mutableKey(Schema.String),
+  clean: Schema.mutableKey(Schema.Boolean),
+  analyzedRev: Schema.mutableKey(Schema.String)
+})
+export type SteeringCoverage = typeof SteeringCoverage.Type
 
 const STEERING_TABLES = ["steering_observations", "steering_backfill", "steering_backfill_coverage", "steering_backfill_runs", "steering_rollbacks"] as const;
 type SteeringTable = (typeof STEERING_TABLES)[number];
@@ -153,6 +160,7 @@ export function latestSteeringProbe(
   return typeof probe.function === "string" && typeof probe.unit === "string" ? probe as SteeringProbe : null;
 }
 
+// SteeringObservationRecord stays a TypeScript type: it extends the generic type `Omit<SteeringObservationInput, "probe" | "scores" | "mode">`.
 export interface SteeringObservationRecord extends Omit<SteeringObservationInput, "probe" | "scores" | "mode"> {
   id: number;
   mode: string;
@@ -319,28 +327,31 @@ export function latestCleanSteeringBackfillRun(store: StateStore, gameId: string
   return row ? { baselineRev: String(row.baseline_rev), recordedAt: String(row.recorded_at) } : null;
 }
 
-export interface SteeringRollbackInput {
-  gameId: string;
-  unit: string;
-  symbol: string;
+export const SteeringRollbackInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
   /** HEAD the rewrite was applied on (the steered commit). */
-  analyzedRev: string;
-  baseRev?: string | null;
-  initialVerdict: string;
-  finalVerdict: string;
+  analyzedRev: Schema.mutableKey(Schema.String),
+  baseRev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  initialVerdict: Schema.mutableKey(Schema.String),
+  finalVerdict: Schema.mutableKey(Schema.String),
   /** Rules the rollback enforced: `steering`, `dead_unused_body`, `out_of_order`, ... */
-  rules: string[];
+  rules: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** The function's `SteeringBackfillFunctionReport` at apply time. */
-  report: Record<string, unknown>;
-}
+  report: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type SteeringRollbackInput = typeof SteeringRollbackInput.Type
 
 /**
  * Where a rollback stands: `rewritten` (apply wrote the source; nothing
  * verified yet), `rebuild_failed`, `recheck_failed` (timeout / tool error),
  * `recheck_not_pass` (re-checked, still not pass), `reverified` (re-check pass).
  */
-export type SteeringRollbackStatus = "rewritten" | "rebuild_failed" | "recheck_failed" | "recheck_not_pass" | "reverified";
+export const SteeringRollbackStatus = Schema.Literals(["rewritten", "rebuild_failed", "recheck_failed", "recheck_not_pass", "reverified"])
+export type SteeringRollbackStatus = typeof SteeringRollbackStatus.Type
 
+// SteeringRollbackRecord stays a TypeScript type: it extends the generic type `Omit<SteeringRollbackInput, "baseRev">`.
 export interface SteeringRollbackRecord extends Omit<SteeringRollbackInput, "baseRev"> {
   id: number;
   baseRev: string | null;

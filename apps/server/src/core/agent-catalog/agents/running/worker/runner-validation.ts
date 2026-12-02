@@ -2,6 +2,7 @@ import type { WorkerStackPolicyResult } from "@server/core/validation/stack/stac
 import type { WorkerSteeringResult } from "@server/core/validation/steering/steering-check.js";
 import type { EditScopeHunk, EditScopeResult } from "@server/core/validation/edit-scope/edit-scope.js";
 
+// WorkerRunnerValidation stays a TypeScript type: it uses the imported type WorkerStackPolicyResult.
 export interface WorkerRunnerValidation {
   status:
     | "passed"
@@ -21,10 +22,10 @@ export interface WorkerRunnerValidation {
   reasons: string[];
   command?: string;
   exitCode?: number;
-  summaryPath?: string;
-  baselinePath?: string;
-  reportPath?: string;
-  diffPath?: string;
+  summaryPath?: string | undefined;
+  baselinePath?: string | undefined;
+  reportPath?: string | undefined;
+  diffPath?: string | undefined;
   /** Sandbox path of the attempt's full objdiff unit report when only its summary came back to the host. */
   sandboxReportPath?: string;
   objectTarget?: string;

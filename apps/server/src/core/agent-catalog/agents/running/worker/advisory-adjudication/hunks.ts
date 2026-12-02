@@ -4,26 +4,29 @@
 // fullFlaggedLineFromPatch (advisory-fingerprint.ts), so line numbers agree
 // with the scanner's.
 import { normalizeAdvisoryPath } from "@server/core/validation/qa/advisory-fingerprint.js";
+import { Schema } from "effect"
 
 export const DEFAULT_HUNK_CONTEXT = 6;
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
-interface BodyLine {
-  text: string;
-  kind: "+" | "-" | " ";
+const BodyLine = Schema.Struct({
+  text: Schema.mutableKey(Schema.String),
+  kind: Schema.mutableKey(Schema.Literals(["+", "-", " "])),
   /** The `\ No newline at end of file` marker that follows this line; not a line of its own. */
-  marker?: string;
+  marker: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Old-file line cursor at this line (the line number it has, or would have, in the old file). */
-  old: number;
+  old: Schema.mutableKey(Schema.Number),
   /** New-file line cursor at this line. */
-  new: number;
-}
+  new: Schema.mutableKey(Schema.Number)
+})
+type BodyLine = typeof BodyLine.Type
 
-interface Hunk {
-  section: string;
-  lines: BodyLine[];
-}
+const Hunk = Schema.Struct({
+  section: Schema.mutableKey(Schema.String),
+  lines: Schema.mutableKey(Schema.mutable(Schema.Array(BodyLine)))
+})
+type Hunk = typeof Hunk.Type
 
 function hunksOf(patchText: string, file: string): Hunk[] {
   const wanted = normalizeAdvisoryPath(file);

@@ -1,6 +1,8 @@
 import { now, type StateStore } from "@server/core/orchestrator-state";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import { canonicalUnit, sqlPlaceholders, targetKey, unitVariants, withUnitKeys } from "./unit-key.js";
+import { fromPromise, fromSync, type Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 /**
  * `unverified_match` ("100% but unverified", migration 015): a function the
@@ -32,30 +34,33 @@ import { canonicalUnit, sqlPlaceholders, targetKey, unitVariants, withUnitKeys }
 export const UNVERIFIED_MATCH_STATE = "unverified_match";
 export const UNVERIFIED_MATCH_LABEL = "100% but unverified";
 
-export interface UnverifiedMatchMatch {
-  base: number | null;
-  candidate: number | null;
-  real_only: number | null;
-}
+export const UnverifiedMatchMatch = Schema.Struct({
+  base: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  candidate: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  real_only: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type UnverifiedMatchMatch = typeof UnverifiedMatchMatch.Type
 
-export interface UnverifiedMatchInput {
-  gameId: string;
-  unit: string;
-  symbol: string;
+export const UnverifiedMatchInput = Schema.Struct({
+  gameId: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
   /** HEAD the backfill analysed. */
-  analyzedRev: string;
+  analyzedRev: Schema.mutableKey(Schema.String),
   /** Trusted base the backfill measured against. */
-  baseRev?: string | null;
-  sourcePath?: string | null;
+  baseRev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** sha256 of the unit's source file at `analyzedRev` (`steeringSourceSha`). */
-  functionSourceSha?: string | null;
-  match: UnverifiedMatchMatch;
+  functionSourceSha: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  match: Schema.mutableKey(UnverifiedMatchMatch),
   /** The gate's reasons for `unresolved`. */
-  reasons: string[];
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** The function's `SteeringBackfillFunctionReport`. */
-  report?: Record<string, unknown>;
-}
+  report: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type UnverifiedMatchInput = typeof UnverifiedMatchInput.Type
 
+// UnverifiedMatchRecord stays a TypeScript type: it extends the generic type `Required<Omit<UnverifiedMatchInput, "report">>`.
 export interface UnverifiedMatchRecord extends Required<Omit<UnverifiedMatchInput, "report">> {
   report: Record<string, unknown>;
   recordedAt: string;
@@ -74,6 +79,7 @@ export function unverifiedMatchKey(unit: string, symbol: string): string {
   return `${unit}::${symbol}`;
 }
 
+// UnverifiedMatchIndex stays a TypeScript type: it uses the generic type `ReadonlyMap<string, UnverifiedMatchRecord>`.
 /** Canonical `unit::symbol` -> the function's active record: the board's index (tagged `withUnitKeys`). */
 export type UnverifiedMatchIndex = ReadonlyMap<string, UnverifiedMatchRecord>;
 
@@ -156,20 +162,27 @@ export type RevAncestry = (ancestor: string, descendant: string) => boolean | Pr
  * nothing about it. A missing revision, or ancestry the check cannot
  * establish, never certifies.
  */
-export async function unverifiedBaseCertified(params: {
+export function unverifiedBaseCertified(params: {
   rowBaseRev: string | null | undefined;
   certifiedBaseRev: string | null | undefined;
   isAncestor: RevAncestry;
 }): Promise<boolean> {
-  const { rowBaseRev, certifiedBaseRev } = params;
-  if (!rowBaseRev || !certifiedBaseRev) return false;
-  if (rowBaseRev === certifiedBaseRev) return true;
-  try {
-    return (await params.isAncestor(certifiedBaseRev, rowBaseRev)) === true;
-  } catch {
-    return false;
-  }
+  return runPromise(unverifiedBaseCertifiedEffect(params));
 }
+
+export const unverifiedBaseCertifiedEffect = (params: {
+  rowBaseRev: string | null | undefined;
+  certifiedBaseRev: string | null | undefined;
+  isAncestor: RevAncestry;
+}): Effect.Effect<boolean> => {
+  const { rowBaseRev, certifiedBaseRev } = params;
+  if (!rowBaseRev || !certifiedBaseRev) return Effect.succeed(false);
+  if (rowBaseRev === certifiedBaseRev) return Effect.succeed(true);
+  return fromPromise(() => params.isAncestor(certifiedBaseRev, rowBaseRev)).pipe(
+    Effect.map((isAncestor) => isAncestor === true),
+    Effect.orElseSucceed(() => false),
+  );
+};
 
 /**
  * Records (or re-records) a function as unverified; a cleared row becomes
@@ -231,15 +244,16 @@ export function clearUnverifiedMatch(
   return Number(result.changes) > 0;
 }
 
-export interface UnverifiedClearResult {
-  cleared: boolean;
+export const UnverifiedClearResult = Schema.Struct({
+  cleared: Schema.mutableKey(Schema.Boolean),
   /** The function had an active row when the clear was decided. */
-  active: boolean;
+  active: Schema.mutableKey(Schema.Boolean),
   /** The active row's trusted base when the clear was decided (null: no active row, or none recorded). */
-  rowBaseRev: string | null;
+  rowBaseRev: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Why the row was left active (null when cleared). */
-  refused: string | null;
-}
+  refused: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type UnverifiedClearResult = typeof UnverifiedClearResult.Type
 
 /**
  * Clears the function's active row for a gate pass measured against
@@ -252,7 +266,7 @@ export interface UnverifiedClearResult {
  * (null: the certified content is what the row now describes; a string, a
  * throw or a rejection: left active with that reason).
  */
-export async function clearUnverifiedMatchIfCertified(store: StateStore, params: {
+type ClearUnverifiedMatchIfCertifiedParams = {
   gameId: string;
   unit: string;
   symbol: string;
@@ -262,13 +276,23 @@ export async function clearUnverifiedMatchIfCertified(store: StateStore, params:
   certifiedBaseRev: string | null | undefined;
   isAncestor: RevAncestry;
   fresh?: (row: UnverifiedMatchRecord) => string | null | Promise<string | null>;
-}): Promise<UnverifiedClearResult> {
-  const row = activeUnverifiedMatch(store, params);
+};
+
+export function clearUnverifiedMatchIfCertified(store: StateStore, params: ClearUnverifiedMatchIfCertifiedParams): Promise<UnverifiedClearResult> {
+  return runPromise(clearUnverifiedMatchIfCertifiedEffect(store, params));
+}
+
+export const clearUnverifiedMatchIfCertifiedEffect = (
+  store: StateStore,
+  params: ClearUnverifiedMatchIfCertifiedParams,
+): Effect.Effect<UnverifiedClearResult, Rejected> =>
+  Effect.gen(function* () {
+  const row = yield* fromSync(() => activeUnverifiedMatch(store, params));
   if (!row) return { cleared: false, active: false, rowBaseRev: null, refused: "no active unverified_match row" };
   const rowBaseRev = row.baseRev;
   if (!rowBaseRev) return { cleared: false, active: true, rowBaseRev, refused: "the row has no trusted base revision" };
   if (!params.certifiedBaseRev) return { cleared: false, active: true, rowBaseRev, refused: "the pass has no base revision" };
-  if (!await unverifiedBaseCertified({ rowBaseRev, certifiedBaseRev: params.certifiedBaseRev, isAncestor: params.isAncestor })) {
+  if (!(yield* unverifiedBaseCertifiedEffect({ rowBaseRev, certifiedBaseRev: params.certifiedBaseRev, isAncestor: params.isAncestor }))) {
     return {
       cleared: false,
       active: true,
@@ -276,18 +300,18 @@ export async function clearUnverifiedMatchIfCertified(store: StateStore, params:
       refused: `the pass was measured against ${params.certifiedBaseRev}, which is not the row's trusted base ${rowBaseRev} or an ancestor of it`,
     };
   }
-  if (params.fresh) {
-    let stale: string | null;
-    try {
-      stale = await params.fresh(row);
-    } catch (error) {
-      stale = `content freshness could not be established: ${error instanceof Error ? error.message : String(error)}`;
-    }
+  const fresh = params.fresh;
+  if (fresh) {
+    const stale = yield* tryCatch(
+      fromPromise(() => fresh(row)),
+      (error) => Effect.succeed(`content freshness could not be established: ${error instanceof Error ? error.message : String(error)}`),
+    );
     if (stale !== null) return { cleared: false, active: true, rowBaseRev, refused: stale };
   }
+  const result = yield* fromSync(() => {
   const rev = hasClearedRev(store);
   const units = unitClause(params.gameId, params.unit);
-  const result = store.db
+  return store.db
     .query(
       `UPDATE steering_unverified_matches SET cleared_at = ?, cleared_by = ?${rev ? ", cleared_rev = ?" : ""}
        WHERE game_id = ? AND ${units.sql} AND symbol = ? AND cleared_at IS NULL AND base_rev = ? AND recorded_at = ? AND source_path IS ?`,
@@ -296,10 +320,12 @@ export async function clearUnverifiedMatchIfCertified(store: StateStore, params:
       now(), params.clearedBy, ...(rev ? [params.clearedRev ?? null] : []),
       params.gameId, ...units.units, params.symbol, rowBaseRev, row.recordedAt, row.sourcePath,
     );
-  return Number(result.changes) > 0
+  });
+  const cleared: UnverifiedClearResult = Number(result.changes) > 0
     ? { cleared: true, active: true, rowBaseRev, refused: null }
     : { cleared: false, active: true, rowBaseRev, refused: "the row changed while the clear was decided" };
-}
+  return cleared;
+  });
 
 /** `cleared_by` of a row cleared by the clean apply of a certified integration. */
 export function integrationClearedBy(integrationId: string): string {

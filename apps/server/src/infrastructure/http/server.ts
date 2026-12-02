@@ -1,4 +1,4 @@
-import { setRunDesiredWorkersLive, updatePreparedRunConfiguration } from "@server/core/harness-runtime/run-state/runs";
+import { getRunEffect, setRunDesiredWorkersLiveEffect, updatePreparedRunConfigurationEffect } from "@server/core/harness-runtime/run-state/runs";
 import { handleHarnessApiRoute, reconcileDesiredHarnessRun, type HarnessControlDeps } from "@server/api/routes/harness.js";
 import { getHarnessState } from "@server/core/harness-state/state.js";
 import { observeUpstreamDrift } from "@server/core/harness-state/upstream-drift.js";
@@ -53,7 +53,6 @@ import { createRunControlRuntime } from "@server/core/harness-runtime/phases/run
 import { handleProcessControlApiRoute } from "@server/api/routes/process-control";
 import { createProcessStatusService } from "@server/application/dashboard/process-status";
 import { latestRunId } from "@server/core/harness-runtime/run-state/latest-run";
-import { getRun } from "@server/core/harness-runtime/run-state";
 import { handleRunsApiRoute } from "@server/api/routes/runs";
 import { initRunCommand } from "@server/core/harness-runtime/phases/running/service/init-run-command.js";
 import { handleDashboardApiRoute } from "@server/api/routes/dashboard";
@@ -63,7 +62,7 @@ import { activateRun } from "@server/core/harness-runtime/phases/running/run-con
 import { createValidationRuntime } from "@server/core/validation/runtime";
 import { handleValidationApiRoute } from "@server/api/routes/validation";
 import { handleEvidenceReviewsApiRoute } from "@server/api/routes/evidence-reviews";
-import { decideEvidenceReview, listEvidenceReviews } from "@server/core/harness-runtime/run-state/evidence-reviews";
+import { decideEvidenceReviewEffect, listEvidenceReviews } from "@server/core/harness-runtime/run-state/evidence-reviews";
 import { steeringApprovalsPath } from "@server/core/agent-catalog/agents/running/worker/steering-validation";
 import { createManagedProcessController, type ManagedProcessController } from "@server/infrastructure/process-control/managed-process-controller";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
@@ -588,7 +587,7 @@ const checkpointRunEffect = Effect.fn("checkpointRun")(function* (body: JsonObje
   if (processController.hasActiveProcess(paths.stateDir).active) {
     return yield* refuse("Checkpoint cannot start while the managed run process is active.");
   }
-  const run = yield* withStore(paths.stateDir, (store) => fromSync(() => getRun(store, runId)));
+  const run = yield* withStore(paths.stateDir, (store) => getRunEffect(store, runId));
   if (!run) return yield* refuse(`Run not found: ${runId}`);
 
   const command = ["bun", serverJobPath];
@@ -627,7 +626,7 @@ const resumeRunEffect = Effect.fn("resumeRun")(function* (body: JsonObject) {
   if (!runId) return yield* refuse("No run found. Initialize a run before resuming.");
   return yield* withStore(paths.stateDir, (store) =>
     Effect.gen(function* () {
-      const currentRun = yield* fromSync(() => getRun(store, runId));
+      const currentRun = yield* getRunEffect(store, runId);
       if (!currentRun) return yield* refuse(`Run not found: ${runId}`);
       const gameId = paths.game?.gameId ?? currentRun.gameId;
       if (!gameId) return yield* refuse(`Run ${runId} cannot resume without a game id`);
@@ -792,15 +791,14 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
         const harness = yield* fromSync(() => getHarnessState(store.db, gameId));
         const runId = harness?.history.run_id;
         if (!runId) return yield* refuse("Initialize a Run before saving settings");
-        if (req.method === "GET") return json({ run: yield* fromSync(() => getRun(store, runId)) });
+        if (req.method === "GET") return json({ run: yield* getRunEffect(store, runId) });
         const settings = body.settings;
         if (!settings || typeof settings !== "object" || Array.isArray(settings)) return yield* refuse("settings must be an object");
         const profile = (settings as JsonObject).sandbox_profile;
         if (profile && !paths.game?.sandbox.profiles[String(profile)]) return yield* refuse("Unknown sandbox profile");
-        const run = yield* fromSync(() =>
-          updatePreparedRunConfiguration(store, runId, body.expectedRevision as number, settings as JsonObject, `run-config-${randomUUID()}`, {
-            hasActiveProcess: (stateDir) => processController.hasActiveProcess(stateDir),
-          }));
+        const run = yield* updatePreparedRunConfigurationEffect(store, runId, body.expectedRevision as number, settings as JsonObject, `run-config-${randomUUID()}`, {
+          hasActiveProcess: (stateDir) => processController.hasActiveProcess(stateDir),
+        });
         return json({ run });
       }).pipe(Effect.catchCause((cause) => Effect.succeed(json({ error: errorText(reason(cause)) }, { status: 409 })))));
   }
@@ -836,10 +834,9 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
             Effect.gen(function* () {
               const runId = (yield* fromSync(() => getHarnessState(store.db, String(body.gameId))))?.history.run_id;
               if (!runId) return yield* refuse("Initialize a Run before changing workers");
-              const { previousDesiredWorkers, run } = yield* fromSync(() =>
-                setRunDesiredWorkersLive(store, runId, Number(body.workers), {
-                  commandId: `run-desired-workers-${randomUUID()}`,
-                }));
+              const { previousDesiredWorkers, run } = yield* setRunDesiredWorkersLiveEffect(store, runId, Number(body.workers), {
+                commandId: `run-desired-workers-${randomUUID()}`,
+              });
               return { runId, previousDesiredWorkers, desiredWorkers: run.desiredWorkers, run };
             }));
         }),
@@ -872,17 +869,16 @@ const handleApi = Effect.fn("handleApi")(function* (req: Request, url: URL) {
             return yield* new DashboardRequestError({ message: "The selected game does not match its resolved configuration", status: 409 });
           }
           return yield* withStore(paths.stateDir, (store) =>
-            fromPromise(() =>
-              decideEvidenceReview(store, {
-                gameId: body.gameId,
-                id: body.id,
-                decision: body.decision,
-                note: body.note,
-                revision: body.revision,
-                decidedBy: body.decidedBy,
-                approvalsPath: steeringApprovalsPath(paths.game, packageRoot),
-                requeueAllowed: !processController.hasActiveProcess(paths.stateDir).active,
-              })));
+            decideEvidenceReviewEffect(store, {
+              gameId: body.gameId,
+              id: body.id,
+              decision: body.decision,
+              note: body.note,
+              revision: body.revision,
+              decidedBy: body.decidedBy,
+              approvalsPath: steeringApprovalsPath(paths.game, packageRoot),
+              requeueAllowed: !processController.hasActiveProcess(paths.stateDir).active,
+            }));
         }),
       ),
   }));
@@ -918,7 +914,7 @@ const harnessControlDeps: HarnessControlDeps = {
               if (!harness) return yield* refuse("Initial Sync is required");
               const existing = store.db.query("SELECT subject_id FROM game_events WHERE game_id = ? AND event_type = 'run.drafted' AND causation_id = ? ORDER BY sequence DESC LIMIT 1").get(String(body.gameId), String(body.commandId)) as { subject_id: string } | null;
               if (!existing) return { worktree: harness.source.worktree, runId: null };
-              const run = yield* fromSync(() => getRun(store, existing.subject_id));
+              const run = yield* getRunEffect(store, existing.subject_id);
               if (run?.status === "ready") return { worktree: harness.source.worktree, runId: run.id };
               return yield* refuse("Run initialization was interrupted; recover its existing run before retrying");
             }));

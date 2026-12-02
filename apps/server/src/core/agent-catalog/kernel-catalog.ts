@@ -17,6 +17,8 @@ import workerKernelAgent from "@server/core/agent-catalog/agents/running/worker/
 import workerSummarizerKernelAgent from "@server/core/agent-catalog/agents/knowledge/worker-summarizer/agent.js";
 import librarianV2KernelAgent from "@server/core/agent-catalog/agents/knowledge/librarian-v2/agent.js";
 import backfillLibrarianKernelAgent from "@server/core/agent-catalog/agents/knowledge/backfill-librarian/agent.js";
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run";
 
 export const KERNEL_AGENT_IDS = [
   "worker",
@@ -27,22 +29,25 @@ export const KERNEL_AGENT_IDS = [
 
 export type KernelAgentId = (typeof KERNEL_AGENT_IDS)[number];
 
-export interface KernelAgentPromptPaths {
-  systemTemplatePath: string;
-  promptModulePath: string;
-  contextModulePath: string;
-  toolsModulePath: string | null;
-  userTemplatePath: string;
-  schemaPath: string | null;
-}
+export const KernelAgentPromptPaths = Schema.Struct({
+  systemTemplatePath: Schema.mutableKey(Schema.String),
+  promptModulePath: Schema.mutableKey(Schema.String),
+  contextModulePath: Schema.mutableKey(Schema.String),
+  toolsModulePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  userTemplatePath: Schema.mutableKey(Schema.String),
+  schemaPath: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type KernelAgentPromptPaths = typeof KernelAgentPromptPaths.Type
 
-export interface KernelAgentResultContract {
-  schemaVersion: string | null;
-  schemaPath: string | null;
-  validator: string | null;
-  notes: string;
-}
+export const KernelAgentResultContract = Schema.Struct({
+  schemaVersion: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  schemaPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  validator: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  notes: Schema.mutableKey(Schema.String)
+})
+export type KernelAgentResultContract = typeof KernelAgentResultContract.Type
 
+// KernelAgentCatalogEntry stays a TypeScript type: it uses KernelAgentId, which stays a TypeScript type.
 export interface KernelAgentCatalogEntry {
   id: KernelAgentId;
   name: KernelAgentId;
@@ -65,6 +70,7 @@ export interface KernelAgentCatalogEntry {
   resultContract: KernelAgentResultContract;
 }
 
+// KernelAgentViewerDefinition stays a TypeScript type: it uses the imported type PromptDocument.
 export interface KernelAgentViewerDefinition {
   name: string;
   description: string;
@@ -105,12 +111,14 @@ export interface KernelAgentViewerDefinition {
   } | null;
 }
 
+// KernelPromptBundleConversion stays a TypeScript type: it uses the imported type ParsedAgent.
 export interface KernelPromptBundleConversion {
   parsed: ParsedAgent;
   userPrompt: string;
   contextResolver?: AgentContextResolver | null;
 }
 
+// KernelAgentViewerContext stays a TypeScript type: it uses the generic type `NonNullable<KernelAgentViewerDefinition["context"]>`.
 type KernelAgentViewerContext = NonNullable<KernelAgentViewerDefinition["context"]>;
 
 const ROOT_CONTEXT_LOADERS = [ROOT_CONTEXT_LOADER_KIND] as const;
@@ -143,9 +151,9 @@ function parsedAgentFromTyped(definition: HarnessAgentDefinition): ParsedAgent {
       disallowedTools: definition.disallowedTools ?? [],
       extensions: definition.extensions ?? true,
       variables: definition.variables ?? {},
-      maxTurns: definition.maxTurns,
+      ...(definition.maxTurns === undefined ? {} : { maxTurns: definition.maxTurns }),
       runInBackground: definition.runInBackground ?? false,
-      thinking: definition.thinking,
+      ...(definition.thinking === undefined ? {} : { thinking: definition.thinking }),
     },
     body: renderTypedPrompt(definition),
   };
@@ -453,14 +461,21 @@ export function toKernelAgentViewerDefinition(
   };
 }
 
-export function assertMeleeKernelCatalogComplete(): void {
+/** The kernel agent catalog and the agent registry list different agents. */
+export class KernelCatalogMismatchError extends Data.TaggedError("KernelCatalogMismatchError")<{ readonly message: string }> {}
+
+export const assertMeleeKernelCatalogCompleteEffect = Effect.suspend(() => {
   const registered = Object.keys(agentRegistry).sort();
   const catalog = [...KERNEL_AGENT_IDS].sort();
   const missing = registered.filter((id) => !catalog.includes(id as KernelAgentId));
   const extra = catalog.filter((id) => !registered.includes(id));
-  if (missing.length || extra.length) {
-    throw new Error(
-      `Melee kernel agent catalog mismatch: missing=[${missing.join(", ")}] extra=[${extra.join(", ")}]`,
-    );
-  }
+  return missing.length || extra.length
+    ? Effect.fail(new KernelCatalogMismatchError({
+      message: `Melee kernel agent catalog mismatch: missing=[${missing.join(", ")}] extra=[${extra.join(", ")}]`,
+    }))
+    : Effect.void;
+});
+
+export function assertMeleeKernelCatalogComplete(): void {
+  runSync(assertMeleeKernelCatalogCompleteEffect);
 }
