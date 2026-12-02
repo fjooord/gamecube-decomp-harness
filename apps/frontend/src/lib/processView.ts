@@ -8,6 +8,7 @@ function normalizedSavedState(record: JsonObject): string {
   return activeStates.has(state) ? "exited" : state;
 }
 
+// ProcessView stays a TypeScript type: it uses the imported type JsonObject.
 export interface ProcessView {
   detached: boolean;
   display: JsonObject;

@@ -39,6 +39,15 @@
     "apps/server/src/probe-livesandbox-tmp.ts",
     "apps/server/scripts",
     "apps/server/tests",
-    "apps/server/poc-*.ts"
+    "apps/server/poc-*.ts",
+    "toolpacks",
+    "objectives/worker-compiler-loop/scale",
+    "runbooks",
+    "analysis/scripts",
+    "apps/frontend/src/lib",
+    "apps/frontend/src/routing.ts",
+    "apps/frontend/src/routing.test.ts",
+    "apps/frontend/src/vite-env.d.ts",
+    "apps/frontend/vite.config.ts"
   ]
 }

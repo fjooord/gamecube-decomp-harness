@@ -1,5 +1,8 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run.js";
+import { optionalEnv } from "./effect-steps.js";
 
 /**
  * One JSON line per measured event. Every process of a run (orchestrator,
@@ -7,28 +10,8 @@ import { resolve } from "node:path";
  * `<out>/events/`, so no process ever shares a file handle; `report.ts`
  * merges them.
  */
-export type ScaleEvent =
-  /** One Daytona API call (control plane or toolbox), fake or live. */
-  | { kind: "api"; op: string; ms: number; ok: boolean; status?: number | null; error?: string; sandboxId?: string }
-  /** One sandbox exec, classified into a validation/provisioning step. */
-  | { kind: "exec"; step: string; ms: number; exitCode: number | null; sandboxId: string; argv0: string }
-  /** One host subprocess spawned by a harness process (placement evidence). */
-  | { kind: "host_spawn"; step: string; ms: number; exitCode: number | null; argv: string[]; cpuMs?: number | null }
-  /** A sandbox created or deleted (cost guard and create/delete latency). */
-  | { kind: "sandbox"; action: "create" | "delete"; sandboxId: string; ms: number; ok: boolean; purpose: string; error?: string }
-  /** Time spent waiting for the SQLite write lock (BEGIN IMMEDIATE). */
-  | { kind: "sqlite_lock"; ms: number; busyError: boolean }
-  /** One worker phase (provision, agent turn, validation, settle). */
-  | { kind: "phase"; phase: string; ms: number; ok: boolean; workerId?: string; error?: string }
-  /** One worker attempt's outcome. */
-  | { kind: "attempt"; workerId: string; targetKind: string; unit: string; symbol: string; ok: boolean; ms: number; status?: string; failure?: string; verdict?: string | null }
-  /** Host resource sample of one process. */
-  | { kind: "proc_sample"; pid: number; role: string; rssKb: number; cpuSeconds: number }
-  /** Integration queue drain. */
-  | { kind: "integration"; ms: number; processed: number; applied: number; failed: number }
-  /** Cost guard / kill switch / ramp control. */
-  | { kind: "control"; action: string; detail?: Record<string, unknown> }
-  | { kind: "failure"; failureKind: string; detail: string; workerId?: string; step?: string };
+export const ScaleEvent = Schema.Union([Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("api")), op: Schema.mutableKey(Schema.String), ms: Schema.mutableKey(Schema.Number), ok: Schema.mutableKey(Schema.Boolean), status: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number))), error: Schema.mutableKey(Schema.optionalKey(Schema.String)), sandboxId: Schema.mutableKey(Schema.optionalKey(Schema.String)) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("exec")), step: Schema.mutableKey(Schema.String), ms: Schema.mutableKey(Schema.Number), exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)), sandboxId: Schema.mutableKey(Schema.String), argv0: Schema.mutableKey(Schema.String) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("host_spawn")), step: Schema.mutableKey(Schema.String), ms: Schema.mutableKey(Schema.Number), exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)), argv: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), cpuMs: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number))) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("sandbox")), action: Schema.mutableKey(Schema.Literals(["create", "delete"])), sandboxId: Schema.mutableKey(Schema.String), ms: Schema.mutableKey(Schema.Number), ok: Schema.mutableKey(Schema.Boolean), purpose: Schema.mutableKey(Schema.String), error: Schema.mutableKey(Schema.optionalKey(Schema.String)) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("sqlite_lock")), ms: Schema.mutableKey(Schema.Number), busyError: Schema.mutableKey(Schema.Boolean) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("phase")), phase: Schema.mutableKey(Schema.String), ms: Schema.mutableKey(Schema.Number), ok: Schema.mutableKey(Schema.Boolean), workerId: Schema.mutableKey(Schema.optionalKey(Schema.String)), error: Schema.mutableKey(Schema.optionalKey(Schema.String)) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("attempt")), workerId: Schema.mutableKey(Schema.String), targetKind: Schema.mutableKey(Schema.String), unit: Schema.mutableKey(Schema.String), symbol: Schema.mutableKey(Schema.String), ok: Schema.mutableKey(Schema.Boolean), ms: Schema.mutableKey(Schema.Number), status: Schema.mutableKey(Schema.optionalKey(Schema.String)), failure: Schema.mutableKey(Schema.optionalKey(Schema.String)), verdict: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("proc_sample")), pid: Schema.mutableKey(Schema.Number), role: Schema.mutableKey(Schema.String), rssKb: Schema.mutableKey(Schema.Number), cpuSeconds: Schema.mutableKey(Schema.Number) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("integration")), ms: Schema.mutableKey(Schema.Number), processed: Schema.mutableKey(Schema.Number), applied: Schema.mutableKey(Schema.Number), failed: Schema.mutableKey(Schema.Number) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("control")), action: Schema.mutableKey(Schema.String), detail: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("failure")), failureKind: Schema.mutableKey(Schema.String), detail: Schema.mutableKey(Schema.String), workerId: Schema.mutableKey(Schema.optionalKey(Schema.String)), step: Schema.mutableKey(Schema.optionalKey(Schema.String)) })])
+export type ScaleEvent = typeof ScaleEvent.Type
 
 export interface EventSink {
   emit(event: ScaleEvent): void;
@@ -50,9 +33,14 @@ export function fileEventSink(outDir: string, role: string, context: Record<stri
 }
 
 /** The sink named by `SCALE_EVENTS_DIR` (worker children and the fake server inherit it), else a no-op. */
+export const envEventSinkEffect = (role: string, context: Record<string, unknown> = {}): Effect.Effect<EventSink> =>
+  Effect.gen(function* () {
+    const dir = yield* optionalEnv("SCALE_EVENTS_DIR");
+    return dir ? fileEventSink(dir, role, context) : noop;
+  });
+
 export function envEventSink(role: string, context: Record<string, unknown> = {}): EventSink {
-  const dir = process.env.SCALE_EVENTS_DIR;
-  return dir ? fileEventSink(dir, role, context) : noop;
+  return runSync(envEventSinkEffect(role, context));
 }
 
 export function errorText(error: unknown): string {

@@ -93,7 +93,7 @@ test("a state dir is accepted, short SHAs pass through without --repo, and --sta
   const out = join(root, "extra-revs.txt");
   const ok = spawnSync("bun", [CLI, "--state-db", join(root, "state"), "--game", "melee", "--out", out], { encoding: "utf8" });
   expect(ok.status).toBe(0);
-  expect(readFileSync(out, "utf8").split("\n").filter((line) => line && !line.startsWith("#"))).toEqual([revs.other]);
+  expect(readFileSync(out, "utf8").split("\n").filter((line) => line && !line.startsWith("#"))).toEqual([String(revs.other)]);
 
   const short = spawnSync("bun", [CLI, "--state-db", join(root, "state"), "--game", "sms", "--out", out], { encoding: "utf8" });
   expect(short.status).toBe(0);

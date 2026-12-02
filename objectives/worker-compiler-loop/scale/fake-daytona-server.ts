@@ -26,19 +26,23 @@
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
-import { classifyCommand, parseSandboxCommand } from "./lib/commands.js";
+import { Console, Data, Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise, runSync, tryCatch } from "@server/core/shared/run.js";
+import { classifyCommand, parseSandboxCommandEffect, type ShellWordsError } from "./lib/commands.js";
+import { optionalEnv } from "./lib/effect-steps.js";
 import { envEventSink } from "./lib/events.js";
 import { unifiedDiff } from "./lib/udiff.js";
 
-export interface FakeTarget {
-  kind: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  baseScore: number;
-  afterScore: number;
-  expectedVerdict: string;
-}
+export const FakeTarget = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  baseScore: Schema.mutableKey(Schema.Number),
+  afterScore: Schema.mutableKey(Schema.Number),
+  expectedVerdict: Schema.mutableKey(Schema.String)
+})
+export type FakeTarget = typeof FakeTarget.Type
 
 export interface FakeWorldOptions {
   seedRoot: string;
@@ -83,6 +87,7 @@ export const STEP_SECONDS: Record<string, number> = {
   provision_checkout: 0.6,
 };
 
+// FakeSandbox stays a TypeScript type: it uses the generic type `Map<string, Buffer>`.
 interface FakeSandbox {
   id: string;
   labels: Record<string, string>;
@@ -96,9 +101,8 @@ interface FakeSandbox {
   head: string;
 }
 
-class HttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
+/** What the fake answers with an error status (`status`) and `message` as the body. */
+class HttpError extends Data.TaggedError("HttpError")<{ readonly status: number; readonly message: string }> {}
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
@@ -147,56 +151,89 @@ export class FakeWorld {
     return ms / 60_000;
   }
 
-  async sleep(seconds: number): Promise<void> {
-    const ms = seconds * this.options.timeScale * 1000;
-    if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+  /** Waits the modelled `seconds`, scaled by `timeScale` (no wait at 0). */
+  sleepEffect(seconds: number): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      const ms = seconds * this.options.timeScale * 1000;
+      return ms > 0 ? Effect.sleep(ms) : Effect.void;
+    });
+  }
+
+  sleep(seconds: number): Promise<void> {
+    return runPromise(this.sleepEffect(seconds));
   }
 
   /** Request-rate limit and injected faults; called for every API request. */
+  admitEffect(op: string): Effect.Effect<void, HttpError> {
+    return Effect.suspend(() => {
+      this.count(`api:${op}`);
+      const now = Date.now();
+      if (now - this.windowStart >= 1000) { this.windowStart = now; this.windowCount = 0; }
+      this.windowCount += 1;
+      if (this.options.rateLimitRps > 0 && this.windowCount > this.options.rateLimitRps) {
+        this.count("http:429:rate");
+        return Effect.fail(new HttpError({ status: 429, message: "Too Many Requests: rate limit" }));
+      }
+      if (this.options.inject429 > 0 && this.random() < this.options.inject429) { this.count("http:429:injected"); return Effect.fail(new HttpError({ status: 429, message: "Too Many Requests (injected)" })); }
+      if (this.options.inject502 > 0 && this.random() < this.options.inject502) { this.count("http:502:injected"); return Effect.fail(new HttpError({ status: 502, message: "502 Bad Gateway (injected)" })); }
+      return Effect.void;
+    });
+  }
+
   admit(op: string): void {
-    this.count(`api:${op}`);
-    const now = Date.now();
-    if (now - this.windowStart >= 1000) { this.windowStart = now; this.windowCount = 0; }
-    this.windowCount += 1;
-    if (this.options.rateLimitRps > 0 && this.windowCount > this.options.rateLimitRps) {
-      this.count("http:429:rate");
-      throw new HttpError(429, "Too Many Requests: rate limit");
-    }
-    if (this.options.inject429 > 0 && this.random() < this.options.inject429) { this.count("http:429:injected"); throw new HttpError(429, "Too Many Requests (injected)"); }
-    if (this.options.inject502 > 0 && this.random() < this.options.inject502) { this.count("http:502:injected"); throw new HttpError(502, "502 Bad Gateway (injected)"); }
+    runSync(this.admitEffect(op));
+  }
+
+  sandboxEffect(id: string): Effect.Effect<FakeSandbox, HttpError> {
+    return Effect.suspend(() => {
+      const sandbox = this.sandboxes.get(id);
+      if (!sandbox || sandbox.deletedAt !== null) return Effect.fail(new HttpError({ status: 404, message: `Sandbox with ID ${id} not found` }));
+      return Effect.succeed(sandbox);
+    });
   }
 
   sandbox(id: string): FakeSandbox {
-    const sandbox = this.sandboxes.get(id);
-    if (!sandbox || sandbox.deletedAt !== null) throw new HttpError(404, `Sandbox with ID ${id} not found`);
-    return sandbox;
+    return runSync(this.sandboxEffect(id));
   }
 
-  async create(params: { labels?: Record<string, string> }): Promise<{ id: string; labels: Record<string, string> }> {
-    // Creates in flight hold quota too, as Daytona reserves the resources at request time.
-    const inflight = this.counters.create_inflight ?? 0;
-    if (this.alive() + inflight >= this.options.quota) {
-      this.count("http:429:quota");
-      throw new HttpError(429, `Total CPU quota exceeded: ${this.options.quota} sandboxes`);
-    }
-    // Create latency grows with concurrent creates in flight (runner contention).
-    this.counters.create_inflight = inflight + 1;
-    try {
-      await this.sleep(STEP_SECONDS["sandbox.create"]! * (1 + inflight / 100));
-    } finally {
-      this.counters.create_inflight = (this.counters.create_inflight ?? 1) - 1;
-    }
-    const id = `fake-${this.nextId++}-${randomUUID().slice(0, 8)}`;
-    this.sandboxes.set(id, { id, labels: { ...(params.labels ?? {}) }, files: new Map(this.image), deleted: new Set(), createdAt: Date.now(), deletedAt: null, state: "started", sessions: new Set(), head: "HEAD" });
-    this.peakAlive = Math.max(this.peakAlive, this.alive());
-    return { id, labels: { ...(params.labels ?? {}) } };
+  createEffect(params: { labels?: Record<string, string> }): Effect.Effect<{ id: string; labels: Record<string, string> }, HttpError> {
+    return Effect.suspend(() => {
+      // Creates in flight hold quota too, as Daytona reserves the resources at request time.
+      const inflight = this.counters.create_inflight ?? 0;
+      if (this.alive() + inflight >= this.options.quota) {
+        this.count("http:429:quota");
+        return Effect.fail(new HttpError({ status: 429, message: `Total CPU quota exceeded: ${this.options.quota} sandboxes` }));
+      }
+      // Create latency grows with concurrent creates in flight (runner contention).
+      this.counters.create_inflight = inflight + 1;
+      return this.sleepEffect(STEP_SECONDS["sandbox.create"]! * (1 + inflight / 100)).pipe(
+        Effect.ensuring(Effect.sync(() => { this.counters.create_inflight = (this.counters.create_inflight ?? 1) - 1; })),
+        Effect.map(() => {
+          const id = `fake-${this.nextId++}-${randomUUID().slice(0, 8)}`;
+          this.sandboxes.set(id, { id, labels: { ...(params.labels ?? {}) }, files: new Map(this.image), deleted: new Set(), createdAt: Date.now(), deletedAt: null, state: "started", sessions: new Set(), head: "HEAD" });
+          this.peakAlive = Math.max(this.peakAlive, this.alive());
+          return { id, labels: { ...(params.labels ?? {}) } };
+        }),
+      );
+    });
   }
 
-  async remove(id: string): Promise<void> {
-    const sandbox = this.sandbox(id);
-    await this.sleep(STEP_SECONDS["sandbox.delete"]!);
-    sandbox.deletedAt = Date.now();
-    sandbox.files.clear();
+  create(params: { labels?: Record<string, string> }): Promise<{ id: string; labels: Record<string, string> }> {
+    return runPromise(this.createEffect(params));
+  }
+
+  removeEffect(id: string): Effect.Effect<void, HttpError> {
+    return this.sandboxEffect(id).pipe(
+      Effect.tap(() => this.sleepEffect(STEP_SECONDS["sandbox.delete"]!)),
+      Effect.map((sandbox) => {
+        sandbox.deletedAt = Date.now();
+        sandbox.files.clear();
+      }),
+    );
+  }
+
+  remove(id: string): Promise<void> {
+    return runPromise(this.removeEffect(id));
   }
 
   list(labels: Record<string, string>): Array<{ id: string; labels: Record<string, string> }> {
@@ -206,15 +243,20 @@ export class FakeWorld {
   }
 
   /** Copies the named files of one sandbox into the image (the "baked snapshot"). */
+  bakeEffect(id: string, paths: string[], revs: string[] = []): Effect.Effect<string[], HttpError> {
+    return this.sandboxEffect(id).pipe(Effect.map((sandbox) => {
+      const baked: string[] = [];
+      for (const path of paths) {
+        const content = sandbox.files.get(path);
+        if (content) { this.image.set(path, content); baked.push(path); }
+      }
+      for (const rev of revs) this.imageRevs.add(rev);
+      return baked;
+    }));
+  }
+
   bake(id: string, paths: string[], revs: string[] = []): string[] {
-    const sandbox = this.sandbox(id);
-    const baked: string[] = [];
-    for (const path of paths) {
-      const content = sandbox.files.get(path);
-      if (content) { this.image.set(path, content); baked.push(path); }
-    }
-    for (const rev of revs) this.imageRevs.add(rev);
-    return baked;
+    return runSync(this.bakeEffect(id, paths, revs));
   }
 
   // ---- sandbox file semantics -------------------------------------------------
@@ -293,23 +335,32 @@ export class FakeWorld {
 
   // ---- exec -------------------------------------------------------------------
 
-  async exec(id: string, command: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    const sandbox = this.sandbox(id);
-    if (sandbox.state !== "started") throw new HttpError(409, `sandbox ${id} is stopped`);
-    const parsed = parseSandboxCommand(command);
-    const step = classifyCommand(parsed.argv);
-    this.stepCounts[step] = (this.stepCounts[step] ?? 0) + 1;
-    await this.sleep(STEP_SECONDS.exec_overhead! + (STEP_SECONDS[step] ?? 0.05));
-    let result: { exitCode: number; stdout: string; stderr: string };
-    try {
-      result = this.respond(sandbox, parsed.argv, parsed.cwd, step);
-    } catch (error) {
-      result = { exitCode: 1, stdout: "", stderr: `fake-daytona: ${error instanceof Error ? error.message : String(error)}` };
-    }
-    if (process.env.SCALE_FAKE_TRACE) {
-      appendFileSync(process.env.SCALE_FAKE_TRACE, `${JSON.stringify({ id, step, cwd: parsed.cwd, argv: parsed.argv.map((a) => a.slice(0, 400)), exitCode: result.exitCode, stdout: result.stdout.slice(0, 400), stderr: result.stderr.slice(0, 200) })}\n`);
-    }
-    return result;
+  execEffect(id: string, command: string): Effect.Effect<{ exitCode: number; stdout: string; stderr: string }, HttpError | ShellWordsError> {
+    const world = this;
+    return Effect.gen(function* () {
+      const sandbox = yield* world.sandboxEffect(id);
+      if (sandbox.state !== "started") return yield* new HttpError({ status: 409, message: `sandbox ${id} is stopped` });
+      const parsed = yield* parseSandboxCommandEffect(command);
+      const step = classifyCommand(parsed.argv);
+      world.stepCounts[step] = (world.stepCounts[step] ?? 0) + 1;
+      yield* world.sleepEffect(STEP_SECONDS.exec_overhead! + (STEP_SECONDS[step] ?? 0.05));
+      // A command the fake cannot answer exits 1 with the reason on stderr.
+      const result = yield* fromSync(() => world.respond(sandbox, parsed.argv, parsed.cwd, step)).pipe(
+        Effect.catch((failure) => {
+          const error = failure.cause;
+          return Effect.succeed({ exitCode: 1, stdout: "", stderr: `fake-daytona: ${error instanceof Error ? error.message : String(error)}` });
+        }),
+      );
+      const trace = yield* optionalEnv("SCALE_FAKE_TRACE");
+      if (trace) {
+        appendFileSync(trace, `${JSON.stringify({ id, step, cwd: parsed.cwd, argv: parsed.argv.map((a) => a.slice(0, 400)), exitCode: result.exitCode, stdout: result.stdout.slice(0, 400), stderr: result.stderr.slice(0, 200) })}\n`);
+      }
+      return result;
+    });
+  }
+
+  exec(id: string, command: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    return runPromise(this.execEffect(id, command));
   }
 
   private ok(stdout = ""): { exitCode: number; stdout: string; stderr: string } {
@@ -661,49 +712,50 @@ export class FakeWorld {
 
 /** HTTP front of a FakeWorld. Returns the bound port. */
 export function serveFakeDaytona(world: FakeWorld, port = 0): { port: number; stop(): void } {
-  const handle = async (path: string, body: Record<string, any>): Promise<unknown> => {
+  const handle = (path: string, body: Record<string, any>): Effect.Effect<unknown, HttpError | ShellWordsError> => Effect.gen(function* () {
     switch (path) {
-      case "/sandbox/create": world.admit("sandbox.create"); return world.create(body);
-      case "/sandbox/get": world.admit("sandbox.get"); await world.sleep(STEP_SECONDS["sandbox.get"]!); { const s = world.sandbox(body.id); return { id: s.id, labels: s.labels }; }
-      case "/sandbox/list": world.admit("sandbox.list"); await world.sleep(STEP_SECONDS["sandbox.list"]!); return { items: world.list(body.labels ?? {}) };
-      case "/sandbox/delete": world.admit("sandbox.delete"); await world.remove(body.id); return {};
-      case "/sandbox/stop": world.admit("sandbox.stop"); world.sandbox(body.id).state = "stopped"; return {};
-      case "/sandbox/start": world.admit("sandbox.start"); world.sandbox(body.id).state = "started"; return {};
-      case "/session/create": world.admit("session.create"); await world.sleep(STEP_SECONDS.session!); world.sandbox(body.id).sessions.add(body.sessionId); return {};
-      case "/session/delete": world.admit("session.delete"); await world.sleep(STEP_SECONDS.session!); world.sandbox(body.id).sessions.delete(body.sessionId); return {};
+      case "/sandbox/create": yield* world.admitEffect("sandbox.create"); return yield* world.createEffect(body);
+      case "/sandbox/get": { yield* world.admitEffect("sandbox.get"); yield* world.sleepEffect(STEP_SECONDS["sandbox.get"]!); const s = yield* world.sandboxEffect(body.id); return { id: s.id, labels: s.labels }; }
+      case "/sandbox/list": yield* world.admitEffect("sandbox.list"); yield* world.sleepEffect(STEP_SECONDS["sandbox.list"]!); return { items: world.list(body.labels ?? {}) };
+      case "/sandbox/delete": yield* world.admitEffect("sandbox.delete"); yield* world.removeEffect(body.id); return {};
+      case "/sandbox/stop": yield* world.admitEffect("sandbox.stop"); (yield* world.sandboxEffect(body.id)).state = "stopped"; return {};
+      case "/sandbox/start": yield* world.admitEffect("sandbox.start"); (yield* world.sandboxEffect(body.id)).state = "started"; return {};
+      case "/session/create": yield* world.admitEffect("session.create"); yield* world.sleepEffect(STEP_SECONDS.session!); (yield* world.sandboxEffect(body.id)).sessions.add(body.sessionId); return {};
+      case "/session/delete": yield* world.admitEffect("session.delete"); yield* world.sleepEffect(STEP_SECONDS.session!); (yield* world.sandboxEffect(body.id)).sessions.delete(body.sessionId); return {};
       case "/session/exec": {
-        world.admit("session.exec");
-        const sandbox = world.sandbox(body.id);
-        if (!sandbox.sessions.has(body.sessionId)) throw new HttpError(404, `session ${body.sessionId} not found`);
-        return world.exec(body.id, String(body.command));
+        yield* world.admitEffect("session.exec");
+        const sandbox = yield* world.sandboxEffect(body.id);
+        if (!sandbox.sessions.has(body.sessionId)) return yield* new HttpError({ status: 404, message: `session ${body.sessionId} not found` });
+        return yield* world.execEffect(body.id, String(body.command));
       }
-      case "/fs/upload": world.admit("fs.upload"); await world.sleep(STEP_SECONDS.fs!); { const s = world.sandbox(body.id); world.write(s, String(body.remotePath), Buffer.from(String(body.content), "base64")); return {}; }
+      case "/fs/upload": { yield* world.admitEffect("fs.upload"); yield* world.sleepEffect(STEP_SECONDS.fs!); const s = yield* world.sandboxEffect(body.id); world.write(s, String(body.remotePath), Buffer.from(String(body.content), "base64")); return {}; }
       case "/fs/download": {
-        world.admit("fs.download");
-        await world.sleep(STEP_SECONDS.fs!);
-        const content = world.read(world.sandbox(body.id), String(body.remotePath));
-        if (!content) throw new HttpError(404, `File not found: ${body.remotePath}`);
+        yield* world.admitEffect("fs.download");
+        yield* world.sleepEffect(STEP_SECONDS.fs!);
+        const content = world.read(yield* world.sandboxEffect(body.id), String(body.remotePath));
+        if (!content) return yield* new HttpError({ status: 404, message: `File not found: ${body.remotePath}` });
         return { content: content.toString("base64") };
       }
-      case "/admin/bake": return { baked: world.bake(body.id, body.paths ?? [], body.revs ?? []) };
-      default: throw new HttpError(404, `unknown endpoint ${path}`);
+      case "/admin/bake": return { baked: yield* world.bakeEffect(body.id, body.paths ?? [], body.revs ?? []) };
+      default: return yield* new HttpError({ status: 404, message: `unknown endpoint ${path}` });
     }
-  };
+  });
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
     idleTimeout: 0,
-    async fetch(request) {
+    // One runner per request: the answer, or the failure as its status (500 when it carries none) and message.
+    fetch: (request) => runPromise(Effect.gen(function* () {
       const path = new URL(request.url).pathname;
       if (request.method === "GET" && path === "/admin/stats") return Response.json(world.stats());
-      try {
-        const body = request.method === "POST" ? await request.json() as Record<string, any> : {};
-        return Response.json(await handle(path, body));
-      } catch (error) {
-        const status = error instanceof HttpError ? error.status : 500;
-        return new Response(error instanceof Error ? error.message : String(error), { status });
-      }
-    },
+      return yield* tryCatch(
+        Effect.gen(function* () {
+          const body = request.method === "POST" ? (yield* fromPromise(() => request.json())) as Record<string, any> : {};
+          return Response.json(yield* handle(path, body));
+        }),
+        (error) => Effect.succeed(new Response(error instanceof Error ? error.message : String(error), { status: error instanceof HttpError ? error.status : 500 })),
+      );
+    })),
   });
   return { port: server.port!, stop: () => server.stop(true) };
 }
@@ -713,8 +765,7 @@ function arg(argv: string[], name: string, fallback?: string): string | undefine
   return i >= 0 ? argv[i + 1] : fallback;
 }
 
-if (import.meta.main) {
-  const argv = process.argv.slice(2);
+const main = (argv: string[]) => Effect.gen(function* () {
   const targetsPath = arg(argv, "--targets");
   const world = new FakeWorld({
     seedRoot: arg(argv, "--seed-root") ?? process.cwd(),
@@ -730,9 +781,11 @@ if (import.meta.main) {
   const served = serveFakeDaytona(world, Number(arg(argv, "--port", "0")));
   const portFile = arg(argv, "--port-file");
   if (portFile) writeFileSync(portFile, String(served.port));
-  console.error(`[fake-daytona] listening on 127.0.0.1:${served.port}`);
+  yield* Console.error(`[fake-daytona] listening on 127.0.0.1:${served.port}`);
   const statsFile = arg(argv, "--stats-file");
   const flush = () => { if (statsFile) writeFileSync(statsFile, `${JSON.stringify(world.stats(), null, 2)}\n`); };
   const timer = setInterval(flush, 2_000);
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => { clearInterval(timer); flush(); served.stop(); process.exit(0); });
-}
+});
+
+if (import.meta.main) runSync(main(process.argv.slice(2)));

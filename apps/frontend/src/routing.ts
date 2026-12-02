@@ -1,12 +1,22 @@
-export type WorkspaceSection = "overview" | "standards" | "harness" | "agents" | "trace" | "knowledge" | "settings" | "style" | "reviews";
-export type StandardsView = "edit" | "rendered";
-export type WorkflowTab = "run" | "sync" | "pr";
-export type HarnessSubPage = WorkflowTab | "summary" | "review" | "artifacts";
-export type HarnessDetailKind = "attempt" | "epoch" | "stage";
-export interface HarnessDetail { kind: HarnessDetailKind; id: string }
-export type AppRoute =
-  | { kind: "dashboard" }
-  | { kind: "workspace"; section: WorkspaceSection; gameId?: string; standardsView?: StandardsView; harnessSub?: HarnessSubPage; harnessDetail?: HarnessDetail; agent?: string };
+import { Schema } from "effect"
+
+export const WorkspaceSection = Schema.Literals(["overview", "standards", "harness", "agents", "trace", "knowledge", "settings", "style", "reviews"])
+export type WorkspaceSection = typeof WorkspaceSection.Type
+export const StandardsView = Schema.Literals(["edit", "rendered"])
+export type StandardsView = typeof StandardsView.Type
+export const WorkflowTab = Schema.Literals(["run", "sync", "pr"])
+export type WorkflowTab = typeof WorkflowTab.Type
+export const HarnessSubPage = Schema.Union([WorkflowTab, Schema.Literal("summary"), Schema.Literal("review"), Schema.Literal("artifacts")])
+export type HarnessSubPage = typeof HarnessSubPage.Type
+export const HarnessDetailKind = Schema.Literals(["attempt", "epoch", "stage"])
+export type HarnessDetailKind = typeof HarnessDetailKind.Type
+export const HarnessDetail = Schema.Struct({
+  kind: Schema.mutableKey(HarnessDetailKind),
+  id: Schema.mutableKey(Schema.String)
+})
+export type HarnessDetail = typeof HarnessDetail.Type
+export const AppRoute = Schema.Union([Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("dashboard")) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("workspace")), section: Schema.mutableKey(WorkspaceSection), gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)), standardsView: Schema.mutableKey(Schema.optionalKey(StandardsView)), harnessSub: Schema.mutableKey(Schema.optionalKey(HarnessSubPage)), harnessDetail: Schema.mutableKey(Schema.optionalKey(HarnessDetail)), agent: Schema.mutableKey(Schema.optionalKey(Schema.String)) })])
+export type AppRoute = typeof AppRoute.Type
 export const WORKSPACE_SECTIONS: ReadonlyArray<{ id: WorkspaceSection; label: string; description: string }> = [
   { id: "overview", label: "Overview", description: "Accepted worktree, readiness, and current workflow." },
   { id: "standards", label: "Standards", description: "Decomp standards, examples, and rendered prompts." },
@@ -30,14 +40,16 @@ export function routeFromUrl(): AppRoute {
     const [first, second, third, fourth] = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     if (!first || first === "dashboard") return { kind: "dashboard" };
     if (!WORKSPACE_SECTIONS.some((section) => section.id === first)) return { kind: "dashboard" };
-    const base = { kind: "workspace" as const, section: first as WorkspaceSection, gameId: url.searchParams.get("gameId") || undefined };
+    const gameId = url.searchParams.get("gameId") || undefined;
+    // An absent part is left out of the route, not set to undefined.
+    const base: Extract<AppRoute, { kind: "workspace" }> = { kind: "workspace", section: first as WorkspaceSection, ...(gameId ? { gameId } : {}) };
     if (first === "harness") {
       const harnessSub: HarnessSubPage = second === "history" ? "artifacts" : ["run", "sync", "pr", "summary", "review"].includes(second || "") ? second as HarnessSubPage : "run";
       const harnessDetail = third && fourth && ["attempt", "epoch", "stage"].includes(third) ? { kind: third as HarnessDetailKind, id: fourth } : undefined;
-      return { ...base, harnessSub, harnessDetail };
+      return { ...base, harnessSub, ...(harnessDetail ? { harnessDetail } : {}) };
     }
     if (first === "standards") return { ...base, standardsView: second === "rendered" ? "rendered" : "edit" };
-    if (first === "agents") return { ...base, agent: second || undefined };
+    if (first === "agents") return { ...base, ...(second ? { agent: second } : {}) };
     return base;
   } catch { return { kind: "dashboard" }; }
 }

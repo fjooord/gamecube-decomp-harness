@@ -1,16 +1,18 @@
 import { asObject, num, text, type JsonObject } from "./format";
+import { Schema } from "effect"
 
 /** Server `verification` value for a steering-gated function whose code is "100% but unverified". */
 export const UNVERIFIED_MATCH_STATE = "unverified_match";
 export const UNVERIFIED_MATCH_LABEL = "100% but unverified";
 
-export interface UnverifiedMatchView {
-  label: string;
+export const UnverifiedMatchView = Schema.Struct({
+  label: Schema.mutableKey(Schema.String),
   /** The gate's first reason, if recorded. */
-  reason: string;
+  reason: Schema.mutableKey(Schema.String),
   /** Tooltip: label, candidate score and the gate's reasons; says it is not done. */
-  title: string;
-}
+  title: Schema.mutableKey(Schema.String)
+})
+export type UnverifiedMatchView = typeof UnverifiedMatchView.Type
 
 /** The row's unverified state, or null for verified rows and games without an active steering gate. */
 export function unverifiedMatch(row: JsonObject | null | undefined): UnverifiedMatchView | null {

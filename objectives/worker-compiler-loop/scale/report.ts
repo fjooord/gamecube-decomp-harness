@@ -7,8 +7,11 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Console, Data, Effect } from "effect";
+import { runPromise } from "@server/core/shared/run.js";
 import { REQUIRED_ATTEMPT_STEPS, hostCommandIsOrchestration } from "./lib/commands.js";
 
+// Event stays a TypeScript type: it intersects `Record<string, any>`, which is not a struct of this file.
 type Event = Record<string, any> & { t: number; role: string; kind: string };
 
 export function percentile(values: number[], p: number): number | null {
@@ -285,8 +288,13 @@ export function writeReport(workDir: string, reportDir: string): { json: string;
   return { json, markdown };
 }
 
-if (import.meta.main) {
-  const [workDir, reportDir] = process.argv.slice(2);
-  if (!workDir) throw new Error("usage: report.ts <work-dir> [<report-dir>]");
-  console.log(writeReport(workDir, reportDir ?? workDir));
-}
+/** The command line names no work dir. */
+class ReportUsageError extends Data.TaggedError("ReportUsageError")<{ readonly message: string }> {}
+
+const main = (argv: string[]) => Effect.gen(function* () {
+  const [workDir, reportDir] = argv;
+  if (!workDir) return yield* new ReportUsageError({ message: "usage: report.ts <work-dir> [<report-dir>]" });
+  yield* Console.log(writeReport(workDir, reportDir ?? workDir));
+});
+
+if (import.meta.main) await runPromise(main(process.argv.slice(2)));

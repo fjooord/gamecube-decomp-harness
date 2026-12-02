@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { processEnvWith } from "../../../../../apps/server/src/infrastructure/agent-runtime/runtime/process-env.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -24,7 +25,7 @@ function bake(recipe: Record<string, unknown>, payload: unknown, exitCode = 0) {
     "def run(*args): (root / 'build').mkdir(exist_ok=True); (root / 'build/ctx.cpp').write_text('ctx')",
     `prep.build_type_index(root, json.loads(sys.argv[1]), run, runner=pathlib.Path(${JSON.stringify(runner)}), out=root / 'out')`,
   ].join("\n");
-  const result = Bun.spawnSync(["python3", "-c", script, JSON.stringify(recipe)], { env: { ...process.env, ORCH_IR_ORACLE_CLANG: "/usr/bin/clang-21" } });
+  const result = Bun.spawnSync(["python3", "-c", script, JSON.stringify(recipe)], { env: processEnvWith({ ORCH_IR_ORACLE_CLANG: "/usr/bin/clang-21" }) });
   return { root, result, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
 }
 const SMS = { umbrella: { output: "build/umbrella.cpp", root: "include", glob: "**/*.h*" }, ctx_command: ["true"],

@@ -13,6 +13,8 @@
 import * as childProcess from "node:child_process";
 import { classifyCommand } from "./commands.js";
 import type { EventSink } from "./events.js";
+import { Effect, Schema } from "effect"
+import { fromSync, runSync } from "@server/core/shared/run.js";
 
 let installed = false;
 
@@ -85,20 +87,26 @@ export function instrumentSqliteLocks(target: LockableDb, sink: EventSink, slowM
     target[name] = function (this: unknown, sql: string, ...rest: unknown[]) {
       if (typeof sql !== "string" || !/^\s*BEGIN\s+IMMEDIATE/i.test(sql)) return original.call(this, sql, ...rest);
       const started = performance.now();
-      try {
-        const value = original.call(this, sql, ...rest);
-        const ms = performance.now() - started;
-        if (ms >= slowMs) sink.emit({ kind: "sqlite_lock", ms, busyError: false });
-        return value;
-      } catch (error) {
-        sink.emit({ kind: "sqlite_lock", ms: performance.now() - started, busyError: /locked|BUSY/i.test(String(error)) });
-        throw error;
-      }
+      // The patched method stays sync: one runner per call, and a failure is rethrown as the driver threw it.
+      return runSync(fromSync(() => original.call(this, sql, ...rest)).pipe(
+        Effect.tap(() => Effect.sync(() => {
+          const ms = performance.now() - started;
+          if (ms >= slowMs) sink.emit({ kind: "sqlite_lock", ms, busyError: false });
+        })),
+        Effect.tapError((error) => Effect.sync(() => sink.emit({ kind: "sqlite_lock", ms: performance.now() - started, busyError: /locked|BUSY/i.test(String(error.cause)) }))),
+      ));
     } as LockableDb["exec"];
   }
 }
 
-export interface ProcSample { pid: number; ppid: number; rssKb: number; cpuSeconds: number; command: string }
+export const ProcSample = Schema.Struct({
+  pid: Schema.mutableKey(Schema.Number),
+  ppid: Schema.mutableKey(Schema.Number),
+  rssKb: Schema.mutableKey(Schema.Number),
+  cpuSeconds: Schema.mutableKey(Schema.Number),
+  command: Schema.mutableKey(Schema.String)
+})
+export type ProcSample = typeof ProcSample.Type
 
 function cpuSeconds(time: string): number {
   // ps TIME: [[dd-]hh:]mm:ss.ss
