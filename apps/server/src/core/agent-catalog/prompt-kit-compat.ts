@@ -12,12 +12,12 @@ import { Schema } from "effect"
 
 export { definePrompt, renderXmlMarkdown } from "@codecaine-ai/prompt-kit";
 
-// TODO(port:S-ALIAS) InlineInput stays a TypeScript type: it uses the imported type PromptInline.
+// InlineInput stays a TypeScript type: it uses the imported type PromptInline.
 type InlineInput = PromptInline | PromptInline[];
-// TODO(port:S-ALIAS) BlockInput stays a TypeScript type: it uses the imported type PromptBlockNode.
+// BlockInput stays a TypeScript type: it uses the imported type PromptBlockNode.
 type BlockInput = PromptBlockNode | string;
 
-// TODO(port:S-ALIAS) ListItemInput stays a TypeScript type: it uses the imported type ListItemNode.
+// ListItemInput stays a TypeScript type: it uses the imported type ListItemNode.
 export type ListItemInput = string | ListItemNode;
 
 export const ListItemOptions = Schema.Struct({
@@ -38,7 +38,7 @@ export const OrderedListOptions = Schema.Struct({
 })
 export type OrderedListOptions = typeof OrderedListOptions.Type
 
-// TODO(port:S-STRUCT) SectionOptions stays a TypeScript type: it uses `SectionNode["attrs"]`, which has no exact Schema.
+// SectionOptions stays a TypeScript type: it uses `SectionNode["attrs"]`, which has no exact Schema.
 export interface SectionOptions {
   id?: string;
   title?: string;
@@ -46,12 +46,20 @@ export interface SectionOptions {
   metadata?: Record<string, unknown>;
 }
 
-// TODO(port:S-STRUCT) UsesContextOptions stays a TypeScript type: it uses BlockInput, which stays a TypeScript type.
+// UsesContextOptions stays a TypeScript type: it uses BlockInput, which stays a TypeScript type.
 export interface UsesContextOptions {
   id?: string;
   tag?: string;
   instructions?: readonly string[] | readonly BlockInput[];
   metadata?: Record<string, unknown>;
+}
+
+/** The optional id and metadata of a node, without a key for an absent value. */
+function nodeKeys(options: { id?: string; metadata?: Record<string, unknown> }): { id?: string; metadata?: Record<string, unknown> } {
+  return {
+    ...(options.id === undefined ? {} : { id: options.id }),
+    ...(options.metadata === undefined ? {} : { metadata: options.metadata }),
+  };
 }
 
 function inline(input: InlineInput | undefined): PromptInline[] {
@@ -62,8 +70,6 @@ function inline(input: InlineInput | undefined): PromptInline[] {
 function paragraph(content: InlineInput): ParagraphNode {
   return {
     type: "paragraph",
-    id: undefined,
-    metadata: undefined,
     content: inline(content),
   };
 }
@@ -79,8 +85,7 @@ export function item(
 ): ListItemNode {
   return {
     type: "listItem",
-    id: options.id,
-    metadata: options.metadata,
+    ...nodeKeys(options),
     content: inline(content),
     children: blocks(children),
   };
@@ -96,8 +101,7 @@ export function bulletList(
 ): BulletListNode {
   return {
     type: "bulletList",
-    id: options.id,
-    metadata: options.metadata,
+    ...nodeKeys(options),
     items: items.map(normalizeListItem),
   };
 }
@@ -108,9 +112,8 @@ export function orderedList(
 ): OrderedListNode {
   return {
     type: "orderedList",
-    id: options.id,
-    metadata: options.metadata,
-    start: options.start,
+    ...nodeKeys(options),
+    ...(options.start === undefined ? {} : { start: options.start }),
     items: items.map(normalizeListItem),
   };
 }
@@ -122,11 +125,10 @@ export function section(
 ): SectionNode {
   return {
     type: "section",
-    id: options.id,
-    metadata: options.metadata,
+    ...nodeKeys(options),
     tag,
-    title: options.title,
-    attrs: options.attrs,
+    ...(options.title === undefined ? {} : { title: options.title }),
+    ...(options.attrs === undefined ? {} : { attrs: options.attrs }),
     children: blocks(children),
   };
 }
@@ -143,10 +145,9 @@ export function usesContext(
 
   return {
     type: "contextUsage",
-    id: options.id,
-    metadata: options.metadata,
+    ...nodeKeys(options),
     contextId,
-    tag: options.tag,
+    ...(options.tag === undefined ? {} : { tag: options.tag }),
     instructions: instructionNodes,
   };
 }

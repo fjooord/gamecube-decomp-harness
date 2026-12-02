@@ -85,7 +85,7 @@ async function attempt(params: {
     snapshot: snapshot(params.before),
     firstDiff: null,
     objectTarget: COMPILED,
-    stackReferenceObject: params.policy === "stop_at_frame" ? REFERENCE : undefined,
+    ...(params.policy === "stop_at_frame" ? { stackReferenceObject: REFERENCE } : {}),
   };
   return validateWorkerChange({
     repoRoot: `/work/sms-${Math.random()}`,

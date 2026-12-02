@@ -42,7 +42,7 @@ function promptFilePath(): string {
   return fileURLToPath(new URL("./prompt.ts", import.meta.url));
 }
 
-// TODO(port:S-STRUCT) WorkerPromptVariant stays a TypeScript type: it uses the imported type StackFramePolicy.
+// WorkerPromptVariant stays a TypeScript type: it uses the imported type StackFramePolicy.
 /**
  * Everything the function prompt varies on. `sms` is the game's steering gate
  * enforced: §4's `[SMS]` lines render only then, `[Melee]` lines only with the
@@ -477,7 +477,7 @@ function sectionTargetPrompt(gameId: string, displayName: string) {
   });
 }
 
-// TODO(port:S-ALIAS) VariantOptions stays a TypeScript type: it uses the generic type `Pick< WorkerPromptOptions, "game" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "toolIds" | "baseRef" | "registries" | "compilerCapabilities" >`.
+// VariantOptions stays a TypeScript type: it uses the generic type `Pick< WorkerPromptOptions, "game" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "toolIds" | "baseRef" | "registries" | "compilerCapabilities" >`.
 type VariantOptions = Pick<
   WorkerPromptOptions,
   "game" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "toolIds" | "baseRef" | "registries" | "compilerCapabilities"
@@ -500,7 +500,7 @@ function promptVariant(options: VariantOptions): WorkerPromptVariant {
   };
 }
 
-// TODO(port:S-ALIAS) WorkerPromptDocument stays a TypeScript type: it uses the generic type `ReturnType<typeof functionPrompt>`.
+// WorkerPromptDocument stays a TypeScript type: it uses the generic type `ReturnType<typeof functionPrompt>`.
 type WorkerPromptDocument = ReturnType<typeof functionPrompt>;
 
 const functionPrompts = new Map<string, WorkerPromptDocument>();

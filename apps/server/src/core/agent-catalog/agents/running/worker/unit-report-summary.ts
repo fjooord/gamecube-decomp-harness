@@ -22,7 +22,9 @@
  */
 import { createHash } from "node:crypto";
 import type { WorkspaceExec } from "@server/infrastructure/shell";
-import { Schema } from "effect"
+import { Config, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, fromSync, runPromise, runSync, withEnv } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 
 export const UNIT_REPORT_PLACEMENT_ENV = "ORCH_UNIT_REPORT_PLACEMENT";
 const SUMMARY_SCHEMA = "worker-unit-report-summary-v2";
@@ -145,10 +147,25 @@ const UNIT_REPORT_JOB_PY = [
   "print(json.dumps(out))",
 ].join("\n");
 
-export function unitReportPlacement(env: Record<string, string | undefined> = process.env): "sandbox" | "host" {
-  const raw = env[UNIT_REPORT_PLACEMENT_ENV]?.trim() || "sandbox";
-  if (raw === "sandbox" || raw === "host") return raw;
-  throw new Error(`Invalid ${UNIT_REPORT_PLACEMENT_ENV}: ${raw}`);
+/** `ORCH_UNIT_REPORT_PLACEMENT` names no placement. */
+export class UnitReportPlacementError extends Data.TaggedError("UnitReportPlacementError")<{ readonly message: string }> {}
+
+/** The placement `ORCH_UNIT_REPORT_PLACEMENT` names (default `sandbox`); `env` replaces the process env when given. */
+export const unitReportPlacementEffect = (env?: Record<string, string | undefined>): Effect.Effect<"sandbox" | "host", UnitReportPlacementError> => {
+  const read = Config.option(Config.String(UNIT_REPORT_PLACEMENT_ENV)).pipe(
+    Effect.map(Option.getOrUndefined),
+    Effect.orElseSucceed(() => undefined),
+    Effect.flatMap((value): Effect.Effect<"sandbox" | "host", UnitReportPlacementError> => {
+      const raw = value?.trim() || "sandbox";
+      if (raw === "sandbox" || raw === "host") return Effect.succeed(raw);
+      return Effect.fail(new UnitReportPlacementError({ message: `Invalid ${UNIT_REPORT_PLACEMENT_ENV}: ${raw}` }));
+    }),
+  );
+  return env === undefined ? read : read.pipe(withEnv(env));
+};
+
+export function unitReportPlacement(env?: Record<string, string | undefined>): "sandbox" | "host" {
+  return runSync(unitReportPlacementEffect(env));
 }
 
 /** Workspace-relative sandbox directory for one worker's report artifacts (keyed by its host output dir). */
@@ -210,30 +227,26 @@ export const SandboxReportJobFailure = Schema.Struct({
 })
 export type SandboxReportJobFailure = typeof SandboxReportJobFailure.Type
 
-// TODO(port:A-FN): runReportJob: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function runReportJob(
+const runReportJob = (
   workspaceExec: WorkspaceExec,
   args: string[],
   reportPath: string,
-): Promise<{ parsed: Record<string, unknown>; base: SandboxReportJobResult } | SandboxReportJobFailure> {
-  let result: { exitCode: number; stdout: string; stderr: string };
-  try {
-    result = await workspaceExec.exec(["python3", "-c", UNIT_REPORT_JOB_PY, ...args], { timeoutMs: UNIT_REPORT_TIMEOUT_MS });
-  } catch (error) {
-    return { failed: true, exitCode: 127, error: `sandbox report job failed: ${error instanceof Error ? error.message : String(error)}` };
+): Effect.Effect<{ parsed: Record<string, unknown>; base: SandboxReportJobResult } | SandboxReportJobFailure> => Effect.gen(function* () {
+  const run = yield* attempt(fromPromise(() => workspaceExec.exec(["python3", "-c", UNIT_REPORT_JOB_PY, ...args], { timeoutMs: UNIT_REPORT_TIMEOUT_MS })));
+  if (!run.ok) {
+    const failure: SandboxReportJobFailure = { failed: true, exitCode: 127, error: `sandbox report job failed: ${run.failure instanceof Error ? run.failure.message : String(run.failure)}` };
+    return failure;
   }
-  let parsed: Record<string, unknown> | null = null;
-  try {
-    parsed = JSON.parse(result.stdout) as Record<string, unknown>;
-  } catch {
-    parsed = null;
-  }
+  const result = run.value;
+  const read = yield* attempt(fromSync(() => JSON.parse(result.stdout) as Record<string, unknown>));
+  const parsed = read.ok ? read.value : null;
   if (result.exitCode !== 0 || !parsed || parsed.schema !== SUMMARY_SCHEMA || typeof parsed.exit_code !== "number") {
-    return {
+    const failure: SandboxReportJobFailure = {
       failed: true,
       exitCode: result.exitCode === 0 ? -1 : result.exitCode,
       error: `sandbox report job did not answer (exit ${result.exitCode}): ${result.stderr.trim().slice(0, 400) || "no summary"}`,
     };
+    return failure;
   }
   return {
     parsed,
@@ -246,28 +259,42 @@ async function runReportJob(
       isObject: parsed.is_object === true,
     },
   };
-}
+});
 
-// TODO(port:A-FN): summarizeUnitReportInSandbox: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Run a unit diff in the sandbox and return the rows summary (the full report stays at `reportPath`). */
-export async function summarizeUnitReportInSandbox(
+export const summarizeUnitReportInSandboxEffect = (
   workspaceExec: WorkspaceExec,
   params: { command: string[]; reportPath: string },
-): Promise<SandboxUnitReportSummary | SandboxReportJobFailure> {
-  const job = await runReportJob(workspaceExec, ["rows", params.reportPath, JSON.stringify(params.command)], params.reportPath);
+): Effect.Effect<SandboxUnitReportSummary | SandboxReportJobFailure> => Effect.gen(function* () {
+  const job = yield* runReportJob(workspaceExec, ["rows", params.reportPath, JSON.stringify(params.command)], params.reportPath);
   if ("failed" in job) return job;
   const report = decodeSandboxRaw(job.parsed.report);
   return { ...job.base, report: report && typeof report === "object" && !Array.isArray(report) ? report as Record<string, unknown> : null };
+});
+
+/** Run a unit diff in the sandbox and return the rows summary (the full report stays at `reportPath`). */
+export function summarizeUnitReportInSandbox(
+  workspaceExec: WorkspaceExec,
+  params: { command: string[]; reportPath: string },
+): Promise<SandboxUnitReportSummary | SandboxReportJobFailure> {
+  return runPromise(summarizeUnitReportInSandboxEffect(workspaceExec, params));
 }
 
-// TODO(port:A-FN): firstDiffInSandbox: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Run a symbol diff in the sandbox and return its bounded first-diff reduction. */
-export async function firstDiffInSandbox(
+export const firstDiffInSandboxEffect = (
   workspaceExec: WorkspaceExec,
   params: { command: string[]; reportPath: string; symbol: string },
-): Promise<SandboxFirstDiffResult | SandboxReportJobFailure> {
-  const job = await runReportJob(workspaceExec, ["first_diff", params.reportPath, JSON.stringify(params.command), params.symbol], params.reportPath);
+): Effect.Effect<SandboxFirstDiffResult | SandboxReportJobFailure> => Effect.gen(function* () {
+  const job = yield* runReportJob(workspaceExec, ["first_diff", params.reportPath, JSON.stringify(params.command), params.symbol], params.reportPath);
   if ("failed" in job) return job;
   const firstDiff = job.parsed.first_diff;
   return { ...job.base, firstDiff: firstDiff && typeof firstDiff === "object" ? firstDiff as SandboxFirstDiffData : null };
+});
+
+/** Run a symbol diff in the sandbox and return its bounded first-diff reduction. */
+export function firstDiffInSandbox(
+  workspaceExec: WorkspaceExec,
+  params: { command: string[]; reportPath: string; symbol: string },
+): Promise<SandboxFirstDiffResult | SandboxReportJobFailure> {
+  return runPromise(firstDiffInSandboxEffect(workspaceExec, params));
 }

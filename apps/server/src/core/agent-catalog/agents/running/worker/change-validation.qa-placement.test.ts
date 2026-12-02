@@ -8,6 +8,7 @@ import { runQaScanDiff } from "@server/core/validation/qa/scan-diff.js";
 import * as shell from "@server/infrastructure/shell";
 import type { WorkspaceExec } from "@server/infrastructure/shell";
 import { captureWorkerChangeBaseline, validateWorkerChange, type WorkerChangeBaseline } from "./change-validation.js";
+import { envPatches } from "@server/core/agent-catalog/test-env.test-support";
 
 const orchestratorRoot = resolve(import.meta.dir, "../../../../../../../..");
 const sandboxScript = "/opt/toolpacks/gamecube-decomp/source_editing/review_lint/api/scan_diff.py";
@@ -26,11 +27,11 @@ function localSandbox(repo: string, ready: boolean, commands: string[][]): Works
     commands.push(command);
     if (command[0] === "test" && command.includes(SANDBOX_QA_STAMP_PATH)) return { exitCode: ready ? 0 : 1, stdout: "", stderr: "" };
     if (command[0] === "python3" && command[1] === sandboxScript) {
-      const diffFile = command[command.indexOf("--diff-file") + 1];
+      const diffFile = command[command.indexOf("--diff-file") + 1] ?? "";
       const invocation = await runQaScanDiff({ repoRoot: repo, orchestratorRoot, game, diffFile, surface: "worker" });
       return { exitCode: invocation.exitCode, stdout: invocation.stdout, stderr: invocation.stderr };
     }
-    if (!["cat", "python3", "git", "test"].includes(command[0])) return { exitCode: 127, stdout: "", stderr: "not in this sandbox" };
+    if (!["cat", "python3", "git", "test"].includes(command[0] ?? "")) return { exitCode: 127, stdout: "", stderr: "not in this sandbox" };
     const result = Bun.spawnSync(command, { cwd: repo, env: { ...process.env, ...options?.env }, stdout: "pipe", stderr: "pipe" });
     return { exitCode: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
   };
@@ -72,21 +73,15 @@ async function fixture(ready: boolean, options: { dirtyAtCapture?: boolean } = {
 }
 
 describe("validateWorkerChange QA lint placement (default runner)", () => {
-  const savedPlacement = process.env[QA_LINT_PLACEMENT_ENV];
-  const savedBuild = process.env.ORCH_BUILD_EXECUTION;
+  const env = envPatches();
+  const buildEnv = envPatches();
   // The host reference scan runs locally, never in a Daytona build sandbox.
-  beforeAll(() => { process.env.ORCH_BUILD_EXECUTION = "local"; });
-  afterAll(() => {
-    if (savedBuild === undefined) delete process.env.ORCH_BUILD_EXECUTION;
-    else process.env.ORCH_BUILD_EXECUTION = savedBuild;
-  });
-  afterEach(() => {
-    if (savedPlacement === undefined) delete process.env[QA_LINT_PLACEMENT_ENV];
-    else process.env[QA_LINT_PLACEMENT_ENV] = savedPlacement;
-  });
+  beforeAll(() => buildEnv.set({ ORCH_BUILD_EXECUTION: "local" }));
+  afterAll(() => buildEnv.restore());
+  afterEach(() => env.restore());
 
   test("auto diffs and scans in the worker sandbox with today's patch and findings", async () => {
-    delete process.env[QA_LINT_PLACEMENT_ENV];
+    env.set({ [QA_LINT_PLACEMENT_ENV]: undefined });
     const { repo, outputDir, baseline, commands, validate } = await fixture(true);
     const workDir = sandboxQaWorkDir(outputDir);
     expect(baseline.sandboxQaSnapshotDir).toBe(`${workDir}/pre_worker_source`);
@@ -134,7 +129,7 @@ describe("validateWorkerChange QA lint placement (default runner)", () => {
 
   function dropTwin(repo: string, baseline: WorkerChangeBaseline, keepRevs: boolean): WorkerChangeBaseline {
     rmSync(join(repo, baseline.sandboxQaSnapshotDir!), { recursive: true, force: true });
-    return { ...baseline, sandboxQaSnapshotPaths: [], sandboxQaSnapshotRevs: keepRevs ? baseline.sandboxQaSnapshotRevs : {} };
+    return { ...baseline, sandboxQaSnapshotPaths: [], ...(keepRevs ? {} : { sandboxQaSnapshotRevs: {} }) };
   }
 
   test("a lost twin copy proven clean at capture is rebuilt from git in the sandbox", async () => {
@@ -177,7 +172,7 @@ describe("validateWorkerChange QA lint placement (default runner)", () => {
   });
 
   test("only the explicit build placement builds the diff with host git", async () => {
-    process.env[QA_LINT_PLACEMENT_ENV] = "build";
+    env.set({ [QA_LINT_PLACEMENT_ENV]: "build" });
     const { outputDir, validate } = await fixture(true);
     const git = hostGitSpy();
     try {
@@ -192,7 +187,7 @@ describe("validateWorkerChange QA lint placement (default runner)", () => {
   });
 
   test("sandbox placement without provisioned QA assets reports tool_unavailable and builds no diff", async () => {
-    process.env[QA_LINT_PLACEMENT_ENV] = "sandbox";
+    env.set({ [QA_LINT_PLACEMENT_ENV]: "sandbox" });
     const { outputDir, commands, validate } = await fixture(false);
     const validation = await validate(0);
     expect(validation.qaLint?.status).toBe("tool_unavailable");

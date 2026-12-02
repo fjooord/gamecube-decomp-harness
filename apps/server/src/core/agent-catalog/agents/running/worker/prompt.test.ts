@@ -21,6 +21,7 @@ import { parseWorkerCheckpointNote } from "./checkpoint-note.js";
 import type { AdvisoryAdjudicationMode } from "../../../../game-registry/runtime-options.js";
 import { gameSteeringGate } from "../../../../tools/steering-gate.js";
 import { gameOrdering } from "../../../../tools/ordering.js";
+import { envPatches } from "@server/core/agent-catalog/test-env.test-support";
 
 function sampleWorkerPrompt() {
   return workerPrompt({
@@ -129,10 +130,10 @@ describe("workerPrompt", () => {
   });
 
   test("renders unavailable v2 context deterministically when the knowledge database is absent", async () => {
-    const previous = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
+    const env = envPatches();
     const knowledgeRoot = await mkdtemp(resolve(tmpdir(), "worker-prompt-v2-empty-"));
     try {
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
+      env.set({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
       const first = sampleWorkerPrompt();
       const second = sampleWorkerPrompt();
       const renderedContext = first.kernelContext?.renderedContext ?? "";
@@ -145,8 +146,7 @@ describe("workerPrompt", () => {
       ]);
       expect(second.kernelContext?.renderedContext).toBe(renderedContext);
     } finally {
-      if (previous === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previous;
+      env.restore();
       await rm(knowledgeRoot, { recursive: true, force: true });
     }
   });
@@ -222,7 +222,7 @@ describe("workerPrompt", () => {
   });
 
   test("loads v2 context without emitting a legacy graph card", async () => {
-    const previous = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
+    const env = envPatches();
     const knowledgeRoot = await mkdtemp(resolve(tmpdir(), "worker-prompt-v2-card-"));
     const store = openKnowledgeStore({ knowledgeRoot });
     try {
@@ -245,7 +245,7 @@ describe("workerPrompt", () => {
         id: "submission", seq: 1, description: "Changed branch", score: 95,
         submittedAt: "2026-01-01T00:00:30.000Z",
       }]);
-      process.env.ORCH_GAME_KNOWLEDGE_ROOT = knowledgeRoot;
+      env.set({ ORCH_GAME_KNOWLEDGE_ROOT: knowledgeRoot });
 
       const bundle = sampleWorkerPrompt();
       const renderedContext = bundle.kernelContext?.renderedContext ?? "";
@@ -256,8 +256,7 @@ describe("workerPrompt", () => {
       ]);
     } finally {
       store.close();
-      if (previous === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-      else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previous;
+      env.restore();
       await rm(knowledgeRoot, { recursive: true, force: true });
     }
   });

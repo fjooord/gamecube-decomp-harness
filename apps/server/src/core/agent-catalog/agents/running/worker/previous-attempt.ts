@@ -183,7 +183,7 @@ export function standaloneOpenReviews(
   }
 }
 
-// TODO(port:S-STRUCT) UnverifiedMatchPreviousAttempt stays a TypeScript type: it uses `typeof UNVERIFIED_MATCH_STATE`, which has no exact Schema.
+// UnverifiedMatchPreviousAttempt stays a TypeScript type: it uses `typeof UNVERIFIED_MATCH_STATE`, which has no exact Schema.
 /** The `unverified_match` variant ("100% but unverified"): the gate could not certify the function's code. */
 export interface UnverifiedMatchPreviousAttempt extends PreviousAttemptCommon {
   variant: typeof UNVERIFIED_MATCH_STATE;
@@ -208,10 +208,10 @@ export interface UnverifiedMatchPreviousAttempt extends PreviousAttemptCommon {
   open_reviews: OpenEvidenceReview[];
 }
 
-// TODO(port:S-ALIAS) PreviousAttempt stays a TypeScript type: it uses UnverifiedMatchPreviousAttempt, which stays a TypeScript type.
+// PreviousAttempt stays a TypeScript type: it uses UnverifiedMatchPreviousAttempt, which stays a TypeScript type.
 export type PreviousAttempt = RollbackPreviousAttempt | UnverifiedMatchPreviousAttempt;
 
-// TODO(port:S-ALIAS) PreviousAttemptVariant stays a TypeScript type: it uses `typeof UNVERIFIED_MATCH_STATE`, which has no exact Schema.
+// PreviousAttemptVariant stays a TypeScript type: it uses `typeof UNVERIFIED_MATCH_STATE`, which has no exact Schema.
 /**
  * Which variant a `previous_attempt` block shows; the dashboard preview
  * selects one. `none`: no previous_attempt, so pending reviews render as the
@@ -452,7 +452,7 @@ export function previousAttemptFromBackfill(
   };
 }
 
-// TODO(port:S-STRUCT) UnverifiedMatchSource stays a TypeScript type: it intersects `Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "match" | "reasons" | "recordedAt">`, which is not a struct of this file.
+// UnverifiedMatchSource stays a TypeScript type: it intersects `Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "match" | "reasons" | "recordedAt">`, which is not a struct of this file.
 /** What `previousAttemptFromUnverified` reads: an `UnverifiedMatchRecord`, or the same fields from a sample. */
 export type UnverifiedMatchSource = Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev" | "match" | "reasons" | "recordedAt">
   & Partial<Pick<UnverifiedMatchRecord, "baseRev" | "sourcePath" | "report">>;

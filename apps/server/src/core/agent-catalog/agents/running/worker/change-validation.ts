@@ -7,14 +7,14 @@ import type { WriteSetEntry } from "@server/core/harness-runtime/run-state/write
 import { type QaScanFinding, type QaScanInvocation, type RunQaScanDiffOptions } from "@server/core/validation/qa";
 import { isAdvisoryFinding } from "@server/core/validation/qa/advisory-fingerprint.js";
 import {
-  generateSandboxQaDiff,
-  qaLintPlacement,
-  routeWorkerQaScan,
-  runSandboxQaScanDiff,
-  runWorkerQaScan,
+  generateSandboxQaDiffEffect,
+  qaLintPlacementEffect,
+  routeWorkerQaScanEffect,
+  runSandboxQaScanDiffEffect,
+  runWorkerQaScanEffect,
   sandboxQaWorkDir,
-  restoreSandboxQaSnapshotFromGit,
-  snapshotSandboxQaSources,
+  restoreSandboxQaSnapshotFromGitEffect,
+  snapshotSandboxQaSourcesEffect,
 } from "@server/core/validation/qa/sandbox-scan.js";
 import type { QaScanExecutionSurface } from "@server/core/validation/qa/scan-diff.js";
 import {
@@ -24,16 +24,16 @@ import {
 } from "@server/infrastructure/shell";
 import { packageRoot } from "@server/core/knowledge";
 import { EXACT_SCORE, objdiffRowScore } from "@server/core/validation/objdiff/constants.js";
-import { resolveHeaderConsumers } from "./consumer-map.js";
+import { resolveHeaderConsumers, resolveHeaderConsumersEffect, type ConsumerMapLimitError } from "./consumer-map.js";
 import {
   DEFAULT_WORKER_MICRO_GATE_FLAGS,
   applyMicroGatesToValidation,
-  evaluateFormattingGate,
+  evaluateFormattingGateEffect,
   evaluateSectionParityGate,
-  evaluateSymbolValidationGate,
-  evaluateUndefinedSymbolGate,
+  evaluateSymbolValidationGateEffect,
+  evaluateUndefinedSymbolGateEffect,
   lintBannedIdioms,
-  listUndefinedSymbols,
+  listUndefinedSymbolsEffect,
   summarizeMicroGates,
   type WorkerFormatCheckRunner,
   type WorkerSymbolCheckRunner,
@@ -42,33 +42,34 @@ import {
   type WorkerMicroGateResult,
 } from "./micro-gates.js";
 import { changedSourcePathsFromDiff, runClangFormatCheck } from "@server/core/validation/format/clang-format.js";
-import { SYMBOL_BASELINE_DIR, SYMBOL_CHECK_SOURCE_RE, changedCppPathsFromDiff, runSymbolCheck, snapshotBaselineObjects } from "@server/core/validation/symbols/symbol-check.js";
+import { SYMBOL_BASELINE_DIR, SYMBOL_CHECK_SOURCE_RE, changedCppPathsFromDiff, runSymbolCheck, snapshotBaselineObjectsEffect } from "@server/core/validation/symbols/symbol-check.js";
 import type { WorkerRunnerValidation } from "./runner-validation.js";
-import { evaluateWorkerSteeringGate, type WorkerSteeringGateOptions } from "./steering-validation.js";
+import { evaluateWorkerSteeringGateEffect, type WorkerSteeringGateOptions } from "./steering-validation.js";
 import {
   CERTIFICATION_LANE_REASON_PREFIX,
   diffChangedPaths,
   laneTargetDrivenRegression,
-  resolveCertificationLane,
+  resolveCertificationLaneEffect,
   type CertificationLaneOptions,
 } from "./certification-lane.js";
-import { evaluateWorkerEditScopeGate, evaluateWorkerEditScopeUnused, type WorkerEditScopeGateOptions } from "./edit-scope-validation.js";
+import { evaluateWorkerEditScopeGateEffect, evaluateWorkerEditScopeUnusedEffect, type WorkerEditScopeGateOptions } from "./edit-scope-validation.js";
 import { uploadThroughExec } from "@server/core/validation/steering/steering-check.js";
-import { configUnitsInSandbox, objdiffReportArgsInSandbox, objdiffUnitNamesInSandbox } from "./sandbox-source-queries.js";
-import { lintBannedIdiomsInSandbox } from "./banned-idioms-sandbox.js";
+import { configUnitsInSandboxEffect, objdiffReportArgsInSandboxEffect, objdiffUnitNamesInSandboxEffect } from "./sandbox-source-queries.js";
+import { lintBannedIdiomsInSandboxEffect } from "./banned-idioms-sandbox.js";
 import {
   decodeSandboxRaw,
-  firstDiffInSandbox,
+  firstDiffInSandboxEffect,
   sandboxAttemptArtifactDir,
-  summarizeUnitReportInSandbox,
-  unitReportPlacement,
+  summarizeUnitReportInSandboxEffect,
+  unitReportPlacementEffect,
   type SandboxFirstDiffData,
+  type UnitReportPlacementError,
 } from "./unit-report-summary.js";
 import type { StackFramePolicy } from "@server/core/game-registry/resolver.js";
 import {
   STACK_HUNK_CHECK_MAX_HUNKS,
-  checkStackHunks,
-  compareStackObjects,
+  checkStackHunksEffect,
+  compareStackObjectsEffect,
   countDiffHunks,
   stackOnlyPerturbationReason,
   stackPerturbation,
@@ -80,7 +81,16 @@ import {
   type StackRemaining,
   type WorkerStackPolicyResult,
 } from "@server/core/validation/stack/stack-check.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
+
+/** A worker-change validation step could not read what it needs from the workspace. */
+export class WorkerChangeValidationError extends Data.TaggedError("WorkerChangeValidationError")<{ readonly message: string }> {}
+
+const writeText = (path: string, data: string) => fromPromise(() => writeFile(path, data));
+const makeDir = (path: string) => fromPromise(() => mkdir(path, { recursive: true }));
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const SCORE_EPSILON = 0.000001;
 
@@ -90,48 +100,51 @@ const SCORE_EPSILON = 0.000001;
 // baseline read 100 while the board reads <100, which strands the target in an
 // unwinnable accept loop (nothing can improve over a baseline of 100).
 const objdiffReportConfigCache = new Map<string, string[]>();
-// TODO(port:A-FN): readWorkspaceText: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function readWorkspaceText(
+const readWorkspaceText = (
   _repoRoot: string,
   path: string,
   workspaceExec: WorkspaceExec,
-): Promise<string> {
-  const result = await workspaceExec.exec(["cat", path]);
+) => Effect.gen(function* () {
+  const result = yield* fromPromise(() => workspaceExec.exec(["cat", path]));
   if (result.exitCode !== 0) {
-    throw new Error(result.stderr.trim() || `unable to read sandbox workspace file ${path}`);
+    return yield* new WorkerChangeValidationError({ message: result.stderr.trim() || `unable to read sandbox workspace file ${path}` });
   }
   return result.stdout;
-}
+});
 
-// TODO(port:A-FN): objdiffReportConfigArgs: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The objdiff `--config` arguments from build.ninja `objdiff_report_args` (sandbox by default; host only under the explicit opt-in). */
-export async function objdiffReportConfigArgs(
+export const objdiffReportConfigArgsEffect = (
   repoRoot: string,
   workspaceExec: WorkspaceExec,
-): Promise<string[]> {
-  const cacheKey = `${unitReportPlacement()}\0${repoRoot}`;
+) => Effect.gen(function* () {
+  const placement = yield* unitReportPlacementEffect();
+  const cacheKey = `${placement}\0${repoRoot}`;
   const cached = objdiffReportConfigCache.get(cacheKey);
   if (cached) return cached;
-  if (unitReportPlacement() === "sandbox") {
+  if (placement === "sandbox") {
     // Parsed in the sandbox; only the arguments return. A query that does not
     // answer is not cached, so the next call asks again.
-    const args = await objdiffReportArgsInSandbox(workspaceExec);
+    const args = yield* objdiffReportArgsInSandboxEffect(workspaceExec);
     if (args) objdiffReportConfigCache.set(cacheKey, args);
     return args ?? [];
   }
-  let args: string[] = [];
-  try {
-    const ninja = await readWorkspaceText(repoRoot, "build.ninja", workspaceExec);
-    const line = ninja.match(/^objdiff_report_args\s*=\s*(.+)$/m);
-    const tokens = line ? line[1].trim().split(/\s+/).filter(Boolean) : [];
+  const read = yield* attempt(readWorkspaceText(repoRoot, "build.ninja", workspaceExec));
+  const args: string[] = [];
+  if (read.ok) {
+    const line = read.value.match(/^objdiff_report_args\s*=\s*(.+)$/m);
+    const tokens = (line?.[1] ?? "").trim().split(/\s+/).filter(Boolean);
     for (let i = 0; i + 1 < tokens.length; i += 1) {
-      if (tokens[i] === "--config" || tokens[i] === "-c") args.push("--config", tokens[i + 1]);
+      const value = tokens[i + 1];
+      if ((tokens[i] === "--config" || tokens[i] === "-c") && value !== undefined) args.push("--config", value);
     }
-  } catch {
-    args = [];
   }
   objdiffReportConfigCache.set(cacheKey, args);
   return args;
+});
+
+/** The objdiff `--config` arguments from build.ninja `objdiff_report_args` (sandbox by default; host only under the explicit opt-in). */
+export function objdiffReportConfigArgs(repoRoot: string, workspaceExec: WorkspaceExec): Promise<string[]> {
+  return runPromise(objdiffReportConfigArgsEffect(repoRoot, workspaceExec));
 }
 
 export const WorkerUnitScore = Schema.Struct({
@@ -155,7 +168,7 @@ export const WorkerUnitScoreSnapshot = Schema.Struct({
 })
 export type WorkerUnitScoreSnapshot = typeof WorkerUnitScoreSnapshot.Type
 
-// TODO(port:S-STRUCT) WorkerValidationCommandResult stays a TypeScript type: it uses the imported type CommandResult.
+// WorkerValidationCommandResult stays a TypeScript type: it uses the imported type CommandResult.
 export interface WorkerValidationCommandResult extends CommandResult {
   command: string[];
   stdoutPath: string;
@@ -180,7 +193,7 @@ export const WorkerFirstDiff = Schema.Struct({
 })
 export type WorkerFirstDiff = typeof WorkerFirstDiff.Type
 
-// TODO(port:S-STRUCT) WorkerChangeBaseline stays a TypeScript type: it uses WorkerValidationCommandResult, which stays a TypeScript type.
+// WorkerChangeBaseline stays a TypeScript type: it uses WorkerValidationCommandResult, which stays a TypeScript type.
 export interface WorkerChangeBaseline {
   status: "available" | "build_failed" | "snapshot_unavailable";
   reasons: string[];
@@ -232,7 +245,7 @@ const FIRST_DIFF_ROW_LIMIT = 40;
 /** Injectable scan_diff runner so tests (and callers) can fake the QA scanner. */
 export type QaScanRunner = (options: RunQaScanDiffOptions) => Promise<QaScanInvocation>;
 
-// TODO(port:S-STRUCT) WorkerQaLint stays a TypeScript type: it uses the imported type QaScanFinding.
+// WorkerQaLint stays a TypeScript type: it uses the imported type QaScanFinding.
 export interface WorkerQaLint {
   status: "clean" | "warnings" | "violations" | "tool_unavailable" | "skipped";
   /** scan_diff.py exit code; null when the scanner was never invoked. */
@@ -254,7 +267,7 @@ export interface WorkerQaLint {
   advisoryGateFailed?: true;
 }
 
-// TODO(port:S-STRUCT) WorkerQaLintAdvisory stays a TypeScript type: it uses the imported type QaScanFinding.
+// WorkerQaLintAdvisory stays a TypeScript type: it uses the imported type QaScanFinding.
 /** `llm_review` advisories versus every other (deterministic) finding of one scan. */
 export interface WorkerQaLintAdvisory {
   /** detail.llm_review findings of severity warning or info: the only findings a model may adjudicate. */
@@ -265,14 +278,14 @@ export interface WorkerQaLintAdvisory {
   advisoryOnly: boolean;
 }
 
-// TODO(port:S-STRUCT) WorkerPreQa stays a TypeScript type: it uses `WorkerRunnerValidation["status"]`, which has no exact Schema.
+// WorkerPreQa stays a TypeScript type: it uses `WorkerRunnerValidation["status"]`, which has no exact Schema.
 /** Verdict from score validation and micro-gates before QA lint (retainPreQa). */
 export interface WorkerPreQa {
   status: WorkerRunnerValidation["status"];
   reasons: string[];
 }
 
-// TODO(port:S-STRUCT) WorkerAdvisoryResolution stays a TypeScript type: it uses the imported type QaScanFinding.
+// WorkerAdvisoryResolution stays a TypeScript type: it uses the imported type QaScanFinding.
 /** Enforce: advisories the adjudication accepted, and the findings that still count. */
 export interface WorkerAdvisoryResolution {
   acceptedFingerprints: string[];
@@ -303,7 +316,7 @@ export const WidenedScopedChecks = Schema.Struct({
 })
 export type WidenedScopedChecks = typeof WidenedScopedChecks.Type
 
-// TODO(port:S-STRUCT) WorkerChangeValidation stays a TypeScript type: it intersects `WorkerRunnerValidation`, which is not a struct of this file.
+// WorkerChangeValidation stays a TypeScript type: it intersects `WorkerRunnerValidation`, which is not a struct of this file.
 export type WorkerChangeValidation = WorkerRunnerValidation & {
   qaLint: WorkerQaLint | null;
   scopedChecks?: WidenedScopedChecks;
@@ -320,7 +333,7 @@ export type WorkerChangeValidation = WorkerRunnerValidation & {
   advisoryResolution?: WorkerAdvisoryResolution;
 };
 
-// TODO(port:S-STRUCT) ScopedUnitCheckRunnerOptions stays a TypeScript type: it uses the imported type GameBuildValidation.
+// ScopedUnitCheckRunnerOptions stays a TypeScript type: it uses the imported type GameBuildValidation.
 export interface ScopedUnitCheckRunnerOptions {
   repoRoot: string;
   outputDir: string;
@@ -398,11 +411,7 @@ function scoredSideRows(side: unknown): ObjdiffSideRows {
     const name = stringValue(section.name);
     const score = scoreFromRow(section);
     if (!name || !Number.isFinite(score)) continue;
-    sections.push({
-      name,
-      score,
-      size: finiteOptionalNumber(section.size),
-    });
+    sections.push(scoreRow(name, score, finiteOptionalNumber(section.size)));
   }
 
   for (const symbolValue of arrayValue(record.symbols)) {
@@ -410,14 +419,15 @@ function scoredSideRows(side: unknown): ObjdiffSideRows {
     const name = stringValue(symbol.name);
     const score = scoreFromRow(symbol);
     if (!name || !Number.isFinite(score) || !Array.isArray(symbol.instructions)) continue;
-    functions.push({
-      name,
-      score,
-      size: finiteOptionalNumber(symbol.size),
-    });
+    functions.push(scoreRow(name, score, finiteOptionalNumber(symbol.size)));
   }
 
   return { functions, sections };
+}
+
+/** One score row; `size` only when it is known. */
+function scoreRow(name: string, score: number, size: number | undefined): WorkerUnitScore {
+  return size === undefined ? { name, score } : { name, score, size };
 }
 
 function finiteOptionalNumber(value: unknown): number | undefined {
@@ -458,7 +468,7 @@ function unitMetrics(rows: ObjdiffSideRows): WorkerUnitScore[] {
   const textSection = rows.sections.find((section) => section.name === ".text");
   const fuzzy = textSection?.score ?? weightedPercent(rows.functions);
   if (fuzzy !== null && fuzzy !== undefined && Number.isFinite(fuzzy)) {
-    metrics.push({ name: "fuzzy_match_percent", score: fuzzy, size: textSection?.size });
+    metrics.push(scoreRow("fuzzy_match_percent", fuzzy, textSection?.size));
   }
 
   const functionBytes = rows.functions.reduce((sum, row) => sum + (row.size ?? 0), 0);
@@ -602,13 +612,8 @@ function firstDiffFromObjdiffReport(report: Record<string, unknown>, symbol: str
   };
 }
 
-// TODO(port:A-FN): writeFirstDiffArtifact: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function writeFirstDiffArtifact(outputDir: string, firstDiff: WorkerFirstDiff): Promise<void> {
-  await writeFile(
-    resolve(outputDir, "pre_worker_first_diff.json"),
-    JSON.stringify(firstDiff, null, 2),
-  );
-}
+const writeFirstDiffArtifact = (outputDir: string, firstDiff: WorkerFirstDiff) =>
+  writeText(resolve(outputDir, "pre_worker_first_diff.json"), JSON.stringify(firstDiff, null, 2));
 
 /**
  * `firstDiffFromObjdiffReport` from the sandbox reduction: the raw values
@@ -638,29 +643,28 @@ function firstDiffFromSandboxData(data: SandboxFirstDiffData, symbol: string): W
   };
 }
 
-// TODO(port:A-FN): captureWorkerFirstDiff: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function captureWorkerFirstDiff(params: {
+const captureWorkerFirstDiff = (params: {
   repoRoot: string;
   outputDir: string;
   unit: string;
   symbol: string;
   configArgs: string[];
   workspaceExec: WorkspaceExec;
-}): Promise<WorkerFirstDiff> {
-  if (unitReportPlacement() === "sandbox") {
+}) => Effect.gen(function* () {
+  if ((yield* unitReportPlacementEffect()) === "sandbox") {
     // The full symbol report stays in the sandbox; only the bounded reduction comes back.
     const command = ["build/tools/objdiff-cli", "diff", "-p", ".", "-u", params.unit, ...params.configArgs, params.symbol, "--format", "json-pretty"];
     const reportPath = `${sandboxAttemptArtifactDir(params.outputDir)}/pre_worker_first_diff.json`;
-    const job = await firstDiffInSandbox(params.workspaceExec, { command, reportPath, symbol: params.symbol });
+    const job = yield* firstDiffInSandboxEffect(params.workspaceExec, { command, reportPath, symbol: params.symbol });
     const stdoutPath = resolve(params.outputDir, "pre_worker_first_diff.stdout.txt");
     const stderrPath = resolve(params.outputDir, "pre_worker_first_diff.stderr.txt");
     if ("failed" in job) {
-      await writeFile(stdoutPath, "");
-      await writeFile(stderrPath, job.error);
+      yield* writeText(stdoutPath, "");
+      yield* writeText(stderrPath, job.error);
       return unavailableFirstDiff(`pre-worker first diff exited ${job.exitCode}: ${job.error}`);
     }
-    await writeFile(stdoutPath, job.stdout);
-    await writeFile(stderrPath, job.stderr);
+    yield* writeText(stdoutPath, job.stdout);
+    yield* writeText(stderrPath, job.stderr);
     if (job.exitCode !== 0) {
       const stderr = job.stderr.trim();
       return unavailableFirstDiff(`pre-worker first diff exited ${job.exitCode}${stderr ? `: ${stderr}` : ""}`);
@@ -669,7 +673,7 @@ async function captureWorkerFirstDiff(params: {
     if (!job.isObject || !job.firstDiff) return unavailableFirstDiff("pre-worker first diff was not a JSON object");
     return firstDiffFromSandboxData(job.firstDiff, params.symbol);
   }
-  const result = await runValidationCommand(
+  const result = yield* runValidationCommand(
     params.repoRoot,
     [
       "build/tools/objdiff-cli",
@@ -695,64 +699,55 @@ async function captureWorkerFirstDiff(params: {
       `pre-worker first diff exited ${result.exitCode}${stderr ? `: ${stderr}` : ""}`,
     );
   }
-  try {
-    const report = JSON.parse(result.stdout) as unknown;
-    return isRecord(report)
-      ? firstDiffFromObjdiffReport(report, params.symbol)
-      : unavailableFirstDiff("pre-worker first diff was not a JSON object");
-  } catch (error) {
-    return unavailableFirstDiff(
-      `could not parse pre-worker first diff: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-}
+  const parsed = yield* attempt(fromSync(() => JSON.parse(result.stdout) as unknown));
+  if (!parsed.ok) return unavailableFirstDiff(`could not parse pre-worker first diff: ${errorMessage(parsed.failure)}`);
+  return isRecord(parsed.value)
+    ? firstDiffFromObjdiffReport(parsed.value, params.symbol)
+    : unavailableFirstDiff("pre-worker first diff was not a JSON object");
+});
 
-// TODO(port:A-FN): runValidationCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function runValidationCommand(
+const runValidationCommand = (
   _repoRoot: string,
   command: string[],
   stdoutPath: string,
   stderrPath: string,
   workspaceExec: WorkspaceExec,
-): Promise<WorkerValidationCommandResult> {
-  let result: CommandResult;
-  try {
-    result = await workspaceExec.exec(command);
-  } catch (error) {
-    const message = error instanceof Error ? error.stack ?? error.message : String(error);
-    result = { exitCode: 127, stdout: "", stderr: message };
-  }
-  await writeFile(stdoutPath, result.stdout);
-  await writeFile(stderrPath, result.stderr);
-  return { ...result, command, stdoutPath, stderrPath };
-}
+) => Effect.gen(function* () {
+  const ran = yield* attempt(fromPromise(() => workspaceExec.exec(command)));
+  const result: CommandResult = ran.ok
+    ? ran.value
+    : { exitCode: 127, stdout: "", stderr: ran.failure instanceof Error ? ran.failure.stack ?? ran.failure.message : String(ran.failure) };
+  yield* writeText(stdoutPath, result.stdout);
+  yield* writeText(stderrPath, result.stderr);
+  const commandResult: WorkerValidationCommandResult = { ...result, command, stdoutPath, stderrPath };
+  return commandResult;
+});
 
-// TODO(port:A-FN): runObjdiffReportCommand: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function runObjdiffReportCommand(params: {
+const runObjdiffReportCommand = (params: {
   repoRoot: string;
   command: string[];
   reportPath: string;
   stdoutPath: string;
   stderrPath: string;
   workspaceExec: WorkspaceExec;
-}): Promise<WorkerValidationCommandResult> {
+}) => Effect.gen(function* () {
   const command = [
     ...params.command,
     "-o",
     "/dev/stdout",
   ];
-  const result = await runValidationCommand(
+  const result = yield* runValidationCommand(
     params.repoRoot,
     command,
     params.stdoutPath,
     params.stderrPath,
     params.workspaceExec,
   );
-  if (result.exitCode === 0) await writeFile(params.reportPath, result.stdout);
+  if (result.exitCode === 0) yield* writeText(params.reportPath, result.stdout);
   return result;
-}
+});
 
-// TODO(port:S-STRUCT) UnitReportRun stays a TypeScript type: it uses WorkerValidationCommandResult, which stays a TypeScript type.
+// UnitReportRun stays a TypeScript type: it uses WorkerValidationCommandResult, which stays a TypeScript type.
 interface UnitReportRun {
   unitDiff: WorkerValidationCommandResult;
   /** Host artifact: the full report (`host` placement) or `<name>.summary.json` naming the sandbox report. */
@@ -767,7 +762,6 @@ interface UnitReportRun {
   parseError: string | null;
 }
 
-// TODO(port:A-FN): runUnitReport: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * One objdiff unit report for the worker path. Sandbox placement (default):
  * the full report stays in the sandbox and only the rows summary comes back
@@ -775,7 +769,7 @@ interface UnitReportRun {
  * `ORCH_UNIT_REPORT_PLACEMENT=host` is the explicit opt-in to transferring and
  * parsing the full report on the host.
  */
-async function runUnitReport(params: {
+const runUnitReport = (params: {
   repoRoot: string;
   workspaceExec: WorkspaceExec;
   outputDir: string;
@@ -784,7 +778,7 @@ async function runUnitReport(params: {
   configArgs?: string[];
   /** Host artifact stem under outputDir, e.g. `attempt-0.unit_diff`. */
   hostReportName: string;
-}): Promise<UnitReportRun> {
+}) => Effect.gen(function* () {
   const command = [
     "build/tools/objdiff-cli",
     "diff",
@@ -792,32 +786,37 @@ async function runUnitReport(params: {
     ".",
     "-u",
     params.unit,
-    ...(params.configArgs ?? await objdiffReportConfigArgs(params.repoRoot, params.workspaceExec)),
+    ...(params.configArgs ?? (yield* objdiffReportConfigArgsEffect(params.repoRoot, params.workspaceExec))),
     "--format",
     "json-pretty",
   ];
   const stdoutPath = resolve(params.outputDir, `${params.hostReportName}.stdout.txt`);
   const stderrPath = resolve(params.outputDir, `${params.hostReportName}.stderr.txt`);
-  if (unitReportPlacement() === "host") {
+  if ((yield* unitReportPlacementEffect()) === "host") {
     const reportPath = resolve(params.outputDir, `${params.hostReportName}.json`);
-    const unitDiff = await runObjdiffReportCommand({ repoRoot: params.repoRoot, command, reportPath, stdoutPath, stderrPath, workspaceExec: params.workspaceExec });
-    if (unitDiff.exitCode !== 0 || !existsSync(reportPath)) return { unitDiff, reportPath, ok: false, report: null, parseError: null };
-    try {
-      const report = JSON.parse(await readFile(reportPath, "utf8")) as unknown;
-      return { unitDiff, reportPath, ok: true, report: isRecord(report) ? report : null, parseError: null };
-    } catch (error) {
-      return { unitDiff, reportPath, ok: true, report: null, parseError: error instanceof Error ? error.message : String(error) };
+    const unitDiff = yield* runObjdiffReportCommand({ repoRoot: params.repoRoot, command, reportPath, stdoutPath, stderrPath, workspaceExec: params.workspaceExec });
+    if (unitDiff.exitCode !== 0 || !existsSync(reportPath)) {
+      const failed: UnitReportRun = { unitDiff, reportPath, ok: false, report: null, parseError: null };
+      return failed;
     }
+    const read = yield* attempt(Effect.gen(function* () {
+      const text = yield* fromPromise(() => readFile(reportPath, "utf8"));
+      return yield* fromSync(() => JSON.parse(text) as unknown);
+    }));
+    const hostRun: UnitReportRun = read.ok
+      ? { unitDiff, reportPath, ok: true, report: isRecord(read.value) ? read.value : null, parseError: null }
+      : { unitDiff, reportPath, ok: true, report: null, parseError: errorMessage(read.failure) };
+    return hostRun;
   }
   const relativeReport = `${sandboxAttemptArtifactDir(params.outputDir)}/${params.hostReportName}.json`;
   const sandboxReportPath = `${params.repoRoot.replace(/\/+$/, "")}/${relativeReport}`;
   const reportPath = resolve(params.outputDir, `${params.hostReportName}.summary.json`);
-  const summarized = await summarizeUnitReportInSandbox(params.workspaceExec, { command, reportPath: relativeReport });
+  const summarized = yield* summarizeUnitReportInSandboxEffect(params.workspaceExec, { command, reportPath: relativeReport });
   const sandboxCommand = [...command, "-o", relativeReport];
   if ("failed" in summarized) {
-    await writeFile(stdoutPath, "");
-    await writeFile(stderrPath, summarized.error);
-    return {
+    yield* writeText(stdoutPath, "");
+    yield* writeText(stderrPath, summarized.error);
+    const failed: UnitReportRun = {
       unitDiff: { exitCode: summarized.exitCode, stdout: "", stderr: summarized.error, command: sandboxCommand, stdoutPath, stderrPath },
       reportPath,
       sandboxReportPath,
@@ -825,82 +824,92 @@ async function runUnitReport(params: {
       report: null,
       parseError: null,
     };
+    return failed;
   }
-  await writeFile(stdoutPath, summarized.stdout);
-  await writeFile(stderrPath, summarized.stderr);
+  yield* writeText(stdoutPath, summarized.stdout);
+  yield* writeText(stderrPath, summarized.stderr);
   const unitDiff = { exitCode: summarized.exitCode, stdout: summarized.stdout, stderr: summarized.stderr, command: sandboxCommand, stdoutPath, stderrPath };
-  if (summarized.exitCode !== 0) return { unitDiff, reportPath, sandboxReportPath, ok: false, report: null, parseError: null };
-  await writeFile(reportPath, JSON.stringify({ sandbox_report_path: sandboxReportPath, report: summarized.report }, null, 2));
-  return { unitDiff, reportPath, sandboxReportPath, ok: true, report: summarized.report, parseError: summarized.reportError };
-}
+  if (summarized.exitCode !== 0) {
+    const failed: UnitReportRun = { unitDiff, reportPath, sandboxReportPath, ok: false, report: null, parseError: null };
+    return failed;
+  }
+  yield* writeText(reportPath, JSON.stringify({ sandbox_report_path: sandboxReportPath, report: summarized.report }, null, 2));
+  const run: UnitReportRun = { unitDiff, reportPath, sandboxReportPath, ok: true, report: summarized.report, parseError: summarized.reportError };
+  return run;
+});
 
 function isSafeRepoRelativePath(path: string): boolean {
   return Boolean(path) && !isAbsolute(path) && !path.split(/[\\/]/).includes("..");
 }
 
-// TODO(port:A-FN): snapshotSandboxQaBaseline: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The sandbox copy of the pre-attempt sources the L1 QA diff runs against in
  * the worker sandbox. Skipped for the explicit `build` placement. A failed copy
  * is not fatal here: the scan rebuilds what git can reproduce, else reports
  * the lint unavailable.
  */
-async function snapshotSandboxQaBaseline(
+const snapshotSandboxQaBaseline = (
   outputDir: string,
   paths: string[],
   workspaceExec: WorkspaceExec,
-): Promise<Pick<WorkerChangeBaseline, "sandboxQaSnapshotDir" | "sandboxQaSnapshotPaths" | "sandboxQaSnapshotRevs">> {
+) => Effect.gen(function* () {
+  const none: Pick<WorkerChangeBaseline, "sandboxQaSnapshotDir" | "sandboxQaSnapshotPaths" | "sandboxQaSnapshotRevs"> = {};
+  if (paths.length === 0) return none;
   // The banned-idiom context reads this twin too, so only skip when both opt into the host.
-  if (paths.length === 0 || (qaLintPlacement() === "build" && unitReportPlacement() === "host")) return {};
+  if ((yield* qaLintPlacementEffect()) === "build" && (yield* unitReportPlacementEffect()) === "host") return none;
   const dir = `${sandboxQaWorkDir(outputDir)}/pre_worker_source`;
-  const { copied, revs } = await snapshotSandboxQaSources(workspaceExec, { dir, paths });
+  const { copied, revs } = yield* snapshotSandboxQaSourcesEffect(workspaceExec, { dir, paths });
   return copied.length > 0 || Object.keys(revs).length > 0
     ? { sandboxQaSnapshotDir: dir, sandboxQaSnapshotPaths: copied, sandboxQaSnapshotRevs: revs }
-    : {};
-}
+    : none;
+});
 
-// TODO(port:A-FN): snapshotPreWorkerSources: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function snapshotPreWorkerSources(params: {
+const snapshotPreWorkerSources = (params: {
   repoRoot: string;
   outputDir: string;
   paths: string[];
   workspaceExec: WorkspaceExec;
-}): Promise<{ dir: string; copied: string[] }> {
+}) => Effect.gen(function* () {
   const dir = resolve(params.outputDir, "pre_worker_source");
   const copied: string[] = [];
   for (const relPath of new Set(params.paths)) {
     if (!isSafeRepoRelativePath(relPath)) continue;
     const destination = resolve(dir, relPath);
-    try {
-      const contents = await readWorkspaceText(params.repoRoot, relPath, params.workspaceExec);
-      await mkdir(dirname(destination), { recursive: true });
-      await writeFile(destination, contents);
-      copied.push(relPath);
-    } catch {
-      // A failed copy only degrades the QA lint scan to "skipped" later;
-      // baseline capture must never fail on it.
-    }
+    // A failed copy only degrades the QA lint scan to "skipped" later;
+    // baseline capture must never fail on it.
+    const copy = yield* attempt(Effect.gen(function* () {
+      const contents = yield* readWorkspaceText(params.repoRoot, relPath, params.workspaceExec);
+      yield* makeDir(dirname(destination));
+      yield* writeText(destination, contents);
+    }));
+    if (copy.ok) copied.push(relPath);
   }
   return { dir, copied };
-}
+});
 
-// TODO(port:A-FN): captureWorkerChangeBaseline: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-export async function captureWorkerChangeBaseline(params: {
+/** The parameters of the pre-worker baseline capture. */
+export interface CaptureWorkerChangeBaselineParams {
   repoRoot: string;
   outputDir: string;
   target: Record<string, unknown>;
-  dryRun?: boolean;
+  dryRun?: boolean | undefined;
   /** Additional repo-relative paths to snapshot for the L1 QA lint diff. */
-  extraPaths?: string[];
-  captureUndefinedSymbols?: boolean;
-  validation?: GameBuildValidation | null;
+  extraPaths?: string[] | undefined;
+  captureUndefinedSymbols?: boolean | undefined;
+  validation?: GameBuildValidation | null | undefined;
   workspaceExec: WorkspaceExec;
   /** The game's stack-frame policy; `stop_at_frame` also captures the stack reference object and classification. */
-  stackFramePolicy?: StackFramePolicy | null;
+  stackFramePolicy?: StackFramePolicy | null | undefined;
   /** Injectable stack_check.py runner; defaults to the toolpack copy in the sandbox. */
-  stackCheckRunner?: StackCheckRunner;
-}): Promise<WorkerChangeBaseline> {
-  await mkdir(params.outputDir, { recursive: true });
+  stackCheckRunner?: StackCheckRunner | undefined;
+}
+
+export function captureWorkerChangeBaseline(params: CaptureWorkerChangeBaselineParams): Promise<WorkerChangeBaseline> {
+  return runPromise(captureWorkerChangeBaselineEffect(params));
+}
+
+export const captureWorkerChangeBaselineEffect = (params: CaptureWorkerChangeBaselineParams) => Effect.gen(function* () {
+  yield* makeDir(params.outputDir);
   const unit = stringValue(params.target.unit);
   const symbol = stringValue(params.target.symbol);
   const sourcePath = stringValue(params.target.source_path);
@@ -909,17 +918,18 @@ export async function captureWorkerChangeBaseline(params: {
 
   if (params.dryRun) {
     const firstDiff = unavailableFirstDiff("dry-run agents do not execute pre-worker first diff");
-    await writeFirstDiffArtifact(params.outputDir, firstDiff);
-    return {
+    yield* writeFirstDiffArtifact(params.outputDir, firstDiff);
+    const dryRun: WorkerChangeBaseline = {
       status: "snapshot_unavailable",
       reasons: ["dry-run agents do not execute pre-worker same-unit baseline validation"],
       snapshot: null,
       firstDiff,
       objectTarget,
     };
+    return dryRun;
   }
 
-  const sourceSnapshot = await snapshotPreWorkerSources({
+  const sourceSnapshot = yield* snapshotPreWorkerSources({
     repoRoot: params.repoRoot,
     outputDir: params.outputDir,
     paths: [sourcePath, ...(params.extraPaths ?? [])],
@@ -927,7 +937,7 @@ export async function captureWorkerChangeBaseline(params: {
   });
   const sourceSnapshotDir = sourceSnapshot.dir;
   const sourceSnapshotPaths = sourceSnapshot.copied;
-  const sandboxQaSnapshot = await snapshotSandboxQaBaseline(params.outputDir, sourceSnapshotPaths, params.workspaceExec);
+  const sandboxQaSnapshot = yield* snapshotSandboxQaBaseline(params.outputDir, sourceSnapshotPaths, params.workspaceExec);
 
   if (!unit) reasons.push("target unit is missing");
   if (!symbol) reasons.push("target symbol is missing");
@@ -935,11 +945,12 @@ export async function captureWorkerChangeBaseline(params: {
   if (!objectTarget) reasons.push("could not derive object target from target source_path");
   if (reasons.length > 0 || !objectTarget) {
     const firstDiff = unavailableFirstDiff(reasons.join("; "));
-    await writeFirstDiffArtifact(params.outputDir, firstDiff);
-    return { status: "snapshot_unavailable", reasons, snapshot: null, firstDiff, objectTarget, sourceSnapshotDir, sourceSnapshotPaths, ...sandboxQaSnapshot };
+    yield* writeFirstDiffArtifact(params.outputDir, firstDiff);
+    const incomplete: WorkerChangeBaseline = { status: "snapshot_unavailable", reasons, snapshot: null, firstDiff, objectTarget, sourceSnapshotDir, sourceSnapshotPaths, ...sandboxQaSnapshot };
+    return incomplete;
   }
 
-  const objectBuild = await runValidationCommand(
+  const objectBuild = yield* runValidationCommand(
     params.repoRoot,
     ["ninja", objectTarget],
     resolve(params.outputDir, "pre_worker_object_build.stdout.txt"),
@@ -948,8 +959,8 @@ export async function captureWorkerChangeBaseline(params: {
   );
   if (objectBuild.exitCode !== 0) {
     const firstDiff = unavailableFirstDiff(`pre-worker object build exited ${objectBuild.exitCode}`);
-    await writeFirstDiffArtifact(params.outputDir, firstDiff);
-    return {
+    yield* writeFirstDiffArtifact(params.outputDir, firstDiff);
+    const buildFailed: WorkerChangeBaseline = {
       status: "build_failed",
       reasons: [`pre-worker object build exited ${objectBuild.exitCode}`],
       snapshot: null,
@@ -960,55 +971,52 @@ export async function captureWorkerChangeBaseline(params: {
       sourceSnapshotPaths,
       ...sandboxQaSnapshot,
     };
+    return buildFailed;
   }
 
   // The pre-attempt object is the symbol gate's baseline: copy it aside now,
   // before the attempt's build overwrites it. Fail-open like the other captures.
   let symbolBaselineDir: string | null = null;
   if (params.validation?.symbolCheck && SYMBOL_CHECK_SOURCE_RE.test(sourcePath)) {
-    const snapshot = await snapshotBaselineObjects({ exec: (command, options) => params.workspaceExec.exec(command, options), files: [sourcePath], dir: SYMBOL_BASELINE_DIR });
-    await writeFile(resolve(params.outputDir, "pre_worker_symbol_baseline.txt"), `${snapshot.stdout}\n${snapshot.stderr}`);
+    const snapshot = yield* snapshotBaselineObjectsEffect({ exec: (command, options) => params.workspaceExec.exec(command, options), files: [sourcePath], dir: SYMBOL_BASELINE_DIR });
+    yield* writeText(resolve(params.outputDir, "pre_worker_symbol_baseline.txt"), `${snapshot.stdout}\n${snapshot.stderr}`);
     if (snapshot.exitCode === 0) symbolBaselineDir = SYMBOL_BASELINE_DIR;
   }
 
   const stackBaseline = stopsAtFrame(params.stackFramePolicy)
-    ? await captureStackBaseline({
+    ? yield* captureStackBaseline({
         workspaceExec: params.workspaceExec,
         runner: params.stackCheckRunner ?? workspaceStackCheckRunner(params.workspaceExec),
         objectTarget,
         unit,
         symbol,
-        validation: params.validation,
+        validation: params.validation ?? null,
       })
     : {};
 
-  const reportConfigArgs = await objdiffReportConfigArgs(params.repoRoot, params.workspaceExec);
-  let firstDiff: WorkerFirstDiff;
-  try {
-    firstDiff = await captureWorkerFirstDiff({
-      repoRoot: params.repoRoot,
-      outputDir: params.outputDir,
-      unit,
-      symbol,
-      configArgs: reportConfigArgs,
-      workspaceExec: params.workspaceExec,
-    });
-  } catch (error) {
-    firstDiff = unavailableFirstDiff(
-      `could not capture pre-worker first diff: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  await writeFirstDiffArtifact(params.outputDir, firstDiff);
+  const reportConfigArgs = yield* objdiffReportConfigArgsEffect(params.repoRoot, params.workspaceExec);
+  const captured = yield* attempt(captureWorkerFirstDiff({
+    repoRoot: params.repoRoot,
+    outputDir: params.outputDir,
+    unit,
+    symbol,
+    configArgs: reportConfigArgs,
+    workspaceExec: params.workspaceExec,
+  }));
+  const firstDiff: WorkerFirstDiff = captured.ok
+    ? captured.value
+    : unavailableFirstDiff(`could not capture pre-worker first diff: ${errorMessage(captured.failure)}`);
+  yield* writeFirstDiffArtifact(params.outputDir, firstDiff);
 
   let undefinedSymbols: string[] | null = null;
   let undefinedSymbolsError: string | null = null;
   if (params.captureUndefinedSymbols) {
-    const listed = await listUndefinedSymbols({ objectPath: objectTarget, workspaceExec: params.workspaceExec });
+    const listed = yield* listUndefinedSymbolsEffect({ objectPath: objectTarget, workspaceExec: params.workspaceExec });
     undefinedSymbols = listed.symbols;
     undefinedSymbolsError = listed.error;
   }
 
-  const unitReport = await runUnitReport({
+  const unitReport = yield* runUnitReport({
     repoRoot: params.repoRoot,
     workspaceExec: params.workspaceExec,
     outputDir: params.outputDir,
@@ -1019,7 +1027,7 @@ export async function captureWorkerChangeBaseline(params: {
   const { unitDiff } = unitReport;
   const diffPath = unitReport.reportPath;
   if (!unitReport.ok) {
-    return {
+    const unavailable: WorkerChangeBaseline = {
       status: "snapshot_unavailable",
       reasons: [`pre-worker unit diff exited ${unitDiff.exitCode}`],
       snapshot: null,
@@ -1036,12 +1044,13 @@ export async function captureWorkerChangeBaseline(params: {
       symbolBaselineDir,
       ...stackBaseline,
     };
+    return unavailable;
   }
 
   if (unitReport.parseError) reasons.push(`could not parse pre-worker unit diff: ${unitReport.parseError}`);
   const snapshot = unitReport.report ? snapshotFromObjdiffReport({ report: unitReport.report, unit, symbol, sourcePath, objectTarget }) : null;
   if (!snapshot) {
-    return {
+    const unusable: WorkerChangeBaseline = {
       status: "snapshot_unavailable",
       reasons: reasons.length > 0 ? reasons : ["pre-worker unit diff did not contain usable same-unit scores"],
       snapshot: null,
@@ -1058,11 +1067,12 @@ export async function captureWorkerChangeBaseline(params: {
       symbolBaselineDir,
       ...stackBaseline,
     };
+    return unusable;
   }
 
   const snapshotPath = resolve(params.outputDir, "pre_worker_unit_snapshot.json");
-  await writeFile(snapshotPath, JSON.stringify(snapshot, null, 2));
-  return {
+  yield* writeText(snapshotPath, JSON.stringify(snapshot, null, 2));
+  const available: WorkerChangeBaseline = {
     status: "available",
     reasons: [],
     snapshot,
@@ -1080,9 +1090,9 @@ export async function captureWorkerChangeBaseline(params: {
     symbolBaselineDir,
     ...stackBaseline,
   };
-}
+  return available;
+});
 
-// TODO(port:A-FN): extendWorkerChangeBaselineSourceSnapshot: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Post-attempt hook: add newly discovered out-of-write-set paths to the
  * baseline's pre-worker source snapshot so the per-attempt L1 QA lint diff
@@ -1093,49 +1103,54 @@ export async function captureWorkerChangeBaseline(params: {
  * object is threaded through every attempt of the worker loop) and returns
  * the paths actually added.
  */
-export async function extendWorkerChangeBaselineSourceSnapshot(params: {
-  repoRoot: string;
-  baseline: WorkerChangeBaseline;
-  extraPaths: string[];
-  workspaceExec: WorkspaceExec;
-}): Promise<string[]> {
+export const extendWorkerChangeBaselineSourceSnapshotEffect = (params: ExtendBaselineSnapshotParams) => Effect.gen(function* () {
   const dir = params.baseline.sourceSnapshotDir;
-  if (!dir) return [];
-  const existing = new Set(params.baseline.sourceSnapshotPaths ?? []);
   const added: string[] = [];
+  if (!dir) return added;
+  const existing = new Set(params.baseline.sourceSnapshotPaths ?? []);
   for (const relPath of new Set(params.extraPaths)) {
     if (!isSafeRepoRelativePath(relPath) || existing.has(relPath)) continue;
-    let show: CommandResult;
-    try {
-      show = await params.workspaceExec.exec(["git", "show", `HEAD:${relPath}`]);
-    } catch {
-      continue;
-    }
+    const shown = yield* attempt(fromPromise(() => params.workspaceExec.exec(["git", "show", `HEAD:${relPath}`])));
+    if (!shown.ok) continue;
+    const show: CommandResult = shown.value;
     // A path absent at HEAD (worker-created file) has no pre-worker content;
     // skipping only degrades QA visibility for that path, never fails capture.
     if (show.exitCode !== 0) continue;
     const destination = resolve(dir, relPath);
-    try {
-      await mkdir(dirname(destination), { recursive: true });
-      await writeFile(destination, show.stdout);
-      added.push(relPath);
-    } catch {
-      // Same fail-open contract as snapshotPreWorkerSources.
-      continue;
-    }
+    // Same fail-open contract as snapshotPreWorkerSources.
+    const copy = yield* attempt(Effect.gen(function* () {
+      yield* makeDir(dirname(destination));
+      yield* writeText(destination, show.stdout);
+    }));
+    if (!copy.ok) continue;
+    added.push(relPath);
     // Keep the sandbox twin in step (same HEAD content, raw bytes); a miss
     // leaves the path unreproducible and the sandbox lint unavailable.
     const sandboxDir = params.baseline.sandboxQaSnapshotDir;
-    const restored = sandboxDir ? await restoreSandboxQaSnapshotFromGit(params.workspaceExec, { dir: sandboxDir, entries: [{ path: relPath, rev: "HEAD" }] }) : {};
-    if (restored[relPath]) {
+    const restored: Record<string, string> = sandboxDir ? yield* restoreSandboxQaSnapshotFromGitEffect(params.workspaceExec, { dir: sandboxDir, entries: [{ path: relPath, rev: "HEAD" }] }) : {};
+    const restoredRev = restored[relPath];
+    if (restoredRev) {
       params.baseline.sandboxQaSnapshotPaths = [...(params.baseline.sandboxQaSnapshotPaths ?? []), relPath];
-      params.baseline.sandboxQaSnapshotRevs = { ...params.baseline.sandboxQaSnapshotRevs, [relPath]: restored[relPath] };
+      params.baseline.sandboxQaSnapshotRevs = { ...params.baseline.sandboxQaSnapshotRevs, [relPath]: restoredRev };
     }
   }
   if (added.length > 0) {
     params.baseline.sourceSnapshotPaths = [...(params.baseline.sourceSnapshotPaths ?? []), ...added];
   }
   return added;
+});
+
+/** The baseline to extend and the paths to add to its pre-worker source snapshot. */
+export interface ExtendBaselineSnapshotParams {
+  repoRoot: string;
+  baseline: WorkerChangeBaseline;
+  extraPaths: string[];
+  workspaceExec: WorkspaceExec;
+}
+
+/** Post-attempt hook (see extendWorkerChangeBaselineSourceSnapshotEffect); returns the paths actually added. */
+export function extendWorkerChangeBaselineSourceSnapshot(params: ExtendBaselineSnapshotParams): Promise<string[]> {
+  return runPromise(extendWorkerChangeBaselineSourceSnapshotEffect(params));
 }
 
 function scoreMap(rows: WorkerUnitScore[]): Map<string, number> {
@@ -1152,7 +1167,7 @@ function compareRows(params: {
   regressions: NonNullable<WorkerRunnerValidation["regressions"]>;
   improvements: NonNullable<WorkerRunnerValidation["improvements"]>;
   reasons: string[];
-  ignoreRegression?: (item: string, beforeScore: number, afterScore: number) => boolean;
+  ignoreRegression?: ((item: string, beforeScore: number, afterScore: number) => boolean) | undefined;
 }): void {
   const before = scoreMap(params.beforeRows);
   const after = scoreMap(params.afterRows);
@@ -1174,9 +1189,9 @@ export function compareWorkerUnitSnapshots(params: {
   before: WorkerUnitScoreSnapshot;
   after: WorkerUnitScoreSnapshot;
   claimedExact: boolean;
-  summaryPath?: string;
-  reportPath?: string;
-  baselinePath?: string;
+  summaryPath?: string | undefined;
+  reportPath?: string | undefined;
+  baselinePath?: string | undefined;
   /**
    * Enforce, target with open verification (certification-lane.ts): an
    * attempt that does not raise the target score stays `passed` with a
@@ -1303,53 +1318,49 @@ function stackReferencePath(objectTarget: string): string {
   return `${STACK_REFERENCE_DIR}/${objectTarget.replaceAll("\\", "/").replace(/^\.\//, "").replaceAll("/", "__")}`;
 }
 
-// TODO(port:A-FN): copyWorkspaceObject: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function copyWorkspaceObject(workspaceExec: WorkspaceExec, from: string, to: string): Promise<string | null> {
-  try {
-    const mkdirResult = await workspaceExec.exec(["mkdir", "-p", dirname(to)], { timeoutMs: 30_000 });
+/** Copies an object inside the workspace; the error text, or null on success. */
+const copyWorkspaceObject = (workspaceExec: WorkspaceExec, from: string, to: string): Effect.Effect<string | null> =>
+  attempt(Effect.gen(function* () {
+    const mkdirResult = yield* fromPromise(() => workspaceExec.exec(["mkdir", "-p", dirname(to)], { timeoutMs: 30_000 }));
     if (mkdirResult.exitCode !== 0) return mkdirResult.stderr.trim() || `mkdir exited ${mkdirResult.exitCode}`;
-    const copy = await workspaceExec.exec(["cp", from, to], { timeoutMs: 30_000 });
+    const copy = yield* fromPromise(() => workspaceExec.exec(["cp", from, to], { timeoutMs: 30_000 }));
     return copy.exitCode === 0 ? null : copy.stderr.trim() || `cp exited ${copy.exitCode}`;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-}
+  })).pipe(Effect.map((copied) => (copied.ok ? copied.value : errorMessage(copied.failure))));
 
 function warnStackCheck(message: string): void {
   console.warn(`[stack-policy] ${message}; keeping the normal score rules`);
 }
 
-// TODO(port:A-FN): captureStackBaseline: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * stop_at_frame, pre-worker: keep a copy of the object as the perturbation
  * reference and classify what the target still has to match. Fails open.
  */
-async function captureStackBaseline(params: {
+const captureStackBaseline = (params: {
   workspaceExec: WorkspaceExec;
   runner: StackCheckRunner;
   objectTarget: string;
   unit: string;
   symbol: string;
   validation?: GameBuildValidation | null;
-}): Promise<Pick<WorkerChangeBaseline, "stackReferenceObject" | "stackRemaining" | "stackWarnings">> {
+}) => Effect.gen(function* () {
   const warnings: string[] = [];
   const reference = stackReferencePath(params.objectTarget);
-  const copyError = await copyWorkspaceObject(params.workspaceExec, params.objectTarget, reference);
+  const copyError = yield* copyWorkspaceObject(params.workspaceExec, params.objectTarget, reference);
   if (copyError) warnings.push(`could not keep the pre-worker object as the stack reference: ${copyError}`);
   let stackRemaining: StackRemaining | null = null;
   const targetObject = targetObjectPathForUnit(params.unit, params.validation);
   if (!targetObject) {
     warnings.push(`no target object path for unit ${params.unit}`);
   } else if (!params.symbol.startsWith(".")) {
-    const compared = await compareStackObjects(params.runner, params.objectTarget, targetObject);
+    const compared = yield* compareStackObjectsEffect(params.runner, params.objectTarget, targetObject);
     if (compared.ok) stackRemaining = stackRemainingForSymbol(compared.value, params.symbol);
     else warnings.push(compared.error);
   }
   for (const warning of warnings) warnStackCheck(warning);
-  return { stackReferenceObject: copyError ? null : reference, stackRemaining, stackWarnings: warnings };
-}
+  const baseline: Pick<WorkerChangeBaseline, "stackReferenceObject" | "stackRemaining" | "stackWarnings"> = { stackReferenceObject: copyError ? null : reference, stackRemaining, stackWarnings: warnings };
+  return baseline;
+});
 
-// TODO(port:A-FN): evaluateWorkerStackPolicy: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * stop_at_frame, per attempt: classify the target against the target object
  * (stack-only = done), and the attempt against the reference object (every
@@ -1357,16 +1368,7 @@ async function captureStackBaseline(params: {
  * STACK_HUNK_CHECK_MAX_HUNKS hunks, a leave-one-out pass names any hunk whose
  * only effect is the stack frame. Every checker failure fails open.
  */
-export async function evaluateWorkerStackPolicy(params: {
-  runner: StackCheckRunner;
-  baseline: WorkerChangeBaseline;
-  objectTarget: string;
-  unit: string;
-  symbol: string;
-  validation?: GameBuildValidation | null;
-  postAttemptDiffText?: string;
-  baseRevision?: string | null;
-}): Promise<WorkerStackPolicyResult> {
+export const evaluateWorkerStackPolicyEffect = (params: WorkerStackPolicyParams) => Effect.gen(function* () {
   const warnings: string[] = [];
   let unavailable = false;
   let remaining: StackRemaining | null = null;
@@ -1374,7 +1376,7 @@ export async function evaluateWorkerStackPolicy(params: {
   if (!targetObject) {
     warnings.push(`no target object path for unit ${params.unit}`);
   } else if (!params.symbol.startsWith(".")) {
-    const compared = await compareStackObjects(params.runner, params.objectTarget, targetObject);
+    const compared = yield* compareStackObjectsEffect(params.runner, params.objectTarget, targetObject);
     if (compared.ok) remaining = stackRemainingForSymbol(compared.value, params.symbol);
     else {
       unavailable = true;
@@ -1384,7 +1386,7 @@ export async function evaluateWorkerStackPolicy(params: {
 
   let perturbation: WorkerStackPolicyResult["perturbation"] = null;
   if (params.baseline.stackReferenceObject) {
-    const compared = await compareStackObjects(params.runner, params.baseline.stackReferenceObject, params.objectTarget);
+    const compared = yield* compareStackObjectsEffect(params.runner, params.baseline.stackReferenceObject, params.objectTarget);
     if (compared.ok) perturbation = stackPerturbation(compared.value);
     else {
       unavailable = true;
@@ -1406,7 +1408,7 @@ export async function evaluateWorkerStackPolicy(params: {
     } else if (count > STACK_HUNK_CHECK_MAX_HUNKS) {
       hunks = { status: "skipped", count, reason: `more than ${STACK_HUNK_CHECK_MAX_HUNKS} hunks`, stackOnly: [] };
     } else {
-      const checked = await checkStackHunks(params.runner, { baseRevision: params.baseRevision, paths });
+      const checked = yield* checkStackHunksEffect(params.runner, { baseRevision: params.baseRevision, paths });
       if (checked.ok) {
         hunks = { status: "evaluated", count, stackOnly: checked.value.filter((hunk) => hunk.class === "stack_only") };
       } else {
@@ -1424,7 +1426,7 @@ export async function evaluateWorkerStackPolicy(params: {
       ? stackOnlyPerturbationReason({ hunks: hunks!.stackOnly })
       : null;
   for (const warning of warnings) warnStackCheck(warning);
-  return {
+  const result: WorkerStackPolicyResult = {
     policy: "stop_at_frame",
     status: unavailable ? "unavailable" : "evaluated",
     warnings,
@@ -1435,6 +1437,24 @@ export async function evaluateWorkerStackPolicy(params: {
     rejected: rejectedByFunctions || rejectedByHunks,
     reason,
   };
+  return result;
+});
+
+/** The parameters of the per-attempt stack policy check. */
+export interface WorkerStackPolicyParams {
+  runner: StackCheckRunner;
+  baseline: WorkerChangeBaseline;
+  objectTarget: string;
+  unit: string;
+  symbol: string;
+  validation?: GameBuildValidation | null | undefined;
+  postAttemptDiffText?: string | undefined;
+  baseRevision?: string | null | undefined;
+}
+
+/** stop_at_frame, per attempt (see evaluateWorkerStackPolicyEffect). Every checker failure fails open. */
+export function evaluateWorkerStackPolicy(params: WorkerStackPolicyParams): Promise<WorkerStackPolicyResult> {
+  return runPromise(evaluateWorkerStackPolicyEffect(params));
 }
 
 /** A rejected stack-only perturbation fails the attempt; anything else only records the classification. */
@@ -1448,21 +1468,25 @@ export function applyStackPolicyToValidation<T extends WorkerRunnerValidation>(v
   };
 }
 
-// TODO(port:A-FN): promoteWorkerStackReference: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** stop_at_frame: an accepted attempt's object becomes the reference for the next perturbation check. */
-export async function promoteWorkerStackReference(params: {
+export const promoteWorkerStackReferenceEffect = (params: {
   workspaceExec: WorkspaceExec;
   baseline: WorkerChangeBaseline;
-}): Promise<void> {
+}): Effect.Effect<void> => Effect.gen(function* () {
   const reference = params.baseline.stackReferenceObject;
   const objectTarget = params.baseline.objectTarget;
   if (!reference || !objectTarget) return;
-  const error = await copyWorkspaceObject(params.workspaceExec, objectTarget, reference);
+  const error = yield* copyWorkspaceObject(params.workspaceExec, objectTarget, reference);
   if (error) {
     // A stale reference would compare later attempts against an older object; drop it instead.
     params.baseline.stackReferenceObject = null;
     warnStackCheck(`could not promote the accepted object to the stack reference: ${error}`);
   }
+});
+
+/** stop_at_frame: an accepted attempt's object becomes the reference for the next perturbation check. */
+export function promoteWorkerStackReference(params: { workspaceExec: WorkspaceExec; baseline: WorkerChangeBaseline }): Promise<void> {
+  return runPromise(promoteWorkerStackReferenceEffect(params));
 }
 
 /**
@@ -1715,14 +1739,16 @@ export function parseSplitUnitRanges(text: string): SplitUnitRange[] {
   for (const line of text.split(/\r?\n/)) {
     const unit = line.match(/^(\S.*?):\s*$/);
     if (unit) {
-      sourcePath = unit[1] === "Sections" ? null : sourcePathForSplitUnit(unit[1]);
+      const [, name = ""] = unit;
+      sourcePath = name === "Sections" ? null : sourcePathForSplitUnit(name);
       continue;
     }
     if (!sourcePath) continue;
     const section = line.match(/^\s+\.\w+\s+.*?start:0x([0-9a-f]+)\s+end:0x([0-9a-f]+)/i);
     if (!section) continue;
-    const start = Number.parseInt(section[1], 16);
-    const end = Number.parseInt(section[2], 16);
+    const [, startHex = "", endHex = ""] = section;
+    const start = Number.parseInt(startHex, 16);
+    const end = Number.parseInt(endHex, 16);
     if (Number.isFinite(start) && Number.isFinite(end) && end >= start) ranges.push({ sourcePath, start, end });
   }
   return ranges;
@@ -1733,40 +1759,39 @@ export function configHunkAddresses(diff: string): number[] {
   const addresses = new Set<number>();
   for (const line of diff.split(/\r?\n/)) {
     if ((!line.startsWith("+") && !line.startsWith("-")) || line.startsWith("+++") || line.startsWith("---")) continue;
-    for (const match of line.matchAll(/0x([0-9a-f]{8})\b/gi)) addresses.add(Number.parseInt(match[1], 16));
+    for (const [, hex = ""] of line.matchAll(/0x([0-9a-f]{8})\b/gi)) addresses.add(Number.parseInt(hex, 16));
   }
   return [...addresses].filter(Number.isFinite).sort((left, right) => left - right);
 }
 
-// TODO(port:A-FN): resolveConfigUnitsFromHunks: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-/** Units whose split ranges a config-metadata edit touches (sandbox by default; host only under the explicit opt-in). */
-export async function resolveConfigUnitsFromHunks(options: {
+/** Where a config-metadata edit is and how to read the workspace. */
+export interface ResolveConfigUnitsOptions {
   repoRoot: string;
   baseRev: string;
   metadataPath: string;
-  validation?: GameBuildValidation | null;
+  validation?: GameBuildValidation | null | undefined;
   workspaceExec: WorkspaceExec;
-}): Promise<string[]> {
+}
+
+/** Units whose split ranges a config-metadata edit touches (sandbox by default; host only under the explicit opt-in). */
+export const resolveConfigUnitsFromHunksEffect = (options: ResolveConfigUnitsOptions) => Effect.gen(function* () {
   const splitsPath = gameBuildLayout(options.validation).splitsTxtPath;
-  if (unitReportPlacement() === "sandbox") {
+  if ((yield* unitReportPlacementEffect()) === "sandbox") {
     // Diff, hunk addresses and both splits.txt versions are read in the sandbox; only the unit list returns.
-    const units = await configUnitsInSandbox(options.workspaceExec, { baseRev: options.baseRev, metadataPath: options.metadataPath, splitsPath });
-    if (!units) throw new Error(`sandbox splits query for ${options.metadataPath} did not answer`);
+    const units = yield* configUnitsInSandboxEffect(options.workspaceExec, { baseRev: options.baseRev, metadataPath: options.metadataPath, splitsPath });
+    if (!units) return yield* new WorkerChangeValidationError({ message: `sandbox splits query for ${options.metadataPath} did not answer` });
     return units;
   }
-  const runWorkspaceCommand = (command: string[]) => options.workspaceExec.exec(command);
-  const diff = await runWorkspaceCommand(["git", "diff", "--unified=0", options.baseRev, "--", options.metadataPath]);
-  if (diff.exitCode !== 0) return [];
+  const runWorkspaceCommand = (command: string[]) => fromPromise(() => options.workspaceExec.exec(command));
+  const diff = yield* runWorkspaceCommand(["git", "diff", "--unified=0", options.baseRev, "--", options.metadataPath]);
+  const none: string[] = [];
+  if (diff.exitCode !== 0) return none;
   const addresses = configHunkAddresses(diff.stdout);
-  if (addresses.length === 0) return [];
+  if (addresses.length === 0) return none;
 
-  let currentSplits = "";
-  try {
-    currentSplits = await readWorkspaceText(options.repoRoot, splitsPath, options.workspaceExec);
-  } catch {
-    currentSplits = "";
-  }
-  const baselineSplits = await runWorkspaceCommand(["git", "show", `${options.baseRev}:${splitsPath}`]);
+  const current = yield* attempt(readWorkspaceText(options.repoRoot, splitsPath, options.workspaceExec));
+  const currentSplits = current.ok ? current.value : "";
+  const baselineSplits = yield* runWorkspaceCommand(["git", "show", `${options.baseRev}:${splitsPath}`]);
   const ranges = [
     ...parseSplitUnitRanges(currentSplits),
     ...(baselineSplits.exitCode === 0 ? parseSplitUnitRanges(baselineSplits.stdout) : []),
@@ -1780,21 +1805,26 @@ export async function resolveConfigUnitsFromHunks(options: {
     }
   }
   return [...units].sort();
+});
+
+/** Units whose split ranges a config-metadata edit touches (sandbox by default; host only under the explicit opt-in). */
+export function resolveConfigUnitsFromHunks(options: ResolveConfigUnitsOptions): Promise<string[]> {
+  return runPromise(resolveConfigUnitsFromHunksEffect(options));
 }
 
-// TODO(port:A-FN): objdiffUnitNameForSource: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** The objdiff unit built from `sourcePath` (sandbox by default; host only under the explicit opt-in). */
-export async function objdiffUnitNameForSource(
+export const objdiffUnitNameForSourceEffect = (
   repoRoot: string,
   sourcePath: string,
   workspaceExec: WorkspaceExec,
-): Promise<string | null> {
-  if (unitReportPlacement() === "sandbox") {
+) => Effect.gen(function* () {
+  if ((yield* unitReportPlacementEffect()) === "sandbox") {
     // Resolved against the sandbox objdiff.json; only the mapping returns.
-    return (await objdiffUnitNamesInSandbox(workspaceExec, [sourcePath]))?.[sourcePath] ?? null;
+    return (yield* objdiffUnitNamesInSandboxEffect(workspaceExec, [sourcePath]))?.[sourcePath] ?? null;
   }
-  try {
-    const config = JSON.parse(await readWorkspaceText(repoRoot, "objdiff.json", workspaceExec)) as unknown;
+  const found = yield* attempt(Effect.gen(function* () {
+    const text = yield* readWorkspaceText(repoRoot, "objdiff.json", workspaceExec);
+    const config = yield* fromSync(() => JSON.parse(text) as unknown);
     const units = isRecord(config) && Array.isArray(config.units) ? config.units : [];
     const normalized = normalizeRepoPath(sourcePath);
     for (const value of units) {
@@ -1803,21 +1833,24 @@ export async function objdiffUnitNameForSource(
       const candidate = normalizeRepoPath(stringValue(metadata.source_path));
       if (candidate === normalized) return stringValue(value.name, candidate.replace(/^src\//, "")) || null;
     }
-  } catch {
     return null;
-  }
-  return null;
+  }));
+  return found.ok ? found.value : null;
+});
+
+/** The objdiff unit built from `sourcePath` (sandbox by default; host only under the explicit opt-in). */
+export function objdiffUnitNameForSource(repoRoot: string, sourcePath: string, workspaceExec: WorkspaceExec): Promise<string | null> {
+  return runPromise(objdiffUnitNameForSourceEffect(repoRoot, sourcePath, workspaceExec));
 }
 
 function scopedArtifactSlug(sourcePath: string): string {
   return normalizeRepoPath(sourcePath).replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "");
 }
 
-// TODO(port:A-FN): checkScopedUnit: it uses `runUnitReport` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-async function checkScopedUnit(options: ScopedUnitCheckRunnerOptions): Promise<ScopedUnitCheck> {
+const checkScopedUnitEffect = (options: ScopedUnitCheckRunnerOptions): Effect.Effect<ScopedUnitCheck, Rejected | UnitReportPlacementError> => Effect.gen(function* () {
   const slug = scopedArtifactSlug(options.sourcePath);
   const prefix = `attempt-${options.attemptIndex}.scoped-${slug}`;
-  const scopedUnit = await objdiffUnitNameForSource(options.repoRoot, options.sourcePath, options.workspaceExec);
+  const scopedUnit = yield* objdiffUnitNameForSourceEffect(options.repoRoot, options.sourcePath, options.workspaceExec);
   const objectTarget = objectTargetFromSourcePath(options.sourcePath, options.validation, scopedUnit);
   if (!objectTarget) {
     return {
@@ -1829,7 +1862,7 @@ async function checkScopedUnit(options: ScopedUnitCheckRunnerOptions): Promise<S
     };
   }
 
-  const objectBuild = await runValidationCommand(
+  const objectBuild = yield* runValidationCommand(
     options.repoRoot,
     ["ninja", objectTarget],
     resolve(options.outputDir, `${prefix}.build.stdout.txt`),
@@ -1846,7 +1879,7 @@ async function checkScopedUnit(options: ScopedUnitCheckRunnerOptions): Promise<S
     };
   }
 
-  const unit = scopedUnit ?? await objdiffUnitNameForSource(options.repoRoot, options.sourcePath, options.workspaceExec);
+  const unit = scopedUnit ?? (yield* objdiffUnitNameForSourceEffect(options.repoRoot, options.sourcePath, options.workspaceExec));
   if (!unit) {
     return {
       sourcePath: options.sourcePath,
@@ -1856,7 +1889,7 @@ async function checkScopedUnit(options: ScopedUnitCheckRunnerOptions): Promise<S
       reasons: [`objdiff unit is unavailable for scoped source ${options.sourcePath}`],
     };
   }
-  const unitReport = await runUnitReport({
+  const unitReport = yield* runUnitReport({
     repoRoot: options.repoRoot,
     workspaceExec: options.workspaceExec,
     outputDir: options.outputDir,
@@ -1907,7 +1940,7 @@ async function checkScopedUnit(options: ScopedUnitCheckRunnerOptions): Promise<S
     reasons: nonExact.map((row) => `${options.mode} mismatch in ${options.sourcePath}: ${row.name} scored ${row.score}`),
     reportPath,
   };
-}
+});
 
 /**
  * Candidate owning sources of a header, in probe order: `include/X.h` →
@@ -1924,19 +1957,18 @@ export function headerOwnerCandidates(headerPath: string): string[] {
   return match[1]!.toLowerCase() === "hpp" ? [`${base}.cpp`] : [`${base}.c`, `${base}.cpp`];
 }
 
-// TODO(port:A-FN): inferredHeaderOwner: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function inferredHeaderOwner(
+const inferredHeaderOwner = (
   _repoRoot: string,
   headerPath: string,
   workspaceExec: WorkspaceExec,
-): Promise<string | null> {
+) => Effect.gen(function* () {
   const candidates = headerOwnerCandidates(headerPath);
   for (const candidate of candidates) {
-    const result = await workspaceExec.exec(["test", "-f", candidate]);
+    const result = yield* fromPromise(() => workspaceExec.exec(["test", "-f", candidate]));
     if (result.exitCode === 0) return candidate;
   }
   return null;
-}
+});
 
 /** Both sides of every file a `git diff` text touches. */
 export function diffTouchedPaths(diffText: string): string[] {
@@ -1950,13 +1982,8 @@ export function diffTouchedPaths(diffText: string): string[] {
   return [...paths];
 }
 
-// TODO(port:A-FN): validateWidenedChange: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-/**
- * Run §8 scope-following checks after the existing target-TU validation.
- * This function never runs a full build. A passing result is explicitly only
- * tentative; the epoch-boundary confirmation pass owns global confirmation.
- */
-export async function validateWidenedChange(params: {
+/** The inputs of the §8 scope-following checks. */
+export interface ValidateWidenedChangeParams {
   validation: WorkerChangeValidation;
   repoRoot: string;
   outputDir: string;
@@ -1975,8 +2002,23 @@ export async function validateWidenedChange(params: {
   gameValidation?: GameBuildValidation | null;
   runners?: WidenedValidationRunners;
   workspaceExec: WorkspaceExec;
-}): Promise<WorkerChangeValidation> {
-  await mkdir(params.outputDir, { recursive: true });
+}
+
+/**
+ * Run §8 scope-following checks after the existing target-TU validation
+ * (see validateWidenedChangeEffect).
+ */
+export function validateWidenedChange(params: ValidateWidenedChangeParams): Promise<WorkerChangeValidation> {
+  return runPromise(validateWidenedChangeEffect(params));
+}
+
+/**
+ * Run §8 scope-following checks after the existing target-TU validation.
+ * This function never runs a full build. A passing result is explicitly only
+ * tentative; the epoch-boundary confirmation pass owns global confirmation.
+ */
+export const validateWidenedChangeEffect = (params: ValidateWidenedChangeParams) => Effect.gen(function* () {
+  yield* makeDir(params.outputDir);
   const evidencePath = resolve(params.outputDir, `attempt-${params.attemptIndex}.widened_validation.json`);
   if (params.validation.status !== "passed") {
     const scopedChecks: WidenedScopedChecks = {
@@ -1987,7 +2029,7 @@ export async function validateWidenedChange(params: {
       consumerMaps: [],
       evidencePath,
     };
-    await writeFile(evidencePath, JSON.stringify(scopedChecks, null, 2));
+    yield* writeText(evidencePath, JSON.stringify(scopedChecks, null, 2));
     return applyScopedChecksToValidation(params.validation, scopedChecks);
   }
 
@@ -2006,7 +2048,9 @@ export async function validateWidenedChange(params: {
     unitScopes.set(normalized, { mode, triggerPaths: new Set([triggerPath]) });
   };
 
-  const resolveConsumers = params.runners?.resolveHeaderConsumers ?? resolveHeaderConsumers;
+  const injectedConsumers = params.runners?.resolveHeaderConsumers;
+  const resolveConsumers = (options: Parameters<typeof resolveHeaderConsumers>[0]): Effect.Effect<Awaited<ReturnType<typeof resolveHeaderConsumers>>, Rejected | ConsumerMapLimitError> =>
+    injectedConsumers ? fromPromise(() => injectedConsumers(options)) : resolveHeaderConsumersEffect(options);
   const changedPaths = params.changedPaths ? new Set(params.changedPaths.map(normalizeRepoPath)) : null;
   for (const entry of params.writeSetEntries) {
     if (entry.category === "target-source") continue;
@@ -2016,20 +2060,19 @@ export async function validateWidenedChange(params: {
       continue;
     }
     if (entry.category === "owning-header") {
-      let consumers: Awaited<ReturnType<typeof resolveHeaderConsumers>>;
-      try {
-        consumers = await resolveConsumers({
-          repoRoot: params.repoRoot,
-          runStateDir: params.runStateDir,
-          baseRev: params.baseRev,
-          headerPath: entry.path,
-          ...(params.maxConsumers === undefined ? {} : { maxConsumers: params.maxConsumers }),
-          runCommand: (_cwd: string, command: string[]) => params.workspaceExec.exec(command),
-        });
-      } catch (error) {
-        reasons.push(`header consumer resolution failed for ${entry.path}: ${error instanceof Error ? error.message : String(error)}`);
+      const resolved = yield* attempt(resolveConsumers({
+        repoRoot: params.repoRoot,
+        runStateDir: params.runStateDir,
+        baseRev: params.baseRev,
+        headerPath: entry.path,
+        ...(params.maxConsumers === undefined ? {} : { maxConsumers: params.maxConsumers }),
+        runCommand: (_cwd: string, command: string[]) => params.workspaceExec.exec(command),
+      }));
+      if (!resolved.ok) {
+        reasons.push(`header consumer resolution failed for ${entry.path}: ${errorMessage(resolved.failure)}`);
         continue;
       }
+      const consumers = resolved.value;
       consumerMaps.push({
         headerPath: entry.path,
         derivedFrom: consumers.derivedFrom,
@@ -2041,12 +2084,13 @@ export async function validateWidenedChange(params: {
       }
       const configuredOwner = params.headerOwnerByPath?.[entry.path];
       let owner = configuredOwner ?? null;
-      try {
-        owner ??= params.runners?.resolveHeaderOwner
-          ? await params.runners.resolveHeaderOwner(entry.path)
-          : await inferredHeaderOwner(params.repoRoot, entry.path, params.workspaceExec);
-      } catch (error) {
-        reasons.push(`header owner resolution failed for ${entry.path}: ${error instanceof Error ? error.message : String(error)}`);
+      if (owner === null) {
+        const resolveOwner = params.runners?.resolveHeaderOwner;
+        const ownerOf = yield* attempt(resolveOwner
+          ? fromPromise(() => resolveOwner(entry.path))
+          : inferredHeaderOwner(params.repoRoot, entry.path, params.workspaceExec));
+        if (ownerOf.ok) owner = ownerOf.value;
+        else reasons.push(`header owner resolution failed for ${entry.path}: ${errorMessage(ownerOf.failure)}`);
       }
       if (owner) addUnit(owner, "strict-object", entry.path);
       for (const consumer of consumers.consumers) addUnit(consumer, "strict-object", entry.path);
@@ -2054,20 +2098,18 @@ export async function validateWidenedChange(params: {
       continue;
     }
     if (entry.category === "config-metadata") {
-      let units: string[] = [];
-      try {
-        units = params.runners?.resolveConfigUnits
-          ? await params.runners.resolveConfigUnits({ repoRoot: params.repoRoot, baseRev: params.baseRev, metadataPath: entry.path })
-          : await resolveConfigUnitsFromHunks({
-              repoRoot: params.repoRoot,
-              baseRev: params.baseRev,
-              metadataPath: entry.path,
-              validation: params.gameValidation,
-              workspaceExec: params.workspaceExec,
-            });
-      } catch (error) {
-        reasons.push(`config metadata scope resolution failed for ${entry.path}: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      const resolveUnits = params.runners?.resolveConfigUnits;
+      const resolvedUnits = yield* attempt(resolveUnits
+        ? fromPromise(() => resolveUnits({ repoRoot: params.repoRoot, baseRev: params.baseRev, metadataPath: entry.path }))
+        : resolveConfigUnitsFromHunksEffect({
+            repoRoot: params.repoRoot,
+            baseRev: params.baseRev,
+            metadataPath: entry.path,
+            validation: params.gameValidation,
+            workspaceExec: params.workspaceExec,
+          }));
+      const units: string[] = resolvedUnits.ok ? resolvedUnits.value : [];
+      if (!resolvedUnits.ok) reasons.push(`config metadata scope resolution failed for ${entry.path}: ${errorMessage(resolvedUnits.failure)}`);
       if (units.length === 0) reasons.push(`no units were found for address ranges touched by ${entry.path}`);
       for (const unit of units) addUnit(unit, "section-measure", entry.path);
       continue;
@@ -2075,31 +2117,30 @@ export async function validateWidenedChange(params: {
     reasons.push(`write-set category other is not valid for scoped checking: ${entry.path}`);
   }
 
-  const checkUnit = params.runners?.checkUnit ?? checkScopedUnit;
+  const injectedCheck = params.runners?.checkUnit;
+  const checkUnit = (options: ScopedUnitCheckRunnerOptions) => (injectedCheck ? fromPromise(() => injectedCheck(options)) : checkScopedUnitEffect(options));
   const units: ScopedUnitCheck[] = [];
   for (const [sourcePath, scope] of [...unitScopes.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     const triggerPaths = [...scope.triggerPaths].sort();
-    let checked: ScopedUnitCheck;
-    try {
-      checked = await checkUnit({
-        repoRoot: params.repoRoot,
-        outputDir: params.outputDir,
-        attemptIndex: params.attemptIndex,
-        sourcePath,
-        mode: scope.mode,
-        triggerPaths,
-        validation: params.gameValidation,
-        workspaceExec: params.workspaceExec,
-      });
-    } catch (error) {
-      checked = {
-        sourcePath,
-        mode: scope.mode,
-        triggerPaths,
-        status: "failed",
-        reasons: [`scoped ${scope.mode} check crashed for ${sourcePath}: ${error instanceof Error ? error.message : String(error)}`],
-      };
-    }
+    const ran = yield* attempt(checkUnit({
+      repoRoot: params.repoRoot,
+      outputDir: params.outputDir,
+      attemptIndex: params.attemptIndex,
+      sourcePath,
+      mode: scope.mode,
+      triggerPaths,
+      validation: params.gameValidation ?? null,
+      workspaceExec: params.workspaceExec,
+    }));
+    const checked: ScopedUnitCheck = ran.ok
+      ? ran.value
+      : {
+          sourcePath,
+          mode: scope.mode,
+          triggerPaths,
+          status: "failed",
+          reasons: [`scoped ${scope.mode} check crashed for ${sourcePath}: ${errorMessage(ran.failure)}`],
+        };
     units.push(checked);
     if (checked.status === "failed") {
       reasons.push(...(checked.reasons.length > 0 ? checked.reasons : [`scoped ${checked.mode} check failed for ${checked.sourcePath}`]));
@@ -2114,17 +2155,31 @@ export async function validateWidenedChange(params: {
     consumerMaps,
     evidencePath,
   };
-  await writeFile(evidencePath, JSON.stringify(scopedChecks, null, 2));
+  yield* writeText(evidencePath, JSON.stringify(scopedChecks, null, 2));
   return applyScopedChecksToValidation(params.validation, scopedChecks);
+});
+
+/** The inputs of one attempt's L1 QA lint scan. */
+interface WorkerQaLintScanParams {
+  repoRoot: string;
+  hostRepoRoot: string;
+  outputDir: string;
+  attemptIndex: number;
+  baseline: WorkerChangeBaseline;
+  orchestratorRoot: string;
+  /** Game descriptor; the scan runner resolves the standards tree from it and fails closed without one. */
+  game?: RunGameMetadata | undefined;
+  stateDir?: string | undefined;
+  /** Injected runner (tests) runs exactly as given; absent, ORCH_QA_LINT_PLACEMENT routes the scan (worker sandbox or build path). */
+  qaScanRunner?: QaScanRunner | undefined;
+  workspaceExec: WorkspaceExec;
 }
 
-type WorkerQaLintScanParams = Parameters<typeof runWorkerQaLintScan>[0];
-
-// TODO(port:A-FN): runWorkerQaLintScanInSandbox: it returns `unavailable(`pre-attempt sandbox snapshot is ...`, which may be a Promise
 /** Null only for the explicit `build` placement (host diff below); every other outcome stays in the sandbox. */
-async function runWorkerQaLintScanInSandbox(params: WorkerQaLintScanParams, snapshotPaths: string[]): Promise<WorkerQaLint | null> {
-  const options = workerQaScanOptions(params, resolve(params.outputDir, `attempt-${params.attemptIndex}.qa_diff.patch`));
-  const route = await routeWorkerQaScan({ exec: params.workspaceExec, options, sandboxRepoRoot: params.repoRoot });
+const runWorkerQaLintScanInSandbox = (params: WorkerQaLintScanParams, snapshotPaths: string[]) => Effect.gen(function* () {
+  const sandboxScanPath = resolve(params.outputDir, `attempt-${params.attemptIndex}.qa_diff.patch`);
+  const options = workerQaScanOptions(params, sandboxScanPath);
+  const route = yield* routeWorkerQaScanEffect({ exec: params.workspaceExec, options, sandboxRepoRoot: params.repoRoot });
   if (route.route === "failed") return qaLintFromInvocation(route.invocation, null);
   if (route.route === "build") return null;
   const unavailable = (toolError: string): WorkerQaLint => ({ status: "tool_unavailable", exitCode: null, findings: [], scanPath: null, toolError, executionSurface: "worker_sandbox" });
@@ -2137,9 +2192,9 @@ async function runWorkerQaLintScanInSandbox(params: WorkerQaLintScanParams, snap
     // were proven equal to a commit's blob; anything else cannot be reproduced.
     const revs = params.baseline.sandboxQaSnapshotRevs ?? {};
     const unprovable = missing.filter((path) => !revs[path]);
-    const restored = unprovable.length > 0 ? {} : await restoreSandboxQaSnapshotFromGit(params.workspaceExec, {
+    const restored: Record<string, string> = unprovable.length > 0 ? {} : yield* restoreSandboxQaSnapshotFromGitEffect(params.workspaceExec, {
       dir: sandboxDir,
-      entries: missing.map((path) => ({ path, rev: revs[path]! })),
+      entries: missing.map((path) => ({ path, rev: revs[path] ?? "" })),
     });
     const lost = missing.filter((path) => !restored[path]);
     if (lost.length > 0) {
@@ -2149,17 +2204,23 @@ async function runWorkerQaLintScanInSandbox(params: WorkerQaLintScanParams, snap
     params.baseline.sandboxQaSnapshotPaths = [...sandboxPaths, ...missing];
   }
   const sandboxDiffPath = `${params.repoRoot.replace(/\/+$/, "")}/${workDir}/attempt-${params.attemptIndex}.qa_diff.patch`;
-  const diff = await generateSandboxQaDiff(params.workspaceExec, {
+  const diff = yield* generateSandboxQaDiffEffect(params.workspaceExec, {
     snapshotDir: sandboxDir,
     scratchDir: `${workDir}/attempt-${params.attemptIndex}.qa_scratch`,
     patchPath: sandboxDiffPath,
     paths: snapshotPaths,
   });
-  if (diff.status === "error") return { status: "tool_unavailable", exitCode: null, findings: [], scanPath: null, toolError: diff.toolError };
-  if (diff.sections === 0) return { status: "clean", exitCode: null, findings: [], scanPath: null, toolError: null };
-  const scanPath = options.diffFile!;
-  await writeFile(scanPath, diff.patchText);
-  const invocation = await runSandboxQaScanDiff(params.workspaceExec, {
+  if (diff.status === "error") {
+    const failed: WorkerQaLint = { status: "tool_unavailable", exitCode: null, findings: [], scanPath: null, toolError: diff.toolError };
+    return failed;
+  }
+  if (diff.sections === 0) {
+    const clean: WorkerQaLint = { status: "clean", exitCode: null, findings: [], scanPath: null, toolError: null };
+    return clean;
+  }
+  const scanPath = options.diffFile ?? sandboxScanPath;
+  yield* writeText(scanPath, diff.patchText);
+  const invocation = yield* runSandboxQaScanDiffEffect(params.workspaceExec, {
     plan: route.plan,
     options,
     sandboxRepoRoot: params.repoRoot,
@@ -2167,39 +2228,26 @@ async function runWorkerQaLintScanInSandbox(params: WorkerQaLintScanParams, snap
     diffInSandbox: true,
   });
   return qaLintFromInvocation(invocation, scanPath);
-}
+});
 
 function workerQaScanOptions(params: WorkerQaLintScanParams, scanPath: string): RunQaScanDiffOptions {
   return {
     repoRoot: params.hostRepoRoot,
     orchestratorRoot: params.orchestratorRoot,
-    game: params.game,
-    stateDir: params.stateDir,
+    ...(params.game === undefined ? {} : { game: params.game }),
+    ...(params.stateDir === undefined ? {} : { stateDir: params.stateDir }),
     diffFile: scanPath,
     surface: "worker",
   };
 }
 
-// TODO(port:A-FN): runWorkerQaLintScan: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function runWorkerQaLintScan(params: {
-  repoRoot: string;
-  hostRepoRoot: string;
-  outputDir: string;
-  attemptIndex: number;
-  baseline: WorkerChangeBaseline;
-  orchestratorRoot: string;
-  /** Game descriptor; the scan runner resolves the standards tree from it and fails closed without one. */
-  game?: RunGameMetadata;
-  stateDir?: string;
-  /** Injected runner (tests) runs exactly as given; absent, ORCH_QA_LINT_PLACEMENT routes the scan (worker sandbox or build path). */
-  qaScanRunner?: QaScanRunner;
-  workspaceExec: WorkspaceExec;
-}): Promise<WorkerQaLint> {
+const runWorkerQaLintScan = (params: WorkerQaLintScanParams) => Effect.gen(function* () {
   const unavailable = (toolError: string): WorkerQaLint => ({ status: "tool_unavailable", exitCode: null, findings: [], scanPath: null, toolError });
   const snapshotDir = params.baseline.sourceSnapshotDir;
   const snapshotPaths = params.baseline.sourceSnapshotPaths ?? [];
   if (!snapshotDir || snapshotPaths.length === 0) {
-    return { status: "skipped", exitCode: null, findings: [], scanPath: null, toolError: "pre-worker source snapshot is unavailable" };
+    const skipped: WorkerQaLint = { status: "skipped", exitCode: null, findings: [], scanPath: null, toolError: "pre-worker source snapshot is unavailable" };
+    return skipped;
   }
 
   // Worker-sandbox placement: diff and scan both run in the sandbox, against
@@ -2207,7 +2255,7 @@ async function runWorkerQaLintScan(params: {
   // of the patch (advisory adjudication reads it). Only the explicit `build`
   // placement (or an injected test runner) reaches the host diff below.
   if (!params.qaScanRunner) {
-    const sandboxScan = await runWorkerQaLintScanInSandbox(params, snapshotPaths);
+    const sandboxScan = yield* runWorkerQaLintScanInSandbox(params, snapshotPaths);
     if (sandboxScan) return sandboxScan;
   }
 
@@ -2221,57 +2269,50 @@ async function runWorkerQaLintScan(params: {
     // A file the worker deleted (or a copy that vanished) has no post-edit
     // content to scan; the score validation owns judging that situation.
     if (!existsSync(preWorkerCopy)) continue;
-    try {
-      await mkdir(dirname(currentPath), { recursive: true });
-      await writeFile(currentPath, await readWorkspaceText(params.repoRoot, relPath, params.workspaceExec));
-    } catch {
-      continue;
-    }
-    let diff: CommandResult;
-    try {
-      diff = await runCommand(
-        params.outputDir,
-        ["git", "diff", "--no-index", `--output=${rawDiffPath}`, preWorkerCopy, currentPath],
-      );
-    } catch (error) {
-      return unavailable(`git diff --no-index failed for ${relPath}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    const copied = yield* attempt(Effect.gen(function* () {
+      yield* makeDir(dirname(currentPath));
+      yield* writeText(currentPath, yield* readWorkspaceText(params.repoRoot, relPath, params.workspaceExec));
+    }));
+    if (!copied.ok) continue;
+    const diffed = yield* attempt(fromPromise(() => runCommand(
+      params.outputDir,
+      ["git", "diff", "--no-index", `--output=${rawDiffPath}`, preWorkerCopy, currentPath],
+    )));
+    if (!diffed.ok) return unavailable(`git diff --no-index failed for ${relPath}: ${errorMessage(diffed.failure)}`);
+    const diff: CommandResult = diffed.value;
     // git diff --no-index exits 0 (identical) or 1 (differences); anything else is a tool failure.
     if (diff.exitCode !== 0 && diff.exitCode !== 1) {
       return unavailable(`git diff --no-index exited ${diff.exitCode} for ${relPath}: ${diff.stderr.trim().slice(0, 400)}`);
     }
-    let rawDiff = "";
-    try {
-      rawDiff = await readFile(rawDiffPath, "utf8");
-    } catch {
-      rawDiff = "";
-    }
-    const section = rewriteNoIndexDiffPaths(rawDiff, relPath);
+    const raw = yield* attempt(fromPromise(() => readFile(rawDiffPath, "utf8")));
+    const section = rewriteNoIndexDiffPaths(raw.ok ? raw.value : "", relPath);
     if (section) sections.push(section);
   }
   if (sections.length === 0) {
-    return { status: "clean", exitCode: null, findings: [], scanPath: null, toolError: null };
+    const clean: WorkerQaLint = { status: "clean", exitCode: null, findings: [], scanPath: null, toolError: null };
+    return clean;
   }
 
   const scanPath = resolve(params.outputDir, `attempt-${params.attemptIndex}.qa_diff.patch`);
-  await writeFile(scanPath, `${sections.join("\n")}\n`);
+  yield* writeText(scanPath, `${sections.join("\n")}\n`);
   // Build path: lint policy files come from the host checkout, which may lag
   // the claim revision. Worker-sandbox path: they come from the sandbox
   // checkout (claim base plus the worker's edits).
   const scanOptions = workerQaScanOptions(params, scanPath);
-  const invocation = params.qaScanRunner
-    ? await params.qaScanRunner(scanOptions)
-    : await runWorkerQaScan({
+  const injectedRunner = params.qaScanRunner;
+  const invocation = injectedRunner
+    ? yield* fromPromise(() => injectedRunner(scanOptions))
+    : yield* runWorkerQaScanEffect({
       exec: params.workspaceExec,
       options: scanOptions,
       sandboxRepoRoot: params.repoRoot,
       sandboxDiffPath: `${params.repoRoot.replace(/\/+$/, "")}/${sandboxQaWorkDir(params.outputDir)}/attempt-${params.attemptIndex}.qa_diff.patch`,
     });
   return qaLintFromInvocation(invocation, scanPath);
-}
+});
 
-// TODO(port:A-FN): validateWorkerChange: it returns `skipped("dry-run agents do not execute runner...`, which may be a Promise
-export async function validateWorkerChange(params: {
+/** The inputs of one attempt's runner-owned validation. */
+export interface ValidateWorkerChangeParams {
   repoRoot: string;
   hostRepoRoot: string;
   outputDir: string;
@@ -2282,47 +2323,53 @@ export async function validateWorkerChange(params: {
   shouldRun: boolean;
   claimedExact: boolean;
   /** Orchestrator root containing the GameCube toolpack; defaults to the orchestrator repo root. */
-  orchestratorRoot?: string;
+  orchestratorRoot?: string | undefined;
   /** Game descriptor for the QA scan's standards tree; the default runner fails closed without it. */
-  game?: RunGameMetadata;
+  game?: RunGameMetadata | undefined;
   /** Game state dir for tool cache/worktree roots. */
-  stateDir?: string;
+  stateDir?: string | undefined;
   /** Injectable scan_diff runner; absent, ORCH_QA_LINT_PLACEMENT picks the worker sandbox or runQaScanDiff. */
-  qaScanRunner?: QaScanRunner;
+  qaScanRunner?: QaScanRunner | undefined;
   /** Per-gate enable flags from the game descriptor; defaults to all-on. */
-  microGateFlags?: WorkerMicroGateFlags;
+  microGateFlags?: WorkerMicroGateFlags | undefined;
   /** The attempt's write-set diff text for the banned-idiom and formatting micro-gates. */
-  postAttemptDiffText?: string;
+  postAttemptDiffText?: string | undefined;
   /** Injectable clang-format dry-run; defaults to running the tool in the attempt's sandbox via workspaceExec. */
-  formatCheckRunner?: WorkerFormatCheckRunner;
+  formatCheckRunner?: WorkerFormatCheckRunner | undefined;
   /** Injectable map-symbol check; defaults to running the checkout's CI driver in the attempt's sandbox via workspaceExec. */
-  symbolCheckRunner?: WorkerSymbolCheckRunner;
+  symbolCheckRunner?: WorkerSymbolCheckRunner | undefined;
   /** Claim base revision: the symbol gate builds baseline objects from it when the pre-attempt snapshot does not cover a changed unit. */
-  baseRevision?: string | null;
-  validation?: GameBuildValidation | null;
+  baseRevision?: string | null | undefined;
+  validation?: GameBuildValidation | null | undefined;
   workspaceExec: WorkspaceExec;
   /** Advisory adjudication shadow and enforce: also return `preQa` (and attach the QA advisory partition). No other effect. */
-  retainPreQa?: boolean;
+  retainPreQa?: boolean | undefined;
   /** Advisory adjudication enforce only: defer advisory-only QA failures of an otherwise passing attempt (`advisoryGate: "pending"`). */
-  deferAdvisories?: boolean;
+  deferAdvisories?: boolean | undefined;
   /** The game's stack-frame policy; `stop_at_frame` classifies the attempt and rejects stack-only perturbations. */
-  stackFramePolicy?: StackFramePolicy | null;
+  stackFramePolicy?: StackFramePolicy | null | undefined;
   /** Injectable stack_check.py runner; defaults to the toolpack copy in the sandbox. */
-  stackCheckRunner?: StackCheckRunner;
+  stackCheckRunner?: StackCheckRunner | undefined;
   /** The game's steering gate (`matching.steeringGate` not `off`); absent or `off` never runs it. */
-  steeringGate?: WorkerSteeringGateOptions | null;
+  steeringGate?: WorkerSteeringGateOptions | null | undefined;
   /**
    * The game's order-and-scope fence (`ordering.mode` shadow/enforce); absent
    * or `off` never runs it. Runs after the micro-gates, before steering.
    */
-  editScope?: WorkerEditScopeGateOptions | null;
+  editScope?: WorkerEditScopeGateOptions | null | undefined;
   /**
    * Enforce, target with open verification (`unverified_match`, or the latest
    * attempt `steering_located`): the certification lane. Absent never opens it.
    */
-  certificationLane?: CertificationLaneOptions | null;
-}): Promise<WorkerChangeValidation> {
-  await mkdir(params.outputDir, { recursive: true });
+  certificationLane?: CertificationLaneOptions | null | undefined;
+}
+
+export function validateWorkerChange(params: ValidateWorkerChangeParams): Promise<WorkerChangeValidation> {
+  return runPromise(validateWorkerChangeEffect(params));
+}
+
+export const validateWorkerChangeEffect = (params: ValidateWorkerChangeParams) => Effect.gen(function* () {
+  yield* makeDir(params.outputDir);
   const summaryPath = resolve(params.outputDir, `attempt-${params.attemptIndex}.runner_validation.summary.json`);
   const skipped = (reason: string): WorkerChangeValidation => {
     const validation: WorkerChangeValidation = { status: "skipped", reasons: [reason], summaryPath, qaLint: null };
@@ -2335,13 +2382,13 @@ export async function validateWorkerChange(params: {
   // The QA lint scan runs even when the score comparison below cannot (build
   // failure, missing snapshot): QA findings must be reported regardless of
   // whether the attempt's score evidence is usable.
-  const scannedQaLint = await runWorkerQaLintScan({
+  const scannedQaLint = yield* runWorkerQaLintScan({
     repoRoot: params.repoRoot,
     hostRepoRoot: params.hostRepoRoot,
     outputDir: params.outputDir,
     attemptIndex: params.attemptIndex,
     baseline: params.baseline,
-    orchestratorRoot: params.orchestratorRoot ?? packageRoot(),
+    orchestratorRoot: params.orchestratorRoot ?? (yield* fromSync(() => packageRoot())),
     game: params.game,
     stateDir: params.stateDir,
     qaScanRunner: params.qaScanRunner,
@@ -2351,7 +2398,7 @@ export async function validateWorkerChange(params: {
   const qaLint = params.retainPreQa || params.deferAdvisories ? withQaLintAdvisory(scannedQaLint) : scannedQaLint;
   const flags = params.microGateFlags ?? DEFAULT_WORKER_MICRO_GATE_FLAGS;
   const layout = gameBuildLayout(params.validation);
-  const scored = await validateWorkerScoreChange(params, summaryPath);
+  const scored = yield* validateWorkerScoreChange(params, summaryPath);
   const { afterSnapshot } = scored;
   let scoreValidation = scored.validation;
   const sectionParity = evaluateSectionParityGate({
@@ -2362,7 +2409,7 @@ export async function validateWorkerChange(params: {
   // The rebuilt object only exists when the attempt's object build succeeded.
   const objectBuilt = scoreValidation.status !== "build_failed" && afterSnapshot !== null;
   if (stopsAtFrame(params.stackFramePolicy) && objectBuilt && scoreValidation.objectTarget) {
-    const stackPolicy = await evaluateWorkerStackPolicy({
+    const stackPolicy = yield* evaluateWorkerStackPolicyEffect({
       runner: params.stackCheckRunner ?? workspaceStackCheckRunner(params.workspaceExec),
       baseline: params.baseline,
       objectTarget: scoreValidation.objectTarget,
@@ -2374,7 +2421,7 @@ export async function validateWorkerChange(params: {
     });
     scoreValidation = applyStackPolicyToValidation(scoreValidation, stackPolicy);
   }
-  const undefinedSymbolGate = await evaluateUndefinedSymbolGate({
+  const undefinedSymbolGate = yield* evaluateUndefinedSymbolGateEffect({
     enabled: flags.undefinedSymbols,
     objectTarget: objectBuilt
       ? (params.baseline.objectTarget ?? objectTargetFromSourcePath(stringValue(params.target.source_path), params.validation, stringValue(params.target.unit)))
@@ -2383,9 +2430,9 @@ export async function validateWorkerChange(params: {
     workspaceExec: params.workspaceExec,
     symbolsTxtPath: layout.symbolsTxtPath,
   });
-  const bannedIdiomsInSandbox = flags.bannedIdioms && unitReportPlacement() === "sandbox";
+  const bannedIdiomsInSandbox = flags.bannedIdioms && (yield* unitReportPlacementEffect()) === "sandbox";
   const bannedIdiomContext = flags.bannedIdioms && !bannedIdiomsInSandbox
-    ? await loadBannedIdiomContext(
+    ? yield* loadBannedIdiomContextEffect(
         params.postAttemptDiffText ?? "",
         params.baseline,
         params.workspaceExec,
@@ -2401,7 +2448,7 @@ export async function validateWorkerChange(params: {
       ? lintBannedIdioms(params.postAttemptDiffText ?? "", bannedIdiomContext)
       : !(params.postAttemptDiffText ?? "").trim()
         ? { gate: "banned_idioms", status: "skipped", reasons: ["empty write_set diff"] }
-        : await lintBannedIdiomsInSandbox(params.workspaceExec, {
+        : yield* lintBannedIdiomsInSandboxEffect(params.workspaceExec, {
           diff: params.postAttemptDiffText ?? "",
           targetFunction: stringValue(params.target.symbol),
           snapshotDir: params.baseline.sandboxQaSnapshotDir ?? null,
@@ -2410,7 +2457,7 @@ export async function validateWorkerChange(params: {
         }, `${sandboxAttemptArtifactDir(params.outputDir)}/attempt-${params.attemptIndex}.banned_idioms.json`);
   // Formatting runs in the same sandbox session as the object build above; its
   // image bakes the game's pinned clang-format, so no host tool is consulted.
-  const formatting = await evaluateFormattingGate({
+  const formatting = yield* evaluateFormattingGateEffect({
     enabled: flags.formatting,
     formatting: params.validation?.formatting ?? null,
     changedPaths: changedSourcePathsFromDiff(params.postAttemptDiffText ?? ""),
@@ -2420,14 +2467,16 @@ export async function validateWorkerChange(params: {
   // Map-symbol validation runs the checkout's own CI driver in the attempt's
   // sandbox against the image's linker map; the pre-attempt object captured
   // in the baseline is the base-revision object for the target unit.
-  const symbolValidation = await evaluateSymbolValidationGate({
+  const symbolCheck = params.validation?.symbolCheck ?? null;
+  const symbolValidation = yield* evaluateSymbolValidationGateEffect({
     enabled: flags.symbolValidation,
-    symbolCheck: params.validation?.symbolCheck ?? null,
+    symbolCheck,
     changedPaths: objectBuilt ? changedCppPathsFromDiff(params.postAttemptDiffText ?? "") : [],
+    // The gate calls the runner only with a symbolCheck config (it skips without one).
     runSymbolCheck: params.symbolCheckRunner
-      ?? ((files) => runSymbolCheck({
+      ?? ((files) => symbolCheck === null ? Promise.resolve(null) : runSymbolCheck({
         files,
-        config: params.validation!.symbolCheck!,
+        config: symbolCheck,
         baseline: { dir: params.baseline.symbolBaselineDir ?? null, revision: params.baseRevision ?? null },
         repoRoot: params.repoRoot,
         version: layout.version,
@@ -2452,7 +2501,7 @@ export async function validateWorkerChange(params: {
           ?? ((workspacePath, content) => uploadThroughExec(params.workspaceExec, workspacePath, content)),
       }
     : null;
-  const scoped = await evaluateWorkerEditScopeGate({
+  const scoped = yield* evaluateWorkerEditScopeGateEffect({
     validation: applyMicroGatesToValidation(withQaLint, microGates),
     options: editScopeOptions,
     targetUnit: stringValue(params.target.unit),
@@ -2462,7 +2511,7 @@ export async function validateWorkerChange(params: {
   });
   // The steering gate runs last, only on an attempt that otherwise passed and
   // changed source: it is the most expensive gate and only certifies.
-  const steered = await evaluateWorkerSteeringGate({
+  const steered = yield* evaluateWorkerSteeringGateEffect({
     validation: scoped,
     options: params.steeringGate,
     symbol: stringValue(params.target.symbol),
@@ -2472,7 +2521,7 @@ export async function validateWorkerChange(params: {
     stackFramePolicy: params.stackFramePolicy,
   });
   // UNUSED bodies the fence deferred are re-checked with this attempt's steering certificates.
-  const unusedChecked = await evaluateWorkerEditScopeUnused({
+  const unusedChecked = yield* evaluateWorkerEditScopeUnusedEffect({
     validation: steered,
     options: editScopeOptions,
     targetUnit: stringValue(params.target.unit),
@@ -2481,7 +2530,7 @@ export async function validateWorkerChange(params: {
   });
   // The certification lane is decided last: only a certified result (or a
   // base-identity proof) keeps an attempt that did not raise the target score.
-  const gated = await resolveCertificationLane(unusedChecked, {
+  const gated = yield* resolveCertificationLaneEffect(unusedChecked, {
     lane: params.certificationLane,
     target: { unit: stringValue(params.target.unit), symbol: stringValue(params.target.symbol) },
     changedPaths: diffChangedPaths(params.postAttemptDiffText ?? ""),
@@ -2489,23 +2538,30 @@ export async function validateWorkerChange(params: {
   const validation: WorkerChangeValidation = params.retainPreQa
     ? { ...gated, preQa: { status: preQa.status, reasons: [...preQa.reasons] } }
     : gated;
-  await writeFile(summaryPath, JSON.stringify(validation, null, 2));
+  yield* writeText(summaryPath, JSON.stringify(validation, null, 2));
   return validation;
+});
+
+/** The host banned-idiom context: the symbols.txt text and the baseline and post-change sources of the changed C files. */
+export interface HostBannedIdiomContext {
+  symbolsTxt?: string | undefined;
+  baselineSources: Map<string, string>;
+  postChangeSources: Map<string, string>;
+  targetFunction?: string | undefined;
 }
 
-// TODO(port:A-FN): loadBannedIdiomContext: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Host banned-idiom context (explicit `ORCH_UNIT_REPORT_PLACEMENT=host` only).
  * Its Python twin is `context_for` in banned-idioms-sandbox.ts BANNED_IDIOMS_PY;
  * banned-idioms-parity.test.ts keeps the two in step.
  */
-export async function loadBannedIdiomContext(
+export const loadBannedIdiomContextEffect = (
   diffText: string,
   baseline: WorkerChangeBaseline,
   workspaceExec: WorkspaceExec,
   symbolsTxtPath: string,
   targetFunction?: string,
-): Promise<{ symbolsTxt?: string; baselineSources: Map<string, string>; postChangeSources: Map<string, string>; targetFunction?: string }> {
+): Effect.Effect<HostBannedIdiomContext> => Effect.gen(function* () {
   const baselineSources = new Map<string, string>();
   const postChangeSources = new Map<string, string>();
   const diffLines = diffText.split(/\r?\n/);
@@ -2514,40 +2570,41 @@ export async function loadBannedIdiomContext(
   if (!needsContext) return { baselineSources, postChangeSources, targetFunction };
   const changedPaths = new Set(
     [...diffText.matchAll(/^diff --git a\/.+? b\/(.+)$/gm)]
-      .map((match) => match[1]!)
+      .map((match) => match[1] ?? "")
       .filter((path) => /\.(?:c|h)$/i.test(path)),
   );
-  if (baseline.sourceSnapshotDir) {
+  const snapshotDir = baseline.sourceSnapshotDir;
+  if (snapshotDir) {
     const snapshotted = new Set(baseline.sourceSnapshotPaths ?? []);
-    // TODO(port:A-CALLBACK): map callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-    await Promise.all([...changedPaths].map(async (path) => {
-      if (!snapshotted.has(path)) return;
-      try {
-        baselineSources.set(path, await readFile(resolve(baseline.sourceSnapshotDir!, path), "utf8"));
-      } catch {
-        // Removed diff lines still provide a baseline signal when a snapshot is unavailable.
-      }
-    }));
+    // Removed diff lines still provide a baseline signal when a snapshot is unavailable.
+    yield* Effect.forEach([...changedPaths], (path) => !snapshotted.has(path)
+      ? Effect.void
+      : attempt(fromPromise(() => readFile(resolve(snapshotDir, path), "utf8"))).pipe(
+          Effect.map((read) => { if (read.ok) baselineSources.set(path, read.value); }),
+        ), { concurrency: "unbounded", discard: true });
   }
-  // TODO(port:A-CALLBACK): map callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  await Promise.all([...changedPaths].map(async (path) => {
-    try {
-      const result = await workspaceExec.exec(["cat", path]);
-      if (result.exitCode === 0) postChangeSources.set(path, result.stdout);
-    } catch {
-      // A missing post-change source makes this conservative heuristic skip the finding.
-    }
-  }));
-  try {
-    const result = await workspaceExec.exec(["cat", symbolsTxtPath]);
-    return { symbolsTxt: result.exitCode === 0 ? result.stdout : undefined, baselineSources, postChangeSources, targetFunction };
-  } catch {
-    return { baselineSources, postChangeSources, targetFunction };
-  }
+  // A missing post-change source makes this conservative heuristic skip the finding.
+  yield* Effect.forEach([...changedPaths], (path) =>
+    attempt(fromPromise(() => workspaceExec.exec(["cat", path]))).pipe(
+      Effect.map((read) => { if (read.ok && read.value.exitCode === 0) postChangeSources.set(path, read.value.stdout); }),
+    ), { concurrency: "unbounded", discard: true });
+  const symbols = yield* attempt(fromPromise(() => workspaceExec.exec(["cat", symbolsTxtPath])));
+  if (!symbols.ok) return { baselineSources, postChangeSources, targetFunction };
+  return { symbolsTxt: symbols.value.exitCode === 0 ? symbols.value.stdout : undefined, baselineSources, postChangeSources, targetFunction };
+});
+
+/** Host banned-idiom context (see loadBannedIdiomContextEffect). */
+export function loadBannedIdiomContext(
+  diffText: string,
+  baseline: WorkerChangeBaseline,
+  workspaceExec: WorkspaceExec,
+  symbolsTxtPath: string,
+  targetFunction?: string,
+): Promise<HostBannedIdiomContext> {
+  return runPromise(loadBannedIdiomContextEffect(diffText, baseline, workspaceExec, symbolsTxtPath, targetFunction));
 }
 
-// TODO(port:A-FN): validateWorkerScoreChange: it uses `runUnitReport` where the rule cannot yield an Effect, and a runner must not run inside an Effect
-async function validateWorkerScoreChange(
+const validateWorkerScoreChange = (
   params: {
     repoRoot: string;
     outputDir: string;
@@ -2555,12 +2612,12 @@ async function validateWorkerScoreChange(
     baseline: WorkerChangeBaseline;
     target: Record<string, unknown>;
     claimedExact: boolean;
-    validation?: GameBuildValidation | null;
+    validation?: GameBuildValidation | null | undefined;
     workspaceExec: WorkspaceExec;
-    certificationLane?: CertificationLaneOptions | null;
+    certificationLane?: CertificationLaneOptions | null | undefined;
   },
   summaryPath: string,
-): Promise<{ validation: WorkerRunnerValidation; afterSnapshot: WorkerUnitScoreSnapshot | null }> {
+): Effect.Effect<{ validation: WorkerRunnerValidation; afterSnapshot: WorkerUnitScoreSnapshot | null }, Rejected | UnitReportPlacementError> => Effect.gen(function* () {
   if (!params.baseline.snapshot) {
     return {
       validation: {
@@ -2590,7 +2647,7 @@ async function validateWorkerScoreChange(
     };
   }
 
-  const objectBuild = await runValidationCommand(
+  const objectBuild = yield* runValidationCommand(
     params.repoRoot,
     ["ninja", objectTarget],
     resolve(params.outputDir, `attempt-${params.attemptIndex}.object_build.stdout.txt`),
@@ -2613,7 +2670,7 @@ async function validateWorkerScoreChange(
     };
   }
 
-  const unitReport = await runUnitReport({
+  const unitReport = yield* runUnitReport({
     repoRoot: params.repoRoot,
     workspaceExec: params.workspaceExec,
     outputDir: params.outputDir,
@@ -2657,7 +2714,7 @@ async function validateWorkerScoreChange(
   }
 
   const snapshotPath = resolve(params.outputDir, `attempt-${params.attemptIndex}.unit_snapshot.json`);
-  await writeFile(snapshotPath, JSON.stringify(after, null, 2));
+  yield* writeText(snapshotPath, JSON.stringify(after, null, 2));
   const validation = compareWorkerUnitSnapshots({
     before: params.baseline.snapshot,
     after,
@@ -2675,4 +2732,4 @@ async function validateWorkerScoreChange(
   if (unitReport.sandboxReportPath) validation.sandboxReportPath = unitReport.sandboxReportPath;
   validation.objectTarget = objectTarget;
   return { validation, afterSnapshot: after };
-}
+});

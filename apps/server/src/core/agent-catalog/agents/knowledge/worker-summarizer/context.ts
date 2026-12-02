@@ -26,7 +26,7 @@ const loaders = [
   },
 ] as const satisfies readonly LoaderDeclaration[];
 
-// TODO(port:S-STRUCT) WorkerSummarizerPromptOptions stays a TypeScript type: it uses the imported type RunGameMetadata.
+// WorkerSummarizerPromptOptions stays a TypeScript type: it uses the imported type RunGameMetadata.
 export interface WorkerSummarizerPromptOptions {
   transcript: unknown;
   checkpointSubmissionDigest: unknown;

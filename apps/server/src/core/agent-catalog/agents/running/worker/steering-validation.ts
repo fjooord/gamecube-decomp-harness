@@ -17,7 +17,7 @@ import type { RunGameMetadata } from "@server/core/shared/types";
 import { steeringGateActive, steeringGateEnforced } from "@server/core/tools/steering-gate.js";
 import { stackOnlyPerturbationReason, stopsAtFrame } from "@server/core/validation/stack/stack-check.js";
 import {
-  runWorkerSteeringGate,
+  runWorkerSteeringGateEffect,
   steeringGateBudgetMs,
   steeringRejectionReason,
   type SteeringFunctionDecision,
@@ -28,11 +28,13 @@ import {
 import { changedSourcePathsFromDiff } from "@server/core/validation/format/clang-format.js";
 import type { UnverifiedMatchCertification } from "@server/core/validation/steering/unverified-certification.js";
 import type { WorkerRunnerValidation } from "./runner-validation.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 
 export { UNVERIFIED_MATCH_CERTIFICATION_KEY, type UnverifiedMatchCertification } from "@server/core/validation/steering/unverified-certification.js";
 
-// TODO(port:S-STRUCT) WorkerSteeringGateOptions stays a TypeScript type: it uses the imported type SteeringGateMode.
+// WorkerSteeringGateOptions stays a TypeScript type: it uses the imported type SteeringGateMode.
 /**
  * Worker side of the SMS steering gate (plan 3.3/3.4). The gate runs after
  * every other worker-change gate on an attempt that would otherwise pass and
@@ -75,7 +77,7 @@ export const UNVERIFIED_MATCH_INSTRUCTION =
   + "Follow the unverified_match steps in the method: remove edits without evidence at this site, replace what the gate could not explain with what the original source really had, and submit a version the gate certifies (pass) for this function. "
   + "A lower score that certifies is accepted; the unchanged code, or an attempt that does not change this function, never counts.";
 
-// TODO(port:S-STRUCT) UnverifiedTargetRef stays a TypeScript type: it uses the imported type UnitKeyGame.
+// UnverifiedTargetRef stays a TypeScript type: it uses the imported type UnitKeyGame.
 /**
  * The claimed target. `game` (a game id or game metadata) lets a gate row's
  * unit (no module prefix: `Animal/AnimalBase`) match the worker's report-named
@@ -121,7 +123,7 @@ export function trustedBaselineCertifiesTarget(result: WorkerSteeringResult | nu
   return Boolean(unit?.built && unit.compared && unit.exempt === undefined);
 }
 
-// TODO(port:S-ALIAS) UnverifiedTargetEvidence stays a TypeScript type: it uses the generic type `NonNullable<WorkerRunnerValidation["unverifiedTarget"]>`.
+// UnverifiedTargetEvidence stays a TypeScript type: it uses the generic type `NonNullable<WorkerRunnerValidation["unverifiedTarget"]>`.
 /**
  * Typed evidence for an `unverified_match` target (`validation.unverifiedTarget`):
  * the trusted base (null fails closed) and the target-only run against it
@@ -140,31 +142,31 @@ export function unverifiedTargetCertified(
   return attemptEditsUnverifiedTarget(claimBase, target) && trustedBaselineCertifiesTarget(evidence.baseline, target);
 }
 
-// TODO(port:A-FN): unverifiedBaselineEvidence: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Enforce, `unverified_match` target: the trusted-base run. Runs only for an
  * attempt the claim-base gate passed that edited the target, target-only,
  * within what is left of the gate budget, writing to its own directory.
  */
-async function unverifiedBaselineEvidence(params: {
+const unverifiedBaselineEvidence = (params: {
   options: WorkerSteeringGateOptions;
   target: { unit: string; symbol: string; baseRev: string | null };
   validation: WorkerRunnerValidation;
   claimBase: WorkerSteeringResult | null;
   outputDir: string;
   attemptIndex: number;
-}): Promise<UnverifiedTargetEvidence> {
+}) => Effect.gen(function* () {
   const { options, target } = params;
-  const evidence = { unit: target.unit, symbol: target.symbol, trustedBaseRev: target.baseRev || null };
-  if (!evidence.trustedBaseRev) return { ...evidence, baseline: null, skipped: "no trusted base revision recorded for the unverified target" };
+  const trustedBaseRev = target.baseRev || null;
+  const evidence = { unit: target.unit, symbol: target.symbol, trustedBaseRev };
+  if (!trustedBaseRev) return { ...evidence, baseline: null, skipped: "no trusted base revision recorded for the unverified target" };
   if (params.validation.status !== "passed") return { ...evidence, baseline: null, skipped: "the attempt did not pass the claim-base gates" };
   if (!attemptEditsUnverifiedTarget(params.claimBase, target)) {
     return { ...evidence, baseline: null, skipped: "the claim-base steering gate did not pass an edit of this function" };
   }
-  const budgetMs = (options.budgetMs ?? steeringGateBudgetMs()) - (params.claimBase?.durationMs ?? 0);
+  const budgetMs = (options.budgetMs ?? (yield* fromSync(() => steeringGateBudgetMs()))) - (params.claimBase?.durationMs ?? 0);
   if (budgetMs <= 0) return { ...evidence, baseline: null, skipped: "the steering gate budget was spent by the claim-base run" };
-  const baseline = await runWorkerSteeringGate({
-    baseRev: evidence.trustedBaseRev,
+  const baseline = yield* runWorkerSteeringGateEffect({
+    baseRev: trustedBaseRev,
     functions: [target.symbol],
     hostRepoRoot: options.hostRepoRoot,
     cacheDir: options.cacheDir,
@@ -176,8 +178,9 @@ async function unverifiedBaselineEvidence(params: {
     approvalsPath: options.approvalsPath,
     lessonsPath: options.lessonsPath,
   });
-  return { ...evidence, baseline };
-}
+  const certified: UnverifiedTargetEvidence = { ...evidence, baseline };
+  return certified;
+});
 
 /**
  * Enforce, `unverified_match` target: records the typed evidence
@@ -334,7 +337,7 @@ export function workerSteeringFunctions(symbol: string, validation: WorkerRunner
 export function steeringGateApplies(params: {
   mode: SteeringGateMode | null | undefined;
   validation: Pick<WorkerRunnerValidation, "status">;
-  postAttemptDiffText?: string;
+  postAttemptDiffText?: string | undefined;
 }): boolean {
   if (!steeringGateActive(params.mode)) return false;
   if (params.validation.status !== "passed") return false;
@@ -348,24 +351,21 @@ const MwccFunctionRow = Schema.Struct({
 })
 type MwccFunctionRow = typeof MwccFunctionRow.Type
 
-// TODO(port:A-FN): readMwccFunctions: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function readMwccFunctions(outputDir: string, attemptIndex: number): Promise<MwccFunctionRow[]> {
-  try {
-    const parsed = JSON.parse(await readFile(resolve(outputDir, `attempt-${attemptIndex}.steering.mwcc.json`), "utf8")) as { functions?: unknown };
+/** The mwcc rows of an attempt's steering artifact; none when it is missing or unreadable. */
+const readMwccFunctions = (outputDir: string, attemptIndex: number): Effect.Effect<MwccFunctionRow[]> =>
+  attempt(Effect.gen(function* () {
+    const text = yield* fromPromise(() => readFile(resolve(outputDir, `attempt-${attemptIndex}.steering.mwcc.json`), "utf8"));
+    const parsed = yield* fromSync(() => JSON.parse(text) as { functions?: unknown });
     return Array.isArray(parsed.functions) ? parsed.functions as MwccFunctionRow[] : [];
-  } catch {
-    return [];
-  }
-}
+  })).pipe(Effect.map((read) => (read.ok ? read.value : [])));
 
-// TODO(port:A-FN): steeringStackOnlyFunctions: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * The functions that make the attempt `steering_located` when the only thing
  * the removable (steering) edits bought is the stack frame: every non-pass
  * function is complete, semantically `steering`, and S* differs from the
  * candidate only in the stack frame. Null otherwise.
  */
-export async function steeringStackOnlyFunctions(result: WorkerSteeringResult, outputDir: string, attemptIndex: number): Promise<string[] | null> {
+export const steeringStackOnlyFunctionsEffect = (result: WorkerSteeringResult, outputDir: string, attemptIndex: number): Effect.Effect<string[] | null> => Effect.gen(function* () {
   const decision = result.decision;
   if (result.error || !decision || decision.attempt !== "steering_located") return null;
   // A rule violation or an incomplete stub test is never excused as frame-only.
@@ -373,24 +373,44 @@ export async function steeringStackOnlyFunctions(result: WorkerSteeringResult, o
   const failing = decision.functions.filter((fn) => fn.decision !== "pass");
   if (failing.length === 0) return null;
   if (failing.some((fn) => fn.decision !== "steering_located" || fn.semantic !== "steering" || fn.analysis !== "complete")) return null;
-  const mwcc = await readMwccFunctions(outputDir, attemptIndex);
+  const mwcc = yield* readMwccFunctions(outputDir, attemptIndex);
   const stackOnly = failing.every((fn) => mwcc.some((row) =>
     row.name === fn.name && (row.unit === undefined || row.unit === fn.unit) && row.sstar_vs_candidate === "stack_only"));
   return stackOnly ? failing.map((fn) => fn.name) : null;
+});
+
+/**
+ * The functions that make the attempt `steering_located` when the only thing
+ * the removable (steering) edits bought is the stack frame (see
+ * steeringStackOnlyFunctionsEffect). Null otherwise.
+ */
+export function steeringStackOnlyFunctions(result: WorkerSteeringResult, outputDir: string, attemptIndex: number): Promise<string[] | null> {
+  return runPromise(steeringStackOnlyFunctionsEffect(result, outputDir, attemptIndex));
 }
 
-// TODO(port:A-FN): applySteeringToValidation: convertible: no await or throw in try, no runner in reach, no returned Promise
+/** Where the steering artifacts are and the game's stack frame policy. */
+export interface ApplySteeringParams {
+  outputDir: string;
+  attemptIndex: number;
+  stackFramePolicy?: StackFramePolicy | null | undefined;
+}
+
 /** Folds the gate's result into the validation: shadow records only; enforce may reject. */
-export async function applySteeringToValidation<T extends WorkerRunnerValidation>(
+export function applySteeringToValidation<T extends WorkerRunnerValidation>(validation: T, result: WorkerSteeringResult, params: ApplySteeringParams): Promise<T> {
+  return runPromise(applySteeringToValidationEffect(validation, result, params));
+}
+
+/** Folds the gate's result into the validation: shadow records only; enforce may reject. */
+export const applySteeringToValidationEffect = <T extends WorkerRunnerValidation>(
   validation: T,
   result: WorkerSteeringResult,
-  params: { outputDir: string; attemptIndex: number; stackFramePolicy?: StackFramePolicy | null },
-): Promise<T> {
+  params: ApplySteeringParams,
+): Effect.Effect<T> => Effect.gen(function* () {
   const recorded = { ...validation, steering: result };
   const reason = steeringRejectionReason(result);
   if (!reason) return recorded;
   if (stopsAtFrame(params.stackFramePolicy)) {
-    const frameOnly = await steeringStackOnlyFunctions(result, params.outputDir, params.attemptIndex);
+    const frameOnly = yield* steeringStackOnlyFunctionsEffect(result, params.outputDir, params.attemptIndex);
     if (frameOnly) {
       return {
         ...recorded,
@@ -400,26 +420,33 @@ export async function applySteeringToValidation<T extends WorkerRunnerValidation
     }
   }
   return { ...recorded, status: "steering_located", reasons: [...validation.reasons, reason] };
-}
+});
 
-// TODO(port:A-FN): evaluateWorkerSteeringGate: convertible: no await or throw in try, no runner in reach, no returned Promise
-/** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
-export async function evaluateWorkerSteeringGate<T extends WorkerRunnerValidation>(params: {
+/** The parameters of the worker steering gate. */
+export interface WorkerSteeringGateParams<T extends WorkerRunnerValidation> {
   validation: T;
   options: WorkerSteeringGateOptions | null | undefined;
   symbol: string;
   outputDir: string;
   attemptIndex: number;
-  postAttemptDiffText?: string;
-  stackFramePolicy?: StackFramePolicy | null;
-}): Promise<T> {
+  postAttemptDiffText?: string | undefined;
+  stackFramePolicy?: StackFramePolicy | null | undefined;
+}
+
+/** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
+export function evaluateWorkerSteeringGate<T extends WorkerRunnerValidation>(params: WorkerSteeringGateParams<T>): Promise<T> {
+  return runPromise(evaluateWorkerSteeringGateEffect(params));
+}
+
+/** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
+export const evaluateWorkerSteeringGateEffect = <T extends WorkerRunnerValidation>(params: WorkerSteeringGateParams<T>): Effect.Effect<T, Rejected> => Effect.gen(function* () {
   const options = params.options;
   if (!options || !steeringGateApplies({ mode: options.mode, validation: params.validation, postAttemptDiffText: params.postAttemptDiffText })) {
     return requireCertifiedUnverifiedTarget(params.validation, options, null, null);
   }
   const functions = workerSteeringFunctions(params.symbol, params.validation);
   const result: WorkerSteeringResult = options.baseRev
-    ? await runWorkerSteeringGate({
+    ? yield* runWorkerSteeringGateEffect({
         baseRev: options.baseRev,
         functions,
         hostRepoRoot: options.hostRepoRoot,
@@ -433,17 +460,17 @@ export async function evaluateWorkerSteeringGate<T extends WorkerRunnerValidatio
         lessonsPath: options.lessonsPath,
       })
     : { mode: options.mode, decision: null, error: "no claim base revision", artifactPath: null, durationMs: 0 };
-  const applied = await applySteeringToValidation(params.validation, result, {
+  const applied = yield* applySteeringToValidationEffect(params.validation, result, {
     outputDir: params.outputDir,
     attemptIndex: params.attemptIndex,
     stackFramePolicy: params.stackFramePolicy,
   });
   const target = options.unverifiedTarget;
   const evidence = target && steeringGateEnforced(options.mode)
-    ? await unverifiedBaselineEvidence({ options, target, validation: applied, claimBase: result, outputDir: params.outputDir, attemptIndex: params.attemptIndex })
+    ? yield* unverifiedBaselineEvidence({ options, target, validation: applied, claimBase: result, outputDir: params.outputDir, attemptIndex: params.attemptIndex })
     : null;
   return requireCertifiedUnverifiedTarget(applied, options, result, evidence);
-}
+});
 
 /** sha256 of the target source at the claim base: the probe-reuse key (a file-level stand-in for the function source hash). */
 export function steeringSourceSha(text: string | null | undefined): string | null {

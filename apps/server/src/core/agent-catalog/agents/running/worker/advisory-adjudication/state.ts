@@ -19,7 +19,7 @@ export const MAX_STATE_DETAIL_KEYS = 20;
 export const AdvisoryDetail = Schema.Record(Schema.String, Schema.mutableKey(Schema.NullOr(Schema.Union([Schema.String, Schema.Number, Schema.Boolean]))))
 export type AdvisoryDetail = typeof AdvisoryDetail.Type
 
-// TODO(port:S-STRUCT) AdvisoryState stays a TypeScript type: it uses the imported type LlmReviewCodeFacts.
+// AdvisoryState stays a TypeScript type: it uses the imported type LlmReviewCodeFacts.
 export type AdvisoryState = {
   /** The rule id, as in the calibration states (R3). */
   finding: string;

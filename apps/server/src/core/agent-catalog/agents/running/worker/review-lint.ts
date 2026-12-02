@@ -61,7 +61,7 @@ export function lintWorkerReviewDiff(diffText: string): WorkerReviewLint {
   for (const line of diffText.split(/\r?\n/)) {
     const fileMatch = DIFF_FILE_RE.exec(line);
     if (fileMatch) {
-      currentPath = fileMatch[2];
+      currentPath = fileMatch[2] ?? "";
       removedStringLines = [];
       pendingFunctionDefine = null;
       continue;
@@ -97,30 +97,30 @@ export function lintWorkerReviewDiff(diffText: string): WorkerReviewLint {
         if (!line.trimEnd().endsWith("\\")) pendingFunctionDefine = null;
       } else {
         const functionDefineMatch = ADDED_FUNCTION_DEFINE_RE.exec(line);
-        if (functionDefineMatch && !isFunctionLikeMacroExempt(functionDefineMatch[1])) {
-          const name = functionDefineMatch[1];
+        const [, name = "", params = "", defineBody = ""] = functionDefineMatch ?? [];
+        if (functionDefineMatch && !isFunctionLikeMacroExempt(name)) {
           const evidence = line.slice(1).trim();
-          const params = functionDefineMatch[2];
-          const target = functionLikeMacroTarget(name, params, functionDefineMatch[3]);
+          const target = functionLikeMacroTarget(name, params, defineBody);
           const reported = Boolean(target);
           if (target) {
             findings.push(functionLikeMacroFinding(currentPath, name, target, evidence));
           }
           if (line.trimEnd().endsWith("\\")) {
-            pendingFunctionDefine = { name, params, body: functionDefineMatch[3], evidence, reported };
+            pendingFunctionDefine = { name, params, body: defineBody, evidence, reported };
           }
         }
       }
     }
 
     const defineMatch = ADDED_DEFINE_ALIAS_RE.exec(line);
-    if (defineMatch && (looksLikeVariableIdentifier(defineMatch[1]) || looksLikeVariableIdentifier(defineMatch[2]))) {
+    const [, aliasName = "", aliasTarget = ""] = defineMatch ?? [];
+    if (defineMatch && (looksLikeVariableIdentifier(aliasName) || looksLikeVariableIdentifier(aliasTarget))) {
       findings.push({
         ruleId: "no-define-alias-global-renames",
         severity: "error",
         path: currentPath,
         evidence: line.slice(1).trim(),
-        message: `Avoid renaming variables with #define aliases: ${defineMatch[1]} -> ${defineMatch[2]}.`,
+        message: `Avoid renaming variables with #define aliases: ${aliasName} -> ${aliasTarget}.`,
       });
     }
 
@@ -143,11 +143,12 @@ export function lintWorkerReviewDiff(diffText: string): WorkerReviewLint {
 
     const externMatch = ADDRESS_EXTERN_RE.exec(line);
     if (externMatch) {
+      const [, sign = "", address = "", externName = ""] = externMatch;
       const entries = externsByPath.get(currentPath) ?? [];
       entries.push({
-        address: externMatch[2].toUpperCase(),
-        name: externMatch[3],
-        added: externMatch[1] === "+",
+        address: address.toUpperCase(),
+        name: externName,
+        added: sign === "+",
         evidence: line.slice(1).trim(),
       });
       externsByPath.set(currentPath, entries);
@@ -240,7 +241,7 @@ function functionLikeMacroTarget(name: string, params: string, body: string): st
       .filter((param) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(param)),
   );
   for (const match of code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)) {
-    const target = match[1];
+    const [, target = ""] = match;
     if (target !== name && !paramNames.has(target) && !C_KEYWORDS.has(target)) return target;
   }
   return null;

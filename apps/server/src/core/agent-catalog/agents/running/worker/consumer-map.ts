@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { runCommand as defaultRunCommand, type CommandResult } from "@server/infrastructure/shell";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromPromise, runPromise } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 
 export const ConsumerMapSource = Schema.Literals(["ninja-deps", "grep-includes"])
 export type ConsumerMapSource = typeof ConsumerMapSource.Type
@@ -25,7 +27,7 @@ export interface ConsumerMapFileOps {
   writeFile(path: string, data: string): Promise<unknown>;
 }
 
-// TODO(port:S-STRUCT) ResolveHeaderConsumersOptions stays a TypeScript type: it uses ConsumerMapCommandRunner, which stays a TypeScript type.
+// ResolveHeaderConsumersOptions stays a TypeScript type: it uses ConsumerMapCommandRunner, which stays a TypeScript type.
 export interface ResolveHeaderConsumersOptions {
   repoRoot: string;
   runStateDir: string;
@@ -47,7 +49,7 @@ const ConsumerMapCache = Schema.Struct({
 })
 type ConsumerMapCache = typeof ConsumerMapCache.Type
 
-// TODO(port:S-ALIAS) ObjectSourceMap stays a TypeScript type: it uses the generic type `Map<string, string>`.
+// ObjectSourceMap stays a TypeScript type: it uses the generic type `Map<string, string>`.
 /** Object target (repo-relative, e.g. `build/GALE01/src/x.o`) -> real repo-relative source path. */
 export type ObjectSourceMap = Map<string, string>;
 
@@ -187,7 +189,7 @@ function parseNinjaDepsDetailed(output: string, repoRoot: string, objectSources?
     const block = line.match(/^(.+?):\s+#deps\b/);
     if (block) {
       finishBlock();
-      currentTarget = block[1].trim();
+      currentTarget = (block[1] ?? "").trim();
       continue;
     }
     if (currentTarget && /^\s+\S/.test(line)) currentDeps.push(line.trim());
@@ -246,29 +248,27 @@ function parseCache(raw: string, baseRev: string): ConsumerMapCache | null {
   }
 }
 
-// TODO(port:A-FN): readCache: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-async function readCache(fileOps: ConsumerMapFileOps, path: string, baseRev: string): Promise<ConsumerMapCache | null> {
-  try {
-    return parseCache(await fileOps.readFile(path, "utf8"), baseRev);
-  } catch {
-    return null;
-  }
-}
+const readCache = (fileOps: ConsumerMapFileOps, path: string, baseRev: string): Effect.Effect<ConsumerMapCache | null> =>
+  attempt(fromPromise(() => fileOps.readFile(path, "utf8"))).pipe(Effect.map((read) => (read.ok ? parseCache(read.value, baseRev) : null)));
 
-// TODO(port:A-FN): writeCache: convertible: no await or throw in try, no runner in reach, no returned Promise
-async function writeCache(fileOps: ConsumerMapFileOps, path: string, cache: ConsumerMapCache): Promise<void> {
-  await fileOps.mkdir(dirname(path), { recursive: true });
-  await fileOps.writeFile(path, `${JSON.stringify(cache, null, 2)}\n`);
-}
+/** Persists the cache; a failure is ignored, since persistence is an optimization and the resolved scope is still usable. */
+const writeCache = (fileOps: ConsumerMapFileOps, path: string, cache: ConsumerMapCache): Effect.Effect<void> =>
+  Effect.asVoid(attempt(Effect.gen(function* () {
+    yield* fromPromise(() => fileOps.mkdir(dirname(path), { recursive: true }));
+    yield* fromPromise(() => fileOps.writeFile(path, `${JSON.stringify(cache, null, 2)}\n`));
+  })));
 
-function limitedConsumers(consumers: string[], maxConsumers: number | undefined): Pick<HeaderConsumerResolution, "consumers" | "truncated"> {
+/** The caller's hot-header ceiling is not a non-negative integer. */
+export class ConsumerMapLimitError extends Data.TaggedError("ConsumerMapLimitError")<{ readonly message: string }> {}
+
+function limitedConsumers(consumers: string[], maxConsumers: number | undefined): Effect.Effect<Pick<HeaderConsumerResolution, "consumers" | "truncated">, ConsumerMapLimitError> {
   const sorted = [...new Set(consumers)].sort();
-  if (maxConsumers === undefined) return { consumers: sorted, truncated: false };
-  if (!Number.isInteger(maxConsumers) || maxConsumers < 0) throw new RangeError("maxConsumers must be a non-negative integer");
-  return {
+  if (maxConsumers === undefined) return Effect.succeed({ consumers: sorted, truncated: false });
+  if (!Number.isInteger(maxConsumers) || maxConsumers < 0) return Effect.fail(new ConsumerMapLimitError({ message: "maxConsumers must be a non-negative integer" }));
+  return Effect.succeed({
     consumers: sorted.slice(0, maxConsumers),
     truncated: sorted.length > maxConsumers,
-  };
+  });
 }
 
 function result(
@@ -276,8 +276,8 @@ function result(
   derivedFrom: ConsumerMapSource,
   cachePath: string,
   maxConsumers: number | undefined,
-): HeaderConsumerResolution {
-  return { ...limitedConsumers(consumers, maxConsumers), derivedFrom, cachePath };
+): Effect.Effect<HeaderConsumerResolution, ConsumerMapLimitError> {
+  return Effect.map(limitedConsumers(consumers, maxConsumers), (limited) => ({ ...limited, derivedFrom, cachePath }));
 }
 
 function grepConsumers(stdout: string, repoRoot: string): string[] {
@@ -288,7 +288,6 @@ function grepConsumers(stdout: string, repoRoot: string): string[] {
   return [...new Set(consumers)].sort();
 }
 
-// TODO(port:A-FN): resolveHeaderConsumers: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Resolve source units affected by a header without escalating to a full build.
  *
@@ -296,55 +295,47 @@ function grepConsumers(stdout: string, repoRoot: string): string[] {
  * unavailable, the fallback asks grep for source files naming the header and
  * caches only that query (rather than treating a partial grep map as complete).
  */
-export async function resolveHeaderConsumers(options: ResolveHeaderConsumersOptions): Promise<HeaderConsumerResolution> {
+export const resolveHeaderConsumersEffect = (options: ResolveHeaderConsumersOptions): Effect.Effect<HeaderConsumerResolution, ConsumerMapLimitError> => Effect.gen(function* () {
   const fileOps = options.fileOps ?? defaultFileOps;
   const commandRunner = options.runCommand ?? defaultRunCommand;
   const cachePath = consumerMapCachePath(options.runStateDir, options.baseRev);
   const headerPath = repoRelativePath(options.headerPath, options.repoRoot) ?? slashPath(options.headerPath).replace(/^\.\//, "");
-  const cached = await readCache(fileOps, cachePath, options.baseRev);
+  const cached = yield* readCache(fileOps, cachePath, options.baseRev);
 
   if (cached?.complete) {
-    return result(cached.consumers_by_header[headerPath] ?? [], "ninja-deps", cachePath, options.maxConsumers);
+    return yield* result(cached.consumers_by_header[headerPath] ?? [], "ninja-deps", cachePath, options.maxConsumers);
   }
   if (cached?.grep_headers.includes(headerPath)) {
-    return result(cached.consumers_by_header[headerPath] ?? [], "grep-includes", cachePath, options.maxConsumers);
+    return yield* result(cached.consumers_by_header[headerPath] ?? [], "grep-includes", cachePath, options.maxConsumers);
   }
 
-  try {
-    const deps = await commandRunner(options.repoRoot, ["ninja", "-t", "deps"]);
-    if (deps.exitCode === 0) {
-      let objectSources: ObjectSourceMap | undefined;
-      try {
-        const objdiff = await commandRunner(options.repoRoot, ["cat", "objdiff.json"]);
-        if (objdiff.exitCode === 0) objectSources = parseObjdiffObjectSources(objdiff.stdout, options.repoRoot);
-      } catch {
-        // Without objdiff.json the deps list (and, for C games, the object target) still apply.
-      }
-      const parsed = parseNinjaDepsDetailed(deps.stdout, options.repoRoot, objectSources);
-      if (parsed.sourceUnitCount > 0) {
-        const completeCache: ConsumerMapCache = {
-          schema_version: "consumer_map_v1",
-          base_rev: options.baseRev,
-          complete: true,
-          consumers_by_header: parsed.consumersByHeader,
-          grep_headers: [],
-        };
-        try {
-          await writeCache(fileOps, cachePath, completeCache);
-        } catch {
-          // Cache persistence is an optimization; the resolved scope is still usable.
-        }
-        return result(parsed.consumersByHeader[headerPath] ?? [], "ninja-deps", cachePath, options.maxConsumers);
-      }
-    }
-  } catch {
-    // A fresh/unconfigured worktree is expected to miss Ninja deps; grep below.
-  }
+  // A fresh/unconfigured worktree is expected to miss Ninja deps (or this step fails): grep below.
+  const fromNinja = yield* attempt(Effect.gen(function* () {
+    const deps = yield* fromPromise(() => commandRunner(options.repoRoot, ["ninja", "-t", "deps"]));
+    if (deps.exitCode !== 0) return null;
+    // Without objdiff.json the deps list (and, for C games, the object target) still apply.
+    const objdiff = yield* attempt(Effect.gen(function* () {
+      const cat = yield* fromPromise(() => commandRunner(options.repoRoot, ["cat", "objdiff.json"]));
+      return cat.exitCode === 0 ? parseObjdiffObjectSources(cat.stdout, options.repoRoot) : undefined;
+    }));
+    const objectSources = objdiff.ok ? objdiff.value : undefined;
+    const parsed = parseNinjaDepsDetailed(deps.stdout, options.repoRoot, objectSources);
+    if (parsed.sourceUnitCount <= 0) return null;
+    const completeCache: ConsumerMapCache = {
+      schema_version: "consumer_map_v1",
+      base_rev: options.baseRev,
+      complete: true,
+      consumers_by_header: parsed.consumersByHeader,
+      grep_headers: [],
+    };
+    yield* writeCache(fileOps, cachePath, completeCache);
+    return yield* result(parsed.consumersByHeader[headerPath] ?? [], "ninja-deps", cachePath, options.maxConsumers);
+  }));
+  if (fromNinja.ok && fromNinja.value !== null) return fromNinja.value;
 
-  let consumers: string[] = [];
-  let grepCacheable = false;
-  try {
-    const grep = await commandRunner(options.repoRoot, [
+  // A failed grep keeps the scoped check empty/unavailable to its caller; never auto-escalate.
+  const grep = yield* attempt(Effect.gen(function* () {
+    const found = yield* fromPromise(() => commandRunner(options.repoRoot, [
       "grep",
       "-rl",
       ...SOURCE_EXTENSIONS.map((extension) => `--include=*${extension}`),
@@ -352,17 +343,14 @@ export async function resolveHeaderConsumers(options: ResolveHeaderConsumersOpti
       basename(headerPath),
       "src",
       "libs",
-    ]);
-    if (grep.exitCode === 0 || grep.exitCode === 1) {
-      consumers = grepConsumers(grep.stdout, options.repoRoot);
-      grepCacheable = true;
-    } else if (grep.exitCode === 2 && grep.stdout.trim()) {
-      // A missing search root (e.g. no `libs/`) still yields usable matches; don't cache a partial scan.
-      consumers = grepConsumers(grep.stdout, options.repoRoot);
-    }
-  } catch {
-    // Keep the scoped check empty/unavailable to its caller; never auto-escalate.
-  }
+    ]));
+    if (found.exitCode === 0 || found.exitCode === 1) return { consumers: grepConsumers(found.stdout, options.repoRoot), cacheable: true };
+    // A missing search root (e.g. no `libs/`) still yields usable matches; don't cache a partial scan.
+    if (found.exitCode === 2 && found.stdout.trim()) return { consumers: grepConsumers(found.stdout, options.repoRoot), cacheable: false };
+    return { consumers: [], cacheable: false };
+  }));
+  const consumers = grep.ok ? grep.value.consumers : [];
+  const grepCacheable = grep.ok && grep.value.cacheable;
 
   if (grepCacheable) {
     const fallbackCache: ConsumerMapCache = cached ?? {
@@ -374,12 +362,19 @@ export async function resolveHeaderConsumers(options: ResolveHeaderConsumersOpti
     };
     fallbackCache.consumers_by_header[headerPath] = consumers;
     fallbackCache.grep_headers = [...new Set([...fallbackCache.grep_headers, headerPath])].sort();
-    try {
-      await writeCache(fileOps, cachePath, fallbackCache);
-    } catch {
-      // Cache persistence is an optimization; the resolved scope is still usable.
-    }
+    yield* writeCache(fileOps, cachePath, fallbackCache);
   }
 
-  return result(consumers, "grep-includes", cachePath, options.maxConsumers);
+  return yield* result(consumers, "grep-includes", cachePath, options.maxConsumers);
+});
+
+/**
+ * Resolve source units affected by a header without escalating to a full build.
+ *
+ * The Ninja dependency database is inverted once per base revision. If it is
+ * unavailable, the fallback asks grep for source files naming the header and
+ * caches only that query (rather than treating a partial grep map as complete).
+ */
+export function resolveHeaderConsumers(options: ResolveHeaderConsumersOptions): Promise<HeaderConsumerResolution> {
+  return runPromise(resolveHeaderConsumersEffect(options));
 }

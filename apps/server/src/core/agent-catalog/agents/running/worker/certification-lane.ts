@@ -1,4 +1,7 @@
 import { isAbsolute, normalize, relative } from "node:path";
+import { Effect } from "effect";
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 import { runCommand, type CommandResult, type WorkspaceExec } from "@server/infrastructure/shell";
 import { baseIdentityProofHash, type BaseIdentityInput, type BaseIdentityProof } from "@server/core/harness-runtime/run-state/certification.js";
 import { steeringGateEnforced } from "@server/core/tools/steering-gate.js";
@@ -6,7 +9,7 @@ import type { WorkerRunnerValidation } from "./runner-validation.js";
 import type { UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { trustedBaselineCertifiesTarget, unverifiedTargetCertified, type UnverifiedTargetRef } from "./steering-validation.js";
 
-// TODO(port:S-STRUCT) CertificationLaneOptions stays a TypeScript type: it uses the imported type UnitKeyGame.
+// CertificationLaneOptions stays a TypeScript type: it uses the imported type UnitKeyGame.
 /**
  * The certification lane (plan §3.1: "real code over score"). For a target
  * whose verification is open, an `unverified_match` or a target whose latest
@@ -41,7 +44,7 @@ export interface CertificationLaneOptions {
   } | null;
 }
 
-// TODO(port:S-ALIAS) LaneTarget stays a TypeScript type: it uses the imported type UnverifiedTargetRef.
+// LaneTarget stays a TypeScript type: it uses the imported type UnverifiedTargetRef.
 type LaneTarget = UnverifiedTargetRef;
 
 /**
@@ -96,30 +99,28 @@ function restorationOverrides(status: WorkerRunnerValidation["status"]): boolean
   return status === "passed" || status === "steering_located";
 }
 
-// TODO(port:S-ALIAS) LaneRestoration stays a TypeScript type: it uses the generic type `NonNullable<CertificationLaneOptions["restoration"]>`.
+// LaneRestoration stays a TypeScript type: it uses the generic type `NonNullable<CertificationLaneOptions["restoration"]>`.
 type LaneRestoration = NonNullable<CertificationLaneOptions["restoration"]>;
 
-// TODO(port:A-FN): proveRestoration: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /** Runs the base-identity prover for an unverified target; a string is why identity was not established. */
-async function proveRestoration(
+const proveRestoration = (
   validation: Pick<WorkerRunnerValidation, "objectTarget">,
   restoration: LaneRestoration,
   changedPaths: string[],
-): Promise<BaseIdentityProof | string> {
-  if (!restoration.trustedBaseRev) return "no trusted base revision recorded for the unverified target";
-  if (!restoration.claimBaseRev) return "no claim base revision";
-  try {
-    return await restoration.prove({
-      trustedBaseRev: restoration.trustedBaseRev,
-      claimBaseRev: restoration.claimBaseRev,
-      sourcePath: restoration.sourcePath,
-      objectTarget: validation.objectTarget ?? null,
-      changedPaths,
-    });
-  } catch (error) {
-    return `base identity could not be established: ${error instanceof Error ? error.message : String(error)}`;
-  }
-}
+): Effect.Effect<BaseIdentityProof | string> => {
+  const { trustedBaseRev, claimBaseRev } = restoration;
+  if (!trustedBaseRev) return Effect.succeed("no trusted base revision recorded for the unverified target");
+  if (!claimBaseRev) return Effect.succeed("no claim base revision");
+  return attempt(fromPromise(() => restoration.prove({
+    trustedBaseRev,
+    claimBaseRev,
+    sourcePath: restoration.sourcePath,
+    objectTarget: validation.objectTarget ?? null,
+    changedPaths,
+  }))).pipe(Effect.map((proved) => (proved.ok
+    ? proved.value
+    : `base identity could not be established: ${proved.failure instanceof Error ? proved.failure.message : String(proved.failure)}`)));
+};
 
 function restored<T extends WorkerRunnerValidation>(
   validation: T,
@@ -138,7 +139,6 @@ function restored<T extends WorkerRunnerValidation>(
   };
 }
 
-// TODO(port:A-FN): restoreAtEqualScore: convertible: no await or throw in try, no runner in reach, no returned Promise
 /**
  * Restoration independent of the score rule: an unverified target whose
  * attempt kept its score (100 -> 100, so no lane was pending) and that the
@@ -147,38 +147,45 @@ function restored<T extends WorkerRunnerValidation>(
  * attempt the gate (or the unverified-target rule) rejected; anything a
  * proof cannot establish leaves the rejection, with the reason added.
  */
-async function restoreAtEqualScore<T extends WorkerRunnerValidation>(
+const restoreAtEqualScore = <T extends WorkerRunnerValidation>(
   validation: T,
-  params: { lane: CertificationLaneOptions | null | undefined; target: LaneTarget; changedPaths: string[] },
-): Promise<T> {
+  params: CertificationLaneParams,
+): Effect.Effect<T> => Effect.gen(function* () {
   const options = params.lane;
   if (validation.certificationLane || options?.reason !== "unverified_match" || !options.restoration) return validation;
   if (validation.status !== "steering_located") return validation;
   const target = { ...params.target, game: params.target.game ?? options.game };
   if (attemptCertifiesTarget({ ...validation, status: "passed" }, target, { unverified: true })) return validation;
-  const proof = await proveRestoration(validation, options.restoration, params.changedPaths);
+  const proof = yield* proveRestoration(validation, options.restoration, params.changedPaths);
   if (typeof proof === "string") {
     return { ...validation, reasons: [...validation.reasons, `${CERTIFICATION_LANE_REASON_PREFIX} restoration of the trusted base not proven: ${proof}`] };
   }
   const lane = { reason: "unverified_match" as const, scoreStatus: "no_official_score_change" as const, scoreReasons: [], outcome: "pending" as const };
   return restored(validation, lane, proof, params.target.symbol);
+});
+
+/** The lane options, the target and the paths the attempt changed. */
+export interface CertificationLaneParams {
+  lane: CertificationLaneOptions | null | undefined;
+  target: LaneTarget;
+  changedPaths: string[];
 }
 
-// TODO(port:A-FN): resolveCertificationLane: it returns `restoreAtEqualScore(validation, params)`, which may be a Promise
 /**
  * Resolves a pending lane after every gate ran. Returns the validation
  * unchanged when there is no pending lane.
  */
-export async function resolveCertificationLane<T extends WorkerRunnerValidation>(
-  validation: T,
-  params: {
-    lane: CertificationLaneOptions | null | undefined;
-    target: LaneTarget;
-    changedPaths: string[];
-  },
-): Promise<T> {
+export function resolveCertificationLane<T extends WorkerRunnerValidation>(validation: T, params: CertificationLaneParams): Promise<T> {
+  return runPromise(resolveCertificationLaneEffect(validation, params));
+}
+
+/**
+ * Resolves a pending lane after every gate ran. Returns the validation
+ * unchanged when there is no pending lane.
+ */
+export const resolveCertificationLaneEffect = <T extends WorkerRunnerValidation>(validation: T, params: CertificationLaneParams): Effect.Effect<T> => Effect.gen(function* () {
   const lane = validation.certificationLane;
-  if (!lane || lane.outcome !== "pending") return restoreAtEqualScore(validation, params);
+  if (!lane || lane.outcome !== "pending") return yield* restoreAtEqualScore(validation, params);
   const unverified = lane.reason === "unverified_match";
   const target = { ...params.target, game: params.target.game ?? params.lane?.game };
   if (attemptCertifiesTarget(validation, target, { unverified })) {
@@ -191,7 +198,7 @@ export async function resolveCertificationLane<T extends WorkerRunnerValidation>
   let restorationRefused: string | undefined;
   const restoration = unverified ? params.lane?.restoration : null;
   if (restoration && restorationOverrides(validation.status)) {
-    const proof = await proveRestoration(validation, restoration, params.changedPaths);
+    const proof = yield* proveRestoration(validation, restoration, params.changedPaths);
     if (typeof proof !== "string") return restored(validation, lane, proof, params.target.symbol);
     restorationRefused = proof;
   }
@@ -206,7 +213,7 @@ export async function resolveCertificationLane<T extends WorkerRunnerValidation>
     certificationLane: rejected,
     reasons: [...validation.reasons, ...lane.scoreReasons, notCertified],
   };
-}
+});
 
 /** Every path a `git diff` touches (both sides of a rename or delete). */
 export function diffChangedPaths(diffText: string): string[] {
@@ -284,163 +291,162 @@ const TOOLCHAIN_OUTPUT = /^build\/(?:tools|compilers|binutils)\//;
  * (or cannot be regenerated), a stale build tool, an input absent from the trusted
  * base, or a hash that cannot be read.
  */
-export function workspaceBaseIdentityProver(params: {
+export function workspaceBaseIdentityProver(params: WorkspaceProverParams): BaseIdentityProver {
+  return (request) => runPromise(proveWorkspaceBaseIdentity(params, request));
+}
+
+/** Where the default prover reads the candidate (the attempt's workspace) and the trusted base (the host checkout). */
+export interface WorkspaceProverParams {
   workspaceExec: WorkspaceExec;
   workspaceRoot: string;
   hostRepoRoot: string;
   hostGit?: (args: string[]) => Promise<CommandResult>;
-}): BaseIdentityProver {
-  const hostGit = params.hostGit ?? ((args: string[]) => runCommand(params.hostRepoRoot, ["git", "-C", params.hostRepoRoot, ...args], { timeoutMs: 60_000 }));
-  // TODO(port:A-CALLBACK): ninja: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-  const ninja = async (args: string[]): Promise<CommandResult | null> => {
-    try {
-      return await params.workspaceExec.exec(["ninja", ...args], { timeoutMs: 120_000 });
-    } catch {
-      return null;
+}
+
+/** The default prover's work for one request (see workspaceBaseIdentityProver). */
+export const proveWorkspaceBaseIdentity = (
+  params: WorkspaceProverParams,
+  { trustedBaseRev, claimBaseRev, sourcePath, objectTarget, changedPaths }: Parameters<BaseIdentityProver>[0],
+): Effect.Effect<BaseIdentityProof | string, Rejected> => Effect.gen(function* () {
+  const hostGit = (args: string[]) => fromPromise(() => (params.hostGit ?? ((gitArgs: string[]) => runCommand(params.hostRepoRoot, ["git", "-C", params.hostRepoRoot, ...gitArgs], { timeoutMs: 60_000 })))(args));
+  /** A workspace command, or null when it could not run. */
+  const exec = (command: string[], timeoutMs: number): Effect.Effect<CommandResult | null> =>
+    attempt(fromPromise(() => params.workspaceExec.exec(command, { timeoutMs }))).pipe(Effect.map((ran) => (ran.ok ? ran.value : null)));
+  const ninja = (args: string[]) => exec(["ninja", ...args], 120_000);
+  if ([trustedBaseRev, claimBaseRev].some((rev) => rev.startsWith("-"))) return "unusable revision";
+  const source = repoRelative(sourcePath, params.workspaceRoot);
+  if (!source) return "the target has no repo-relative source path";
+  if (!objectTarget) return "the unit's object is unknown, so its compile inputs are unknown";
+  const deps = yield* ninja(["-t", "deps", objectTarget]);
+  const recorded = deps?.exitCode === 0 ? parseNinjaDeps(deps.stdout) : null;
+  if (!recorded) return `no recorded compile dependencies for ${objectTarget}`;
+  const objectInputs = yield* ninja(["-t", "inputs", objectTarget]);
+  if (objectInputs?.exitCode !== 0) return `ninja cannot list the build inputs of ${objectTarget}`;
+  const definition = yield* ninja(["-t", "inputs", "build.ninja"]);
+  if (definition?.exitCode !== 0) return "ninja cannot list the build definition's inputs (configure script and config)";
+
+  const tracked = new Set<string>([source]);
+  const generated = new Map<string, string>();
+  const pending: string[] = [];
+  const add = (name: string) => {
+    const rel = repoRelative(name, params.workspaceRoot);
+    if (!rel) return;
+    if (!generatedPath(rel)) tracked.add(rel);
+    else if (!generated.has(rel)) {
+      generated.set(rel, name);
+      pending.push(name);
     }
   };
-  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
-  return async ({ trustedBaseRev, claimBaseRev, sourcePath, objectTarget, changedPaths }) => {
-    if ([trustedBaseRev, claimBaseRev].some((rev) => rev.startsWith("-"))) return "unusable revision";
-    const source = repoRelative(sourcePath, params.workspaceRoot);
-    if (!source) return "the target has no repo-relative source path";
-    if (!objectTarget) return "the unit's object is unknown, so its compile inputs are unknown";
-    const deps = await ninja(["-t", "deps", objectTarget]);
-    const recorded = deps?.exitCode === 0 ? parseNinjaDeps(deps.stdout) : null;
-    if (!recorded) return `no recorded compile dependencies for ${objectTarget}`;
-    const objectInputs = await ninja(["-t", "inputs", objectTarget]);
-    if (objectInputs?.exitCode !== 0) return `ninja cannot list the build inputs of ${objectTarget}`;
-    const definition = await ninja(["-t", "inputs", "build.ninja"]);
-    if (definition?.exitCode !== 0) return "ninja cannot list the build definition's inputs (configure script and config)";
+  for (const name of [...recorded, ...outputLines(objectInputs.stdout), ...outputLines(definition.stdout)]) add(name);
+  while (pending.length > 0) {
+    if (generated.size > MAX_GENERATED_INPUTS) return `more than ${MAX_GENERATED_INPUTS} generated compile inputs to follow`;
+    const name = pending.shift()!;
+    const rel = repoRelative(name, params.workspaceRoot)!;
+    const inputs = yield* ninja(["-t", "inputs", name]);
+    if (inputs?.exitCode !== 0) return `ninja cannot list the inputs of generated ${rel}`;
+    const own = yield* ninja(["-t", "deps", name]);
+    for (const input of [...outputLines(inputs.stdout), ...(own?.exitCode === 0 ? parseNinjaDeps(own.stdout) ?? [] : [])]) add(input);
+  }
 
-    const tracked = new Set<string>([source]);
-    const generated = new Map<string, string>();
-    const pending: string[] = [];
-    const add = (name: string) => {
-      const rel = repoRelative(name, params.workspaceRoot);
-      if (!rel) return;
-      if (!generatedPath(rel)) tracked.add(rel);
-      else if (!generated.has(rel)) {
-        generated.set(rel, name);
-        pending.push(name);
-      }
-    };
-    for (const name of [...recorded, ...outputLines(objectInputs.stdout), ...outputLines(definition.stdout)]) add(name);
-    while (pending.length > 0) {
-      if (generated.size > MAX_GENERATED_INPUTS) return `more than ${MAX_GENERATED_INPUTS} generated compile inputs to follow`;
-      const name = pending.shift()!;
-      const rel = repoRelative(name, params.workspaceRoot)!;
-      const inputs = await ninja(["-t", "inputs", name]);
-      if (inputs?.exitCode !== 0) return `ninja cannot list the inputs of generated ${rel}`;
-      const own = await ninja(["-t", "deps", name]);
-      for (const input of [...outputLines(inputs.stdout), ...(own?.exitCode === 0 ? parseNinjaDeps(own.stdout) ?? [] : [])]) add(input);
+  const changed = changedPaths.map((path) => repoRelative(path, params.workspaceRoot)).filter((path): path is string => path !== null);
+  const outside = changed.filter((path) => !tracked.has(path));
+  if (outside.length > 0) return `the attempt changes files outside the target's compile inputs: ${outside.slice(0, 5).join(", ")}`;
+
+  const paths = [...tracked].sort();
+  const trusted = new Map<string, string>();
+  for (let index = 0; index < paths.length; index += HASH_CHUNK) {
+    const tree = yield* hostGit(["ls-tree", "-r", trustedBaseRev, "--", ...paths.slice(index, index + HASH_CHUNK)]);
+    if (tree.exitCode !== 0) return `could not read the trusted base ${trustedBaseRev}`;
+    for (const line of tree.stdout.split(/\r?\n/)) {
+      const match = /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(line);
+      if (match) trusted.set(match[2]!, match[1]!);
     }
-
-    const changed = changedPaths.map((path) => repoRelative(path, params.workspaceRoot)).filter((path): path is string => path !== null);
-    const outside = changed.filter((path) => !tracked.has(path));
-    if (outside.length > 0) return `the attempt changes files outside the target's compile inputs: ${outside.slice(0, 5).join(", ")}`;
-
-    const paths = [...tracked].sort();
-    const trusted = new Map<string, string>();
-    for (let index = 0; index < paths.length; index += HASH_CHUNK) {
-      const tree = await hostGit(["ls-tree", "-r", trustedBaseRev, "--", ...paths.slice(index, index + HASH_CHUNK)]);
-      if (tree.exitCode !== 0) return `could not read the trusted base ${trustedBaseRev}`;
-      for (const line of tree.stdout.split(/\r?\n/)) {
-        const match = /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(line);
-        if (match) trusted.set(match[2]!, match[1]!);
+  }
+  const missing = paths.find((path) => !trusted.has(path));
+  if (missing) return `compile input ${missing} is not in the trusted base ${trustedBaseRev}`;
+  const hashOf = (list: string[]): Effect.Effect<Map<string, string> | string> => Effect.gen(function* () {
+    const hashes = new Map<string, string>();
+    for (let index = 0; index < list.length; index += HASH_CHUNK) {
+      const chunk = list.slice(index, index + HASH_CHUNK);
+      const hashed = yield* attempt(fromPromise(() => params.workspaceExec.exec(["git", "hash-object", "--", ...chunk], { timeoutMs: 120_000 })));
+      if (!hashed.ok) {
+        return `could not hash the compile inputs in the attempt's workspace: ${hashed.failure instanceof Error ? hashed.failure.message : String(hashed.failure)}`;
       }
+      const result: CommandResult = hashed.value;
+      const lines = outputLines(result.stdout);
+      if (result.exitCode !== 0 || lines.length !== chunk.length) return "could not hash the compile inputs in the attempt's workspace";
+      chunk.forEach((path, offset) => hashes.set(path, lines[offset]!));
     }
-    const missing = paths.find((path) => !trusted.has(path));
-    if (missing) return `compile input ${missing} is not in the trusted base ${trustedBaseRev}`;
-    // TODO(port:A-CALLBACK): regenerate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-    /**
-     * Regenerates every source-derived generated input from the (verified)
-     * trusted-base inputs and compares content, so a tampered output with a
-     * fresh timestamp cannot pass. The candidates are moved to a scratch
-     * directory, ninja rebuilds them in one run (a whole chain, prerequisites
-     * first), their hashes are compared, and the candidates are put back
-     * whatever happened: the workspace is left as found. ninja's build
-     * definition names absolute output paths, so the rebuild cannot be
-     * redirected into a separate root.
-     */
-    const regenerate = async (outputs: Array<{ rel: string; name: string }>): Promise<Map<string, string> | string> => {
-      if (outputs.length === 0) return new Map();
-      // TODO(port:A-CALLBACK): run: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-      const run = async (command: string[]): Promise<CommandResult | null> => {
-        try {
-          return await params.workspaceExec.exec(command, { timeoutMs: 600_000 });
-        } catch {
-          return null;
-        }
-      };
-      const scratch = (await run(["mktemp", "-d"]))?.stdout.trim();
-      if (!scratch) return "could not create a scratch directory to regenerate the generated compile inputs";
-      const saved: Array<{ name: string; copy: string }> = [];
-      try {
-        for (const [index, output] of outputs.entries()) {
-          const copy = `${scratch}/${index}`;
-          if ((await run(["cp", "-p", output.name, copy]))?.exitCode !== 0) return `could not set aside generated input ${output.rel}`;
-          saved.push({ name: output.name, copy });
-        }
-        const candidates = await hashOf(saved.map(({ copy }) => copy));
-        if (typeof candidates === "string") return candidates;
-        for (const output of outputs) {
-          if ((await run(["rm", "-f", output.name]))?.exitCode !== 0) return `could not remove generated input ${output.rel} to regenerate it`;
-        }
-        const rebuilt = await run(["ninja", ...outputs.map(({ name }) => name)]);
-        if (rebuilt?.exitCode !== 0) return `could not regenerate the generated compile inputs from the trusted-base inputs: ${(rebuilt?.stderr || rebuilt?.stdout || "ninja failed").trim().slice(-300)}`;
-        const fresh = await hashOf(outputs.map(({ name }) => name));
-        if (typeof fresh === "string") return fresh;
-        const hashes = new Map<string, string>();
-        for (const [index, output] of outputs.entries()) {
-          const blob = fresh.get(output.name)!;
-          if (blob !== candidates.get(saved[index]!.copy)) return `generated input ${output.rel} does not match its regeneration from the trusted-base inputs`;
-          hashes.set(output.rel, blob);
-        }
-        return hashes;
-      } finally {
-        for (const { name, copy } of saved) await run(["mv", "-f", copy, name]);
-        await run(["rm", "-rf", scratch]);
+    return hashes;
+  });
+  /**
+   * Regenerates every source-derived generated input from the (verified)
+   * trusted-base inputs and compares content, so a tampered output with a
+   * fresh timestamp cannot pass. The candidates are moved to a scratch
+   * directory, ninja rebuilds them in one run (a whole chain, prerequisites
+   * first), their hashes are compared, and the candidates are put back
+   * whatever happened: the workspace is left as found. ninja's build
+   * definition names absolute output paths, so the rebuild cannot be
+   * redirected into a separate root.
+   */
+  const regenerate = (outputs: Array<{ rel: string; name: string }>): Effect.Effect<Map<string, string> | string> => Effect.gen(function* () {
+    if (outputs.length === 0) return new Map<string, string>();
+    const run = (command: string[]) => exec(command, 600_000);
+    const scratch = (yield* run(["mktemp", "-d"]))?.stdout.trim();
+    if (!scratch) return "could not create a scratch directory to regenerate the generated compile inputs";
+    const saved: Array<{ name: string; copy: string }> = [];
+    const putBack = Effect.suspend(() => Effect.gen(function* () {
+      for (const { name, copy } of saved) yield* run(["mv", "-f", copy, name]);
+      yield* run(["rm", "-rf", scratch]);
+    }));
+    const compare = Effect.gen(function* () {
+      for (const [index, output] of outputs.entries()) {
+        const copy = `${scratch}/${index}`;
+        if ((yield* run(["cp", "-p", output.name, copy]))?.exitCode !== 0) return `could not set aside generated input ${output.rel}`;
+        saved.push({ name: output.name, copy });
       }
-    };
-    // TODO(port:A-CALLBACK): hashOf: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
-    const hashOf = async (list: string[]): Promise<Map<string, string> | string> => {
+      const candidates = yield* hashOf(saved.map(({ copy }) => copy));
+      if (typeof candidates === "string") return candidates;
+      for (const output of outputs) {
+        if ((yield* run(["rm", "-f", output.name]))?.exitCode !== 0) return `could not remove generated input ${output.rel} to regenerate it`;
+      }
+      const rebuilt = yield* run(["ninja", ...outputs.map(({ name }) => name)]);
+      if (rebuilt?.exitCode !== 0) return `could not regenerate the generated compile inputs from the trusted-base inputs: ${(rebuilt?.stderr || rebuilt?.stdout || "ninja failed").trim().slice(-300)}`;
+      const fresh = yield* hashOf(outputs.map(({ name }) => name));
+      if (typeof fresh === "string") return fresh;
       const hashes = new Map<string, string>();
-      for (let index = 0; index < list.length; index += HASH_CHUNK) {
-        const chunk = list.slice(index, index + HASH_CHUNK);
-        let result: CommandResult;
-        try {
-          result = await params.workspaceExec.exec(["git", "hash-object", "--", ...chunk], { timeoutMs: 120_000 });
-        } catch (error) {
-          return `could not hash the compile inputs in the attempt's workspace: ${error instanceof Error ? error.message : String(error)}`;
-        }
-        const lines = outputLines(result.stdout);
-        if (result.exitCode !== 0 || lines.length !== chunk.length) return "could not hash the compile inputs in the attempt's workspace";
-        chunk.forEach((path, offset) => hashes.set(path, lines[offset]!));
+      for (const [index, output] of outputs.entries()) {
+        const blob = fresh.get(output.name)!;
+        if (blob !== candidates.get(saved[index]!.copy)) return `generated input ${output.rel} does not match its regeneration from the trusted-base inputs`;
+        hashes.set(output.rel, blob);
       }
       return hashes;
-    };
-    const actual = await hashOf(paths);
-    if (typeof actual === "string") return actual;
-    const differs = paths.find((path) => actual.get(path) !== trusted.get(path));
-    if (differs) return `${differs} differs from the trusted base ${trustedBaseRev}`;
-    const generatedPaths = [...generated.keys()].sort();
-    const toolchain = generatedPaths.filter((rel) => TOOLCHAIN_OUTPUT.test(rel));
-    for (const rel of toolchain) {
-      const dryRun = await ninja(["-n", generated.get(rel)!]);
-      if (dryRun?.exitCode !== 0 || !/no work to do/i.test(dryRun.stdout)) return `build tool ${rel} is not up to date`;
-    }
-    const derived = generatedPaths.filter((rel) => !TOOLCHAIN_OUTPUT.test(rel));
-    const regenerated = await regenerate(derived.map((rel) => ({ rel, name: generated.get(rel)! })));
-    if (typeof regenerated === "string") return regenerated;
-    const toolchainHashes = await hashOf(toolchain);
-    if (typeof toolchainHashes === "string") return toolchainHashes;
-    const generatedHashes = new Map([...regenerated, ...toolchainHashes]);
-    const inputs: BaseIdentityInput[] = [
-      ...paths.map((path) => ({ path, blob: trusted.get(path)! })),
-      ...generatedPaths.map((path) => ({ path, blob: generatedHashes.get(path)!, generated: true })),
-    ].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
-    const proof = { trustedBaseRev, claimBaseRev, sourcePath: source, inputs, dependenciesKnown: true };
-    return { ...proof, proofHash: baseIdentityProofHash(proof) };
-  };
-}
+    });
+    return yield* Effect.ensuring(compare, putBack);
+  });
+  const actual = yield* hashOf(paths);
+  if (typeof actual === "string") return actual;
+  const differs = paths.find((path) => actual.get(path) !== trusted.get(path));
+  if (differs) return `${differs} differs from the trusted base ${trustedBaseRev}`;
+  const generatedPaths = [...generated.keys()].sort();
+  const toolchain = generatedPaths.filter((rel) => TOOLCHAIN_OUTPUT.test(rel));
+  for (const rel of toolchain) {
+    const dryRun = yield* ninja(["-n", generated.get(rel)!]);
+    if (dryRun?.exitCode !== 0 || !/no work to do/i.test(dryRun.stdout)) return `build tool ${rel} is not up to date`;
+  }
+  const derived = generatedPaths.filter((rel) => !TOOLCHAIN_OUTPUT.test(rel));
+  const regenerated = yield* regenerate(derived.map((rel) => ({ rel, name: generated.get(rel)! })));
+  if (typeof regenerated === "string") return regenerated;
+  const toolchainHashes = yield* hashOf(toolchain);
+  if (typeof toolchainHashes === "string") return toolchainHashes;
+  const generatedHashes = new Map([...regenerated, ...toolchainHashes]);
+  const inputs: BaseIdentityInput[] = [
+    ...paths.map((path) => ({ path, blob: trusted.get(path)! })),
+    ...generatedPaths.map((path) => ({ path, blob: generatedHashes.get(path)!, generated: true })),
+  ].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+  const proof = { trustedBaseRev, claimBaseRev, sourcePath: source, inputs, dependenciesKnown: true };
+  // baseIdentityProofHash lives in harness-runtime/run-state (not yet ported).
+  const proofHash = yield* fromSync(() => baseIdentityProofHash(proof));
+  const identity: BaseIdentityProof = { ...proof, proofHash };
+  return identity;
+});

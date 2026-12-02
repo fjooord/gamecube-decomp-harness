@@ -1,17 +1,20 @@
 import { resolve } from "node:path";
+import { Effect } from "effect";
+import { fromPromise, runPromise } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 import { changedSourcePathsFromDiff } from "@server/core/validation/format/clang-format.js";
 import {
   EDIT_SCOPE_INSTRUCTION,
   editScopeRejectedHunks,
   orderingActive,
   orderingEnforced,
-  runEditScope,
+  runEditScopeEffect,
   type EditScopeHunk,
   type EditScopeOrderingPolicy,
   type EditScopeResult,
   type EditScopeRunner,
 } from "@server/core/validation/edit-scope/edit-scope.js";
-import { loadBoundUnusedChecks } from "@server/core/validation/edit-scope/unused-evidence.js";
+import { loadBoundUnusedChecksEffect } from "@server/core/validation/edit-scope/unused-evidence.js";
 import { UNUSED_BODY_INSTRUCTION } from "@server/core/validation/steering/steering-check.js";
 import type { WorkerRunnerValidation } from "./runner-validation.js";
 
@@ -79,14 +82,14 @@ export function editScopeUnusedInstruction(hunks: readonly EditScopeHunk[]): str
 /** The gate runs when the game's ordering is active and the attempt changed source. */
 export function editScopeGateApplies(params: {
   policy: EditScopeOrderingPolicy | null | undefined;
-  postAttemptDiffText?: string;
+  postAttemptDiffText?: string | undefined;
 }): boolean {
   if (!params.policy || !orderingActive(params.policy.mode)) return false;
   return changedSourcePathsFromDiff(params.postAttemptDiffText ?? "").length > 0;
 }
 
 /** `edit_scope.py check` arguments for the worker gate (without `--policy-json` / `--json`). */
-export function workerEditScopeArgs(params: { baseRev: string; targetUnit?: string | null; unusedChecksPath?: string | null }): string[] {
+export function workerEditScopeArgs(params: { baseRev: string; targetUnit?: string | null | undefined; unusedChecksPath?: string | null | undefined }): string[] {
   return [
     "check",
     "--repo",
@@ -125,22 +128,29 @@ export function applyEditScopeToValidation<T extends WorkerRunnerValidation>(val
   return { ...recorded, status: "edit_scope_rejected", reasons: [...validation.reasons, reason] };
 }
 
-// TODO(port:A-FN): evaluateWorkerEditScopeGate: convertible: no await or throw in try, no runner in reach, no returned Promise
-/** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
-export async function evaluateWorkerEditScopeGate<T extends WorkerRunnerValidation>(params: {
+/** The parameters of the pre-steering edit-scope gate. */
+export interface WorkerEditScopeGateParams<T extends WorkerRunnerValidation> {
   validation: T;
   options: WorkerEditScopeGateOptions | null | undefined;
   targetUnit: string;
   outputDir: string;
   attemptIndex: number;
-  postAttemptDiffText?: string;
-}): Promise<T> {
+  postAttemptDiffText?: string | undefined;
+}
+
+/** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
+export function evaluateWorkerEditScopeGate<T extends WorkerRunnerValidation>(params: WorkerEditScopeGateParams<T>): Promise<T> {
+  return runPromise(evaluateWorkerEditScopeGateEffect(params));
+}
+
+/** Runs the gate when it applies and folds its result into the validation; anything else is returned unchanged. */
+export const evaluateWorkerEditScopeGateEffect = <T extends WorkerRunnerValidation>(params: WorkerEditScopeGateParams<T>): Effect.Effect<T> => Effect.gen(function* () {
   const options = params.options;
   if (!options || !editScopeGateApplies({ policy: options.policy, postAttemptDiffText: params.postAttemptDiffText })) {
     return params.validation;
   }
   const result: EditScopeResult = options.baseRev
-    ? await runEditScope({
+    ? yield* runEditScopeEffect({
         runner: options.runner,
         where: "sandbox",
         args: workerEditScopeArgs({ baseRev: options.baseRev, targetUnit: params.targetUnit, unusedChecksPath: options.unusedChecksPath }),
@@ -149,14 +159,13 @@ export async function evaluateWorkerEditScopeGate<T extends WorkerRunnerValidati
       })
     : { mode: options.policy.mode, report: null, error: "no claim base revision", durationMs: 0 };
   return applyEditScopeToValidation(params.validation, result);
-}
+});
 
 /** Where the worker cycle uploads a previous attempt's `unused_checks` inside the sandbox workspace. */
 export function sandboxUnusedChecksPath(attemptIndex: number): string {
   return `build/edit_scope/attempt-${attemptIndex}.unused_checks.json`;
 }
 
-// TODO(port:A-FN): evaluateWorkerEditScopeUnused: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * After steering: when the pre-steering check saw UNUSED hunks and the attempt
  * is still `passed`, re-run the check with this attempt's bound steering
@@ -164,13 +173,7 @@ export function sandboxUnusedChecksPath(attemptIndex: number): string {
  * only; enforce rejects a dead or still-unverified UNUSED body, a re-check
  * that could not run, or deferred UNUSED hunks without a steering decision.
  */
-export async function evaluateWorkerEditScopeUnused<T extends WorkerRunnerValidation>(params: {
-  validation: T;
-  options: WorkerEditScopeGateOptions | null | undefined;
-  targetUnit: string;
-  outputDir: string;
-  attemptIndex: number;
-}): Promise<T> {
+export const evaluateWorkerEditScopeUnusedEffect = <T extends WorkerRunnerValidation>(params: WorkerEditScopeUnusedParams<T>): Effect.Effect<T> => Effect.gen(function* () {
   const options = params.options;
   const first = params.validation.editScope;
   if (!options || !first?.report || params.validation.status !== "passed") return params.validation;
@@ -178,7 +181,7 @@ export async function evaluateWorkerEditScopeUnused<T extends WorkerRunnerValida
   const mode = options.policy.mode;
   const started = Date.now();
   let result: EditScopeResult;
-  const checks = await loadBoundUnusedChecks(params.validation.steering, { baseRev: options.baseRev });
+  const checks = yield* loadBoundUnusedChecksEffect(params.validation.steering, { baseRev: options.baseRev });
   if (!checks) {
     const why = params.validation.steering?.error ?? (params.validation.steering ? "no decision" : "steering did not run");
     result = { mode, report: null, error: `no steering decision certifies the UNUSED reconstructions (${why})`, durationMs: Date.now() - started };
@@ -188,15 +191,12 @@ export async function evaluateWorkerEditScopeUnused<T extends WorkerRunnerValida
     result = { mode, report: null, error: "no sandbox upload for the UNUSED evidence", durationMs: Date.now() - started };
   } else {
     const path = sandboxUnusedChecksPath(params.attemptIndex);
-    let uploadError: string | null = null;
-    try {
-      await options.uploadToSandbox(path, JSON.stringify(checks));
-    } catch (error) {
-      uploadError = error instanceof Error ? error.message : String(error);
-    }
+    const upload = options.uploadToSandbox;
+    const uploaded = yield* attempt(fromPromise(() => upload(path, JSON.stringify(checks))));
+    const uploadError = uploaded.ok ? null : uploaded.failure instanceof Error ? uploaded.failure.message : String(uploaded.failure);
     result = uploadError
       ? { mode, report: null, error: `UNUSED evidence upload failed: ${uploadError}`, durationMs: Date.now() - started }
-      : await runEditScope({
+      : yield* runEditScopeEffect({
           runner: options.runner,
           where: "sandbox",
           args: workerEditScopeArgs({ baseRev: options.baseRev, targetUnit: params.targetUnit, unusedChecksPath: path }),
@@ -219,6 +219,20 @@ export async function evaluateWorkerEditScopeUnused<T extends WorkerRunnerValida
     ...(other.length > 0 || unused.length === 0 ? [`edit_scope: ${other.length > 0 ? hunksText(other) : "rejected"}. ${EDIT_SCOPE_INSTRUCTION}`] : []),
   ];
   return { ...recorded, status: "edit_scope_rejected", reasons: [...params.validation.reasons, ...reasons] };
+});
+
+/** The parameters of the post-steering UNUSED re-check. */
+export interface WorkerEditScopeUnusedParams<T extends WorkerRunnerValidation> {
+  validation: T;
+  options: WorkerEditScopeGateOptions | null | undefined;
+  targetUnit: string;
+  outputDir: string;
+  attemptIndex: number;
+}
+
+/** The post-steering UNUSED re-check (see evaluateWorkerEditScopeUnusedEffect). */
+export function evaluateWorkerEditScopeUnused<T extends WorkerRunnerValidation>(params: WorkerEditScopeUnusedParams<T>): Promise<T> {
+  return runPromise(evaluateWorkerEditScopeUnusedEffect(params));
 }
 
 /** Repair text for an enforced UNUSED rejection, or null when the rejection is not about UNUSED bodies. */

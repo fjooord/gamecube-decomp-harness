@@ -6,6 +6,7 @@ import type { WorkspaceExec } from "@server/infrastructure/shell";
 import { objdiffReportConfigArgs, objdiffUnitNameForSource, resolveConfigUnitsFromHunks } from "./change-validation.js";
 import { evaluateUndefinedSymbolGate, parseSymbolsTxt, symbolsTxtNames } from "./micro-gates.js";
 import { UNIT_REPORT_PLACEMENT_ENV } from "./unit-report-summary.js";
+import { envPatches } from "@server/core/agent-catalog/test-env.test-support";
 
 const SYMBOLS_PATH = "config/GALE01/symbols.txt";
 /** Lines that exercise parseSymbolsTxt's two regexes: whitespace kinds, CRLF, odd name characters, spacing around `scope:global`. */
@@ -46,17 +47,14 @@ function checkout(files: Record<string, string>): string {
   return directory;
 }
 
-const saved = process.env[UNIT_REPORT_PLACEMENT_ENV];
-afterEach(() => {
-  if (saved === undefined) delete process.env[UNIT_REPORT_PLACEMENT_ENV];
-  else process.env[UNIT_REPORT_PLACEMENT_ENV] = saved;
-});
+const env = envPatches();
+afterEach(() => env.restore());
 
 describe("symbols.txt queried in the sandbox", () => {
   test("answers exactly what parseSymbolsTxt says about the queried names, and returns nothing else", async () => {
     const directory = checkout({ [SYMBOLS_PATH]: SYMBOLS_TXT });
     const received: string[] = [];
-    process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+    env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
     const sandbox = await symbolsTxtNames(localSandbox(directory, received), SYMBOLS_PATH, QUERIED);
     const parsed = parseSymbolsTxt(SYMBOLS_TXT);
     const wanted = new Set(QUERIED);
@@ -65,7 +63,7 @@ describe("symbols.txt queried in the sandbox", () => {
     expect([...sandbox.globals!].sort()).toEqual([...parsed.globals].filter((name) => wanted.has(name)).sort());
     expect(received.join("")).not.toContain(".text:0x");
 
-    process.env[UNIT_REPORT_PLACEMENT_ENV] = "host";
+    env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "host" });
     const host = await symbolsTxtNames(localSandbox(directory), SYMBOLS_PATH, QUERIED);
     expect([...host.all!].filter((name) => wanted.has(name)).sort()).toEqual([...sandbox.all!].sort());
   });
@@ -75,10 +73,10 @@ describe("symbols.txt queried in the sandbox", () => {
     const gate = (symbolsTxtPath = SYMBOLS_PATH) => evaluateUndefinedSymbolGate({
       enabled: true, objectTarget: "build/a.o", baselineUndefined: ["lbl_80400000"], workspaceExec: localSandbox(directory), symbolsTxtPath,
     });
-    process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+    env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
     const sandbox = await gate();
     const sandboxMissing = await gate("config/missing/symbols.txt");
-    process.env[UNIT_REPORT_PLACEMENT_ENV] = "host";
+    env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "host" });
     expect(sandbox).toEqual(await gate());
     expect(sandbox.status).toBe("failed");
     expect(sandbox.reasons[0]).toContain("ftCo_New");
@@ -113,14 +111,14 @@ describe("scoped-check lookups resolved in the sandbox", () => {
       const directory = checkout({ "objdiff.json": text });
       const received: string[] = [];
       for (const source of sources) {
-        process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+        env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
         const sandbox = await objdiffUnitNameForSource(directory, source, localSandbox(directory, received));
-        process.env[UNIT_REPORT_PLACEMENT_ENV] = "host";
+        env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "host" });
         expect(sandbox).toBe(await objdiffUnitNameForSource(directory, source, localSandbox(directory)));
       }
       expect(received.join("")).not.toContain("UNRELATED_MARKER");
     }
-    process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+    env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
     const directory = checkout({ "objdiff.json": JSON.stringify(config) });
     expect(await objdiffUnitNameForSource(directory, "src/main/numeric.c", localSandbox(directory))).toBe("main/numeric.c");
     expect(await objdiffUnitNameForSource(directory, "src/main/dup.c", localSandbox(directory))).toBe("main/first");
@@ -169,14 +167,14 @@ describe("scoped-check lookups resolved in the sandbox", () => {
       for (const metadataPath of [SYMBOLS_PATH, "config/GALE01/splits.txt"]) {
         const received: string[] = [];
         const resolve = (exec: WorkspaceExec) => resolveConfigUnitsFromHunks({ repoRoot: directory, baseRev: base, metadataPath, workspaceExec: exec });
-        process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+        env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
         const sandbox = await resolve(localSandbox(directory, received));
-        process.env[UNIT_REPORT_PLACEMENT_ENV] = "host";
+        env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "host" });
         expect(sandbox).toEqual(await resolve(localSandbox(directory)));
         expect(received.join("")).not.toContain("UNRELATED_MARKER/unit.c:");
       }
     }
-    process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+    env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
     writeFileSync(join(directory, SYMBOLS_PATH), edits[0]!);
     expect(await resolveConfigUnitsFromHunks({ repoRoot: directory, baseRev: base, metadataPath: SYMBOLS_PATH, workspaceExec: localSandbox(directory) }))
       .toEqual(["src/main/alpha.c", "src/main/beta.c", "src/main/gamma.cpp"]);
@@ -197,13 +195,13 @@ describe("build.ninja objdiff arguments parsed in the sandbox", () => {
     for (const ninja of [...ninjas, null]) {
       const directory = checkout(ninja === null ? {} : { "build.ninja": ninja });
       const received: string[] = [];
-      process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+      env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
       const sandbox = await objdiffReportConfigArgs(directory, localSandbox(directory, received));
-      process.env[UNIT_REPORT_PLACEMENT_ENV] = "host";
+      env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "host" });
       expect(sandbox).toEqual(await objdiffReportConfigArgs(directory, localSandbox(directory)));
       expect(received.join("")).not.toContain("UNRELATED_MARKER");
     }
-    process.env[UNIT_REPORT_PLACEMENT_ENV] = "sandbox";
+    env.set({ [UNIT_REPORT_PLACEMENT_ENV]: "sandbox" });
     const directory = checkout({ "build.ninja": ninjas[0]! });
     expect(await objdiffReportConfigArgs(directory, localSandbox(directory))).toEqual(["--config", "functionRelocDiffs=data_value", "--config", "spaceBetweenArgs=false"]);
   });

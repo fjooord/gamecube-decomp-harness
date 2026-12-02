@@ -1,7 +1,7 @@
 import type { WorkspaceExec, CommandResult } from "@server/infrastructure/shell";
 import { EXACT_SCORE } from "@server/core/validation/objdiff/constants.js";
-import { querySymbolsTxtInSandbox } from "./sandbox-source-queries.js";
-import { unitReportPlacement } from "./unit-report-summary.js";
+import { querySymbolsTxtInSandboxEffect, type SymbolsQueryResult } from "./sandbox-source-queries.js";
+import { unitReportPlacementEffect, type UnitReportPlacementError } from "./unit-report-summary.js";
 import type { WorkerUnitScoreSnapshot } from "./change-validation.js";
 import {
   clangFormatVersionMismatch,
@@ -16,7 +16,9 @@ import {
   type GameSymbolCheckConfig,
   type SymbolCheckResult,
 } from "@server/core/validation/symbols/symbol-check.js";
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import { fromPromise, runPromise } from "@server/core/shared/run";
+import { attempt } from "@server/core/agent-catalog/attempt";
 
 export const WorkerMicroGateFlags = Schema.Struct({
   sectionParity: Schema.mutableKey(Schema.Boolean),
@@ -120,34 +122,49 @@ try:
 except Exception as error:
  print(error,file=sys.stderr); sys.exit(2)`;
 
-// TODO(port:A-FN): listUndefinedSymbols: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 /** Newline-separated undefined global symbol names of a 32-bit big-endian PowerPC ELF object. */
-export async function listUndefinedSymbols(params: {
+export const listUndefinedSymbolsEffect = (params: {
+  objectPath: string;
+  workspaceExec: WorkspaceExec;
+}): Effect.Effect<{ symbols: string[] | null; error: string | null }> =>
+  attempt(fromPromise(() => params.workspaceExec.exec(["python3", "-c", LIST_UNDEFINED_SYMBOLS_SCRIPT, params.objectPath]))).pipe(
+    Effect.map((run) => {
+      if (!run.ok) return { symbols: null, error: errorMessage(run.failure) };
+      const result: CommandResult = run.value;
+      if (result.exitCode !== 0) {
+        return { symbols: null, error: result.stderr.trim() || `python3 exited with code ${result.exitCode}` };
+      }
+      return {
+        symbols: [...new Set(result.stdout.split(/\r?\n/).map((name) => name.trim()).filter(Boolean))].sort(),
+        error: null,
+      };
+    }),
+  );
+
+/** Newline-separated undefined global symbol names of a 32-bit big-endian PowerPC ELF object. */
+export function listUndefinedSymbols(params: {
   objectPath: string;
   workspaceExec: WorkspaceExec;
 }): Promise<{ symbols: string[] | null; error: string | null }> {
-  try {
-    const result: CommandResult = await params.workspaceExec.exec(["python3", "-c", LIST_UNDEFINED_SYMBOLS_SCRIPT, params.objectPath]);
-    if (result.exitCode !== 0) {
-      return { symbols: null, error: result.stderr.trim() || `python3 exited with code ${result.exitCode}` };
-    }
-    return {
-      symbols: [...new Set(result.stdout.split(/\r?\n/).map((name) => name.trim()).filter(Boolean))].sort(),
-      error: null,
-    };
-  } catch (error) {
-    return { symbols: null, error: error instanceof Error ? error.message : String(error) };
-  }
+  return runPromise(listUndefinedSymbolsEffect(params));
 }
 
-// TODO(port:A-FN): evaluateUndefinedSymbolGate: convertible: no await or throw in try, no runner in reach, no returned Promise
-export async function evaluateUndefinedSymbolGate(params: {
+/** The parameters of the undefined-symbols gate. */
+export interface UndefinedSymbolGateParams {
   enabled: boolean;
   objectTarget: string | null;
   baselineUndefined: string[] | null;
   workspaceExec: WorkspaceExec;
   symbolsTxtPath?: string;
-}): Promise<WorkerMicroGateResult> {
+}
+
+export function evaluateUndefinedSymbolGate(params: UndefinedSymbolGateParams): Promise<WorkerMicroGateResult> {
+  return runPromise(evaluateUndefinedSymbolGateEffect(params));
+}
+
+export const evaluateUndefinedSymbolGateEffect = (params: UndefinedSymbolGateParams): Effect.Effect<WorkerMicroGateResult, UnitReportPlacementError> => Effect.gen(function* () {
   const gate = "undefined_symbols" as const;
   if (!params.enabled) {
     return { gate, status: "skipped", reasons: ["undefined symbols gate disabled by game validation config"] };
@@ -156,13 +173,13 @@ export async function evaluateUndefinedSymbolGate(params: {
     return { gate, status: "skipped", reasons: ["rebuilt object target unavailable"] };
   }
 
-  const listed = await listUndefinedSymbols({ objectPath: params.objectTarget, workspaceExec: params.workspaceExec });
+  const listed = yield* listUndefinedSymbolsEffect({ objectPath: params.objectTarget, workspaceExec: params.workspaceExec });
   if (!listed.symbols) {
     return { gate, status: "tool_unavailable", reasons: [], toolError: listed.error };
   }
 
   const symbolsTxtPath = params.symbolsTxtPath ?? "config/GALE01/symbols.txt";
-  const symbols = await symbolsTxtNames(params.workspaceExec, symbolsTxtPath, listed.symbols);
+  const symbols = yield* symbolsTxtNamesEffect(params.workspaceExec, symbolsTxtPath, listed.symbols);
   if (!symbols.all) return { gate, status: "tool_unavailable", reasons: [], toolError: symbols.error };
 
   const known = new Set([...params.baselineUndefined ?? [], ...symbols.all]);
@@ -171,13 +188,13 @@ export async function evaluateUndefinedSymbolGate(params: {
     (name) => `undefined symbol '${name}' in ${params.objectTarget} does not exist in the link universe (${symbolsTxtPath}); calls to nonexistent functions only fail at CI link time`,
   );
   if (unknown.length > 20) reasons.push(`${unknown.length - 20} more undefined symbols omitted`);
-  return { gate, status: reasons.length > 0 ? "failed" : "passed", reasons };
-}
+  const result: WorkerMicroGateResult = { gate, status: reasons.length > 0 ? "failed" : "passed", reasons };
+  return result;
+});
 
 /** Runs `clang-format --dry-run --Werror` in the attempt's sandbox; null when no sandbox session can run it. */
 export type WorkerFormatCheckRunner = (files: string[]) => Promise<ClangFormatCheckResult | null>;
 
-// TODO(port:A-FN): evaluateFormattingGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Upstream CI rejects any tracked source that is not clang-formatted with the
  * pinned version, so an attempt that leaves changed files unformatted is not
@@ -185,12 +202,12 @@ export type WorkerFormatCheckRunner = (files: string[]) => Promise<ClangFormatCh
  * the attempt's object build (its image bakes the pinned tool), never on the
  * host. Tool failures and version drift fail open as tool_unavailable.
  */
-export async function evaluateFormattingGate(params: {
+export const evaluateFormattingGateEffect = (params: {
   enabled: boolean;
   formatting: GameFormattingConfig | null | undefined;
   changedPaths: string[];
   runFormatCheck: WorkerFormatCheckRunner;
-}): Promise<WorkerMicroGateResult> {
+}): Effect.Effect<WorkerMicroGateResult> => Effect.gen(function* () {
   const gate = "formatting" as const;
   if (!params.enabled) {
     return { gate, status: "skipped", reasons: ["formatting gate disabled by game validation config"] };
@@ -200,12 +217,9 @@ export async function evaluateFormattingGate(params: {
   const files = formattableSourcePaths(params.changedPaths);
   if (files.length === 0) return { gate, status: "skipped", reasons: ["no changed C/C++ sources to format-check"] };
 
-  let result: ClangFormatCheckResult | null;
-  try {
-    result = await params.runFormatCheck(files);
-  } catch (error) {
-    return { gate, status: "tool_unavailable", reasons: [], toolError: error instanceof Error ? error.message : String(error) };
-  }
+  const check = yield* attempt(fromPromise(() => params.runFormatCheck(files)));
+  if (!check.ok) return { gate, status: "tool_unavailable", reasons: [], toolError: errorMessage(check.failure) };
+  const result: ClangFormatCheckResult | null = check.value;
   if (!result) return { gate, status: "tool_unavailable", reasons: [], toolError: "no sandbox session available to run clang-format" };
   if (result.status === "tool_unavailable") {
     return { gate, status: "tool_unavailable", reasons: [], toolError: result.toolError ?? "clang-format unavailable in the sandbox" };
@@ -218,13 +232,18 @@ export async function evaluateFormattingGate(params: {
     ...formatViolationReasons(result.violations),
     `format these files with the sandbox's clang-format ${pinned} before resubmitting: clang-format -i --style=file --fallback-style=none -- ${unformatted.join(" ")} (upstream CI rejects unformatted sources)`,
   ];
-  return { gate, status: "failed", reasons };
+  const failed: WorkerMicroGateResult = { gate, status: "failed", reasons };
+  return failed;
+});
+
+/** The formatting gate (see evaluateFormattingGateEffect). */
+export function evaluateFormattingGate(params: Parameters<typeof evaluateFormattingGateEffect>[0]): Promise<WorkerMicroGateResult> {
+  return runPromise(evaluateFormattingGateEffect(params));
 }
 
 /** Runs the checkout's CI symbol-order driver in the attempt's sandbox; null when no sandbox session can run it. */
 export type WorkerSymbolCheckRunner = (files: string[]) => Promise<SymbolCheckResult | null>;
 
-// TODO(port:A-FN): evaluateSymbolValidationGate: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 /**
  * Upstream CI rejects a changed C++ unit whose object reports map-symbol
  * errors (missing, misordered, or mis-bound symbols) that the base revision
@@ -233,12 +252,12 @@ export type WorkerSymbolCheckRunner = (files: string[]) => Promise<SymbolCheckRe
  * against the image's linker map; a missing map or a validator that cannot
  * run fails open as tool_unavailable and is recorded.
  */
-export async function evaluateSymbolValidationGate(params: {
+export const evaluateSymbolValidationGateEffect = (params: {
   enabled: boolean;
   symbolCheck: GameSymbolCheckConfig | null | undefined;
   changedPaths: string[];
   runSymbolCheck: WorkerSymbolCheckRunner;
-}): Promise<WorkerMicroGateResult> {
+}): Effect.Effect<WorkerMicroGateResult> => Effect.gen(function* () {
   const gate = "symbol_validation" as const;
   if (!params.enabled) {
     return { gate, status: "skipped", reasons: ["symbol validation gate disabled by game validation config"] };
@@ -247,19 +266,21 @@ export async function evaluateSymbolValidationGate(params: {
   const files = symbolCheckSourcePaths(params.changedPaths);
   if (files.length === 0) return { gate, status: "skipped", reasons: ["no changed C++ units to validate against the map"] };
 
-  let result: SymbolCheckResult | null;
-  try {
-    result = await params.runSymbolCheck(files);
-  } catch (error) {
-    return { gate, status: "tool_unavailable", reasons: [], toolError: error instanceof Error ? error.message : String(error) };
-  }
+  const check = yield* attempt(fromPromise(() => params.runSymbolCheck(files)));
+  if (!check.ok) return { gate, status: "tool_unavailable", reasons: [], toolError: errorMessage(check.failure) };
+  const result: SymbolCheckResult | null = check.value;
   if (!result) return { gate, status: "tool_unavailable", reasons: [], toolError: "no sandbox session available to run the symbol check" };
   if (result.status === "tool_unavailable") {
     return { gate, status: "tool_unavailable", reasons: [], toolError: result.toolError ?? "symbol check unavailable in the sandbox" };
   }
   const reasons = symbolValidationReasons(result);
-  if (reasons.length === 0) return { gate, status: "passed", reasons: [] };
-  return { gate, status: "failed", reasons };
+  const outcome: WorkerMicroGateResult = reasons.length === 0 ? { gate, status: "passed", reasons: [] } : { gate, status: "failed", reasons };
+  return outcome;
+});
+
+/** The symbol validation gate (see evaluateSymbolValidationGateEffect). */
+export function evaluateSymbolValidationGate(params: Parameters<typeof evaluateSymbolValidationGateEffect>[0]): Promise<WorkerMicroGateResult> {
+  return runPromise(evaluateSymbolValidationGateEffect(params));
 }
 
 const AddedCodeLine = Schema.Struct({
@@ -268,36 +289,42 @@ const AddedCodeLine = Schema.Struct({
 })
 type AddedCodeLine = typeof AddedCodeLine.Type
 
-// TODO(port:S-STRUCT) BannedIdiomContext stays a TypeScript type: it uses the generic type `ReadonlyMap<string, string>`.
+// BannedIdiomContext stays a TypeScript type: it uses the generic type `ReadonlyMap<string, string>`.
 export interface BannedIdiomContext {
-  symbolsTxt?: string;
-  baselineSources?: ReadonlyMap<string, string>;
-  postChangeSources?: ReadonlyMap<string, string>;
-  targetFunction?: string;
+  symbolsTxt?: string | undefined;
+  baselineSources?: ReadonlyMap<string, string> | undefined;
+  postChangeSources?: ReadonlyMap<string, string> | undefined;
+  /** Undefined when the attempt names no target function. */
+  targetFunction?: string | undefined;
 }
 
-// TODO(port:A-FN): symbolsTxtNames: it returns `querySymbolsTxtInSandbox(workspaceExec, symbo...`, which may be a Promise
 /**
  * Which of `names` the link universe defines. Default: answered in the
  * sandbox (only the queried names come back). `ORCH_UNIT_REPORT_PLACEMENT=host`
  * is the explicit opt-in to transferring and parsing the whole file here.
  */
-export async function symbolsTxtNames(
+export const symbolsTxtNamesEffect = (
   workspaceExec: WorkspaceExec,
   symbolsTxtPath: string,
   names: string[],
-): Promise<{ all: ReadonlySet<string>; globals: ReadonlySet<string>; error: null } | { all: null; globals: null; error: string }> {
-  if (unitReportPlacement() === "sandbox") return querySymbolsTxtInSandbox(workspaceExec, symbolsTxtPath, names);
-  let symbolsResult: CommandResult;
-  try {
-    symbolsResult = await workspaceExec.exec(["cat", symbolsTxtPath]);
-  } catch (error) {
-    return { all: null, globals: null, error: error instanceof Error ? error.message : String(error) };
-  }
+): Effect.Effect<SymbolsQueryResult, UnitReportPlacementError> => Effect.gen(function* () {
+  if ((yield* unitReportPlacementEffect()) === "sandbox") return yield* querySymbolsTxtInSandboxEffect(workspaceExec, symbolsTxtPath, names);
+  const read = yield* attempt(fromPromise(() => workspaceExec.exec(["cat", symbolsTxtPath])));
+  if (!read.ok) return { all: null, globals: null, error: errorMessage(read.failure) };
+  const symbolsResult: CommandResult = read.value;
   if (symbolsResult.exitCode !== 0) {
     return { all: null, globals: null, error: symbolsResult.stderr.trim() || `cat ${symbolsTxtPath} exited with code ${symbolsResult.exitCode}` };
   }
   return { ...parseSymbolsTxt(symbolsResult.stdout), error: null };
+});
+
+/**
+ * Which of `names` the link universe defines. Default: answered in the
+ * sandbox (only the queried names come back). `ORCH_UNIT_REPORT_PLACEMENT=host`
+ * is the explicit opt-in to transferring and parsing the whole file here.
+ */
+export function symbolsTxtNames(workspaceExec: WorkspaceExec, symbolsTxtPath: string, names: string[]): Promise<SymbolsQueryResult> {
+  return runPromise(symbolsTxtNamesEffect(workspaceExec, symbolsTxtPath, names));
 }
 
 export function parseSymbolsTxt(contents: string): { all: Set<string>; globals: Set<string> } {
@@ -414,7 +441,8 @@ function bannedIdiomDiffLines(diffText: string): { linesByPath: Map<string, Adde
   for (const line of diffText.split(/\r?\n/)) {
     const fileMatch = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
     if (fileMatch) {
-      currentPath = LINTED_SOURCE_PATH_RE.test(fileMatch[2]) ? fileMatch[2] : "";
+      const [, , path = ""] = fileMatch;
+      currentPath = LINTED_SOURCE_PATH_RE.test(path) ? path : "";
       continue;
     }
     if (!currentPath || (!line.startsWith("+") && !line.startsWith("-")) || line.startsWith("+++") || line.startsWith("---")) continue;
@@ -438,9 +466,9 @@ function findSharedGlobalQualifierChanges(params: {
   path: string;
   added: AddedCodeLine[];
   removed: AddedCodeLine[];
-  baselineSource?: string;
-  postChangeSource?: string;
-  targetFunction?: string;
+  baselineSource: string | undefined;
+  postChangeSource: string | undefined;
+  targetFunction: string | undefined;
 }): string[] {
   if (!params.baselineSource || !params.postChangeSource) return [];
   const beforeGlobals = fileScopeDeclarations(params.baselineSource);

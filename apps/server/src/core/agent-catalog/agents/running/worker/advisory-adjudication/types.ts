@@ -25,7 +25,7 @@ export const LlmReviewKernelRun = Schema.Struct({
 })
 export type LlmReviewKernelRun = typeof LlmReviewKernelRun.Type
 
-// TODO(port:S-STRUCT) LlmReviewCandidate stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
+// LlmReviewCandidate stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface LlmReviewCandidate {
   schema: "llm_review_candidate_v1";
   /** Effective mode (after `effectiveMode`). */

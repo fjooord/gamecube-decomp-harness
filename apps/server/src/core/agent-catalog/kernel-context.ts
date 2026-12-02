@@ -1,5 +1,10 @@
 import type { AgentContextResolver, LoadedMap, LoaderDeclaration, SpawnContext } from "@agent-kernel/kernel/context";
 import type { PiPromptKernelContextInput } from "@server/core/shared/types/agents.js";
+import { Data, Effect } from "effect";
+import { runSync } from "@server/core/shared/run";
+
+/** A required kernel context input failed to load. */
+export class KernelContextLoadError extends Data.TaggedError("KernelContextLoadError")<{ readonly message: string }> {}
 
 export const ROOT_CONTEXT_LOADER_KIND = "melee-session-context";
 
@@ -50,7 +55,7 @@ function loadedInputRef(input: LoadedMap[number]): string {
   return String(ref);
 }
 
-export function renderLoadedKernelContext(loaded: LoadedMap, _ctx: SpawnContext): string {
+export const renderLoadedKernelContextEffect = (loaded: LoadedMap, _ctx: SpawnContext) => Effect.gen(function* () {
   const errors = loaded
     .filter((input) => input.status === "error")
     .map(
@@ -58,7 +63,7 @@ export function renderLoadedKernelContext(loaded: LoadedMap, _ctx: SpawnContext)
         `${input.decl.kind} (${loadedInputRef(input)}): ${input.error ?? "Unknown error"}`,
     );
   if (errors.length > 0) {
-    throw new Error(`Kernel context load failed for required inputs:\n${errors.join("\n")}`);
+    return yield* new KernelContextLoadError({ message: `Kernel context load failed for required inputs:\n${errors.join("\n")}` });
   }
 
   const sections: string[] = [];
@@ -69,6 +74,10 @@ export function renderLoadedKernelContext(loaded: LoadedMap, _ctx: SpawnContext)
     sections.push(`<${tag} ref="${ref}">\n${input.content}\n</${tag}>`);
   }
   return sections.join("\n\n");
+});
+
+export function renderLoadedKernelContext(loaded: LoadedMap, ctx: SpawnContext): string {
+  return runSync(renderLoadedKernelContextEffect(loaded, ctx));
 }
 
 export function createInlineAgentContextResolver(

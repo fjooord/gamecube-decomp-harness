@@ -15,6 +15,7 @@ import {
 } from "@server/core/harness-runtime/phases/running/workers/worker-cycle.js";
 import { stackOnlyPerturbationReason } from "@server/core/validation/stack/stack-check.js";
 import { STEERING_LOCATED_INSTRUCTION } from "@server/core/validation/steering/steering-check.js";
+import { envValue } from "@server/core/agent-catalog/test-env.test-support";
 
 /**
  * Pins the worker prompt variants that actually run, rendered from the real
@@ -27,7 +28,7 @@ import { STEERING_LOCATED_INSTRUCTION } from "@server/core/validation/steering/s
  * prompt change, and review the diff.
  */
 const FIXTURES = resolve(import.meta.dir, "__fixtures__/prompts");
-const UPDATE = process.env.UPDATE_PROMPT_FIXTURES === "1";
+const UPDATE = envValue("UPDATE_PROMPT_FIXTURES") === "1";
 
 function pinned(name: string, actual: string): void {
   const path = resolve(FIXTURES, `${name}.txt`);

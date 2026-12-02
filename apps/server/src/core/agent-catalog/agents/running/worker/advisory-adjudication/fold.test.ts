@@ -5,6 +5,12 @@ import type { AdjudicatedAdvisory, AdvisoryAbstainReason } from "./types.js";
 let nextLine = 10;
 
 /** A warning accepted at the decision step; override what the case needs. */
+/** `value` without `key` (the field absent, not undefined). */
+function omit<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
+  const { [key]: _omitted, ...rest } = value;
+  return rest;
+}
+
 function advisory(overrides: Partial<AdjudicatedAdvisory> = {}): AdjudicatedAdvisory {
   nextLine += 1;
   return {
@@ -25,8 +31,10 @@ function advisory(overrides: Partial<AdjudicatedAdvisory> = {}): AdjudicatedAdvi
   };
 }
 
-const abstain = (reason: AdvisoryAbstainReason, probability?: number) =>
-  advisory({ result: "abstain", abstain_reason: reason, probability });
+const abstain = (reason: AdvisoryAbstainReason, probability?: number) => {
+  const undecided = advisory({ result: "abstain", abstain_reason: reason });
+  return probability === undefined ? omit(undecided, "probability") : { ...undecided, probability };
+};
 const info = (overrides: Partial<AdjudicatedAdvisory> = {}) => advisory({ severity: "info", result: "noted", ...overrides });
 
 describe("foldVerdicts", () => {
@@ -147,7 +155,7 @@ describe("applyJudgement", () => {
   test("NEEDS_INFO or a failed judge call keeps the abstain and records the judgement", () => {
     const unclear = abstain("low-confidence", 0.5);
     for (const verdict of ["NEEDS_INFO", "error:timeout"]) {
-      const kept = applyJudgement(unclear, judge(verdict, { run_id: undefined }), { judgeCanAccept: true });
+      const kept = applyJudgement(unclear, omit(judge(verdict), "run_id"), { judgeCanAccept: true });
       expect(kept).toStrictEqual({ ...unclear, judge: { verdict, rationale: "The note cites the objdiff offset." } });
     }
   });

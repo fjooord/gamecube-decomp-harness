@@ -573,7 +573,7 @@ describe("captureWorkerChangeBaseline source snapshot", () => {
 
   test("routes sandbox build and objdiff through WorkspaceExec without worker ninja slots", async () => {
     const outputDir = await mkdtemp(join(tmpdir(), "sandbox-change-baseline-"));
-    const calls: Array<{ command: string[]; options?: WorkspaceExecOptions }> = [];
+    const calls: Array<{ command: string[]; options?: WorkspaceExecOptions | undefined }> = [];
     const report = JSON.stringify({
       left: {
         sections: [],
@@ -817,7 +817,7 @@ describe("extendWorkerChangeBaselineSourceSnapshot", () => {
       },
     });
     expect(seenOptions).toHaveLength(1);
-    const patch = await readFile(seenOptions[0].diffFile ?? "", "utf8");
+    const patch = await readFile(seenOptions[0]?.diffFile ?? "", "utf8");
     expect(patch).toContain("diff --git a/src/melee/ft/ftcoll.h b/src/melee/ft/ftcoll.h");
     expect(patch).toContain("+void ftCo_NewProto(void);");
     expect(validation.qaLint?.status).toBe("clean");
@@ -881,11 +881,11 @@ describe("validateWorkerChange QA lint integration", () => {
     expect(validation.reasons.some((reason) => reason.includes("QA finding(s) requiring repair"))).toBe(true);
 
     expect(seenOptions).toHaveLength(1);
-    expect(seenOptions[0].repoRoot).toBe(hostRepoRoot);
-    expect(seenOptions[0].repoRoot).not.toBe(repoRoot);
-    expect(seenOptions[0].orchestratorRoot).toBe("/tmp/orchestrator");
-    expect(seenOptions[0].surface).toBe("worker");
-    const scanPath = seenOptions[0].diffFile ?? "";
+    expect(seenOptions[0]?.repoRoot).toBe(hostRepoRoot);
+    expect(seenOptions[0]?.repoRoot).not.toBe(repoRoot);
+    expect(seenOptions[0]?.orchestratorRoot).toBe("/tmp/orchestrator");
+    expect(seenOptions[0]?.surface).toBe("worker");
+    const scanPath = seenOptions[0]?.diffFile ?? "";
     expect(scanPath).toBe(resolve(outputDir, "attempt-0.qa_diff.patch"));
     expect(validation.qaLint?.scanPath).toBe(scanPath);
 
@@ -1126,7 +1126,7 @@ describe("validateWorkerChange micro-gate integration", () => {
         symbols: [{ name: target.symbol, match_percent: 75, size: 16, instructions: [] }],
       },
     });
-    const baseline = { ...baselineWithDataSection(), objectTarget: undefined };
+    const { objectTarget: _objectTarget, ...baseline } = baselineWithDataSection();
     const validation = await validateWorkerChange({
       repoRoot: "/workspace/micro-game-layout",
       hostRepoRoot: "/host/sms",
@@ -1256,9 +1256,9 @@ describe("advisory adjudication modes", () => {
   /** One attempt whose source changed (so the QA scan runs) and whose target scored `targetAfter` against a baseline of 50. */
   async function runAttempt(outputDir: string, options: {
     findings: QaScanFinding[];
-    targetAfter?: number;
+    targetAfter?: number | undefined;
     /** Added write-set diff lines; when set, the banned-idiom micro-gate runs on them. */
-    bannedIdiomDiff?: string;
+    bannedIdiomDiff?: string | undefined;
     retainPreQa?: boolean;
     deferAdvisories?: boolean;
   }): Promise<WorkerChangeValidation> {

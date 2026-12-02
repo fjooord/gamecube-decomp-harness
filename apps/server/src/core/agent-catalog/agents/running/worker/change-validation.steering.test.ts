@@ -18,6 +18,7 @@ import {
   unverifiedMatchCertification,
 } from "./steering-validation.js";
 import { useHostReportPlacement } from "./host-report-placement.test-support.js";
+import { envPatches } from "@server/core/agent-catalog/test-env.test-support";
 
 // Fake workspaces here serve whole objdiff reports and symbols.txt: explicit host report placement.
 useHostReportPlacement();
@@ -106,7 +107,7 @@ function steeringRunner(answers: {
   fail?: "edits" | "reduce" | "mwcc" | "decide";
   hang?: boolean;
 } = {}) {
-  const calls: Array<{ step: string; where: string; args: string[]; timeoutMs?: number }> = [];
+  const calls: Array<{ step: string; where: string; args: string[]; timeoutMs?: number | undefined }> = [];
   const uploads: string[] = [];
   const outputs: Record<string, unknown> = {
     edits: {
@@ -168,7 +169,7 @@ async function attempt(params: {
     snapshot: snapshot(params.before ?? { [SYMBOL]: 90 }),
     firstDiff: null,
     objectTarget: COMPILED,
-    stackReferenceObject: (params.policy ?? "stop_at_frame") === "stop_at_frame" ? REFERENCE : undefined,
+    ...((params.policy ?? "stop_at_frame") === "stop_at_frame" ? { stackReferenceObject: REFERENCE } : {}),
   };
   const validation = await validateWorkerChange({
     repoRoot: `/work/sms-${Math.random()}`,
@@ -501,8 +502,8 @@ describe("validateWorkerChange on an unverified_match target (enforce)", () => {
   });
 
   test("the trusted-base run gets what the claim-base run left of the scaled budget, and every call is bounded by it", async () => {
-    const previous = process.env[TOOL_TIMEOUT_SCALE_ENV];
-    process.env[TOOL_TIMEOUT_SCALE_ENV] = "2";
+    const env = envPatches();
+    env.set({ [TOOL_TIMEOUT_SCALE_ENV]: "2" });
     try {
       const runner = steeringRunner({ decide: ownPass, decideByBase: { [TRUSTED]: ownPass } });
       const { validation } = await attempt({ mode: "enforce", runner, unverifiedTarget, ...exactAgain });
@@ -515,8 +516,7 @@ describe("validateWorkerChange on an unverified_match target (enforce)", () => {
       expect(trustedCalls.map((call) => call.step)).toEqual(["edits", "reduce", "mwcc", "decide"]);
       for (const call of trustedCalls) expect(call.timeoutMs).toBeLessThanOrEqual(trusted.budget_ms);
     } finally {
-      if (previous === undefined) delete process.env[TOOL_TIMEOUT_SCALE_ENV];
-      else process.env[TOOL_TIMEOUT_SCALE_ENV] = previous;
+      env.restore();
     }
   });
 

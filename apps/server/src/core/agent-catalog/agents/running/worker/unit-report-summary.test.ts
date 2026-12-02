@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import type { WorkspaceExec } from "@server/infrastructure/shell";
 import { captureWorkerChangeBaseline, validateWidenedChange, validateWorkerChange, type WorkerChangeValidation } from "./change-validation.js";
 import { UNIT_REPORT_PLACEMENT_ENV, sandboxAttemptArtifactDir } from "./unit-report-summary.js";
+import { envPatches } from "@server/core/agent-catalog/test-env.test-support";
 
 /** Stand-in objdiff-cli: copies fixtures/<phase>/<unit>.json to `-o` (stdout for /dev/stdout). */
 const FAKE_OBJDIFF = `#!/usr/bin/env python3
@@ -169,11 +170,8 @@ function comparable(validation: Record<string, unknown>): Record<string, unknown
 }
 
 describe("per-attempt unit report summarised in the sandbox", () => {
-  const saved = process.env[UNIT_REPORT_PLACEMENT_ENV];
-  afterEach(() => {
-    if (saved === undefined) delete process.env[UNIT_REPORT_PLACEMENT_ENV];
-    else process.env[UNIT_REPORT_PLACEMENT_ENV] = saved;
-  });
+  const env = envPatches();
+  afterEach(() => env.restore());
 
   test("validation and snapshots equal today's full-report parse on several units", async () => {
     const repo = fixtureRepo();
@@ -187,7 +185,7 @@ describe("per-attempt unit report summarised in the sandbox", () => {
       expect(baseline.snapshot).not.toBeNull();
       writeFileSync(join(repo, "fixtures/phase"), "after");
       const run = async (placement: "sandbox" | "host", attemptIndex: number) => {
-        process.env[UNIT_REPORT_PLACEMENT_ENV] = placement;
+        env.set({ [UNIT_REPORT_PLACEMENT_ENV]: placement });
         const result = await validateWorkerChange({
           repoRoot: repo, hostRepoRoot: repo, outputDir, attemptIndex, baseline, target,
           dryRun: false, shouldRun: true, claimedExact: false, workspaceExec,
@@ -226,7 +224,7 @@ describe("per-attempt unit report summarised in the sandbox", () => {
     for (const entry of [...UNITS, FIRST_DIFF_UNIT]) {
       const target = { unit: entry.unit, symbol: entry.symbol, source_path: `src/${entry.unit}.c` };
       const capture = async (placement: "sandbox" | "host") => {
-        process.env[UNIT_REPORT_PLACEMENT_ENV] = placement;
+        env.set({ [UNIT_REPORT_PLACEMENT_ENV]: placement });
         const received: string[] = [];
         const outputDir = mkdtempSync(join(tmpdir(), "unit-report-baseline-"));
         const baseline = await captureWorkerChangeBaseline({ repoRoot: repo, outputDir, target, workspaceExec: localSandbox(repo, received) });
@@ -265,7 +263,7 @@ describe("per-attempt unit report summarised in the sandbox", () => {
     writeFileSync(join(repo, "fixtures/phase"), "after");
     const entries = [...UNITS, FIRST_DIFF_UNIT].map((entry) => ({ path: `src/${entry.unit}.c`, category: "foreign-source" }));
     const scoped = async (placement: "sandbox" | "host") => {
-      process.env[UNIT_REPORT_PLACEMENT_ENV] = placement;
+      env.set({ [UNIT_REPORT_PLACEMENT_ENV]: placement });
       const received: string[] = [];
       const outputDir = mkdtempSync(join(tmpdir(), "unit-report-scoped-"));
       const result = await validateWidenedChange({

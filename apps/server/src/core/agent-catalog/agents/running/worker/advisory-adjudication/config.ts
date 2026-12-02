@@ -8,7 +8,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import shippedConfigJson from "./config.json" with { type: "json" };
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { fromSync, runSync } from "@server/core/shared/run";
 
 export const ADVISORY_ADJUDICATION_CONFIG_PATH = fileURLToPath(new URL("./config.json", import.meta.url));
 
@@ -32,7 +33,7 @@ export const AdvisoryHeldoutEvidence = Schema.Struct({
 })
 export type AdvisoryHeldoutEvidence = typeof AdvisoryHeldoutEvidence.Type
 
-// TODO(port:S-STRUCT) AdvisoryThresholds stays a TypeScript type: it uses AdvisoryQualification, which stays a TypeScript type.
+// AdvisoryThresholds stays a TypeScript type: it uses AdvisoryQualification, which stays a TypeScript type.
 export interface AdvisoryThresholds {
   passAt: number;
   failAt: number;
@@ -53,7 +54,7 @@ export const AdvisoryInlineBudgetConfig = Schema.Struct({
 })
 export type AdvisoryInlineBudgetConfig = typeof AdvisoryInlineBudgetConfig.Type
 
-// TODO(port:S-STRUCT) AdvisoryAdjudicationConfig stays a TypeScript type: it uses AdvisoryThresholds, which stays a TypeScript type.
+// AdvisoryAdjudicationConfig stays a TypeScript type: it uses AdvisoryThresholds, which stays a TypeScript type.
 export interface AdvisoryAdjudicationConfig {
   /** Decision model ref, also the key into `thresholds`. */
   model: string;
@@ -66,15 +67,11 @@ export interface AdvisoryAdjudicationConfig {
   thresholds: Record<string, AdvisoryThresholds>;
 }
 
-export class AdvisoryConfigError extends Error {
-  readonly issues: string[];
+/** The config (or one thresholds entry) is invalid; `issues` lists every problem. Its name is "AdvisoryConfigError". */
+export class AdvisoryConfigError extends Data.TaggedError("AdvisoryConfigError")<{ readonly issues: string[]; readonly message: string }> {}
 
-  constructor(issues: string[], source: string) {
-    super(`invalid advisory adjudication config (${source}): ${issues.join("; ")}`);
-    this.name = "AdvisoryConfigError";
-    this.issues = issues;
-  }
-}
+const configError = (issues: string[], source: string) =>
+  new AdvisoryConfigError({ issues, message: `invalid advisory adjudication config (${source}): ${issues.join("; ")}` });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -122,12 +119,12 @@ function thresholdIssues(path: string, raw: unknown): string[] {
 }
 
 /** Validates one thresholds entry (e.g. an alternative set for the shadow report); throws AdvisoryConfigError. */
-export function parseAdvisoryThresholds(raw: unknown, source = "thresholds"): AdvisoryThresholds {
+export const parseAdvisoryThresholdsEffect = (raw: unknown, source = "thresholds") => Effect.gen(function* () {
   const issues = thresholdIssues(source, raw);
-  if (issues.length > 0) throw new AdvisoryConfigError(issues, source);
+  if (issues.length > 0) return yield* configError(issues, source);
   const entry = raw as Record<string, unknown>;
   const heldout = entry.heldout as AdvisoryHeldoutEvidence | undefined;
-  return {
+  const thresholds: AdvisoryThresholds = {
     passAt: entry.passAt as number,
     failAt: entry.failAt as number,
     qualification: entry.qualification as AdvisoryQualification,
@@ -143,11 +140,17 @@ export function parseAdvisoryThresholds(raw: unknown, source = "thresholds"): Ad
     }),
     ...(entry.calibratedAt !== undefined && { calibratedAt: entry.calibratedAt as string }),
   };
+  return thresholds;
+});
+
+/** Validates one thresholds entry (e.g. an alternative set for the shadow report); throws AdvisoryConfigError. */
+export function parseAdvisoryThresholds(raw: unknown, source = "thresholds"): AdvisoryThresholds {
+  return runSync(parseAdvisoryThresholdsEffect(raw, source));
 }
 
-/** Validates a whole config object; throws AdvisoryConfigError listing every issue. Unknown keys are dropped. */
-export function parseAdvisoryAdjudicationConfig(raw: unknown, source = "config"): AdvisoryAdjudicationConfig {
-  if (!isRecord(raw)) throw new AdvisoryConfigError(["the config must be an object"], source);
+/** Validates a whole config object; fails with AdvisoryConfigError listing every issue. Unknown keys are dropped. */
+export const parseAdvisoryAdjudicationConfigEffect = (raw: unknown, source = "config") => Effect.gen(function* () {
+  if (!isRecord(raw)) return yield* configError(["the config must be an object"], source);
   const issues: string[] = [];
   if (!nonEmptyString(raw.model) || !raw.model.includes("/")) issues.push(`model must be a "provider/id" ref`);
   if (typeof raw.escalateLowConfidence !== "boolean") issues.push("escalateLowConfidence must be a boolean");
@@ -173,27 +176,38 @@ export function parseAdvisoryAdjudicationConfig(raw: unknown, source = "config")
   } else {
     for (const [model, entry] of Object.entries(thresholds)) issues.push(...thresholdIssues(`thresholds["${model}"]`, entry));
   }
-  if (issues.length > 0) throw new AdvisoryConfigError(issues, source);
+  if (issues.length > 0) return yield* configError(issues, source);
 
   const inlineConfig = inline as Record<string, number>;
-  return {
+  const parsedThresholds = yield* Effect.forEach(
+    Object.entries(thresholds as Record<string, unknown>),
+    ([model, entry]) => Effect.map(parseAdvisoryThresholdsEffect(entry, `thresholds["${model}"]`), (parsed) => [model, parsed] as const),
+  );
+  const config: AdvisoryAdjudicationConfig = {
     model: raw.model as string,
     escalateLowConfidence: raw.escalateLowConfidence as boolean,
     judgeCanAccept: raw.judgeCanAccept as boolean,
     inline: { maxMs: inlineConfig.maxMs!, reserveMs: inlineConfig.reserveMs!, minMs: inlineConfig.minMs! },
     maxFalseAcceptUpper: cap as number,
-    thresholds: Object.fromEntries(
-      Object.entries(thresholds as Record<string, unknown>).map(([model, entry]) => [
-        model,
-        parseAdvisoryThresholds(entry, `thresholds["${model}"]`),
-      ]),
-    ),
+    thresholds: Object.fromEntries(parsedThresholds),
   };
+  return config;
+});
+
+/** Validates a whole config object; throws AdvisoryConfigError listing every issue. Unknown keys are dropped. */
+export function parseAdvisoryAdjudicationConfig(raw: unknown, source = "config"): AdvisoryAdjudicationConfig {
+  return runSync(parseAdvisoryAdjudicationConfigEffect(raw, source));
 }
+
+/** Reads and validates a config file (fresh on every call); fails on a missing, unparsable or invalid file. */
+export const readAdvisoryAdjudicationConfigEffect = (path: string = ADVISORY_ADJUDICATION_CONFIG_PATH) => Effect.gen(function* () {
+  const raw: unknown = yield* fromSync(() => JSON.parse(readFileSync(path, "utf8")));
+  return yield* parseAdvisoryAdjudicationConfigEffect(raw, path);
+});
 
 /** Reads and validates a config file (fresh on every call); throws on a missing, unparsable or invalid file. */
 export function readAdvisoryAdjudicationConfig(path: string = ADVISORY_ADJUDICATION_CONFIG_PATH): AdvisoryAdjudicationConfig {
-  return parseAdvisoryAdjudicationConfig(JSON.parse(readFileSync(path, "utf8")), path);
+  return runSync(readAdvisoryAdjudicationConfigEffect(path));
 }
 
 let shippedConfig: AdvisoryAdjudicationConfig | null = null;

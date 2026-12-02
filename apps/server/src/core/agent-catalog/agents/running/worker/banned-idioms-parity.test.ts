@@ -20,6 +20,7 @@ import type { WorkspaceExec } from "@server/infrastructure/shell";
 import { BANNED_IDIOMS_PY } from "./banned-idioms-sandbox.js";
 import { loadBannedIdiomContext, type WorkerChangeBaseline } from "./change-validation.js";
 import { lintBannedIdioms, type BannedIdiomContext, type WorkerMicroGateResult } from "./micro-gates.js";
+import { envValue } from "@server/core/agent-catalog/test-env.test-support";
 
 const CORPUS_DIR = resolve(import.meta.dir, "__fixtures__/banned-idioms");
 const DEFAULT_TARGETS: Array<string | null> = [null, ".data", "target"];
@@ -142,7 +143,7 @@ describe("banned-idiom lint parity: TypeScript host lint vs sandbox Python", () 
 
     const expectedPath = join(CORPUS_DIR, "expected.json");
     const serialized = `${JSON.stringify(expected, null, 2)}\n`;
-    if (process.env.UPDATE_BANNED_IDIOM_PARITY === "1") writeFileSync(expectedPath, serialized);
+    if (envValue("UPDATE_BANNED_IDIOM_PARITY") === "1") writeFileSync(expectedPath, serialized);
     expect(readFileSync(expectedPath, "utf8")).toBe(serialized);
   });
 });

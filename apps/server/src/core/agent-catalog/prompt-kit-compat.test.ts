@@ -51,45 +51,32 @@ test("preserves the removed Prompt Kit builder shapes and rendering", () => {
       children: [
         {
           type: "paragraph",
-          id: undefined,
-          metadata: undefined,
           content: ["Read & verify."],
         },
         {
           type: "bulletList",
-          id: undefined,
-          metadata: undefined,
           items: [
             {
               type: "listItem",
-              id: undefined,
-              metadata: undefined,
               content: ["Plain item"],
               children: [],
             },
             {
               type: "listItem",
               id: "nested-item",
-              metadata: undefined,
               content: ["Nested item"],
               children: [
                 {
                   type: "orderedList",
-                  id: undefined,
-                  metadata: undefined,
                   start: 3,
                   items: [
                     {
                       type: "listItem",
-                      id: undefined,
-                      metadata: undefined,
                       content: ["First step"],
                       children: [],
                     },
                     {
                       type: "listItem",
-                      id: undefined,
-                      metadata: undefined,
                       content: ["Second step"],
                       children: [],
                     },
@@ -101,27 +88,19 @@ test("preserves the removed Prompt Kit builder shapes and rendering", () => {
         },
         {
           type: "contextUsage",
-          id: undefined,
-          metadata: undefined,
           contextId: "worker-packet",
           tag: "packet",
           instructions: [
             {
               type: "bulletList",
-              id: undefined,
-              metadata: undefined,
               items: [
                 {
                   type: "listItem",
-                  id: undefined,
-                  metadata: undefined,
                   content: ["Stay in scope"],
                   children: [],
                 },
                 {
                   type: "listItem",
-                  id: undefined,
-                  metadata: undefined,
                   content: ["Report evidence"],
                   children: [],
                 },

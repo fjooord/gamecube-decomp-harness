@@ -5,7 +5,7 @@
 import type { AdjudicatedAdvisory, AdvisoryVerdict } from "./types.js";
 import { Schema } from "effect"
 
-// TODO(port:S-STRUCT) FoldResult stays a TypeScript type: it uses the imported type AdvisoryVerdict.
+// FoldResult stays a TypeScript type: it uses the imported type AdvisoryVerdict.
 export interface FoldResult {
   verdict: AdvisoryVerdict;
   /** Fingerprints of the warnings accepted on their own, in advisory order, without duplicates. */

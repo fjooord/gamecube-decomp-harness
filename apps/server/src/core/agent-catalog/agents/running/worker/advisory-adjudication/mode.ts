@@ -18,7 +18,7 @@ export type { AdvisoryAdjudicationMode };
 export const ModeDowngradeReason = Schema.Literals(["no-thresholds", "not-enforcement-qualified", "qualification-evidence-insufficient"])
 export type ModeDowngradeReason = typeof ModeDowngradeReason.Type
 
-// TODO(port:S-STRUCT) EffectiveMode stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
+// EffectiveMode stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface EffectiveMode {
   mode: AdvisoryAdjudicationMode;
   downgradedReason?: ModeDowngradeReason;
