@@ -1,4 +1,6 @@
 import type { CommandResult } from "@server/infrastructure/shell/run-command.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run";
 
 // The build-sandbox check that a steering `apply` (rollback) leaves every
 // affected unit compiling. Dependency-free: the bundled build-task worker runs
@@ -7,29 +9,32 @@ import type { CommandResult } from "@server/infrastructure/shell/run-command.js"
 // returns no patch.
 
 /** File -> the units (and their objects) compiling it: unit sources and the units including a header. */
-export interface SteeringApplyVerify {
-  owners: Record<string, Array<{ unit: string; object: string }>>;
-}
+export const SteeringApplyVerify = Schema.Struct({
+  owners: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ unit: Schema.mutableKey(Schema.String), object: Schema.mutableKey(Schema.String) }))))))
+})
+export type SteeringApplyVerify = typeof SteeringApplyVerify.Type
 
-export interface SteeringApplyCompileFailure {
-  unit: string;
-  object: string;
+export const SteeringApplyCompileFailure = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  object: Schema.mutableKey(Schema.String),
   /** The compile's output, bounded to its last `APPLY_COMPILE_OUTPUT_CHARS` characters. */
-  output: string;
-}
+  output: Schema.mutableKey(Schema.String)
+})
+export type SteeringApplyCompileFailure = typeof SteeringApplyCompileFailure.Type
 
 /** What the post-apply compile found. `ok` false refuses the apply. */
-export interface SteeringApplyCompile {
-  ok: boolean;
+export const SteeringApplyCompile = Schema.Struct({
+  ok: Schema.mutableKey(Schema.Boolean),
   /** Files the apply changed (repo-relative). */
-  changed: string[];
+  changed: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Objects compiled (or that would have been). */
-  objects: string[];
-  failures: SteeringApplyCompileFailure[];
+  objects: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  failures: Schema.mutableKey(Schema.mutable(Schema.Array(SteeringApplyCompileFailure))),
   /** Changed source/header files no known unit compiles: refused, since nothing proves they still build. */
-  unowned: string[];
-  error?: string;
-}
+  unowned: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringApplyCompile = typeof SteeringApplyCompile.Type
 
 export const APPLY_COMPILE_OUTPUT_CHARS = 2_000;
 const COMPILED_FILE = /\.(?:c|cc|cp|cpp|cxx|h|hh|hpp|hxx|inc|inl)$/i;
@@ -46,10 +51,15 @@ function tail(text: string): string {
  * (`git diff` against `sourceTree`, the tree the sandbox started from), with
  * `ninja -k 0` and then one object at a time to name each failing unit.
  */
-export async function verifyApplyCompiles(run: Run, sourceTree: string, verify: SteeringApplyVerify, timeoutMs = 30 * 60_000): Promise<SteeringApplyCompile> {
+export const verifyApplyCompilesEffect = Effect.fn("verifyApplyCompiles")(function* (
+  run: Run,
+  sourceTree: string,
+  verify: SteeringApplyVerify,
+  timeoutMs = 30 * 60_000,
+): Effect.fn.Return<SteeringApplyCompile, Rejected> {
   const refused = (fields: Partial<SteeringApplyCompile>): SteeringApplyCompile => ({ ok: false, changed: [], objects: [], failures: [], unowned: [], ...fields });
-  const staged = await run(["git", "add", "-A"]);
-  const diff = staged.exitCode === 0 ? await run(["git", "diff", "--cached", "--name-only", "--no-renames", sourceTree, "--"]) : staged;
+  const staged = yield* fromPromise(() => run(["git", "add", "-A"]));
+  const diff = staged.exitCode === 0 ? yield* fromPromise(() => run(["git", "diff", "--cached", "--name-only", "--no-renames", sourceTree, "--"])) : staged;
   if (diff.exitCode !== 0) return refused({ error: `cannot list the files the apply changed: ${tail(diff.stderr || diff.stdout)}` });
   const changed = diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean).sort();
   const units = new Map<string, string>();
@@ -65,16 +75,20 @@ export async function verifyApplyCompiles(run: Run, sourceTree: string, verify: 
   const objects = [...units.keys()].sort();
   if (unowned.length > 0) return refused({ changed, objects, unowned });
   if (objects.length === 0) return { ok: true, changed, objects, failures: [], unowned: [] };
-  const all = await run(["ninja", "-k", "0", ...objects], { timeoutMs });
+  const all = yield* fromPromise(() => run(["ninja", "-k", "0", ...objects], { timeoutMs }));
   if (all.exitCode === 0) return { ok: true, changed, objects, failures: [], unowned: [] };
   const failures: SteeringApplyCompileFailure[] = [];
   for (const object of objects) {
-    const one = await run(["ninja", object], { timeoutMs });
-    if (one.exitCode !== 0) failures.push({ unit: units.get(object)!, object, output: tail(`${one.stdout}\n${one.stderr}`) });
+    const one = yield* fromPromise(() => run(["ninja", object], { timeoutMs }));
+    if (one.exitCode !== 0) failures.push({ unit: units.get(object) ?? object, object, output: tail(`${one.stdout}\n${one.stderr}`) });
   }
   // The batch failed but no single object did: still refused, with the batch output.
   if (failures.length === 0) failures.push({ unit: "(batch)", object: objects.join(" "), output: tail(`${all.stdout}\n${all.stderr}`) });
   return refused({ changed, objects, failures });
+});
+
+export function verifyApplyCompiles(run: Run, sourceTree: string, verify: SteeringApplyVerify, timeoutMs = 30 * 60_000): Promise<SteeringApplyCompile> {
+  return runPromise(verifyApplyCompilesEffect(run, sourceTree, verify, timeoutMs));
 }
 
 /** One line naming the refusal, for stderr and problems. */

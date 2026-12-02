@@ -1,5 +1,7 @@
 import type { ReportRunResult } from "./run.js";
-type JsonObject = Record<string, unknown>;
+import { Schema } from "effect"
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 const outputTail = (value: string, limit: number) => value.slice(-limit);
 export function compactReportRunResult(result: ReportRunResult): JsonObject {
   return {

@@ -10,13 +10,19 @@ import { buildSourceIdentity, executeDaytonaBuild } from "./daytona.js";
 import { isGameBuildCommand, remoteBuildsEnabled, runBuildCommand } from "./execution.js";
 import { resolveGame } from "@server/core/game-registry/resolver.js";
 import type { SandboxHandle, SandboxProvider } from "@server/core/job-queue/sandbox.js";
+import { applyProcessEnvPatch, processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { runSync } from "@server/core/shared/run";
+import { Config, Effect, Option } from "effect";
 
 setDefaultTimeout(30_000);
 const roots: string[] = [];
-const previousMode = process.env.ORCH_BUILD_EXECUTION;
+const restoreEnv: Array<() => void> = [];
+/** Sets (or, for undefined, unsets) ORCH_BUILD_EXECUTION until the test ends. */
+const setBuildMode = (mode: string | undefined) => { restoreEnv.push(applyProcessEnvPatch({ ORCH_BUILD_EXECUTION: mode })); };
+/** The host PATH, for a spawned worker that finds fixture binaries first. */
+const hostPath = () => runSync(Config.option(Config.String("PATH")).pipe(Effect.map((path) => Option.getOrElse(path, () => ""))));
 afterEach(async () => {
-  if (previousMode === undefined) delete process.env.ORCH_BUILD_EXECUTION;
-  else process.env.ORCH_BUILD_EXECUTION = previousMode;
+  for (const restore of restoreEnv.splice(0).reverse()) restore();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 async function fixture() {
@@ -59,9 +65,9 @@ async function fixture() {
 
 describe("Daytona build execution", () => {
   test("remote is default; local is explicit; invalid modes fail", () => {
-    delete process.env.ORCH_BUILD_EXECUTION; expect(remoteBuildsEnabled()).toBe(true);
-    process.env.ORCH_BUILD_EXECUTION = "local"; expect(remoteBuildsEnabled()).toBe(false);
-    process.env.ORCH_BUILD_EXECUTION = "auto"; expect(remoteBuildsEnabled).toThrow("Invalid");
+    setBuildMode(undefined); expect(remoteBuildsEnabled()).toBe(true);
+    setBuildMode("local"); expect(remoteBuildsEnabled()).toBe(false);
+    setBuildMode("auto"); expect(remoteBuildsEnabled).toThrow("Invalid");
   });
   test("build command detection does not treat Git messages as commands", () => {
     for (const cmd of [["ninja", "report"], ["/bin/sh", "-c", "python3 configure.py && ninja"], ["python3", "configure.py"], ["/x/objdiff-cli", "report"]]) expect(isGameBuildCommand(cmd)).toBe(true);
@@ -69,11 +75,11 @@ describe("Daytona build execution", () => {
     expect(isGameBuildCommand(["git", "diff", "--", "configure.py"])).toBe(false);
   });
   test("unregistered checkout refuses remote execution without running local command", async () => {
-    delete process.env.ORCH_BUILD_EXECUTION;
+    setBuildMode(undefined);
     const f = await fixture(); await expect(runBuildCommand(f.repo, ["ninja"])).rejects.toThrow("No registered");
   });
   test("every host validation entry point requires Daytona by default", async () => {
-    delete process.env.ORCH_BUILD_EXECUTION;
+    setBuildMode(undefined);
     const f = await fixture();
     const calls = [
       () => forceReportRun(f.repo),
@@ -126,8 +132,8 @@ describe("Daytona build execution", () => {
     const provider: SandboxProvider = { ...f.provider, create: async params => { created.push(params); return f.provider.create(params); } };
     await executeDaytonaBuild(f.repo, { kind: "report", input: {} }, { game, provider, bundleWorker: async path => { await writeFile(path, "// fixture worker"); } });
     expect(created).toHaveLength(1);
-    expect(created[0].snapshot).toBe("build-8c");
-    expect(created[0].resources?.cpu).toBe(8);
+    expect(created[0]?.snapshot).toBe("build-8c");
+    expect(created[0]?.resources?.cpu).toBe(8);
   });
   test("failed build retains accepted report and deletes sandbox", async () => {
     const f = await fixture(); f.response = { failure: { message: "compiler failed" }, artifacts: ["/work/sms/build/GMSJ01/report.json", "/tmp/build-task-logs/task.log"] };
@@ -297,7 +303,7 @@ describe("Daytona build execution", () => {
         const requestPath = resolve(f.root, "request.json"); const resultPath = resolve(f.root, "response.json");
         await writeFile(requestPath, JSON.stringify({ repoRoot: f.repo, sourceTree: f.source.tree, gameKind: "doldecomp-sms", reportOptions: {}, logDir: resolve(f.root, "logs"), resultPath, artifactRoots: [], extraArtifacts: [],
           task: { kind: "steering", input: { skipConfigure: true, command: ["python3", "steering_check.py", "check"], options: { env: { ORCH_STEERING_GATE: "enforce", ORCH_GAME_ID: "sms" } } } } }));
-        const proc = Bun.spawn([process.execPath, workerPath, requestPath], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+        const proc = Bun.spawn([process.execPath, workerPath, requestPath], { env: processEnvWith({ PATH: `${bin}:${hostPath()}` }), stdout: "pipe", stderr: "pipe" });
         expect(await proc.exited, await new Response(proc.stderr).text()).toBe(0);
         return JSON.parse(await readFile(resultPath, "utf8")).value;
       };
@@ -326,7 +332,7 @@ describe("Daytona build execution", () => {
           await rm(calls, { force: true });
           await writeFile(requestPath, JSON.stringify({ repoRoot: f.repo, sourceTree, gameKind: "doldecomp-sms", reportOptions: {}, logDir: resolve(f.root, "logs"), resultPath, artifactRoots: [], extraArtifacts: [],
             task: { kind: "steering", input: { skipConfigure: true, applyEdits: true, command: ["sh", "-c", script], verify: { owners } } } }));
-          const proc = Bun.spawn([process.execPath, workerPath, requestPath], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NINJA_CALLS: calls, NINJA_FAIL: fail }, stdout: "pipe", stderr: "pipe" });
+          const proc = Bun.spawn([process.execPath, workerPath, requestPath], { env: processEnvWith({ PATH: `${bin}:${hostPath()}`, NINJA_CALLS: calls, NINJA_FAIL: fail }), stdout: "pipe", stderr: "pipe" });
           expect(await proc.exited, await new Response(proc.stderr).text()).toBe(0);
           const response = JSON.parse(await readFile(resultPath, "utf8"));
           return { ...response, ninja: (await Bun.file(calls).exists()) ? (await readFile(calls, "utf8")).trim().split("\n") : [] };
@@ -406,7 +412,7 @@ describe("Daytona build execution", () => {
     const request = { repoRoot: f.repo, sourceTree: f.source.tree, gameKind: "doldecomp-sms", reportOptions: {}, logDir: resolve(f.root, "logs"), resultPath, artifactRoots: [], extraArtifacts: [], task: { kind: "command", input: { configureCommand: "true", command: ["ninja", "fixture-target"] } } };
     const run = async () => {
       await writeFile(requestPath, JSON.stringify(request));
-      const proc = Bun.spawn([process.execPath, worker, requestPath], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BUILD_TEST_CALLS: resolve(f.root, "calls") }, stdout: "pipe", stderr: "pipe" });
+      const proc = Bun.spawn([process.execPath, worker, requestPath], { env: processEnvWith({ PATH: `${bin}:${hostPath()}`, BUILD_TEST_CALLS: resolve(f.root, "calls") }), stdout: "pipe", stderr: "pipe" });
       const stderr = await new Response(proc.stderr).text();
       expect(await proc.exited, stderr).toBe(0);
       return JSON.parse(await readFile(resultPath, "utf8"));
@@ -459,7 +465,7 @@ describe("Daytona build execution", () => {
     await rm(resolve(f.root, "calls"), { force: true });
     request.task = { kind: "command", input: { command: ["ninja", "fixture-target"] } } as unknown as typeof request.task;
     await writeFile(requestPath, JSON.stringify(request));
-    const proc = Bun.spawn([process.execPath, worker, requestPath], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BUILD_TEST_CALLS: resolve(f.root, "calls"), ORCH_IMAGE_TOOLS_DIR: imageTools }, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn([process.execPath, worker, requestPath], { env: processEnvWith({ PATH: `${bin}:${hostPath()}`, BUILD_TEST_CALLS: resolve(f.root, "calls"), ORCH_IMAGE_TOOLS_DIR: imageTools }), stdout: "pipe", stderr: "pipe" });
     expect(await proc.exited).toBe(0);
     expect(await readFile(resolve(f.root, "calls"), "utf8")).toContain("python3 configure.py --map --version GMSJ01 --dtk build/tools/dtk --objdiff build/tools/objdiff-cli --wrapper build/tools/wibo\n");
   });

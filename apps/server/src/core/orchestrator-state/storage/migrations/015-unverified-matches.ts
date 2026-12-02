@@ -1,4 +1,4 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 /**
  * `unverified_match` ("100% but unverified"): a function the steering backfill
@@ -48,10 +48,10 @@ CREATE INDEX IF NOT EXISTS steering_unverified_matches_active
   ON steering_unverified_matches (game_id, cleared_at);
 `;
 
-export const unverifiedMatchesMigration: StorageMigration = {
+export const unverifiedMatchesMigration: StorageMigration = syncMigration({
   version: 15,
   name: "unverified_matches",
   up(db) {
     db.exec(UNVERIFIED_MATCHES_DDL);
   },
-};
+});

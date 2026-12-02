@@ -3,8 +3,12 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "paths": {
-      "@/*": ["./apps/frontend/src/*"],
-      "@server/*": ["./apps/server/src/*"]
+      "@/*": [
+        "./apps/frontend/src/*"
+      ],
+      "@server/*": [
+        "./apps/server/src/*"
+      ]
     }
   },
   "include": [
@@ -17,6 +21,8 @@
     "apps/server/src/core/job-queue",
     "apps/server/src/core/knowledge",
     "apps/server/src/core/tools",
-    "apps/server/src/core/harness-state"
+    "apps/server/src/core/harness-state",
+    "apps/server/src/core/orchestrator-state",
+    "apps/server/src/core/validation"
   ]
 }

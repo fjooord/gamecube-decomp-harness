@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { QaScanFinding } from "./scan-diff.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
 
 /**
  * Shared identity for `llm_review` advisories across L1, L2, the epoch scan,
@@ -9,7 +11,8 @@ import type { QaScanFinding } from "./scan-diff.js";
  */
 export const ADVISORY_FINGERPRINT_VERSION = "af2";
 
-type StableDetailValue = string | number | boolean | null;
+const StableDetailValue = Schema.NullOr(Schema.Union([Schema.String, Schema.Number, Schema.Boolean]))
+type StableDetailValue = typeof StableDetailValue.Type
 
 /** True for findings the model may adjudicate: detail.llm_review === true and severity "warning" or "info". */
 export function isAdvisoryFinding(f: QaScanFinding): boolean {
@@ -122,22 +125,32 @@ export function fullFlaggedLineFromText(fileText: string, line: number, excerpt?
 }
 
 /** Line `line` of `file` at `rev` (`git show <rev>:<file>`), or null when unreadable. With `excerpt`, a mismatch is null. */
-export async function fullFlaggedLineAtRev(
+export const fullFlaggedLineAtRevEffect = Effect.fn("fullFlaggedLineAtRev")(function* (
+  repoRoot: string,
+  rev: string,
+  file: string,
+  line: number,
+  excerpt?: string,
+): Effect.fn.Return<string | null, Rejected> {
+  const proc = yield* fromSync(() => Bun.spawn(["git", "-C", repoRoot, "show", `${rev}:${normalizeAdvisoryPath(file)}`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  }));
+  const [stdout, , exitCode] = yield* fromPromise(() => Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]));
+  if (exitCode !== 0) return null;
+  return fullFlaggedLineFromText(stdout, line, excerpt);
+});
+
+export function fullFlaggedLineAtRev(
   repoRoot: string,
   rev: string,
   file: string,
   line: number,
   excerpt?: string,
 ): Promise<string | null> {
-  const proc = Bun.spawn(["git", "-C", repoRoot, "show", `${rev}:${normalizeAdvisoryPath(file)}`], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, , exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (exitCode !== 0) return null;
-  return fullFlaggedLineFromText(stdout, line, excerpt);
+  return runPromise(fullFlaggedLineAtRevEffect(repoRoot, rev, file, line, excerpt));
 }

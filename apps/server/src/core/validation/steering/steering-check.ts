@@ -3,12 +3,30 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { SteeringGateMode } from "@server/core/game-registry/resolver.js";
-import { sandboxCpuCount, scaleTimeout, toolTimeoutScale } from "@server/core/tools/timeout-scale.js";
+import { sandboxCpuCount, sandboxCpuCountEffect, scaleTimeout, toolTimeoutScale, toolTimeoutScaleEffect } from "@server/core/tools/timeout-scale.js";
 import { SANDBOX_TOOLPACK_ROOT } from "@server/core/tools/wrappers/workspace-tool-exec.js";
 import { runCommand, type CommandResult, type WorkspaceExec } from "@server/infrastructure/shell";
 import { evaluateSandboxProbe, STEERING_CLANG_PROBE_PY, STEERING_NO_CLANG_REASON, type SteeringSandboxProbe } from "./clang-probe.js";
 import { steeringGamePolicyError, steeringGamePolicyProblem } from "./game-policy.js";
 import type { SteeringApplyCompile, SteeringApplyVerify } from "./apply-verify.js";
+import { Config, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, runSync, tryCatch, withEnv } from "@server/core/shared/run";
+
+/** An upload through a workspace exec failed, ran past its deadline or did not verify. */
+export class SandboxUploadError extends Data.TaggedError("SandboxUploadError")<{ readonly message: string }> {}
+
+/** A step of the worker steering gate failed; the gate records the message as its `error`. */
+class SteeringGateStepError extends Data.TaggedError("SteeringGateStepError")<{ readonly message: string }> {}
+
+/** The worker steering gate ran out of its wall-clock budget. */
+class SteeringBudgetExceeded extends Data.TaggedError("SteeringBudgetExceeded")<{ readonly message: string }> {}
+
+/** One env variable through Config; unset (or unreadable) is undefined. */
+const envValue = (name: string): Effect.Effect<string | undefined> =>
+  Config.option(Config.String(name)).pipe(
+    Effect.map(Option.getOrUndefined),
+    Effect.orElseSucceed(() => undefined),
+  );
 
 export type { SteeringApplyCompile, SteeringApplyCompileFailure, SteeringApplyVerify } from "./apply-verify.js";
 
@@ -59,27 +77,29 @@ export function steeringMwccJobs(cpus = sandboxCpuCount()): number {
 }
 
 /** `rule_violation`: the attempt would pass but breaks a matching rule (today: a dead UNUSED body). */
-export type SteeringDecisionKind = "pass" | "steering_located" | "unresolved" | "rule_violation";
+export const SteeringDecisionKind = Schema.Literals(["pass", "steering_located", "unresolved", "rule_violation"])
+export type SteeringDecisionKind = typeof SteeringDecisionKind.Type
 
-export interface SteeringFunctionDecision {
-  unit: string;
-  name: string;
-  decision: SteeringDecisionKind;
-  semantic: "clean" | "steering" | "unresolved";
-  analysis: "complete" | "incomplete";
-  audit_label: string;
-  match: { base: number | null; candidate: number | null; real_only: number | null };
+export const SteeringFunctionDecision = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  name: Schema.mutableKey(Schema.String),
+  decision: Schema.mutableKey(SteeringDecisionKind),
+  semantic: Schema.mutableKey(Schema.Literals(["clean", "steering", "unresolved"])),
+  analysis: Schema.mutableKey(Schema.Literals(["complete", "incomplete"])),
+  audit_label: Schema.mutableKey(Schema.String),
+  match: Schema.mutableKey(Schema.Struct({ base: Schema.mutableKey(Schema.NullOr(Schema.Number)), candidate: Schema.mutableKey(Schema.NullOr(Schema.Number)), real_only: Schema.mutableKey(Schema.NullOr(Schema.Number)) })),
   /**
    * The ids of this attempt's edit groups touching the function (`decide`'s
    * row `groups`). Kept only when it is an array of non-empty strings; empty
    * means the attempt left the function alone.
    */
-  groups?: string[];
+  groups: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
   /** The S* variant the verdict used (`global`, `evidence_sstar`, `steering_sstar`). */
-  sstar_variant?: string;
+  sstar_variant: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** The gate's fidelity record for the function (`steering-function-fidelity-v1`); its `input_hash` keys the explain job. */
-  fidelity?: Record<string, unknown>;
-}
+  fidelity: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SteeringFunctionDecision = typeof SteeringFunctionDecision.Type
 
 export interface SteeringProbe {
   function: string;
@@ -88,13 +108,14 @@ export interface SteeringProbe {
 }
 
 /** `dead_unused_body`: a body given to a map-UNUSED function the original never inlined. */
-export interface SteeringDeadUnusedViolation {
-  kind: "dead_unused_body";
-  unit: string;
-  file: string;
-  function: string;
-  line?: number;
-}
+export const SteeringDeadUnusedViolation = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("dead_unused_body")),
+  unit: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  function: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type SteeringDeadUnusedViolation = typeof SteeringDeadUnusedViolation.Type
 
 /**
  * `out_of_order`: an added line in an order-gated file (MarNameRefGen-style
@@ -103,29 +124,32 @@ export interface SteeringDeadUnusedViolation {
  * whose groups touch `file` when exactly one unit does, else leaves it absent
  * (callers filtering by unit treat it as in every scoped unit: fail closed).
  */
-export interface SteeringOutOfOrderViolation {
-  kind: "out_of_order";
-  file: string;
-  line?: number;
-  class: string;
-  owner_unit: string;
-  owner_progress?: number;
-  reason?: string;
-  unit?: string;
-  function?: string;
-}
+export const SteeringOutOfOrderViolation = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("out_of_order")),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  class: Schema.mutableKey(Schema.String),
+  owner_unit: Schema.mutableKey(Schema.String),
+  owner_progress: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  function: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringOutOfOrderViolation = typeof SteeringOutOfOrderViolation.Type
 
 /** Any other rule `decide` lists; unknown kinds still reject (generic problem). */
-export interface SteeringOtherViolation {
-  kind: string;
-  file: string;
-  unit?: string;
-  function?: string;
-  line?: number;
-}
+export const SteeringOtherViolation = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  function: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type SteeringOtherViolation = typeof SteeringOtherViolation.Type
 
 /** A rule `decide` found broken. */
-export type SteeringViolation = SteeringDeadUnusedViolation | SteeringOutOfOrderViolation | SteeringOtherViolation;
+export const SteeringViolation = Schema.Union([SteeringDeadUnusedViolation, SteeringOutOfOrderViolation, SteeringOtherViolation])
+export type SteeringViolation = typeof SteeringViolation.Type
 
 export function isDeadUnusedViolation(violation: SteeringViolation): violation is SteeringDeadUnusedViolation {
   return violation.kind === "dead_unused_body";
@@ -140,25 +164,27 @@ export function isOutOfOrderViolation(violation: SteeringViolation): violation i
  * `ok` (owner decompiled), `out_of_order` (listed as a violation too) or
  * `unknown` (owner or progress unknown: analysis incomplete).
  */
-export interface SteeringOrderCheck {
-  file: string;
-  line?: number;
-  class: string;
-  via?: string;
-  edit_id?: string;
-  header?: string;
-  owner_unit: string | null;
-  owner_progress: number | null;
-  status: "ok" | "out_of_order" | "unknown";
-  reason?: string;
-}
+export const SteeringOrderCheck = Schema.Struct({
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  class: Schema.mutableKey(Schema.String),
+  via: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  edit_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  header: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  owner_unit: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  owner_progress: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  status: Schema.mutableKey(Schema.Literals(["ok", "out_of_order", "unknown"])),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringOrderCheck = typeof SteeringOrderCheck.Type
 
 /** One function's status/match before and after the stub test emptied the UNUSED body. */
-export interface SteeringUnusedCheckChange {
-  function: string;
-  before?: Record<string, unknown>;
-  after?: Record<string, unknown>;
-}
+export const SteeringUnusedCheckChange = Schema.Struct({
+  function: Schema.mutableKey(Schema.String),
+  before: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  after: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type SteeringUnusedCheckChange = typeof SteeringUnusedCheckChange.Type
 
 /**
  * `decide`'s stub test for a map-UNUSED function the attempt gave a body:
@@ -166,39 +192,41 @@ export interface SteeringUnusedCheckChange {
  * (some target function changes: allowed, `changed` is the evidence) or
  * `inconclusive` (the stubbed build failed: analysis incomplete).
  */
-export interface SteeringUnusedCheck {
-  unit: string;
-  file: string;
-  function: string;
-  mangled?: string;
-  status: "dead" | "inlined" | "inconclusive";
-  stub?: string;
-  changed: SteeringUnusedCheckChange[];
-  reason?: string;
+export const SteeringUnusedCheck = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  function: Schema.mutableKey(Schema.String),
+  mangled: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  status: Schema.mutableKey(Schema.Literals(["dead", "inlined", "inconclusive"])),
+  stub: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  changed: Schema.mutableKey(Schema.mutable(Schema.Array(SteeringUnusedCheckChange))),
+  reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Line of the definition in `file`. */
-  line?: number;
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
   // Binding (the certificate is valid only for the patch it measured; kept verbatim for integration and publication).
-  base_rev?: string;
-  edits_hash?: string;
-  body_sha256?: string;
+  base_rev: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  edits_hash: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  body_sha256: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Repo-relative paths the unit-content hash covers: the unit source and the changed headers it includes. */
-  unit_inputs?: string[];
+  unit_inputs: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
   /** sha256 of `unit_inputs` at the certified candidate (see `unitInputsSha256`). */
-  unit_inputs_sha256?: string;
+  unit_inputs_sha256: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** sha256 of the unit's objdiff `scratch.c_flags` at certification (null when unknown); edit_scope re-checks it. */
-  unit_flags_sha256?: string | null;
+  unit_flags_sha256: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** The worsened same-unit callers `decide` judged (the evidence), verbatim. */
-  callers?: Array<Record<string, unknown>>;
-}
+  callers: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))))
+})
+export type SteeringUnusedCheck = typeof SteeringUnusedCheck.Type
 
 /** Per-unit build/compare coverage reported by `decide`: a unit that was not built and compared is not certified. */
-export interface SteeringUnitCoverage {
-  unit: string;
-  built: boolean;
-  compared: boolean;
+export const SteeringUnitCoverage = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  built: Schema.mutableKey(Schema.Boolean),
+  compared: Schema.mutableKey(Schema.Boolean),
   /** Present only if `decide` marked the unit as skipped; a skipped unit is never covered. */
-  exempt?: string;
-}
+  exempt: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringUnitCoverage = typeof SteeringUnitCoverage.Type
 
 /** The unit is certified only when it was built and compared; no exemption covers a unit. */
 export function unitCovered(row: SteeringUnitCoverage): boolean {
@@ -233,27 +261,28 @@ export interface SteeringDecision {
  * unresolved and unapproved. The runner keeps one human-review request per
  * target and `group_digest` (`recordEvidenceReviewRequests`).
  */
-export interface SteeringEvidenceReview {
-  group: string;
-  game: string | null;
-  base_rev: string | null;
-  units: string[];
+export const SteeringEvidenceReview = Schema.Struct({
+  group: Schema.mutableKey(Schema.String),
+  game: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  base_rev: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** The mangled functions the group touches (decide's function rows). */
-  targets: Array<{ unit: string; name: string }>;
+  targets: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ unit: Schema.mutableKey(Schema.String), name: Schema.mutableKey(Schema.String) })))),
   /** Qualified names of the functions the group edits (source side). */
-  functions: string[];
-  site_file: string;
-  site_lines: [number, number];
-  group_digest: string;
-  callee: string;
-  symbol: string;
-  provenance: string | null;
-  patch: string | null;
-  edit_ids: string[];
-  shapes: string[];
-  real_shapes: string[];
-  reason: string | null;
-}
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  site_file: Schema.mutableKey(Schema.String),
+  site_lines: Schema.mutableKey(Schema.mutable(Schema.Tuple([Schema.Number, Schema.Number]))),
+  group_digest: Schema.mutableKey(Schema.String),
+  callee: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  provenance: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  patch: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  edit_ids: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  shapes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  real_shapes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  reason: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SteeringEvidenceReview = typeof SteeringEvidenceReview.Type
 
 /** `decide`'s `evidence_reviews`, keeping only well-formed rows (the list feeds review requests, never certification). */
 export function parseEvidenceReviews(value: unknown): SteeringEvidenceReview[] {
@@ -292,14 +321,15 @@ export function parseEvidenceReviews(value: unknown): SteeringEvidenceReview[] {
 }
 
 /** What the gate saw besides `decide`'s output; the certificate check reads it. */
-export interface SteeringCertificateContext {
+export const SteeringCertificateContext = Schema.Struct({
   /** The attempt changed a source text against the base (from `edits`). */
-  sourceChanged: boolean;
+  sourceChanged: Schema.mutableKey(Schema.Boolean),
   /** `reduce`'s `analysis` field. */
-  reduceAnalysis: string | null;
+  reduceAnalysis: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Ids of `reduce` groups with status `unresolved`. */
-  unresolvedGroups: string[];
-}
+  unresolvedGroups: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type SteeringCertificateContext = typeof SteeringCertificateContext.Type
 
 export interface WorkerSteeringResult {
   mode: SteeringGateMode;
@@ -347,15 +377,23 @@ export type SteeringRunner = ((args: string[], where: "sandbox" | "host", call?:
 
 /** `ORCH_STEERING_GATE_PLACEMENT`: where the worker gate runs `reduce` and `decide`. */
 export const STEERING_GATE_PLACEMENT_ENV = "ORCH_STEERING_GATE_PLACEMENT";
-export type SteeringGatePlacement = "auto" | "sandbox" | "host";
+export const SteeringGatePlacement = Schema.Literals(["auto", "sandbox", "host"])
+export type SteeringGatePlacement = typeof SteeringGatePlacement.Type
 
 /**
  * The requested placement. Everything but LLM calls runs in sandboxes, so
  * the default (unset, `auto`, anything unknown) is `sandbox`; `host` is only
  * ever an explicit opt-in.
  */
-export function steeringGatePlacement(env: Record<string, string | undefined> = process.env): SteeringGatePlacement {
-  return env[STEERING_GATE_PLACEMENT_ENV]?.trim().toLowerCase() === "host" ? "host" : "sandbox";
+export const steeringGatePlacementEffect = (env?: Record<string, string | undefined>): Effect.Effect<SteeringGatePlacement> => {
+  const read = envValue(STEERING_GATE_PLACEMENT_ENV).pipe(
+    Effect.map((raw): SteeringGatePlacement => (raw?.trim().toLowerCase() === "host" ? "host" : "sandbox")),
+  );
+  return env === undefined ? read : read.pipe(withEnv(env));
+};
+
+export function steeringGatePlacement(env?: Record<string, string | undefined>): SteeringGatePlacement {
+  return runSync(steeringGatePlacementEffect(env));
 }
 
 /**
@@ -363,15 +401,16 @@ export function steeringGatePlacement(env: Record<string, string | undefined> = 
  * why. `where: null` is a sandbox placement the sandbox cannot serve: the
  * gate fails with `reason`.
  */
-export interface SteeringPlacement {
-  requested: SteeringGatePlacement;
-  where: "sandbox" | "host" | null;
-  reason: string;
-  clang?: string | null;
-  clang_version?: string | null;
+export const SteeringPlacement = Schema.Struct({
+  requested: Schema.mutableKey(SteeringGatePlacement),
+  where: Schema.mutableKey(Schema.NullOr(Schema.Literals(["sandbox", "host"]))),
+  reason: Schema.mutableKey(Schema.String),
+  clang: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  clang_version: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** The demangler `ir_oracle.demangle` finds in the sandbox (`c++filt` or `llvm-cxxfilt`). */
-  demangler?: string | null;
-}
+  demangler: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type SteeringPlacement = typeof SteeringPlacement.Type
 
 /** The sandbox-local `reduce` cache (baseRev trees); /tmp outlives the attempt's checkout resets. */
 export const SANDBOX_STEERING_CACHE_DIR = "/tmp/steering-cache";
@@ -392,22 +431,26 @@ export function sandboxInputsDir(attemptIndex: number): string {
   return `build/steering/attempt-${attemptIndex}.inputs`;
 }
 
-/** Runs the probe in the sandbox; never throws. */
-export async function probeSandboxSteering(exec: WorkspaceExec, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Promise<SteeringSandboxProbe> {
-  try {
-    return evaluateSandboxProbe(await exec.exec(["python3", "-c", STEERING_CLANG_PROBE_PY], { timeoutMs }));
-  } catch (error) {
-    return evaluateSandboxProbe(failedResult(error));
-  }
+/** Runs the probe in the sandbox; never fails. */
+export const probeSandboxSteeringEffect = (exec: WorkspaceExec, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Effect.Effect<SteeringSandboxProbe> =>
+  tryCatch(
+    fromPromise(() => exec.exec(["python3", "-c", STEERING_CLANG_PROBE_PY], { timeoutMs })),
+    (error) => Effect.succeed(failedResult(error)),
+  ).pipe(Effect.map((result) => evaluateSandboxProbe(result)));
+
+export function probeSandboxSteering(exec: WorkspaceExec, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Promise<SteeringSandboxProbe> {
+  return runPromise(probeSandboxSteeringEffect(exec, timeoutMs));
 }
 
-/** Runs the same probe on the host (backfill's explicit host opt-in), with `env` over the process env; never throws. */
-export async function probeHostSteeringClang(cwd: string, env?: Record<string, string>, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Promise<SteeringSandboxProbe> {
-  try {
-    return evaluateSandboxProbe(await runCommand(cwd, ["python3", "-c", STEERING_CLANG_PROBE_PY], { timeoutMs, ...(env ? { env } : {}) }), "host");
-  } catch (error) {
-    return evaluateSandboxProbe(failedResult(error), "host");
-  }
+/** Runs the same probe on the host (backfill's explicit host opt-in), with `env` over the process env; never fails. */
+export const probeHostSteeringClangEffect = (cwd: string, env?: Record<string, string>, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Effect.Effect<SteeringSandboxProbe> =>
+  tryCatch(
+    hostCommand(cwd, ["python3", "-c", STEERING_CLANG_PROBE_PY], { timeoutMs, ...(env ? { env } : {}) }),
+    (error) => Effect.succeed(failedResult(error)),
+  ).pipe(Effect.map((result) => evaluateSandboxProbe(result, "host")));
+
+export function probeHostSteeringClang(cwd: string, env?: Record<string, string>, timeoutMs = SANDBOX_PROBE_TIMEOUT_MS): Promise<SteeringSandboxProbe> {
+  return runPromise(probeHostSteeringClangEffect(cwd, env, timeoutMs));
 }
 
 /** One probe per sandbox: every attempt (and runner) on the same workspace exec reuses it. */
@@ -430,20 +473,28 @@ function probeClang(found: SteeringSandboxProbe): Pick<SteeringPlacement, "clang
  *   probe; else unavailable.
  * Unavailable (`where: null`) fails the gate; enforce then rejects the attempt.
  */
-export async function resolveSteeringPlacement(
+export const resolveSteeringPlacementEffect = Effect.fn("resolveSteeringPlacement")(function* (
   requested: SteeringGatePlacement,
   sandboxProbe: () => Promise<SteeringSandboxProbe>,
   hostProbe: () => Promise<SteeringSandboxProbe>,
-): Promise<SteeringPlacement> {
+): Effect.fn.Return<SteeringPlacement, Rejected> {
   if (requested === "host") {
-    const host = await hostProbe();
+    const host = yield* fromPromise(hostProbe);
     return host.ok
       ? { requested, where: "host", reason: `${STEERING_GATE_PLACEMENT_ENV}=host; ${host.reason}`, ...probeClang(host) }
       : { requested, where: null, reason: `${STEERING_GATE_PLACEMENT_ENV}=host but the host clang is refused: ${host.reason}`, ...probeClang(host) };
   }
-  const sandbox = await sandboxProbe();
+  const sandbox = yield* fromPromise(sandboxProbe);
   if (sandbox.ok) return { requested, where: "sandbox", reason: sandbox.reason, ...probeClang(sandbox) };
   return { requested, where: null, reason: `${STEERING_NO_CLANG_REASON} (${sandbox.reason})`, ...probeClang(sandbox) };
+});
+
+export function resolveSteeringPlacement(
+  requested: SteeringGatePlacement,
+  sandboxProbe: () => Promise<SteeringSandboxProbe>,
+  hostProbe: () => Promise<SteeringSandboxProbe>,
+): Promise<SteeringPlacement> {
+  return runPromise(resolveSteeringPlacementEffect(requested, sandboxProbe, hostProbe));
 }
 
 /** Raw bytes per exec call; base64 keeps one argv string under Linux's 128 KiB MAX_ARG_STRLEN. */
@@ -458,24 +509,37 @@ const SANDBOX_SHA256_PY = "import hashlib,sys\nprint(hashlib.sha256(open(sys.arg
  * `timeoutMs` bounds each exec; with `deadlineMs` each exec gets at most what
  * is left and the upload throws once it has passed.
  */
-export async function uploadThroughExec(exec: WorkspaceExec, workspacePath: string, content: string, timeoutMs = 60_000, deadlineMs?: number): Promise<void> {
-  const execTimeout = (): number => {
-    if (deadlineMs === undefined) return timeoutMs;
+export const uploadThroughExecEffect = Effect.fn("uploadThroughExec")(function* (
+  exec: WorkspaceExec,
+  workspacePath: string,
+  content: string,
+  timeoutMs = 60_000,
+  deadlineMs?: number,
+): Effect.fn.Return<void, SandboxUploadError | Rejected> {
+  const execTimeout = Effect.suspend((): Effect.Effect<number, SandboxUploadError> => {
+    if (deadlineMs === undefined) return Effect.succeed(timeoutMs);
     const left = deadlineMs - Date.now();
-    if (left <= 0) throw new Error(`upload of ${workspacePath} ran past its deadline`);
-    return Math.min(timeoutMs, left);
-  };
+    if (left <= 0) return Effect.fail(new SandboxUploadError({ message: `upload of ${workspacePath} ran past its deadline` }));
+    return Effect.succeed(Math.min(timeoutMs, left));
+  });
   const bytes = Buffer.from(content, "utf8");
   for (let offset = 0, first = true; first || offset < bytes.length; offset += SANDBOX_UPLOAD_CHUNK_BYTES, first = false) {
     const chunk = bytes.subarray(offset, offset + SANDBOX_UPLOAD_CHUNK_BYTES).toString("base64");
-    const result = await exec.exec(["python3", "-c", SANDBOX_WRITE_CHUNK_PY, workspacePath, first ? "wb" : "ab", chunk], { timeoutMs: execTimeout() });
-    if (result.exitCode !== 0) throw new Error(`upload of ${workspacePath} failed: ${result.stderr.trim().slice(-300)}`);
+    const mode = first ? "wb" : "ab";
+    const chunkTimeout = yield* execTimeout;
+    const result = yield* fromPromise(() => exec.exec(["python3", "-c", SANDBOX_WRITE_CHUNK_PY, workspacePath, mode, chunk], { timeoutMs: chunkTimeout }));
+    if (result.exitCode !== 0) return yield* new SandboxUploadError({ message: `upload of ${workspacePath} failed: ${result.stderr.trim().slice(-300)}` });
   }
-  const check = await exec.exec(["python3", "-c", SANDBOX_SHA256_PY, workspacePath], { timeoutMs: execTimeout() });
+  const checkTimeout = yield* execTimeout;
+  const check = yield* fromPromise(() => exec.exec(["python3", "-c", SANDBOX_SHA256_PY, workspacePath], { timeoutMs: checkTimeout }));
   const expected = createHash("sha256").update(bytes).digest("hex");
   if (check.exitCode !== 0 || check.stdout.trim() !== expected) {
-    throw new Error(`upload of ${workspacePath} did not verify (sha256 ${check.stdout.trim() || "unreadable"} != ${expected})`);
+    return yield* new SandboxUploadError({ message: `upload of ${workspacePath} did not verify (sha256 ${check.stdout.trim() || "unreadable"} != ${expected})` });
   }
+});
+
+export function uploadThroughExec(exec: WorkspaceExec, workspacePath: string, content: string, timeoutMs = 60_000, deadlineMs?: number): Promise<void> {
+  return runPromise(uploadThroughExecEffect(exec, workspacePath, content, timeoutMs, deadlineMs));
 }
 
 /** Most argv bytes the one-command multi-file upload sends (Linux caps one argv string at 128 KiB). */
@@ -495,29 +559,42 @@ const SANDBOX_WRITE_FILES_PY = [
  * reports each sha256 when they fit one argv string, else one
  * `uploadThroughExec` per file. Deadline semantics as `uploadThroughExec`.
  */
-export async function uploadFilesThroughExec(
+export const uploadFilesThroughExecEffect = Effect.fn("uploadFilesThroughExec")(function* (
+  exec: WorkspaceExec,
+  files: Record<string, string>,
+  timeoutMs = 60_000,
+  deadlineMs?: number,
+): Effect.fn.Return<void, SandboxUploadError | Rejected> {
+  const entries = Object.entries(files);
+  if (entries.length === 0) return;
+  const payload = JSON.stringify(Object.fromEntries(entries.map(([path, content]) => [path, Buffer.from(content, "utf8").toString("base64")])));
+  if (payload.length > SANDBOX_FILES_ARG_BYTES) {
+    for (const [path, content] of entries) yield* uploadThroughExecEffect(exec, path, content, timeoutMs, deadlineMs);
+    return;
+  }
+  const left = deadlineMs === undefined ? timeoutMs : deadlineMs - Date.now();
+  if (left <= 0) return yield* new SandboxUploadError({ message: `upload of ${entries.map(([path]) => path).join(", ")} ran past its deadline` });
+  const result = yield* fromPromise(() => exec.exec(["python3", "-c", SANDBOX_WRITE_FILES_PY, payload], { timeoutMs: Math.min(timeoutMs, left) }));
+  if (result.exitCode !== 0) {
+    return yield* new SandboxUploadError({ message: `upload of ${entries.map(([path]) => path).join(", ")} failed: ${result.stderr.trim().slice(-300)}` });
+  }
+  const written = parseJson(result.stdout.trim());
+  for (const [path, content] of entries) {
+    const expected = createHash("sha256").update(Buffer.from(content, "utf8")).digest("hex");
+    const actual = isRecord(written) ? written[path] : undefined;
+    if (actual !== expected) {
+      return yield* new SandboxUploadError({ message: `upload of ${path} did not verify (sha256 ${typeof actual === "string" ? actual : "unreadable"} != ${expected})` });
+    }
+  }
+});
+
+export function uploadFilesThroughExec(
   exec: WorkspaceExec,
   files: Record<string, string>,
   timeoutMs = 60_000,
   deadlineMs?: number,
 ): Promise<void> {
-  const entries = Object.entries(files);
-  if (entries.length === 0) return;
-  const payload = JSON.stringify(Object.fromEntries(entries.map(([path, content]) => [path, Buffer.from(content, "utf8").toString("base64")])));
-  if (payload.length > SANDBOX_FILES_ARG_BYTES) {
-    for (const [path, content] of entries) await uploadThroughExec(exec, path, content, timeoutMs, deadlineMs);
-    return;
-  }
-  const left = deadlineMs === undefined ? timeoutMs : deadlineMs - Date.now();
-  if (left <= 0) throw new Error(`upload of ${entries.map(([path]) => path).join(", ")} ran past its deadline`);
-  const result = await exec.exec(["python3", "-c", SANDBOX_WRITE_FILES_PY, payload], { timeoutMs: Math.min(timeoutMs, left) });
-  if (result.exitCode !== 0) throw new Error(`upload of ${entries.map(([path]) => path).join(", ")} failed: ${result.stderr.trim().slice(-300)}`);
-  const written = parseJson(result.stdout.trim());
-  for (const [path, content] of entries) {
-    const expected = createHash("sha256").update(Buffer.from(content, "utf8")).digest("hex");
-    const actual = isRecord(written) ? written[path] : undefined;
-    if (actual !== expected) throw new Error(`upload of ${path} did not verify (sha256 ${typeof actual === "string" ? actual : "unreadable"} != ${expected})`);
-  }
+  return runPromise(uploadFilesThroughExecEffect(exec, files, timeoutMs, deadlineMs));
 }
 
 export const STEERING_LOCATED_INSTRUCTION =
@@ -532,6 +609,13 @@ export const OUT_OF_ORDER_INSTRUCTION =
 function failedResult(error: unknown): CommandResult {
   return { exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) };
 }
+
+/**
+ * A host command. It goes through the `runCommand` export of the shell module
+ * (ported already), so a test that replaces that export sees every call.
+ */
+const hostCommand = (cwd: string, command: string[], options: Parameters<typeof runCommand>[2]): Effect.Effect<CommandResult, Rejected> =>
+  fromPromise(() => runCommand(cwd, command, options));
 
 function steeringEnv(mode: SteeringGateMode, extra: Record<string, string> = {}): Record<string, string> {
   return { ORCH_STEERING_GATE: mode, ...extra };
@@ -563,16 +647,12 @@ export function workspaceSteeringRunner(
 ): SteeringRunner {
   const defaultTimeoutMs = options.timeoutMs ?? steeringGateBudgetMs();
   const mode = options.mode ?? "shadow";
-  const runner: SteeringRunner = async (args, where, call) => {
+  const runner: SteeringRunner = (args, where, call) => {
     const timeoutMs = call?.timeoutMs ?? defaultTimeoutMs;
-    try {
-      if (where === "sandbox") {
-        return await exec.exec(["python3", SANDBOX_STEERING_CHECK_SCRIPT, ...args], { timeoutMs, env: steeringEnv(mode, call?.env) });
-      }
-      return await runCommand(hostCwd, ["python3", hostScript, ...args], { timeoutMs, env: steeringEnv(mode, { ...options.hostEnv, ...call?.env }) });
-    } catch (error) {
-      return failedResult(error);
-    }
+    const command = where === "sandbox"
+      ? fromPromise(() => exec.exec(["python3", SANDBOX_STEERING_CHECK_SCRIPT, ...args], { timeoutMs, env: steeringEnv(mode, call?.env) }))
+      : hostCommand(hostCwd, ["python3", hostScript, ...args], { timeoutMs, env: steeringEnv(mode, { ...options.hostEnv, ...call?.env }) });
+    return runPromise(tryCatch(command, (error) => Effect.succeed(failedResult(error))));
   };
   // A per-call timeout bounds the whole upload, not each of its commands.
   const deadline = (call?: SteeringCallOptions) => call?.deadlineMs ?? (call?.timeoutMs === undefined ? undefined : Date.now() + call.timeoutMs);
@@ -591,7 +671,8 @@ export function workspaceSteeringRunner(
     // The host steps' own environment: the clang they would run is the one probed.
     if (options.hostProbe) return options.hostProbe();
     const env = steeringEnv(mode, options.hostEnv);
-    const key = `${hostCwd}\0${env.ORCH_IR_ORACLE_CLANG ?? process.env.ORCH_IR_ORACLE_CLANG ?? ""}`;
+    const clang = env.ORCH_IR_ORACLE_CLANG ?? runSync(envValue("ORCH_IR_ORACLE_CLANG")) ?? "";
+    const key = `${hostCwd}\0${clang}`;
     let probe = hostProbes.get(key);
     if (!probe) {
       probe = probeHostSteeringClang(hostCwd, env, probeTimeout(call));
@@ -611,19 +692,16 @@ export function hostSteeringRunner(
 ): SteeringRunner {
   const defaultTimeoutMs = options.timeoutMs ?? STEERING_STEP_TIMEOUT_MS;
   const mode = options.mode ?? "shadow";
-  const runner: SteeringRunner = async (args, _where, call) => {
-    try {
-      return await runCommand(cwd, ["python3", scriptPath, ...args], { timeoutMs: call?.timeoutMs ?? defaultTimeoutMs, env: steeringEnv(mode, { ...options.env, ...call?.env }) });
-    } catch (error) {
-      return failedResult(error);
-    }
-  };
+  const runner: SteeringRunner = (args, _where, call) => runPromise(tryCatch(
+    hostCommand(cwd, ["python3", scriptPath, ...args], { timeoutMs: call?.timeoutMs ?? defaultTimeoutMs, env: steeringEnv(mode, { ...options.env, ...call?.env }) }),
+    (error) => Effect.succeed(failedResult(error)),
+  ));
   // "Sandbox" steps run in `cwd` here, so the upload is a local write.
-  runner.uploadToSandbox = async (workspacePath, content) => {
+  runner.uploadToSandbox = (workspacePath, content) => runPromise(Effect.gen(function* () {
     const target = isAbsolute(workspacePath) ? workspacePath : resolve(cwd, workspacePath);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, content);
-  };
+    yield* fromPromise(() => mkdir(dirname(target), { recursive: true }));
+    yield* fromPromise(() => writeFile(target, content));
+  }));
   return runner;
 }
 
@@ -974,8 +1052,6 @@ export function steeringCertificateProblems(
   return problems;
 }
 
-class SteeringBudgetExceeded extends Error {}
-
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -1002,19 +1078,7 @@ export function removableEditIds(reduce: unknown): string[] {
   return ids;
 }
 
-/**
- * The worker gate: edits(sandbox) -> reduce(host) -> mwcc(sandbox) ->
- * decide(host), or every step in the sandbox when the runner's placement
- * resolves there (`reduce` against the sandbox checkout with a sandbox-local
- * cache, writing its report where `mwcc --attribute` reads it; `decide` with
- * the uploaded approvals, lessons and game.json). Writes
- * `attempt-N.steering.json` (plus host copies of the step outputs) to
- * `outputDir`, recording the placement and why. Never throws: tool failures,
- * malformed output, an unavailable sandbox placement and the budget all land
- * in `error` with `decision: null`. Each runner call gets the remaining
- * budget as its timeout, so a step the budget ends is killed.
- */
-export async function runWorkerSteeringGate(params: {
+export interface RunWorkerSteeringGateParams {
   baseRev: string;
   functions: string[];
   hostRepoRoot: string;
@@ -1023,14 +1087,33 @@ export async function runWorkerSteeringGate(params: {
   attemptIndex: number;
   mode: SteeringGateMode;
   runner: SteeringRunner;
-  budgetMs?: number;
+  budgetMs?: number | undefined;
   /** `mwcc --jobs`; defaults to the sandbox CPU count, capped at 3. */
-  mwccJobs?: number;
-  approvalsPath?: string;
-  lessonsPath?: string;
-}): Promise<WorkerSteeringResult> {
+  mwccJobs?: number | undefined;
+  approvalsPath?: string | undefined;
+  lessonsPath?: string | undefined;
+}
+
+type SandboxInputs = { env: Record<string, string>; approvals?: string; lessons?: string };
+
+/**
+ * The worker gate: edits(sandbox) -> reduce(host) -> mwcc(sandbox) ->
+ * decide(host), or every step in the sandbox when the runner's placement
+ * resolves there (`reduce` against the sandbox checkout with a sandbox-local
+ * cache, writing its report where `mwcc --attribute` reads it; `decide` with
+ * the uploaded approvals, lessons and game.json). Writes
+ * `attempt-N.steering.json` (plus host copies of the step outputs) to
+ * `outputDir`, recording the placement and why. Never fails: tool failures,
+ * malformed output, an unavailable sandbox placement and the budget all land
+ * in `error` with `decision: null`. Each runner call gets the remaining
+ * budget as its timeout, so a step the budget ends is killed.
+ */
+export const runWorkerSteeringGateEffect = Effect.fn("runWorkerSteeringGate")(function* (
+  params: RunWorkerSteeringGateParams,
+): Effect.fn.Return<WorkerSteeringResult> {
   const started = Date.now();
-  const budgetMs = params.budgetMs ?? steeringGateBudgetMs();
+  const budgetMs = params.budgetMs ?? steeringGateBudgetMs(yield* toolTimeoutScaleEffect());
+  const mwccJobs = params.mwccJobs ?? steeringMwccJobs(yield* sandboxCpuCountEffect);
   const deadline = started + budgetMs;
   const prefix = `attempt-${params.attemptIndex}.steering`;
   const path = (step: string) => resolve(params.outputDir, `${prefix}.${step}.json`);
@@ -1042,46 +1125,42 @@ export async function runWorkerSteeringGate(params: {
 
   /** What is left of the budget, at least 1 s: the per-call timeout handed to the runner. */
   const remainingMs = () => Math.max(1_000, deadline - Date.now());
+  const stepFailed = (message: string) => new SteeringGateStepError({ message });
 
-  /** Starts `start` only once the budget check passes, so no work runs unraced (and unhandled). */
-  const withBudget = async <T>(name: string, start: () => Promise<T>): Promise<T> => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new SteeringBudgetExceeded(`steering gate budget of ${Math.round(budgetMs / 1000)}s exceeded before ${name}`);
-    const work = Promise.resolve().then(start);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new SteeringBudgetExceeded(`steering gate budget of ${Math.round(budgetMs / 1000)}s exceeded during ${name}`)),
-        remaining,
-      );
+  /** Starts `work` only once the budget check passes, and ends it when the budget runs out. */
+  const withBudget = <A, E>(name: string, work: Effect.Effect<A, E>): Effect.Effect<A, E | SteeringBudgetExceeded> =>
+    Effect.suspend(() => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return Effect.fail(new SteeringBudgetExceeded({ message: `steering gate budget of ${Math.round(budgetMs / 1000)}s exceeded before ${name}` }));
+      }
+      return work.pipe(Effect.timeoutOrElse({
+        duration: remaining,
+        orElse: () => Effect.fail(new SteeringBudgetExceeded({ message: `steering gate budget of ${Math.round(budgetMs / 1000)}s exceeded during ${name}` })),
+      }));
     });
-    try {
-      return await Promise.race([work, timeout]);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-  };
 
-  const step = async (name: string, args: string[], where: "sandbox" | "host", env?: Record<string, string>): Promise<CommandResult> => {
+  const step = Effect.fn("steeringGateStep")(function* (name: string, args: string[], where: "sandbox" | "host", env?: Record<string, string>) {
     const stepStart = Date.now();
-    const result = await withBudget(name, () => params.runner(args, where, { timeoutMs: remainingMs(), ...(env ? { env } : {}) }));
+    const result = yield* withBudget(name, fromPromise(() => params.runner(args, where, { timeoutMs: remainingMs(), ...(env ? { env } : {}) })));
     steps[name] = { where, exit_code: result.exitCode, duration_ms: Date.now() - stepStart };
-    if (result.exitCode !== 0) throw new Error(invocationError(result, name));
+    if (result.exitCode !== 0) return yield* stepFailed(invocationError(result, name));
     return result;
-  };
+  });
 
   /** Host steps write `--out`; fall back to stdout when the file is missing (always, for sandbox steps). */
-  const readStepJson = async (name: string, outPath: string, result: CommandResult): Promise<Record<string, unknown>> => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(await readFile(outPath, "utf8"));
-    } catch {
-      parsed = parseJson(result.stdout);
-      if (parsed !== undefined) await writeFile(outPath, `${JSON.stringify(parsed, null, 2)}\n`);
-    }
-    if (!isRecord(parsed)) throw new Error(`steering_check.py ${name} did not return JSON`);
+  const readStepJson = Effect.fn("readStepJson")(function* (name: string, outPath: string, result: CommandResult) {
+    const parsed: unknown = yield* tryCatch(
+      fromPromise(() => readFile(outPath, "utf8")).pipe(Effect.flatMap((text) => fromSync((): unknown => JSON.parse(text)))),
+      () => Effect.gen(function* () {
+        const fallback = parseJson(result.stdout);
+        if (fallback !== undefined) yield* fromPromise(() => writeFile(outPath, `${JSON.stringify(fallback, null, 2)}\n`));
+        return fallback;
+      }),
+    );
+    if (!isRecord(parsed)) return yield* stepFailed(`steering_check.py ${name} did not return JSON`);
     return parsed;
-  };
+  });
 
   /**
    * Sandbox placement: uploads what the host split's `reduce`/`decide` read
@@ -1090,158 +1169,187 @@ export async function runWorkerSteeringGate(params: {
    * sandbox directory, and returns the matching flags and env. A host input
    * that exists but cannot be read fails the gate.
    */
-  const uploadSandboxInputs = async (gameId: string): Promise<{ env: Record<string, string>; approvals?: string; lessons?: string }> => {
+  const uploadSandboxInputs = Effect.fn("uploadSandboxInputs")(function* (gameId: string, descriptorPath: string) {
     const dir = sandboxInputsDir(params.attemptIndex);
     const files: Record<string, string> = {};
-    const add = async (sandboxPath: string, hostPath: string) => {
-      files[sandboxPath] = await readFile(hostPath, "utf8");
-      return sandboxPath;
-    };
-    const approvals = params.approvalsPath ? await add(`${dir}/evidence_approvals.jsonl`, params.approvalsPath) : undefined;
-    const lessons = params.lessonsPath ? await add(`${dir}/lessons.jsonl`, params.lessonsPath) : undefined;
+    const add = (sandboxPath: string, hostPath: string) =>
+      fromPromise(() => readFile(hostPath, "utf8")).pipe(Effect.map((text) => {
+        files[sandboxPath] = text;
+        return sandboxPath;
+      }));
+    const approvals = params.approvalsPath ? yield* add(`${dir}/evidence_approvals.jsonl`, params.approvalsPath) : undefined;
+    const lessons = params.lessonsPath ? yield* add(`${dir}/lessons.jsonl`, params.lessonsPath) : undefined;
     // `steering_diagnose.rulings_path_for`: the rulings file next to the lessons.
     const rulings = params.lessonsPath ? join(dirname(params.lessonsPath), "review_rulings.jsonl") : null;
-    if (rulings && existsSync(rulings)) await add(`${dir}/review_rulings.jsonl`, rulings);
-    // Validated before the gate started (steeringGamePolicyProblem): always present.
-    const gameDir = dirname(await add(`${dir}/game/${gameId}/game.json`, params.runner.sandboxGame!.descriptorPath!));
+    if (rulings && existsSync(rulings)) yield* add(`${dir}/review_rulings.jsonl`, rulings);
+    const gameDir = dirname(yield* add(`${dir}/game/${gameId}/game.json`, descriptorPath));
     const uploadStart = Date.now();
     const many = params.runner.uploadFilesToSandbox;
     const one = params.runner.uploadToSandbox;
     if (Object.keys(files).length > 0) {
-      if (!many && !one) throw new Error("steering runner cannot upload the decide inputs into the sandbox");
-      await withBudget("inputs upload", async () => {
+      if (!many && !one) return yield* stepFailed("steering runner cannot upload the decide inputs into the sandbox");
+      yield* withBudget("inputs upload", Effect.gen(function* () {
         const call = { timeoutMs: remainingMs(), deadlineMs: deadline };
-        if (many) await many(files, call);
-        else for (const [file, content] of Object.entries(files)) await one!(file, content, call);
-      });
+        if (many) {
+          yield* fromPromise(() => many(files, call));
+          return;
+        }
+        for (const [file, content] of Object.entries(files)) if (one) yield* fromPromise(() => one(file, content, call));
+      }));
     }
     steps["inputs upload"] = { where: "sandbox", files: Object.keys(files), duration_ms: Date.now() - uploadStart };
-    return {
+    const inputs: SandboxInputs = {
       env: { ORCH_GAME_ID: gameId, ORCH_GAME_DIR: gameDir },
       ...(approvals ? { approvals } : {}),
       ...(lessons ? { lessons } : {}),
     };
-  };
+    return inputs;
+  });
 
-  try {
-    await mkdir(params.outputDir, { recursive: true });
+  const gate = Effect.gen(function* () {
+    yield* fromPromise(() => mkdir(params.outputDir, { recursive: true }));
     // A stale step file from an earlier gate must never stand in for this one's output.
-    await Promise.all(["edits", "reduce", "mwcc", "decision"].map((name) => rm(path(name), { force: true })));
-    if (params.cacheDir) await mkdir(params.cacheDir, { recursive: true });
+    yield* fromPromise(() => Promise.all(["edits", "reduce", "mwcc", "decision"].map((name) => rm(path(name), { force: true }))));
+    if (params.cacheDir) yield* fromPromise(() => mkdir(params.cacheDir, { recursive: true }));
 
     // Where reduce and decide run: the runner's placement (probed once per sandbox), else the host split.
     const placementStart = Date.now();
     const resolvePlacement = params.runner.placement;
-    placement = resolvePlacement
-      ? await withBudget("placement probe", () => resolvePlacement({ timeoutMs: remainingMs() }))
+    const resolved: SteeringPlacement = resolvePlacement
+      ? yield* withBudget("placement probe", fromPromise(() => resolvePlacement({ timeoutMs: remainingMs() })))
       : { requested: "host", where: "host", reason: "runner has no sandbox placement" };
-    steps.placement = { where: placement.where, duration_ms: Date.now() - placementStart };
-    if (placement.where === null) throw new Error(`steering gate placement ${placement.requested} unavailable: ${placement.reason}`);
-    const inSandbox = placement.where === "sandbox";
-    const gameId = params.runner.sandboxGame?.id?.trim();
+    placement = resolved;
+    steps.placement = { where: resolved.where, duration_ms: Date.now() - placementStart };
+    if (resolved.where === null) return yield* stepFailed(`steering gate placement ${resolved.requested} unavailable: ${resolved.reason}`);
+    const inSandbox = resolved.where === "sandbox";
+    const gameId = params.runner.sandboxGame?.id?.trim() ?? "";
     // Approvals certify only for a known game; a sandbox run without one fails closed instead of guessing.
-    if (inSandbox && !gameId) throw new Error("sandbox steering gate has no game id (ORCH_GAME_ID): refusing to run reduce/decide");
+    if (inSandbox && !gameId) return yield* stepFailed("sandbox steering gate has no game id (ORCH_GAME_ID): refusing to run reduce/decide");
     // decide's link-map and stack-frame rules come from game.json: without a valid one, nothing runs.
+    const descriptorPath = params.runner.sandboxGame?.descriptorPath;
     if (inSandbox) {
-      const problem = steeringGamePolicyProblem(params.runner.sandboxGame?.descriptorPath, gameId!);
-      if (problem) throw new Error(steeringGamePolicyError(problem));
+      const problem = steeringGamePolicyProblem(descriptorPath, gameId);
+      if (problem) return yield* stepFailed(steeringGamePolicyError(problem));
     }
 
     const sandboxEdits = sandboxStepPath(params.attemptIndex, "edits");
-    const editsResult = await step("edits", ["edits", "--repo", ".", "--base-ref", params.baseRev, "--json", ...(inSandbox ? ["--out", sandboxEdits] : [])], "sandbox");
+    const editsResult = yield* step("edits", ["edits", "--repo", ".", "--base-ref", params.baseRev, "--json", ...(inSandbox ? ["--out", sandboxEdits] : [])], "sandbox");
     const edits = parseJson(editsResult.stdout);
-    if (!isRecord(edits) || typeof edits.edits_hash !== "string") throw new Error("steering_check.py edits did not return the expected JSON");
-    await writeFile(path("edits"), JSON.stringify(edits));
+    if (!isRecord(edits) || typeof edits.edits_hash !== "string") return yield* stepFailed("steering_check.py edits did not return the expected JSON");
+    const editsHash = edits.edits_hash;
+    yield* fromPromise(() => writeFile(path("edits"), JSON.stringify(edits)));
 
     const reduceBudget = Math.max(1, Math.min(STEERING_REDUCE_BUDGET_SECONDS, Math.floor((deadline - Date.now()) / 2000)));
     const attributePath = sandboxAttributePath(params.attemptIndex);
     let reduce: Record<string, unknown>;
-    let sandboxInputs: { env: Record<string, string>; approvals?: string; lessons?: string } | null = null;
-    if (inSandbox) {
-      sandboxInputs = await uploadSandboxInputs(gameId!);
+    let sandboxInputs: SandboxInputs | null = null;
+    if (inSandbox && descriptorPath) {
+      // Validated before the gate started (steeringGamePolicyProblem): the descriptor is always present here.
+      const inputs = yield* uploadSandboxInputs(gameId, descriptorPath);
+      sandboxInputs = inputs;
       // reduce writes its report straight to the path mwcc --attribute and decide read: no upload.
-      const reduceResult = await step("reduce", [
+      const reduceResult = yield* step("reduce", [
         "reduce", "--oracle-repo", ".", "--input", sandboxEdits, "--cache-dir", SANDBOX_STEERING_CACHE_DIR,
         "--budget-seconds", String(reduceBudget),
-        ...(sandboxInputs.approvals ? ["--approvals", sandboxInputs.approvals] : []),
+        ...(inputs.approvals ? ["--approvals", inputs.approvals] : []),
         "--json", "--out", attributePath,
-      ], "sandbox", sandboxInputs.env);
-      reduce = await readStepJson("reduce", path("reduce"), reduceResult);
+      ], "sandbox", inputs.env);
+      reduce = yield* readStepJson("reduce", path("reduce"), reduceResult);
     } else {
-      const reduceResult = await step("reduce", [
+      const reduceResult = yield* step("reduce", [
         "reduce", "--oracle-repo", params.hostRepoRoot, "--input", path("edits"), "--cache-dir", params.cacheDir,
         "--budget-seconds", String(reduceBudget), "--json", "--out", path("reduce"),
       ], "host");
-      reduce = await readStepJson("reduce", path("reduce"), reduceResult);
+      reduce = yield* readStepJson("reduce", path("reduce"), reduceResult);
     }
     // Provisional until `decide` reports its final group statuses.
-    certificate = steeringCertificateContext({ decision: null, reduce, edits });
+    const provisional = steeringCertificateContext({ decision: null, reduce, edits });
+    certificate = provisional;
 
     if (!inSandbox) {
       // mwcc runs attribution and the map-call / data-order evidence checks from the host reduction.
       const upload = params.runner.uploadToSandbox;
-      if (!upload) throw new Error("steering runner cannot upload the reduce report for mwcc --attribute");
-      await withBudget("attribute upload", () => upload(attributePath, JSON.stringify(reduce), { timeoutMs: remainingMs(), deadlineMs: deadline }));
+      if (!upload) return yield* stepFailed("steering runner cannot upload the reduce report for mwcc --attribute");
+      const reduceText = JSON.stringify(reduce);
+      yield* withBudget("attribute upload", fromPromise(() => upload(attributePath, reduceText, { timeoutMs: remainingMs(), deadlineMs: deadline })));
       steps["attribute upload"] = { where: "sandbox", path: attributePath };
     }
 
     const sandboxMwcc = sandboxStepPath(params.attemptIndex, "mwcc");
-    const mwccResult = await step("mwcc", [
-      "mwcc", "--repo", ".", "--base-ref", params.baseRev, "--edits-hash", edits.edits_hash,
+    const mwccResult = yield* step("mwcc", [
+      "mwcc", "--repo", ".", "--base-ref", params.baseRev, "--edits-hash", editsHash,
       "--revert-edits", removableEditIds(reduce).join(","),
       "--attribute", attributePath,
       ...(params.functions.length > 0 ? ["--functions", params.functions.join(",")] : []),
-      "--jobs", String(params.mwccJobs ?? steeringMwccJobs()),
+      "--jobs", String(mwccJobs),
       "--mwcc-budget-seconds", String(Math.max(1, Math.floor(remainingMs() / 1000) - STEERING_MWCC_BUDGET_SLACK_SECONDS)),
       "--json",
       ...(inSandbox ? ["--out", sandboxMwcc] : []),
       // The uploaded policy too: mwcc records the game's stack-frame policy (SMS stop_at_frame) for decide.
     ], "sandbox", sandboxInputs?.env);
     const mwcc = parseJson(mwccResult.stdout);
-    if (!isRecord(mwcc) || !Array.isArray(mwcc.functions)) throw new Error("steering_check.py mwcc did not return the expected JSON");
-    await writeFile(path("mwcc"), JSON.stringify(mwcc, null, 2));
+    if (!isRecord(mwcc) || !Array.isArray(mwcc.functions)) return yield* stepFailed("steering_check.py mwcc did not return the expected JSON");
+    yield* fromPromise(() => writeFile(path("mwcc"), JSON.stringify(mwcc, null, 2)));
 
     const decideResult = sandboxInputs
-      ? await step("decide", [
+      ? yield* step("decide", [
           "decide", "--reduce", attributePath, "--mwcc", sandboxMwcc, "--evidence-repo", ".",
           ...(sandboxInputs.approvals ? ["--approvals", sandboxInputs.approvals] : []),
           ...(sandboxInputs.lessons ? ["--lessons", sandboxInputs.lessons] : []),
           "--json",
         ], "sandbox", sandboxInputs.env)
-      : await step("decide", [
+      : yield* step("decide", [
           "decide", "--reduce", path("reduce"), "--mwcc", path("mwcc"), "--evidence-repo", params.hostRepoRoot,
           ...(params.approvalsPath ? ["--approvals", params.approvalsPath] : []),
           ...(params.lessonsPath ? ["--lessons", params.lessonsPath] : []),
           "--json", "--out", path("decision"),
         ], "host");
-    decision = parseSteeringDecision(await readStepJson("decide", path("decision"), decideResult));
-    if (!decision) throw new Error("steering_check.py decide did not return a valid decision");
-    certificate = steeringCertificateContext({ decision, reduce, sourceChanged: certificate.sourceChanged });
-  } catch (cause) {
+    const decided = parseSteeringDecision(yield* readStepJson("decide", path("decision"), decideResult));
+    decision = decided;
+    if (!decided) return yield* stepFailed("steering_check.py decide did not return a valid decision");
+    certificate = steeringCertificateContext({ decision: decided, reduce, sourceChanged: provisional.sourceChanged });
+  });
+
+  yield* tryCatch(gate, (cause) => Effect.sync(() => {
     decision = null;
     error = cause instanceof Error ? cause.message : String(cause);
-  }
+  }));
 
   const durationMs = Date.now() - started;
   const artifactPath = resolve(params.outputDir, `${prefix}.json`);
-  try {
-    await writeFile(artifactPath, `${JSON.stringify({
+  const finalDecision = decision;
+  const finalError = error;
+  const finalCertificate = certificate;
+  const finalPlacement = placement;
+  const result = (written: string | null): WorkerSteeringResult => ({
+    mode: params.mode,
+    decision: finalDecision,
+    error: finalError,
+    artifactPath: written,
+    durationMs,
+    ...(finalCertificate ? { certificate: finalCertificate } : {}),
+    ...(finalPlacement ? { placement: finalPlacement } : {}),
+  });
+  return yield* tryCatch(
+    fromPromise(() => writeFile(artifactPath, `${JSON.stringify({
       mode: params.mode,
       base_rev: params.baseRev,
       functions: params.functions,
       budget_ms: budgetMs,
       duration_ms: durationMs,
-      placement: placement ?? null,
+      placement: finalPlacement ?? null,
       steps,
-      error,
-      certificate: certificate ?? null,
-      certificate_problems: error ? null : steeringCertificateProblems(decision, certificate),
-      decision,
-    }, null, 2)}\n`);
-    return { mode: params.mode, decision, error, artifactPath, durationMs, ...(certificate ? { certificate } : {}), ...(placement ? { placement } : {}) };
-  } catch {
-    return { mode: params.mode, decision, error, artifactPath: null, durationMs, ...(certificate ? { certificate } : {}), ...(placement ? { placement } : {}) };
-  }
+      error: finalError,
+      certificate: finalCertificate ?? null,
+      certificate_problems: finalError ? null : steeringCertificateProblems(finalDecision, finalCertificate),
+      decision: finalDecision,
+    }, null, 2)}\n`)).pipe(Effect.as(result(artifactPath))),
+    () => Effect.succeed(result(null)),
+  );
+});
+
+export function runWorkerSteeringGate(params: RunWorkerSteeringGateParams): Promise<WorkerSteeringResult> {
+  return runPromise(runWorkerSteeringGateEffect(params));
 }
 
 /**

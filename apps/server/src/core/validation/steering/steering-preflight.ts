@@ -2,6 +2,11 @@ import type { ResolvedGame } from "@server/core/game-registry/resolver.js";
 import type { StateStore } from "@server/core/orchestrator-state";
 import { latestCleanSteeringBackfillRun } from "@server/core/harness-runtime/run-state/steering.js";
 import { steeringGateEnforced } from "@server/core/tools/steering-gate.js";
+import { Data, Effect } from "effect";
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+
+/** The enforce-mode preflight refused the run. */
+export class SteeringPreflightRefused extends Data.TaggedError("SteeringPreflightRefused")<{ readonly message: string }> {}
 
 /** Command an operator runs before the first enforced run; quoted in the preflight refusal. */
 export function steeringBackfillCommand(gameId: string): string {
@@ -25,7 +30,7 @@ export const gitIsAncestor: GitAncestorCheck = (repoRoot, ancestor, descendant) 
  * every historical function to be certified. Every new banked change still
  * needs certification. Off and shadow games return immediately.
  */
-export function assertSteeringGatePreflight(store: StateStore, input: {
+export interface SteeringGatePreflightInput {
   game?: Pick<ResolvedGame, "gameId" | "matching"> | null;
   gameId?: string | null;
   /** Integration checkout; its HEAD is the integration head unless `integrationHead` is given. */
@@ -33,19 +38,30 @@ export function assertSteeringGatePreflight(store: StateStore, input: {
   integrationHead?: string;
   command: string;
   isAncestor?: GitAncestorCheck;
-}): void {
+}
+
+export const assertSteeringGatePreflightEffect = Effect.fn("assertSteeringGatePreflight")(function* (
+  store: StateStore,
+  input: SteeringGatePreflightInput,
+): Effect.fn.Return<void, SteeringPreflightRefused | Rejected> {
   if (!steeringGateEnforced(input.game?.matching?.steeringGate)) return;
   const gameId = input.game?.gameId ?? input.gameId ?? "";
   const head = input.integrationHead ?? "HEAD";
-  const backfill = latestCleanSteeringBackfillRun(store, gameId);
+  // harness-runtime (a later slice) is not ported yet.
+  const backfill = yield* fromSync(() => latestCleanSteeringBackfillRun(store, gameId));
   const fix = `Run the steering backfill on the integration checkout first: ${steeringBackfillCommand(gameId)}`;
   if (!backfill) {
-    throw new Error(`Steering gate is enforce for ${gameId}; refusing to run ${input.command}: no clean steering backfill run is recorded. ${fix}`);
+    return yield* new SteeringPreflightRefused({ message: `Steering gate is enforce for ${gameId}; refusing to run ${input.command}: no clean steering backfill run is recorded. ${fix}` });
   }
   const isAncestor = input.isAncestor ?? gitIsAncestor;
-  if (!isAncestor(input.repoRoot, backfill.baselineRev, head)) {
-    throw new Error(
-      `Steering gate is enforce for ${gameId}; refusing to run ${input.command}: the latest clean steering backfill (${backfill.baselineRev}) is not an ancestor of the integration head ${head} in ${input.repoRoot}. ${fix}`,
-    );
+  const ancestor = yield* fromSync(() => isAncestor(input.repoRoot, backfill.baselineRev, head));
+  if (!ancestor) {
+    return yield* new SteeringPreflightRefused({
+      message: `Steering gate is enforce for ${gameId}; refusing to run ${input.command}: the latest clean steering backfill (${backfill.baselineRev}) is not an ancestor of the integration head ${head} in ${input.repoRoot}. ${fix}`,
+    });
   }
+});
+
+export function assertSteeringGatePreflight(store: StateStore, input: SteeringGatePreflightInput): void {
+  runSync(assertSteeringGatePreflightEffect(store, input));
 }

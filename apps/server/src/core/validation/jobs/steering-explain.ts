@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { booleanArg, stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { packageRoot } from "@server/core/knowledge";
-import { openState } from "@server/core/harness-runtime/run-state";
+import { openStateEffect } from "@server/core/orchestrator-state";
 import type { StateStore } from "@server/core/orchestrator-state";
 import {
   claimSteeringExplainJobs,
@@ -20,6 +20,13 @@ import { executeBuildTask, REMOTE_STEERING_INPUTS } from "@server/core/validatio
 import { SANDBOX_STEERING_EXPLAIN_SCRIPT, STEERING_EXPLAIN_TOOLPACK_PATH } from "@server/core/validation/steering/steering-check.js";
 import { runCommand, type CommandResult } from "@server/infrastructure/shell";
 import type { SteeringBuildTaskExecutor } from "./steering-gate.js";
+import { Config, Console, Data, Effect, Option, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, runSync, tryCatch, withEnv } from "@server/core/shared/run";
+
+/** steering-explain was called for a game or with an argument it cannot use. */
+export class SteeringExplainError extends Data.TaggedError("SteeringExplainError")<{ readonly message: string }> {}
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
  * `steering-explain` (worker-compiler-loop plan 3.4.1, D2): the compiler
@@ -71,17 +78,18 @@ const STEERING_EXPLAIN_REPORT_SLACK_SECONDS = 180;
 /** The tool hash lives in a leaf module the worker's observation hook imports. */
 export { STEERING_EXPLAIN_TOOL_FILES, steeringExplainToolFiles, steeringExplainToolHash } from "@server/core/harness-runtime/run-state/steering-explain-tool-hash.js";
 
-export interface SteeringExplainSummary {
-  claimed: number;
+export const SteeringExplainSummary = Schema.Struct({
+  claimed: Schema.mutableKey(Schema.Number),
   /** Published measured deltas. */
-  done: number;
+  done: Schema.mutableKey(Schema.Number),
   /** Published `{unavailable}` deltas. */
-  unavailable: number;
-  retried: number;
-  failed: number;
+  unavailable: Schema.mutableKey(Schema.Number),
+  retried: Schema.mutableKey(Schema.Number),
+  failed: Schema.mutableKey(Schema.Number),
   /** Jobs whose lease another runner took over before this one finished: nothing was published. */
-  lost: number;
-}
+  lost: Schema.mutableKey(Schema.Number)
+})
+export type SteeringExplainSummary = typeof SteeringExplainSummary.Type
 
 /** `steering_explain.py <args>` on the host; `args` start with the subcommand (`prepare`). */
 export type SteeringExplainPrepare = (args: string[]) => Promise<CommandResult>;
@@ -90,7 +98,8 @@ export function hostSteeringExplainPrepare(script: string, cwd: string, timeoutM
   return (args) => runCommand(cwd, ["python3", script, ...args], { timeoutMs });
 }
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 function isObject(value: unknown): value is JsonObject {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -141,10 +150,8 @@ function prepareArgs(job: SteeringExplainJob, probePath: string | null, out: str
   ];
 }
 
-type JobOutcome =
-  | { kind: "published"; delta: JsonObject; probe: JsonObject | null }
-  | { kind: "retry"; error: string }
-  | { kind: "fail"; error: string };
+const JobOutcome = Schema.Union([Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("published")), delta: Schema.mutableKey(JsonObject), probe: Schema.mutableKey(Schema.NullOr(JsonObject)) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("retry")), error: Schema.mutableKey(Schema.String) }), Schema.Struct({ kind: Schema.mutableKey(Schema.Literal("fail")), error: Schema.mutableKey(Schema.String) })])
+type JobOutcome = typeof JobOutcome.Type
 
 /** `work`, or a rejection as soon as `signal` aborts (the abandoned `work` settling later is ignored). */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
@@ -157,7 +164,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Pro
   });
 }
 
-async function explainOne(params: {
+const explainOne = Effect.fn("explainOne")(function* (params: {
   store: StateStore;
   job: SteeringExplainJob;
   repoRoot: string;
@@ -165,8 +172,8 @@ async function explainOne(params: {
   timeoutMs: number;
   execute: SteeringBuildTaskExecutor;
   prepare: SteeringExplainPrepare;
-  signal?: AbortSignal;
-}): Promise<JobOutcome> {
+  signal?: AbortSignal | undefined;
+}): Effect.fn.Return<JobOutcome, Rejected> {
   const { job } = params;
   const expected = expectedFidelityHash(job);
   // Without the observation's fidelity record nothing binds the job to the artifacts it names (a later
@@ -175,23 +182,25 @@ async function explainOne(params: {
   if (job.label === "gate" && job.inputHash !== expected) {
     return { kind: "fail", error: "queued input hash does not match its fidelity record" };
   }
-  const observation = steeringObservation(params.store, job.observationId);
+  // core/harness-runtime (a later slice) reads the observation.
+  const observation = yield* fromSync(() => steeringObservation(params.store, job.observationId));
   if (!observation) return { kind: "fail", error: `observation ${job.observationId} not found` };
   const out = resolve(params.workDir, `explain-${job.id}.json`);
   let probePath: string | null = null;
   if (observation.probe) {
-    probePath = resolve(params.workDir, `explain-${job.id}.probe.json`);
-    writeFileSync(probePath, `${JSON.stringify(observation.probe)}\n`);
+    const path = resolve(params.workDir, `explain-${job.id}.probe.json`);
+    probePath = path;
+    yield* fromSync(() => writeFileSync(path, `${JSON.stringify(observation.probe)}\n`));
   }
   const args = prepareArgs(job, probePath, out);
   if (typeof args === "string") return { kind: "fail", error: args };
 
-  let prepared: CommandResult;
-  try {
-    prepared = await params.prepare(args);
-  } catch (error) {
-    return { kind: "retry", error: `prepare: ${error instanceof Error ? error.message : String(error)}` };
-  }
+  const preparedOrError = yield* tryCatch(
+    fromPromise(() => params.prepare(args)),
+    (error) => Effect.succeed(`prepare: ${errorText(error)}`),
+  );
+  if (typeof preparedOrError === "string") return { kind: "retry", error: preparedOrError };
+  const prepared = preparedOrError;
   const plan = stdoutJson(prepared.stdout);
   if (plan?.status === "unavailable") {
     const delta = publishableDelta(plan.compiler_delta);
@@ -208,10 +217,8 @@ async function explainOne(params: {
   }
 
   const remote = `${REMOTE_STEERING_INPUTS}/call/explain-${job.id}.json`;
-  let ran: Partial<CommandResult> | undefined;
-  try {
-    // Aborted (run-loop shutdown): stop waiting at once; the build task deletes its sandbox.
-    ran = await untilAborted(params.execute<Partial<CommandResult>>(params.repoRoot, {
+  // Aborted (run-loop shutdown): stop waiting at once; the build task deletes its sandbox.
+  const ranOrError = yield* tryCatch(fromPromise(() => untilAborted(params.execute<Partial<CommandResult>>(params.repoRoot, {
       kind: "steering",
       input: {
         // The tool's own deadline (compare_sources) ends before the task's, leaving time to report.
@@ -221,10 +228,11 @@ async function explainOne(params: {
         timeoutMs: params.timeoutMs,
         uploads: { [remote]: out },
       },
-    }, params.signal ? { signal: params.signal } : {}), params.signal);
-  } catch (error) {
-    return { kind: "retry", error: `run: ${error instanceof Error ? error.message : String(error)}` };
-  }
+    }, params.signal ? { signal: params.signal } : {}), params.signal)).pipe(Effect.map((value) => ({ value }))),
+    (error) => Effect.succeed(`run: ${errorText(error)}`),
+  );
+  if (typeof ranOrError === "string") return { kind: "retry", error: ranOrError };
+  const ran: Partial<CommandResult> | undefined = ranOrError.value;
   const exitCode = typeof ran?.exitCode === "number" ? ran.exitCode : 1;
   const result = stdoutJson(ran?.stdout ?? "");
   const wellFormed = result && result.schema === STEERING_EXPLAIN_RESULT_SCHEMA
@@ -243,7 +251,7 @@ async function explainOne(params: {
     return { kind: "retry", error: "run: malformed compiler_delta (neither summary_lines nor unavailable)" };
   }
   return { kind: "published", delta, probe: isObject(result.probe) ? result.probe : null };
-}
+});
 
 /** `fidelity_input_hash` of the prepared sandbox input (when `prepare` did not print it). */
 function preparedFidelityHash(out: string): string | null {
@@ -262,8 +270,7 @@ function publishedProbe(job: SteeringExplainJob, existing: JsonObject | null, ou
   return { function: job.symbol, symbol: job.symbol, unit: job.unit, compiler_delta: outcome.delta };
 }
 
-/** Claims and runs queued explain jobs of a game; never throws for one job's failure. */
-export async function runSteeringExplainJobs(params: {
+export interface RunSteeringExplainJobsParams {
   store: StateStore;
   gameId: string;
   /** Host checkout the build sandbox syncs from. */
@@ -293,7 +300,16 @@ export async function runSteeringExplainJobs(params: {
   onClaimed?: (job: SteeringExplainJob, owner: string) => void;
   onSettled?: (job: SteeringExplainJob) => void;
   log?: (message: string) => void;
-}): Promise<SteeringExplainSummary> {
+}
+
+/** Claims and runs queued explain jobs of a game; never fails for one job's failure. */
+export function runSteeringExplainJobs(params: RunSteeringExplainJobsParams): Promise<SteeringExplainSummary> {
+  return runPromise(runSteeringExplainJobsEffect(params));
+}
+
+export const runSteeringExplainJobsEffect = Effect.fn("runSteeringExplainJobs")(function* (
+  params: RunSteeringExplainJobsParams,
+): Effect.fn.Return<SteeringExplainSummary, Rejected> {
   const maxAttempts = params.maxAttempts ?? STEERING_EXPLAIN_MAX_ATTEMPTS;
   const timeoutMs = params.timeoutMs ?? STEERING_EXPLAIN_TIMEOUT_MS;
   const execute = params.execute ?? executeBuildTask;
@@ -302,7 +318,7 @@ export async function runSteeringExplainJobs(params: {
     params.workDir, // prepare reads only the named artifacts (absolute paths); it never needs the checkout
     timeoutMs,
   );
-  mkdirSync(params.workDir, { recursive: true });
+  yield* fromSync(() => mkdirSync(params.workDir, { recursive: true }));
   const owner = params.owner ?? `${hostname()}:${process.pid}:${randomUUID()}`;
   const clock = params.now ?? (() => new Date());
   const leaseMs = timeoutMs + STEERING_EXPLAIN_LEASE_SLACK_MS;
@@ -312,7 +328,8 @@ export async function runSteeringExplainJobs(params: {
   const halted = () => Boolean(params.signal?.aborted || params.closed?.());
   // One job per claim: a runner that dies strands at most one lease.
   while (summary.claimed < limit && !halted()) {
-    const [job] = claimSteeringExplainJobs(params.store, {
+    // core/harness-runtime (a later slice) owns the job rows: its claim, finish, fail and retry are called here.
+    const [job] = yield* fromSync(() => claimSteeringExplainJobs(params.store, {
       gameId: params.gameId,
       limit: 1,
       maxAttempts,
@@ -321,57 +338,73 @@ export async function runSteeringExplainJobs(params: {
       now: clock(),
       excludeIds: handled,
       ...(params.observationId != null ? { observationId: params.observationId } : {}),
-    });
+    }));
     if (!job) break;
     handled.push(job.id);
     summary.claimed += 1;
-    params.onClaimed?.(job, owner);
-    let outcome: JobOutcome;
-    try {
-      outcome = await explainOne({ store: params.store, job, repoRoot: params.repoRoot, workDir: params.workDir, timeoutMs, execute, prepare, signal: params.signal });
-    } catch (error) {
-      outcome = { kind: "retry", error: error instanceof Error ? error.message : String(error) };
-    }
+    yield* fromSync(() => params.onClaimed?.(job, owner));
+    const outcome: JobOutcome = yield* tryCatch(
+      explainOne({ store: params.store, job, repoRoot: params.repoRoot, workDir: params.workDir, timeoutMs, execute, prepare, signal: params.signal }),
+      (error) => Effect.succeed<JobOutcome>({ kind: "retry", error: errorText(error) }),
+    );
     if (halted()) {
       // Shutdown overtook the job: the consumer released (or will release) its claim; the store may be closed.
-      (params.log ?? ((message: string) => console.error(message)))(`[steering-explain] job ${job.id} ended after shutdown (${outcome.kind}); nothing written`);
+      const message = `[steering-explain] job ${job.id} ended after shutdown (${outcome.kind}); nothing written`;
+      const log = params.log;
+      yield* log ? Effect.sync(() => log(message)) : Effect.logWarning(message);
       break;
     }
     if (outcome.kind === "published") {
       const published = outcome;
-      const finished = finishSteeringExplainJob(params.store, job.id, {
+      const finished = yield* fromSync(() => finishSteeringExplainJob(params.store, job.id, {
         compilerDelta: published.delta,
         owner,
         probe: (existing) => publishedProbe(job, existing, published),
-      });
+      }));
       if (!finished) summary.lost += 1;
       else if (typeof published.delta.unavailable === "string") summary.unavailable += 1;
       else summary.done += 1;
     } else if (outcome.kind === "fail") {
-      if (failSteeringExplainJob(params.store, job.id, { error: outcome.error, owner })) summary.failed += 1;
+      const error = outcome.error;
+      if (yield* fromSync(() => failSteeringExplainJob(params.store, job.id, { error, owner }))) summary.failed += 1;
       else summary.lost += 1;
     } else {
-      const status = retrySteeringExplainJob(params.store, job.id, { error: outcome.error, maxAttempts, owner });
+      const error = outcome.error;
+      const status = yield* fromSync(() => retrySteeringExplainJob(params.store, job.id, { error, maxAttempts, owner }));
       if (status === "failed") summary.failed += 1;
       else if (status === "queued") summary.retried += 1;
       else summary.lost += 1;
     }
-    params.onSettled?.(job);
+    yield* fromSync(() => params.onSettled?.(job));
   }
   return summary;
-}
+});
 
 /** `ORCH_STEERING_EXPLAIN_CONCURRENCY`: explain jobs the run loop runs at once (default 2; 0 disables). */
 export const STEERING_EXPLAIN_CONCURRENCY_ENV = "ORCH_STEERING_EXPLAIN_CONCURRENCY";
 const STEERING_EXPLAIN_DEFAULT_CONCURRENCY = 2;
 const STEERING_EXPLAIN_DEFAULT_INTERVAL_MS = 30_000;
 
-export function steeringExplainConcurrency(env: Record<string, string | undefined> = process.env): number {
-  const raw = env[STEERING_EXPLAIN_CONCURRENCY_ENV]?.trim();
-  if (!raw) return STEERING_EXPLAIN_DEFAULT_CONCURRENCY;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < 0) throw new Error(`${STEERING_EXPLAIN_CONCURRENCY_ENV} must be a non-negative integer, got ${raw}`);
-  return parsed;
+/** The concurrency `ORCH_STEERING_EXPLAIN_CONCURRENCY` names; `env` replaces the process env when given. */
+export const steeringExplainConcurrencyEffect = (env?: Record<string, string | undefined>): Effect.Effect<number, SteeringExplainError> => {
+  const read = Config.option(Config.String(STEERING_EXPLAIN_CONCURRENCY_ENV)).pipe(
+    Effect.map(Option.getOrUndefined),
+    Effect.orElseSucceed(() => undefined),
+    Effect.flatMap((value): Effect.Effect<number, SteeringExplainError> => {
+      const raw = value?.trim();
+      if (!raw) return Effect.succeed(STEERING_EXPLAIN_DEFAULT_CONCURRENCY);
+      const parsed = Number(raw);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        return Effect.fail(new SteeringExplainError({ message: `${STEERING_EXPLAIN_CONCURRENCY_ENV} must be a non-negative integer, got ${raw}` }));
+      }
+      return Effect.succeed(parsed);
+    }),
+  );
+  return env === undefined ? read : read.pipe(withEnv(env));
+};
+
+export function steeringExplainConcurrency(env?: Record<string, string | undefined>): number {
+  return runSync(steeringExplainConcurrencyEffect(env));
 }
 
 export interface SteeringExplainConsumerHandle {
@@ -427,7 +460,7 @@ export interface SteeringExplainConsumerParams {
 export const STEERING_EXPLAIN_CANCELLED = "cancelled at shutdown";
 
 const DISABLED_CONSUMER: SteeringExplainConsumerHandle = {
-  tick() {}, stop() {}, drain: async () => true, close() {}, inFlight: () => 0, enabled: false,
+  tick() {}, stop() {}, drain: () => Promise.resolve(true), close() {}, inFlight: () => 0, enabled: false,
 };
 
 /**
@@ -509,15 +542,11 @@ export function startSteeringExplainConsumer(params: SteeringExplainConsumerPara
   return {
     tick,
     stop,
-    async drain(timeoutMs = 30_000) {
+    drain: (timeoutMs = 30_000) => runPromise(Effect.gen(function* () {
       stop();
       if (running.size > 0) {
-        let timedOut = false;
-        let clear: ReturnType<typeof setTimeout> | undefined;
-        const deadline = new Promise<void>((resolveDeadline) => { clear = setTimeout(() => { timedOut = true; resolveDeadline(); }, timeoutMs); });
-        await Promise.race([Promise.allSettled([...running]), deadline]);
-        if (clear) clearTimeout(clear);
-        if (timedOut) {
+        const settled = yield* fromPromise(() => Promise.allSettled([...running])).pipe(Effect.timeoutOption(timeoutMs));
+        if (Option.isNone(settled)) {
           cancel();
           return false;
         }
@@ -525,7 +554,7 @@ export function startSteeringExplainConsumer(params: SteeringExplainConsumerPara
       // Every run ended; a claim its run never settled (it threw) is handed back too.
       if (claims.size > 0) cancel();
       return true;
-    },
+    })),
     close() {
       stop();
       if (claims.size > 0) cancel();
@@ -537,39 +566,58 @@ export function startSteeringExplainConsumer(params: SteeringExplainConsumerPara
   };
 }
 
-function positiveInteger(value: string, flag: string): number {
+const positiveInteger = (value: string, flag: string): Effect.Effect<number, SteeringExplainError> => {
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed <= 0) throw new Error(`steering-explain ${flag} needs a positive integer, got ${value}`);
-  return parsed;
-}
+  if (!Number.isInteger(parsed) || parsed <= 0) return Effect.fail(new SteeringExplainError({ message: `steering-explain ${flag} needs a positive integer, got ${value}` }));
+  return Effect.succeed(parsed);
+};
+
+/** A positive-integer flag's value when it was given. */
+const optionalPositive = (value: string, flag: string): Effect.Effect<number | undefined, SteeringExplainError> =>
+  value ? positiveInteger(value, flag) : Effect.succeed(undefined);
 
 /** CLI: `steering-explain [--limit N] [--observation ID] [--max-attempts N] [--timeout-ms MS] [--repo DIR] [--script PATH] [--force]`. */
-export async function steeringExplainJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+export const steeringExplainJobEffect = Effect.fn("steeringExplainJob")(function* (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+): Effect.fn.Return<void, SteeringExplainError | Rejected | Effect.Error<ReturnType<typeof openStateEffect>>> {
   const game = globals.game;
   const gameId = game?.gameId ?? globals.gameId ?? "";
-  if (!gameId) throw new Error("steering-explain needs a game (--game)");
+  if (!gameId) return yield* new SteeringExplainError({ message: "steering-explain needs a game (--game)" });
   const mode = game?.matching?.steeringGate ?? "off";
   if (!steeringGateActive(mode) && !booleanArg(args, "--force")) {
-    throw new Error(`steering-explain only applies to games with matching.steeringGate shadow or enforce; ${gameId} is ${mode} (pass --force to run anyway)`);
+    return yield* new SteeringExplainError({
+      message: `steering-explain only applies to games with matching.steeringGate shadow or enforce; ${gameId} is ${mode} (pass --force to run anyway)`,
+    });
   }
   const flag = (name: string) => stringArg(args, name, "").trim();
   const script = resolve(stringArg(args, "--script", resolve(packageRoot(), "toolpacks/gamecube-decomp", STEERING_EXPLAIN_TOOLPACK_PATH)));
-  if (!existsSync(script)) throw new Error(`steering_explain.py not found at ${script}`);
-  const store = openState(globals.stateDir);
-  try {
-    const summary = await runSteeringExplainJobs({
-      store,
-      gameId,
-      repoRoot: resolve(stringArg(args, "--repo", globals.repoRoot)),
-      script,
-      workDir: resolve(globals.stateDir, "steering-explain", "work"),
-      ...(flag("--limit") ? { limit: positiveInteger(flag("--limit"), "--limit") } : {}),
-      ...(flag("--observation") ? { observationId: positiveInteger(flag("--observation"), "--observation") } : {}),
-      ...(flag("--max-attempts") ? { maxAttempts: positiveInteger(flag("--max-attempts"), "--max-attempts") } : {}),
-      ...(flag("--timeout-ms") ? { timeoutMs: positiveInteger(flag("--timeout-ms"), "--timeout-ms") } : {}),
-    });
-    console.log(JSON.stringify({ game_id: gameId, ...summary }, null, 2));
-  } finally {
-    store.db.close();
-  }
+  if (!existsSync(script)) return yield* new SteeringExplainError({ message: `steering_explain.py not found at ${script}` });
+  const summary = yield* Effect.acquireUseRelease(
+    openStateEffect(globals.stateDir),
+    (store) => Effect.gen(function* () {
+      const limit = yield* optionalPositive(flag("--limit"), "--limit");
+      const observationId = yield* optionalPositive(flag("--observation"), "--observation");
+      const maxAttempts = yield* optionalPositive(flag("--max-attempts"), "--max-attempts");
+      const timeoutMs = yield* optionalPositive(flag("--timeout-ms"), "--timeout-ms");
+      return yield* runSteeringExplainJobsEffect({
+        store,
+        gameId,
+        repoRoot: resolve(stringArg(args, "--repo", globals.repoRoot)),
+        script,
+        workDir: resolve(globals.stateDir, "steering-explain", "work"),
+        ...(limit === undefined ? {} : { limit }),
+        ...(observationId === undefined ? {} : { observationId }),
+        ...(maxAttempts === undefined ? {} : { maxAttempts }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      });
+    }),
+    (store) => Effect.sync(() => store.db.close()),
+  );
+  // The printed summary is the job's CLI output.
+  yield* Console.log(JSON.stringify({ game_id: gameId, ...summary }, null, 2));
+});
+
+export function steeringExplainJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(steeringExplainJobEffect(globals, args));
 }

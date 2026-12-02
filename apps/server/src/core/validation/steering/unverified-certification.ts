@@ -1,4 +1,6 @@
 import type { RevAncestry, UnverifiedMatchRecord } from "@server/core/harness-runtime/run-state/unverified-matches.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, type Rejected, runPromise, tryCatch } from "@server/core/shared/run";
 
 /**
  * The checkpoint proof that the enforced steering gate, run target-only
@@ -13,21 +15,22 @@ import type { RevAncestry, UnverifiedMatchRecord } from "@server/core/harness-ru
  */
 export const UNVERIFIED_MATCH_CERTIFICATION_KEY = "unverified_match_certification";
 
-export interface UnverifiedMatchCertification {
-  kind: "unverified_match";
-  game_id: string;
-  unit: string;
-  symbol: string;
-  mode: "enforce";
-  decision: "pass";
+export const UnverifiedMatchCertification = Schema.Struct({
+  kind: Schema.mutableKey(Schema.Literal("unverified_match")),
+  game_id: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  mode: Schema.mutableKey(Schema.Literal("enforce")),
+  decision: Schema.mutableKey(Schema.Literal("pass")),
   /** The trusted base the certifying run compared the complete target version against. */
-  base_rev: string;
+  base_rev: Schema.mutableKey(Schema.String),
   /** That run's artifact. */
-  artifact_path: string | null;
+  artifact_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** The claim base and the claim-base run's artifact (the attempt as a whole). */
-  claim_base_rev?: string | null;
-  claim_artifact_path?: string | null;
-}
+  claim_base_rev: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  claim_artifact_path: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type UnverifiedMatchCertification = typeof UnverifiedMatchCertification.Type
 
 function nonEmpty(value: unknown): value is string {
   return typeof value === "string" && value !== "";
@@ -65,12 +68,23 @@ function spawnGit(repoRoot: string, command: string[]): { exitCode: number } {
  * anything else (1 = not an ancestor, an unknown revision, a failed git, a
  * revision that looks like an option) is no.
  */
+/** One git command through `run`; a throw or rejection of the runner fails with Rejected. */
+const runGit = (run: GitRunner, repoRoot: string, command: string[]): Effect.Effect<{ exitCode: number }, Rejected> =>
+  fromPromise(() => run(repoRoot, command));
+
+export const gitIsAncestorEffect = Effect.fn("gitIsAncestor")(function* (
+  repoRoot: string,
+  run: GitRunner,
+  ancestor: string,
+  descendant: string,
+): Effect.fn.Return<boolean, Rejected> {
+  if (!ancestor || !descendant || ancestor.startsWith("-") || descendant.startsWith("-")) return false;
+  const result = yield* runGit(run, repoRoot, ["git", "-C", repoRoot, "merge-base", "--is-ancestor", ancestor, descendant]);
+  return result.exitCode === 0;
+});
+
 export function gitRevAncestry(repoRoot: string, run: GitRunner = spawnGit): RevAncestry {
-  return async (ancestor, descendant) => {
-    if (!ancestor || !descendant || ancestor.startsWith("-") || descendant.startsWith("-")) return false;
-    const result = await run(repoRoot, ["git", "-C", repoRoot, "merge-base", "--is-ancestor", ancestor, descendant]);
-    return result.exitCode === 0;
-  };
+  return (ancestor, descendant) => runPromise(gitIsAncestorEffect(repoRoot, run, ancestor, descendant));
 }
 
 function usableRev(rev: string | null | undefined): rev is string {
@@ -78,12 +92,13 @@ function usableRev(rev: string | null | undefined): rev is string {
 }
 
 /** What `sourceFreshBeforeApply` established, bound to the row it read. */
-export interface SourceFreshness {
-  sourcePath: string | null;
-  recordedAt: string | null;
+export const SourceFreshness = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  recordedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Why the content cannot be certified (null: the file is the claim base's). */
-  stale: string | null;
-}
+  stale: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type SourceFreshness = typeof SourceFreshness.Type
 
 /**
  * Before `git apply` of an integration that would clear `row`: the worker
@@ -97,32 +112,42 @@ export interface SourceFreshness {
  * cannot answer is stale. Integration does not require a clean tree, so this
  * is the only proof that what lands is what was certified.
  */
-export async function sourceFreshBeforeApply(params: {
+export interface SourceFreshBeforeApplyParams {
   repoRoot: string;
   claimBaseRev: string | null | undefined;
   row: UnverifiedMatchRecord | null;
   run?: GitRunner;
-}): Promise<SourceFreshness> {
+}
+
+export const sourceFreshBeforeApplyEffect = Effect.fn("sourceFreshBeforeApply")(function* (
+  params: SourceFreshBeforeApplyParams,
+): Effect.fn.Return<SourceFreshness> {
   const run = params.run ?? spawnGit;
   const { row, claimBaseRev } = params;
   const bound = { sourcePath: row?.sourcePath ?? null, recordedAt: row?.recordedAt ?? null };
   if (!row) return { ...bound, stale: "no active unverified_match row before the apply" };
   if (!usableRev(claimBaseRev)) return { ...bound, stale: "the certification has no claim base revision" };
-  if (!row.sourcePath) return { ...bound, stale: "the row has no source path" };
-  try {
-    const tracked = await run(params.repoRoot, ["git", "-C", params.repoRoot, "cat-file", "-e", `${claimBaseRev}:${row.sourcePath}`]);
-    if (tracked.exitCode !== 0) return { ...bound, stale: `${row.sourcePath} is not in the claim base ${claimBaseRev}` };
-    const diff = await run(params.repoRoot, ["git", "-C", params.repoRoot, "diff", "--quiet", "--no-ext-diff", claimBaseRev, "--", row.sourcePath]);
-    if (diff.exitCode === 0) return { ...bound, stale: null };
-    return {
-      ...bound,
-      stale: diff.exitCode === 1
-        ? `${row.sourcePath} differs from the claim base ${claimBaseRev} before the apply (committed since, or edited in the working tree): the certified version is not what lands`
-        : `could not compare ${row.sourcePath} with the claim base ${claimBaseRev}`,
-    };
-  } catch (error) {
-    return { ...bound, stale: `could not compare ${row.sourcePath} with the claim base: ${error instanceof Error ? error.message : String(error)}` };
-  }
+  const sourcePath = row.sourcePath;
+  if (!sourcePath) return { ...bound, stale: "the row has no source path" };
+  return yield* tryCatch(
+    Effect.gen(function* () {
+      const tracked = yield* runGit(run, params.repoRoot, ["git", "-C", params.repoRoot, "cat-file", "-e", `${claimBaseRev}:${sourcePath}`]);
+      if (tracked.exitCode !== 0) return { ...bound, stale: `${sourcePath} is not in the claim base ${claimBaseRev}` };
+      const diff = yield* runGit(run, params.repoRoot, ["git", "-C", params.repoRoot, "diff", "--quiet", "--no-ext-diff", claimBaseRev, "--", sourcePath]);
+      if (diff.exitCode === 0) return { ...bound, stale: null };
+      return {
+        ...bound,
+        stale: diff.exitCode === 1
+          ? `${sourcePath} differs from the claim base ${claimBaseRev} before the apply (committed since, or edited in the working tree): the certified version is not what lands`
+          : `could not compare ${sourcePath} with the claim base ${claimBaseRev}`,
+      };
+    }),
+    (error) => Effect.succeed({ ...bound, stale: `could not compare ${sourcePath} with the claim base: ${error instanceof Error ? error.message : String(error)}` }),
+  );
+});
+
+export function sourceFreshBeforeApply(params: SourceFreshBeforeApplyParams): Promise<SourceFreshness> {
+  return runPromise(sourceFreshBeforeApplyEffect(params));
 }
 
 /**
@@ -142,7 +167,7 @@ export function sourceUnchangedSinceClaim(params: {
   run?: GitRunner;
 }): (row: UnverifiedMatchRecord) => Promise<string | null> {
   const run = params.run ?? spawnGit;
-  return async (row) => {
+  return (row) => runPromise(Effect.gen(function* () {
     const { claimBaseRev, preApplyRev, beforeApply } = params;
     if (!beforeApply) return "content freshness was not checked before the apply";
     if (beforeApply.stale !== null) return beforeApply.stale;
@@ -152,10 +177,10 @@ export function sourceUnchangedSinceClaim(params: {
     if (!usableRev(claimBaseRev)) return "the certification has no claim base revision";
     if (!usableRev(preApplyRev)) return "the integration has no pre-apply revision";
     if (!row.sourcePath) return "the row has no source path";
-    const diff = await run(params.repoRoot, ["git", "-C", params.repoRoot, "diff", "--quiet", "--no-ext-diff", claimBaseRev, preApplyRev, "--", row.sourcePath]);
+    const diff = yield* runGit(run, params.repoRoot, ["git", "-C", params.repoRoot, "diff", "--quiet", "--no-ext-diff", claimBaseRev, preApplyRev, "--", row.sourcePath]);
     if (diff.exitCode === 0) return null;
     return diff.exitCode === 1
       ? `${row.sourcePath} changed between the claim base ${claimBaseRev} and ${preApplyRev}: the certified version is not what was integrated`
       : `could not compare ${row.sourcePath} between ${claimBaseRev} and ${preApplyRev}`;
-  };
+  }));
 }

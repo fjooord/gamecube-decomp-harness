@@ -3,11 +3,19 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { configureConnection, ensureSchema, verifySchema } from "./ddl.js";
+import { Config, Effect, Option, Schema } from "effect"
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
+import { configureConnection, ensureSchemaEffect, verifySchemaEffect } from "./ddl.js";
+import type { StorageMigrationError } from "./migrations/index.js";
 import { orchestratorStateSchema } from "./schema.js";
-import { withBusyRetry } from "./transaction.js";
+import { withBusyRetryEffect } from "./transaction.js";
 
-export { immediateTransaction, withBusyRetry } from "./transaction.js";
+export {
+  immediateTransaction,
+  immediateTransactionEffect,
+  withBusyRetry,
+  withBusyRetryEffect,
+} from "./transaction.js";
 
 export type OrchestratorStateOrm = ReturnType<typeof createOrchestratorStateOrm>;
 
@@ -18,14 +26,16 @@ export interface StateStore {
   stateDir: string;
 }
 
-export interface StateStoreCloseInfo {
-  closedAt: string;
-  stack: string;
-}
+export const StateStoreCloseInfo = Schema.Struct({
+  closedAt: Schema.mutableKey(Schema.String),
+  stack: Schema.mutableKey(Schema.String)
+})
+export type StateStoreCloseInfo = typeof StateStoreCloseInfo.Type
 
-export interface OpenStateOptions {
-  migrate?: boolean;
-}
+export const OpenStateOptions = Schema.Struct({
+  migrate: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type OpenStateOptions = typeof OpenStateOptions.Type
 
 export const STATE_MIGRATION_MODE_ENV = "ORCHESTRATOR_STATE_MIGRATION_MODE";
 
@@ -79,6 +89,10 @@ export function now(): string {
   return new Date().toISOString();
 }
 
+/** The current time as an ISO string, read from the Effect Clock (a test clock moves it). */
+export const nowEffect: Effect.Effect<string> = Effect.map(Effect.clockWith((clock) => clock.currentTimeMillis), (millis) =>
+  new Date(millis).toISOString());
+
 export function writeSetHash(writeSet: string[]): string {
   return createHash("sha256").update(JSON.stringify(writeSet)).digest("hex");
 }
@@ -87,22 +101,37 @@ export function createOrchestratorStateOrm(db: Database) {
   return drizzle(db, { schema: orchestratorStateSchema });
 }
 
+/**
+ * Opens (and by default migrates) the state database under `stateDir`. The
+ * migration mode reads ORCHESTRATOR_STATE_MIGRATION_MODE through Config when
+ * `options.migrate` is absent. A failure closes the database it opened.
+ */
+export const openStateEffect = (
+  stateDir: string,
+  options: OpenStateOptions = {},
+): Effect.Effect<StateStore, StorageMigrationError | Rejected | Config.ConfigError> =>
+  Effect.gen(function* () {
+    const dbPath = resolve(stateDir, "orchestrator.sqlite");
+    const db = yield* fromSync(() => {
+      mkdirSync(stateDir, { recursive: true });
+      mkdirSync(dirname(dbPath), { recursive: true });
+      return new Database(dbPath);
+    });
+    const handle: StateStoreHandle = { closeInfo: null, ownerDb: db };
+    trackOwnerClose(db, handle);
+    return yield* Effect.gen(function* () {
+      yield* withBusyRetryEffect(fromSync(() => configureConnection(db)));
+      const mode = options.migrate === undefined
+        ? Option.getOrUndefined(yield* Config.option(Config.String(STATE_MIGRATION_MODE_ENV)))
+        : undefined;
+      const migrate = options.migrate ?? mode !== "verify";
+      yield* withBusyRetryEffect(migrate ? ensureSchemaEffect(db) : verifySchemaEffect(db));
+      const store = { db, orm: createOrchestratorStateOrm(db), path: dbPath, stateDir };
+      stateStoreHandles.set(store, handle);
+      return store;
+    }).pipe(Effect.onError(() => Effect.sync(() => db.close())));
+  });
+
 export function openState(stateDir: string, options: OpenStateOptions = {}): StateStore {
-  mkdirSync(stateDir, { recursive: true });
-  const dbPath = resolve(stateDir, "orchestrator.sqlite");
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const db = new Database(dbPath);
-  const handle: StateStoreHandle = { closeInfo: null, ownerDb: db };
-  trackOwnerClose(db, handle);
-  try {
-    withBusyRetry(() => configureConnection(db));
-    const migrate = options.migrate ?? process.env[STATE_MIGRATION_MODE_ENV] !== "verify";
-    withBusyRetry(() => migrate ? ensureSchema(db) : verifySchema(db));
-    const store = { db, orm: createOrchestratorStateOrm(db), path: dbPath, stateDir };
-    stateStoreHandles.set(store, handle);
-    return store;
-  } catch (error) {
-    db.close();
-    throw error;
-  }
+  return runSync(openStateEffect(stateDir, options));
 }

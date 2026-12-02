@@ -1,4 +1,4 @@
-import { executeBuildTask, remoteBuildsEnabled } from "../build/execution.js";
+import { executeBuildTaskEffect, remoteBuildsEnabledEffect } from "../build/execution.js";
 /**
  * Shared invoker for the review_lint diff-aware QA scanner.
  *
@@ -19,10 +19,14 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import type { RunGameMetadata } from "@server/core/shared/types";
 import type { AddressNamedStaticDataAllowlistEntry } from "@server/core/game-registry";
-import { resolveRegisteredTool } from "@server/core/tools/resolver";
+import { resolveRegisteredToolEffect, type UnknownToolIdError } from "@server/core/tools/resolver";
+import type { ToolPlatformError } from "@server/core/tools/platform.js";
 import { gameOrdering, orderingActive, type GameOrderingSource } from "@server/core/tools/ordering.js";
 import type { AcceptedAdvisoryResolution } from "./accepted-advisories.js";
 import { isAdvisoryFinding } from "./advisory-fingerprint.js";
+import { type Config, Effect, Schema } from "effect"
+import { processEnvWith } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
 
 /**
  * Environment variable the Python engine reads to compose the global
@@ -38,55 +42,61 @@ export const GLOBAL_STANDARDS_SLICES_RELATIVE_PATH = "knowledge/global/sources/i
 /** Tool error returned when a scan is requested without a game descriptor. */
 export const QA_SCAN_REQUIRES_GAME_ERROR = "qa scan requires a game";
 
-export type QaScanSeverity = "error" | "warning" | "info";
+export const QaScanSeverity = Schema.Literals(["error", "warning", "info"])
+export type QaScanSeverity = typeof QaScanSeverity.Type
 
 /** Scan surface for per-surface severity resolution in scan_diff.py. */
-export type QaScanSurface = "worker" | "pr_gate";
+export const QaScanSurface = Schema.Literals(["worker", "pr_gate"])
+export type QaScanSurface = typeof QaScanSurface.Type
 
-export interface QaScanFinding {
-  rule_id: string;
-  severity: QaScanSeverity;
-  file: string;
-  line: number;
-  excerpt: string;
-  message: string;
-  standard_id: string | null;
+export const QaScanFinding = Schema.Struct({
+  rule_id: Schema.mutableKey(Schema.String),
+  severity: Schema.mutableKey(QaScanSeverity),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.Number),
+  excerpt: Schema.mutableKey(Schema.String),
+  message: Schema.mutableKey(Schema.String),
+  standard_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Extra rule-specific context (ownership verdicts, tombstone refs, ...). */
-  detail?: Record<string, unknown>;
-  disposition?: "suppressed" | "informational";
-}
+  detail: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  disposition: Schema.mutableKey(Schema.optionalKey(Schema.Literals(["suppressed", "informational"])))
+})
+export type QaScanFinding = typeof QaScanFinding.Type
 
-export interface QaScanResult {
-  tool: "review_lint";
-  operation: "review_lint:scan_diff";
-  status: "passed" | "warned" | "failed";
-  repo: string;
-  base: string | null;
-  findings: QaScanFinding[];
-  counts: { errors: number; warnings: number };
-}
+export const QaScanResult = Schema.Struct({
+  tool: Schema.mutableKey(Schema.Literal("review_lint")),
+  operation: Schema.mutableKey(Schema.Literal("review_lint:scan_diff")),
+  status: Schema.mutableKey(Schema.Literals(["passed", "warned", "failed"])),
+  repo: Schema.mutableKey(Schema.String),
+  base: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  findings: Schema.mutableKey(Schema.mutable(Schema.Array(QaScanFinding))),
+  counts: Schema.mutableKey(Schema.Struct({ errors: Schema.mutableKey(Schema.Number), warnings: Schema.mutableKey(Schema.Number) }))
+})
+export type QaScanResult = typeof QaScanResult.Type
 
-export interface QaScanInvocation {
+export const QaScanInvocation = Schema.Struct({
   /** Exit code from scan_diff.py (0 clean / 1 hard fail / 2 warnings; other = tool failure). */
-  exitCode: number;
+  exitCode: Schema.mutableKey(Schema.Number),
   /** Parsed stdout JSON, or null when stdout was not parseable. */
-  result: QaScanResult | null;
+  result: Schema.mutableKey(Schema.NullOr(QaScanResult)),
   /** Raw stdout/stderr for artifact capture. */
-  stdout: string;
-  stderr: string;
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String),
   /** Set when the tool itself failed (script missing, crash, bad JSON). */
-  toolError: string | null;
-  command: string[];
+  toolError: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /**
    * Where the scanner ran. Set only by the worker-sandbox runner and the
    * placement router (`sandbox-scan.ts`); direct `runQaScanDiff` callers leave
    * it unset, so their output is unchanged.
    */
-  executionSurface?: QaScanExecutionSurface;
-}
+  executionSurface: Schema.mutableKey(Schema.optionalKey(Schema.suspend(() => QaScanExecutionSurface)))
+})
+export type QaScanInvocation = typeof QaScanInvocation.Type
 
 /** `worker_sandbox`: the attempt's own sandbox; `build_sandbox`: an ephemeral Daytona build sandbox; `host`: the local process. */
-export type QaScanExecutionSurface = "worker_sandbox" | "build_sandbox" | "host";
+export const QaScanExecutionSurface = Schema.Literals(["worker_sandbox", "build_sandbox", "host"])
+export type QaScanExecutionSurface = typeof QaScanExecutionSurface.Type
 
 export type QaScanProcessRunner = (repoRoot: string, command: string[], env?: Record<string, string>) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 
@@ -126,9 +136,12 @@ export interface RunQaScanDiffOptions {
   processRunner?: QaScanProcessRunner;
 }
 
-async function runProcess(repoRoot: string, command: string[], env?: Record<string, string>): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  return new Promise((resolveProcess) => {
-    const child = spawn(command[0] ?? "", command.slice(1), { cwd: repoRoot, env: env ? { ...process.env, ...env } : process.env });
+type ProcessResult = { exitCode: number; stdout: string; stderr: string };
+
+/** Spawns python3 for the scan; a spawn error is exit -1 with the error on stderr, never a failure. */
+const runProcessEffect = (repoRoot: string, command: string[], env?: Record<string, string>): Effect.Effect<ProcessResult> =>
+  Effect.callback<ProcessResult>((resume) => {
+    const child = spawn(command[0] ?? "", command.slice(1), { cwd: repoRoot, env: env ? processEnvWith(env) : undefined });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let closed = false;
@@ -138,11 +151,11 @@ async function runProcess(repoRoot: string, command: string[], env?: Record<stri
     let spawnError = "";
     const finish = () => {
       if (!closed || !stdoutEnded || !stderrEnded) return;
-      resolveProcess({
+      resume(Effect.succeed({
         exitCode,
         stdout: Buffer.concat(stdout).toString("utf8"),
         stderr: `${Buffer.concat(stderr).toString("utf8")}${spawnError}`,
-      });
+      }));
     };
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stdout.on("end", () => {
@@ -168,7 +181,6 @@ async function runProcess(repoRoot: string, command: string[], env?: Record<stri
       finish();
     });
   });
-}
 
 export function qaScanDiffScriptPath(orchestratorRoot: string): string {
   return resolve(orchestratorRoot, "toolpacks/gamecube-decomp/source_editing/review_lint/api/scan_diff.py");
@@ -280,8 +292,10 @@ export function qaScanArgs(options: Omit<RunQaScanDiffOptions, "orchestratorRoot
   return args;
 }
 
-export async function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaScanInvocation> {
-  if (options.game?.gameId && !options.processRunner && remoteBuildsEnabled()) return executeBuildTask(options.repoRoot, { kind: "qa", input: { ...options } });
+export const runQaScanDiffEffect = Effect.fn("runQaScanDiff")(function* (options: RunQaScanDiffOptions) {
+  if (options.game?.gameId && !options.processRunner && (yield* remoteBuildsEnabledEffect)) {
+    return yield* executeBuildTaskEffect<QaScanInvocation>(options.repoRoot, { kind: "qa", input: { ...options } });
+  }
   // Fail closed: resolveRegisteredTool defaults a missing game to Melee, which
   // would scan another game's diff with the wrong standards tree.
   if (!options.game?.gameId) {
@@ -294,12 +308,13 @@ export async function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaSc
       command: [],
     };
   }
-  const resolved = resolveRegisteredTool(
+  const game = options.game;
+  const resolved = yield* resolveRegisteredToolEffect(
     {
-      game: options.game,
+      game,
       repoRoot: options.repoRoot,
-      stateDir: options.stateDir,
-      worktreeId: options.worktreeId,
+      ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
+      ...(options.worktreeId === undefined ? {} : { worktreeId: options.worktreeId }),
     },
     "review_lint",
   );
@@ -316,8 +331,15 @@ export async function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaSc
     };
   }
   const env = qaScanEnv({ orchestratorRoot: options.orchestratorRoot, gameId: resolved.gameId, toolEnv: resolved.env });
-  const result = await (options.processRunner ?? runProcess)(options.repoRoot, command, env);
+  const processRunner = options.processRunner;
+  const result = processRunner
+    ? yield* fromPromise(() => processRunner(options.repoRoot, command, env))
+    : yield* runProcessEffect(options.repoRoot, command, env);
   return qaScanInvocationFromProcess(options, result, command);
+});
+
+export function runQaScanDiff(options: RunQaScanDiffOptions): Promise<QaScanInvocation> {
+  return runPromise(runQaScanDiffEffect(options));
 }
 
 /**

@@ -27,19 +27,20 @@ import {
   asObject,
   attachViolations,
   functionKey,
-  gitSteeringOps,
   applyGroups,
   applyVerifyFor,
   hostBuildProblem,
-  recordUnverifiedFunctions,
+  recordUnverifiedFunctionsEffect,
   invocationError,
   rewrittenReport,
-  runCheck,
+  runCheckEffect,
+  SteeringGateError,
   SteeringRollbackLedger,
   shortGroupText,
   steeringFunctionReport,
   unitSourceTable,
   unitFidelityInputs,
+  steeringGitEffects,
   type CheckReport,
   type SteeringBackfillFunctionReport,
   type SteeringRebuild,
@@ -56,6 +57,10 @@ import {
 import { applyCompileSummary } from "@server/core/validation/steering/apply-verify.js";
 import type { RevAncestry } from "@server/core/harness-runtime/run-state/unverified-matches.js";
 import { isOrderSensitiveReason, unverifiedTolerance, type UnverifiedTolerance } from "./steering-unverified.js";
+import { Effect, Schema } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, runSync, tryCatch } from "@server/core/shared/run";
+
+const gateFailed = (message: string) => new SteeringGateError({ message });
 
 /**
  * Sharded steering backfill (`steering-gate --from-reports`). A whole-tree
@@ -135,24 +140,27 @@ export interface ShardReport {
   editsHash: string;
 }
 
-export type SharedGroupClass = "steering" | "unanalysed" | "unresolved" | "real";
+export const SharedGroupClass = Schema.Literals(["steering", "unanalysed", "unresolved", "real"])
+export type SharedGroupClass = typeof SharedGroupClass.Type
 
-export interface SteeringSharedGroup {
-  id: string;
-  file: string;
-  location: string;
-  shapes: string[];
-  text: string;
-  classification: SharedGroupClass;
+export const SteeringSharedGroup = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  location: Schema.mutableKey(Schema.String),
+  shapes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  text: Schema.mutableKey(Schema.String),
+  classification: Schema.mutableKey(SharedGroupClass),
   /** Report path -> the group's status there (`incomplete` when unanalysed). */
-  statuses: Record<string, string>;
-  units: string[];
-}
+  statuses: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  units: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type SteeringSharedGroup = typeof SteeringSharedGroup.Type
 
-export interface SteeringRecheckFailure {
-  report: string;
-  error: string;
-}
+export const SteeringRecheckFailure = Schema.Struct({
+  report: Schema.mutableKey(Schema.String),
+  error: Schema.mutableKey(Schema.String)
+})
+export type SteeringRecheckFailure = typeof SteeringRecheckFailure.Type
 
 export interface SteeringShardedBackfillResult extends SteeringBackfillResult {
   recheckFailures: SteeringRecheckFailure[];
@@ -179,15 +187,22 @@ const GLOB_CHARS = /[*?[\]{}]/;
 
 /** Report files for `--from-reports`: comma-separated dirs (their `*.json`) or globs; `*.failed.json` excluded. */
 export function resolveReportPaths(spec: string, cwd: string): { reports: string[]; failed: string[] } {
+  return runSync(resolveReportPathsEffect(spec, cwd));
+}
+
+export const resolveReportPathsEffect = Effect.fn("resolveReportPaths")(function* (
+  spec: string,
+  cwd: string,
+): Effect.fn.Return<{ reports: string[]; failed: string[] }, SteeringGateError | Rejected> {
   const found = new Set<string>();
   for (const item of spec.split(",").map((part) => part.trim()).filter(Boolean)) {
     const absolute = isAbsolute(item) ? item : resolve(cwd, item);
-    if (existsSync(absolute) && statSync(absolute).isDirectory()) {
-      for (const name of readdirSync(absolute)) if (name.endsWith(".json")) found.add(join(absolute, name));
+    if (existsSync(absolute) && (yield* fromSync(() => statSync(absolute).isDirectory()))) {
+      for (const name of yield* fromSync(() => readdirSync(absolute))) if (name.endsWith(".json")) found.add(join(absolute, name));
       continue;
     }
     if (!GLOB_CHARS.test(item)) {
-      if (!existsSync(absolute)) throw new Error(`--from-reports: ${item} does not exist`);
+      if (!existsSync(absolute)) return yield* gateFailed(`--from-reports: ${item} does not exist`);
       found.add(absolute);
       continue;
     }
@@ -195,11 +210,12 @@ export function resolveReportPaths(spec: string, cwd: string): { reports: string
     const firstGlob = segments.findIndex((segment) => GLOB_CHARS.test(segment));
     const root = segments.slice(0, firstGlob).join("/") || "/";
     const pattern = segments.slice(firstGlob).join("/");
-    for (const match of new Bun.Glob(pattern).scanSync({ cwd: root, onlyFiles: true })) found.add(join(root, match));
+    const matches = yield* fromSync(() => [...new Bun.Glob(pattern).scanSync({ cwd: root, onlyFiles: true })]);
+    for (const match of matches) found.add(join(root, match));
   }
   const all = [...found].sort();
   return { reports: all.filter((path) => !path.endsWith(".failed.json")), failed: all.filter((path) => path.endsWith(".failed.json")) };
-}
+});
 
 /** Siblings `*.failed.json` of the report directories: shards whose check failed. */
 function failedSiblings(reports: string[]): string[] {
@@ -218,23 +234,27 @@ function canonical(path: string): string {
 }
 
 export function loadShardReport(path: string, expect: { baseRev: string; headRev: string; repoRoot?: string }): ShardReport {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(path, "utf8"));
-  } catch (error) {
-    throw new Error(`${path}: not JSON (${error instanceof Error ? error.message : String(error)})`);
-  }
+  return runSync(loadShardReportEffect(path, expect));
+}
+
+export const loadShardReportEffect = Effect.fn("loadShardReport")(function* (
+  path: string,
+  expect: { baseRev: string; headRev: string; repoRoot?: string },
+): Effect.fn.Return<ShardReport, SteeringGateError> {
+  const raw: unknown = yield* fromSync((): unknown => JSON.parse(readFileSync(path, "utf8"))).pipe(
+    Effect.catch((error) => Effect.fail(gateFailed(`${path}: not JSON (${error.cause instanceof Error ? error.cause.message : String(error.cause)})`))),
+  );
   const decision = parseSteeringDecision(raw);
   const record = asObject(raw);
   const edits = asObject(record.edits);
-  if (!decision || Object.keys(edits).length === 0) throw new Error(`${path}: not a steering_check.py check report (needs edits and a valid decision)`);
-  if (edits.overlay === true) throw new Error(`${path}: the check used --overlay-dir; the backfill needs checks of the working tree`);
-  if (edits.base_rev !== expect.baseRev) throw new Error(`${path}: measured against base ${String(edits.base_rev)}, not --base ${expect.baseRev}`);
-  if (edits.head_rev !== expect.headRev) throw new Error(`${path}: checked HEAD ${String(edits.head_rev)}, but the checkout is at ${expect.headRev}; rerun that shard`);
+  if (!decision || Object.keys(edits).length === 0) return yield* gateFailed(`${path}: not a steering_check.py check report (needs edits and a valid decision)`);
+  if (edits.overlay === true) return yield* gateFailed(`${path}: the check used --overlay-dir; the backfill needs checks of the working tree`);
+  if (edits.base_rev !== expect.baseRev) return yield* gateFailed(`${path}: measured against base ${String(edits.base_rev)}, not --base ${expect.baseRev}`);
+  if (edits.head_rev !== expect.headRev) return yield* gateFailed(`${path}: checked HEAD ${String(edits.head_rev)}, but the checkout is at ${expect.headRev}; rerun that shard`);
   if (expect.repoRoot !== undefined) {
     // `apply` writes to `edits.repo`: the report must have measured --repo itself.
     if (typeof edits.repo !== "string" || canonical(edits.repo) !== canonical(expect.repoRoot)) {
-      throw new Error(`${path}: measured repo ${String(edits.repo)}, not --repo ${expect.repoRoot}; a report applies only to the checkout it checked`);
+      return yield* gateFailed(`${path}: measured repo ${String(edits.repo)}, not --repo ${expect.repoRoot}; a report applies only to the checkout it checked`);
     }
   }
   const unitSources = new Map<string, string>();
@@ -255,7 +275,7 @@ export function loadShardReport(path: string, expect: { baseRev: string; headRev
     unitObjects,
     editsHash: typeof edits.edits_hash === "string" ? edits.edits_hash : "",
   };
-}
+});
 
 function capList(items: string[], limit = 25): string {
   return items.length <= limit ? items.join(", ") : `${items.slice(0, limit).join(", ")} and ${items.length - limit} more`;
@@ -281,7 +301,7 @@ function reportGroups(report: ShardReport): Array<JsonObject & { id: string; fil
     .map((group) => ({ ...group, finalStatus: typeof statuses[group.id] === "string" ? String(statuses[group.id]) : String(group.status ?? "unresolved") }));
 }
 
-export async function runShardedSteeringBackfill(params: {
+export interface RunShardedSteeringBackfillParams {
   store: StateStore | null;
   gameId: string;
   repoRoot: string;
@@ -295,39 +315,51 @@ export async function runShardedSteeringBackfill(params: {
   runner: SteeringRunner;
   buildRunner: SteeringBuildRunner;
   outputDir: string;
-  validation?: GameBuildValidation | null;
+  validation?: GameBuildValidation | null | undefined;
   git?: SteeringGitOps;
   /** Re-check options (`--budget-seconds`, `--max-groups`, `--cache-dir`); `paths` is set per report. */
   checkOptions?: Omit<SteeringCheckOptions, "paths">;
   cwd?: string;
   rebuild?: SteeringRebuild;
   /** Defaults to `hostBuildProblem`; tests inject one. */
-  buildCheck?: (repoRoot: string) => string | null;
+  buildCheck?: ((repoRoot: string) => string | null) | undefined;
   /** Ancestry for the `unverified_match` trusted-base rule; defaults to git in `repoRoot`. */
   isAncestor?: RevAncestry;
-}): Promise<SteeringShardedBackfillResult> {
-  const git = params.git ?? gitSteeringOps;
+}
+
+export function runShardedSteeringBackfill(params: RunShardedSteeringBackfillParams): Promise<SteeringShardedBackfillResult> {
+  return runPromise(runShardedSteeringBackfillEffect(params));
+}
+
+export const runShardedSteeringBackfillEffect = Effect.fn("runShardedSteeringBackfill")(function* (
+  params: RunShardedSteeringBackfillParams,
+): Effect.fn.Return<SteeringShardedBackfillResult, SteeringGateError | Rejected> {
+  const git = steeringGitEffects(params.git);
   const writes = !params.dryRun && (params.record || params.apply);
   if (writes) {
-    const dirty = git.changedPaths(params.repoRoot);
+    const dirty = yield* git.changedPaths(params.repoRoot);
     if (dirty.length > 0) {
-      throw new Error(
+      return yield* gateFailed(
         `steering-gate --record/--apply analyses HEAD ${params.headRev} itself and needs a clean ${STEERING_SOURCE_ROOTS.join("/ ")}/ working tree; `
           + `${params.repoRoot} has changes in ${dirty.slice(0, 8).join(", ")}${dirty.length > 8 ? ", ..." : ""}. Commit or discard them first.`,
       );
     }
   }
+  const cwd = params.cwd ?? process.cwd();
   const resolved = Array.isArray(params.reports)
-    ? { reports: [...params.reports].map((path) => resolve(params.cwd ?? process.cwd(), path)).sort(), failed: [] as string[] }
-    : resolveReportPaths(params.reports, params.cwd ?? process.cwd());
-  if (resolved.reports.length === 0) throw new Error(`--from-reports matched no check reports (${String(params.reports)})`);
-  const failedReports = [...new Set([...resolved.failed, ...failedSiblings(resolved.reports)])].sort();
-  const reports = resolved.reports.map((path) => loadShardReport(path, { baseRev: params.baseRev, headRev: params.headRev, repoRoot: params.repoRoot }));
+    ? { reports: [...params.reports].map((path) => resolve(cwd, path)).sort(), failed: [] as string[] }
+    : yield* resolveReportPathsEffect(params.reports, cwd);
+  if (resolved.reports.length === 0) return yield* gateFailed(`--from-reports matched no check reports (${String(params.reports)})`);
+  const siblings = yield* fromSync(() => failedSiblings(resolved.reports));
+  const failedReports = [...new Set([...resolved.failed, ...siblings])].sort();
+  const reports: ShardReport[] = [];
+  for (const path of resolved.reports) reports.push(yield* loadShardReportEffect(path, { baseRev: params.baseRev, headRev: params.headRev, repoRoot: params.repoRoot }));
   if (params.apply && !params.dryRun) {
-    const problem = (params.buildCheck ?? hostBuildProblem)(params.repoRoot);
-    if (problem) throw new Error(`steering-gate --apply refuses before writing anything: ${problem}`);
+    const buildCheck = params.buildCheck ?? hostBuildProblem;
+    const problem = yield* fromSync(() => buildCheck(params.repoRoot));
+    if (problem) return yield* gateFailed(`steering-gate --apply refuses before writing anything: ${problem}`);
   }
-  mkdirSync(params.outputDir, { recursive: true });
+  yield* fromSync(() => mkdirSync(params.outputDir, { recursive: true }));
 
   // ---- ownership -------------------------------------------------------------------------------
   const listedBy = new Map<string, ShardReport[]>();
@@ -343,7 +375,7 @@ export async function runShardedSteeringBackfill(params: {
       if (!report.files.includes(source)) continue;
       const listing = listedBy.get(source) ?? [];
       if (listing.length > 1) {
-        throw new Error(`reports overlap on ${source} (${listing.map((row) => row.path).join(", ")}); each changed source must be checked by exactly one report`);
+        return yield* gateFailed(`reports overlap on ${source} (${listing.map((row) => row.path).join(", ")}); each changed source must be checked by exactly one report`);
       }
       sourceOwner.set(source, report);
     }
@@ -357,7 +389,7 @@ export async function runShardedSteeringBackfill(params: {
   const fileUnits = (file: string): string[] => [...unitSource.entries()].filter(([, source]) => source === file).map(([unit]) => unit);
 
   // ---- coverage of every changed file at the baseline ------------------------------------------
-  const changed = params.record ? (git.changedSinceBase ?? gitSteeringOps.changedSinceBase)(params.repoRoot, params.baseRev) : [];
+  const changed = params.record ? yield* git.changedSinceBase(params.repoRoot, params.baseRev) : [];
   const uncoveredFiles = changed.filter((file) => !listedBy.has(file));
   const coverageComplete = params.record && uncoveredFiles.length === 0 && failedReports.length === 0;
 
@@ -366,18 +398,13 @@ export async function runShardedSteeringBackfill(params: {
   if (params.record) {
     const stale: string[] = [];
     for (const report of reports) {
-      const result = await params.runner(["edits", "--repo", params.repoRoot, "--base-ref", params.baseRev, "--paths", ...report.paths, "--json"], "host");
-      if (result.exitCode !== 0) throw new Error(invocationError(result, "steering_check.py edits"));
-      let hash: unknown;
-      try {
-        hash = asObject(JSON.parse(result.stdout)).edits_hash;
-      } catch {
-        hash = undefined;
-      }
+      const result = yield* fromPromise(() => params.runner(["edits", "--repo", params.repoRoot, "--base-ref", params.baseRev, "--paths", ...report.paths, "--json"], "host"));
+      if (result.exitCode !== 0) return yield* gateFailed(invocationError(result, "steering_check.py edits"));
+      const hash = editsHashOf(result.stdout);
       if (typeof hash !== "string" || hash !== report.editsHash) stale.push(report.path);
     }
     if (stale.length > 0) {
-      throw new Error(`these reports no longer match the working tree (edits_hash changed): ${capList(stale, 10)}; rerun those shards`);
+      return yield* gateFailed(`these reports no longer match the working tree (edits_hash changed): ${capList(stale, 10)}; rerun those shards`);
     }
     verified = true;
   }
@@ -479,22 +506,24 @@ export async function runShardedSteeringBackfill(params: {
   if (params.apply && toApply.length > 0) {
     const allowed = new Set(toApply.flatMap((report) => owned.get(report) ?? []));
     for (const report of toApply) {
-      const result = await params.runner(["apply", "--report", report.path, "--only-paths", ...(owned.get(report) ?? []), ...(params.dryRun ? ["--dry-run"] : [])], "host", { verify: applyVerifyFor(report.raw, params.validation) });
+      const verify = applyVerifyFor(report.raw, params.validation);
+      const result = yield* fromPromise(() => params.runner(["apply", "--report", report.path, "--only-paths", ...(owned.get(report) ?? []), ...(params.dryRun ? ["--dry-run"] : [])], "host", { verify }));
       // A unit that no longer compiles after this report's revert refuses it: the checkout is unchanged, the next report goes on.
       if (result.compile && !result.compile.ok) {
         applyRefusals.push({ ...result.compile, report: report.path });
         continue;
       }
-      if (result.exitCode !== 0) throw new Error(`${invocationError(result, "steering_check.py apply")} (report ${report.path})`);
+      if (result.exitCode !== 0) return yield* gateFailed(`${invocationError(result, "steering_check.py apply")} (report ${report.path})`);
       if (params.dryRun) continue;
       applied = true;
       // This report's sources are rewritten: record its rollback events now, before the next apply,
       // the rebuild or a re-check can fail (shards 1..N-1 keep theirs when shard N fails).
-      touchedFiles = git.changedPaths(params.repoRoot);
-      const escaped = touchedFiles.filter((file) => !allowed.has(file));
-      if (escaped.length > 0) throw new Error(`steering_check.py apply wrote files outside the applied reports' own sources: ${escaped.join(", ")}; review the working tree before rebuilding`);
+      const changedNow = yield* git.changedPaths(params.repoRoot);
+      touchedFiles = changedNow;
+      const escaped = changedNow.filter((file) => !allowed.has(file));
+      if (escaped.length > 0) return yield* gateFailed(`steering_check.py apply wrote files outside the applied reports' own sources: ${escaped.join(", ")}; review the working tree before rebuilding`);
       const units = new Set<string>();
-      for (const file of (owned.get(report) ?? []).filter((path) => touchedFiles.includes(path))) for (const unit of fileUnits(file)) units.add(unit);
+      for (const file of (owned.get(report) ?? []).filter((path) => changedNow.includes(path))) for (const unit of fileUnits(file)) units.add(unit);
       for (const violation of ownedViolations(report)) for (const unit of violation.unit ? [violation.unit] : fileUnits(violation.file)) units.add(unit);
       for (const unit of units) touchedUnits.add(unit);
       const opened = [...entries.entries()].filter(([, entry]) => entry.report === report && units.has(entry.fn.unit)).map(([key, entry]) => {
@@ -509,7 +538,8 @@ export async function runShardedSteeringBackfill(params: {
           }),
         };
       });
-      ledger.open(opened);
+      // core/harness-runtime (a later slice) writes the rollback rows.
+      yield* fromSync(() => ledger.open(opened));
       ledgerKeys.set(report, opened.map((row) => row.key));
     }
     // Nothing to rebuild or re-check when every apply was refused.
@@ -518,10 +548,11 @@ export async function runShardedSteeringBackfill(params: {
         const layout = gameBuildLayout(params.validation);
         rebuilt = [...new Set([...touchedUnits].map((unit) => unitObject.get(unit) ?? layout.objectPathForUnit(unit)).filter((path): path is string => Boolean(path)))].sort();
         const reportPath = params.validation?.reportPath ?? `${layout.buildDir}/report.json`;
-        const build = await params.buildRunner(["ninja", "-j3", ...rebuilt, reportPath]);
+        const targets = ["ninja", "-j3", ...rebuilt, reportPath];
+        const build = yield* fromPromise(() => params.buildRunner(targets));
         if (build.exitCode !== 0) {
-          ledger.mark("rebuild_failed");
-          throw new Error(invocationError(build, "ninja"));
+          yield* fromSync(() => ledger.mark("rebuild_failed"));
+          return yield* gateFailed(invocationError(build, "ninja"));
         }
       }
       let index = 0;
@@ -531,21 +562,23 @@ export async function runShardedSteeringBackfill(params: {
         index += 1;
         const recheckPath = resolve(params.outputDir, `recheck-${String(index).padStart(3, "0")}-${basename(report.path)}`);
         const paths = [...touched, ...report.paths.filter((path) => !sourceOwner.has(path))];
-        let recheck: CheckReport;
-        try {
-          recheck = await runCheck({
+        const checked = yield* tryCatch(
+          runCheckEffect({
             runner: params.runner, repoRoot: params.repoRoot, baseRev: params.baseRev, functions: [], outPath: recheckPath,
             options: { ...params.checkOptions, paths },
-          });
-        } catch (error) {
+          }).pipe(Effect.map((report): { ok: true; report: CheckReport } => ({ ok: true, report }))),
+          (error) => Effect.succeed<{ ok: false; message: string }>({ ok: false, message: error instanceof Error ? error.message : String(error) }),
+        );
+        if (!checked.ok) {
           // A timed-out or failed re-check is a failed report, never a pass: its functions stay unresolved.
-          const message = error instanceof Error ? error.message : String(error);
+          const message = checked.message;
           recheckFailures.push({ report: report.path, error: message });
           recheckErrors.set(report, message);
-          ledger.mark("recheck_failed", ledgerKeys.get(report) ?? []);
+          yield* fromSync(() => ledger.mark("recheck_failed", ledgerKeys.get(report) ?? []));
           for (const entry of entries.values()) if (entry.report === report && touchedUnits.has(entry.fn.unit)) entry.decision = "unresolved";
           continue;
         }
+        const recheck = checked.report;
         rechecks.set(report, { ...recheck, path: recheckPath });
         recheckPaths.push(recheckPath);
         const after = new Map(recheck.decision.functions.map((fn) => [functionKey(fn), fn]));
@@ -783,7 +816,7 @@ export async function runShardedSteeringBackfill(params: {
     for (const report of reports) for (const [unit, source] of unitSourceTable(report.raw)) sources.set(unit, source);
     // A pass clears `unverified_match` only in a clean run, in a unit certified apart from its unverified functions.
     const certifiedUnits = new Set(clean ? units.filter((unit) => unit.clean || unverifiedOnly.has(unit.unit)).map((unit) => unit.unit) : []);
-    const state = await recordUnverifiedFunctions(store, {
+    const state = yield* recordUnverifiedFunctionsEffect(store, {
       gameId: params.gameId, repoRoot: params.repoRoot, headRev: params.headRev, baseRev: params.baseRev,
       certifiedUnits, functions, reports: functionReports, sources, ...(params.isAncestor ? { isAncestor: params.isAncestor } : {}),
     });
@@ -792,49 +825,54 @@ export async function runShardedSteeringBackfill(params: {
     unverifiedClearRefused = state.refused;
   }
   if (store && writes) {
-    for (const fn of functions) {
-      const report = functionReports.get(functionKey(fn))!;
-      recordSteeringBackfill(store, {
-        gameId: params.gameId,
-        unit: fn.unit,
-        symbol: fn.name,
-        analyzedRev: params.headRev,
-        verdict: fn.final,
-        applied: fn.applied,
-        appliedRev: null,
-        report: report as unknown as Record<string, unknown>,
-      });
-      recorded += 1;
-      if (applied && touchedUnits.has(fn.unit)) ledger.finish(fn, report, recheckErrors.has(fn.report));
-    }
-    for (const unit of units) {
-      const row = coverage.get(unit.unit);
-      recordSteeringCoverage(store, {
-        gameId: params.gameId,
-        unit: unit.unit,
-        analyzedRev: params.headRev,
-        baselineRev: params.headRev,
-        clean: unit.clean,
-        applied,
-        report: {
-          base_rev: params.baseRev,
-          provisional: applied,
-          coverage: unit.coverage,
-          check: row?.report ?? unitOwner(unit.unit)?.path ?? null,
-          sharded: true,
-          ...(unitOwner(unit.unit) && unitFidelityInputs(unitOwner(unit.unit)!.raw, unit.unit) ? { fidelity_inputs: unitFidelityInputs(unitOwner(unit.unit)!.raw, unit.unit) } : {}),
-          ...(dirty.has(unit.unit) ? { dirty: dirty.get(unit.unit) } : {}),
-          ...(unverifiedDirt.has(unit.unit) ? { unverified: unverifiedDirt.get(unit.unit) } : {}),
-        },
-      });
-    }
-    if (params.record && !applied && coverageComplete) recordSteeringBackfillRun(store, { gameId: params.gameId, baselineRev: params.headRev, clean });
+    // core/harness-runtime (a later slice) writes the backfill, coverage and run rows.
+    yield* fromSync(() => {
+      for (const fn of functions) {
+        const report = functionReports.get(functionKey(fn))!;
+        recordSteeringBackfill(store, {
+          gameId: params.gameId,
+          unit: fn.unit,
+          symbol: fn.name,
+          analyzedRev: params.headRev,
+          verdict: fn.final,
+          applied: fn.applied,
+          appliedRev: null,
+          report: report as unknown as Record<string, unknown>,
+        });
+        recorded += 1;
+        if (applied && touchedUnits.has(fn.unit)) ledger.finish(fn, report, recheckErrors.has(fn.report));
+      }
+      for (const unit of units) {
+        const row = coverage.get(unit.unit);
+        recordSteeringCoverage(store, {
+          gameId: params.gameId,
+          unit: unit.unit,
+          analyzedRev: params.headRev,
+          baselineRev: params.headRev,
+          clean: unit.clean,
+          applied,
+          report: {
+            base_rev: params.baseRev,
+            provisional: applied,
+            coverage: unit.coverage,
+            check: row?.report ?? unitOwner(unit.unit)?.path ?? null,
+            sharded: true,
+            ...(unitOwner(unit.unit) && unitFidelityInputs(unitOwner(unit.unit)!.raw, unit.unit) ? { fidelity_inputs: unitFidelityInputs(unitOwner(unit.unit)!.raw, unit.unit) } : {}),
+            ...(dirty.has(unit.unit) ? { dirty: dirty.get(unit.unit) } : {}),
+            ...(unverifiedDirt.has(unit.unit) ? { unverified: unverifiedDirt.get(unit.unit) } : {}),
+          },
+        });
+      }
+      if (params.record && !applied && coverageComplete) recordSteeringBackfillRun(store, { gameId: params.gameId, baselineRev: params.headRev, clean });
+    });
   }
   if (store && applied) {
-    for (const fn of functions.filter((row) => touchedUnits.has(row.unit))) {
-      clearStackOnlyFunction(store, { gameId: params.gameId, unit: fn.unit, symbol: fn.name });
-      stackOnlyCleared += 1;
-    }
+    yield* fromSync(() => {
+      for (const fn of functions.filter((row) => touchedUnits.has(row.unit))) {
+        clearStackOnlyFunction(store, { gameId: params.gameId, unit: fn.unit, symbol: fn.name });
+        stackOnlyCleared += 1;
+      }
+    });
   }
 
   const refusedStep = applyRefusals.length > 0
@@ -885,6 +923,15 @@ export async function runShardedSteeringBackfill(params: {
     recheckPaths,
     notes,
   };
-  writeFileSync(resolve(params.outputDir, "sharded-backfill.json"), `${JSON.stringify(result, null, 2)}\n`);
+  yield* fromSync(() => writeFileSync(resolve(params.outputDir, "sharded-backfill.json"), `${JSON.stringify(result, null, 2)}\n`));
   return result;
+});
+
+/** `edits_hash` of the `edits` step's JSON stdout, or undefined when it is not JSON. */
+function editsHashOf(stdout: string): unknown {
+  try {
+    return asObject(JSON.parse(stdout)).edits_hash;
+  } catch {
+    return undefined;
+  }
 }

@@ -1,7 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  readRegressionReport,
+  readRegressionReportEffect,
   type MetricChange,
   type MovedUnit,
   type PrPromotionEvaluation,
@@ -9,18 +9,22 @@ import {
   type RegressionReportSummary,
   type ReportEntry,
 } from "@server/core/validation/objdiff/report";
+import { Effect, Schema } from "effect"
+import { fromSync, reason, runPromise } from "@server/core/shared/run";
 
-export type TrustedReportStatus = "ready" | "missing" | "parse_error";
+export const TrustedReportStatus = Schema.Literals(["ready", "missing", "parse_error"])
+export type TrustedReportStatus = typeof TrustedReportStatus.Type
 
-export interface TrustedReportCounts {
-  newMatches: number;
-  brokenMatches: number;
-  improvements: number;
-  fuzzyRegressions: number;
-  metricRegressions: number;
-  metricProgressions: number;
-  movedUnits: number;
-}
+export const TrustedReportCounts = Schema.Struct({
+  newMatches: Schema.mutableKey(Schema.Number),
+  brokenMatches: Schema.mutableKey(Schema.Number),
+  improvements: Schema.mutableKey(Schema.Number),
+  fuzzyRegressions: Schema.mutableKey(Schema.Number),
+  metricRegressions: Schema.mutableKey(Schema.Number),
+  metricProgressions: Schema.mutableKey(Schema.Number),
+  movedUnits: Schema.mutableKey(Schema.Number)
+})
+export type TrustedReportCounts = typeof TrustedReportCounts.Type
 
 export interface TrustedReport {
   status: TrustedReportStatus;
@@ -114,18 +118,25 @@ export function trustedReportFromRegressionReport(
   };
 }
 
-export async function loadTrustedReportFile(path: string, source: string, maxRows = 100): Promise<TrustedReport> {
-  if (!existsSync(path)) return emptyTrustedReport(path, source, "missing");
+export const loadTrustedReportFileEffect = (path: string, source: string, maxRows = 100): Effect.Effect<TrustedReport> =>
+  Effect.suspend(() => {
+    if (!existsSync(path)) return Effect.succeed(emptyTrustedReport(path, source, "missing"));
+    return Effect.gen(function* () {
+      const report = yield* readRegressionReportEffect(path, "Current local report", maxRows);
+      const mtime = yield* fromSync(() => statSync(path).mtime.toISOString());
+      return trustedReportFromRegressionReport(report, path, source, mtime, maxRows);
+    }).pipe(
+      Effect.catchCause((cause) => Effect.succeed(emptyTrustedReport(path, source, "parse_error", errorText(reason(cause))))),
+    );
+  });
 
-  try {
-    const report = await readRegressionReport(path, "Current local report", maxRows);
-    const mtime = statSync(path).mtime.toISOString();
-    return trustedReportFromRegressionReport(report, path, source, mtime, maxRows);
-  } catch (error) {
-    return emptyTrustedReport(path, source, "parse_error", errorText(error));
-  }
+export function loadTrustedReportFile(path: string, source: string, maxRows = 100): Promise<TrustedReport> {
+  return runPromise(loadTrustedReportFileEffect(path, source, maxRows));
 }
 
-export async function loadTrustedReport(repoRoot: string, maxRows = 100): Promise<TrustedReport> {
-  return loadTrustedReportFile(resolve(repoRoot, "build/GALE01/report_changes.json"), "build/GALE01/report_changes.json", maxRows);
+export const loadTrustedReportEffect = (repoRoot: string, maxRows = 100): Effect.Effect<TrustedReport> =>
+  loadTrustedReportFileEffect(resolve(repoRoot, "build/GALE01/report_changes.json"), "build/GALE01/report_changes.json", maxRows);
+
+export function loadTrustedReport(repoRoot: string, maxRows = 100): Promise<TrustedReport> {
+  return runPromise(loadTrustedReportEffect(repoRoot, maxRows));
 }

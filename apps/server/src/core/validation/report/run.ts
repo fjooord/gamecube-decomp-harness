@@ -6,12 +6,28 @@ import {
   isHostToolPlatform,
   requiredStateToolArtifactError,
   resolveStateToolArtifact,
-  resolveToolPlatform,
+  resolveToolPlatformEffect,
   type ToolPlatform,
 } from "@server/core/tools/platform.js";
-import { runCommand, type CommandResult } from "@server/infrastructure/shell/index.js";
+import { type CommandResult } from "@server/infrastructure/shell/index.js";
+import { runCommandEffect } from "@server/infrastructure/shell/run-command.js";
+import { Config, Console, Data, Effect, Option, Schema, Semaphore } from "effect"
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 import { actionableFailureOutput } from "../failure-output.js";
-import { executeBuildTask, remoteBuildsEnabled } from "../build/execution.js";
+import { executeBuildTaskEffect, remoteBuildsEnabledEffect } from "../build/execution.js";
+
+/** The report build cannot start: no configure script, no HEAD for the reuse key, or a missing tool artifact. */
+export class ReportRunError extends Data.TaggedError("ReportRunError")<{ readonly message: string }> {}
+
+/** A report build step exited non-zero. It carries the diagnostics a build fixer reads. */
+export class ReportStepError extends Data.TaggedError("ReportStepError")<{
+  readonly message: string;
+  readonly buildFixerDiagnostics: string;
+  readonly exitCode: number;
+  readonly stdoutTail: string;
+  readonly stderrTail: string;
+  readonly logPaths: string[];
+}> {}
 
 export interface ReportRunStep extends CommandResult {
   command: string[];
@@ -21,24 +37,25 @@ export interface ReportRunStep extends CommandResult {
   stdoutPath?: string;
 }
 
-export interface ReportRunSummary {
-  completeCodePercent: number | null;
-  completeDataPercent: number | null;
-  completeUnits: number | null;
-  fuzzyMatchPercent: number | null;
-  incompleteUnits: number | null;
-  matchedCodeBytes: number | null;
-  matchedCodePercent: number | null;
-  matchedDataBytes: number | null;
-  matchedDataPercent: number | null;
-  matchedFunctions: number | null;
-  matchedFunctionsPercent: number | null;
-  totalCodeBytes: number | null;
-  totalDataBytes: number | null;
-  totalFunctions: number | null;
-  totalUnits: number | null;
-  unmatchedTargets: number | null;
-}
+export const ReportRunSummary = Schema.Struct({
+  completeCodePercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  completeDataPercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  completeUnits: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  fuzzyMatchPercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  incompleteUnits: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedCodeBytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedCodePercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedDataBytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedDataPercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedFunctions: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  matchedFunctionsPercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  totalCodeBytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  totalDataBytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  totalFunctions: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  totalUnits: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  unmatchedTargets: Schema.mutableKey(Schema.NullOr(Schema.Number))
+})
+export type ReportRunSummary = typeof ReportRunSummary.Type
 
 export interface ReportRunResult {
   baselinePath: string;
@@ -72,12 +89,13 @@ export interface ReportRunOptions {
   toolPlatform?: ToolPlatform;
 }
 
-interface ReportGameConfig {
-  kind?: string;
-  reportPath?: string;
-  reportChangesPath?: string;
-  qaTarget?: string;
-  validation?: { reportPath?: string; reportChangesPath?: string; qaTarget?: string };
+/** The report settings of a game: a ResolvedGame fits as it is. */
+export interface ReportGameConfig {
+  kind?: string | undefined;
+  reportPath?: string | undefined;
+  reportChangesPath?: string | undefined;
+  qaTarget?: string | undefined;
+  validation?: { reportPath?: string | undefined; reportChangesPath?: string | undefined; qaTarget?: string | undefined } | undefined;
 }
 
 export function reportRunOptionsForGame(game?: ReportGameConfig | null): ReportRunOptions {
@@ -97,13 +115,14 @@ export interface ReportReuseKeyInput {
   headCommit: string;
 }
 
-interface ReportReuseMetadata {
-  buildNinjaSha256: string;
-  dolConfigSha256: string;
-  headCommit: string;
-  key: string;
-  version: 1;
-}
+const ReportReuseMetadata = Schema.Struct({
+  buildNinjaSha256: Schema.mutableKey(Schema.String),
+  dolConfigSha256: Schema.mutableKey(Schema.String),
+  headCommit: Schema.mutableKey(Schema.String),
+  key: Schema.mutableKey(Schema.String),
+  version: Schema.mutableKey(Schema.Literal(1))
+})
+type ReportReuseMetadata = typeof ReportReuseMetadata.Type
 
 function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
@@ -115,84 +134,80 @@ export function computeReportReuseKey(input: ReportReuseKeyInput): string {
   return sha256(`report-reuse-v1\0${input.headCommit.trim()}\0${buildNinjaSha256}\0${dolConfigSha256}`);
 }
 
-async function removeIfExists(path: string): Promise<void> {
-  await rm(path, { force: true });
-}
+const removeIfExists = (path: string) => fromPromise(() => rm(path, { force: true }));
 
-async function timestamp(path: string): Promise<string | undefined> {
-  try {
-    return (await stat(path)).mtime.toISOString();
-  } catch {
-    return undefined;
-  }
-}
+const timestamp = (path: string) =>
+  fromPromise(() => stat(path)).pipe(
+    Effect.map((info): string | undefined => info.mtime.toISOString()),
+    Effect.orElseSucceed(() => undefined),
+  );
 
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const pathExists = (path: string) =>
+  fromPromise(() => stat(path)).pipe(Effect.as(true), Effect.orElseSucceed(() => false));
 
-async function pathCommandExists(command: string): Promise<boolean> {
-  const pathValue = process.env.PATH ?? "";
+const envValue = (name: string) => Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined));
+
+const pathCommandExists = (command: string) => Effect.gen(function* () {
+  const pathValue = (yield* envValue("PATH")) ?? "";
   for (const entry of pathValue.split(":")) {
     if (!entry) continue;
-    if (await pathExists(resolve(entry, command))) return true;
+    if (yield* pathExists(resolve(entry, command))) return true;
   }
   return false;
-}
+});
 
-async function stateWiboPath(repoRoot: string, toolPlatform: ToolPlatform): Promise<string | null> {
-  const stateDir = process.env.ORCH_GAME_STATE_DIR;
+const existingArtifact = (candidate: string | null) =>
+  candidate === null ? Effect.succeed(null) : pathExists(candidate).pipe(Effect.map((exists) => exists ? candidate : null));
+
+const stateWiboPath = (repoRoot: string, toolPlatform: ToolPlatform) => Effect.gen(function* () {
+  const stateDir = yield* envValue("ORCH_GAME_STATE_DIR");
   if (stateDir) {
-    const candidate = resolveStateToolArtifact({ stateDir, name: "wibo", platform: toolPlatform });
-    if (candidate && (await pathExists(candidate))) return candidate;
+    const found = yield* existingArtifact(resolveStateToolArtifact({ stateDir, name: "wibo", platform: toolPlatform }));
+    if (found) return found;
   }
   let current = resolve(repoRoot);
   while (true) {
     const name = current.split("/").at(-1);
     if (name === "worktrees") {
       const candidateStateDir = resolve(current, "..", "state");
-      const candidate = resolveStateToolArtifact({ stateDir: candidateStateDir, name: "wibo", platform: toolPlatform });
-      if (candidate && (await pathExists(candidate))) return candidate;
+      const found = yield* existingArtifact(resolveStateToolArtifact({ stateDir: candidateStateDir, name: "wibo", platform: toolPlatform }));
+      if (found) return found;
     }
     const candidateStateDir = resolve(current, "state");
-    const candidate = resolveStateToolArtifact({ stateDir: candidateStateDir, name: "wibo", platform: toolPlatform });
-    if (candidate && (await pathExists(candidate))) return candidate;
+    const found = yield* existingArtifact(resolveStateToolArtifact({ stateDir: candidateStateDir, name: "wibo", platform: toolPlatform }));
+    if (found) return found;
     const parent = resolve(current, "..");
     if (parent === current) break;
     current = parent;
   }
   if (!isHostToolPlatform(toolPlatform)) {
-    throw requiredStateToolArtifactError({ stateDir: stateDir ?? resolve(repoRoot, "state"), name: "wibo", platform: toolPlatform });
+    const missing = requiredStateToolArtifactError({ stateDir: stateDir ?? resolve(repoRoot, "state"), name: "wibo", platform: toolPlatform });
+    return yield* new ReportRunError({ message: missing.message });
   }
   return null;
-}
+});
 
-async function preferredConfigureCommand(repoRoot: string, toolPlatform: ToolPlatform, gameKind?: string): Promise<string[]> {
-  const base = baseConfigureCommand({ kind: gameKind });
+const preferredConfigureCommand = (repoRoot: string, toolPlatform: ToolPlatform, gameKind?: string) => Effect.gen(function* () {
+  const base = baseConfigureCommand(gameKind === undefined ? {} : { kind: gameKind });
   const localWibo = resolve(repoRoot, "build", "tools", "wibo");
-  if (!isHostToolPlatform(toolPlatform) || !(await pathExists(localWibo))) {
-    const source = await stateWiboPath(repoRoot, toolPlatform);
+  if (!isHostToolPlatform(toolPlatform) || !(yield* pathExists(localWibo))) {
+    const source = yield* stateWiboPath(repoRoot, toolPlatform);
     if (source) {
-      if (!isHostToolPlatform(toolPlatform)) await rm(localWibo, { recursive: true, force: true });
-      await mkdir(dirname(localWibo), { recursive: true });
-      await copyFile(source, localWibo);
-      await chmod(localWibo, 0o755).catch(() => {});
+      if (!isHostToolPlatform(toolPlatform)) yield* fromPromise(() => rm(localWibo, { recursive: true, force: true }));
+      yield* fromPromise(() => mkdir(dirname(localWibo), { recursive: true }));
+      yield* fromPromise(() => copyFile(source, localWibo));
+      yield* Effect.ignore(fromPromise(() => chmod(localWibo, 0o755)));
     }
   }
-  if (await pathExists(localWibo)) {
+  if (yield* pathExists(localWibo)) {
     return ["/bin/sh", "-c", configureCommandWithWrapper(base, "build/tools/wibo")];
   }
-  if (isHostToolPlatform(toolPlatform) && (await pathCommandExists("wibo"))) {
+  if (isHostToolPlatform(toolPlatform) && (yield* pathCommandExists("wibo"))) {
     return ["/bin/sh", "-c", configureCommandWithWrapper(base, "wibo")];
   }
   // The base command may carry shell substitutions (Melee flag probe); run it through sh.
   return ["/bin/sh", "-c", base];
-}
+});
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -237,21 +252,26 @@ export function compactReportMeasures(measures: Record<string, unknown>): Report
   };
 }
 
-export async function readReportSummary(path: string): Promise<ReportRunSummary | undefined> {
-  try {
-    const report = asObject(JSON.parse(await readFile(path, "utf8")));
-    const measures = asObject(report.measures);
-    if (Object.keys(measures).length === 0) return undefined;
-    return compactReportMeasures(measures);
-  } catch {
-    return undefined;
-  }
+export const readReportSummaryEffect = (path: string) =>
+  fromPromise(() => readFile(path, "utf8")).pipe(
+    Effect.flatMap((text) => fromSync(() => asObject(JSON.parse(text)))),
+    Effect.map((report): ReportRunSummary | undefined => {
+      const measures = asObject(report.measures);
+      if (Object.keys(measures).length === 0) return undefined;
+      return compactReportMeasures(measures);
+    }),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+export function readReportSummary(path: string): Promise<ReportRunSummary | undefined> {
+  return runPromise(readReportSummaryEffect(path));
 }
 
-interface RunStepOptions {
-  logDir?: string;
-  timeoutMs?: number;
-}
+const RunStepOptions = Schema.Struct({
+  logDir: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  timeoutMs: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+type RunStepOptions = typeof RunStepOptions.Type
 
 function stepSlug(name: string): string {
   const slug = name
@@ -262,52 +282,47 @@ function stepSlug(name: string): string {
   return slug || "step";
 }
 
-async function writeStepLog(path: string, output: string): Promise<string | undefined> {
-  try {
-    await writeFile(path, output);
-    return path;
-  } catch (error) {
-    console.error(`Failed to persist report build log ${path}:`, error);
-    return undefined;
-  }
-}
+const writeStepLog = (path: string, output: string) =>
+  fromPromise(() => writeFile(path, output)).pipe(
+    Effect.as<string | undefined>(path),
+    Effect.catch((error) => Console.error(`Failed to persist report build log ${path}:`, error.cause).pipe(Effect.as(undefined))),
+  );
 
-async function persistStepLogs(
+const persistStepLogs = (
   logDir: string,
   stepIndex: number,
   name: string,
   result: CommandResult,
-): Promise<{ stderrPath?: string; stdoutPath?: string }> {
-  try {
-    await mkdir(logDir, { recursive: true });
-  } catch (error) {
-    console.error(`Failed to create report build log directory ${logDir}:`, error);
-    return {};
-  }
+): Effect.Effect<{ stderrPath?: string; stdoutPath?: string }> => Effect.gen(function* () {
+  const made = yield* fromPromise(() => mkdir(logDir, { recursive: true })).pipe(
+    Effect.as(true),
+    Effect.catch((error) => Console.error(`Failed to create report build log directory ${logDir}:`, error.cause).pipe(Effect.as(false))),
+  );
+  if (!made) return {};
 
   const pathPrefix = resolve(logDir, `${stepIndex}-${stepSlug(name)}`);
-  const [stdoutPath, stderrPath] = await Promise.all([
+  const [stdoutPath, stderrPath] = yield* Effect.all([
     writeStepLog(`${pathPrefix}.stdout.log`, result.stdout),
     writeStepLog(`${pathPrefix}.stderr.log`, result.stderr),
-  ]);
+  ], { concurrency: 2 });
   return {
     ...(stdoutPath ? { stdoutPath } : {}),
     ...(stderrPath ? { stderrPath } : {}),
   };
-}
+});
 
-async function runStep(
+const runStep = (
   repoRoot: string,
   steps: ReportRunStep[],
   name: string,
   command: string[],
   options: RunStepOptions = {},
-): Promise<void> {
+) => Effect.gen(function* () {
   const startedAt = performance.now();
-  const result = await runCommand(repoRoot, command, { timeoutMs: options.timeoutMs });
+  const result = yield* runCommandEffect(repoRoot, command, options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs });
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const { stdoutPath, stderrPath } = options.logDir
-    ? await persistStepLogs(options.logDir, steps.length, name, result)
+    ? yield* persistStepLogs(options.logDir, steps.length, name, result)
     : {};
   steps.push({
     name,
@@ -318,66 +333,62 @@ async function runStep(
     ...(stderrPath ? { stderrPath } : {}),
   });
   if (result.exitCode !== 0) {
-    const error = new Error(`${name} failed (${result.exitCode}): ${actionableFailureOutput(result)}`);
-    Object.assign(error, {
+    return yield* new ReportStepError({
+      message: `${name} failed (${result.exitCode}): ${actionableFailureOutput(result)}`,
       buildFixerDiagnostics: actionableFailureOutput(result, Number.POSITIVE_INFINITY),
       exitCode: result.exitCode,
       stdoutTail: result.stdout.slice(-4_000),
       stderrTail: result.stderr.slice(-4_000),
       logPaths: [stdoutPath, stderrPath].filter((path): path is string => Boolean(path)),
     });
-    throw error;
   }
-}
+});
 
-async function ensureConfigured(
+const ensureConfigured = (
   repoRoot: string,
   steps: ReportRunStep[],
   toolPlatform: ToolPlatform,
   gameKind: string | undefined,
   options: RunStepOptions,
-): Promise<void> {
-  if (await pathExists(resolve(repoRoot, "build.ninja"))) return;
-  if (!(await pathExists(resolve(repoRoot, "configure.py")))) {
-    throw new Error(`configure failed: build.ninja is missing and configure.py was not found in ${repoRoot}`);
+) => Effect.gen(function* () {
+  if (yield* pathExists(resolve(repoRoot, "build.ninja"))) return;
+  if (!(yield* pathExists(resolve(repoRoot, "configure.py")))) {
+    return yield* new ReportRunError({ message: `configure failed: build.ninja is missing and configure.py was not found in ${repoRoot}` });
   }
-  await runStep(repoRoot, steps, "configure", await preferredConfigureCommand(repoRoot, toolPlatform, gameKind), options);
-}
+  yield* runStep(repoRoot, steps, "configure", yield* preferredConfigureCommand(repoRoot, toolPlatform, gameKind), options);
+});
 
-async function reportReuseMetadata(repoRoot: string, dolConfigPath: string): Promise<ReportReuseMetadata> {
-  const head = await runCommand(repoRoot, ["git", "rev-parse", "--verify", "HEAD"]);
+const reportReuseMetadata = (repoRoot: string, dolConfigPath: string) => Effect.gen(function* () {
+  const head = yield* runCommandEffect(repoRoot, ["git", "rev-parse", "--verify", "HEAD"]);
   if (head.exitCode !== 0 || !head.stdout.trim()) {
-    throw new Error(`report reuse key failed to resolve worktree HEAD: ${(head.stderr || head.stdout).trim() || `exit ${head.exitCode}`}`);
+    return yield* new ReportRunError({ message: `report reuse key failed to resolve worktree HEAD: ${(head.stderr || head.stdout).trim() || `exit ${head.exitCode}`}` });
   }
-  const [buildNinja, dolConfig] = await Promise.all([
+  const [buildNinja, dolConfig] = yield* fromPromise(() => Promise.all([
     readFile(resolve(repoRoot, "build.ninja")),
     readFile(resolve(repoRoot, dolConfigPath)),
-  ]);
+  ]));
   const headCommit = head.stdout.trim();
   const buildNinjaSha256 = sha256(buildNinja);
   const dolConfigSha256 = sha256(dolConfig);
-  return {
+  const metadata: ReportReuseMetadata = {
     buildNinjaSha256,
     dolConfigSha256,
     headCommit,
     key: computeReportReuseKey({ buildNinja, dolConfig, headCommit }),
     version: 1,
   };
-}
+  return metadata;
+});
 
-async function storedReportReuseKey(path: string): Promise<string | null> {
-  try {
-    const value = JSON.parse(await readFile(path, "utf8")) as { key?: unknown; version?: unknown };
-    return value.version === 1 && typeof value.key === "string" ? value.key : null;
-  } catch {
-    return null;
-  }
-}
+const storedReportReuseKey = (path: string) =>
+  fromPromise(() => readFile(path, "utf8")).pipe(
+    Effect.flatMap((text) => fromSync(() => JSON.parse(text) as { key?: unknown; version?: unknown })),
+    Effect.map((value) => value.version === 1 && typeof value.key === "string" ? value.key : null),
+    Effect.orElseSucceed(() => null),
+  );
 
-const reportRuns = new Map<string, Promise<unknown>>();
-
-async function runReportUnguarded(repoRoot: string, options: ReportRunOptions = {}): Promise<ReportRunResult> {
-  if (remoteBuildsEnabled()) return executeBuildTask(repoRoot, { kind: "report", input: { ...options } });
+const runReportUnguarded = (repoRoot: string, options: ReportRunOptions = {}) => Effect.gen(function* () {
+  if (yield* remoteBuildsEnabledEffect) return yield* executeBuildTaskEffect<ReportRunResult>(repoRoot, { kind: "report", input: { ...options } });
   const reportPath = resolve(repoRoot, options.reportPath ?? "build/GALE01/report.json");
   const buildDir = dirname(reportPath);
   const baselinePath = resolve(repoRoot, options.baselinePath ?? resolve(buildDir, "baseline.json"));
@@ -388,8 +399,8 @@ async function runReportUnguarded(repoRoot: string, options: ReportRunOptions = 
   const generateChanges = options.generateChanges !== false;
   const resetBaseline = options.resetBaseline === true;
   const steps: ReportRunStep[] = [];
-  const toolPlatform = resolveToolPlatform({ targetPlatform: options.toolPlatform });
-  const reportReuseEnabled = process.env.ORCH_REPORT_REUSE === "1";
+  const toolPlatform = yield* resolveToolPlatformEffect(options.toolPlatform === undefined ? {} : { targetPlatform: options.toolPlatform });
+  const reportReuseEnabled = (yield* envValue("ORCH_REPORT_REUSE")) === "1";
 
   const invocationLogDir = options.logDir
     ? resolve(
@@ -398,54 +409,68 @@ async function runReportUnguarded(repoRoot: string, options: ReportRunOptions = 
         `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`,
       )
     : undefined;
-  const stepOptions = { logDir: invocationLogDir, timeoutMs: options.timeoutMs };
+  const stepOptions: RunStepOptions = {
+    ...(invocationLogDir === undefined ? {} : { logDir: invocationLogDir }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+  };
 
-  await ensureConfigured(repoRoot, steps, toolPlatform, options.kind, stepOptions);
-  await removeIfExists(reportChangesPath);
-  const reuseMetadata = reportReuseEnabled ? await reportReuseMetadata(repoRoot, dolConfigPath) : null;
+  yield* ensureConfigured(repoRoot, steps, toolPlatform, options.kind, stepOptions);
+  yield* removeIfExists(reportChangesPath);
+  const reuseMetadata = reportReuseEnabled ? yield* reportReuseMetadata(repoRoot, dolConfigPath) : null;
   const reusedReport = Boolean(
     reuseMetadata &&
-      (await pathExists(reportPath)) &&
-      (await storedReportReuseKey(reportReusePath)) === reuseMetadata.key,
+      (yield* pathExists(reportPath)) &&
+      (yield* storedReportReuseKey(reportReusePath)) === reuseMetadata.key,
   );
   if (!reusedReport) {
-    await removeIfExists(reportPath);
-    await runStep(repoRoot, steps, "generate report", ["ninja", "-k", "0", reportTarget], stepOptions);
-    if (reuseMetadata) await writeFile(reportReusePath, `${JSON.stringify(reuseMetadata, null, 2)}\n`);
+    yield* removeIfExists(reportPath);
+    yield* runStep(repoRoot, steps, "generate report", ["ninja", "-k", "0", reportTarget], stepOptions);
+    if (reuseMetadata) yield* fromPromise(() => writeFile(reportReusePath, `${JSON.stringify(reuseMetadata, null, 2)}\n`));
   }
 
   if (resetBaseline) {
-    await copyFile(reportPath, baselinePath);
+    yield* fromPromise(() => copyFile(reportPath, baselinePath));
   }
 
   if (generateChanges) {
-    await runStep(repoRoot, steps, "generate report changes", ["ninja", options.changesTarget ?? "changes_all"], stepOptions);
+    yield* runStep(repoRoot, steps, "generate report changes", ["ninja", options.changesTarget ?? "changes_all"], stepOptions);
   }
 
-  return {
+  const summary = yield* readReportSummaryEffect(reportPath);
+  const baseline = yield* timestamp(baselinePath);
+  const report = yield* timestamp(reportPath);
+  const reportChanges = yield* timestamp(reportChangesPath);
+  const result: ReportRunResult = {
     baselinePath,
     reportChangesPath,
     reportPath,
     resetBaseline,
     ...(reportReuseEnabled ? { reusedReport } : {}),
     steps,
-    summary: await readReportSummary(reportPath),
+    ...(summary === undefined ? {} : { summary }),
     timestamps: {
-      baseline: await timestamp(baselinePath),
-      report: await timestamp(reportPath),
-      reportChanges: await timestamp(reportChangesPath),
+      ...(baseline === undefined ? {} : { baseline }),
+      ...(report === undefined ? {} : { report }),
+      ...(reportChanges === undefined ? {} : { reportChanges }),
     },
   };
-}
+  return result;
+});
+
+/** One report run at a time per checkout: a run waits for the one before it, whatever that one's outcome. */
+const reportRunLocks = new Map<string, Semaphore.Semaphore>();
+
+const reportRunLock = (key: string): Semaphore.Semaphore => {
+  const existing = reportRunLocks.get(key);
+  if (existing) return existing;
+  const created = Semaphore.makeUnsafe(1);
+  reportRunLocks.set(key, created);
+  return created;
+};
+
+export const forceReportRunEffect = (repoRoot: string, options: ReportRunOptions = {}) =>
+  Effect.suspend(() => reportRunLock(resolve(repoRoot)).withPermits(1)(runReportUnguarded(repoRoot, options)));
 
 export function forceReportRun(repoRoot: string, options: ReportRunOptions = {}): Promise<ReportRunResult> {
-  const key = resolve(repoRoot);
-  const previous = reportRuns.get(key) ?? Promise.resolve();
-  const run = previous.catch(() => undefined).then(() => runReportUnguarded(repoRoot, options));
-  let tracked: Promise<ReportRunResult>;
-  tracked = run.finally(() => {
-    if (reportRuns.get(key) === tracked) reportRuns.delete(key);
-  });
-  reportRuns.set(key, tracked);
-  return tracked;
+  return runPromise(forceReportRunEffect(repoRoot, options));
 }

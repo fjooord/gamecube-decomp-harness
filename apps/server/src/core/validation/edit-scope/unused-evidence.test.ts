@@ -103,7 +103,8 @@ describe("unit-content binding", () => {
   });
 
   test("rows without a content binding pass through; a hash without inputs is stale", async () => {
-    const legacy = { ...certified([SRC]), unit_inputs: undefined, unit_inputs_sha256: undefined } as BoundUnusedCheck;
+    const { unit_inputs: _inputs, unit_inputs_sha256: _sha, ...unbound } = certified([SRC]);
+    const legacy: BoundUnusedCheck = unbound;
     expect((await partitionUnusedChecksByContent([legacy], () => null)).fresh).toEqual([legacy]);
     const noInputs = { ...certified([SRC]), unit_inputs: [] } as BoundUnusedCheck;
     expect((await partitionUnusedChecksByContent([noInputs], () => null)).stale).toHaveLength(1);

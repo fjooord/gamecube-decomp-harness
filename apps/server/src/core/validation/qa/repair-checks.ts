@@ -1,4 +1,4 @@
-import { executeBuildTask, remoteBuildsEnabled } from "../build/execution.js";
+import { executeBuildTaskEffect, remoteBuildsEnabledEffect } from "../build/execution.js";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,44 +9,52 @@ import {
   type GameBuildValidation,
 } from "@server/core/game-registry/build-layout.js";
 import { runCommand } from "@server/infrastructure/shell";
+import { runCommandEffect } from "@server/infrastructure/shell/run-command.js";
+import { Effect, Schema, Semaphore } from "effect"
+import { fromPromise, fromSync, type Rejected, runPromise, tryCatch } from "@server/core/shared/run";
 
-export interface UnitMatchSnapshot {
-  sourcePath: string;
-  objectPath: string;
-  functions: Array<{ name: string; fuzzyMatchPercent: number; size: number }>;
-  sections: Array<{ name: string; fuzzyMatchPercent: number }>;
-}
+export const UnitMatchSnapshot = Schema.Struct({
+  sourcePath: Schema.mutableKey(Schema.String),
+  objectPath: Schema.mutableKey(Schema.String),
+  functions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), fuzzyMatchPercent: Schema.mutableKey(Schema.Number), size: Schema.mutableKey(Schema.Number) })))),
+  sections: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), fuzzyMatchPercent: Schema.mutableKey(Schema.Number) }))))
+})
+export type UnitMatchSnapshot = typeof UnitMatchSnapshot.Type
 
-export interface RepairCheckResult {
-  ok: boolean;
-  buildOk: boolean;
-  buildLog?: string;
-  exactRegressions: Array<{ name: string; before: number; after: number }>;
-  sectionRegressions: Array<{ name: string; before: number; after: number }>;
-}
+export const RepairCheckResult = Schema.Struct({
+  ok: Schema.mutableKey(Schema.Boolean),
+  buildOk: Schema.mutableKey(Schema.Boolean),
+  buildLog: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  exactRegressions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), before: Schema.mutableKey(Schema.Number), after: Schema.mutableKey(Schema.Number) })))),
+  sectionRegressions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), before: Schema.mutableKey(Schema.Number), after: Schema.mutableKey(Schema.Number) }))))
+})
+export type RepairCheckResult = typeof RepairCheckResult.Type
 
-export type ObjdiffUnitPresence = "present" | "absent" | "unavailable";
+export const ObjdiffUnitPresence = Schema.Literals(["present", "absent", "unavailable"])
+export type ObjdiffUnitPresence = typeof ObjdiffUnitPresence.Type
 
-type JsonRecord = Record<string, unknown>;
+const JsonRecord = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonRecord = typeof JsonRecord.Type
 type RepairCommandRunner = typeof runCommand;
 type LayoutOrValidation = GameBuildLayout | GameBuildValidation | null;
 
-const ninjaLockTails = new Map<string, Promise<void>>();
+/** One Ninja run at a time per checkout (resolved path), in this process. */
+const ninjaLocks = new Map<string, Semaphore.Semaphore>();
 
-export async function withNinjaLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
+function ninjaLock(repoRoot: string): Semaphore.Semaphore {
   const key = resolve(repoRoot);
-  const previous = ninjaLockTails.get(key) ?? Promise.resolve();
-  const result = previous.then(fn);
-  const tail = result.then(
-    () => undefined,
-    () => undefined,
-  );
-  ninjaLockTails.set(key, tail);
-  try {
-    return await result;
-  } finally {
-    if (ninjaLockTails.get(key) === tail) ninjaLockTails.delete(key);
-  }
+  const existing = ninjaLocks.get(key);
+  if (existing) return existing;
+  const lock = Semaphore.makeUnsafe(1);
+  ninjaLocks.set(key, lock);
+  return lock;
+}
+
+export const withNinjaLockEffect = <A, E, R>(repoRoot: string, work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  ninjaLock(repoRoot).withPermits(1)(work);
+
+export function withNinjaLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
+  return runPromise(withNinjaLockEffect(repoRoot, fromPromise(fn)));
 }
 
 function asRecord(value: unknown): JsonRecord | null {
@@ -79,32 +87,46 @@ export function objectPathForSource(sourcePath: string, layoutOrValidation?: Lay
   return resolveBuildLayout(layoutOrValidation).objectPathForSource(sourcePath);
 }
 
-export async function buildObjectForSource(opts: {
+export interface BuildObjectForSourceOptions {
   repoRoot: string;
   sourcePath: string;
   timeoutMs?: number;
   commandRunner?: RepairCommandRunner;
   validation?: GameBuildValidation | null;
   layout?: GameBuildLayout;
-}): Promise<{ ok: boolean; log: string }> {
-  if (!opts.commandRunner && remoteBuildsEnabled()) return executeBuildTask(opts.repoRoot, { kind: "object", input: { ...opts, layout: undefined, validation: opts.layout ? { reportPath: `${opts.layout.buildDir}/report.json` } : opts.validation } });
-  try {
-    const commandRunner = opts.commandRunner ?? runCommand;
-    const result = await withNinjaLock(opts.repoRoot, () =>
-      commandRunner(opts.repoRoot, ["ninja", objectPathForSource(opts.sourcePath, opts.layout ?? opts.validation)], {
-        timeoutMs: opts.timeoutMs,
-      }),
-    );
-    return {
+}
+
+/** The validation a remote build task gets: a layout travels as its report path (a layout holds functions). */
+function remoteValidation(opts: { validation?: GameBuildValidation | null; layout?: GameBuildLayout }): GameBuildValidation | null | undefined {
+  return opts.layout ? { reportPath: `${opts.layout.buildDir}/report.json` } : opts.validation;
+}
+
+
+export const buildObjectForSourceEffect = Effect.fn("buildObjectForSource")(function* (
+  opts: BuildObjectForSourceOptions,
+) {
+  if (!opts.commandRunner && (yield* remoteBuildsEnabledEffect)) {
+    return yield* executeBuildTaskEffect<{ ok: boolean; log: string }>(opts.repoRoot, { kind: "object", input: { ...opts, layout: undefined, validation: remoteValidation(opts) } });
+  }
+  const commandRunner = opts.commandRunner;
+  const command = ["ninja", objectPathForSource(opts.sourcePath, opts.layout ?? opts.validation)];
+  const run = commandRunner
+    ? fromPromise(() => commandRunner(opts.repoRoot, command, { timeoutMs: opts.timeoutMs }))
+    : runCommandEffect(opts.repoRoot, command, { timeoutMs: opts.timeoutMs });
+  return yield* tryCatch(
+    withNinjaLockEffect(opts.repoRoot, run).pipe(Effect.map((result) => ({
       ok: result.exitCode === 0,
       log: combinedLog(result.stdout, result.stderr),
-    };
-  } catch (error) {
-    return {
+    }))),
+    (error) => Effect.succeed({
       ok: false,
       log: error instanceof Error ? error.stack ?? error.message : String(error),
-    };
-  }
+    }),
+  );
+});
+
+export function buildObjectForSource(opts: BuildObjectForSourceOptions): Promise<{ ok: boolean; log: string }> {
+  return runPromise(buildObjectForSourceEffect(opts));
 }
 
 function sourcePathOfUnit(unit: JsonRecord): string {
@@ -129,19 +151,29 @@ function selectUnit(config: JsonRecord, sourcePath: string, layoutOrValidation?:
   return null;
 }
 
-export async function objdiffUnitPresence(opts: {
+/** A JSON file's parsed value; an unreadable file or bad JSON fails with Rejected. */
+const readJsonFile = (path: string): Effect.Effect<unknown, Rejected> =>
+  fromPromise(() => readFile(path, "utf8")).pipe(Effect.flatMap((text) => fromSync((): unknown => JSON.parse(text))));
+
+export interface ObjdiffUnitPresenceOptions {
   repoRoot: string;
   sourcePath: string;
   validation?: GameBuildValidation | null;
   layout?: GameBuildLayout;
-}): Promise<ObjdiffUnitPresence> {
-  try {
-    const config = asRecord(JSON.parse(await readFile(resolve(opts.repoRoot, "objdiff.json"), "utf8")));
-    if (!config || !Array.isArray(config.units)) return "unavailable";
-    return selectUnit(config, opts.sourcePath, opts.layout ?? opts.validation) ? "present" : "absent";
-  } catch {
-    return "unavailable";
-  }
+}
+
+export const objdiffUnitPresenceEffect = (opts: ObjdiffUnitPresenceOptions): Effect.Effect<ObjdiffUnitPresence> =>
+  tryCatch(
+    readJsonFile(resolve(opts.repoRoot, "objdiff.json")).pipe(Effect.map((value): ObjdiffUnitPresence => {
+      const config = asRecord(value);
+      if (!config || !Array.isArray(config.units)) return "unavailable";
+      return selectUnit(config, opts.sourcePath, opts.layout ?? opts.validation) ? "present" : "absent";
+    })),
+    () => Effect.succeed<ObjdiffUnitPresence>("unavailable"),
+  );
+
+export function objdiffUnitPresence(opts: ObjdiffUnitPresenceOptions): Promise<ObjdiffUnitPresence> {
+  return runPromise(objdiffUnitPresenceEffect(opts));
 }
 
 function absoluteObjectPath(repoRoot: string, value: unknown): unknown {
@@ -165,23 +197,25 @@ function scopedObjdiffConfig(config: JsonRecord, unit: JsonRecord, repoRoot: str
   };
 }
 
-async function objdiffReportConfigArgs(repoRoot: string): Promise<string[]> {
-  try {
-    const ninja = await readFile(resolve(repoRoot, "build.ninja"), "utf8");
-    const line = ninja.match(/^objdiff_report_args\s*=\s*(.+)$/m);
-    const tokens = line ? line[1].trim().split(/\s+/).filter(Boolean) : [];
-    const args: string[] = [];
-    for (let index = 0; index + 1 < tokens.length; index += 1) {
-      if (tokens[index] === "--config" || tokens[index] === "-c") {
-        args.push("--config", tokens[index + 1]);
-        index += 1;
-      }
+function reportConfigArgs(ninja: string): string[] {
+  const line = ninja.match(/^objdiff_report_args\s*=\s*(.+)$/m);
+  const tokens = line?.[1] ? line[1].trim().split(/\s+/).filter(Boolean) : [];
+  const args: string[] = [];
+  for (let index = 0; index + 1 < tokens.length; index += 1) {
+    const value = tokens[index + 1];
+    if ((tokens[index] === "--config" || tokens[index] === "-c") && value !== undefined) {
+      args.push("--config", value);
+      index += 1;
     }
-    return args;
-  } catch {
-    return [];
   }
+  return args;
 }
+
+const objdiffReportConfigArgs = (repoRoot: string): Effect.Effect<string[]> =>
+  tryCatch(
+    fromPromise(() => readFile(resolve(repoRoot, "build.ninja"), "utf8")).pipe(Effect.map(reportConfigArgs)),
+    () => Effect.succeed<string[]>([]),
+  );
 
 function rowsFromReport(unit: JsonRecord): Pick<UnitMatchSnapshot, "functions" | "sections"> {
   const functions: UnitMatchSnapshot["functions"] = [];
@@ -205,59 +239,69 @@ function rowsFromReport(unit: JsonRecord): Pick<UnitMatchSnapshot, "functions" |
   return { functions, sections };
 }
 
-export async function captureUnitMatchSnapshot(opts: {
+export interface CaptureUnitMatchSnapshotOptions {
   repoRoot: string;
   sourcePath: string;
   timeoutMs?: number;
   validation?: GameBuildValidation | null;
   layout?: GameBuildLayout;
-}): Promise<UnitMatchSnapshot | null> {
-  if (remoteBuildsEnabled()) return executeBuildTask(opts.repoRoot, { kind: "unit-snapshot", input: { ...opts, layout: undefined, validation: opts.layout ? { reportPath: `${opts.layout.buildDir}/report.json` } : opts.validation } });
-  const build = await buildObjectForSource(opts);
+}
+
+export const captureUnitMatchSnapshotEffect = Effect.fn("captureUnitMatchSnapshot")(function* (
+  opts: CaptureUnitMatchSnapshotOptions,
+): Effect.fn.Return<UnitMatchSnapshot | null, Effect.Error<ReturnType<typeof buildObjectForSourceEffect>>> {
+  if (yield* remoteBuildsEnabledEffect) {
+    return yield* executeBuildTaskEffect<UnitMatchSnapshot | null>(opts.repoRoot, { kind: "unit-snapshot", input: { ...opts, layout: undefined, validation: remoteValidation(opts) } });
+  }
+  const build = yield* buildObjectForSourceEffect(opts);
   if (!build.ok) return null;
 
-  let tempRoot: string | null = null;
-  try {
-    const configPath = resolve(opts.repoRoot, "objdiff.json");
-    const config = asRecord(JSON.parse(await readFile(configPath, "utf8")));
+  const snapshot = Effect.gen(function* () {
+    const config = asRecord(yield* readJsonFile(resolve(opts.repoRoot, "objdiff.json")));
     if (!config) return null;
     const unit = selectUnit(config, opts.sourcePath, opts.layout ?? opts.validation);
     if (!unit) return null;
+    return yield* Effect.acquireUseRelease(
+      fromPromise(() => mkdtemp(join(tmpdir(), "qa-repair-objdiff-"))),
+      (tempRoot) => Effect.gen(function* () {
+        const reportPath = resolve(tempRoot, "report.json");
+        yield* fromPromise(() => writeFile(resolve(tempRoot, "objdiff.json"), `${JSON.stringify(scopedObjdiffConfig(config, unit, opts.repoRoot), null, 2)}\n`));
 
-    tempRoot = await mkdtemp(join(tmpdir(), "qa-repair-objdiff-"));
-    const reportPath = resolve(tempRoot, "report.json");
-    await writeFile(resolve(tempRoot, "objdiff.json"), `${JSON.stringify(scopedObjdiffConfig(config, unit, opts.repoRoot), null, 2)}\n`);
+        const localCli = resolve(opts.repoRoot, "build/tools/objdiff-cli");
+        const cli = existsSync(localCli) ? localCli : "objdiff-cli";
+        const command = [
+          cli,
+          "report",
+          "generate",
+          "--project",
+          tempRoot,
+          "--output",
+          reportPath,
+          "--format",
+          "json",
+          ...(yield* objdiffReportConfigArgs(opts.repoRoot)),
+        ];
+        const result = yield* runCommandEffect(opts.repoRoot, command, { timeoutMs: opts.timeoutMs });
+        if (result.exitCode !== 0 || !existsSync(reportPath)) return null;
 
-    const localCli = resolve(opts.repoRoot, "build/tools/objdiff-cli");
-    const cli = existsSync(localCli) ? localCli : "objdiff-cli";
-    const command = [
-      cli,
-      "report",
-      "generate",
-      "--project",
-      tempRoot,
-      "--output",
-      reportPath,
-      "--format",
-      "json",
-      ...(await objdiffReportConfigArgs(opts.repoRoot)),
-    ];
-    const result = await runCommand(opts.repoRoot, command, { timeoutMs: opts.timeoutMs });
-    if (result.exitCode !== 0 || !existsSync(reportPath)) return null;
+        const report = asRecord(yield* readJsonFile(reportPath));
+        const reportUnit = report && Array.isArray(report.units) ? asRecord(report.units[0]) : null;
+        if (!reportUnit) return null;
+        const captured: UnitMatchSnapshot = {
+          sourcePath: normalizeRepoPath(opts.sourcePath),
+          objectPath: objectPathForSource(opts.sourcePath, opts.layout ?? opts.validation),
+          ...rowsFromReport(reportUnit),
+        };
+        return captured;
+      }),
+      (tempRoot) => Effect.promise(() => rm(tempRoot, { recursive: true, force: true })),
+    );
+  });
+  return yield* tryCatch(snapshot, () => Effect.succeed(null));
+});
 
-    const report = asRecord(JSON.parse(await readFile(reportPath, "utf8")));
-    const reportUnit = report && Array.isArray(report.units) ? asRecord(report.units[0]) : null;
-    if (!reportUnit) return null;
-    return {
-      sourcePath: normalizeRepoPath(opts.sourcePath),
-      objectPath: objectPathForSource(opts.sourcePath, opts.layout ?? opts.validation),
-      ...rowsFromReport(reportUnit),
-    };
-  } catch {
-    return null;
-  } finally {
-    if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
-  }
+export function captureUnitMatchSnapshot(opts: CaptureUnitMatchSnapshotOptions): Promise<UnitMatchSnapshot | null> {
+  return runPromise(captureUnitMatchSnapshotEffect(opts));
 }
 
 function regressionRows(

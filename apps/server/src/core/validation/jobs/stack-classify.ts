@@ -3,20 +3,26 @@ import { resolve } from "node:path";
 import { booleanArg, stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { gameBuildLayout, type GameBuildValidation } from "@server/core/game-registry/build-layout.js";
 import { packageRoot } from "@server/core/knowledge";
-import { openState } from "@server/core/harness-runtime/run-state";
+import { openStateEffect } from "@server/core/orchestrator-state";
 import {
   clearStackOnlyFunction,
   recordStackOnlyFunction,
 } from "@server/core/harness-runtime/run-state/stack-only-functions.js";
 import {
   STACK_CHECK_TOOLPACK_PATH,
-  compareStackObjects,
+  compareStackObjectsEffect,
   hostStackCheckRunner,
   stopsAtFrame,
   targetObjectPathForUnit,
   type StackCheckRunner,
   type StackFunctionClass,
 } from "@server/core/validation/stack/stack-check.js";
+import { Console, Data, Effect, Schema } from "effect"
+import { gameBuildValidation } from "./steering-gate.js";
+import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
+
+/** stack-classify cannot run on this game or checkout. */
+export class StackClassifyError extends Data.TaggedError("StackClassifyError")<{ readonly message: string }> {}
 
 /**
  * Backfill for stop_at_frame games: classify every not-yet-exact function of
@@ -39,7 +45,8 @@ export interface StackClassifyResult {
   errors: Array<{ unit: string; error: string }>;
 }
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 function asObject(value: unknown): JsonObject {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {};
@@ -70,14 +77,22 @@ function objdiffObjectPaths(objdiff: JsonObject): Map<string, { base: string; ta
   return paths;
 }
 
-export async function classifyStackOnlyFunctions(params: {
+export interface ClassifyStackOnlyFunctionsParams {
   report: JsonObject;
   objdiff: JsonObject;
   runner: StackCheckRunner;
-  validation?: GameBuildValidation | null;
+  validation?: GameBuildValidation | null | undefined;
   /** Only units whose name contains this text. */
   unitFilter?: string;
-}): Promise<StackClassifyResult> {
+}
+
+export function classifyStackOnlyFunctions(params: ClassifyStackOnlyFunctionsParams): Promise<StackClassifyResult> {
+  return runPromise(classifyStackOnlyFunctionsEffect(params));
+}
+
+export const classifyStackOnlyFunctionsEffect = Effect.fn("classifyStackOnlyFunctions")(function* (
+  params: ClassifyStackOnlyFunctionsParams,
+): Effect.fn.Return<StackClassifyResult, Rejected> {
   const objectPaths = objdiffObjectPaths(params.objdiff);
   const layout = gameBuildLayout(params.validation);
   const result: StackClassifyResult = { unitsChecked: 0, functions: [], errors: [] };
@@ -100,7 +115,7 @@ export async function classifyStackOnlyFunctions(params: {
       continue;
     }
     result.unitsChecked += 1;
-    const compared = await compareStackObjects(params.runner, paths.base, paths.target);
+    const compared = yield* compareStackObjectsEffect(params.runner, paths.base, paths.target);
     if (!compared.ok) {
       result.errors.push({ unit: unitName, error: compared.error });
       continue;
@@ -119,65 +134,73 @@ export async function classifyStackOnlyFunctions(params: {
     }
   }
   return result;
-}
+});
 
-function readJson(path: string): JsonObject {
-  return asObject(JSON.parse(readFileSync(path, "utf8")));
-}
+const readJson = (path: string): Effect.Effect<JsonObject, Rejected> => fromSync(() => asObject(JSON.parse(readFileSync(path, "utf8"))));
 
-export async function stackClassify(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+export const stackClassifyEffect = Effect.fn("stackClassify")(function* (
+  globals: GlobalArgs,
+  args: Map<string, string | true>,
+): Effect.fn.Return<void, StackClassifyError | Rejected | Effect.Error<ReturnType<typeof openStateEffect>>> {
   const game = globals.game;
   const gameId = game?.gameId ?? globals.gameId ?? "";
-  if (!gameId) throw new Error("stack-classify needs a game (--game)");
+  if (!gameId) return yield* new StackClassifyError({ message: "stack-classify needs a game (--game)" });
   if (!stopsAtFrame(game?.matching?.stackFramePolicy) && !booleanArg(args, "--force")) {
-    throw new Error(`stack-classify only applies to stop_at_frame games; ${gameId} matches the frame (pass --force to classify anyway)`);
+    return yield* new StackClassifyError({ message: `stack-classify only applies to stop_at_frame games; ${gameId} matches the frame (pass --force to classify anyway)` });
   }
   const repoRoot = resolve(stringArg(args, "--repo", globals.repoRoot));
   const reportPath = resolve(repoRoot, game?.validation.reportPath ?? "build/GALE01/report.json");
   const objdiffPath = resolve(repoRoot, game?.validation.objdiffPath ?? "objdiff.json");
   for (const path of [reportPath, objdiffPath]) {
-    if (!existsSync(path)) throw new Error(`stack-classify needs a built checkout: missing ${path}`);
+    if (!existsSync(path)) return yield* new StackClassifyError({ message: `stack-classify needs a built checkout: missing ${path}` });
   }
   const script = resolve(stringArg(args, "--script", resolve(packageRoot(), "toolpacks/gamecube-decomp", STACK_CHECK_TOOLPACK_PATH)));
-  if (!existsSync(script)) throw new Error(`stack_check.py not found at ${script}`);
+  if (!existsSync(script)) return yield* new StackClassifyError({ message: `stack_check.py not found at ${script}` });
   const dryRun = booleanArg(args, "--dry-run");
-  const result = await classifyStackOnlyFunctions({
-    report: readJson(reportPath),
-    objdiff: readJson(objdiffPath),
-    runner: hostStackCheckRunner(script, repoRoot),
-    validation: game?.validation,
+  const report = yield* readJson(reportPath);
+  const objdiff = yield* readJson(objdiffPath);
+  // hostStackCheckRunner (core/validation/stack) builds a Promise runner and has no Effect form.
+  const runner = yield* fromSync(() => hostStackCheckRunner(script, repoRoot));
+  const result = yield* classifyStackOnlyFunctionsEffect({
+    report,
+    objdiff,
+    runner,
+    validation: gameBuildValidation(game?.validation),
     unitFilter: stringArg(args, "--unit", ""),
   });
   const stackOnly = result.functions.filter((fn) => fn.class === "stack_only");
   let recorded = 0;
   let cleared = 0;
   if (!dryRun) {
-    const store = openState(globals.stateDir);
-    try {
-      for (const fn of result.functions) {
-        if (fn.class === "stack_only") {
-          recordStackOnlyFunction(store, {
-            gameId,
-            unit: fn.unit,
-            symbol: fn.symbol,
-            fuzzy: fn.fuzzy,
-            frameCompiled: fn.frameCompiled,
-            frameTarget: fn.frameTarget,
-            source: "backfill",
-            evidence: { repo: repoRoot, report: reportPath },
-          });
-          recorded += 1;
-        } else if (fn.class === "code") {
-          // The function has real mismatches now: a stale record must not hide it.
-          clearStackOnlyFunction(store, { gameId, unit: fn.unit, symbol: fn.symbol });
-          cleared += 1;
+    // core/harness-runtime (a later slice) owns the stack-only rows.
+    yield* Effect.acquireUseRelease(
+      openStateEffect(globals.stateDir),
+      (store) => fromSync(() => {
+        for (const fn of result.functions) {
+          if (fn.class === "stack_only") {
+            recordStackOnlyFunction(store, {
+              gameId,
+              unit: fn.unit,
+              symbol: fn.symbol,
+              fuzzy: fn.fuzzy,
+              frameCompiled: fn.frameCompiled,
+              frameTarget: fn.frameTarget,
+              source: "backfill",
+              evidence: { repo: repoRoot, report: reportPath },
+            });
+            recorded += 1;
+          } else if (fn.class === "code") {
+            // The function has real mismatches now: a stale record must not hide it.
+            clearStackOnlyFunction(store, { gameId, unit: fn.unit, symbol: fn.symbol });
+            cleared += 1;
+          }
         }
-      }
-    } finally {
-      store.db.close();
-    }
+      }),
+      (store) => Effect.sync(() => store.db.close()),
+    );
   }
-  console.log(JSON.stringify({
+  // The printed JSON object is the job's CLI output.
+  yield* Console.log(JSON.stringify({
     game_id: gameId,
     repo: repoRoot,
     dry_run: dryRun,
@@ -188,4 +211,8 @@ export async function stackClassify(globals: GlobalArgs, args: Map<string, strin
     cleared,
     errors: result.errors,
   }, null, 2));
+});
+
+export function stackClassify(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+  return runPromise(stackClassifyEffect(globals, args));
 }

@@ -1,26 +1,28 @@
+import { Effect } from "effect";
 import {
-  recordDashboardArtifact,
+  recordDashboardArtifactEffect,
   type JsonObject,
   type StateStore,
 } from "@server/core/orchestrator-state";
+import { runPromise } from "@server/core/shared/run";
 import type { SteeringGateMode } from "@server/core/game-registry/resolver.js";
 import { steeringCompletionHolds, unknownCompletionHolds } from "@server/core/harness-runtime/phases/pr/checkpoint/completion-index.js";
 import { withholdUnverifiedStoredMeasures } from "@server/core/harness-runtime/phases/running/board/unverified-measures.js";
 import { compactReportMeasures, type ReportRunResult, type ReportRunSummary } from "./run.js";
-import { loadTrustedReportFile } from "./trusted-report.js";
+import { loadTrustedReportFileEffect } from "./trusted-report.js";
 
 export interface RecordReportRunDashboardArtifactsInput {
   result: ReportRunResult;
-  runId?: string | null;
-  gameId?: string | null;
-  boardKey?: string;
-  trustedReportKey?: string;
-  reportChangesSource?: string;
-  reportRunKey?: string;
+  runId?: string | null | undefined;
+  gameId?: string | null | undefined;
+  boardKey?: string | undefined;
+  trustedReportKey?: string | undefined;
+  reportChangesSource?: string | undefined;
+  reportRunKey?: string | undefined;
   /** The checkout whose HEAD the report measures; a missing checkout clears no rollback hold. */
-  repoRoot?: string | null;
+  repoRoot?: string | null | undefined;
   /** The game's steering gate: when active, published completion metrics withhold unverified and rollback-held functions. */
-  steeringGate?: SteeringGateMode | null;
+  steeringGate?: SteeringGateMode | null | undefined;
 }
 
 /** A report run as published: `summary` carries the completion metrics, `reportSummary` the report's own. */
@@ -107,7 +109,7 @@ export function publishedReportRunResult(
   if (!result.summary) return result;
   let holds: ReturnType<typeof steeringCompletionHolds>;
   try {
-    holds = steeringCompletionHolds(store, { gameId: input.gameId, steeringGate: input.steeringGate }, input.repoRoot);
+    holds = steeringCompletionHolds(store, { gameId: input.gameId ?? null, steeringGate: input.steeringGate ?? null }, input.repoRoot);
   } catch {
     holds = unknownCompletionHolds();
   }
@@ -129,17 +131,18 @@ export function publishedReportRunResult(
 }
 
 /** Records the run's dashboard artifacts and returns the run as published (see `publishedReportRunResult`). */
-export async function recordReportRunDashboardArtifacts(
+export const recordReportRunDashboardArtifactsEffect = (
   store: StateStore,
   input: RecordReportRunDashboardArtifactsInput,
-): Promise<PublishedReportRunResult> {
+) => Effect.gen(function* () {
   const published = publishedReportRunResult(store, input);
+  const createdAt = input.result.timestamps.report;
   const common = {
     runId: input.runId ?? null,
     gameId: input.gameId ?? null,
   };
   const reportRunKey = input.reportRunKey ?? (input.result.resetBaseline ? "baseline_reset" : "report");
-  recordDashboardArtifact(store, {
+  yield* recordDashboardArtifactEffect(store, {
     ...common,
     artifactType: "report_run",
     artifactKey: reportRunKey,
@@ -156,14 +159,14 @@ export async function recordReportRunDashboardArtifacts(
       timestamps: input.result.timestamps,
       steps: compactSteps(input.result),
     },
-    createdAt: input.result.timestamps.report ?? undefined,
+    ...(createdAt === undefined ? {} : { createdAt }),
   });
 
   // The board carries the "100% but unverified" figures (`unverified_*`) next to the withheld completion metrics.
   const measures = { ...boardMeasuresFromReportSummary(published.summary), ...(published.unverifiedMeasures ?? {}) };
   if (Object.keys(measures).length > 0) {
     const boardKey = input.boardKey ?? (input.result.resetBaseline ? "baseline" : "current");
-    recordDashboardArtifact(store, {
+    yield* recordDashboardArtifactEffect(store, {
       ...common,
       artifactType: "board_snapshot",
       artifactKey: boardKey,
@@ -178,24 +181,32 @@ export async function recordReportRunDashboardArtifacts(
         // Steering-gated games: the revision the published holds were judged at (`completionRevision`).
         ...(published.measuredRevision !== undefined ? { measuredRevision: published.measuredRevision } : {}),
       },
-      createdAt: input.result.timestamps.report ?? undefined,
+      ...(createdAt === undefined ? {} : { createdAt }),
     });
   }
 
   if (input.result.timestamps.reportChanges) {
     const source = input.reportChangesSource ?? "build/GALE01/report_changes.json";
-    const trustedReport = await loadTrustedReportFile(input.result.reportChangesPath, source, 0);
+    const trustedReport = yield* loadTrustedReportFileEffect(input.result.reportChangesPath, source, 0);
     if (trustedReport.status === "ready") {
-      recordDashboardArtifact(store, {
+      yield* recordDashboardArtifactEffect(store, {
         ...common,
         artifactType: "trusted_report",
         artifactKey: input.trustedReportKey ?? "current",
         sourcePath: input.result.reportChangesPath,
         sourceLabel: source,
         payload: trustedReport as unknown as JsonObject,
-        createdAt: trustedReport.generatedAt ?? undefined,
+        ...(trustedReport.generatedAt === null ? {} : { createdAt: trustedReport.generatedAt }),
       });
     }
   }
   return published;
+});
+
+/** Records the run's dashboard artifacts and returns the run as published (see `publishedReportRunResult`). */
+export function recordReportRunDashboardArtifacts(
+  store: StateStore,
+  input: RecordReportRunDashboardArtifactsInput,
+): Promise<PublishedReportRunResult> {
+  return runPromise(recordReportRunDashboardArtifactsEffect(store, input));
 }

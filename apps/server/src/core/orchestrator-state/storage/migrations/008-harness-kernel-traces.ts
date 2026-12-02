@@ -1,8 +1,8 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 import { HARNESS_KERNEL_TRACES_DDL } from "../../../harness-state/kernel-trace-state.js";
 
 /** Preserve every historical app-session association without retaining a cycle runtime. */
-export const harnessKernelTracesMigration: StorageMigration = {
+export const harnessKernelTracesMigration: StorageMigration = syncMigration({
   version: 8,
   name: "harness_kernel_traces",
   up(db) {
@@ -15,4 +15,4 @@ export const harnessKernelTracesMigration: StorageMigration = {
         .run(row.game_id,row.cycle_uuid,trace.app_session_id,row.kernel_trace_json);
     }
   },
-};
+});

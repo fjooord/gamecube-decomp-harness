@@ -1,4 +1,4 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 /**
  * SMS steering gate state (games with `matching.steeringGate` other than off).
@@ -77,10 +77,10 @@ CREATE INDEX IF NOT EXISTS steering_backfill_runs_game
   ON steering_backfill_runs (game_id, id);
 `;
 
-export const steeringMigration: StorageMigration = {
+export const steeringMigration: StorageMigration = syncMigration({
   version: 13,
   name: "steering",
   up(db) {
     db.exec(STEERING_DDL);
   },
-};
+});

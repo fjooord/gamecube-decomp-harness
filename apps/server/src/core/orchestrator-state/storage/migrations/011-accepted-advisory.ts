@@ -1,4 +1,4 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
 /**
  * Enforce-mode advisory acceptances (one row per accepted af2 fingerprint and
@@ -28,10 +28,10 @@ CREATE TABLE IF NOT EXISTS model_node_lane_state (
 );
 `;
 
-export const acceptedAdvisoryMigration: StorageMigration = {
+export const acceptedAdvisoryMigration: StorageMigration = syncMigration({
   version: 11,
   name: "accepted_advisory",
   up(db) {
     db.exec(ACCEPTED_ADVISORY_DDL);
   },
-};
+});

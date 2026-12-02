@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
-import { isGameBuildCommand, remoteBuildsEnabled, runBuildCommand } from "@server/core/validation/build/execution.js";
+import { isGameBuildCommand, remoteBuildsEnabledEffect, runBuildCommandEffect } from "@server/core/validation/build/execution.js";
 import { Data, Effect, Schema } from "effect";
-import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { fromPromise, runPromise } from "@server/core/shared/run";
 
 export const CliResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -59,9 +59,9 @@ const spawnCli = (command: string[], cwd: string) =>
 
 export function createUiCommandRunner(deps: UiCommandRunnerDeps): UiCommandRunner {
   const runCliEffect = Effect.fn("runCli")(function* (command: string[], cwd: string = deps.packageRoot) {
-    // core/validation (a later slice) owns the remote game build.
-    if (yield* fromSync(() => remoteBuildsEnabled() && isGameBuildCommand(command))) {
-      const result: CliResult = yield* fromPromise(() => runBuildCommand(cwd, command));
+    // core/validation owns the remote game build.
+    if ((yield* remoteBuildsEnabledEffect) && isGameBuildCommand(command)) {
+      const result: CliResult = yield* runBuildCommandEffect(cwd, command);
       if (result.stdout) uiLog("stdout", result.stdout);
       if (result.stderr) uiLog("stderr", result.stderr);
       return result;

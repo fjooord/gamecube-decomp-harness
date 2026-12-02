@@ -1,37 +1,43 @@
 import { randomUUID } from "node:crypto";
-import { immediateTransaction, now, type StateStore } from "./storage/store.js";
+import { immediateTransactionEffect, type StateStore } from "./storage/store.js";
+import { Effect, Schema } from "effect"
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
-export interface DashboardArtifactRecord {
-  id: string;
-  runId: string | null;
-  gameId: string | null;
-  artifactType: string;
-  artifactKey: string;
-  sourcePath: string | null;
-  sourceLabel: string | null;
-  payload: JsonObject;
-  createdAt: string;
-}
+export const DashboardArtifactRecord = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  gameId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  artifactType: Schema.mutableKey(Schema.String),
+  artifactKey: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  sourceLabel: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  payload: Schema.mutableKey(JsonObject),
+  createdAt: Schema.mutableKey(Schema.String)
+})
+export type DashboardArtifactRecord = typeof DashboardArtifactRecord.Type
 
-export interface DashboardArtifactInput {
-  runId?: string | null;
-  gameId?: string | null;
-  artifactType: string;
-  artifactKey: string;
-  sourcePath?: string | null;
-  sourceLabel?: string | null;
-  payload: JsonObject;
-  createdAt?: string;
-}
+export const DashboardArtifactInput = Schema.Struct({
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  artifactType: Schema.mutableKey(Schema.String),
+  artifactKey: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  sourceLabel: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  payload: Schema.mutableKey(JsonObject),
+  createdAt: Schema.mutableKey(Schema.optional(Schema.String))
+})
+export type DashboardArtifactInput = typeof DashboardArtifactInput.Type
 
-export interface DashboardArtifactSelector {
-  runId?: string | null;
-  gameId?: string | null;
-  artifactType: string;
-  artifactKey?: string | null;
-}
+export const DashboardArtifactSelector = Schema.Struct({
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  artifactType: Schema.mutableKey(Schema.String),
+  artifactKey: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
+})
+export type DashboardArtifactSelector = typeof DashboardArtifactSelector.Type
 
 function asObject(value: unknown): JsonObject {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as JsonObject) : {};
@@ -79,42 +85,47 @@ function selectorWhere(selector: DashboardArtifactSelector): { clauses: string[]
   return { clauses, values };
 }
 
-export function recordDashboardArtifact(store: StateStore, input: DashboardArtifactInput): DashboardArtifactRecord {
-  const record: DashboardArtifactRecord = {
-    id: randomUUID(),
-    runId: input.runId ?? null,
-    gameId: input.gameId ?? null,
-    artifactType: input.artifactType,
-    artifactKey: input.artifactKey,
-    sourcePath: input.sourcePath ?? null,
-    sourceLabel: input.sourceLabel ?? null,
-    payload: input.payload,
-    createdAt: input.createdAt ?? now(),
-  };
-  immediateTransaction(store.db, () => {
-    store.db
-      .query(
-        `
-          INSERT INTO dashboard_artifacts (
-            id, run_id, game_id, artifact_type, artifact_key,
-            source_path, source_label, payload_json, created_at
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `,
-      )
-      .run(
-        record.id,
-        record.runId,
-        record.gameId,
-        record.artifactType,
-        record.artifactKey,
-        record.sourcePath,
-        record.sourceLabel,
-        JSON.stringify(record.payload),
-        record.createdAt,
-      );
+export const recordDashboardArtifactEffect = (store: StateStore, input: DashboardArtifactInput): Effect.Effect<DashboardArtifactRecord, Rejected> =>
+  Effect.gen(function* () {
+    const record: DashboardArtifactRecord = {
+      id: randomUUID(),
+      runId: input.runId ?? null,
+      gameId: input.gameId ?? null,
+      artifactType: input.artifactType,
+      artifactKey: input.artifactKey,
+      sourcePath: input.sourcePath ?? null,
+      sourceLabel: input.sourceLabel ?? null,
+      payload: input.payload,
+      createdAt: input.createdAt ?? new Date().toISOString(),
+    };
+    yield* immediateTransactionEffect(store.db, fromSync(() => {
+      store.db
+        .query(
+          `
+            INSERT INTO dashboard_artifacts (
+              id, run_id, game_id, artifact_type, artifact_key,
+              source_path, source_label, payload_json, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `,
+        )
+        .run(
+          record.id,
+          record.runId,
+          record.gameId,
+          record.artifactType,
+          record.artifactKey,
+          record.sourcePath,
+          record.sourceLabel,
+          JSON.stringify(record.payload),
+          record.createdAt,
+        );
+    }));
+    return record;
   });
-  return record;
+
+export function recordDashboardArtifact(store: StateStore, input: DashboardArtifactInput): DashboardArtifactRecord {
+  return runSync(recordDashboardArtifactEffect(store, input));
 }
 
 export function latestDashboardArtifact(store: StateStore, selector: DashboardArtifactSelector): DashboardArtifactRecord | null {

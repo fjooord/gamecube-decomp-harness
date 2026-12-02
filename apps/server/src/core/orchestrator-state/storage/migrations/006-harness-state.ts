@@ -1,6 +1,6 @@
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, syncMigration } from "./types.js";
 
-export const harnessStateMigration: StorageMigration = {
+export const harnessStateMigration: StorageMigration = syncMigration({
   version: 6,
   name: "continuing_harness",
   up(db) {
@@ -44,4 +44,4 @@ export const harnessStateMigration: StorageMigration = {
       );
     `);
   },
-};
+});

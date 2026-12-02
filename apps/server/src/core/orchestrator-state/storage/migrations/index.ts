@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { immediateTransaction } from "../transaction.js";
+import { immediateTransactionEffect } from "../transaction.js";
 import { baselineMigration } from "./001-baseline.js";
 import { dropLegacyEpochColumnsMigration } from "./002-drop-legacy-epoch-columns.js";
 import { addEpochBoundaryRetryMigration } from "./003-add-epoch-boundary-retry.js";
@@ -19,9 +19,11 @@ import { certificationMigration } from "./016-certification.js";
 import { evidenceReviewMigration } from "./017-evidence-review.js";
 import { compilerDeltaMigration } from "./018-compiler-delta.js";
 import { SCHEMA_MIGRATIONS_DDL } from "./ddl.js";
-import type { StorageMigration } from "./types.js";
+import { type StorageMigration, StorageMigrationError } from "./types.js";
+import { Console, Effect, Schema } from "effect"
+import { fromSync, type Rejected, runSync } from "@server/core/shared/run";
 
-export type { StorageMigration } from "./types.js";
+export { StorageMigrationError, type StorageMigration } from "./types.js";
 
 export const storageMigrations: readonly StorageMigration[] = Object.freeze([
   baselineMigration,
@@ -44,12 +46,14 @@ export const storageMigrations: readonly StorageMigration[] = Object.freeze([
   compilerDeltaMigration,
 ]);
 
-interface AppliedMigrationRow {
-  version: number;
-  name: string;
-}
+const AppliedMigrationRow = Schema.Struct({
+  version: Schema.mutableKey(Schema.Number),
+  name: Schema.mutableKey(Schema.String)
+})
+type AppliedMigrationRow = typeof AppliedMigrationRow.Type
 
-export type MigrationBookkeepingStatus = "behind" | "exact" | "ahead" | "divergent";
+export const MigrationBookkeepingStatus = Schema.Literals(["behind", "exact", "ahead", "divergent"])
+export type MigrationBookkeepingStatus = typeof MigrationBookkeepingStatus.Type
 
 export function classifyMigrationBookkeeping(
   applied: readonly AppliedMigrationRow[],
@@ -69,12 +73,13 @@ export function classifyMigrationBookkeeping(
   return "exact";
 }
 
-interface SchemaObjectRow {
-  type: string;
-  name: string;
-  tbl_name: string;
-  sql: string;
-}
+const SchemaObjectRow = Schema.Struct({
+  type: Schema.mutableKey(Schema.String),
+  name: Schema.mutableKey(Schema.String),
+  tbl_name: Schema.mutableKey(Schema.String),
+  sql: Schema.mutableKey(Schema.String)
+})
+type SchemaObjectRow = typeof SchemaObjectRow.Type
 
 function tableExists(db: Database, table: string): boolean {
   return Boolean(db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(table));
@@ -149,31 +154,36 @@ function aheadWarning(applied: AppliedMigrationRow[]): string {
   return `schema is ahead of this process: applied through v${applied.at(-1)?.version}, this build knows v${storageMigrations.at(-1)?.version}`;
 }
 
+const fail = (message: string) => new StorageMigrationError({ message });
+
+export const verifyStorageSchemaEffect = (db: Database): Effect.Effect<void, StorageMigrationError | Rejected> =>
+  Effect.gen(function* () {
+    const knownVersion = storageMigrations.at(-1)?.version ?? 0;
+    if (!(yield* fromSync(() => tableExists(db, "schema_migrations")))) {
+      return yield* fail(
+        `schema is behind this process: no migration bookkeeping exists, this build requires v${knownVersion}`,
+      );
+    }
+
+    const applied = yield* fromSync(() => readAppliedMigrations(db));
+    const status = classifyMigrationBookkeeping(applied, storageMigrations);
+    if (status === "behind") {
+      return yield* fail(
+        `schema is behind this process: applied through v${applied.at(-1)?.version ?? 0}, this build requires v${knownVersion}`,
+      );
+    }
+
+    if (status === "divergent") {
+      return yield* fail(`Storage migration bookkeeping diverges from this build: ${JSON.stringify(applied)}.`);
+    }
+    if (!(yield* fromSync(() => hasBaselineSentinels(db)))) {
+      return yield* fail("Storage schema is missing required baseline sentinels.");
+    }
+    if (status === "ahead") yield* Console.warn(aheadWarning(applied));
+  });
+
 export function verifyStorageSchema(db: Database): void {
-  const knownVersion = storageMigrations.at(-1)?.version ?? 0;
-  if (!tableExists(db, "schema_migrations")) {
-    throw new Error(
-      `schema is behind this process: no migration bookkeeping exists, this build requires v${knownVersion}`,
-    );
-  }
-
-  const applied = readAppliedMigrations(db);
-  const status = classifyMigrationBookkeeping(applied, storageMigrations);
-  if (status === "behind") {
-    throw new Error(
-      `schema is behind this process: applied through v${applied.at(-1)?.version ?? 0}, this build requires v${knownVersion}`,
-    );
-  }
-
-  if (status === "divergent") {
-    throw new Error(
-      `Storage migration bookkeeping diverges from this build: ${JSON.stringify(applied)}.`,
-    );
-  }
-  if (!hasBaselineSentinels(db)) {
-    throw new Error("Storage schema is missing required baseline sentinels.");
-  }
-  if (status === "ahead") console.warn(aheadWarning(applied));
+  runSync(verifyStorageSchemaEffect(db));
 }
 
 function resetBaselineBookkeeping(db: Database): void {
@@ -185,61 +195,60 @@ function resetBaselineBookkeeping(db: Database): void {
   );
 }
 
-function applyPendingMigrations(db: Database): void {
-  const appliedVersions = new Set(
-    (db.query("SELECT version FROM schema_migrations").all() as Array<{ version: number }>).map(
-      ({ version }) => version,
-    ),
-  );
-  for (const migration of storageMigrations) {
-    if (appliedVersions.has(migration.version)) continue;
-    migration.up(db);
-    db.query("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
-      migration.version,
-      migration.name,
-      new Date().toISOString(),
-    );
-  }
-}
+const applyPendingMigrations = (db: Database): Effect.Effect<void, StorageMigrationError | Rejected> =>
+  Effect.gen(function* () {
+    const appliedVersions = yield* fromSync(() => new Set(
+      (db.query("SELECT version FROM schema_migrations").all() as Array<{ version: number }>).map(
+        ({ version }) => version,
+      ),
+    ));
+    for (const migration of storageMigrations) {
+      if (appliedVersions.has(migration.version)) continue;
+      yield* migration.upEffect(db);
+      yield* fromSync(() => db.query("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
+        migration.version,
+        migration.name,
+        new Date().toISOString(),
+      ));
+    }
+  });
 
-export function runStorageMigrations(db: Database): void {
-  immediateTransaction(db, () => {
-    ensureBookkeepingTable(db);
+const migrateInTransaction = (db: Database): Effect.Effect<void, StorageMigrationError | Rejected> =>
+  Effect.gen(function* () {
+    yield* fromSync(() => ensureBookkeepingTable(db));
 
-    const applied = readAppliedMigrations(db);
+    const applied = yield* fromSync(() => readAppliedMigrations(db));
     if (applied.length > 0) {
       const bookkeepingStatus = classifyMigrationBookkeeping(applied, storageMigrations);
-      const hasSentinels = hasBaselineSentinels(db);
+      const hasSentinels = yield* fromSync(() => hasBaselineSentinels(db));
       if (bookkeepingStatus === "ahead") {
         if (!hasSentinels) {
-          throw new Error(
+          return yield* fail(
             `Storage schema is not the squashed baseline (bookkeeping: ${JSON.stringify(applied)}). Missing baseline sentinels.`,
           );
         }
-        console.warn(aheadWarning(applied));
+        yield* Console.warn(aheadWarning(applied));
         return;
       }
       if ((bookkeepingStatus === "behind" || bookkeepingStatus === "exact") && hasSentinels) {
-        applyPendingMigrations(db);
-        return;
+        return yield* applyPendingMigrations(db);
       }
       if (bookkeepingStatus === "divergent" || !hasSentinels) {
-        throw new Error(
+        return yield* fail(
           `Storage schema is not the squashed baseline (bookkeeping: ${JSON.stringify(applied)}). ` +
             "Migration bookkeeping diverges from this build or baseline sentinels are missing.",
         );
       }
     }
 
-    if (applicationObjectCount(db) === 0) {
-      baselineMigration.up(db);
-      resetBaselineBookkeeping(db);
-      applyPendingMigrations(db);
-      return;
+    if ((yield* fromSync(() => applicationObjectCount(db))) === 0) {
+      yield* baselineMigration.upEffect(db);
+      yield* fromSync(() => resetBaselineBookkeeping(db));
+      return yield* applyPendingMigrations(db);
     }
 
-    if (!schemaMatchesBaseline(db)) {
-      throw new Error(
+    if (!(yield* fromSync(() => schemaMatchesBaseline(db)))) {
+      return yield* fail(
         `Storage schema is not the squashed baseline (bookkeeping: ${JSON.stringify(applied)}). ` +
           "No compat migration path exists: recreate the state directory, or align the schema with the squashed baseline manually. Live orchestrator databases are product state - recreating one is an operator decision.",
       );
@@ -250,8 +259,14 @@ export function runStorageMigrations(db: Database): void {
       applied[0]?.version !== baselineMigration.version ||
       applied[0]?.name !== baselineMigration.name
     ) {
-      resetBaselineBookkeeping(db);
+      yield* fromSync(() => resetBaselineBookkeeping(db));
     }
-    applyPendingMigrations(db);
+    yield* applyPendingMigrations(db);
   });
+
+export const runStorageMigrationsEffect = (db: Database): Effect.Effect<void, StorageMigrationError | Rejected> =>
+  immediateTransactionEffect(db, migrateInTransaction(db));
+
+export function runStorageMigrations(db: Database): void {
+  runSync(runStorageMigrationsEffect(db));
 }

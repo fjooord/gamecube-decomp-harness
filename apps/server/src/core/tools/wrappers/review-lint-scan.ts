@@ -6,7 +6,7 @@ import { sandboxQaScanPlan } from "@server/core/validation/qa/sandbox-scan.js";
 import type { ResolvedRegisteredTool } from "../resolver.js";
 import { runWorkspaceToolApiEffect, sandboxPrerequisiteMissing, sandboxProbe, sandboxToolCacheRoot } from "./workspace-tool-exec.js";
 import { Effect } from "effect";
-import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/shared/run";
+import { fromPromise, type Rejected, runPromise } from "@server/core/shared/run";
 
 /** A `--text` snippet larger than this travels as a sandbox file (Linux caps one argv string at 128 KiB). */
 export const REVIEW_LINT_TEXT_ARG_MAX_BYTES = 96 * 1024;
@@ -42,13 +42,12 @@ export const runSandboxReviewLintScanEffect = (params: SandboxReviewLintScanPara
     yield* fromPromise(() => sandboxHandle.writeFile(path, text));
     args.splice(textIndex, 2, "--file", path);
   }
-  // sandboxQaScanPlan (core/validation) is not ported yet.
-  const { env } = yield* fromSync(() => sandboxQaScanPlan({
+  const { env } = sandboxQaScanPlan({
     resolved,
     orchestratorRoot: packageRoot(),
     repoRoot: resolved.gameRepoRoot,
     hostRepoRoot: resolved.gameHostRepoRoot,
-  }));
+  });
   return yield* runWorkspaceToolApiEffect({
     sandboxHandle,
     resolved,

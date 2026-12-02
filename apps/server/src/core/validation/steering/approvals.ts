@@ -1,6 +1,11 @@
 import { existsSync } from "node:fs";
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { Data, Effect } from "effect";
+import { fromPromise, Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+
+/** A publication was refused, or the approvals file stayed locked. */
+export class SiteBoundApprovalError extends Data.TaggedError("SiteBoundApprovalError")<{ readonly message: string }> {}
 
 /**
  * Site-bound evidence-review approvals: the rows of the game's
@@ -71,20 +76,33 @@ export function parseSiteBoundApproval(row: unknown): SiteBoundApproval | null {
 }
 
 /** The approvals file: site-bound rows, plus the count of legacy/malformed rows the gate ignores. */
-export async function readSiteBoundApprovals(path: string | null | undefined): Promise<{ approvals: SiteBoundApproval[]; legacy: number }> {
+export const readSiteBoundApprovalsEffect = Effect.fn("readSiteBoundApprovals")(function* (
+  path: string | null | undefined,
+): Effect.fn.Return<{ approvals: SiteBoundApproval[]; legacy: number }, Rejected> {
   if (!path || !existsSync(path)) return { approvals: [], legacy: 0 };
+  const text = yield* fromPromise(() => readFile(path, "utf8"));
+  return parseApprovalsText(text);
+});
+
+export function readSiteBoundApprovals(path: string | null | undefined): Promise<{ approvals: SiteBoundApproval[]; legacy: number }> {
+  return runPromise(readSiteBoundApprovalsEffect(path));
+}
+
+function parseJsonLine(line: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(line) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseApprovalsText(text: string): { approvals: SiteBoundApproval[]; legacy: number } {
   const approvals: SiteBoundApproval[] = [];
   let legacy = 0;
-  for (const line of (await readFile(path, "utf8")).split("\n")) {
+  for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      legacy += 1;
-      continue;
-    }
-    const approval = parseSiteBoundApproval(parsed);
+    const parsed = parseJsonLine(line);
+    const approval = parsed.ok ? parseSiteBoundApproval(parsed.value) : null;
     if (approval) approvals.push(approval);
     else legacy += 1;
   }
@@ -101,38 +119,48 @@ function sameRow(a: SiteBoundApproval, b: SiteBoundApproval): boolean {
 const LOCK_WAIT_MS = 10_000;
 const LOCK_STALE_MS = 60_000;
 
-/**
- * Runs `work` holding `<path>.lock` (an exclusive create), so every writer of
- * the approvals file, in this process or another, is serialized. A lock older
- * than LOCK_STALE_MS is a crashed writer's and is taken over.
- */
-async function withFileLock<T>(path: string, work: () => Promise<T>): Promise<T> {
+async function createLockFile(lock: string): Promise<void> {
+  const handle = await open(lock, "wx");
+  await handle.writeFile(`${process.pid} ${new Date().toISOString()}\n`);
+  await handle.close();
+}
+
+function errnoCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
+/** Takes `<path>.lock` (an exclusive create), waiting up to LOCK_WAIT_MS; a lock older than LOCK_STALE_MS is taken over. */
+const acquireFileLock = Effect.fn("acquireFileLock")(function* (path: string): Effect.fn.Return<string, SiteBoundApprovalError | Rejected> {
   const lock = `${path}.lock`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
-    try {
-      const handle = await open(lock, "wx");
-      await handle.writeFile(`${process.pid} ${new Date().toISOString()}\n`);
-      await handle.close();
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const age = await stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
-      if (age > LOCK_STALE_MS) {
-        await rm(lock, { force: true });
-        continue;
-      }
-      if (Date.now() > deadline) throw new Error(`approvals file ${path} is locked by another writer`);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+    const created = yield* tryCatch(
+      fromPromise(() => createLockFile(lock)).pipe(Effect.as(true)),
+      (error) => (errnoCode(error) === "EEXIST" ? Effect.succeed(false) : Effect.fail(new Rejected({ cause: error }))),
+    );
+    if (created) return lock;
+    const age = yield* fromPromise(() => stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0));
+    if (age > LOCK_STALE_MS) {
+      yield* fromPromise(() => rm(lock, { force: true }));
+      continue;
     }
+    if (Date.now() > deadline) return yield* new SiteBoundApprovalError({ message: `approvals file ${path} is locked by another writer` });
+    yield* Effect.sleep(20);
   }
-  try {
-    return await work();
-  } finally {
+});
+
+/**
+ * Runs `work` holding `<path>.lock`, so every writer of the approvals file, in
+ * this process or another, is serialized.
+ */
+const withFileLock = <A, E>(path: string, work: Effect.Effect<A, E>): Effect.Effect<A, E | SiteBoundApprovalError | Rejected> =>
+  Effect.acquireUseRelease(
+    acquireFileLock(path),
+    () => work,
     // Releasing the lock never fails the work: a published file must not be reported as unpublished.
-    await rm(lock, { force: true }).catch(() => undefined);
-  }
-}
+    (lock) => Effect.promise(() => rm(lock, { force: true }).catch(() => undefined)),
+  );
 
 /**
  * Publishes approval rows: all or none. Under the file lock, rows already
@@ -140,22 +168,34 @@ async function withFileLock<T>(path: string, work: () => Promise<T>): Promise<T>
  * written with the existing text to a temporary file that replaces the
  * approvals file by rename, so the gate never reads a partial file.
  */
-export async function publishSiteBoundApprovals(path: string, rows: SiteBoundApproval[]): Promise<void> {
-  for (const row of rows) if (!parseSiteBoundApproval(row)) throw new Error("refusing to write an incomplete site-bound approval");
-  await mkdir(dirname(path), { recursive: true });
-  await withFileLock(path, async () => {
-    const text = existsSync(path) ? await readFile(path, "utf8") : "";
-    const { approvals: present } = await readSiteBoundApprovals(path);
+export const publishSiteBoundApprovalsEffect = Effect.fn("publishSiteBoundApprovals")(function* (
+  path: string,
+  rows: SiteBoundApproval[],
+): Effect.fn.Return<void, SiteBoundApprovalError | Rejected> {
+  for (const row of rows) {
+    if (!parseSiteBoundApproval(row)) return yield* new SiteBoundApprovalError({ message: "refusing to write an incomplete site-bound approval" });
+  }
+  yield* fromPromise(() => mkdir(dirname(path), { recursive: true }));
+  yield* withFileLock(path, Effect.gen(function* () {
+    const text = existsSync(path) ? yield* fromPromise(() => readFile(path, "utf8")) : "";
+    const { approvals: present } = yield* readSiteBoundApprovalsEffect(path);
     const fresh = rows.filter((row) => !present.some((have) => sameRow(have, row)));
     if (fresh.length === 0) return;
     const prefix = text.length > 0 && !text.endsWith("\n") ? "\n" : "";
     const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(tmp, `${text}${prefix}${fresh.map((row) => JSON.stringify(row)).join("\n")}\n`);
-    await rename(tmp, path);
-  });
+    yield* fromPromise(() => writeFile(tmp, `${text}${prefix}${fresh.map((row) => JSON.stringify(row)).join("\n")}\n`));
+    yield* fromPromise(() => rename(tmp, path));
+  }));
+});
+
+export function publishSiteBoundApprovals(path: string, rows: SiteBoundApproval[]): Promise<void> {
+  return runPromise(publishSiteBoundApprovalsEffect(path, rows));
 }
 
 /** Appends one approval row (the file is append-only). */
-export async function appendSiteBoundApproval(path: string, approval: SiteBoundApproval): Promise<void> {
-  await publishSiteBoundApprovals(path, [approval]);
+export const appendSiteBoundApprovalEffect = (path: string, approval: SiteBoundApproval): Effect.Effect<void, SiteBoundApprovalError | Rejected> =>
+  publishSiteBoundApprovalsEffect(path, [approval]);
+
+export function appendSiteBoundApproval(path: string, approval: SiteBoundApproval): Promise<void> {
+  return runPromise(appendSiteBoundApprovalEffect(path, approval));
 }

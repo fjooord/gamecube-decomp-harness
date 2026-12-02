@@ -1,19 +1,22 @@
 import { readFileSync } from "node:fs";
 import { EXACT_SCORE } from "./constants.js";
+import { Schema } from "effect"
 
-export interface SectionMeasure {
-  sizeBytes: number;
-  fuzzyMatchPercent: number;
-  exactRows: number;
-  totalRows: number;
-}
+export const SectionMeasure = Schema.Struct({
+  sizeBytes: Schema.mutableKey(Schema.Number),
+  fuzzyMatchPercent: Schema.mutableKey(Schema.Number),
+  exactRows: Schema.mutableKey(Schema.Number),
+  totalRows: Schema.mutableKey(Schema.Number)
+})
+export type SectionMeasure = typeof SectionMeasure.Type
 
-interface SectionAccumulator {
-  sizeBytes: number;
-  weightedPercent: number;
-  exactRows: number;
-  totalRows: number;
-}
+const SectionAccumulator = Schema.Struct({
+  sizeBytes: Schema.mutableKey(Schema.Number),
+  weightedPercent: Schema.mutableKey(Schema.Number),
+  exactRows: Schema.mutableKey(Schema.Number),
+  totalRows: Schema.mutableKey(Schema.Number)
+})
+type SectionAccumulator = typeof SectionAccumulator.Type
 
 function objectValue(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)

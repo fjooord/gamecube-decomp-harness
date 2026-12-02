@@ -1,4 +1,5 @@
 import type { CommandResult } from "@server/infrastructure/shell/run-command.js";
+import { Schema } from "effect"
 
 // The IR-oracle clang check the steering gate runs before `reduce` may run
 // anywhere (worker sandbox, build sandbox, host opt-in). Dependency-free so
@@ -15,15 +16,16 @@ export const STEERING_SANDBOX_CLANG_MAJOR = 21;
 export const STEERING_NO_CLANG_REASON = `snapshot lacks clang-${STEERING_SANDBOX_CLANG_MAJOR}; rebuild the image`;
 
 /** What the probe found: the IR-oracle clang `ir_oracle.find_clang()` would use there. */
-export interface SteeringSandboxProbe {
-  ok: boolean;
-  clang: string | null;
-  clangVersion: string | null;
+export const SteeringSandboxProbe = Schema.Struct({
+  ok: Schema.mutableKey(Schema.Boolean),
+  clang: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  clangVersion: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** The clang's LLVM major (`__clang_major__` of a non-Apple build), when known. */
-  llvmMajor?: number | null;
-  demangler?: string | null;
-  reason: string;
-}
+  llvmMajor: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number))),
+  demangler: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  reason: Schema.mutableKey(Schema.String)
+})
+export type SteeringSandboxProbe = typeof SteeringSandboxProbe.Type
 
 /**
  * Prints `ORCH_IR_ORACLE_CLANG`, whether it is an executable file, its
