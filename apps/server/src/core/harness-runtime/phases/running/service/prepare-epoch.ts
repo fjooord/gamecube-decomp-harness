@@ -8,10 +8,10 @@ import { Console, Data, Effect } from "effect";
 import { ensureSchedulerEpochFromBoardEffect, readinessForAdmissionEffect, schedulerEpochConfigFromArgs } from "../scheduler/tick.js";
 
 /** Epoch preparation was refused: no game, no initialized Run record, or a checkout that is not accepted and idle. */
-export class PrepareEpochError extends Data.TaggedError("PrepareEpochError")<{ readonly message: string }> {}
+class PrepareEpochError extends Data.TaggedError("PrepareEpochError")<{ readonly message: string }> {}
 
 /** Seed the accepted report's queue while leaving execution paused. Never dispatch workers. */
-export async function prepareEpoch(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+async function prepareEpoch(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(prepareEpochEffect(globals, args));
 }
 

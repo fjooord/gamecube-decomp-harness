@@ -219,7 +219,7 @@ function isHistoryLocatorPayload(payload: object): boolean {
 }
 
 /** Search archived Discord messages in the knowledge-v2 indexes. */
-export const kv2DiscordSearchToolRegistration: AgentToolRegistration = {
+const kv2DiscordSearchToolRegistration: AgentToolRegistration = {
   id: "discord_search",
   purpose: "Search archived Discord messages and return citeable message locators with compact context.",
   allowedRoles: ["librarian", "worker"],
@@ -247,7 +247,7 @@ export const kv2DiscordSearchToolRegistration: AgentToolRegistration = {
 };
 
 /** Search the latest mirrored wiki revision in the knowledge-v2 indexes. */
-export const kv2WikiSearchToolRegistration: AgentToolRegistration = {
+const kv2WikiSearchToolRegistration: AgentToolRegistration = {
   id: "wiki_search",
   purpose: "Search the latest mirrored wiki revision and return citeable section locators.",
   allowedRoles: ["librarian", "worker"],
@@ -321,7 +321,7 @@ export const kv2AttemptSearchToolRegistration: AgentToolRegistration = {
 };
 
 /** Read the assembled record for one target or entity. */
-export const kv2SubjectRecordToolRegistration: AgentToolRegistration = {
+const kv2SubjectRecordToolRegistration: AgentToolRegistration = {
   id: "knowledge_record",
   purpose: "Read an assembled target or entity knowledge record, including capped target history when applicable.",
   allowedRoles: ["librarian", "worker"],
@@ -344,7 +344,7 @@ export const kv2SubjectRecordToolRegistration: AgentToolRegistration = {
 };
 
 /** Find existing knowledge-v2 entities without exposing internal ids. */
-export const kv2EntityLookupToolRegistration: AgentToolRegistration = {
+const kv2EntityLookupToolRegistration: AgentToolRegistration = {
   id: "entity_lookup",
   purpose: "Find existing knowledge-v2 entities by kind or locator prefix before admitting duplicates.",
   allowedRoles: ["librarian"],
@@ -368,7 +368,7 @@ export const kv2EntityLookupToolRegistration: AgentToolRegistration = {
 };
 
 /** Resolve a knowledge-v2 evidence locator to its source material. */
-export const kv2ResolveLocatorToolRegistration: AgentToolRegistration = {
+const kv2ResolveLocatorToolRegistration: AgentToolRegistration = {
   id: "resolve_locator",
   purpose: "Read the source material addressed by a Discord, wiki, PR, attempt, or code locator.",
   allowedRoles: ["librarian", "worker"],
@@ -393,7 +393,7 @@ export const kv2ResolveLocatorToolRegistration: AgentToolRegistration = {
 };
 
 /** Read capped translation-unit context for a unit or one of its targets. */
-export const kv2UnitContextToolRegistration: AgentToolRegistration = {
+const kv2UnitContextToolRegistration: AgentToolRegistration = {
   id: "unit_context",
   purpose: "Read a translation unit's aggregate match state, member targets, and recent pull requests.",
   allowedRoles: ["librarian"],

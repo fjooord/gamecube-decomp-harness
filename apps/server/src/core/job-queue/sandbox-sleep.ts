@@ -38,7 +38,7 @@ const TRANSITIONAL_SANDBOX_STATE = /state change in progress|not in a (?:stoppab
 const SANDBOX_NOT_RUNNING = /failed to resolve container IP|Is the Sandbox started\?/i;
 
 /** The handle is closed, a transition was asked for from a state it cannot start from, or the options are invalid. */
-export class SandboxSleepError extends Data.TaggedError("SandboxSleepError")<{ readonly message: string }> {}
+class SandboxSleepError extends Data.TaggedError("SandboxSleepError")<{ readonly message: string }> {}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

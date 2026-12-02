@@ -8,7 +8,7 @@ import { runPromise } from "@server/core/shared/run";
 import { Console, Data, Effect } from "effect";
 
 /** The set-desired-workers command line is invalid or names no run. */
-export class SetDesiredWorkersError extends Data.TaggedError("SetDesiredWorkersError")<{ readonly message: string }> {}
+class SetDesiredWorkersError extends Data.TaggedError("SetDesiredWorkersError")<{ readonly message: string }> {}
 
 /**
  * `set-desired-workers --game <id> [--run <id>] --workers <n>`: the live worker-count

@@ -33,8 +33,8 @@ import { unitView } from "./views/unit-view.js";
 import { fromSync, type Rejected, runPromise } from "@server/core/shared/run";
 import { type Config, Effect, Schema } from "effect"
 
-export const KnowledgeV2SearchMode = Schema.Literals(["keyword", "vector", "hybrid"])
-export type KnowledgeV2SearchMode = typeof KnowledgeV2SearchMode.Type
+const KnowledgeV2SearchMode = Schema.Literals(["keyword", "vector", "hybrid"])
+type KnowledgeV2SearchMode = typeof KnowledgeV2SearchMode.Type
 
 // KnowledgeV2ToolHandles stays a TypeScript type: it uses the imported type KnowledgeStore.
 export interface KnowledgeV2ToolHandles {
@@ -89,15 +89,15 @@ export const Kv2DiscordSearchParams = Schema.Struct({
 })
 export type Kv2DiscordSearchParams = typeof Kv2DiscordSearchParams.Type
 
-export const Kv2DiscordThreadContext = Schema.Struct({
+const Kv2DiscordThreadContext = Schema.Struct({
   locator: Schema.mutableKey(Schema.String),
   author: Schema.mutableKey(Schema.String),
   posted_at: Schema.mutableKey(Schema.String),
   snippet: Schema.mutableKey(Schema.String)
 })
-export type Kv2DiscordThreadContext = typeof Kv2DiscordThreadContext.Type
+type Kv2DiscordThreadContext = typeof Kv2DiscordThreadContext.Type
 
-export const Kv2DiscordSearchHit = Schema.Struct({
+const Kv2DiscordSearchHit = Schema.Struct({
   ...SearchRanking.fields,
   locator: Schema.mutableKey(Schema.String),
   author: Schema.mutableKey(Schema.String),
@@ -105,7 +105,7 @@ export const Kv2DiscordSearchHit = Schema.Struct({
   snippet: Schema.mutableKey(Schema.String),
   thread_context: Schema.mutableKey(Schema.mutable(Schema.Array(Kv2DiscordThreadContext)))
 })
-export type Kv2DiscordSearchHit = typeof Kv2DiscordSearchHit.Type
+type Kv2DiscordSearchHit = typeof Kv2DiscordSearchHit.Type
 
 export const Kv2DiscordSearchResult = Schema.Struct({
   ...SearchCoverage.fields,
@@ -121,14 +121,14 @@ export const Kv2WikiSearchParams = Schema.Struct({
 })
 export type Kv2WikiSearchParams = typeof Kv2WikiSearchParams.Type
 
-export const Kv2WikiSearchHit = Schema.Struct({
+const Kv2WikiSearchHit = Schema.Struct({
   ...SearchRanking.fields,
   locator: Schema.mutableKey(Schema.String),
   page: Schema.mutableKey(Schema.String),
   section: Schema.mutableKey(Schema.String),
   snippet: Schema.mutableKey(Schema.String)
 })
-export type Kv2WikiSearchHit = typeof Kv2WikiSearchHit.Type
+type Kv2WikiSearchHit = typeof Kv2WikiSearchHit.Type
 
 export const Kv2WikiSearchResult = Schema.Struct({
   ...SearchCoverage.fields,
@@ -143,7 +143,7 @@ export const Kv2PrSearchParams = Schema.Struct({
 })
 export type Kv2PrSearchParams = typeof Kv2PrSearchParams.Type
 
-export const Kv2PrSearchHit = Schema.Struct({
+const Kv2PrSearchHit = Schema.Struct({
   ...SearchRanking.fields,
   locator: Schema.mutableKey(Schema.String),
   pr_ref: Schema.mutableKey(Schema.String),
@@ -151,7 +151,7 @@ export const Kv2PrSearchHit = Schema.Struct({
   summary_snippet: Schema.mutableKey(Schema.String),
   discussion_snippet: Schema.mutableKey(Schema.String)
 })
-export type Kv2PrSearchHit = typeof Kv2PrSearchHit.Type
+type Kv2PrSearchHit = typeof Kv2PrSearchHit.Type
 
 export const Kv2PrSearchResult = Schema.Struct({
   ...SearchCoverage.fields,
@@ -167,26 +167,26 @@ export interface Kv2AttemptSearchParams {
   limit?: number;
 }
 
-export const Kv2AttemptScores = Schema.Struct({
+const Kv2AttemptScores = Schema.Struct({
   baseline: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
   submission: Schema.mutableKey(Schema.NullOr(Schema.Number))
 })
-export type Kv2AttemptScores = typeof Kv2AttemptScores.Type
+type Kv2AttemptScores = typeof Kv2AttemptScores.Type
 
-export const Kv2NarrativeObservation = Schema.Struct({
+const Kv2NarrativeObservation = Schema.Struct({
   observation: Schema.mutableKey(Schema.String),
   reusable_when: Schema.mutableKey(Schema.String)
 })
-export type Kv2NarrativeObservation = typeof Kv2NarrativeObservation.Type
+type Kv2NarrativeObservation = typeof Kv2NarrativeObservation.Type
 
-export const Kv2AttemptNarrative = Schema.Struct({
+const Kv2AttemptNarrative = Schema.Struct({
   summary: Schema.mutableKey(Schema.String),
   observations: Schema.mutableKey(Schema.mutable(Schema.Array(Kv2NarrativeObservation)))
 })
-export type Kv2AttemptNarrative = typeof Kv2AttemptNarrative.Type
+type Kv2AttemptNarrative = typeof Kv2AttemptNarrative.Type
 
 // Kv2AttemptSearchHit stays a TypeScript type: it uses the imported type Outcome.
-export interface Kv2AttemptSearchHit {
+interface Kv2AttemptSearchHit {
   locator: string;
   stable_key: string;
   final_outcome: Outcome;
@@ -208,7 +208,7 @@ export const Kv2SubjectRecordParams = Schema.Struct({
 })
 export type Kv2SubjectRecordParams = typeof Kv2SubjectRecordParams.Type
 
-export const Kv2TargetStatus = Schema.Struct({
+const Kv2TargetStatus = Schema.Struct({
   target_id: Schema.mutableKey(Schema.String),
   match_pct: Schema.mutableKey(Schema.Number),
   linked: Schema.mutableKey(Schema.Boolean),
@@ -217,10 +217,10 @@ export const Kv2TargetStatus = Schema.Struct({
   report_revision: Schema.mutableKey(Schema.String),
   updated_at: Schema.mutableKey(Schema.String)
 })
-export type Kv2TargetStatus = typeof Kv2TargetStatus.Type
+type Kv2TargetStatus = typeof Kv2TargetStatus.Type
 
 // Kv2SubjectLedger stays a TypeScript type: it uses the imported type TargetLedgerEntry.
-export interface Kv2SubjectLedger {
+interface Kv2SubjectLedger {
   entries: TargetLedgerEntry[];
   total_count: number;
   truncated: boolean;
@@ -235,12 +235,12 @@ export interface Kv2SubjectRecordResult extends ResultCoverage {
   prior_runs: Kv2PriorRunNarrative[];
 }
 
-export const Kv2PriorRunNarrative = Schema.Struct({
+const Kv2PriorRunNarrative = Schema.Struct({
   worker_run_id: Schema.mutableKey(Schema.String),
   summary: Schema.mutableKey(Schema.NullOr(Schema.String)),
   notable_observations: Schema.mutableKey(Schema.mutable(Schema.Array(Kv2NarrativeObservation)))
 })
-export type Kv2PriorRunNarrative = typeof Kv2PriorRunNarrative.Type
+type Kv2PriorRunNarrative = typeof Kv2PriorRunNarrative.Type
 
 // Kv2EntityLookupParams stays a TypeScript type: it uses the imported type EntityKind.
 export interface Kv2EntityLookupParams {
@@ -250,7 +250,7 @@ export interface Kv2EntityLookupParams {
 }
 
 // Kv2EntityLookupHit stays a TypeScript type: it uses the imported type EntityKind.
-export interface Kv2EntityLookupHit {
+interface Kv2EntityLookupHit {
   locator: string;
   kind: EntityKind;
   identity_status: EntityIdentityStatus;
@@ -267,7 +267,7 @@ export const Kv2ResolveLocatorParams = Schema.Struct({
 })
 export type Kv2ResolveLocatorParams = typeof Kv2ResolveLocatorParams.Type
 
-export const Kv2ResolvedDiscordMessage = Schema.Struct({
+const Kv2ResolvedDiscordMessage = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   channel: Schema.mutableKey(Schema.String),
   author: Schema.mutableKey(Schema.String),
@@ -276,17 +276,17 @@ export const Kv2ResolvedDiscordMessage = Schema.Struct({
   thread_id: Schema.mutableKey(Schema.NullOr(Schema.String)),
   ingested_at: Schema.mutableKey(Schema.String)
 })
-export type Kv2ResolvedDiscordMessage = typeof Kv2ResolvedDiscordMessage.Type
+type Kv2ResolvedDiscordMessage = typeof Kv2ResolvedDiscordMessage.Type
 
-export const Kv2ResolvedDiscordContext = Schema.Struct({
+const Kv2ResolvedDiscordContext = Schema.Struct({
   locator: Schema.mutableKey(Schema.String),
   author: Schema.mutableKey(Schema.String),
   posted_at: Schema.mutableKey(Schema.String),
   content: Schema.mutableKey(Schema.String)
 })
-export type Kv2ResolvedDiscordContext = typeof Kv2ResolvedDiscordContext.Type
+type Kv2ResolvedDiscordContext = typeof Kv2ResolvedDiscordContext.Type
 
-export const Kv2ResolvedWikiSection = Schema.Struct({
+const Kv2ResolvedWikiSection = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   page: Schema.mutableKey(Schema.String),
   section: Schema.mutableKey(Schema.String),
@@ -294,10 +294,10 @@ export const Kv2ResolvedWikiSection = Schema.Struct({
   content: Schema.mutableKey(Schema.String),
   ingested_at: Schema.mutableKey(Schema.String)
 })
-export type Kv2ResolvedWikiSection = typeof Kv2ResolvedWikiSection.Type
+type Kv2ResolvedWikiSection = typeof Kv2ResolvedWikiSection.Type
 
 // Kv2ResolvedPullRequest stays a TypeScript type: it uses the imported type Outcome.
-export interface Kv2ResolvedPullRequest {
+interface Kv2ResolvedPullRequest {
   id: string;
   target_id: string | null;
   entity_id: string | null;
@@ -308,7 +308,7 @@ export interface Kv2ResolvedPullRequest {
 }
 
 // Kv2ResolvedWorkerRun stays a TypeScript type: it uses the imported type Outcome.
-export interface Kv2ResolvedWorkerRun {
+interface Kv2ResolvedWorkerRun {
   id: string;
   target_id: string;
   goal: string;
@@ -323,7 +323,7 @@ export interface Kv2ResolvedWorkerRun {
   closed_at: string;
 }
 
-export const Kv2ResolvedSubmission = Schema.Struct({
+const Kv2ResolvedSubmission = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   worker_run_id: Schema.mutableKey(Schema.String),
   seq: Schema.mutableKey(Schema.Number),
@@ -333,7 +333,7 @@ export const Kv2ResolvedSubmission = Schema.Struct({
   submitted_at: Schema.mutableKey(Schema.String),
   runtime_ref: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type Kv2ResolvedSubmission = typeof Kv2ResolvedSubmission.Type
+type Kv2ResolvedSubmission = typeof Kv2ResolvedSubmission.Type
 
 // Kv2ResolveLocatorResult stays a TypeScript type: it uses the imported type LocatorKind.
 export interface Kv2ResolveLocatorResult extends ResultCoverage {
@@ -362,12 +362,12 @@ export interface Kv2ResolveLocatorResult extends ResultCoverage {
   line_count?: number;
 }
 
-export const Kv2ResolvedRunNarrative = Schema.Struct({
+const Kv2ResolvedRunNarrative = Schema.Struct({
   summary: Schema.mutableKey(Schema.String),
   notable_observations: Schema.mutableKey(Schema.Unknown),
   narrative: Schema.mutableKey(Schema.Unknown)
 })
-export type Kv2ResolvedRunNarrative = typeof Kv2ResolvedRunNarrative.Type
+type Kv2ResolvedRunNarrative = typeof Kv2ResolvedRunNarrative.Type
 
 export const Kv2UnitContextParams = Schema.Struct({
   unit_locator: Schema.mutableKey(Schema.optionalKey(Schema.String)),
@@ -534,7 +534,7 @@ const SEARCH_NARRATIVE_OBSERVATION_CHARACTERS = 300;
 const RESOLVED_NARRATIVE_CHARACTERS = 6_000;
 
 /** Truncate a tool-search snippet while making any omitted text explicit. */
-export function truncateKnowledgeSnippet(
+function truncateKnowledgeSnippet(
   value: string,
   maxCharacters = DEFAULT_SNIPPET_CHARACTERS,
 ): string {
@@ -1519,13 +1519,13 @@ function normalizedLimit(value: unknown, fallback: number, maximum = 100): numbe
 }
 
 // Effect forms of the sync tools: each reads the store and index in one sync step.
-export const kv2AttemptSearchEffect = (handles: KnowledgeV2ToolHandles, params: Kv2AttemptSearchParams): Effect.Effect<Kv2AttemptSearchResult, Rejected> =>
+const kv2AttemptSearchEffect = (handles: KnowledgeV2ToolHandles, params: Kv2AttemptSearchParams): Effect.Effect<Kv2AttemptSearchResult, Rejected> =>
   fromSync(() => kv2AttemptSearch(handles, params));
-export const kv2SubjectRecordEffect = (handles: KnowledgeV2ToolHandles, params: Kv2SubjectRecordParams): Effect.Effect<Kv2SubjectRecordResult, Rejected> =>
+const kv2SubjectRecordEffect = (handles: KnowledgeV2ToolHandles, params: Kv2SubjectRecordParams): Effect.Effect<Kv2SubjectRecordResult, Rejected> =>
   fromSync(() => kv2SubjectRecord(handles, params));
-export const kv2EntityLookupEffect = (handles: KnowledgeV2ToolHandles, params: Kv2EntityLookupParams): Effect.Effect<Kv2EntityLookupResult, Rejected> =>
+const kv2EntityLookupEffect = (handles: KnowledgeV2ToolHandles, params: Kv2EntityLookupParams): Effect.Effect<Kv2EntityLookupResult, Rejected> =>
   fromSync(() => kv2EntityLookup(handles, params));
-export const kv2ResolveLocatorEffect = (handles: KnowledgeV2ToolHandles, params: Kv2ResolveLocatorParams): Effect.Effect<Kv2ResolveLocatorResult, Rejected> =>
+const kv2ResolveLocatorEffect = (handles: KnowledgeV2ToolHandles, params: Kv2ResolveLocatorParams): Effect.Effect<Kv2ResolveLocatorResult, Rejected> =>
   fromSync(() => kv2ResolveLocator(handles, params));
-export const kv2UnitContextEffect = (handles: KnowledgeV2ToolHandles, params: Kv2UnitContextParams): Effect.Effect<Kv2UnitContextResult, Rejected> =>
+const kv2UnitContextEffect = (handles: KnowledgeV2ToolHandles, params: Kv2UnitContextParams): Effect.Effect<Kv2UnitContextResult, Rejected> =>
   fromSync(() => kv2UnitContext(handles, params));

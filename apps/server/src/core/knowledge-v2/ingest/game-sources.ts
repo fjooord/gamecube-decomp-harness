@@ -14,7 +14,7 @@ import { fromPromise, fromSync, type Rejected, runPromise } from "@server/core/s
 import { Data, Effect } from "effect";
 
 /** A game source capture, import or index step was refused. */
-export class GameSourceError extends Data.TaggedError("GameSourceError")<{ readonly message: string }> {}
+class GameSourceError extends Data.TaggedError("GameSourceError")<{ readonly message: string }> {}
 
 const gameSourceError = (message: string) => new GameSourceError({ message });
 
@@ -49,7 +49,7 @@ export function runGameSourcePipeline(options: GameSourcePipelineOptions): Promi
 
 type StageResult = Awaited<ReturnType<NonNullable<SourceAdapter["acquisition"]>>>;
 
-export const runGameSourcePipelineEffect = (options: GameSourcePipelineOptions) => Effect.gen(function* () {
+const runGameSourcePipelineEffect = (options: GameSourcePipelineOptions) => Effect.gen(function* () {
   const sources = yield* loadGameSourcesEffect(options.gameRoot, options.gameId);
   yield* sourceConfigPathEffect(options.gameRoot, relative(options.gameRoot, options.knowledgeRoot));
   const ownerPath = join(options.knowledgeRoot, "source-owner.json");

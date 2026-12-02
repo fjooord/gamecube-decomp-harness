@@ -12,7 +12,7 @@ import { Schema } from "effect"
  * so settlement only diffs against a baseline it can prove matches the epoch
  * start.
  */
-export const BASELINE_SOURCE_FILE = "baseline.source.json";
+const BASELINE_SOURCE_FILE = "baseline.source.json";
 
 const BaselineSource = Schema.Struct({
   version: Schema.mutableKey(Schema.Literal(1)),
@@ -45,7 +45,7 @@ export async function writeBaselineSource(baselinePath: string, commitSha: strin
 }
 
 /** The accepted head the epoch was admitted at; falls back to the harness's current accepted head. */
-export function epochStartHead(store: StateStore, epochId: string, gameId: string | null | undefined): string | null {
+function epochStartHead(store: StateStore, epochId: string, gameId: string | null | undefined): string | null {
   const rows = store.db.query(`
     SELECT json_extract(payload_json, '$.evidence.accepted_head') AS head
       FROM harness_timeline_entries
@@ -69,7 +69,7 @@ function insideDir(dir: string, path: string): boolean {
  * state directory. Live-checkout report paths are rejected: later builds
  * overwrite them, so they cannot prove which commit they describe.
  */
-export function acceptedReportForCommit(store: StateStore, stateDir: string, commitSha: string): { path: string; savePointId: string } | null {
+function acceptedReportForCommit(store: StateStore, stateDir: string, commitSha: string): { path: string; savePointId: string } | null {
   const rows = store.db.query(`
     SELECT id, report_path FROM save_points
      WHERE commit_sha = ? AND report_path IS NOT NULL

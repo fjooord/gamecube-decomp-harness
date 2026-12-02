@@ -6,9 +6,9 @@ import { Effect, Schema } from "effect"
 export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 export type JsonObject = typeof JsonObject.Type
 
-export const PR_RECORDS_SCHEMA_VERSION = "harness_pr_records_v1";
-export const PR_RECORD_SCHEMA_VERSION = "harness_pr_record_v1";
-export const DEFAULT_PR_BATCH_LIMIT = 3;
+const PR_RECORDS_SCHEMA_VERSION = "harness_pr_records_v1";
+const PR_RECORD_SCHEMA_VERSION = "harness_pr_record_v1";
+const DEFAULT_PR_BATCH_LIMIT = 3;
 
 export const PrRecordContext = Schema.Struct({
   baseSha: Schema.mutableKey(Schema.optionalKey(Schema.String)),
@@ -60,7 +60,7 @@ function readJsonObject(path: string): JsonObject {
   }
 }
 
-export function prRecordsPath(stateDir: string): string {
+function prRecordsPath(stateDir: string): string {
   return resolve(stateDir, "pr_handoff", "pr_records.json");
 }
 
@@ -68,7 +68,7 @@ export function readPrRecordsArtifact(stateDir: string): JsonObject {
   return readJsonObject(prRecordsPath(stateDir));
 }
 
-export function prHandoffArtifactPath(stateDir: string, savedPath: string, filename: string): string {
+function prHandoffArtifactPath(stateDir: string, savedPath: string, filename: string): string {
   if (savedPath && existsSync(savedPath)) return savedPath;
   return resolve(stateDir, "pr_handoff", filename);
 }
@@ -361,4 +361,4 @@ export function createPrRecordsService(deps: PrRecordsServiceDeps): {
 }
 
 /** `createPrRecordsService` as an Effect, for Effect callers that build the service in a program. */
-export const createPrRecordsServiceEffect = (deps: PrRecordsServiceDeps) => Effect.sync(() => createPrRecordsService(deps));
+const createPrRecordsServiceEffect = (deps: PrRecordsServiceDeps) => Effect.sync(() => createPrRecordsService(deps));

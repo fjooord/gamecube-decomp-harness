@@ -13,15 +13,15 @@ import { fromSync, runSync } from "@server/core/shared/run";
 
 export const ADVISORY_ADJUDICATION_CONFIG_PATH = fileURLToPath(new URL("./config.json", import.meta.url));
 
-export const ADVISORY_QUALIFICATIONS = ["exploratory", "enforcement-qualified"] as const;
-export type AdvisoryQualification = (typeof ADVISORY_QUALIFICATIONS)[number];
+const ADVISORY_QUALIFICATIONS = ["exploratory", "enforcement-qualified"] as const;
+type AdvisoryQualification = (typeof ADVISORY_QUALIFICATIONS)[number];
 
 /** Enforcement bars (§6.9, §11 item 21): the owner may lower the false-accept cap in config.json, never raise it. */
 export const ENFORCEMENT_MIN_HELDOUT_NEGATIVE_GROUPS = 29;
 export const ENFORCEMENT_MIN_HELDOUT_POSITIVE_GROUPS = 10;
 export const ENFORCEMENT_MAX_FALSE_ACCEPT_UPPER = 0.1;
 
-export const AdvisoryHeldoutEvidence = Schema.Struct({
+const AdvisoryHeldoutEvidence = Schema.Struct({
   /** Independent held-out negative groups (human labels, non-synthetic). */
   negatives: Schema.mutableKey(Schema.Number),
   /** Independent held-out positive groups. */
@@ -31,7 +31,7 @@ export const AdvisoryHeldoutEvidence = Schema.Struct({
   /** One-sided 95 % Clopper–Pearson upper bound on the false-accept rate. */
   upper95: Schema.mutableKey(Schema.Number)
 })
-export type AdvisoryHeldoutEvidence = typeof AdvisoryHeldoutEvidence.Type
+type AdvisoryHeldoutEvidence = typeof AdvisoryHeldoutEvidence.Type
 
 // AdvisoryThresholds stays a TypeScript type: it uses AdvisoryQualification, which stays a TypeScript type.
 export interface AdvisoryThresholds {
@@ -44,7 +44,7 @@ export interface AdvisoryThresholds {
   calibratedAt?: string;
 }
 
-export const AdvisoryInlineBudgetConfig = Schema.Struct({
+const AdvisoryInlineBudgetConfig = Schema.Struct({
   /** Most time an inline (enforce) adjudication may take. */
   maxMs: Schema.mutableKey(Schema.Number),
   /** Kept free before the claim deadline for checkpoint persistence and continuation. */
@@ -52,7 +52,7 @@ export const AdvisoryInlineBudgetConfig = Schema.Struct({
   /** Below this budget no node call is made (fail closed, insufficient-time). */
   minMs: Schema.mutableKey(Schema.Number)
 })
-export type AdvisoryInlineBudgetConfig = typeof AdvisoryInlineBudgetConfig.Type
+type AdvisoryInlineBudgetConfig = typeof AdvisoryInlineBudgetConfig.Type
 
 // AdvisoryAdjudicationConfig stays a TypeScript type: it uses AdvisoryThresholds, which stays a TypeScript type.
 export interface AdvisoryAdjudicationConfig {
@@ -119,7 +119,7 @@ function thresholdIssues(path: string, raw: unknown): string[] {
 }
 
 /** Validates one thresholds entry (e.g. an alternative set for the shadow report); throws AdvisoryConfigError. */
-export const parseAdvisoryThresholdsEffect = (raw: unknown, source = "thresholds") => Effect.gen(function* () {
+const parseAdvisoryThresholdsEffect = (raw: unknown, source = "thresholds") => Effect.gen(function* () {
   const issues = thresholdIssues(source, raw);
   if (issues.length > 0) return yield* configError(issues, source);
   const entry = raw as Record<string, unknown>;

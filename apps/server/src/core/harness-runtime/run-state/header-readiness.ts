@@ -19,10 +19,10 @@ import { Effect, Schema } from "effect"
  * An index that cannot load yields no verdicts (the widening is decided as
  * today): the edit-scope gate is the fail-closed enforcement point.
  */
-export const READINESS_TOOLPACK_PATH = "_impl/gamecube/tools/readiness.py";
-export const READINESS_INDEX_TIMEOUT_MS = 180_000;
+const READINESS_TOOLPACK_PATH = "_impl/gamecube/tools/readiness.py";
+const READINESS_INDEX_TIMEOUT_MS = 180_000;
 
-export const ReadinessClassRow = Schema.Struct({
+const ReadinessClassRow = Schema.Struct({
   class: Schema.mutableKey(Schema.String),
   owner_unit: Schema.mutableKey(Schema.NullOr(Schema.String)),
   provenance: Schema.mutableKey(Schema.optionalKey(Schema.String)),
@@ -30,7 +30,7 @@ export const ReadinessClassRow = Schema.Struct({
   construct: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   declare: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type ReadinessClassRow = typeof ReadinessClassRow.Type
+type ReadinessClassRow = typeof ReadinessClassRow.Type
 
 export type ReadinessIndexRunner = (args: string[]) => Promise<CommandResult>;
 
@@ -46,7 +46,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** The contract's `classes` map from `readiness.py index --json` output; null when malformed. */
-export function parseReadinessClasses(json: unknown): Map<string, ReadinessClassRow> | null {
+function parseReadinessClasses(json: unknown): Map<string, ReadinessClassRow> | null {
   if (!isRecord(json) || !isRecord(json.classes)) return null;
   const classes = new Map<string, ReadinessClassRow>();
   for (const [key, value] of Object.entries(json.classes)) {
@@ -101,7 +101,7 @@ function declareState(row: ReadinessClassRow | null): HeaderReadinessVerdict["st
 }
 
 /** One header's verdict from its text and the readiness classes. */
-export function headerReadinessVerdict(text: string, classes: Map<string, ReadinessClassRow>): HeaderReadinessVerdict {
+function headerReadinessVerdict(text: string, classes: Map<string, ReadinessClassRow>): HeaderReadinessVerdict {
   const rows = headerDefinedClasses(text).map((name) => {
     const row = lookupClass(classes, name);
     return { class: row?.class ?? name, owner_unit: row?.owner_unit ?? null, state: declareState(row) };
@@ -113,7 +113,7 @@ export function headerReadinessVerdict(text: string, classes: Map<string, Readin
 }
 
 /** `readiness.py index` on the host for the orchestrator's toolpack copy. */
-export function hostReadinessIndexRunner(
+function hostReadinessIndexRunner(
   policy: EditScopeOrderingPolicy,
   options: { scriptPath?: string; cwd?: string; timeoutMs?: number } = {},
 ): ReadinessIndexRunner {

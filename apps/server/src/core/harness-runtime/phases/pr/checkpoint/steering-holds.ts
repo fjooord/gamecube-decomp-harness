@@ -66,12 +66,12 @@ export const SteeringPrHold = Schema.Struct({
 export type SteeringPrHold = typeof SteeringPrHold.Type
 
 /** The checkpoint evidence a rollback hold is judged against. */
-export const SteeringHoldCheckpoint = Schema.Struct({
+const SteeringHoldCheckpoint = Schema.Struct({
   validationTime: Schema.mutableKey(Schema.String),
   /** The checkpoint's runner validation (artifact or metadata copy): `steering` and `unverifiedTarget` are re-derived, never trusted as flags. */
   runnerValidation: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
 })
-export type SteeringHoldCheckpoint = typeof SteeringHoldCheckpoint.Type
+type SteeringHoldCheckpoint = typeof SteeringHoldCheckpoint.Type
 
 export interface SteeringPrHolds {
   active: boolean;
@@ -107,7 +107,7 @@ export function checkpointOwnRunnerValidation(artifactPath: string | null | unde
 }
 
 /** `checkpointOwnRunnerValidation` as an Effect: a read error of the artifact fails with Rejected. */
-export const checkpointOwnRunnerValidationEffect = (artifactPath: string | null | undefined, metadata: Record<string, unknown>) =>
+const checkpointOwnRunnerValidationEffect = (artifactPath: string | null | undefined, metadata: Record<string, unknown>) =>
   fromSync(() => checkpointOwnRunnerValidation(artifactPath, metadata));
 
 function timeMs(value: string | null | undefined): number {
@@ -126,7 +126,7 @@ function after(later: string | null | undefined, earlier: string | null | undefi
  * its typed gate results. `game`: the gate's rows may name the unit without
  * the module prefix the checkpoint's (report) unit carries, or the reverse.
  */
-export function checkpointGateCertifies(checkpoint: SteeringHoldCheckpoint, unit: string, symbol: string, game?: UnitKeyGame): boolean {
+function checkpointGateCertifies(checkpoint: SteeringHoldCheckpoint, unit: string, symbol: string, game?: UnitKeyGame): boolean {
   const steering = checkpoint.runnerValidation.steering as WorkerSteeringResult | undefined;
   const target = { unit, symbol, game };
   if (trustedBaselineCertifiesTarget(steering, target)) return true;
@@ -174,7 +174,7 @@ export function steeringPrHolds(store: StateStore, game: { gameId?: string | nul
 }
 
 /** `steeringPrHolds` as an Effect. */
-export const steeringPrHoldsEffect = (store: StateStore, game: { gameId?: string | null; steeringGate?: string | null }) =>
+const steeringPrHoldsEffect = (store: StateStore, game: { gameId?: string | null; steeringGate?: string | null }) =>
   fromSync(() => steeringPrHolds(store, game));
 
 /**
@@ -191,7 +191,6 @@ function rollbackClearanceRev(store: StateStore, gameId: string, rollback: Steer
   return backfill.analyzedRev;
 }
 
-export { STEERING_CONTENT_FRESHNESS_KEY } from "@server/core/harness-runtime/run-state/certification.js";
 /**
  * `integrated_rev` of every durable clean integration of a checkpoint of the
  * rolled-back function validated after the rollback last moved, whose own
@@ -280,7 +279,7 @@ export function steeringHoldLedger(
 }
 
 /** `steeringHoldLedger` as an Effect: a store read error fails with Rejected. */
-export const steeringHoldLedgerEffect = (store: StateStore, game: { gameId?: string | null; steeringGate?: string | null }) =>
+const steeringHoldLedgerEffect = (store: StateStore, game: { gameId?: string | null; steeringGate?: string | null }) =>
   fromSync(() => steeringHoldLedger(store, game));
 
 /**

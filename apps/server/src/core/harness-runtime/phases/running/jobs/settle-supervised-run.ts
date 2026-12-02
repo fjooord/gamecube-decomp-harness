@@ -15,7 +15,7 @@ import { Data, Effect } from "effect";
 import { recoverActiveClaimsEffect } from "./recover-claims.js";
 
 /** Exit settlement could not finish: a sync it acquired has no game, or a successor sync asked for what it must not. */
-export class SettleRunOnExitError extends Data.TaggedError("SettleRunOnExitError")<{ readonly message: string }> {}
+class SettleRunOnExitError extends Data.TaggedError("SettleRunOnExitError")<{ readonly message: string }> {}
 
 const settleError = (message: string) => new SettleRunOnExitError({ message });
 

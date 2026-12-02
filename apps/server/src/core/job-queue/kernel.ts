@@ -27,7 +27,7 @@ import type {
 } from "./types.js";
 
 /** A job write fenced by a ClaimToken found the lease gone, expired or taken by another claim. */
-export class StaleClaimTokenError extends Data.TaggedError("StaleClaimTokenError")<{ readonly message: string; readonly jobId: string }> {}
+class StaleClaimTokenError extends Data.TaggedError("StaleClaimTokenError")<{ readonly message: string; readonly jobId: string }> {}
 /** A job is missing, or is not in a status the requested transition starts from. */
 export class JobStateError extends Data.TaggedError("JobStateError")<{ readonly message: string }> {}
 export type JobQueueKernelError = StaleClaimTokenError | JobStateError;
@@ -222,7 +222,7 @@ function transition(
 }
 
 /** The shared write-fence predicate for a job ClaimToken. */
-export function isCurrentClaimToken(
+function isCurrentClaimToken(
   job: JobRecord | null,
   token: ClaimToken,
   at: string,
@@ -553,7 +553,7 @@ export function markJobRunning(
   return runSync(markJobRunningEffect(store, token, input));
 }
 
-export const markJobRunningEffect = (
+const markJobRunningEffect = (
   store: StateStore,
   token: ClaimToken,
   input: { taskHandle?: TaskHandle; at?: string; actor?: JobActor } = {},
@@ -583,7 +583,7 @@ export function heartbeatJob(
   return runSync(heartbeatJobEffect(store, token, input));
 }
 
-export const heartbeatJobEffect = (
+const heartbeatJobEffect = (
   store: StateStore,
   token: ClaimToken,
   input: { leaseMs?: number; at?: string } = {},
@@ -621,7 +621,7 @@ export function attachJobPayload(
   return runSync(attachJobPayloadEffect(store, token, patch, input));
 }
 
-export const attachJobPayloadEffect = (
+const attachJobPayloadEffect = (
   store: StateStore,
   token: ClaimToken,
   patch: JsonObject,

@@ -39,10 +39,10 @@ export const SYNC_WORKFLOW_EVENT_TYPES = [
 
 export type SyncWorkflowEventType = (typeof SYNC_WORKFLOW_EVENT_TYPES)[number];
 // SyncEventType stays a TypeScript type: it uses SyncWorkflowEventType, which stays a TypeScript type.
-export type SyncEventType = SyncWorkflowEventType;
+type SyncEventType = SyncWorkflowEventType;
 
 // SyncReconciliationBlockedPayload stays a TypeScript type: it uses the imported type JsonObject.
-export interface SyncReconciliationBlockedPayload extends JsonObject {
+interface SyncReconciliationBlockedPayload extends JsonObject {
   conflict_identities: string[];
   conflicts_awaiting_operator: number;
 }
@@ -59,7 +59,7 @@ export interface SyncObservationRefreshedPayload extends JsonObject {
 }
 
 // SyncRecoveredPayload stays a TypeScript type: it uses SyncStatus, which stays a TypeScript type.
-export interface SyncRecoveredPayload {
+interface SyncRecoveredPayload {
   staging_preserved: boolean;
   staging_discarded: boolean;
   resume_stage: SyncStatus | null;
@@ -68,21 +68,21 @@ export interface SyncRecoveredPayload {
 }
 
 // SyncCancelledPayload stays a TypeScript type: it uses the imported type JsonObject.
-export interface SyncCancelledPayload {
+interface SyncCancelledPayload {
   discarded_staging_workspace_id: string | null;
   untouched_harness_head: string;
   untouched_submodule_heads: JsonObject[];
 }
 
 // SyncSubmodulePointer stays a TypeScript type: it uses the imported type JsonObject.
-export interface SyncSubmodulePointer extends JsonObject {
+interface SyncSubmodulePointer extends JsonObject {
   path: string;
   gitlink_head: string;
   checked_out_head: string;
 }
 
 // SyncBoundaryPublishedPayload stays a TypeScript type: it uses the imported type JsonObject.
-export interface SyncBoundaryPublishedPayload extends JsonObject {
+interface SyncBoundaryPublishedPayload extends JsonObject {
   upstream_revision: string;
   knowledge_intake: JsonObject;
   validation_evidence: JsonObject;
@@ -125,8 +125,8 @@ export interface SyncStagingProgress {
   validation_evidence?: JsonObject | undefined;
 }
 
-export const SyncPrReconciliationResult = Schema.Literals(["clean", "auto_resolved", "needs_operator"])
-export type SyncPrReconciliationResult = typeof SyncPrReconciliationResult.Type
+const SyncPrReconciliationResult = Schema.Literals(["clean", "auto_resolved", "needs_operator"])
+type SyncPrReconciliationResult = typeof SyncPrReconciliationResult.Type
 
 export const SyncPrReconciliation = Schema.Struct({
   series_id: Schema.mutableKey(Schema.String),
@@ -166,7 +166,7 @@ export interface SyncState {
 }
 
 // SyncTransitionPatch stays a TypeScript type: it uses SyncStatus, which stays a TypeScript type.
-export interface SyncTransitionPatch {
+interface SyncTransitionPatch {
   status?: SyncStatus | undefined;
   blockers?: Blocker[] | undefined;
   intake?: SyncIntake | undefined;

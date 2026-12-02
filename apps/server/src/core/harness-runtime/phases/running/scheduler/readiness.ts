@@ -30,7 +30,7 @@ import {
 import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
 import { Effect, Schema } from "effect"
 
-export type { BoardReadinessOptions, ReadinessIdentity, ReadinessIndex } from "../board/readiness.js";
+export type { BoardReadinessOptions, ReadinessIndex } from "../board/readiness.js";
 
 /**
  * Scheduler side of class readiness (order-and-scope plan section 2). The
@@ -41,11 +41,11 @@ export type { BoardReadinessOptions, ReadinessIdentity, ReadinessIndex } from ".
  * request identity (repo, rev, version, policy); every failure is a value,
  * never a throw.
  */
-export const READINESS_TOOLPACK_PATH = "_impl/gamecube/tools/readiness.py";
-export const READINESS_TIMEOUT_MS = 120_000;
+const READINESS_TOOLPACK_PATH = "_impl/gamecube/tools/readiness.py";
+const READINESS_TIMEOUT_MS = 120_000;
 
-export const ReadinessFailureKind = Schema.Literals(["missing_objects", "missing_map", "bad_rev", "timeout", "malformed", "identity_mismatch", "tool_failed", "no_revision"])
-export type ReadinessFailureKind = typeof ReadinessFailureKind.Type
+const ReadinessFailureKind = Schema.Literals(["missing_objects", "missing_map", "bad_rev", "timeout", "malformed", "identity_mismatch", "tool_failed", "no_revision"])
+type ReadinessFailureKind = typeof ReadinessFailureKind.Type
 
 // ReadinessLoad stays a TypeScript type: it uses the imported type ReadinessIndex.
 export type ReadinessLoad =
@@ -55,7 +55,7 @@ export type ReadinessLoad =
 export type ReadinessRunner = (args: string[], options: { timeoutMs: number }) => Promise<CommandResult>;
 
 /** Runs `readiness.py` with python3 on the host checkout. */
-export function hostReadinessRunner(scriptPath: string = defaultReadinessScript(), cwd?: string): ReadinessRunner {
+function hostReadinessRunner(scriptPath: string = defaultReadinessScript(), cwd?: string): ReadinessRunner {
   // Stays a Promise callback: ReadinessRunner is the Promise contract test runners implement, and it never rejects.
   return async (args, options) => {
     try {
@@ -66,7 +66,7 @@ export function hostReadinessRunner(scriptPath: string = defaultReadinessScript(
   };
 }
 
-export function defaultReadinessScript(): string {
+function defaultReadinessScript(): string {
   return resolve(packageRoot(), "toolpacks/gamecube-decomp", READINESS_TOOLPACK_PATH);
 }
 
@@ -240,7 +240,7 @@ export function expectedReadinessIdentity(params: { repoRoot: string; rev: strin
 }
 
 /** Fields of `actual` that differ from `expected`. */
-export function readinessIdentityMismatches(expected: ReadinessIdentity, actual: ReadinessIdentity): Array<keyof ReadinessIdentity> {
+function readinessIdentityMismatches(expected: ReadinessIdentity, actual: ReadinessIdentity): Array<keyof ReadinessIdentity> {
   return READINESS_IDENTITY_FIELDS.filter((key) => expected[key] !== actual[key]);
 }
 
@@ -254,7 +254,7 @@ const CACHE_LIMIT = 8;
 const readinessCache = new Map<string, ReadinessIndex>();
 const inFlight = new Map<string, Promise<ReadinessLoad>>();
 /** Failed loads are remembered briefly so a parked run-loop does not rerun a failing tool every iteration. */
-export const READINESS_FAILURE_TTL_MS = 60_000;
+const READINESS_FAILURE_TTL_MS = 60_000;
 const failureCache = new Map<string, { load: ReadinessLoad; at: number }>();
 
 /** Test hook: forget cached indexes. */
@@ -462,7 +462,7 @@ export interface ReadinessTargetRow {
   unresolved: ReadinessClassRef[];
 }
 
-export const READINESS_ARTIFACT_TYPE = "readiness";
+const READINESS_ARTIFACT_TYPE = "readiness";
 
 function blockedRow(row: BlockedCandidate): ReadinessTargetRow {
   return { ...row, unresolved: [] };
@@ -491,7 +491,7 @@ function deferredRows(board: BoardSnapshot, keys: string[] | undefined): Readine
  * blocked/deferred; shadow: wouldBlock/wouldDefer). Null when the board was
  * loaded without readiness.
  */
-export function readinessArtifactPayload(board: BoardSnapshot, params: { parked?: boolean; epochId?: string | null | undefined } = {}): Record<string, unknown> | null {
+function readinessArtifactPayload(board: BoardSnapshot, params: { parked?: boolean; epochId?: string | null | undefined } = {}): Record<string, unknown> | null {
   if (!board.readiness) return null;
   const body = {
     mode: board.readiness.mode,

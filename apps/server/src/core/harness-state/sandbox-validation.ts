@@ -19,14 +19,14 @@ import { recordSyncRequested, transitionSync } from "../harness-runtime/phases/s
 import { transact } from "./transact.js";
 
 /** Sandbox validation failed: a bad report, a missing precondition, or a sandbox build that differs from the host. */
-export class SandboxValidationError extends Data.TaggedError("SandboxValidationError")<{ readonly message: string }> {}
+class SandboxValidationError extends Data.TaggedError("SandboxValidationError")<{ readonly message: string }> {}
 
 const invalid = (message: string) => new SandboxValidationError({ message });
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 /** Compare every scored function, retaining identity and size; ignore machine-specific paths and timestamps. */
-export const sandboxReportProjectionEffect = (text: string): Effect.Effect<string, SandboxValidationError | Rejected> => Effect.gen(function* () {
+const sandboxReportProjectionEffect = (text: string): Effect.Effect<string, SandboxValidationError | Rejected> => Effect.gen(function* () {
   const report = yield* fromSync(() => JSON.parse(text));
   if (!Array.isArray(report?.units)) return yield* invalid("Sandbox validation report must contain units");
   const rows: Array<[string, string, string, number]> = [];

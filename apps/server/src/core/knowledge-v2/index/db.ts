@@ -57,7 +57,7 @@ export const openKnowledgeIndexDbEffect = (
     }).pipe(Effect.onError(() => Effect.sync(() => db.close())));
   });
 
-export function ensureKnowledgeIndexSchema(db: Database): void {
+function ensureKnowledgeIndexSchema(db: Database): void {
   db.run("CREATE VIRTUAL TABLE IF NOT EXISTS discord_fts USING fts5(id UNINDEXED, content)");
   db.run("CREATE VIRTUAL TABLE IF NOT EXISTS wiki_fts USING fts5(id UNINDEXED, content)");
   db.run("CREATE VIRTUAL TABLE IF NOT EXISTS pr_fts USING fts5(id UNINDEXED, title, body, discussion)");

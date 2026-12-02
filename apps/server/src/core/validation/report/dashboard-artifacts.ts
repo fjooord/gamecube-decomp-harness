@@ -101,7 +101,7 @@ export function boardMeasuresFromReportSummary(summary: ReportRunSummary | undef
  * unreadable steering state makes completion unknown. Games without an
  * active gate (Melee) or holds publish the raw summary.
  */
-export function publishedReportRunResult(
+function publishedReportRunResult(
   store: StateStore,
   input: Pick<RecordReportRunDashboardArtifactsInput, "result" | "gameId" | "steeringGate" | "repoRoot">,
 ): PublishedReportRunResult {

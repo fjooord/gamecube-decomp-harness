@@ -62,7 +62,7 @@ export const StackTacticFinding = Schema.Struct({
 export type StackTacticFinding = typeof StackTacticFinding.Type
 
 /** One line carried next to filtered history so the agent knows why text is missing. */
-export const STACK_POLICY_NOTE =
+const STACK_POLICY_NOTE =
   "This game stops at the stack frame: PAD_STACK, padding/dummy/trash locals, frame-size or alignment tricks, inline forcing, frame-only swaps or reorders, and agent TODO/nonmatching/fakematch comments are banned; history recommending them was redacted.";
 
 export const STACK_POLICY_REDACTION = "[redacted: banned stack-frame tactic]";
@@ -330,8 +330,8 @@ export function stackPolicyQuarantined(storePath: string): boolean {
 // the original needs. It is relabelled in place so an agent reads it as a
 // probe, never as the fix.
 
-export const SteeringTacticRule = Schema.Literals(["steering_temp", "steering_accessor", "steering_form"])
-export type SteeringTacticRule = typeof SteeringTacticRule.Type
+const SteeringTacticRule = Schema.Literals(["steering_temp", "steering_accessor", "steering_form"])
+type SteeringTacticRule = typeof SteeringTacticRule.Type
 
 export const SteeringTacticFinding = Schema.Struct({
   rule: Schema.mutableKey(SteeringTacticRule),
@@ -342,7 +342,7 @@ export type SteeringTacticFinding = typeof SteeringTacticFinding.Type
 export const STEERING_PROBE_LABEL = "[diagnostic probe: shows what codegen the original needs; not a fix]";
 
 /** One line carried next to relabelled history. */
-export const STEERING_POLICY_NOTE =
+const STEERING_POLICY_NOTE =
   "This game runs the steering gate: rewrites that behave exactly like the code they replace (single-use temps or aliases, split expressions, accessor/field swaps, if/ternary, operand order, int/s32, declaration or statement reorders) are never fixes; history recommending them is labelled as a diagnostic probe.";
 
 /** A local whose name says it only exists to hold a value once: `f32 tmp = a->b;`, `s32 temp2 = x;`. */
@@ -495,7 +495,7 @@ function walkNarrative<T>(payload: T, rewrite: (text: string) => { text: string;
 }
 
 /** Deep-relabel every narrative string; identity and citation fields stay verbatim. */
-export function relabelSteeringTacticsInPayload<T>(payload: T): { value: T; relabels: number } {
+function relabelSteeringTacticsInPayload<T>(payload: T): { value: T; relabels: number } {
   const { value, changed } = walkNarrative(payload, (text) => {
     const result = relabelSteeringTactics(text);
     return { text: result.text, changed: result.findings.length > 0 };

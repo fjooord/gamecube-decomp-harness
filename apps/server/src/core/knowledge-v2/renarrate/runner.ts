@@ -31,8 +31,8 @@ const DEFAULT_TIMEOUT_SECONDS = 600;
 
 export const RenarrateOutcome = Schema.Literals(["match", "improvement", "no_change", "error"])
 export type RenarrateOutcome = typeof RenarrateOutcome.Type
-export const RenarrateSkipReason = Schema.Literals(["already_narrated", "no_worker_state", "no_transcript", "model_failure"])
-export type RenarrateSkipReason = typeof RenarrateSkipReason.Type
+const RenarrateSkipReason = Schema.Literals(["already_narrated", "no_worker_state", "no_transcript", "model_failure"])
+type RenarrateSkipReason = typeof RenarrateSkipReason.Type
 
 export const RenarratePopulationRow = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
@@ -51,7 +51,7 @@ export const RenarratePopulationRow = Schema.Struct({
 })
 export type RenarratePopulationRow = typeof RenarratePopulationRow.Type
 
-export const StoredSubmissionRow = Schema.Struct({
+const StoredSubmissionRow = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   seq: Schema.mutableKey(Schema.Number),
   description: Schema.mutableKey(Schema.String),
@@ -60,16 +60,16 @@ export const StoredSubmissionRow = Schema.Struct({
   submitted_at: Schema.mutableKey(Schema.String),
   runtime_ref: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type StoredSubmissionRow = typeof StoredSubmissionRow.Type
+type StoredSubmissionRow = typeof StoredSubmissionRow.Type
 
-export const RenarrateWouldUpdate = Schema.Struct({
+const RenarrateWouldUpdate = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   seq: Schema.mutableKey(Schema.Number),
   description: Schema.mutableKey(Schema.String)
 })
-export type RenarrateWouldUpdate = typeof RenarrateWouldUpdate.Type
+type RenarrateWouldUpdate = typeof RenarrateWouldUpdate.Type
 
-export const RenarratePassTimings = Schema.Struct({
+const RenarratePassTimings = Schema.Struct({
   startedAt: Schema.mutableKey(Schema.String),
   endedAt: Schema.mutableKey(Schema.String),
   contextMs: Schema.mutableKey(Schema.Number),
@@ -77,10 +77,10 @@ export const RenarratePassTimings = Schema.Struct({
   writeMs: Schema.mutableKey(Schema.Number),
   wallMs: Schema.mutableKey(Schema.Number)
 })
-export type RenarratePassTimings = typeof RenarratePassTimings.Type
+type RenarratePassTimings = typeof RenarratePassTimings.Type
 
 // RenarratePassArtifact stays a TypeScript type: it uses the imported type WorkerSummaryNarrative.
-export interface RenarratePassArtifact {
+interface RenarratePassArtifact {
   worker_run_id: string;
   worker_state_id: string;
   status: "completed" | "skipped";
@@ -97,7 +97,7 @@ export interface RenarratePassArtifact {
 }
 
 // RenarratePassResult stays a TypeScript type: it uses RenarratePassArtifact, which stays a TypeScript type.
-export interface RenarratePassResult {
+interface RenarratePassResult {
   artifact: RenarratePassArtifact;
   artifactPath: string;
 }
@@ -119,13 +119,13 @@ export interface RenarrateRunOptions {
   clockMs?: () => number;
 }
 
-export const RenarrateDurationSummary = Schema.Struct({
+const RenarrateDurationSummary = Schema.Struct({
   min: Schema.mutableKey(Schema.Number),
   max: Schema.mutableKey(Schema.Number),
   mean: Schema.mutableKey(Schema.Number),
   p50: Schema.mutableKey(Schema.Number)
 })
-export type RenarrateDurationSummary = typeof RenarrateDurationSummary.Type
+type RenarrateDurationSummary = typeof RenarrateDurationSummary.Type
 
 // RenarrateSummary stays a TypeScript type: it uses a record key `RenarrateSkipReason`.
 export interface RenarrateSummary {
@@ -149,7 +149,7 @@ function errorMessage(error: unknown): string {
 class NarrativeValidationError extends Data.TaggedError("NarrativeValidationError")<{ readonly message: string }> {}
 
 /** The model call timed out, failed or produced no output: the pass is skipped. */
-export class RenarrateModelError extends Data.TaggedError("RenarrateModelError")<{ readonly message: string }> {}
+class RenarrateModelError extends Data.TaggedError("RenarrateModelError")<{ readonly message: string }> {}
 
 /** The run options are invalid. */
 export class RenarrateOptionsError extends Data.TaggedError("RenarrateOptionsError")<{ readonly message: string }> {}
@@ -294,7 +294,7 @@ function timings(
   return { startedAt, endedAt: now(), contextMs, modelMs, writeMs, wallMs: clockMs() - startedMs };
 }
 
-export function runRenarratePass(
+function runRenarratePass(
   store: KnowledgeStoreHandle,
   row: RenarratePopulationRow,
   options: RenarrateRunOptions,
@@ -302,7 +302,7 @@ export function runRenarratePass(
   return runPromise(runRenarratePassEffect(store, row, options));
 }
 
-export const runRenarratePassEffect = (
+const runRenarratePassEffect = (
   store: KnowledgeStoreHandle,
   row: RenarratePopulationRow,
   options: RenarrateRunOptions,

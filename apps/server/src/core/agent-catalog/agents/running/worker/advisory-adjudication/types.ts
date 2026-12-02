@@ -60,11 +60,11 @@ export const AdvisoryVerdict = Schema.Literals(["pass", "fail", "abstain", "erro
 export type AdvisoryVerdict = typeof AdvisoryVerdict.Type
 
 /** "noted" for info advisories, which are recorded from extraction only and never block. */
-export const AdvisoryResult = Schema.Literals(["pass", "fail", "abstain", "noted"])
-export type AdvisoryResult = typeof AdvisoryResult.Type
+const AdvisoryResult = Schema.Literals(["pass", "fail", "abstain", "noted"])
+type AdvisoryResult = typeof AdvisoryResult.Type
 
-export const AdvisoryFailReason = Schema.Literals(["justification-missing", "judged-unjustified", "judge-rejected", "evidence-unreadable"])
-export type AdvisoryFailReason = typeof AdvisoryFailReason.Type
+const AdvisoryFailReason = Schema.Literals(["justification-missing", "judged-unjustified", "judge-rejected", "evidence-unreadable"])
+type AdvisoryFailReason = typeof AdvisoryFailReason.Type
 
 export const AdvisoryAbstainReason = Schema.Literals(["low-confidence", "refusal", "engine-error", "kernel-error", "aborted", "skipped", "served-model-unverified", "extraction-error", "insufficient-time", "no-kernel-run", "no-node-kernel", "evidence-missing", "ineligible", "no-thresholds", "exception"])
 export type AdvisoryAbstainReason = typeof AdvisoryAbstainReason.Type

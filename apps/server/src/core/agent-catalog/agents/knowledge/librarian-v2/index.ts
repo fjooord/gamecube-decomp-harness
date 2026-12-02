@@ -1,6 +1,5 @@
 export {
   librarianV2Prompt,
-  type LibrarianV2PromptOptions,
 } from "./prompt.js";
 
 export const librarianV2Agent = {

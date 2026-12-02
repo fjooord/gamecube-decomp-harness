@@ -1,13 +1,13 @@
 import { Schema } from "effect"
 
-export const WorkerReviewLintFinding = Schema.Struct({
+const WorkerReviewLintFinding = Schema.Struct({
   ruleId: Schema.mutableKey(Schema.String),
   severity: Schema.mutableKey(Schema.Literal("error")),
   path: Schema.mutableKey(Schema.String),
   evidence: Schema.mutableKey(Schema.String),
   message: Schema.mutableKey(Schema.String)
 })
-export type WorkerReviewLintFinding = typeof WorkerReviewLintFinding.Type
+type WorkerReviewLintFinding = typeof WorkerReviewLintFinding.Type
 
 export const WorkerReviewLint = Schema.Struct({
   status: Schema.mutableKey(Schema.Literals(["passed", "failed", "skipped"])),

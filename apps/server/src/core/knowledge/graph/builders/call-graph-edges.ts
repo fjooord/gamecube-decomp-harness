@@ -6,7 +6,7 @@ import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, readJ
 import { functionEntityId } from "./code-graph.js";
 import { Schema } from "effect"
 
-export const CALL_GRAPH_SOURCE_ID = "call_graph";
+const CALL_GRAPH_SOURCE_ID = "call_graph";
 
 const DEFAULT_MAX_PEERS_PER_FUNCTION = 12;
 const MAX_PROFILE_PEERS = 12;

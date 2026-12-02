@@ -69,7 +69,7 @@ export const reportBoundaryDisplacementsEffect = (input: {
     return displaced.sort((a, b) => a.targetKey.localeCompare(b.targetKey));
   });
 
-export function boundaryRecoverySummary(item: BoundaryDisplacement): string {
+function boundaryRecoverySummary(item: BoundaryDisplacement): string {
   return [
     `Merge recovery: previously achieved ${item.priorScore ?? "unknown"}% (${item.priorKind ?? "unclassified"}).`,
     `After upstream merge ${item.upstreamLandedSha}, measured ${item.afterScore ?? "absent from report"}${item.afterScore == null ? "" : "%"}.`,
@@ -86,7 +86,7 @@ export function recordBoundaryRecovery(store: KnowledgeStoreHandle, item: Bounda
   return runSync(recordBoundaryRecoveryEffect(store, item));
 }
 
-export const recordBoundaryRecoveryEffect = (
+const recordBoundaryRecoveryEffect = (
   store: KnowledgeStoreHandle,
   item: BoundaryDisplacement,
 ): Effect.Effect<string, BoundaryRecoveryError | Rejected> =>

@@ -45,12 +45,12 @@ export class BackfillContextError extends Data.TaggedError("BackfillContextError
 const contextError = (message: string) => new BackfillContextError({ message });
 
 // BackfillMechanicalEntityKind stays a TypeScript type: it uses the generic type `Extract< EntityKind, "translation_unit" | "struct" | "struct_field" | "parameter" >`.
-export type BackfillMechanicalEntityKind = Extract<
+type BackfillMechanicalEntityKind = Extract<
   EntityKind,
   "translation_unit" | "struct" | "struct_field" | "parameter"
 >;
 
-export const BackfillTargetStatus = Schema.Struct({
+const BackfillTargetStatus = Schema.Struct({
   target_id: Schema.mutableKey(Schema.String),
   match_pct: Schema.mutableKey(Schema.Number),
   linked: Schema.mutableKey(Schema.Boolean),
@@ -59,7 +59,7 @@ export const BackfillTargetStatus = Schema.Struct({
   report_revision: Schema.mutableKey(Schema.String),
   updated_at: Schema.mutableKey(Schema.String)
 })
-export type BackfillTargetStatus = typeof BackfillTargetStatus.Type
+type BackfillTargetStatus = typeof BackfillTargetStatus.Type
 
 // BackfillPassTarget stays a TypeScript type: it uses `PrioritizedTargetRow["kind"]`, which has no exact Schema.
 export interface BackfillPassTarget {
@@ -137,20 +137,20 @@ export interface BackfillGroupedLedger {
   }>;
 }
 
-export const BackfillSourceSpan = Schema.Union([Schema.Struct({ locator: Schema.mutableKey(Schema.String), text: Schema.mutableKey(Schema.String), truncated: Schema.mutableKey(Schema.Boolean) }), Schema.Struct({ locator: Schema.mutableKey(Schema.Null), reason: Schema.mutableKey(Schema.String) })])
-export type BackfillSourceSpan = typeof BackfillSourceSpan.Type
+const BackfillSourceSpan = Schema.Union([Schema.Struct({ locator: Schema.mutableKey(Schema.String), text: Schema.mutableKey(Schema.String), truncated: Schema.mutableKey(Schema.Boolean) }), Schema.Struct({ locator: Schema.mutableKey(Schema.Null), reason: Schema.mutableKey(Schema.String) })])
+type BackfillSourceSpan = typeof BackfillSourceSpan.Type
 
-export const BackfillAnalogEntry = Schema.Struct({
+const BackfillAnalogEntry = Schema.Struct({
   stable_key: Schema.mutableKey(Schema.String),
   relation: Schema.mutableKey(Schema.Literals(["opseq_analog", "caller", "callee"])),
   score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   match_pct: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   has_facts: Schema.mutableKey(Schema.Boolean)
 })
-export type BackfillAnalogEntry = typeof BackfillAnalogEntry.Type
+type BackfillAnalogEntry = typeof BackfillAnalogEntry.Type
 
-export const BackfillAnalogs = Schema.Union([Schema.Struct({ opseq_analogs: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))), callers: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))), callees: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))) }), Schema.Struct({ unavailable: Schema.mutableKey(Schema.Literal(true)), reason: Schema.mutableKey(Schema.String) })])
-export type BackfillAnalogs = typeof BackfillAnalogs.Type
+const BackfillAnalogs = Schema.Union([Schema.Struct({ opseq_analogs: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))), callers: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))), callees: Schema.mutableKey(Schema.mutable(Schema.Array(BackfillAnalogEntry))) }), Schema.Struct({ unavailable: Schema.mutableKey(Schema.Literal(true)), reason: Schema.mutableKey(Schema.String) })])
+type BackfillAnalogs = typeof BackfillAnalogs.Type
 
 export const BackfillTargetMaterial = Schema.Struct({
   source: Schema.mutableKey(BackfillSourceSpan),
@@ -158,7 +158,7 @@ export const BackfillTargetMaterial = Schema.Struct({
 })
 export type BackfillTargetMaterial = typeof BackfillTargetMaterial.Type
 
-export type BackfillRelatedFunctions = (
+type BackfillRelatedFunctions = (
   query: RelatedFunctionsQuery,
 ) => RelatedFunctionsResult;
 
@@ -172,7 +172,7 @@ export interface BackfillContextOptions {
 
 // BackfillFillOutSubject stays a TypeScript type: it uses BackfillMechanicalEntityKind, which stays a TypeScript type.
 /** One entry of the ordered fill-out loop: linked entities first, the target last. */
-export type BackfillFillOutSubject =
+type BackfillFillOutSubject =
   | {
     order: number;
     kind: "entity";
@@ -406,7 +406,7 @@ function regexEscape(value: string): string {
 }
 
 /** Read the target function's bounded source span from its translation unit. */
-export function sourceSpan(
+function sourceSpan(
   unitLocator: string,
   target: TargetRow,
   options: BackfillContextOptions,
@@ -507,7 +507,7 @@ const AnalogStatusRow = Schema.Struct({
 type AnalogStatusRow = typeof AnalogStatusRow.Type
 
 /** Resolve graph analogs and enrich them with stored target status. */
-export function analogsForTarget(
+function analogsForTarget(
   store: KnowledgeStoreHandle,
   target: TargetRow,
   options: BackfillContextOptions,
@@ -600,7 +600,7 @@ export function buildUnitContext(
   return runSync(buildUnitContextEffect(store, unitEntityId));
 }
 
-export const buildUnitContextEffect = (
+const buildUnitContextEffect = (
   store: KnowledgeStoreHandle,
   unitEntityId: string,
 ): Effect.Effect<BackfillUnitContext, BackfillContextError | Rejected> => Effect.gen(function* () {

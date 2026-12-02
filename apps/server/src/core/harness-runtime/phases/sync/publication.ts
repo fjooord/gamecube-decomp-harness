@@ -34,7 +34,7 @@ import { fromPromise, fromSync, reason, type Rejected, runPromise, runSync } fro
 import { Data, Effect, Exit, Schema } from "effect"
 
 /** A sync publication step was refused or failed: lease, heads, pushes, knowledge intake or the boundary. */
-export class SyncPublicationError extends Data.TaggedError("SyncPublicationError")<{ readonly message: string; readonly cause?: unknown }> {}
+class SyncPublicationError extends Data.TaggedError("SyncPublicationError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 const publicationError = (message: string, options?: { cause: unknown }) =>
   new SyncPublicationError(options ? { message, cause: options.cause } : { message });
@@ -473,7 +473,7 @@ const insertBoundaryRecords = (
   }
 });
 
-export const repointSyncPublicationEffect = (
+const repointSyncPublicationEffect = (
   context: SyncPublicationContext,
   syncId: string,
 ) => Effect.gen(function* () {
@@ -1049,7 +1049,7 @@ const continuePublishing = (
 });
 
 /** Confirms the publication preflight before validated -> publishing. */
-export const prepareSyncPublicationEffect = (input: PrepareSyncPublicationInput) => Effect.gen(function* () {
+const prepareSyncPublicationEffect = (input: PrepareSyncPublicationInput) => Effect.gen(function* () {
   if (input.confirmed !== true) return yield* publicationError("sync.publish requires explicit confirmation");
   const sync = yield* requireCurrentSync(input.context, input.syncId, input.expectedRevision);
   const actor = input.actor ?? "operator";

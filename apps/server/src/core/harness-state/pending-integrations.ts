@@ -33,13 +33,13 @@ export const PreparePendingIntegrationInput = Schema.Struct({
 })
 export type PreparePendingIntegrationInput = typeof PreparePendingIntegrationInput.Type
 
-export const ReconciledPendingIntegration = Schema.Struct({
+const ReconciledPendingIntegration = Schema.Struct({
   runId: Schema.mutableKey(Schema.String),
   epochId: Schema.mutableKey(Schema.String),
   commitSha: Schema.mutableKey(Schema.String),
   attempt: Schema.mutableKey(Schema.Number)
 })
-export type ReconciledPendingIntegration = typeof ReconciledPendingIntegration.Type
+type ReconciledPendingIntegration = typeof ReconciledPendingIntegration.Type
 
 export const PendingIntegrationReconciliationResult = Schema.Struct({
   completed: Schema.mutableKey(Schema.mutable(Schema.Array(ReconciledPendingIntegration)))
@@ -50,7 +50,7 @@ export const PendingIntegrationRetryState = Schema.Union([Schema.Struct({ status
 export type PendingIntegrationRetryState = typeof PendingIntegrationRetryState.Type
 
 /** A pending integration command was refused: a blank or multi-line identity, a mismatched run or attempt, or a missing commit. */
-export class PendingIntegrationError extends Data.TaggedError("PendingIntegrationError")<{ readonly message: string }> {}
+class PendingIntegrationError extends Data.TaggedError("PendingIntegrationError")<{ readonly message: string }> {}
 
 const pendingError = (message: string) => Result.fail(new PendingIntegrationError({ message }));
 
@@ -104,7 +104,7 @@ export function preparePendingIntegration(
   return runSync(preparePendingIntegrationEffect(store, input));
 }
 
-export const preparePendingIntegrationEffect = (
+const preparePendingIntegrationEffect = (
   store: StateStore,
   input: PreparePendingIntegrationInput,
 ): Effect.Effect<PendingIntegrationRecord, PendingIntegrationError | Rejected> => Effect.gen(function* () {
@@ -189,7 +189,7 @@ export function recordPendingIntegrationFailure(
   return runSync(recordPendingIntegrationFailureEffect(store, input));
 }
 
-export const recordPendingIntegrationFailureEffect = (
+const recordPendingIntegrationFailureEffect = (
   store: StateStore,
   input: { runId: string; epochId: string; attempt: number; reason: string; occurredAt?: string },
 ): Effect.Effect<PendingIntegrationRecord, PendingIntegrationError | Rejected> => Effect.gen(function* () {

@@ -29,17 +29,17 @@ import type { AgentToolRuntimeContext } from "../types.js";
 import { commandToolPayload } from "./results.js";
 
 /** Determine the graph DB path from game metadata or global defaults. */
-export function graphDbForContext(context: AgentToolRuntimeContext): string {
+function graphDbForContext(context: AgentToolRuntimeContext): string {
   return context.game?.graphDbPath ?? resourceGraphDbPath();
 }
 
 /** Return the set of currently registered knowledge source ids. */
-export function registeredSourceIds(): Set<string> {
+function registeredSourceIds(): Set<string> {
   return new Set(readSourceRegistry().map((source) => source.id));
 }
 
 /** Return the set of currently registered knowledge tool ids. */
-export function registeredToolIds(context: ToolRuntimeContext = {}): Set<string> {
+function registeredToolIds(context: ToolRuntimeContext = {}): Set<string> {
   return registeredToolIdsForContext(context);
 }
 
@@ -67,7 +67,7 @@ const runSourceApiEffect = (sourceId: string, scriptName: string, args: string[]
 });
 
 /** Run a source-local API script with fixed arguments. */
-export function runSourceApi(sourceId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
+function runSourceApi(sourceId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
   return runPromise(runSourceApiEffect(sourceId, scriptName, args));
 }
 
@@ -89,12 +89,12 @@ export const runKnowledgeToolApiForContextEffect = (
 };
 
 /** Run a registered tool API script with fixed arguments. */
-export function runKnowledgeToolApi(toolId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
+function runKnowledgeToolApi(toolId: string, scriptName: string, args: string[]): Promise<Record<string, unknown>> {
   return runPromise(runKnowledgeToolApiForContextEffect({}, toolId, scriptName, args));
 }
 
 /** Run a registered tool API script with game/worktree-scoped runtime context. */
-export function runKnowledgeToolApiForContext(
+function runKnowledgeToolApiForContext(
   context: ToolRuntimeContext,
   toolId: string,
   scriptName: string,

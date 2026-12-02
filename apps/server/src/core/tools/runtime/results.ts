@@ -17,7 +17,7 @@ export function boundedLimit(value: unknown, fallback = 10, max = 25): number {
 }
 
 /** Normalize an untrusted registry id before using it in a filesystem path. */
-export function safeRegistryId(value: unknown): string {
+function safeRegistryId(value: unknown): string {
   const id = String(value ?? "").trim();
   if (!/^[a-z0-9_][a-z0-9_-]*$/i.test(id)) return "";
   return id;

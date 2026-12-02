@@ -90,7 +90,7 @@ export const importAgentSharedStateLessonsEffect = (
   return Effect.sync(() => writeAgentSharedStateLessons(inputPath, resolve(options.outputPath ?? agentSharedStateEnrichmentPath())));
 });
 
-export function importAgentSharedStateLessons(options: ImportAgentSharedStateOptions): ImportAgentSharedStateResult {
+function importAgentSharedStateLessons(options: ImportAgentSharedStateOptions): ImportAgentSharedStateResult {
   return runSync(importAgentSharedStateLessonsEffect(options));
 }
 

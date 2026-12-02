@@ -38,18 +38,18 @@ import { Data, Effect, Schema } from "effect"
 import { underTestRunner } from "../summarizer-job/under-test-runner.js";
 
 /** A lessons or rulings file is missing or invalid, or the seed would touch the default knowledge root under a test runner. */
-export class SteeringSeedError extends Data.TaggedError("SteeringSeedError")<{ readonly message: string }> {}
+class SteeringSeedError extends Data.TaggedError("SteeringSeedError")<{ readonly message: string }> {}
 
 const seedError = (message: string) => new SteeringSeedError({ message });
 
 export const STEERING_LESSONS_RELATIVE_PATH = "knowledge/sources/injectable/steering_lessons/lessons.jsonl";
-export const STEERING_LESSON_LOCATOR_PREFIX = "steering-lesson:";
-export const STEERING_LESSON_LINK_ROLE = "steering_lesson";
+const STEERING_LESSON_LOCATOR_PREFIX = "steering-lesson:";
+const STEERING_LESSON_LINK_ROLE = "steering_lesson";
 export const REVIEW_RULINGS_RELATIVE_PATH = "knowledge/sources/injectable/steering_lessons/review_rulings.jsonl";
-export const REVIEW_RULING_LOCATOR_PREFIX = "review-ruling:";
+const REVIEW_RULING_LOCATOR_PREFIX = "review-ruling:";
 
 const OUTCOMES = ["real", "mixed", "loop_confirmed"] as const;
-export type SteeringLessonOutcome = (typeof OUTCOMES)[number];
+type SteeringLessonOutcome = (typeof OUTCOMES)[number];
 
 // SteeringLesson stays a TypeScript type: it uses SteeringLessonOutcome, which stays a TypeScript type.
 export interface SteeringLesson {
@@ -66,7 +66,7 @@ const isString = (value: unknown): value is string => typeof value === "string";
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Validate one parsed line; returns the problem or the lesson. */
-export function parseSteeringLesson(value: unknown): SteeringLesson | string {
+function parseSteeringLesson(value: unknown): SteeringLesson | string {
   if (!isRecord(value)) return "not an object";
   for (const key of ["id", "function", "pr", "reviewed_by"] as const) {
     if (!isString(value[key]) || value[key] === "") return `missing ${key}`;
@@ -87,7 +87,7 @@ export function readSteeringLessons(path: string): SteeringLesson[] {
   return runSync(readSteeringLessonsEffect(path));
 }
 
-export const readSteeringLessonsEffect = (path: string): Effect.Effect<SteeringLesson[], SteeringSeedError | Rejected> => Effect.gen(function* () {
+const readSteeringLessonsEffect = (path: string): Effect.Effect<SteeringLesson[], SteeringSeedError | Rejected> => Effect.gen(function* () {
   const text = yield* fromSync(() => readFileSync(path, "utf8"));
   const lessons: SteeringLesson[] = [];
   const problems: string[] = [];
@@ -128,7 +128,7 @@ export function steeringLessonText(lesson: SteeringLesson): string {
   return lines.join("\n");
 }
 
-export function steeringLessonLocator(lesson: Pick<SteeringLesson, "id">): string {
+function steeringLessonLocator(lesson: Pick<SteeringLesson, "id">): string {
   return `${STEERING_LESSON_LOCATOR_PREFIX}${lesson.id}`;
 }
 
@@ -137,16 +137,16 @@ function citationLocator(lesson: SteeringLesson): string {
   return `pr://sms-pr189-split-${lesson.pr.replace(/[^\w.-]/g, "_")}`;
 }
 
-export const SteeringLessonAction = Schema.Literals(["admit", "update", "unchanged"])
-export type SteeringLessonAction = typeof SteeringLessonAction.Type
+const SteeringLessonAction = Schema.Literals(["admit", "update", "unchanged"])
+type SteeringLessonAction = typeof SteeringLessonAction.Type
 
-export const SteeringLessonSeedRow = Schema.Struct({
+const SteeringLessonSeedRow = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   locator: Schema.mutableKey(Schema.String),
   action: Schema.mutableKey(SteeringLessonAction),
   linkedTargets: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
 })
-export type SteeringLessonSeedRow = typeof SteeringLessonSeedRow.Type
+type SteeringLessonSeedRow = typeof SteeringLessonSeedRow.Type
 
 export const SteeringLessonSeedResult = Schema.Struct({
   applied: Schema.mutableKey(Schema.Boolean),
@@ -222,7 +222,7 @@ export function seedSteeringLessons(
 }
 
 // ReviewRulingExample stays a TypeScript type: it mixes an index signature with named keys.
-export interface ReviewRulingExample {
+interface ReviewRulingExample {
   file?: string;
   [key: string]: unknown;
 }
@@ -243,7 +243,7 @@ export interface ReviewRuling {
 }
 
 /** Validate one parsed ruling line; returns the problem or the ruling. */
-export function parseReviewRuling(value: unknown): ReviewRuling | string {
+function parseReviewRuling(value: unknown): ReviewRuling | string {
   if (!isRecord(value)) return "not an object";
   for (const key of ["id", "date", "pr", "reviewer", "quote", "rule"] as const) {
     if (!isString(value[key]) || value[key] === "") return `missing ${key}`;
@@ -273,7 +273,7 @@ export function readReviewRulings(path: string): ReviewRuling[] {
   return runSync(readReviewRulingsEffect(path));
 }
 
-export const readReviewRulingsEffect = (path: string): Effect.Effect<ReviewRuling[], SteeringSeedError | Rejected> => Effect.gen(function* () {
+const readReviewRulingsEffect = (path: string): Effect.Effect<ReviewRuling[], SteeringSeedError | Rejected> => Effect.gen(function* () {
   const text = yield* fromSync(() => readFileSync(path, "utf8"));
   const rulings: ReviewRuling[] = [];
   const problems: string[] = [];
@@ -301,7 +301,7 @@ export const readReviewRulingsEffect = (path: string): Effect.Effect<ReviewRulin
   return rulings;
 });
 
-export function reviewRulingLocator(ruling: Pick<ReviewRuling, "id">): string {
+function reviewRulingLocator(ruling: Pick<ReviewRuling, "id">): string {
   return `${REVIEW_RULING_LOCATOR_PREFIX}${ruling.id}`;
 }
 
@@ -362,7 +362,7 @@ export function seedReviewRulings(
   return { applied: options.apply, rows };
 }
 
-export function renderSeedReport(gameId: string, lessonsPath: string, result: SteeringLessonSeedResult, noun = "steering lessons"): string {
+function renderSeedReport(gameId: string, lessonsPath: string, result: SteeringLessonSeedResult, noun = "steering lessons"): string {
   const counts = { admit: 0, update: 0, unchanged: 0 };
   for (const row of result.rows) counts[row.action] += 1;
   return [
@@ -398,7 +398,7 @@ export function runSeedCli(argv: string[]): string {
   return runSync(runSeedCliEffect(argv));
 }
 
-export const runSeedCliEffect = (argv: string[]) => Effect.gen(function* () {
+const runSeedCliEffect = (argv: string[]) => Effect.gen(function* () {
   const parsed = args(argv);
   const gameId = stringArg(parsed, "--game") ?? "sms";
   const lessonsArg = stringArg(parsed, "--lessons");

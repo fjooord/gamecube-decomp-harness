@@ -19,7 +19,7 @@ type MetricKey =
   | (typeof FUNCTION_KEYS_TO_DIFF)[number]
   | (typeof SECTION_KEYS_TO_DIFF)[number];
 
-export const MetricValues = Schema.Struct({
+const MetricValues = Schema.Struct({
   fuzzy_match_percent: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
   matched_code_percent: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
   matched_data_percent: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
@@ -29,7 +29,7 @@ export const MetricValues = Schema.Struct({
   matched_data: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
   size: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
 })
-export type MetricValues = typeof MetricValues.Type
+type MetricValues = typeof MetricValues.Type
 
 const ReportRow = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
@@ -73,7 +73,7 @@ export const ReportEntry = Schema.Struct({
 })
 export type ReportEntry = typeof ReportEntry.Type
 
-export const RenamedFunction = Schema.Struct({
+const RenamedFunction = Schema.Struct({
   unitName: Schema.mutableKey(Schema.String),
   fromName: Schema.mutableKey(Schema.String),
   toName: Schema.mutableKey(Schema.String),
@@ -83,7 +83,7 @@ export const RenamedFunction = Schema.Struct({
   toPercent: Schema.mutableKey(Schema.Number),
   pairedBy: Schema.mutableKey(Schema.Literals(["address", "size"]))
 })
-export type RenamedFunction = typeof RenamedFunction.Type
+type RenamedFunction = typeof RenamedFunction.Type
 
 export const MovedUnit = Schema.Struct({
   from: Schema.mutableKey(Schema.String),
@@ -107,8 +107,8 @@ export const RegressionReportSummary = Schema.Struct({
 })
 export type RegressionReportSummary = typeof RegressionReportSummary.Type
 
-export const PrPromotionStatus = Schema.Literals(["pr_ready", "local_only", "blocked"])
-export type PrPromotionStatus = typeof PrPromotionStatus.Type
+const PrPromotionStatus = Schema.Literals(["pr_ready", "local_only", "blocked"])
+type PrPromotionStatus = typeof PrPromotionStatus.Type
 
 export const PrPromotionPolicy = Schema.Struct({
   minNewMatches: Schema.mutableKey(Schema.Number),
@@ -118,7 +118,7 @@ export const PrPromotionPolicy = Schema.Struct({
 })
 export type PrPromotionPolicy = typeof PrPromotionPolicy.Type
 
-export const PrPromotionEvidence = Schema.Struct({
+const PrPromotionEvidence = Schema.Struct({
   newMatches: Schema.mutableKey(Schema.Number),
   matchedCodeBytesDelta: Schema.mutableKey(Schema.Number),
   matchedDataBytesDelta: Schema.mutableKey(Schema.Number),
@@ -128,7 +128,7 @@ export const PrPromotionEvidence = Schema.Struct({
   fuzzyRegressions: Schema.mutableKey(Schema.Number),
   metricRegressions: Schema.mutableKey(Schema.Number)
 })
-export type PrPromotionEvidence = typeof PrPromotionEvidence.Type
+type PrPromotionEvidence = typeof PrPromotionEvidence.Type
 
 export const PrPromotionEvaluation = Schema.Struct({
   status: Schema.mutableKey(PrPromotionStatus),
@@ -784,7 +784,7 @@ export const writePrReportEffect = (
   return report;
 });
 
-export function writePrReport(
+function writePrReport(
   reportChangesPath: string,
   outputPath: string,
   title: string,

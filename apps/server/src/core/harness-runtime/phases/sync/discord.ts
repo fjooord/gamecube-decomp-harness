@@ -19,7 +19,7 @@ export async function refreshDiscordMirror(options: {
   return runPromise(refreshDiscordMirrorEffect(options));
 }
 
-export const refreshDiscordMirrorEffect = (options: { timeoutMs?: number }) => Effect.gen(function* () {
+const refreshDiscordMirrorEffect = (options: { timeoutMs?: number }) => Effect.gen(function* () {
   const cwd = yield* fromSync(() => sourceStorageRoot("discord_raw"));
   const timeoutMs = Math.max(1, Math.floor(options.timeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS));
 

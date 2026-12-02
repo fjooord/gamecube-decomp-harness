@@ -5,8 +5,8 @@ import { invariant } from "@server/core/shared/invariant";
 import { fromPromise, fromSync, type Rejected, runPromise, runSync, tryCatch } from "@server/core/shared/run";
 import { Data, Effect, Schema } from "effect"
 
-export const SOURCE_STAGES = ["acquisition", "import", "search_index", "curation"] as const;
-export type SourceStage = typeof SOURCE_STAGES[number];
+const SOURCE_STAGES = ["acquisition", "import", "search_index", "curation"] as const;
+type SourceStage = typeof SOURCE_STAGES[number];
 // SourceDefinition stays a TypeScript type: it uses SourceStage, which stays a TypeScript type.
 export interface SourceDefinition {
   identity: { game_id: string; source_id: string; kind: "pr" | "discord" | "wiki"; upstream: string };
@@ -30,12 +30,12 @@ export const SourceCapture = Schema.Struct({
   cursor: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
 })
 export type SourceCapture = typeof SourceCapture.Type
-export const SourceStageState = Schema.Struct({
+const SourceStageState = Schema.Struct({
   status: Schema.mutableKey(Schema.Literals(["pending", "running", "complete", "failed", "unavailable"])),
   counts: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number)))),
   reason: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type SourceStageState = typeof SourceStageState.Type
+type SourceStageState = typeof SourceStageState.Type
 // SourceState stays a TypeScript type: it uses `SourceDefinition["identity"]`, which has no exact Schema.
 export interface SourceState {
   identity: SourceDefinition["identity"];
@@ -46,14 +46,14 @@ export interface SourceState {
   readiness: "pending" | "ready" | "disabled" | "unavailable" | "blocked";
   reason?: string | undefined;
 }
-export const SourceStageResult = Schema.Struct({
+const SourceStageResult = Schema.Struct({
   status: Schema.mutableKey(Schema.Literals(["complete", "pending", "unavailable"])),
   counts: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number)))),
   reason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   capture: Schema.mutableKey(Schema.optionalKey(SourceCapture))
 })
-export type SourceStageResult = typeof SourceStageResult.Type
-export interface SourceStageContext {
+type SourceStageResult = typeof SourceStageResult.Type
+interface SourceStageContext {
   source: SourceDefinition;
   capture?: SourceCapture;
   /** Adapters must use this key to deduplicate side effects after interrupted publication. */
@@ -107,7 +107,7 @@ export const validateSourceDefinitionsEffect = (gameId: string, sources: SourceD
     }
   });
 
-export function validateSourceDefinitions(gameId: string, sources: SourceDefinition[]): void {
+function validateSourceDefinitions(gameId: string, sources: SourceDefinition[]): void {
   runSync(validateSourceDefinitionsEffect(gameId, sources));
 }
 function initial(source: SourceDefinition, operationId: string): SourceState {
@@ -244,7 +244,7 @@ export function recoverSourcePipelineLock(input: { stateRoot: string; gameId: st
   runSync(recoverSourcePipelineLockEffect(input));
 }
 
-export const recoverSourcePipelineLockEffect = (
+const recoverSourcePipelineLockEffect = (
   input: { stateRoot: string; gameId: string; expectedPid: number; expectedOperationId: string },
 ): Effect.Effect<void, SourceConfigError | Rejected> => Effect.gen(function* () {
   yield* identifier(input.gameId);

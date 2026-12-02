@@ -55,7 +55,7 @@ export type BoundaryStepFailureMetadata = typeof BoundaryStepFailureMetadata.Typ
 export interface BoundaryStepErrorLike extends Error, BoundaryStepFailureMetadata {}
 
 /** A boundary step failed; it carries the phase and the command output evidence. */
-export class BoundaryStepError extends Data.TaggedError("BoundaryStepError")<{
+class BoundaryStepError extends Data.TaggedError("BoundaryStepError")<{
   readonly message: string;
   readonly phase: string;
   readonly exitCode?: number;

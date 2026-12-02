@@ -57,7 +57,7 @@ function stepPath(artifactPath: string, step: string): string {
  * emitted are kept as they are; a missing `base_rev` falls back to the claim
  * base and a missing `edits_hash` to the steering run's `edits` step.
  */
-export function bindUnusedChecks(
+function bindUnusedChecks(
   rows: readonly Record<string, unknown>[],
   binding: { baseRev: string | null; editsHash: string | null },
 ): BoundUnusedCheck[] {

@@ -1,6 +1,5 @@
 export {
   backfillLibrarianPrompt,
-  type BackfillLibrarianPromptOptions,
 } from "./prompt.js";
 
 export const backfillLibrarianAgent = {

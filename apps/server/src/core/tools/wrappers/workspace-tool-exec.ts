@@ -70,7 +70,7 @@ const toolpackReady = (sandboxHandle: SandboxHandle, toolpackId: string): Effect
 });
 
 /** Image path of the pinned TP/TWW JSystem reference sources (`/opt/refs/jsystem/{tp,tww}`). */
-export const SANDBOX_JSYSTEM_REFS_ROOT = "/opt/refs/jsystem";
+const SANDBOX_JSYSTEM_REFS_ROOT = "/opt/refs/jsystem";
 const SANDBOX_PROBE_TIMEOUT_MS = 30_000;
 const sandboxProbes = new WeakMap<SandboxHandle, Map<string, Promise<SandboxExecResult>>>();
 
@@ -92,10 +92,10 @@ export function sandboxProbe(sandboxHandle: SandboxHandle, command: string[]): P
 }
 
 /** Whether `path` is a directory in the sandbox (cached per sandbox handle). */
-export const sandboxDirectoryExistsEffect = (sandboxHandle: SandboxHandle, path: string): Effect.Effect<boolean, Rejected> =>
+const sandboxDirectoryExistsEffect = (sandboxHandle: SandboxHandle, path: string): Effect.Effect<boolean, Rejected> =>
   fromPromise(() => sandboxProbe(sandboxHandle, ["test", "-d", path])).pipe(Effect.map((result) => result.exitCode === 0));
 
-export function sandboxDirectoryExists(sandboxHandle: SandboxHandle, path: string): Promise<boolean> {
+function sandboxDirectoryExists(sandboxHandle: SandboxHandle, path: string): Promise<boolean> {
   return runPromise(sandboxDirectoryExistsEffect(sandboxHandle, path));
 }
 
@@ -138,7 +138,7 @@ export const realCodeEvidenceSandboxArgsEffect = (
   return { args: [...args, "--refs-root", SANDBOX_JSYSTEM_REFS_ROOT] };
 });
 
-export function realCodeEvidenceSandboxArgs(
+function realCodeEvidenceSandboxArgs(
   sandboxHandle: SandboxHandle,
   args: string[],
 ): Promise<{ args: string[] } | { missing: string }> {
@@ -221,6 +221,6 @@ export const runWorkspaceToolApiEffect = (params: WorkspaceToolApiParams): Effec
   };
 });
 
-export function runWorkspaceToolApi(params: WorkspaceToolApiParams): Promise<Record<string, unknown>> {
+function runWorkspaceToolApi(params: WorkspaceToolApiParams): Promise<Record<string, unknown>> {
   return runPromise(runWorkspaceToolApiEffect(params));
 }

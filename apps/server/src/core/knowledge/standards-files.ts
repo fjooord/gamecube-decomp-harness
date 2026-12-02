@@ -38,8 +38,8 @@ export interface SliceJsonlRecord<T> {
   scope: StandardsScope;
 }
 
-export const GLOBAL_STANDARDS_DIR_ENV = "REVIEW_LINT_GLOBAL_STANDARDS_DIR";
-export const GLOBAL_STANDARDS_SOURCE_ID = "decomp_standards";
+const GLOBAL_STANDARDS_DIR_ENV = "REVIEW_LINT_GLOBAL_STANDARDS_DIR";
+const GLOBAL_STANDARDS_SOURCE_ID = "decomp_standards";
 
 /** Slices root of the global standards set (env override, else `<globalKnowledgeRoot>/sources/injectable/decomp_standards/standards`). */
 const globalStandardsSlicesRootEffect: Effect.Effect<string, Config.ConfigError> = Effect.gen(function* () {
@@ -48,7 +48,7 @@ const globalStandardsSlicesRootEffect: Effect.Effect<string, Config.ConfigError>
   return standardsSlicesRoot(globalSourceStorageRoot(GLOBAL_STANDARDS_SOURCE_ID));
 });
 
-export function globalStandardsSlicesRoot(): string {
+function globalStandardsSlicesRoot(): string {
   return runSync(globalStandardsSlicesRootEffect);
 }
 

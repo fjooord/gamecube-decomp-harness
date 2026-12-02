@@ -5,17 +5,17 @@ import type {
 } from "@server/core/harness-runtime/run-state/write-set-categories";
 import { Schema } from "effect"
 
-export const QA_REPAIR_QUEUE_SCHEMA_VERSION = "qa_repair_queue_v1";
+const QA_REPAIR_QUEUE_SCHEMA_VERSION = "qa_repair_queue_v1";
 export const QA_REPAIR_QUEUE_ITEM_SCHEMA_VERSION = "qa_repair_queue_item_v2";
-export const QA_REPAIR_SUMMARY_SCHEMA_VERSION = "qa_repair_summary_v1";
-export const QA_REPAIR_SHIP_STATUS_SCHEMA_VERSION = "qa_repair_ship_status_v1";
+const QA_REPAIR_SUMMARY_SCHEMA_VERSION = "qa_repair_summary_v1";
+const QA_REPAIR_SHIP_STATUS_SCHEMA_VERSION = "qa_repair_ship_status_v1";
 
-export const QaRepairLane = Schema.Literals(["match", "improvement", "support", "unknown"])
-export type QaRepairLane = typeof QaRepairLane.Type
-export const QaRepairItemStatus = Schema.Literals(["queued", "in_progress", "clean_same_match", "clean_lower_score", "needs_rework", "false_positive", "blocked", "blocked_needs_cross_file"])
-export type QaRepairItemStatus = typeof QaRepairItemStatus.Type
+const QaRepairLane = Schema.Literals(["match", "improvement", "support", "unknown"])
+type QaRepairLane = typeof QaRepairLane.Type
+const QaRepairItemStatus = Schema.Literals(["queued", "in_progress", "clean_same_match", "clean_lower_score", "needs_rework", "false_positive", "blocked", "blocked_needs_cross_file"])
+type QaRepairItemStatus = typeof QaRepairItemStatus.Type
 
-export const QaRepairProof = Schema.Struct({
+const QaRepairProof = Schema.Struct({
   checkpointItemId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   disposition: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   lane: Schema.mutableKey(QaRepairLane),
@@ -26,9 +26,9 @@ export const QaRepairProof = Schema.Struct({
   summaryPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   patchPath: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type QaRepairProof = typeof QaRepairProof.Type
+type QaRepairProof = typeof QaRepairProof.Type
 
-export const QaRepairCandidateFile = Schema.Struct({
+const QaRepairCandidateFile = Schema.Struct({
   sourcePath: Schema.mutableKey(Schema.String),
   lane: Schema.mutableKey(QaRepairLane),
   proofs: Schema.mutableKey(Schema.mutable(Schema.Array(QaRepairProof))),
@@ -37,7 +37,7 @@ export const QaRepairCandidateFile = Schema.Struct({
   ruleCounts: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
   status: Schema.mutableKey(Schema.Literals(["clean", "warning_only", "needs_qa_repair"]))
 })
-export type QaRepairCandidateFile = typeof QaRepairCandidateFile.Type
+type QaRepairCandidateFile = typeof QaRepairCandidateFile.Type
 
 export const QaRepairAttempt = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
@@ -86,7 +86,7 @@ export interface QaRepairQueueItem {
   required_cross_file_paths?: string[];
 }
 
-export interface QaRepairIgnoredFinding {
+interface QaRepairIgnoredFinding {
   finding: QaScanFinding;
   reason: string;
 }
@@ -258,7 +258,7 @@ function proofFromCheckpointItem(raw: unknown, includeImprovementCandidates: boo
   };
 }
 
-export function candidateProofsFromCheckpoint(checkpoint: unknown, options: { includeImprovementCandidates?: boolean | undefined } = {}): QaRepairProof[] {
+function candidateProofsFromCheckpoint(checkpoint: unknown, options: { includeImprovementCandidates?: boolean | undefined } = {}): QaRepairProof[] {
   const payload = asObject(checkpoint);
   const includeImprovementCandidates = options.includeImprovementCandidates !== false;
   const proofs: QaRepairProof[] = [];

@@ -121,13 +121,13 @@ print(json.dumps({
 }))
 `.trim();
 
-export const SandboxProjectUnit = Schema.Struct({
+const SandboxProjectUnit = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
   basePath: Schema.mutableKey(Schema.NullOr(Schema.String)),
   targetPath: Schema.mutableKey(Schema.NullOr(Schema.String)),
   sourcePath: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type SandboxProjectUnit = typeof SandboxProjectUnit.Type
+type SandboxProjectUnit = typeof SandboxProjectUnit.Type
 
 export const SandboxProjectLayout = Schema.Struct({
   version: Schema.mutableKey(Schema.String),
@@ -223,12 +223,12 @@ export function resolveSandboxProjectLayout(
   return runPromise(resolveSandboxProjectLayoutEffect(handle, workspaceRoot));
 }
 
-export function unitForObjectPath(layout: SandboxProjectLayout, objectPath: string): SandboxProjectUnit | null {
+function unitForObjectPath(layout: SandboxProjectLayout, objectPath: string): SandboxProjectUnit | null {
   const targetPath = `${layout.objectRoot}/${objectPath}`;
   return layout.units.find((unit) => unit.targetPath === targetPath) ?? null;
 }
 
-export function unitForTranslationUnit(layout: SandboxProjectLayout, input: string): SandboxProjectUnit | null {
+function unitForTranslationUnit(layout: SandboxProjectLayout, input: string): SandboxProjectUnit | null {
   const inputExtension = posix.extname(input);
   const inputStem = inputExtension ? input.slice(0, -inputExtension.length) : input;
   return layout.units.find((unit) => {
@@ -261,6 +261,6 @@ export const contextGenerationCommandEffect = (
   return Effect.fail(layoutError("the project has no supported context generation script"));
 };
 
-export function contextGenerationCommand(layout: SandboxProjectLayout, sourcePath: string | null, outputPath = "build/ctx.c"): string[] {
+function contextGenerationCommand(layout: SandboxProjectLayout, sourcePath: string | null, outputPath = "build/ctx.c"): string[] {
   return runSync(contextGenerationCommandEffect(layout, sourcePath, outputPath));
 }

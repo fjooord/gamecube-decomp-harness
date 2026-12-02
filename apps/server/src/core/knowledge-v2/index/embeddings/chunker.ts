@@ -30,7 +30,7 @@ export function isEmbeddableText(text: string): boolean {
   return text.trim().length > 0;
 }
 
-export function partitionEmbeddableChunks(chunks: EmbeddingChunk[]): PartitionedEmbeddingChunks {
+function partitionEmbeddableChunks(chunks: EmbeddingChunk[]): PartitionedEmbeddingChunks {
   const embeddable = chunks.filter((chunk) => isEmbeddableText(chunk.text));
   return { chunks: embeddable, skippedEmpty: chunks.length - embeddable.length };
 }

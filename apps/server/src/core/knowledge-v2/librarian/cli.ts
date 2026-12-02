@@ -71,7 +71,7 @@ export function parseLibrarianArgs(args: Map<string, string | true>): LibrarianC
   return runSync(parseLibrarianArgsEffect(args));
 }
 
-export const parseLibrarianArgsEffect = (args: Map<string, string | true>): Effect.Effect<LibrarianCliArgs, LibrarianCliError> =>
+const parseLibrarianArgsEffect = (args: Map<string, string | true>): Effect.Effect<LibrarianCliArgs, LibrarianCliError> =>
   Effect.gen(function* () {
     const runId = yield* requiredStringArg(args, "--run-id");
     const pathwayArg = yield* optionalStringArg(args, "--pathway");
@@ -166,7 +166,7 @@ export const kg2LibrarianEffect = (globals: GlobalArgs, args: Map<string, string
   })));
 });
 
-export function readStatus(store: KnowledgeStore, stateDir: string, runId: string): LibrarianStatus {
+function readStatus(store: KnowledgeStore, stateDir: string, runId: string): LibrarianStatus {
   const logPath = resolve(librarianRunDirectory(stateDir, runId), "run-log.jsonl");
   let passesLogged = 0;
   let passesFailed = 0;

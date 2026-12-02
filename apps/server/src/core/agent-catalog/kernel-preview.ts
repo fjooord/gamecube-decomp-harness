@@ -115,11 +115,11 @@ export interface KernelPreviewDeps {
   loadFirstDiff?: (target: KernelPreviewTarget) => Record<string, unknown>;
 }
 
-export const KernelPreviewTarget = Schema.Struct({
+const KernelPreviewTarget = Schema.Struct({
   unit: Schema.mutableKey(Schema.String),
   symbol: Schema.mutableKey(Schema.String)
 })
-export type KernelPreviewTarget = typeof KernelPreviewTarget.Type
+type KernelPreviewTarget = typeof KernelPreviewTarget.Type
 
 // KernelPreviewOptions stays a TypeScript type: it uses the generic type `Pick<KernelPreviewDeps, "target" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "previousAttempt" | "compilerDelta">`.
 export type KernelPreviewOptions = Pick<KernelPreviewDeps, "target" | "advisoryAdjudication" | "stackFramePolicy" | "steeringGate" | "ordering" | "previousAttempt" | "compilerDelta">;

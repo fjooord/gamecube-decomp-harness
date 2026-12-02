@@ -15,9 +15,8 @@ import { Data, Effect, Schema } from "effect"
 /** The stored migration rows do not match the migrations of this build. */
 export class KnowledgeMigrationError extends Data.TaggedError("KnowledgeMigrationError")<{ readonly message: string }> {}
 
-export type { KnowledgeStorageMigration } from "./types.js";
 
-export const knowledgeStorageMigrations: readonly KnowledgeStorageMigration[] = Object.freeze([
+const knowledgeStorageMigrations: readonly KnowledgeStorageMigration[] = Object.freeze([
   baselineMigration,
   runNarrativeMigration,
   evidenceFactIdIndexMigration,

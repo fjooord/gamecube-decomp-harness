@@ -13,9 +13,9 @@ import { fromPromise, reason, runPromise } from "@server/core/shared/run";
 export type { GameFormattingConfig };
 
 /** Source extensions the harness formats; upstream CI covers a superset but decomp work only touches these. */
-export const FORMATTED_SOURCE_RE = /\.(?:c|cc|cpp|h|hpp)$/i;
-export const CLANG_FORMAT_CHECK_ARGS = ["--dry-run", "--Werror", "--style=file", "--fallback-style=none"] as const;
-export const CLANG_FORMAT_APPLY_ARGS = ["-i", "--style=file", "--fallback-style=none"] as const;
+const FORMATTED_SOURCE_RE = /\.(?:c|cc|cpp|h|hpp)$/i;
+const CLANG_FORMAT_CHECK_ARGS = ["--dry-run", "--Werror", "--style=file", "--fallback-style=none"] as const;
+const CLANG_FORMAT_APPLY_ARGS = ["-i", "--style=file", "--fallback-style=none"] as const;
 const FILES_PER_INVOCATION = 200;
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 

@@ -21,12 +21,12 @@ if len(data)>int(sys.argv[3]): raise ValueError('file_too_large')
 print(json.dumps({'source':data.decode('utf-8')}))`;
 
 /** A source-view read was refused: the path leaves the checkout, is not C source, or the file is unusable. */
-export class SourceViewReadError extends Data.TaggedError("SourceViewReadError")<{ readonly message: string }> {}
+class SourceViewReadError extends Data.TaggedError("SourceViewReadError")<{ readonly message: string }> {}
 
 const refused = (message: string) => new SourceViewReadError({ message });
 
 /** Reads one C source file for the source view: from the claim sandbox when present, else from the host checkout. */
-export const readSourceViewFileEffect = (
+const readSourceViewFileEffect = (
   context: AgentToolRuntimeContext,
   path: string,
 ): Effect.Effect<{ path: string; source: string }, SourceViewReadError | KnowledgeCheckoutError | GameConfigError | HarnessStateError | Rejected> => Effect.gen(function* () {

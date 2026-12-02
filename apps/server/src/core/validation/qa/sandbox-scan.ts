@@ -47,7 +47,7 @@ export const QaLintPlacement = Schema.Literals(["sandbox", "build"])
 export type QaLintPlacement = typeof QaLintPlacement.Type
 
 /** Per-exec ceiling for the scan itself; the scan reads a single attempt's diff. */
-export const SANDBOX_QA_SCAN_TIMEOUT_MS = 10 * 60_000;
+const SANDBOX_QA_SCAN_TIMEOUT_MS = 10 * 60_000;
 const SANDBOX_QA_PROBE_TIMEOUT_MS = 30_000;
 const SANDBOX_QA_UPLOAD_TIMEOUT_MS = 60_000;
 
@@ -139,7 +139,7 @@ export function sandboxQaScanPlan(params: {
 const readyProbes = new WeakMap<WorkspaceExec, Set<string>>();
 
 /** One cheap exec: the QA stamp, the toolpack stamp and the scanner all exist. Positive results are cached per exec. */
-export const sandboxQaAssetsReadyEffect = Effect.fn("sandboxQaAssetsReady")(function* (
+const sandboxQaAssetsReadyEffect = Effect.fn("sandboxQaAssetsReady")(function* (
   exec: WorkspaceExec,
   plan: Pick<SandboxQaScanPlan, "scriptPath" | "toolpackReadyPath">,
 ): Effect.fn.Return<boolean> {
@@ -159,7 +159,7 @@ export const sandboxQaAssetsReadyEffect = Effect.fn("sandboxQaAssetsReady")(func
   return true;
 });
 
-export function sandboxQaAssetsReady(exec: WorkspaceExec, plan: Pick<SandboxQaScanPlan, "scriptPath" | "toolpackReadyPath">): Promise<boolean> {
+function sandboxQaAssetsReady(exec: WorkspaceExec, plan: Pick<SandboxQaScanPlan, "scriptPath" | "toolpackReadyPath">): Promise<boolean> {
   return runPromise(sandboxQaAssetsReadyEffect(exec, plan));
 }
 
@@ -216,7 +216,7 @@ export const runSandboxQaScanDiffEffect = Effect.fn("runSandboxQaScanDiff")(func
   );
 });
 
-export function runSandboxQaScanDiff(exec: WorkspaceExec, params: RunSandboxQaScanDiffParams): Promise<QaScanInvocation> {
+function runSandboxQaScanDiff(exec: WorkspaceExec, params: RunSandboxQaScanDiffParams): Promise<QaScanInvocation> {
   return runPromise(runSandboxQaScanDiffEffect(exec, params));
 }
 
@@ -372,7 +372,7 @@ export const snapshotSandboxQaSourcesEffect = Effect.fn("snapshotSandboxQaSource
   );
 });
 
-export function snapshotSandboxQaSources(exec: WorkspaceExec, params: { dir: string; paths: string[] }): Promise<{ copied: string[]; revs: Record<string, string> }> {
+function snapshotSandboxQaSources(exec: WorkspaceExec, params: { dir: string; paths: string[] }): Promise<{ copied: string[]; revs: Record<string, string> }> {
   return runPromise(snapshotSandboxQaSourcesEffect(exec, params));
 }
 
@@ -393,7 +393,7 @@ export const restoreSandboxQaSnapshotFromGitEffect = Effect.fn("restoreSandboxQa
   );
 });
 
-export function restoreSandboxQaSnapshotFromGit(exec: WorkspaceExec, params: { dir: string; entries: Array<{ path: string; rev: string }> }): Promise<Record<string, string>> {
+function restoreSandboxQaSnapshotFromGit(exec: WorkspaceExec, params: { dir: string; entries: Array<{ path: string; rev: string }> }): Promise<Record<string, string>> {
   return runPromise(restoreSandboxQaSnapshotFromGitEffect(exec, params));
 }
 
@@ -432,7 +432,7 @@ export const generateSandboxQaDiffEffect = Effect.fn("generateSandboxQaDiff")(fu
   return { status: "ok", sections: parsed.sections, patchText: parsed.patch };
 });
 
-export function generateSandboxQaDiff(exec: WorkspaceExec, params: { snapshotDir: string; scratchDir: string; patchPath: string; paths: string[] }): Promise<SandboxQaDiffResult> {
+function generateSandboxQaDiff(exec: WorkspaceExec, params: { snapshotDir: string; scratchDir: string; patchPath: string; paths: string[] }): Promise<SandboxQaDiffResult> {
   return runPromise(generateSandboxQaDiffEffect(exec, params));
 }
 
@@ -479,7 +479,7 @@ export const routeWorkerQaScanEffect = Effect.fn("routeWorkerQaScan")(function* 
   };
 });
 
-export function routeWorkerQaScan(request: Pick<WorkerQaScanRequest, "exec" | "options" | "sandboxRepoRoot" | "placement">): Promise<WorkerSandboxQaRoute> {
+function routeWorkerQaScan(request: Pick<WorkerQaScanRequest, "exec" | "options" | "sandboxRepoRoot" | "placement">): Promise<WorkerSandboxQaRoute> {
   return runPromise(routeWorkerQaScanEffect(request));
 }
 
@@ -514,7 +514,7 @@ export function runWorkerQaScan(request: WorkerQaScanRequest): Promise<QaScanInv
 type BuildQaScanFailure = Effect.Error<ReturnType<typeof runQaScanDiffEffect>>;
 
 /** Today's path (Daytona build sandbox, or the host under ORCH_BUILD_EXECUTION=local), labelled with its surface. */
-export const runBuildQaScanEffect = Effect.fn("runBuildQaScan")(function* (
+const runBuildQaScanEffect = Effect.fn("runBuildQaScan")(function* (
   options: RunQaScanDiffOptions,
   buildRunner?: (options: RunQaScanDiffOptions) => Promise<QaScanInvocation>,
 ): Effect.fn.Return<QaScanInvocation, BuildQaScanFailure | Effect.Error<typeof remoteBuildsEnabledEffect>> {
@@ -523,7 +523,7 @@ export const runBuildQaScanEffect = Effect.fn("runBuildQaScan")(function* (
   return { ...invocation, executionSurface: surface };
 });
 
-export function runBuildQaScan(
+function runBuildQaScan(
   options: RunQaScanDiffOptions,
   buildRunner?: (options: RunQaScanDiffOptions) => Promise<QaScanInvocation>,
 ): Promise<QaScanInvocation> {

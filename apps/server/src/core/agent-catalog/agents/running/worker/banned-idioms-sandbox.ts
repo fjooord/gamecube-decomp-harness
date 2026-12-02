@@ -422,7 +422,7 @@ export const lintBannedIdiomsInSandboxEffect = (
  * uploaded to `requestPath`; a job that does not answer is `tool_unavailable`,
  * never a host lint.
  */
-export function lintBannedIdiomsInSandbox(
+function lintBannedIdiomsInSandbox(
   workspaceExec: WorkspaceExec,
   request: BannedIdiomSandboxRequest,
   requestPath: string,

@@ -1,6 +1,5 @@
 export {
   workerSummarizerPrompt,
-  type WorkerSummarizerPromptOptions,
 } from "./prompt.js";
 
 export const workerSummarizerAgent = {

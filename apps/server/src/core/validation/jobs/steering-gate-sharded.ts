@@ -140,8 +140,8 @@ export interface ShardReport {
   editsHash: string;
 }
 
-export const SharedGroupClass = Schema.Literals(["steering", "unanalysed", "unresolved", "real"])
-export type SharedGroupClass = typeof SharedGroupClass.Type
+const SharedGroupClass = Schema.Literals(["steering", "unanalysed", "unresolved", "real"])
+type SharedGroupClass = typeof SharedGroupClass.Type
 
 export const SteeringSharedGroup = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
@@ -156,11 +156,11 @@ export const SteeringSharedGroup = Schema.Struct({
 })
 export type SteeringSharedGroup = typeof SteeringSharedGroup.Type
 
-export const SteeringRecheckFailure = Schema.Struct({
+const SteeringRecheckFailure = Schema.Struct({
   report: Schema.mutableKey(Schema.String),
   error: Schema.mutableKey(Schema.String)
 })
-export type SteeringRecheckFailure = typeof SteeringRecheckFailure.Type
+type SteeringRecheckFailure = typeof SteeringRecheckFailure.Type
 
 export interface SteeringShardedBackfillResult extends SteeringBackfillResult {
   recheckFailures: SteeringRecheckFailure[];
@@ -179,7 +179,7 @@ export interface SteeringShardedBackfillResult extends SteeringBackfillResult {
 }
 
 /** `"include/X.hpp (no unit)"`: decide's coverage row for a changed file no unit compiles. */
-export function isHeaderPseudoUnit(unit: string): boolean {
+function isHeaderPseudoUnit(unit: string): boolean {
   return / \(no unit\)$/.test(unit);
 }
 
@@ -190,7 +190,7 @@ export function resolveReportPaths(spec: string, cwd: string): { reports: string
   return runSync(resolveReportPathsEffect(spec, cwd));
 }
 
-export const resolveReportPathsEffect = Effect.fn("resolveReportPaths")(function* (
+const resolveReportPathsEffect = Effect.fn("resolveReportPaths")(function* (
   spec: string,
   cwd: string,
 ): Effect.fn.Return<{ reports: string[]; failed: string[] }, SteeringGateError | Rejected> {
@@ -233,11 +233,11 @@ function canonical(path: string): string {
   }
 }
 
-export function loadShardReport(path: string, expect: { baseRev: string; headRev: string; repoRoot?: string }): ShardReport {
+function loadShardReport(path: string, expect: { baseRev: string; headRev: string; repoRoot?: string }): ShardReport {
   return runSync(loadShardReportEffect(path, expect));
 }
 
-export const loadShardReportEffect = Effect.fn("loadShardReport")(function* (
+const loadShardReportEffect = Effect.fn("loadShardReport")(function* (
   path: string,
   expect: { baseRev: string; headRev: string; repoRoot?: string },
 ): Effect.fn.Return<ShardReport, SteeringGateError> {

@@ -36,7 +36,7 @@ export function importWiki(store: KnowledgeStoreHandle, options: WikiImportOptio
   return runSync(importWikiEffect(store, options));
 }
 
-export const importWikiEffect = (store: KnowledgeStoreHandle, options: WikiImportOptions): Effect.Effect<WikiImportResult, Rejected> => Effect.gen(function* () {
+const importWikiEffect = (store: KnowledgeStoreHandle, options: WikiImportOptions): Effect.Effect<WikiImportResult, Rejected> => Effect.gen(function* () {
   const existingWatermark = yield* fromSync(() => getWatermark(store, "wiki"));
   const syncedAt = options.now?.() ?? new Date().toISOString();
   const pages = yield* fromSync(() => {

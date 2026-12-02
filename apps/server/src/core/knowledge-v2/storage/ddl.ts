@@ -15,7 +15,7 @@ export function configureConnection(db: Database): void {
   }
 }
 
-export const KNOWLEDGE_SCHEMA_DDL = `
+const KNOWLEDGE_SCHEMA_DDL = `
   CREATE TABLE target (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('function', 'data')),
@@ -208,5 +208,5 @@ export const KNOWLEDGE_SCHEMA_DDL = `
   CREATE UNIQUE INDEX subject_index_state_entity_id ON subject_index_state(entity_id) WHERE entity_id IS NOT NULL;
 `;
 
-export const FINAL_SCHEMA_DDL = KNOWLEDGE_SCHEMA_DDL;
+const FINAL_SCHEMA_DDL = KNOWLEDGE_SCHEMA_DDL;
 export const FULL_SCHEMA_DDL = KNOWLEDGE_SCHEMA_DDL;

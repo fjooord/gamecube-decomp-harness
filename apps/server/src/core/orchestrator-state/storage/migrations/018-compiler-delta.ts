@@ -23,7 +23,7 @@ import { type StorageMigration, syncMigration } from "./types.js";
  * Additive (one new table and two indexes): an older binary sees an "ahead"
  * schema and continues.
  */
-export const COMPILER_DELTA_DDL = `
+const COMPILER_DELTA_DDL = `
 CREATE TABLE IF NOT EXISTS steering_explain_jobs (
   id                  INTEGER PRIMARY KEY AUTOINCREMENT,
   observation_id      INTEGER NOT NULL,

@@ -155,7 +155,7 @@ export function runnerSummaryAdvisories(summary: unknown): QaScanFinding[] | nul
  * unreadable file is `evidence-missing`; a runner summary that is not JSON or
  * whose QA findings are malformed is `evidence-invalid`.
  */
-export function assembleSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): Promise<SourceAssembly> {
+function assembleSources(checkpoint: ConfirmedCheckpoint, repoRoot: string): Promise<SourceAssembly> {
   return runPromise(assembleSourcesEffect(checkpoint, repoRoot));
 }
 
@@ -189,7 +189,7 @@ export const assembleSourcesEffect = (checkpoint: ConfirmedCheckpoint, repoRoot:
  * adjudication from the checkpoint's current metadata. Null when a file can
  * no longer be read.
  */
-export function currentDigests(
+function currentDigests(
   checkpoint: ConfirmedCheckpoint,
   currentMetadata: Record<string, unknown>,
   repoRoot: string,

@@ -63,9 +63,9 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
  * owner id; a dead runner's job is reclaimed when its lease expires, and a
  * runner that lost its lease publishes nothing.
  */
-export const STEERING_EXPLAIN_TIMEOUT_MS = 15 * 60_000;
-export const STEERING_EXPLAIN_MAX_ATTEMPTS = 3;
-export const STEERING_EXPLAIN_RESULT_SCHEMA = "steering-explain-result-v1";
+const STEERING_EXPLAIN_TIMEOUT_MS = 15 * 60_000;
+const STEERING_EXPLAIN_MAX_ATTEMPTS = 3;
+const STEERING_EXPLAIN_RESULT_SCHEMA = "steering-explain-result-v1";
 const STEERING_EXPLAIN_DEFAULT_LIMIT = 10;
 /** The delta of a job queued without the observation's fidelity record (a gate from before the record). */
 export const STEERING_EXPLAIN_NO_FIDELITY = "reconstruction: no fidelity record";
@@ -76,7 +76,7 @@ const STEERING_EXPLAIN_LEASE_SLACK_MS = 5 * 60_000;
 const STEERING_EXPLAIN_REPORT_SLACK_SECONDS = 180;
 
 /** The tool hash lives in a leaf module the worker's observation hook imports. */
-export { STEERING_EXPLAIN_TOOL_FILES, steeringExplainToolFiles, steeringExplainToolHash } from "@server/core/harness-runtime/run-state/steering-explain-tool-hash.js";
+export { steeringExplainToolFiles, steeringExplainToolHash } from "@server/core/harness-runtime/run-state/steering-explain-tool-hash.js";
 
 export const SteeringExplainSummary = Schema.Struct({
   claimed: Schema.mutableKey(Schema.Number),
@@ -94,7 +94,7 @@ export type SteeringExplainSummary = typeof SteeringExplainSummary.Type
 /** `steering_explain.py <args>` on the host; `args` start with the subcommand (`prepare`). */
 export type SteeringExplainPrepare = (args: string[]) => Promise<CommandResult>;
 
-export function hostSteeringExplainPrepare(script: string, cwd: string, timeoutMs: number): SteeringExplainPrepare {
+function hostSteeringExplainPrepare(script: string, cwd: string, timeoutMs: number): SteeringExplainPrepare {
   return (args) => runCommand(cwd, ["python3", script, ...args], { timeoutMs });
 }
 
@@ -307,7 +307,7 @@ export function runSteeringExplainJobs(params: RunSteeringExplainJobsParams): Pr
   return runPromise(runSteeringExplainJobsEffect(params));
 }
 
-export const runSteeringExplainJobsEffect = Effect.fn("runSteeringExplainJobs")(function* (
+const runSteeringExplainJobsEffect = Effect.fn("runSteeringExplainJobs")(function* (
   params: RunSteeringExplainJobsParams,
 ): Effect.fn.Return<SteeringExplainSummary, Rejected> {
   const maxAttempts = params.maxAttempts ?? STEERING_EXPLAIN_MAX_ATTEMPTS;
@@ -381,12 +381,12 @@ export const runSteeringExplainJobsEffect = Effect.fn("runSteeringExplainJobs")(
 });
 
 /** `ORCH_STEERING_EXPLAIN_CONCURRENCY`: explain jobs the run loop runs at once (default 2; 0 disables). */
-export const STEERING_EXPLAIN_CONCURRENCY_ENV = "ORCH_STEERING_EXPLAIN_CONCURRENCY";
+const STEERING_EXPLAIN_CONCURRENCY_ENV = "ORCH_STEERING_EXPLAIN_CONCURRENCY";
 const STEERING_EXPLAIN_DEFAULT_CONCURRENCY = 2;
 const STEERING_EXPLAIN_DEFAULT_INTERVAL_MS = 30_000;
 
 /** The concurrency `ORCH_STEERING_EXPLAIN_CONCURRENCY` names; `env` replaces the process env when given. */
-export const steeringExplainConcurrencyEffect = (env?: Record<string, string | undefined>): Effect.Effect<number, SteeringExplainError> => {
+const steeringExplainConcurrencyEffect = (env?: Record<string, string | undefined>): Effect.Effect<number, SteeringExplainError> => {
   const read = Config.option(Config.String(STEERING_EXPLAIN_CONCURRENCY_ENV)).pipe(
     Effect.map(Option.getOrUndefined),
     Effect.orElseSucceed(() => undefined),
@@ -427,7 +427,7 @@ export interface SteeringExplainConsumerHandle {
 }
 
 /** What one consumer slot's run gets: the consumer's abort signal and closed flag, and its claim tracking. */
-export interface SteeringExplainRunContext {
+interface SteeringExplainRunContext {
   signal: AbortSignal;
   closed: () => boolean;
   onClaimed: (job: SteeringExplainJob, owner: string) => void;
@@ -457,7 +457,7 @@ export interface SteeringExplainConsumerParams {
 }
 
 /** The error a claim released at shutdown keeps. */
-export const STEERING_EXPLAIN_CANCELLED = "cancelled at shutdown";
+const STEERING_EXPLAIN_CANCELLED = "cancelled at shutdown";
 
 const DISABLED_CONSUMER: SteeringExplainConsumerHandle = {
   tick() {}, stop() {}, drain: () => Promise.resolve(true), close() {}, inFlight: () => 0, enabled: false,
@@ -618,6 +618,6 @@ export const steeringExplainJobEffect = Effect.fn("steeringExplainJob")(function
   yield* Console.log(JSON.stringify({ game_id: gameId, ...summary }, null, 2));
 });
 
-export function steeringExplainJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+function steeringExplainJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(steeringExplainJobEffect(globals, args));
 }

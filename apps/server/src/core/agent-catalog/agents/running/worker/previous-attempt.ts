@@ -41,41 +41,41 @@ import { Schema } from "effect"
  * nor attributed to steering. It wins over a rollback and is shown whatever
  * the current score, since a 100% the gate could not verify is not done.
  */
-export const PreviousAttemptRuleKind = Schema.Literals(["steering", "dead_unused_body", "out_of_order"])
-export type PreviousAttemptRuleKind = typeof PreviousAttemptRuleKind.Type
+const PreviousAttemptRuleKind = Schema.Literals(["steering", "dead_unused_body", "out_of_order"])
+type PreviousAttemptRuleKind = typeof PreviousAttemptRuleKind.Type
 
-export const PreviousAttemptRuling = Schema.Struct({
+const PreviousAttemptRuling = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   pr: Schema.mutableKey(Schema.NullOr(Schema.String)),
   reviewer: Schema.mutableKey(Schema.NullOr(Schema.String)),
   quote: Schema.mutableKey(Schema.String),
   rule: Schema.mutableKey(Schema.NullOr(Schema.String))
 })
-export type PreviousAttemptRuling = typeof PreviousAttemptRuling.Type
+type PreviousAttemptRuling = typeof PreviousAttemptRuling.Type
 
-export const PreviousAttemptRule = Schema.Struct({
+const PreviousAttemptRule = Schema.Struct({
   kind: Schema.mutableKey(Schema.Union([PreviousAttemptRuleKind, Schema.String])),
   name: Schema.mutableKey(Schema.String),
   summary: Schema.mutableKey(Schema.String),
   ruling: Schema.mutableKey(Schema.optionalKey(PreviousAttemptRuling))
 })
-export type PreviousAttemptRule = typeof PreviousAttemptRule.Type
+type PreviousAttemptRule = typeof PreviousAttemptRule.Type
 
-export const PreviousAttemptEdit = Schema.Struct({
+const PreviousAttemptEdit = Schema.Struct({
   file: Schema.mutableKey(Schema.String),
   line: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
   shapes: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
   before: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   after: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type PreviousAttemptEdit = typeof PreviousAttemptEdit.Type
+type PreviousAttemptEdit = typeof PreviousAttemptEdit.Type
 
-export const PreviousAttemptHint = Schema.Struct({
+const PreviousAttemptHint = Schema.Struct({
   cause: Schema.mutableKey(Schema.String),
   why: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   how_to_check: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type PreviousAttemptHint = typeof PreviousAttemptHint.Type
+type PreviousAttemptHint = typeof PreviousAttemptHint.Type
 
 /** The fields every variant carries, so callers can read them without narrowing. */
 const PreviousAttemptCommon = Schema.Struct({
@@ -107,12 +107,12 @@ export const RollbackPreviousAttempt = Schema.Struct({
 export type RollbackPreviousAttempt = typeof RollbackPreviousAttempt.Type
 
 /** An edit of an unverified match the gate could not explain (`unexplained_edit_groups`). */
-export const UnverifiedMatchEdit = Schema.Struct({
+const UnverifiedMatchEdit = Schema.Struct({
   ...PreviousAttemptEdit.fields,
   /** `held` (removable, kept for the unresolved function), `unresolved` or `incomplete`. */
   status: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type UnverifiedMatchEdit = typeof UnverifiedMatchEdit.Type
+type UnverifiedMatchEdit = typeof UnverifiedMatchEdit.Type
 
 /** Where provisioning puts a target's full gate report in the sandbox checkout (contract §3.2). */
 export function steeringReportLocator(observationId: string): string {
@@ -120,7 +120,7 @@ export function steeringReportLocator(observationId: string): string {
 }
 
 /** The label the worker packet uses for an `unverified_match`: the one label used everywhere. */
-export const UNVERIFIED_MATCH_PACKET_LABEL = UNVERIFIED_MATCH_LABEL;
+const UNVERIFIED_MATCH_PACKET_LABEL = UNVERIFIED_MATCH_LABEL;
 
 /**
  * A pending evidence-review request for this target: a behaviour-identical
@@ -149,7 +149,7 @@ export type OpenEvidenceReviewsLookup = (
 ) => readonly OpenEvidenceReview[];
 
 /** A stored review request in the packet's shape: `site_lines` `[4, 9]` becomes `"4-9"` (`"4"` for one line). */
-export function packetOpenReview(request: Pick<EvidenceReviewRequest, "id" | "site_file" | "site_lines" | "callee" | "callee_symbol" | "note" | "evidence" | "base_rev">): OpenEvidenceReview {
+function packetOpenReview(request: Pick<EvidenceReviewRequest, "id" | "site_file" | "site_lines" | "callee" | "callee_symbol" | "note" | "evidence" | "base_rev">): OpenEvidenceReview {
   const [first, last] = Array.isArray(request.site_lines) ? request.site_lines : [];
   const lines = typeof first === "number" ? (typeof last === "number" && last !== first ? `${first}-${last}` : `${first}`) : null;
   const worker = asObject(asObject(request.evidence).worker);
@@ -160,7 +160,7 @@ export function packetOpenReview(request: Pick<EvidenceReviewRequest, "id" | "si
 }
 
 /** The review store's open requests for one target, in the packet's shape. */
-export const storedOpenEvidenceReviews: OpenEvidenceReviewsLookup = (store, target) =>
+const storedOpenEvidenceReviews: OpenEvidenceReviewsLookup = (store, target) =>
   openEvidenceReviewsForTarget(store, target).map(packetOpenReview);
 
 /**
@@ -330,7 +330,7 @@ export const CheckFunctionFacts = Schema.Struct({
 export type CheckFunctionFacts = typeof CheckFunctionFacts.Type
 
 /** This function's facts in a `steering_check.py check` report (`{reduce, decision}`); null when it is not listed. */
-export function checkFunctionFacts(check: unknown, unit: string, symbol: string): CheckFunctionFacts | null {
+function checkFunctionFacts(check: unknown, unit: string, symbol: string): CheckFunctionFacts | null {
   const report = asObject(check);
   const decision = asObject(report.decision);
   const fn = asObjects(decision.functions).find((row) => row.unit === unit && row.name === symbol);

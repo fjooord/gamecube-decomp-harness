@@ -41,12 +41,12 @@ export class SteeringUnverifiedSweepError extends Data.TaggedError("SteeringUnve
  * done for the same target, inputs and tool is not queued again. An
  * `unavailable` row is never queued and never shown as an empty delta.
  */
-export const STEERING_UNVERIFIED_INVENTORY_SCHEMA = "steering-unverified-inventory-v1";
+const STEERING_UNVERIFIED_INVENTORY_SCHEMA = "steering-unverified-inventory-v1";
 
-export const SteeringUnverifiedClass = Schema.Literals(["distinct", "identical", "unavailable"])
-export type SteeringUnverifiedClass = typeof SteeringUnverifiedClass.Type
+const SteeringUnverifiedClass = Schema.Literals(["distinct", "identical", "unavailable"])
+type SteeringUnverifiedClass = typeof SteeringUnverifiedClass.Type
 
-export const SteeringUnverifiedInventoryRow = Schema.Struct({
+const SteeringUnverifiedInventoryRow = Schema.Struct({
   unit: Schema.mutableKey(Schema.String),
   symbol: Schema.mutableKey(Schema.String),
   class: Schema.mutableKey(SteeringUnverifiedClass),
@@ -57,7 +57,7 @@ export const SteeringUnverifiedInventoryRow = Schema.Struct({
   /** `--queue` only: whether the gate job was queued this run, and how many ablations. */
   queued: Schema.mutableKey(Schema.optionalKey(Schema.Struct({ gate: Schema.mutableKey(Schema.Boolean), ablations: Schema.mutableKey(Schema.Number) })))
 })
-export type SteeringUnverifiedInventoryRow = typeof SteeringUnverifiedInventoryRow.Type
+type SteeringUnverifiedInventoryRow = typeof SteeringUnverifiedInventoryRow.Type
 
 export interface SteeringUnverifiedInventory {
   schema: typeof STEERING_UNVERIFIED_INVENTORY_SCHEMA;
@@ -185,7 +185,7 @@ function queueDistinct(
   return { gate, ablations };
 }
 
-export function defaultCapabilitiesPath(): string {
+function defaultCapabilitiesPath(): string {
   return resolve(packageRoot(), "toolpacks/gamecube-decomp/compiler/mwcc_alloc/native/CAPABILITIES.json");
 }
 
@@ -268,6 +268,6 @@ export const steeringUnverifiedSweepJobEffect = Effect.fn("steeringUnverifiedSwe
   yield* Console.log(text);
 });
 
-export function steeringUnverifiedSweepJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+function steeringUnverifiedSweepJob(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(steeringUnverifiedSweepJobEffect(globals, args));
 }

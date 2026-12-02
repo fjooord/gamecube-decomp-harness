@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 
-export const AgentRole = Schema.Literals(["worker", "pr-reviewer", "pr-splitter", "librarian", "summarizer", "reconcile", "qa-repair"])
-export type AgentRole = typeof AgentRole.Type
+const AgentRole = Schema.Literals(["worker", "pr-reviewer", "pr-splitter", "librarian", "summarizer", "reconcile", "qa-repair"])
+type AgentRole = typeof AgentRole.Type
 export const RuntimeAgentRole = AgentRole
 export type RuntimeAgentRole = typeof RuntimeAgentRole.Type
 
@@ -12,12 +12,12 @@ export const PiPromptKernelContextInput = Schema.Struct({
 })
 export type PiPromptKernelContextInput = typeof PiPromptKernelContextInput.Type
 
-export const PiPromptKernelContext = Schema.Struct({
+const PiPromptKernelContext = Schema.Struct({
   turnPrompt: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   inputs: Schema.mutableKey(Schema.mutable(Schema.Array(PiPromptKernelContextInput))),
   renderedContext: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type PiPromptKernelContext = typeof PiPromptKernelContext.Type
+type PiPromptKernelContext = typeof PiPromptKernelContext.Type
 
 export const PiPromptBundle = Schema.Struct({
   systemPrompt: Schema.mutableKey(Schema.String),

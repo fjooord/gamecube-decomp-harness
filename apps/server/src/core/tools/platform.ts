@@ -4,7 +4,7 @@ import { gameLayoutPath } from "../game-registry/config.js";
 import { Config, Data, Effect, Option, Schema } from "effect"
 import { runSync } from "@server/core/shared/run"
 
-export const TOOL_PLATFORMS = ["darwin-x86_64", "linux-i686", "linux-x86_64"] as const;
+const TOOL_PLATFORMS = ["darwin-x86_64", "linux-i686", "linux-x86_64"] as const;
 
 export type ToolPlatform = (typeof TOOL_PLATFORMS)[number];
 

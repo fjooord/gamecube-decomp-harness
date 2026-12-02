@@ -17,10 +17,10 @@ import { actionableFailureOutput } from "../failure-output.js";
 import { executeBuildTaskEffect, remoteBuildsEnabledEffect } from "../build/execution.js";
 
 /** The report build cannot start: no configure script, no HEAD for the reuse key, or a missing tool artifact. */
-export class ReportRunError extends Data.TaggedError("ReportRunError")<{ readonly message: string }> {}
+class ReportRunError extends Data.TaggedError("ReportRunError")<{ readonly message: string }> {}
 
 /** A report build step exited non-zero. It carries the diagnostics a build fixer reads. */
-export class ReportStepError extends Data.TaggedError("ReportStepError")<{
+class ReportStepError extends Data.TaggedError("ReportStepError")<{
   readonly message: string;
   readonly buildFixerDiagnostics: string;
   readonly exitCode: number;
@@ -29,7 +29,7 @@ export class ReportStepError extends Data.TaggedError("ReportStepError")<{
   readonly logPaths: string[];
 }> {}
 
-export interface ReportRunStep extends CommandResult {
+interface ReportRunStep extends CommandResult {
   command: string[];
   durationMs: number;
   name: string;
@@ -252,7 +252,7 @@ export function compactReportMeasures(measures: Record<string, unknown>): Report
   };
 }
 
-export const readReportSummaryEffect = (path: string) =>
+const readReportSummaryEffect = (path: string) =>
   fromPromise(() => readFile(path, "utf8")).pipe(
     Effect.flatMap((text) => fromSync(() => asObject(JSON.parse(text)))),
     Effect.map((report): ReportRunSummary | undefined => {
@@ -263,7 +263,7 @@ export const readReportSummaryEffect = (path: string) =>
     Effect.orElseSucceed(() => undefined),
   );
 
-export function readReportSummary(path: string): Promise<ReportRunSummary | undefined> {
+function readReportSummary(path: string): Promise<ReportRunSummary | undefined> {
   return runPromise(readReportSummaryEffect(path));
 }
 

@@ -25,31 +25,23 @@ import { Effect, Schema } from "effect";
 import { fromPromise, runPromise } from "@server/core/shared/run";
 
 export {
-  CATCH_UP_BATCH_SIZE,
-  DEFAULT_CATCH_UP_BUDGET_MS,
-  MODEL_NODE_JOB_KINDS,
   catchUpAdjudication,
   catchUpKnowledge,
   ensureModelNodeLaneState,
   modelNodeLaneEnabledSince,
-  type CatchUpOptions,
-  type ModelNodeJobKind,
 } from "./catch-up.js";
 export {
-  MODEL_NODE_LANE_DEFAULTS,
   ModelNodeLaneAbandonedError,
   startModelNodeLane,
   type ModelNodeFatalErrorHandler,
   type ModelNodeHandlerContext,
   type ModelNodeJobHandler,
-  type ModelNodeLane,
-  type ModelNodeLaneOptions,
 } from "./lane.js";
 
 /** A null handler means the kind enqueues durable jobs but never claims them. */
 export type ModelNodeHandlers = Record<ModelNodeJobKind, ModelNodeJobHandler | null>;
 
-export type ModelNodeHandlerFactory = (globals: GlobalArgs) => ModelNodeJobHandler;
+type ModelNodeHandlerFactory = (globals: GlobalArgs) => ModelNodeJobHandler;
 
 /**
  * REGISTRATION POINT for the production lane handlers. Replace a `null` with
@@ -73,7 +65,7 @@ export function defaultModelNodeHandlers(globals: GlobalArgs): ModelNodeHandlers
   };
 }
 
-export const ModelNodeLanesConfig = Schema.Struct({
+const ModelNodeLanesConfig = Schema.Struct({
   /** Run the `checkpoint_adjudication` lane. */
   adjudication: Schema.mutableKey(Schema.Boolean),
   /** Run the `checkpoint_knowledge` lane. */
@@ -81,7 +73,7 @@ export const ModelNodeLanesConfig = Schema.Struct({
   /** Most `checkpoint_knowledge` jobs per settled epoch. */
   knowledgeCap: Schema.mutableKey(Schema.optionalKey(Schema.Number))
 })
-export type ModelNodeLanesConfig = typeof ModelNodeLanesConfig.Type
+type ModelNodeLanesConfig = typeof ModelNodeLanesConfig.Type
 
 export interface ModelNodeLanes {
   /** Kinds that enqueue (the run's flags). */

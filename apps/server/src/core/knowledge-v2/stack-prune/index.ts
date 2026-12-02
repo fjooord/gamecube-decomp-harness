@@ -21,7 +21,7 @@ import { fromPromise, fromSync, type Rejected, runPromise, runSync } from "@serv
 import { Data, Effect, Schema } from "effect"
 
 // StackPruneItem stays a TypeScript type: it uses the imported type StackTacticRule.
-export interface StackPruneItem {
+interface StackPruneItem {
   store: string;
   table: string;
   id: string;
@@ -399,7 +399,7 @@ function ruleList(byRule: Partial<Record<StackTacticRule, number>>): string {
 }
 
 /** Up to `count` samples, round-robin across stores so every store is represented. */
-export function sampleItems(reports: StackPruneStoreReport[], count: number): StackPruneItem[] {
+function sampleItems(reports: StackPruneStoreReport[], count: number): StackPruneItem[] {
   const queues = reports.map((report) => {
     const step = Math.max(1, Math.floor(report.items.length / count));
     return report.items.filter((_, index) => index % step === 0);

@@ -74,7 +74,7 @@ import { fromPromise, fromSync, reason, runPromise, runSync } from "@server/core
 import { Cause, Data, Effect, Exit, Result, Schema } from "effect"
 
 /** A sync engine step was refused (wrong status, lease, staging state) or failed (git, validation). */
-export class SyncEngineError extends Data.TaggedError("SyncEngineError")<{ readonly message: string; readonly cause?: unknown }> {}
+class SyncEngineError extends Data.TaggedError("SyncEngineError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 const syncEngineError = (message: string, options?: { cause: unknown }) =>
   new SyncEngineError(options ? { message, cause: options.cause } : { message });
@@ -1104,7 +1104,7 @@ export const resolveSyncConflictEffect = (input: {
   });
 });
 
-export const syncValidationPolicyEffect = (
+const syncValidationPolicyEffect = (
   staging: Pick<SyncStagingProgress, "harness_head_sha">,
   upstreamFrom: string,
   harnessWorktreePath: string,

@@ -25,15 +25,15 @@ const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown
 type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
-export const CliResult = Schema.Struct({
+const CliResult = Schema.Struct({
   exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   stdout: Schema.mutableKey(Schema.String),
   stderr: Schema.mutableKey(Schema.String)
 })
-export type CliResult = typeof CliResult.Type
+type CliResult = typeof CliResult.Type
 
 // ProcessControlGameContext stays a TypeScript type: it uses the imported type ResolvedGame.
-export interface ProcessControlGameContext {
+interface ProcessControlGameContext {
   graphDbPath: string;
   game: ResolvedGame | null;
   repoRoot: string;
@@ -52,13 +52,13 @@ export interface ProcessControlRuntimeDeps {
 }
 
 // RunningProcessCommandWithGame stays a TypeScript type: it uses the imported type RunningProcessCommandPlan.
-export interface RunningProcessCommandWithGame extends RunningProcessCommandPlan {
+interface RunningProcessCommandWithGame extends RunningProcessCommandPlan {
   game: ResolvedGame | null;
   run: RunRecord | null;
 }
 
 /** A managed process command cannot be built: the run is missing or has no immutable inputs. */
-export class ProcessControlError extends Data.TaggedError("ProcessControlError")<{ readonly message: string }> {}
+class ProcessControlError extends Data.TaggedError("ProcessControlError")<{ readonly message: string }> {}
 
 function stringValue(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
@@ -107,7 +107,7 @@ const commandFromBody = (body: JsonObject, deps: ProcessControlRuntimeDeps) => E
   return withGame;
 });
 
-export const stopManagedEffect = (deps: ProcessControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
+const stopManagedEffect = (deps: ProcessControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
   const paths = yield* fromSync(() => deps.resolveDashboardGame(body, { useDefaultGame: true }));
   const { stateDir } = paths;
   const runId = stringValue(body.runId) || (yield* latestRunId(stateDir));
@@ -137,7 +137,7 @@ export const stopManagedEffect = (deps: ProcessControlRuntimeDeps, body: JsonObj
 type HeldLease = { leaseId: string; gameId: string };
 type Activation = { kind: "refused"; response: Response } | { kind: "activated"; lease: HeldLease };
 
-export const startManagedProcessEffect = (deps: ProcessControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
+const startManagedProcessEffect = (deps: ProcessControlRuntimeDeps, body: JsonObject) => Effect.gen(function* () {
   const respond = (data: () => unknown, init?: ResponseInit) => fromSync(() => deps.json(data(), init));
   const paths = yield* fromSync(() => deps.resolveDashboardGame(body, { useDefaultGame: true }));
   const requestedRunId = stringValue(body.runId) || (yield* latestRunId(paths.stateDir));

@@ -5,7 +5,6 @@ import {
 
 export type {
   WriteSetIntegrationFlags,
-  WriteSetWideningMode,
 } from "@server/core/game-registry/runtime-options.js";
 
 // RuntimeArgs stays a TypeScript type: it uses the generic type `Map<string, string | true>`.
@@ -44,6 +43,6 @@ export function writeSetIntegrationFlags(args: RuntimeArgs): WriteSetIntegration
   return runtimeWriteSetIntegrationFlags(normalizedArgs(args));
 }
 
-export function processWriteSetIntegrationFlags(argv: readonly string[] = process.argv.slice(2)): WriteSetIntegrationFlags {
+function processWriteSetIntegrationFlags(argv: readonly string[] = process.argv.slice(2)): WriteSetIntegrationFlags {
   return writeSetIntegrationFlags(argv);
 }

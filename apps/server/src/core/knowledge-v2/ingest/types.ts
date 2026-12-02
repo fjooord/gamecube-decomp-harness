@@ -5,12 +5,12 @@ export interface LaneOptions {
   now?: () => string;
 }
 
-export const LaneCounts = Schema.Struct({
+const LaneCounts = Schema.Struct({
   inserted: Schema.mutableKey(Schema.Number),
   skipped: Schema.mutableKey(Schema.Number),
   tasksEnqueued: Schema.mutableKey(Schema.Number)
 })
-export type LaneCounts = typeof LaneCounts.Type
+type LaneCounts = typeof LaneCounts.Type
 
 export const DiscordImportResult = Schema.Struct({
   ...LaneCounts.fields,

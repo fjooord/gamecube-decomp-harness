@@ -17,7 +17,7 @@ function sortJson(value: unknown): unknown {
   );
 }
 
-export function sha1(value: string): string {
+function sha1(value: string): string {
   return createHash("sha1").update(value).digest("hex");
 }
 
@@ -56,7 +56,7 @@ export function readJsonlLazy(path: string, onRow: (row: Record<string, unknown>
   return count;
 }
 
-export function fileFingerprint(path: string): string {
+function fileFingerprint(path: string): string {
   if (!existsSync(path)) return `${path}:missing`;
   const stat = statSync(path);
   return `${path}:${stat.size}:${Math.floor(stat.mtimeMs)}`;
@@ -66,7 +66,7 @@ export function filesFingerprint(paths: string[]): string {
   return sha1(paths.map(fileFingerprint).join("\n"));
 }
 
-export function resolveExisting(base: string, path: string): string {
+function resolveExisting(base: string, path: string): string {
   return path.startsWith("/") ? path : resolve(base, path);
 }
 

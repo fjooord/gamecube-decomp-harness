@@ -20,7 +20,7 @@ import { type StorageMigration, syncMigration } from "./types.js";
  * sees an "ahead" schema, warns and continues (see `runStorageMigrations`
  * and `verifyStorageSchema`), and never reads these tables.
  */
-export const STEERING_DDL = `
+const STEERING_DDL = `
 CREATE TABLE IF NOT EXISTS steering_observations (
   id                   INTEGER PRIMARY KEY AUTOINCREMENT,
   game_id              TEXT NOT NULL,

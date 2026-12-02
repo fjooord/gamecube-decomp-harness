@@ -42,12 +42,12 @@ export const GLOBAL_STANDARDS_SLICES_RELATIVE_PATH = "knowledge/global/sources/i
 /** Tool error returned when a scan is requested without a game descriptor. */
 export const QA_SCAN_REQUIRES_GAME_ERROR = "qa scan requires a game";
 
-export const QaScanSeverity = Schema.Literals(["error", "warning", "info"])
-export type QaScanSeverity = typeof QaScanSeverity.Type
+const QaScanSeverity = Schema.Literals(["error", "warning", "info"])
+type QaScanSeverity = typeof QaScanSeverity.Type
 
 /** Scan surface for per-surface severity resolution in scan_diff.py. */
-export const QaScanSurface = Schema.Literals(["worker", "pr_gate"])
-export type QaScanSurface = typeof QaScanSurface.Type
+const QaScanSurface = Schema.Literals(["worker", "pr_gate"])
+type QaScanSurface = typeof QaScanSurface.Type
 
 export const QaScanFinding = Schema.Struct({
   rule_id: Schema.mutableKey(Schema.String),
@@ -182,7 +182,7 @@ const runProcessEffect = (repoRoot: string, command: string[], env?: Record<stri
     });
   });
 
-export function qaScanDiffScriptPath(orchestratorRoot: string): string {
+function qaScanDiffScriptPath(orchestratorRoot: string): string {
   return resolve(orchestratorRoot, "toolpacks/gamecube-decomp/source_editing/review_lint/api/scan_diff.py");
 }
 
@@ -239,7 +239,7 @@ export function effectiveQaVerdict(
   return { exitCode, counts, findings };
 }
 
-export function parseQaScanResult(stdout: string): QaScanResult | null {
+function parseQaScanResult(stdout: string): QaScanResult | null {
   try {
     const parsed = JSON.parse(stdout) as Record<string, unknown>;
     if (parsed && parsed.tool === "review_lint" && Array.isArray(parsed.findings)) {
@@ -265,7 +265,7 @@ function cleanResultFromExitZero(options: Pick<RunQaScanDiffOptions, "repoRoot" 
 }
 
 /** Ref-diff pathspecs for ordering-active games: headers carry the order-and-scope violations. */
-export const ORDERING_QA_SCAN_PATHS = ["src", "include", "libs"] as const;
+const ORDERING_QA_SCAN_PATHS = ["src", "include", "libs"] as const;
 
 /**
  * `files` for a ref-mode scan (pr_gate, epoch): `src/`, `include/` and

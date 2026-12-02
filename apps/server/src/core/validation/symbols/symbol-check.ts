@@ -65,13 +65,13 @@ export const SymbolCheckResult = Schema.Struct({
 })
 export type SymbolCheckResult = typeof SymbolCheckResult.Type
 
-export const SymbolCheckBaseline = Schema.Struct({
+const SymbolCheckBaseline = Schema.Struct({
   /** Directory holding baseline objects and objdiff.json; used when it covers every changed unit. */
   dir: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** Revision to build baseline objects from when `dir` is missing or incomplete. */
   revision: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String)))
 })
-export type SymbolCheckBaseline = typeof SymbolCheckBaseline.Type
+type SymbolCheckBaseline = typeof SymbolCheckBaseline.Type
 
 function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -270,7 +270,7 @@ export const snapshotBaselineObjectsEffect = (params: SnapshotBaselineParams): E
  * build overwrites them. Callers decide whether the current objects really are
  * the baseline (pre-attempt build, or warm image objects at the baked revision).
  */
-export function snapshotBaselineObjects(params: SnapshotBaselineParams): Promise<CommandResult> {
+function snapshotBaselineObjects(params: SnapshotBaselineParams): Promise<CommandResult> {
   return runPromise(snapshotBaselineObjectsEffect(params));
 }
 

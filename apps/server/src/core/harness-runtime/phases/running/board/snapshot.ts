@@ -37,7 +37,7 @@ function excludedSource(sourcePath: string, options: LoadBoardSnapshotOptions): 
 }
 
 /** The board inputs are missing: no report, and no code graph functions index to fall back on. */
-export class BoardSnapshotInputsMissing extends Data.TaggedError("BoardSnapshotInputsMissing")<{
+class BoardSnapshotInputsMissing extends Data.TaggedError("BoardSnapshotInputsMissing")<{
   readonly message: string;
   readonly missing: string[];
 }> {}
@@ -46,7 +46,7 @@ export function loadBoardSnapshot(repoRoot: string, options: LoadBoardSnapshotOp
   return runSync(loadBoardSnapshotEffect(repoRoot, options));
 }
 
-export const loadBoardSnapshotEffect = (
+const loadBoardSnapshotEffect = (
   repoRoot: string,
   options: LoadBoardSnapshotOptions = {},
 ): Effect.Effect<BoardSnapshot, BoardSnapshotInputsMissing | Rejected> =>

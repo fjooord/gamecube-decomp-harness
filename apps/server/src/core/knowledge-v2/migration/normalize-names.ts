@@ -30,7 +30,7 @@ const NameRow = Schema.Struct({
 type NameRow = typeof NameRow.Type
 
 /** A naming cleanup plan was refused: a duplicate, stale, unreasoned or invalid item, or no archive path. */
-export class NameCleanupError extends Data.TaggedError("NameCleanupError")<{ readonly message: string }> {}
+class NameCleanupError extends Data.TaggedError("NameCleanupError")<{ readonly message: string }> {}
 
 const cleanupError = (message: string) => new NameCleanupError({ message });
 
@@ -44,7 +44,7 @@ export function normalizeKnowledgeNames(db: Database, plan: readonly NameCleanup
   return runSync(normalizeKnowledgeNamesEffect(db, plan, options));
 }
 
-export const normalizeKnowledgeNamesEffect = (db: Database, plan: readonly NameCleanupItem[], options: NormalizeKnowledgeNamesOptions) => {
+const normalizeKnowledgeNamesEffect = (db: Database, plan: readonly NameCleanupItem[], options: NormalizeKnowledgeNamesOptions) => {
   const execute = Effect.gen(function* () {
     const ids = new Set<string>();
     const changes: Array<{ item: NameCleanupItem; row: NameRow }> = [];

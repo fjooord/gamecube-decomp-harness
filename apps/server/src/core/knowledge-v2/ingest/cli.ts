@@ -32,7 +32,7 @@ interface ResetResult {
   indexTasks: number;
 }
 
-export const IngestPaths = Schema.Struct({
+const IngestPaths = Schema.Struct({
   discordRawRoot: Schema.mutableKey(Schema.String),
   discordChannelsConfigPath: Schema.mutableKey(Schema.String),
   wikiDataRoot: Schema.mutableKey(Schema.String),
@@ -41,7 +41,7 @@ export const IngestPaths = Schema.Struct({
   checkoutRoot: Schema.mutableKey(Schema.String),
   orchestratorDbPath: Schema.mutableKey(Schema.String)
 })
-export type IngestPaths = typeof IngestPaths.Type
+type IngestPaths = typeof IngestPaths.Type
 
 // IngestSourcePaths stays a TypeScript type: it uses the generic type `Omit<IngestPaths, "reportPath" | "checkoutRoot">`.
 export type IngestSourcePaths = Omit<IngestPaths, "reportPath" | "checkoutRoot">;

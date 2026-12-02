@@ -88,7 +88,7 @@ export const kg2DriftScanEffect = (globals: GlobalArgs, args: Map<string, string
     }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
   });
 
-export function kg2DriftReanchor(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+function kg2DriftReanchor(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(kg2DriftReanchorEffect(globals, args));
 }
 
@@ -124,11 +124,11 @@ export const kg2DriftReanchorEffect = (globals: GlobalArgs, args: Map<string, st
 
 type ScanCodeDriftOptions = { checkoutRoot: string; headRevision?: string | undefined; limit?: number | undefined; enqueue?: boolean };
 
-export function scanCodeDrift(store: KnowledgeStore, options: ScanCodeDriftOptions): DriftScanSummary {
+function scanCodeDrift(store: KnowledgeStore, options: ScanCodeDriftOptions): DriftScanSummary {
   return runSync(scanCodeDriftEffect(store, options));
 }
 
-export const scanCodeDriftEffect = (
+const scanCodeDriftEffect = (
   store: KnowledgeStore,
   options: ScanCodeDriftOptions,
 ): Effect.Effect<DriftScanSummary, Rejected> => Effect.gen(function* () {

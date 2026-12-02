@@ -12,10 +12,10 @@ import {
 import { Effect, Schema } from "effect"
 import { fromSync, reason, runPromise } from "@server/core/shared/run";
 
-export const TrustedReportStatus = Schema.Literals(["ready", "missing", "parse_error"])
-export type TrustedReportStatus = typeof TrustedReportStatus.Type
+const TrustedReportStatus = Schema.Literals(["ready", "missing", "parse_error"])
+type TrustedReportStatus = typeof TrustedReportStatus.Type
 
-export const TrustedReportCounts = Schema.Struct({
+const TrustedReportCounts = Schema.Struct({
   newMatches: Schema.mutableKey(Schema.Number),
   brokenMatches: Schema.mutableKey(Schema.Number),
   improvements: Schema.mutableKey(Schema.Number),
@@ -24,7 +24,7 @@ export const TrustedReportCounts = Schema.Struct({
   metricProgressions: Schema.mutableKey(Schema.Number),
   movedUnits: Schema.mutableKey(Schema.Number)
 })
-export type TrustedReportCounts = typeof TrustedReportCounts.Type
+type TrustedReportCounts = typeof TrustedReportCounts.Type
 
 export interface TrustedReport {
   status: TrustedReportStatus;
@@ -130,11 +130,11 @@ export const loadTrustedReportFileEffect = (path: string, source: string, maxRow
     );
   });
 
-export function loadTrustedReportFile(path: string, source: string, maxRows = 100): Promise<TrustedReport> {
+function loadTrustedReportFile(path: string, source: string, maxRows = 100): Promise<TrustedReport> {
   return runPromise(loadTrustedReportFileEffect(path, source, maxRows));
 }
 
-export const loadTrustedReportEffect = (repoRoot: string, maxRows = 100): Effect.Effect<TrustedReport> =>
+const loadTrustedReportEffect = (repoRoot: string, maxRows = 100): Effect.Effect<TrustedReport> =>
   loadTrustedReportFileEffect(resolve(repoRoot, "build/GALE01/report_changes.json"), "build/GALE01/report_changes.json", maxRows);
 
 export function loadTrustedReport(repoRoot: string, maxRows = 100): Promise<TrustedReport> {

@@ -18,8 +18,8 @@ import type { QaScanFinding } from "./scan-diff.js";
 import { Effect, Schema } from "effect"
 import { fromPromise, fromSync, runPromise, tryCatch } from "@server/core/shared/run";
 
-export const RejectedReason = Schema.Literals(["dirty-file", "unreadable", "no-accepted-record", "not-integrated", "not-from-accepted-integration", "credit-exhausted"])
-export type RejectedReason = typeof RejectedReason.Type
+const RejectedReason = Schema.Literals(["dirty-file", "unreadable", "no-accepted-record", "not-integrated", "not-from-accepted-integration", "credit-exhausted"])
+type RejectedReason = typeof RejectedReason.Type
 
 export interface AcceptedAdvisoryResolution {
   runId: string;
@@ -215,7 +215,7 @@ export function resolveAcceptedAdvisories(params: ResolveAcceptedAdvisoriesParam
   return runPromise(resolveAcceptedAdvisoriesEffect(params));
 }
 
-export const resolveAcceptedAdvisoriesEffect = Effect.fn("resolveAcceptedAdvisories")(function* (
+const resolveAcceptedAdvisoriesEffect = Effect.fn("resolveAcceptedAdvisories")(function* (
   params: ResolveAcceptedAdvisoriesParams,
 ): Effect.fn.Return<AcceptedAdvisoryResolution> {
   const { store, runId, repoRoot, headRev, scanGuard } = params;
@@ -320,7 +320,7 @@ export const AcceptedAdvisoryStoreSummary = Schema.Struct({
 export type AcceptedAdvisoryStoreSummary = typeof AcceptedAdvisoryStoreSummary.Type
 
 /** Count of `accepted_advisory` rows across every run, with their distinct run ids. */
-export function acceptedAdvisoryStoreSummary(store: StateStore): AcceptedAdvisoryStoreSummary {
+function acceptedAdvisoryStoreSummary(store: StateStore): AcceptedAdvisoryStoreSummary {
   const rows = store.db
     .query("SELECT run_id, COUNT(*) AS count FROM accepted_advisory GROUP BY run_id ORDER BY run_id")
     .all() as Array<{ run_id: string; count: number }>;
@@ -328,7 +328,7 @@ export function acceptedAdvisoryStoreSummary(store: StateStore): AcceptedAdvisor
 }
 
 /** The L2 notice printed when accepted advisories exist but no harness run was selected. */
-export function noRunSelectedMessage(summary: AcceptedAdvisoryStoreSummary): string {
+function noRunSelectedMessage(summary: AcceptedAdvisoryStoreSummary): string {
   return (
     `${summary.total} accepted llm_review advisories exist (runs: ${summary.runIds.join(", ")}). ` +
     "No harness run was selected, so they are not honoured. " +

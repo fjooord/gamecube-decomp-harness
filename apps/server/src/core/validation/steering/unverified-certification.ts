@@ -72,7 +72,7 @@ function spawnGit(repoRoot: string, command: string[]): { exitCode: number } {
 const runGit = (run: GitRunner, repoRoot: string, command: string[]): Effect.Effect<{ exitCode: number }, Rejected> =>
   fromPromise(() => run(repoRoot, command));
 
-export const gitIsAncestorEffect = Effect.fn("gitIsAncestor")(function* (
+const gitIsAncestorEffect = Effect.fn("gitIsAncestor")(function* (
   repoRoot: string,
   run: GitRunner,
   ancestor: string,
@@ -146,7 +146,7 @@ export const sourceFreshBeforeApplyEffect = Effect.fn("sourceFreshBeforeApply")(
   );
 });
 
-export function sourceFreshBeforeApply(params: SourceFreshBeforeApplyParams): Promise<SourceFreshness> {
+function sourceFreshBeforeApply(params: SourceFreshBeforeApplyParams): Promise<SourceFreshness> {
   return runPromise(sourceFreshBeforeApplyEffect(params));
 }
 

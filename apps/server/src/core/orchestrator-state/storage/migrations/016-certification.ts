@@ -21,7 +21,7 @@ import { type StorageMigration, syncMigration } from "./types.js";
  * Additive (three new tables and their indexes), so it applies on any store
  * from v15 on, and an older binary only sees an "ahead" schema and continues.
  */
-export const CERTIFICATION_DDL = `
+const CERTIFICATION_DDL = `
 CREATE TABLE IF NOT EXISTS certified_baselines (
   game_id              TEXT NOT NULL,
   unit                 TEXT NOT NULL,

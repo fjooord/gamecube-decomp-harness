@@ -4,7 +4,7 @@ import { effectMigration, type StorageMigration, StorageMigrationError } from ".
 import { Effect, Schema } from "effect"
 import { fromSync } from "@server/core/shared/run";
 
-export const archivedCycleColumns = [
+const archivedCycleColumns = [
   { table: "runs", key: "id" },
   { table: "sync_state", key: "sync_id" },
   { table: "pr_campaigns", key: "campaign_id" },

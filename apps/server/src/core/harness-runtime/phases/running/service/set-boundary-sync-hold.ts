@@ -7,7 +7,7 @@ import { runPromise } from "@server/core/shared/run";
 import { Console, Data, Effect } from "effect";
 
 /** The set-boundary-sync-hold command line is invalid or names no run. */
-export class SetBoundarySyncHoldError extends Data.TaggedError("SetBoundarySyncHoldError")<{ readonly message: string }> {}
+class SetBoundarySyncHoldError extends Data.TaggedError("SetBoundarySyncHoldError")<{ readonly message: string }> {}
 
 /**
  * `set-boundary-sync-hold --game <id> [--run <id>] --hold on|off`: when on, the next

@@ -12,7 +12,7 @@ import { type Config, Effect, Schema } from "effect"
 import type { KnowledgeMigrationError } from "./migrations/index.js";
 
 // KnowledgeStoreOrm stays a TypeScript type: it uses the generic type `ReturnType<typeof createKnowledgeStoreOrm>`.
-export type KnowledgeStoreOrm = ReturnType<typeof createKnowledgeStoreOrm>;
+type KnowledgeStoreOrm = ReturnType<typeof createKnowledgeStoreOrm>;
 
 export interface KnowledgeStore {
   db: Database;
@@ -60,4 +60,4 @@ export const openKnowledgeStoreEffect = (
     }).pipe(Effect.onError(() => Effect.sync(() => db.close())));
   });
 
-export { immediateTransaction, immediateTransactionEffect, withBusyRetry, withBusyRetryEffect } from "./transaction.js";
+export { immediateTransaction } from "./transaction.js";

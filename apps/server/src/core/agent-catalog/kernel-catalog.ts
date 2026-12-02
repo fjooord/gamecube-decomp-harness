@@ -338,7 +338,7 @@ export const meleeKernelAgentCatalog = [
   }),
 ] as const satisfies readonly KernelAgentCatalogEntry[];
 
-export const meleeKernelAgentCatalogById = Object.fromEntries(
+const meleeKernelAgentCatalogById = Object.fromEntries(
   meleeKernelAgentCatalog.map((entry) => [entry.id, entry]),
 ) as Record<KernelAgentId, KernelAgentCatalogEntry>;
 
@@ -462,9 +462,9 @@ export function toKernelAgentViewerDefinition(
 }
 
 /** The kernel agent catalog and the agent registry list different agents. */
-export class KernelCatalogMismatchError extends Data.TaggedError("KernelCatalogMismatchError")<{ readonly message: string }> {}
+class KernelCatalogMismatchError extends Data.TaggedError("KernelCatalogMismatchError")<{ readonly message: string }> {}
 
-export const assertMeleeKernelCatalogCompleteEffect = Effect.suspend(() => {
+const assertMeleeKernelCatalogCompleteEffect = Effect.suspend(() => {
   const registered = Object.keys(agentRegistry).sort();
   const catalog = [...KERNEL_AGENT_IDS].sort();
   const missing = registered.filter((id) => !catalog.includes(id as KernelAgentId));

@@ -40,14 +40,14 @@ function strings(value: unknown): string[] {
 }
 
 /** `reduce`'s global reason for disagreeing forward/reverse reductions (`steering_check.py` ReduceRun.run). */
-export const ORDER_SENSITIVE_PREFIX = "order sensitive";
+const ORDER_SENSITIVE_PREFIX = "order sensitive";
 
 export function isOrderSensitiveReason(reason: string): boolean {
   return reason.trim().startsWith(ORDER_SENSITIVE_PREFIX);
 }
 
 /** `T::f` from `T::f(int) const`, templates kept (`steering_check.py` qualified). */
-export function qualifiedName(name: string): string {
+function qualifiedName(name: string): string {
   let depth = 0;
   for (let index = 0; index < name.length; index += 1) {
     const ch = name[index];
@@ -122,14 +122,14 @@ export function steeringGroupIds(raw: JsonObject): Set<string> {
 }
 
 /** Group ids attributed to an unresolved function (any status). */
-export function unresolvedAttributedGroupIds(raw: JsonObject): Set<string> {
+function unresolvedAttributedGroupIds(raw: JsonObject): Set<string> {
   const unresolved = unresolvedRows(raw);
   if (unresolved.length === 0) return new Set();
   return new Set(reduceGroups(raw).filter((group) => attributedTo(group, unresolved)).map((group) => String(group.id)));
 }
 
 /** Units whose every considered function is unresolved (an IR-oracle failure there only explains unverified functions). */
-export function allUnresolvedUnits(raw: JsonObject): Set<string> {
+function allUnresolvedUnits(raw: JsonObject): Set<string> {
   const byUnit = new Map<string, boolean>();
   for (const row of functionRows(raw)) {
     const unit = String(row.unit);
@@ -139,16 +139,16 @@ export function allUnresolvedUnits(raw: JsonObject): Set<string> {
 }
 
 /** One structured issue (`reduce.incomplete_details`, `decision.attempt_issues`). */
-export const SteeringIssue = Schema.Struct({
+const SteeringIssue = Schema.Struct({
   category: Schema.mutableKey(Schema.String),
   units: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   groups: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   detail: Schema.mutableKey(Schema.String)
 })
-export type SteeringIssue = typeof SteeringIssue.Type
+type SteeringIssue = typeof SteeringIssue.Type
 
-export function steeringIssues(value: unknown): SteeringIssue[] | null {
+function steeringIssues(value: unknown): SteeringIssue[] | null {
   if (!Array.isArray(value)) return null;
   return value.map(asObject).map((entry) => ({
     category: typeof entry.category === "string" ? entry.category : "unknown",

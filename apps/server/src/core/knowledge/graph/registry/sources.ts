@@ -45,7 +45,7 @@ export function readToolRegistryEntries(): ToolRegistryObject[] {
   return (registry.tools ?? []).map(normalizeToolRegistryEntry);
 }
 
-export function readSourceDescriptor(entry: string | SourceRegistryObject): SourceDescriptor {
+function readSourceDescriptor(entry: string | SourceRegistryObject): SourceDescriptor {
   const normalized = normalizeSourceRegistryEntry(entry);
   const root = normalized.path ? resolve(knowledgeSourcesRoot(), normalized.path) : sourceRoot(normalized.id);
   const path = resolve(root, "source.json");
@@ -61,7 +61,7 @@ export function readSourceDescriptor(entry: string | SourceRegistryObject): Sour
   };
 }
 
-export function readToolDescriptor(id: string): ToolDescriptor {
+function readToolDescriptor(id: string): ToolDescriptor {
   const entry = toolRegistryEntry(id);
   const path = resolveToolRoot(id);
   const descriptor = JSON.parse(readFileSync(resolve(path, "tool.json"), "utf8")) as ToolDescriptor;
@@ -78,11 +78,11 @@ export function readToolDescriptor(id: string): ToolDescriptor {
   };
 }
 
-export function toolRegistryEntry(id: string): ToolRegistryObject | undefined {
+function toolRegistryEntry(id: string): ToolRegistryObject | undefined {
   return readToolRegistryEntries().find((entry) => entry.id === id);
 }
 
-export function resolveToolRoot(id: string): string {
+function resolveToolRoot(id: string): string {
   const entry = toolRegistryEntry(id);
   return resolve(knowledgeToolsRoot(), entry?.path ?? id);
 }
@@ -101,6 +101,6 @@ function normalizeSourceRegistryEntry(entry: SourceRegistryEntry): SourceRegistr
   return { ...entry, path: entry.path ?? entry.id, active: entry.active ?? true };
 }
 
-export function resolvePackagePath(path: string): string {
+function resolvePackagePath(path: string): string {
   return path.startsWith("/") ? path : resolve(packageRoot(), path);
 }

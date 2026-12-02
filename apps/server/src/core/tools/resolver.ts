@@ -69,7 +69,7 @@ export interface RegisteredToolApiDependencies {
   runCommand?: typeof runCommand;
 }
 
-export const GameToolConfig = Schema.Struct({
+const GameToolConfig = Schema.Struct({
   toolpacks: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String)))),
   bindingsRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   toolsRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
@@ -77,9 +77,9 @@ export const GameToolConfig = Schema.Struct({
   sharedDataRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   worktreeCacheRoot: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type GameToolConfig = typeof GameToolConfig.Type
+type GameToolConfig = typeof GameToolConfig.Type
 
-export const GameToolBinding = Schema.Struct({
+const GameToolBinding = Schema.Struct({
   tool: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   enabled: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
   implementation: Schema.mutableKey(Schema.optionalKey(Schema.String)),
@@ -89,9 +89,9 @@ export const GameToolBinding = Schema.Struct({
   overrideApiRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   env: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))))
 })
-export type GameToolBinding = typeof GameToolBinding.Type
+type GameToolBinding = typeof GameToolBinding.Type
 
-export interface ToolpackToolEntry {
+interface ToolpackToolEntry {
   id: string;
   path?: string;
   category?: string;
@@ -216,12 +216,12 @@ function normalizeToolEntry(entry: string | ToolpackToolEntry): ToolpackToolEntr
   return { ...entry, path: entry.path ?? entry.id };
 }
 
-export function toolpackIdForContext(context: ToolRuntimeContext = {}): string {
+function toolpackIdForContext(context: ToolRuntimeContext = {}): string {
   const paths = gameRuntimePaths(context);
   return gameToolsConfig(paths).toolpacks?.[0] ?? defaultToolpackId();
 }
 
-export function readToolpackToolEntries(toolpackId = defaultToolpackId()): ToolpackToolEntry[] {
+function readToolpackToolEntries(toolpackId = defaultToolpackId()): ToolpackToolEntry[] {
   const root = toolpackRoot(toolpackId);
   const registryPath = resolve(root, "registry.json");
   const registry = readJsonObject(registryPath) as ToolRegistryFile | null;
@@ -573,6 +573,6 @@ export function runRegisteredToolApi(
   return runPromise(runRegisteredToolApiEffect(context, toolId, scriptName, args, dependencies));
 }
 
-export function resolvedToolRuntimeMetadata(context: ToolRuntimeContext, toolId: string): Record<string, unknown> {
+function resolvedToolRuntimeMetadata(context: ToolRuntimeContext, toolId: string): Record<string, unknown> {
   return toolRuntimeMetadata(resolveRegisteredTool(context, toolId));
 }

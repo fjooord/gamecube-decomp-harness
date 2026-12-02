@@ -126,7 +126,7 @@ function sourceSearchTool(definition: SourceSearchDefinition): AgentToolRegistra
 }
 
 /** Tool for retrieving the graph-owned context packet for one source file. */
-export const codeGraphFileCardToolRegistration: AgentToolRegistration = {
+const codeGraphFileCardToolRegistration: AgentToolRegistration = {
   id: "code_graph_file_card",
   purpose: "Load the graph file card for one source path, including editability, match status, PR history, resources, and scheduling signals.",
   allowedRoles: [...sourceContextToolRoles],
@@ -154,7 +154,7 @@ export const codeGraphFileCardToolRegistration: AgentToolRegistration = {
 };
 
 /** Tool for searching local code graph entities and metadata. */
-export const codeGraphSearchToolRegistration = sourceSearchTool({
+const codeGraphSearchToolRegistration = sourceSearchTool({
   id: "code_graph_search",
   sourceId: "code_graph",
   label: "Code Graph Search",
@@ -164,7 +164,7 @@ export const codeGraphSearchToolRegistration = sourceSearchTool({
 });
 
 /** Tool for searching every currently active graph source without a source-local filter. */
-export const knowledgeGraphSearchToolRegistration: AgentToolRegistration = {
+const knowledgeGraphSearchToolRegistration: AgentToolRegistration = {
   id: "knowledge_graph_search",
   purpose: "Search all active graph-indexed knowledge sources in one query.",
   allowedRoles: [...sourceContextToolRoles],
@@ -191,7 +191,7 @@ export const knowledgeGraphSearchToolRegistration: AgentToolRegistration = {
 };
 
 /** Tool for graph-owned opseq analogs, callers, callees, and data references. */
-export const graphRelatedFunctionsToolRegistration: AgentToolRegistration = {
+const graphRelatedFunctionsToolRegistration: AgentToolRegistration = {
   id: "graph_related_functions",
   purpose: "Load instruction-shape analogs, callers, callees, data references, and corroborating xrefs for graph functions selected by file, unit/symbol, or entity id.",
   allowedRoles: [...sourceContextToolRoles],
@@ -221,7 +221,7 @@ export const graphRelatedFunctionsToolRegistration: AgentToolRegistration = {
 };
 
 /** Tool for searching distilled historical PR lessons and review evidence. */
-export const pastPrsSearchToolRegistration = sourceSearchTool({
+const pastPrsSearchToolRegistration = sourceSearchTool({
   id: "past_prs_search",
   sourceId: "past_prs",
   label: "Past PR Search",

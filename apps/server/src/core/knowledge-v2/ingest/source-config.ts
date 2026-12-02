@@ -44,7 +44,7 @@ export const loadGameSourcesEffect = (
   return sources;
 });
 
-export function loadGameSources(gameRoot: string, gameId: string): SourceDefinition[] {
+function loadGameSources(gameRoot: string, gameId: string): SourceDefinition[] {
   return runSync(loadGameSourcesEffect(gameRoot, gameId));
 }
 
@@ -58,6 +58,6 @@ export const configuredSourcePathEffect = (
   return sourceConfigPathEffect(gameRoot, path);
 });
 
-export function configuredSourcePath(gameRoot: string, source: SourceDefinition, key: string): string {
+function configuredSourcePath(gameRoot: string, source: SourceDefinition, key: string): string {
   return runSync(configuredSourcePathEffect(gameRoot, source, key));
 }

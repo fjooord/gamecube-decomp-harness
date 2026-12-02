@@ -6,7 +6,7 @@ import type {
 } from "../storage/schema.js";
 
 // UnitViewTarget stays a TypeScript type: it uses the imported type TargetKind.
-export interface UnitViewTarget {
+interface UnitViewTarget {
   id: string;
   kind: TargetKind;
   unitEntityId: string;

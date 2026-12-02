@@ -46,7 +46,7 @@ import { fromPromise, fromSync, reason, type Rejected, runPromise } from "@serve
 import { Console, Data, Effect, Exit, Option, Schema } from "effect"
 
 /** A librarian pass produced no usable proposal, or its task context cannot drive one. */
-export class LibrarianPassError extends Data.TaggedError("LibrarianPassError")<{ readonly message: string }> {}
+class LibrarianPassError extends Data.TaggedError("LibrarianPassError")<{ readonly message: string }> {}
 
 /** The librarian run options are invalid. */
 export class LibrarianOptionsError extends Data.TaggedError("LibrarianOptionsError")<{ readonly message: string }> {}
@@ -83,7 +83,7 @@ const PATHWAY_RANK: Record<LibrarianPathway, number> = {
   drift_recheck: 3,
 };
 
-export const LibrarianPassTimings = Schema.Struct({
+const LibrarianPassTimings = Schema.Struct({
   startedAt: Schema.mutableKey(Schema.String),
   endedAt: Schema.mutableKey(Schema.String),
   contextMs: Schema.mutableKey(Schema.Number),
@@ -91,7 +91,7 @@ export const LibrarianPassTimings = Schema.Struct({
   applyMs: Schema.mutableKey(Schema.Number),
   wallMs: Schema.mutableKey(Schema.Number)
 })
-export type LibrarianPassTimings = typeof LibrarianPassTimings.Type
+type LibrarianPassTimings = typeof LibrarianPassTimings.Type
 
 // LibrarianPassArtifact stays a TypeScript type: it uses the imported type LibrarianTaskRow.
 export interface LibrarianPassArtifact {
@@ -114,18 +114,18 @@ export interface LibrarianPassArtifact {
   warning?: string;
 }
 
-export const LibrarianDriftGateResult = Schema.Literals(["skipped", "clean", "released", "warned"])
-export type LibrarianDriftGateResult = typeof LibrarianDriftGateResult.Type
-export const LibrarianValidationGateResult = Schema.Literals(["clean", "retried", "warned"])
-export type LibrarianValidationGateResult = typeof LibrarianValidationGateResult.Type
+const LibrarianDriftGateResult = Schema.Literals(["skipped", "clean", "released", "warned"])
+type LibrarianDriftGateResult = typeof LibrarianDriftGateResult.Type
+const LibrarianValidationGateResult = Schema.Literals(["clean", "retried", "warned"])
+type LibrarianValidationGateResult = typeof LibrarianValidationGateResult.Type
 
 // LibrarianValidationRejection stays a TypeScript type: it uses the generic type `Pick<Extract<ApplyItemResult, { action: "rejected" }>, "index" | "itemKind" | "item" | "reason" | "message">`.
-export type LibrarianValidationRejection =
+type LibrarianValidationRejection =
   | Pick<Extract<ApplyItemResult, { action: "rejected" }>, "index" | "itemKind" | "item" | "reason" | "message">
   | ApplyReport["envelope_rejections"][number];
 
 // LibrarianRemainingDrift stays a TypeScript type: it intersects `| { target_id: string } | { entity_id: string }`, which is not a struct of this file.
-export type LibrarianRemainingDrift = (
+type LibrarianRemainingDrift = (
   | { target_id: string }
   | { entity_id: string }
 ) & {
@@ -147,7 +147,7 @@ export interface LibrarianPassResult {
   followUpsEnqueued: string[];
 }
 
-export interface LibrarianRunLog {
+interface LibrarianRunLog {
   append(entry: Record<string, unknown>): Promise<void>;
 }
 
@@ -191,13 +191,13 @@ export interface LibrarianRunOptions {
   clockMs?: () => number;
 }
 
-export const LibrarianDurationSummary = Schema.Struct({
+const LibrarianDurationSummary = Schema.Struct({
   min: Schema.mutableKey(Schema.Number),
   max: Schema.mutableKey(Schema.Number),
   mean: Schema.mutableKey(Schema.Number),
   p50: Schema.mutableKey(Schema.Number)
 })
-export type LibrarianDurationSummary = typeof LibrarianDurationSummary.Type
+type LibrarianDurationSummary = typeof LibrarianDurationSummary.Type
 
 // LibrarianSummary stays a TypeScript type: it uses the imported type LibrarianPathway.
 export interface LibrarianSummary {
@@ -248,7 +248,7 @@ const appendLogLine = (path: string, line: string): Effect.Effect<void, Rejected
   });
 
 /** Appends run-log entries one after another: each append starts once the one before it settled. */
-export function createLibrarianRunLog(path: string): LibrarianRunLog {
+function createLibrarianRunLog(path: string): LibrarianRunLog {
   let tail: Promise<void> = Promise.resolve();
   return {
     append(entry): Promise<void> {
@@ -662,7 +662,7 @@ export function runLibrarianPass(
   return runPromise(runLibrarianPassEffect(store, task, deps));
 }
 
-export const runLibrarianPassEffect = (
+const runLibrarianPassEffect = (
   store: KnowledgeStoreHandle,
   task: LibrarianTaskRow,
   deps: LibrarianPassDeps,
@@ -968,7 +968,7 @@ function queuedCandidates(
   );
 }
 
-export function countQueuedTasks(
+function countQueuedTasks(
   store: KnowledgeStoreHandle,
   pathway?: LibrarianPathway,
 ): number {

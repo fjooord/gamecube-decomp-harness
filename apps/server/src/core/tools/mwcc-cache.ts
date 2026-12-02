@@ -6,7 +6,7 @@ import { Config, Data, Effect, Option } from "effect";
 import { fromSync, type Rejected, runSync, withEnv } from "@server/core/shared/run";
 
 export const DEFAULT_MWCC_CACHE_DIR = "/tmp/mwcc-objcache-shared";
-export const MWCC_CACHE_MODES = ["off", "verify", "on"] as const;
+const MWCC_CACHE_MODES = ["off", "verify", "on"] as const;
 
 export type MwccCacheMode = (typeof MWCC_CACHE_MODES)[number];
 
@@ -29,7 +29,7 @@ interface MwccCacheWrapperOptions extends MwccCacheSettings {
 }
 
 /** The MWCC cache mode is invalid, the wrapper cannot be made, or the install failed. */
-export class MwccCacheError extends Data.TaggedError("MwccCacheError")<{ readonly message: string }> {}
+class MwccCacheError extends Data.TaggedError("MwccCacheError")<{ readonly message: string }> {}
 
 const INSTALL_MARKER = "# Installed by install_mwcc_cache.py (MWCC object cache).";
 

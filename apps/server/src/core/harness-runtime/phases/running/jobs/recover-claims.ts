@@ -197,7 +197,7 @@ function recoverySummaryForClaim(store: StateStore, claimId: string): Record<str
  * Persists the complete cancelled-subject set before writing recovery files.
  * A prepared row is resumed after a crash and remains the attribution source.
  */
-export async function prepareRunClaimRecovery(
+async function prepareRunClaimRecovery(
   params: PrepareRunClaimRecoveryParams,
 ): Promise<PreparedRunClaimRecovery> {
   return runPromise(prepareRunClaimRecoveryEffect(params));
@@ -297,7 +297,7 @@ export const prepareRunClaimRecoveryEffect = (params: PrepareRunClaimRecoveryPar
   });
 
 /** Settles every journaled SQL subject inside the caller's run transition tx. */
-export function settlePreparedRunClaimRecovery(
+function settlePreparedRunClaimRecovery(
   params: PrepareRunClaimRecoveryParams,
   prepared: PreparedRunClaimRecovery,
 ): RecoverClaimsResult {
@@ -455,7 +455,7 @@ export const settlePreparedRunClaimRecoveryEffect = (
     return result;
   });
 
-export function completeRunRecoveryJournal(
+function completeRunRecoveryJournal(
   store: StateStore,
   input: { recoveryId: string; causedByEventId: string; completedAt?: string },
 ): RecoveryJournalRecord {
@@ -703,7 +703,7 @@ const writeRecoverySummary = (params: {
     return summaryPath;
   });
 
-export async function recoverClaims(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+async function recoverClaims(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(recoverClaimsEffect(globals, args));
 }
 

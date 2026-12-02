@@ -16,7 +16,7 @@ import type { AgentToolRuntimeContext } from "../types.js";
 /** Most `changed`/`callers` rows kept per check; the rest are counted. */
 export const UNUSED_STUB_TEST_MAX_ROWS = 12;
 /** Most checks kept (one per definition the qualified name matches). */
-export const UNUSED_STUB_TEST_MAX_CHECKS = 6;
+const UNUSED_STUB_TEST_MAX_CHECKS = 6;
 const MAX_STDERR_CHARS = 2000;
 
 /** A git revision the CLI may receive: no option-looking or whitespace values. */

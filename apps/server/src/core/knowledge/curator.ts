@@ -7,10 +7,10 @@ import { arrayValue, ensureParentDir, numberValue, objectValue, readJsonl, short
 import { Schema } from "effect"
 
 export const KNOWLEDGE_CURATOR_ENRICHMENT_ID = "curator_enrichment";
-export const KNOWLEDGE_CURATOR_SCHEMA_VERSION = "knowledge_curator_enrichment_v1";
+const KNOWLEDGE_CURATOR_SCHEMA_VERSION = "knowledge_curator_enrichment_v1";
 
-export const CuratedKnowledgeKind = Schema.Literals(["worker_lesson", "pr_lesson", "source_update_proposal"])
-export type CuratedKnowledgeKind = typeof CuratedKnowledgeKind.Type
+const CuratedKnowledgeKind = Schema.Literals(["worker_lesson", "pr_lesson", "source_update_proposal"])
+type CuratedKnowledgeKind = typeof CuratedKnowledgeKind.Type
 
 export interface CuratedKnowledgeRecord {
   schema_version: typeof KNOWLEDGE_CURATOR_SCHEMA_VERSION;
@@ -50,14 +50,14 @@ export const CurateKnowledgeResult = Schema.Struct({
 })
 export type CurateKnowledgeResult = typeof CurateKnowledgeResult.Type
 
-export const AppendCuratedKnowledgeRecordsResult = Schema.Struct({
+const AppendCuratedKnowledgeRecordsResult = Schema.Struct({
   output_path: Schema.mutableKey(Schema.String),
   records_written: Schema.mutableKey(Schema.Number),
   appended_records: Schema.mutableKey(Schema.Number)
 })
-export type AppendCuratedKnowledgeRecordsResult = typeof AppendCuratedKnowledgeRecordsResult.Type
+type AppendCuratedKnowledgeRecordsResult = typeof AppendCuratedKnowledgeRecordsResult.Type
 
-export function classifySourceUpdateProposal(input: {
+function classifySourceUpdateProposal(input: {
   title?: string;
   text?: string;
   evidence_ref?: string;
@@ -100,13 +100,13 @@ export function curateKnowledgeEnrichments(options: CurateKnowledgeOptions): Cur
   };
 }
 
-export function curatedPrRecordsForPostmortem(postmortemPath: string): CuratedKnowledgeRecord[] {
+function curatedPrRecordsForPostmortem(postmortemPath: string): CuratedKnowledgeRecord[] {
   const postmortem = readJsonObject(postmortemPath);
   if (!Object.keys(postmortem).length) return [];
   return prRecordsFromPostmortem(postmortem, resolve(postmortemPath), {});
 }
 
-export function appendCuratedKnowledgeRecords(outputPath: string, records: CuratedKnowledgeRecord[]): AppendCuratedKnowledgeRecordsResult {
+function appendCuratedKnowledgeRecords(outputPath: string, records: CuratedKnowledgeRecord[]): AppendCuratedKnowledgeRecordsResult {
   const resolvedOutputPath = resolve(outputPath);
   const existing = existingCuratedKnowledgeRecords(resolvedOutputPath);
   const next = dedupeRecords([...existing, ...records]).sort((left, right) => left.id.localeCompare(right.id));
@@ -335,7 +335,7 @@ function prRecordsFromPostmortem(postmortem: Record<string, unknown>, postmortem
   return records;
 }
 
-export function sourceUpdateProposalRecords(records: CuratedKnowledgeRecord[]): CuratedKnowledgeRecord[] {
+function sourceUpdateProposalRecords(records: CuratedKnowledgeRecord[]): CuratedKnowledgeRecord[] {
   const proposals: CuratedKnowledgeRecord[] = [];
   for (const record of records) {
     const targetSourceId = targetSourceForRecord(record);

@@ -24,7 +24,7 @@ function formatP(probability: number | undefined): string {
  * "unclear (p=0.52)", "reviewer unavailable", "insufficient time"), or null
  * when it is accepted or is not a warning.
  */
-export function advisoryRejectionReason(advisory: AdjudicatedAdvisory): string | null {
+function advisoryRejectionReason(advisory: AdjudicatedAdvisory): string | null {
   if (advisory.severity !== "warning") return null;
   if (advisory.result === "pass") return advisory.fingerprint === null ? "flagged line unreadable" : null;
   if (advisory.result === "fail") {

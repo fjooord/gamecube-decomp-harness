@@ -89,7 +89,7 @@ import { fromPromise, reason, Rejected, runPromise, runSync, tryCatch } from "@s
 import { Config, Console, Data, Effect, Exit, Option, Schema } from "effect"
 
 /** The run loop was refused: a missing lease id or run, or a bad provider circuit flag. */
-export class RunLoopError extends Data.TaggedError("RunLoopError")<{ readonly message: string }> {}
+class RunLoopError extends Data.TaggedError("RunLoopError")<{ readonly message: string }> {}
 
 const runLoopError = (message: string) => new RunLoopError({ message });
 
@@ -192,7 +192,7 @@ export interface RunLoopResult {
 }
 
 // TriggerAgentResult stays a TypeScript type: it uses RunLoopResult, which stays a TypeScript type.
-export type TriggerAgentResult = RunLoopResult;
+type TriggerAgentResult = RunLoopResult;
 
 export interface RunLoopDeps {
   sandboxProvider?: SandboxProvider;
@@ -210,7 +210,7 @@ export function providerCircuitConfigFromArgs(args: Map<string, string | true>) 
   return runSync(providerCircuitConfigFromArgsEffect(args));
 }
 
-export const providerCircuitConfigFromArgsEffect = (args: Map<string, string | true>) => Effect.gen(function* () {
+const providerCircuitConfigFromArgsEffect = (args: Map<string, string | true>) => Effect.gen(function* () {
   const positive = (flag: string, fallback: number): Effect.Effect<number, RunLoopError> => {
     const value = numberArg(args, flag, fallback);
     return !Number.isFinite(value) || value < 1 || !Number.isInteger(value)
@@ -619,7 +619,7 @@ export async function waitForRestingTrigger(
 }
 
 /** Rests until the sleep ends or any live task settles; the tasks are the loop's own Promises. */
-export const waitForRestingTriggerEffect = (
+const waitForRestingTriggerEffect = (
   idleSleepMs: number,
   extras: Array<Promise<void> | null> = [],
   sleepFor: (ms: number) => Promise<void> = sleep,
@@ -1618,7 +1618,7 @@ export const runRunLoopEffect = (
   return yield* outcome;
 });
 
-export async function runLoop(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
+async function runLoop(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
   return runPromise(runLoopEffect(globals, args));
 }
 

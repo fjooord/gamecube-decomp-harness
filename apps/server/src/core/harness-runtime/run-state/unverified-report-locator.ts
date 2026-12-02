@@ -8,7 +8,7 @@ import type { UnverifiedMatchRecord } from "./unverified-matches.js";
  * record, so they agree without sharing state. The unverified-match row has
  * no observation id, so the id is derived from unit, symbol and analyzed rev.
  */
-export const UNVERIFIED_REPORTS_DIR = "build/steering/reports";
+const UNVERIFIED_REPORTS_DIR = "build/steering/reports";
 
 export function unverifiedReportId(record: Pick<UnverifiedMatchRecord, "unit" | "symbol" | "analyzedRev">): string {
   const digest = createHash("sha256").update(`${record.unit}::${record.symbol}::${record.analyzedRev}`).digest("hex");

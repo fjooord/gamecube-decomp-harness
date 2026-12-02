@@ -11,7 +11,7 @@ import { fromResultSync } from "./transact.js";
 
 export const DEFAULT_EVENT_QUERY_LIMIT = 50;
 export const MAX_EVENT_QUERY_LIMIT = 200;
-export const PAYLOAD_SUMMARY_MAX_DEPTH = 4;
+const PAYLOAD_SUMMARY_MAX_DEPTH = 4;
 export const PAYLOAD_SUMMARY_MAX_ENTRIES = 64;
 export const PAYLOAD_SUMMARY_MAX_STRING_LENGTH = 256;
 export const PAYLOAD_SUMMARY_MAX_SERIALIZED_BYTES = 4_096;
@@ -28,7 +28,7 @@ export class GameEventPayloadError extends Data.TaggedError("GameEventPayloadErr
 
 const payloadInvalid = () => Result.fail(new GameEventPayloadError({ message: "Stored game event payload is invalid" }));
 
-export interface GameEventSubjectFilter {
+interface GameEventSubjectFilter {
   kind: GameEventSubjectKind;
   id: string;
 }
@@ -89,11 +89,11 @@ export interface GameEventDescendingQueryPage {
   next_before_sequence: number | null;
 }
 
-export const GameEventCorrelationWorkflow = Schema.Struct({
+const GameEventCorrelationWorkflow = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literals(["run", "sync", "cycle"])),
   id: Schema.mutableKey(Schema.String)
 })
-export type GameEventCorrelationWorkflow = typeof GameEventCorrelationWorkflow.Type
+type GameEventCorrelationWorkflow = typeof GameEventCorrelationWorkflow.Type
 
 export const GameEventCorrelationSummary = Schema.Struct({
   correlation_id: Schema.mutableKey(Schema.String),
@@ -105,7 +105,7 @@ export const GameEventCorrelationSummary = Schema.Struct({
 })
 export type GameEventCorrelationSummary = typeof GameEventCorrelationSummary.Type
 
-export interface GameEventCauseEvent {
+interface GameEventCauseEvent {
   kind: "event";
   event_id: string;
   sequence: number;
@@ -115,15 +115,15 @@ export interface GameEventCauseEvent {
   subject_id: string;
 }
 
-export const GameEventCauseCommand = Schema.Struct({
+const GameEventCauseCommand = Schema.Struct({
   kind: Schema.mutableKey(Schema.Literal("command")),
   command_id: Schema.mutableKey(Schema.String)
 })
-export type GameEventCauseCommand = typeof GameEventCauseCommand.Type
+type GameEventCauseCommand = typeof GameEventCauseCommand.Type
 
-export type GameEventCause = GameEventCauseEvent | GameEventCauseCommand;
+type GameEventCause = GameEventCauseEvent | GameEventCauseCommand;
 
-export interface ReconstructedGameEvent extends GameEventDto {
+interface ReconstructedGameEvent extends GameEventDto {
   caused_by: GameEventCause;
 }
 
@@ -272,7 +272,7 @@ function serializedBytes(value: JsonObject): number {
   return serializedSizeEncoder.encode(JSON.stringify(value)).byteLength;
 }
 
-export function summarizeGameEventPayload(payload: JsonObject): JsonObject {
+function summarizeGameEventPayload(payload: JsonObject): JsonObject {
   const budget: SummaryBudget = { entries: 0, truncated: false };
   const sanitized = sanitizedSummaryObject(payload, 0, budget);
   const result: JsonObject = {};

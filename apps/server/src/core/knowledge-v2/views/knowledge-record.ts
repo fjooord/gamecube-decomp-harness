@@ -2,7 +2,7 @@ import type { KnowledgeStoreHandle, SubjectRef } from "../records/index.js";
 import type { EntityIdentityStatus, EntityKind, FactType, SourceKind, TargetIdentityStatus, TargetKind } from "../storage/schema.js";
 
 // KnowledgeEvidence stays a TypeScript type: it uses the imported type SourceKind.
-export interface KnowledgeEvidence {
+interface KnowledgeEvidence {
   id: string;
   kind: SourceKind;
   locator: string;

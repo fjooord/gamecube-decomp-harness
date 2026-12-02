@@ -9,7 +9,7 @@ import { fromSync, runSync } from "@server/core/shared/run";
 import { Data, Effect } from "effect";
 
 /** A run retirement was refused: missing input, a revision conflict, a foreign run, or live work. */
-export class RunRetirementError extends Data.TaggedError("RunRetirementError")<{ readonly message: string }> {}
+class RunRetirementError extends Data.TaggedError("RunRetirementError")<{ readonly message: string }> {}
 
 const retirementError = (message: string) => new RunRetirementError({ message });
 
@@ -26,7 +26,7 @@ export interface RetireHarnessRunInput {
 }
 
 // RetireHarnessRunResult stays a TypeScript type: it uses the imported type HarnessState.
-export interface RetireHarnessRunResult {
+interface RetireHarnessRunResult {
   harness: HarnessState;
   run: RunRecord;
 }
@@ -39,7 +39,7 @@ const RETIRABLE_STATUSES = new Set(["paused", "failed", "completed", "cancelled"
  * intact; a paused or failed run settles to completed (every epoch completed)
  * or cancelled. Revision-checked and idempotent by commandId.
  */
-export function retireHarnessRun(input: RetireHarnessRunInput): RetireHarnessRunResult {
+function retireHarnessRun(input: RetireHarnessRunInput): RetireHarnessRunResult {
   return runSync(retireHarnessRunEffect(input));
 }
 

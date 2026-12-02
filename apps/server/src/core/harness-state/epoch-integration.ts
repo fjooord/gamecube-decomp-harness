@@ -115,7 +115,7 @@ const acceptEpoch = (db: Database, input: RecordEpochCompletedInput) => Result.g
 export const recordEpochCompletedInTransactionEffect = (db: Database, input: RecordEpochCompletedInput): Effect.Effect<EpochIntegrationEntry, EpochIntegrationError | Rejected> =>
   fromResultSync(() => acceptEpoch(db, input));
 
-export function recordEpochCompletedInTransaction(db: Database, input: RecordEpochCompletedInput): EpochIntegrationEntry {
+function recordEpochCompletedInTransaction(db: Database, input: RecordEpochCompletedInput): EpochIntegrationEntry {
   return runSync(recordEpochCompletedInTransactionEffect(db, input));
 }
 

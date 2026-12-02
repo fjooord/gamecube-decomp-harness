@@ -77,7 +77,7 @@ export const staleSyncRevision = (syncId: string, expectedRevision: number, actu
   });
 
 /** A sync state rule refused the step, or the stored sync row is invalid. */
-export class SyncStateError extends Data.TaggedError("SyncStateError")<{ readonly message: string; readonly cause?: unknown }> {}
+class SyncStateError extends Data.TaggedError("SyncStateError")<{ readonly message: string; readonly cause?: unknown }> {}
 
 const syncError = (message: string, options?: { cause: unknown }) =>
   new SyncStateError(options ? { message, cause: options.cause } : { message });
@@ -171,7 +171,7 @@ export const getNonTerminalSyncForGameEffect = (store: StateStore, gameId: strin
   return rows[0] ? yield* rowToSyncState(rows[0]) : null;
 });
 
-export function isTerminalSyncStatus(status: SyncStatus): boolean {
+function isTerminalSyncStatus(status: SyncStatus): boolean {
   return TERMINAL_SYNC_STATUSES.has(status);
 }
 
@@ -183,13 +183,13 @@ export function assertSyncStatusTransition(current: SyncStatus, next: SyncStatus
   runSync(assertSyncStatusTransitionEffect(current, next));
 }
 
-export const assertSyncStatusTransitionEffect = (current: SyncStatus, next: SyncStatus) => Effect.gen(function* () {
+const assertSyncStatusTransitionEffect = (current: SyncStatus, next: SyncStatus) => Effect.gen(function* () {
   if (!isSyncStatusTransitionAllowed(current, next)) {
     return yield* syncError(`Invalid sync status transition ${current} -> ${next}`);
   }
 });
 
-export function eventTypeForSyncStatus(status: SyncStatus): SyncWorkflowEventType {
+function eventTypeForSyncStatus(status: SyncStatus): SyncWorkflowEventType {
   switch (status) {
     case "requested": return "sync.requested";
     case "published": return "sync.published";
@@ -964,14 +964,14 @@ type SyncDiscordEventInput = {
 );
 
 /** Appends a Discord intake fact without revising the sync state envelope. */
-export function appendSyncDiscordEvent(
+function appendSyncDiscordEvent(
   store: StateStore,
   input: SyncDiscordEventInput,
 ): AppendedGameEvent {
   return runSync(appendSyncDiscordEventEffect(store, input));
 }
 
-export const appendSyncDiscordEventEffect = (store: StateStore, input: SyncDiscordEventInput) =>
+const appendSyncDiscordEventEffect = (store: StateStore, input: SyncDiscordEventInput) =>
   immediateTransactionEffect(store.db, Effect.gen(function* () {
     const sync = yield* getSyncStateEffect(store, yield* requiredText(input.syncId, "syncId"));
     if (!sync) return yield* syncError(`Sync not found: ${input.syncId}`);

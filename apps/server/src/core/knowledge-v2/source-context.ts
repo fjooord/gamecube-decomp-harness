@@ -7,12 +7,12 @@ import { formatSourceView, renderSourceView, sourceViewForTextEffect, sourceView
 import { fromSync, runSync } from "@server/core/shared/run";
 import { Data, Effect, Option, Schema } from "effect"
 
-export const SourceContextFile = Schema.Struct({
+const SourceContextFile = Schema.Struct({
   path: Schema.mutableKey(Schema.String),
   source: Schema.mutableKey(Schema.String),
   symbol: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type SourceContextFile = typeof SourceContextFile.Type
+type SourceContextFile = typeof SourceContextFile.Type
 
 // LibrarianSourceContextOptions stays a TypeScript type: it uses the imported type SourceName.
 export interface LibrarianSourceContextOptions {
@@ -98,7 +98,7 @@ const renderFile = (
   return formatSourceView(view);
 });
 
-export const librarianSourceContextEffect = (subjects: unknown, options: LibrarianSourceContextOptions): Effect.Effect<string> => Effect.gen(function* () {
+const librarianSourceContextEffect = (subjects: unknown, options: LibrarianSourceContextOptions): Effect.Effect<string> => Effect.gen(function* () {
   const files = options.sourceFiles ?? librarianSourcePaths(subjects);
   const unique = [...new Map(files.map((file) => [file.path, file])).values()];
   if (!unique.length) return "No source files identified in these subjects. Use knowledge_render_file when a source/header path is found.";

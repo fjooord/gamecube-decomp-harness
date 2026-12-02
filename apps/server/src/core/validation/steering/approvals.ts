@@ -49,7 +49,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** The row as a site-bound approval, or null when any lookup field is missing or malformed (legacy rows). */
-export function parseSiteBoundApproval(row: unknown): SiteBoundApproval | null {
+function parseSiteBoundApproval(row: unknown): SiteBoundApproval | null {
   if (!isRecord(row)) return null;
   for (const key of REQUIRED_STRINGS) if (typeof row[key] !== "string" || !(row[key] as string).trim()) return null;
   const lines = row.site_lines;
@@ -76,7 +76,7 @@ export function parseSiteBoundApproval(row: unknown): SiteBoundApproval | null {
 }
 
 /** The approvals file: site-bound rows, plus the count of legacy/malformed rows the gate ignores. */
-export const readSiteBoundApprovalsEffect = Effect.fn("readSiteBoundApprovals")(function* (
+const readSiteBoundApprovalsEffect = Effect.fn("readSiteBoundApprovals")(function* (
   path: string | null | undefined,
 ): Effect.fn.Return<{ approvals: SiteBoundApproval[]; legacy: number }, Rejected> {
   if (!path || !existsSync(path)) return { approvals: [], legacy: 0 };
@@ -193,9 +193,9 @@ export function publishSiteBoundApprovals(path: string, rows: SiteBoundApproval[
 }
 
 /** Appends one approval row (the file is append-only). */
-export const appendSiteBoundApprovalEffect = (path: string, approval: SiteBoundApproval): Effect.Effect<void, SiteBoundApprovalError | Rejected> =>
+const appendSiteBoundApprovalEffect = (path: string, approval: SiteBoundApproval): Effect.Effect<void, SiteBoundApprovalError | Rejected> =>
   publishSiteBoundApprovalsEffect(path, [approval]);
 
-export function appendSiteBoundApproval(path: string, approval: SiteBoundApproval): Promise<void> {
+function appendSiteBoundApproval(path: string, approval: SiteBoundApproval): Promise<void> {
   return runPromise(appendSiteBoundApprovalEffect(path, approval));
 }

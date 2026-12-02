@@ -86,7 +86,7 @@ import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/s
 import { attempt } from "@server/core/agent-catalog/attempt";
 
 /** A worker-change validation step could not read what it needs from the workspace. */
-export class WorkerChangeValidationError extends Data.TaggedError("WorkerChangeValidationError")<{ readonly message: string }> {}
+class WorkerChangeValidationError extends Data.TaggedError("WorkerChangeValidationError")<{ readonly message: string }> {}
 
 const writeText = (path: string, data: string) => fromPromise(() => writeFile(path, data));
 const makeDir = (path: string) => fromPromise(() => mkdir(path, { recursive: true }));
@@ -113,7 +113,7 @@ const readWorkspaceText = (
 });
 
 /** The objdiff `--config` arguments from build.ninja `objdiff_report_args` (sandbox by default; host only under the explicit opt-in). */
-export const objdiffReportConfigArgsEffect = (
+const objdiffReportConfigArgsEffect = (
   repoRoot: string,
   workspaceExec: WorkspaceExec,
 ) => Effect.gen(function* () {
@@ -147,12 +147,12 @@ export function objdiffReportConfigArgs(repoRoot: string, workspaceExec: Workspa
   return runPromise(objdiffReportConfigArgsEffect(repoRoot, workspaceExec));
 }
 
-export const WorkerUnitScore = Schema.Struct({
+const WorkerUnitScore = Schema.Struct({
   name: Schema.mutableKey(Schema.String),
   score: Schema.mutableKey(Schema.Number),
   size: Schema.mutableKey(Schema.optionalKey(Schema.Number))
 })
-export type WorkerUnitScore = typeof WorkerUnitScore.Type
+type WorkerUnitScore = typeof WorkerUnitScore.Type
 
 export const WorkerUnitScoreSnapshot = Schema.Struct({
   schemaVersion: Schema.mutableKey(Schema.Literal(1)),
@@ -169,19 +169,19 @@ export const WorkerUnitScoreSnapshot = Schema.Struct({
 export type WorkerUnitScoreSnapshot = typeof WorkerUnitScoreSnapshot.Type
 
 // WorkerValidationCommandResult stays a TypeScript type: it uses the imported type CommandResult.
-export interface WorkerValidationCommandResult extends CommandResult {
+interface WorkerValidationCommandResult extends CommandResult {
   command: string[];
   stdoutPath: string;
   stderrPath: string;
 }
 
-export const WorkerFirstDiffRow = Schema.Struct({
+const WorkerFirstDiffRow = Schema.Struct({
   side: Schema.mutableKey(Schema.Literals(["left", "right"])),
   address: Schema.mutableKey(Schema.String),
   kind: Schema.mutableKey(Schema.String),
   text: Schema.mutableKey(Schema.String)
 })
-export type WorkerFirstDiffRow = typeof WorkerFirstDiffRow.Type
+type WorkerFirstDiffRow = typeof WorkerFirstDiffRow.Type
 
 export const WorkerFirstDiff = Schema.Struct({
   status: Schema.mutableKey(Schema.Literals(["available", "unavailable"])),
@@ -280,22 +280,22 @@ export interface WorkerQaLintAdvisory {
 
 // WorkerPreQa stays a TypeScript type: it uses `WorkerRunnerValidation["status"]`, which has no exact Schema.
 /** Verdict from score validation and micro-gates before QA lint (retainPreQa). */
-export interface WorkerPreQa {
+interface WorkerPreQa {
   status: WorkerRunnerValidation["status"];
   reasons: string[];
 }
 
 // WorkerAdvisoryResolution stays a TypeScript type: it uses the imported type QaScanFinding.
 /** Enforce: advisories the adjudication accepted, and the findings that still count. */
-export interface WorkerAdvisoryResolution {
+interface WorkerAdvisoryResolution {
   acceptedFingerprints: string[];
   remaining: QaScanFinding[];
 }
 
-export const ScopedCheckMode = Schema.Literals(["strict-object", "section-measure"])
-export type ScopedCheckMode = typeof ScopedCheckMode.Type
+const ScopedCheckMode = Schema.Literals(["strict-object", "section-measure"])
+type ScopedCheckMode = typeof ScopedCheckMode.Type
 
-export const ScopedUnitCheck = Schema.Struct({
+const ScopedUnitCheck = Schema.Struct({
   sourcePath: Schema.mutableKey(Schema.String),
   mode: Schema.mutableKey(ScopedCheckMode),
   triggerPaths: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
@@ -303,9 +303,9 @@ export const ScopedUnitCheck = Schema.Struct({
   reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   reportPath: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type ScopedUnitCheck = typeof ScopedUnitCheck.Type
+type ScopedUnitCheck = typeof ScopedUnitCheck.Type
 
-export const WidenedScopedChecks = Schema.Struct({
+const WidenedScopedChecks = Schema.Struct({
   status: Schema.mutableKey(Schema.Literals(["passed", "failed", "skipped"])),
   /** A passing widened patch is bankable, but only tentatively until the epoch confirmation pass. */
   verdict: Schema.mutableKey(Schema.Literals(["tentative", "rejected", "not_run"])),
@@ -314,7 +314,7 @@ export const WidenedScopedChecks = Schema.Struct({
   consumerMaps: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ headerPath: Schema.mutableKey(Schema.String), derivedFrom: Schema.mutableKey(Schema.Literals(["ninja-deps", "grep-includes"])), consumers: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), truncated: Schema.mutableKey(Schema.Boolean) })))),
   evidencePath: Schema.mutableKey(Schema.optionalKey(Schema.String))
 })
-export type WidenedScopedChecks = typeof WidenedScopedChecks.Type
+type WidenedScopedChecks = typeof WidenedScopedChecks.Type
 
 // WorkerChangeValidation stays a TypeScript type: it intersects `WorkerRunnerValidation`, which is not a struct of this file.
 export type WorkerChangeValidation = WorkerRunnerValidation & {
@@ -345,9 +345,9 @@ export interface ScopedUnitCheckRunnerOptions {
   workspaceExec: WorkspaceExec;
 }
 
-export type ScopedUnitCheckRunner = (options: ScopedUnitCheckRunnerOptions) => Promise<ScopedUnitCheck>;
+type ScopedUnitCheckRunner = (options: ScopedUnitCheckRunnerOptions) => Promise<ScopedUnitCheck>;
 
-export interface WidenedValidationRunners {
+interface WidenedValidationRunners {
   resolveHeaderConsumers?: typeof resolveHeaderConsumers;
   resolveHeaderOwner?: (headerPath: string) => Promise<string | null> | string | null;
   resolveConfigUnits?: (options: {
@@ -908,7 +908,7 @@ export function captureWorkerChangeBaseline(params: CaptureWorkerChangeBaselineP
   return runPromise(captureWorkerChangeBaselineEffect(params));
 }
 
-export const captureWorkerChangeBaselineEffect = (params: CaptureWorkerChangeBaselineParams) => Effect.gen(function* () {
+const captureWorkerChangeBaselineEffect = (params: CaptureWorkerChangeBaselineParams) => Effect.gen(function* () {
   yield* makeDir(params.outputDir);
   const unit = stringValue(params.target.unit);
   const symbol = stringValue(params.target.symbol);
@@ -1103,7 +1103,7 @@ export const captureWorkerChangeBaselineEffect = (params: CaptureWorkerChangeBas
  * object is threaded through every attempt of the worker loop) and returns
  * the paths actually added.
  */
-export const extendWorkerChangeBaselineSourceSnapshotEffect = (params: ExtendBaselineSnapshotParams) => Effect.gen(function* () {
+const extendWorkerChangeBaselineSourceSnapshotEffect = (params: ExtendBaselineSnapshotParams) => Effect.gen(function* () {
   const dir = params.baseline.sourceSnapshotDir;
   const added: string[] = [];
   if (!dir) return added;
@@ -1368,7 +1368,7 @@ const captureStackBaseline = (params: {
  * STACK_HUNK_CHECK_MAX_HUNKS hunks, a leave-one-out pass names any hunk whose
  * only effect is the stack frame. Every checker failure fails open.
  */
-export const evaluateWorkerStackPolicyEffect = (params: WorkerStackPolicyParams) => Effect.gen(function* () {
+const evaluateWorkerStackPolicyEffect = (params: WorkerStackPolicyParams) => Effect.gen(function* () {
   const warnings: string[] = [];
   let unavailable = false;
   let remaining: StackRemaining | null = null;
@@ -1441,7 +1441,7 @@ export const evaluateWorkerStackPolicyEffect = (params: WorkerStackPolicyParams)
 });
 
 /** The parameters of the per-attempt stack policy check. */
-export interface WorkerStackPolicyParams {
+interface WorkerStackPolicyParams {
   runner: StackCheckRunner;
   baseline: WorkerChangeBaseline;
   objectTarget: string;
@@ -1453,12 +1453,12 @@ export interface WorkerStackPolicyParams {
 }
 
 /** stop_at_frame, per attempt (see evaluateWorkerStackPolicyEffect). Every checker failure fails open. */
-export function evaluateWorkerStackPolicy(params: WorkerStackPolicyParams): Promise<WorkerStackPolicyResult> {
+function evaluateWorkerStackPolicy(params: WorkerStackPolicyParams): Promise<WorkerStackPolicyResult> {
   return runPromise(evaluateWorkerStackPolicyEffect(params));
 }
 
 /** A rejected stack-only perturbation fails the attempt; anything else only records the classification. */
-export function applyStackPolicyToValidation<T extends WorkerRunnerValidation>(validation: T, stackPolicy: WorkerStackPolicyResult): T {
+function applyStackPolicyToValidation<T extends WorkerRunnerValidation>(validation: T, stackPolicy: WorkerStackPolicyResult): T {
   if (!stackPolicy.rejected) return { ...validation, stackPolicy };
   return {
     ...validation,
@@ -1469,7 +1469,7 @@ export function applyStackPolicyToValidation<T extends WorkerRunnerValidation>(v
 }
 
 /** stop_at_frame: an accepted attempt's object becomes the reference for the next perturbation check. */
-export const promoteWorkerStackReferenceEffect = (params: {
+const promoteWorkerStackReferenceEffect = (params: {
   workspaceExec: WorkspaceExec;
   baseline: WorkerChangeBaseline;
 }): Effect.Effect<void> => Effect.gen(function* () {
@@ -1701,7 +1701,7 @@ export function effectiveQaLint(validation: WorkerChangeValidation): WorkerQaLin
   return gateFailed && qaLintRequiresRepair(effective) ? { ...effective, advisoryGateFailed: true } : effective;
 }
 
-export function applyScopedChecksToValidation(
+function applyScopedChecksToValidation(
   validation: WorkerChangeValidation,
   scopedChecks: WidenedScopedChecks,
 ): WorkerChangeValidation {
@@ -1774,7 +1774,7 @@ export interface ResolveConfigUnitsOptions {
 }
 
 /** Units whose split ranges a config-metadata edit touches (sandbox by default; host only under the explicit opt-in). */
-export const resolveConfigUnitsFromHunksEffect = (options: ResolveConfigUnitsOptions) => Effect.gen(function* () {
+const resolveConfigUnitsFromHunksEffect = (options: ResolveConfigUnitsOptions) => Effect.gen(function* () {
   const splitsPath = gameBuildLayout(options.validation).splitsTxtPath;
   if ((yield* unitReportPlacementEffect()) === "sandbox") {
     // Diff, hunk addresses and both splits.txt versions are read in the sandbox; only the unit list returns.
@@ -1813,7 +1813,7 @@ export function resolveConfigUnitsFromHunks(options: ResolveConfigUnitsOptions):
 }
 
 /** The objdiff unit built from `sourcePath` (sandbox by default; host only under the explicit opt-in). */
-export const objdiffUnitNameForSourceEffect = (
+const objdiffUnitNameForSourceEffect = (
   repoRoot: string,
   sourcePath: string,
   workspaceExec: WorkspaceExec,
@@ -2017,7 +2017,7 @@ export function validateWidenedChange(params: ValidateWidenedChangeParams): Prom
  * This function never runs a full build. A passing result is explicitly only
  * tentative; the epoch-boundary confirmation pass owns global confirmation.
  */
-export const validateWidenedChangeEffect = (params: ValidateWidenedChangeParams) => Effect.gen(function* () {
+const validateWidenedChangeEffect = (params: ValidateWidenedChangeParams) => Effect.gen(function* () {
   yield* makeDir(params.outputDir);
   const evidencePath = resolve(params.outputDir, `attempt-${params.attemptIndex}.widened_validation.json`);
   if (params.validation.status !== "passed") {
@@ -2368,7 +2368,7 @@ export function validateWorkerChange(params: ValidateWorkerChangeParams): Promis
   return runPromise(validateWorkerChangeEffect(params));
 }
 
-export const validateWorkerChangeEffect = (params: ValidateWorkerChangeParams) => Effect.gen(function* () {
+const validateWorkerChangeEffect = (params: ValidateWorkerChangeParams) => Effect.gen(function* () {
   yield* makeDir(params.outputDir);
   const summaryPath = resolve(params.outputDir, `attempt-${params.attemptIndex}.runner_validation.summary.json`);
   const skipped = (reason: string): WorkerChangeValidation => {
@@ -2555,7 +2555,7 @@ export interface HostBannedIdiomContext {
  * Its Python twin is `context_for` in banned-idioms-sandbox.ts BANNED_IDIOMS_PY;
  * banned-idioms-parity.test.ts keeps the two in step.
  */
-export const loadBannedIdiomContextEffect = (
+const loadBannedIdiomContextEffect = (
   diffText: string,
   baseline: WorkerChangeBaseline,
   workspaceExec: WorkspaceExec,

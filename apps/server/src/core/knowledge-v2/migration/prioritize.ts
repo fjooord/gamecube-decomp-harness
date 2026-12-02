@@ -16,16 +16,16 @@ import { Console, Data, Effect, Schema } from "effect"
  * records and mostly attempt-only records), so they carry the heaviest weights. Attempts are plentiful
  * but each individual row is thinner, so runs outweigh submissions and both sit below PR/discord.
  */
-export const DIRECT_PR_WEIGHT = 4;
+const DIRECT_PR_WEIGHT = 4;
 // Unit attribution is weaker evidence that this specific member target was touched.
-export const UNIT_PR_WEIGHT = 1;
+const UNIT_PR_WEIGHT = 1;
 // A unit filename mention is the weakest inherited evidence, so it only contributes to the inherited tiebreak score.
-export const UNIT_DISCORD_WEIGHT = 1;
+const UNIT_DISCORD_WEIGHT = 1;
 
 /** Flip to 1 to rank sparsely-named units first. */
-export const UNIT_NAMED_RATIO_DIRECTION = -1;
+const UNIT_NAMED_RATIO_DIRECTION = -1;
 
-export const PRIORITY_WEIGHTS = {
+const PRIORITY_WEIGHTS = {
   attempts_runs: 3,
   attempts_submissions: 1,
   prs: DIRECT_PR_WEIGHT,
@@ -42,7 +42,7 @@ export const PRIORITY_WEIGHTS = {
  * rather than a shape heuristic, because legitimate lowercase symbols such as expf, memcpy and strcmp
  * must keep their discord signal. Tune here.
  */
-export const AMBIGUOUS_SYMBOL_TOKENS: ReadonlySet<string> = new Set(["main", "callback", "reset", "cb", "exit"]);
+const AMBIGUOUS_SYMBOL_TOKENS: ReadonlySet<string> = new Set(["main", "callback", "reset", "cb", "exit"]);
 
 /** Treat compiler-style address labels and unknown placeholders as generated names, not human knowledge. */
 export function isNamedSymbol(symbol: string | null): boolean {
@@ -81,7 +81,7 @@ export const PrioritizedTargetRow = Schema.Struct({
 })
 export type PrioritizedTargetRow = typeof PrioritizedTargetRow.Type
 
-export const PrioritizeSummary = Schema.Struct({
+const PrioritizeSummary = Schema.Struct({
   total_targets: Schema.mutableKey(Schema.Number),
   targets_with_direct_material: Schema.mutableKey(Schema.Number),
   targets_with_inherited_only: Schema.mutableKey(Schema.Number),
@@ -93,7 +93,7 @@ export const PrioritizeSummary = Schema.Struct({
   tier_breakdown: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
   unit_named_ratio_histogram: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number)))
 })
-export type PrioritizeSummary = typeof PrioritizeSummary.Type
+type PrioritizeSummary = typeof PrioritizeSummary.Type
 
 export const PrioritizeResult = Schema.Struct({
   rows: Schema.mutableKey(Schema.mutable(Schema.Array(PrioritizedTargetRow))),

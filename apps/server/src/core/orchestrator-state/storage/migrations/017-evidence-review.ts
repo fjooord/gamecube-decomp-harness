@@ -29,7 +29,7 @@ import { type StorageMigration, syncMigration } from "./types.js";
  * Additive (one new table and index): an older binary sees an "ahead" schema
  * and continues.
  */
-export const EVIDENCE_REVIEW_DDL = `
+const EVIDENCE_REVIEW_DDL = `
 CREATE TABLE IF NOT EXISTS steering_evidence_reviews (
   id                TEXT PRIMARY KEY,
   game_id           TEXT NOT NULL,

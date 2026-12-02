@@ -6,15 +6,15 @@ import { parseLocator } from "../locator.js";
 import type { KnowledgeStoreHandle, SourceKind } from "../records/index.js";
 import { Schema } from "effect"
 
-export const CodeFileReadResult = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), lines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(Schema.Literal("code_revision_unresolvable")) })])
-export type CodeFileReadResult = typeof CodeFileReadResult.Type
+const CodeFileReadResult = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), lines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(Schema.Literal("code_revision_unresolvable")) })])
+type CodeFileReadResult = typeof CodeFileReadResult.Type
 
 export interface CodeFileCache {
   read(revision: string, path: string): CodeFileReadResult;
   stats(): { hits: number; misses: number };
 }
 
-export type CodeFileSpawnSync = (
+type CodeFileSpawnSync = (
   command: string[],
   options: { stdout: "pipe"; stderr: "pipe" },
 ) => { exitCode: number; stdout: { toString(): string } };
@@ -131,8 +131,8 @@ export interface CitationResolveOptions {
   codeFileCache?: CodeFileCache | undefined;
 }
 
-export const CitationResolutionReason = Schema.Literals(["malformed_locator", "kind_locator_mismatch", "unresolved_locator", "pr_comment_not_found", "pr_comments_unavailable", "submission_not_found", "code_revision_unresolvable", "code_span_out_of_range"])
-export type CitationResolutionReason = typeof CitationResolutionReason.Type
+const CitationResolutionReason = Schema.Literals(["malformed_locator", "kind_locator_mismatch", "unresolved_locator", "pr_comment_not_found", "pr_comments_unavailable", "submission_not_found", "code_revision_unresolvable", "code_span_out_of_range"])
+type CitationResolutionReason = typeof CitationResolutionReason.Type
 
 export const CitationResolution = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), digest: Schema.mutableKey(Schema.NullOr(Schema.String)) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(CitationResolutionReason), lineCount: Schema.mutableKey(Schema.optionalKey(Schema.Number)) })])
 export type CitationResolution = typeof CitationResolution.Type

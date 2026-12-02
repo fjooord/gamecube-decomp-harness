@@ -164,7 +164,7 @@ const gateFailed = (message: string) => new SteeringGateError({ message });
 export type SteeringBuildRunner = (command: string[]) => Promise<CommandResult>;
 
 /** Per-call ceiling for every `steering_check.py` call (and ninja) of the backfill job; `--timeout-ms` overrides. */
-export const STEERING_BACKFILL_TIMEOUT_MS = 30 * 60_000;
+const STEERING_BACKFILL_TIMEOUT_MS = 30 * 60_000;
 
 /** After `--apply`: rebuild touched objects + report.json with ninja, or leave the rebuild to the harness sandbox. */
 export const SteeringRebuild = Schema.Literals(["ninja", "none"])
@@ -204,7 +204,7 @@ const gitChangedSinceBaseEffect = Effect.fn("gitChangedSinceBase")(function* (
   return result.stdout.toString().split("\n").filter(Boolean).sort();
 });
 
-export const gitSteeringOps: Required<SteeringGitOps> = {
+const gitSteeringOps: Required<SteeringGitOps> = {
   changedPaths: (repoRoot) => runSync(gitChangedPathsEffect(repoRoot)),
   changedSinceBase: (repoRoot, baseRev) => runSync(gitChangedSinceBaseEffect(repoRoot, baseRev)),
 };
@@ -233,7 +233,7 @@ export const SteeringCheckOptions = Schema.Struct({
 })
 export type SteeringCheckOptions = typeof SteeringCheckOptions.Type
 
-export function steeringCheckArgs(options: SteeringCheckOptions | undefined): string[] {
+function steeringCheckArgs(options: SteeringCheckOptions | undefined): string[] {
   if (!options) return [];
   return [
     ...(options.paths && options.paths.length > 0 ? ["--paths", ...options.paths] : []),
@@ -247,7 +247,7 @@ export function steeringCheckArgs(options: SteeringCheckOptions | undefined): st
 type Match = SteeringFunctionDecision["match"];
 
 /** One behaviour-identical edit group S* removes from a function (see the report shape above). */
-export const SteeringRemovedEditGroup = Schema.Struct({
+const SteeringRemovedEditGroup = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
   file: Schema.mutableKey(Schema.String),
   line: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -256,15 +256,15 @@ export const SteeringRemovedEditGroup = Schema.Struct({
   text: Schema.mutableKey(Schema.String),
   restored: Schema.mutableKey(Schema.String)
 })
-export type SteeringRemovedEditGroup = typeof SteeringRemovedEditGroup.Type
+type SteeringRemovedEditGroup = typeof SteeringRemovedEditGroup.Type
 
 /** `steering_backfill.report_json`; documented in the module comment. Keep the shape stable. */
 /** A group the gate could not explain for an unresolved function (held removable, unresolved or incomplete). */
-export const SteeringUnexplainedEditGroup = Schema.Struct({
+const SteeringUnexplainedEditGroup = Schema.Struct({
   ...SteeringRemovedEditGroup.fields,
   status: Schema.mutableKey(Schema.Literals(["held", "unresolved", "incomplete"]))
 })
-export type SteeringUnexplainedEditGroup = typeof SteeringUnexplainedEditGroup.Type
+type SteeringUnexplainedEditGroup = typeof SteeringUnexplainedEditGroup.Type
 
 export interface SteeringBackfillFunctionReport {
   base_rev: string;
@@ -301,7 +301,7 @@ export function shortGroupText(value: unknown): string {
 }
 
 /** The raw `decide` row of one function in a `check` report (carries `groups` and `reasons`). */
-export function rawFunctionRow(raw: JsonObject, unit: string, name: string): JsonObject | null {
+function rawFunctionRow(raw: JsonObject, unit: string, name: string): JsonObject | null {
   for (const row of asArray(asObject(raw.decision).functions)) {
     const fn = asObject(row);
     if (fn.unit === unit && fn.name === name) return fn;
@@ -347,13 +347,13 @@ function rowGroups(raw: JsonObject, row: JsonObject | null): Array<JsonObject & 
 }
 
 /** The behaviour-identical, non-cosmetic `reduce` groups among a function's groups that `apply` removes (steering groups only). */
-export function removedEditGroups(raw: JsonObject, row: JsonObject | null): SteeringRemovedEditGroup[] {
+function removedEditGroups(raw: JsonObject, row: JsonObject | null): SteeringRemovedEditGroup[] {
   const { steering } = applyGroups(raw);
   return rowGroups(raw, row).filter((group) => steering.has(group.id)).map(editGroupRow);
 }
 
 /** For an unresolved function: its held, unresolved (decide's final status) and incomplete groups. */
-export function unexplainedEditGroups(raw: JsonObject, row: JsonObject | null): SteeringUnexplainedEditGroup[] {
+function unexplainedEditGroups(raw: JsonObject, row: JsonObject | null): SteeringUnexplainedEditGroup[] {
   if (!row || row.decision !== "unresolved") return [];
   const { held } = applyGroups(raw);
   const statuses = asObject(asObject(raw.decision).group_statuses);
@@ -368,7 +368,7 @@ export function unexplainedEditGroups(raw: JsonObject, row: JsonObject | null): 
 }
 
 /** A rule violation attached to a function (see the report shape above). */
-export const SteeringAppliedViolation = Schema.Struct({
+const SteeringAppliedViolation = Schema.Struct({
   kind: Schema.mutableKey(Schema.String),
   file: Schema.mutableKey(Schema.String),
   line: Schema.mutableKey(Schema.NullOr(Schema.Number)),
@@ -376,7 +376,7 @@ export const SteeringAppliedViolation = Schema.Struct({
   function: Schema.mutableKey(Schema.NullOr(Schema.String)),
   problem: Schema.mutableKey(Schema.String)
 })
-export type SteeringAppliedViolation = typeof SteeringAppliedViolation.Type
+type SteeringAppliedViolation = typeof SteeringAppliedViolation.Type
 
 /** decide names a violation's function mangled, demangled, or qualified with or without parameters. */
 function sameFunction(name: string, row: JsonObject): boolean {
@@ -423,7 +423,7 @@ export function attachViolations(raw: JsonObject, decision: SteeringDecision): {
   return { byFunction, unattached };
 }
 
-export function appliedViolation(violation: SteeringViolation): SteeringAppliedViolation {
+function appliedViolation(violation: SteeringViolation): SteeringAppliedViolation {
   const line = typeof violation.line === "number" ? violation.line : null;
   return {
     kind: violation.kind,
@@ -436,7 +436,7 @@ export function appliedViolation(violation: SteeringViolation): SteeringAppliedV
 }
 
 /** decide's reasons for one function plus the problems of the violations attached to it. */
-export function functionReasons(raw: JsonObject, fn: { unit: string; name: string }, violations: readonly SteeringViolation[] = []): string[] {
+function functionReasons(raw: JsonObject, fn: { unit: string; name: string }, violations: readonly SteeringViolation[] = []): string[] {
   const row = rawFunctionRow(raw, fn.unit, fn.name);
   const reasons = asArray(row?.reasons).filter((reason): reason is string => typeof reason === "string");
   for (const violation of violations) reasons.push(steeringViolationProblem(violation));
@@ -449,7 +449,7 @@ export function functionReasons(raw: JsonObject, fn: { unit: string; name: strin
  * with an unresolved function) or left unwritten (a shared header) enforced nothing: no rule, no rollback event,
  * even when another function of its source was rewritten.
  */
-export function rollbackRules(report: Pick<SteeringBackfillFunctionReport, "removed_edit_groups" | "violations">): string[] {
+function rollbackRules(report: Pick<SteeringBackfillFunctionReport, "removed_edit_groups" | "violations">): string[] {
   const rules = new Set<string>();
   if (report.removed_edit_groups.length > 0) rules.add("steering");
   for (const violation of report.violations) rules.add(violation.kind);
@@ -679,7 +679,7 @@ export const runCheckEffect = Effect.fn("runCheck")(function* (params: RunCheckP
   return { raw: asObject(raw), decision };
 });
 
-export function runCheck(params: RunCheckParams): Promise<CheckReport> {
+function runCheck(params: RunCheckParams): Promise<CheckReport> {
   return runPromise(runCheckEffect(params));
 }
 
@@ -913,7 +913,7 @@ export interface RecordUnverifiedFunctionsParams {
   isAncestor?: RevAncestry;
 }
 
-export function recordUnverifiedFunctions(
+function recordUnverifiedFunctions(
   store: StateStore,
   params: RecordUnverifiedFunctionsParams,
 ): Promise<{ recorded: number; cleared: number; refused: UnverifiedClearRefusal[] }> {
@@ -996,7 +996,7 @@ export function runSteeringBackfill(params: RunSteeringBackfillParams): Promise<
   return runPromise(runSteeringBackfillEffect(params));
 }
 
-export const runSteeringBackfillEffect = Effect.fn("runSteeringBackfill")(function* (
+const runSteeringBackfillEffect = Effect.fn("runSteeringBackfill")(function* (
   params: RunSteeringBackfillParams,
 ): Effect.fn.Return<SteeringBackfillResult, SteeringGateError | Rejected> {
   const git = steeringGitEffects(params.git);
@@ -1424,7 +1424,7 @@ export function backfillSteeringPlacement(params: BackfillSteeringPlacementParam
   return runPromise(backfillSteeringPlacementEffect(params));
 }
 
-export const backfillSteeringPlacementEffect = Effect.fn("backfillSteeringPlacement")(function* (
+const backfillSteeringPlacementEffect = Effect.fn("backfillSteeringPlacement")(function* (
   params: BackfillSteeringPlacementParams,
 ): Effect.fn.Return<SteeringPlacement, SteeringGateError | Rejected> {
   const fromEnv = params.flag !== undefined ? undefined : params.env !== undefined ? params.env[STEERING_GATE_PLACEMENT_ENV] : yield* placementEnv;

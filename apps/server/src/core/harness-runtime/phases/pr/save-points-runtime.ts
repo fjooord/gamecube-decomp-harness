@@ -35,7 +35,7 @@ export interface SavePointRuntimeDeps {
 }
 
 /** A save-point boundary was refused (no game, no harness, unknown trigger) or the capture failed. */
-export class SavePointBoundaryError extends Data.TaggedError("SavePointBoundaryError")<{ readonly message: string }> {}
+class SavePointBoundaryError extends Data.TaggedError("SavePointBoundaryError")<{ readonly message: string }> {}
 
 /** Open the state store for one step and close it after, as the try/finally did. */
 const withStore = <A, E>(stateDir: string, use: (store: ReturnType<typeof openState>) => Effect.Effect<A, E>) =>

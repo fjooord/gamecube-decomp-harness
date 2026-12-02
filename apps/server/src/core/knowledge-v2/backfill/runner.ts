@@ -60,7 +60,7 @@ export const LibrarianPassEnvelope = Schema.Struct({
 })
 export type LibrarianPassEnvelope = typeof LibrarianPassEnvelope.Type
 
-export const BackfillPassTimings = Schema.Struct({
+const BackfillPassTimings = Schema.Struct({
   startedAt: Schema.mutableKey(Schema.String),
   endedAt: Schema.mutableKey(Schema.String),
   contextMs: Schema.mutableKey(Schema.Number),
@@ -68,7 +68,7 @@ export const BackfillPassTimings = Schema.Struct({
   applyMs: Schema.mutableKey(Schema.Number),
   wallMs: Schema.mutableKey(Schema.Number)
 })
-export type BackfillPassTimings = typeof BackfillPassTimings.Type
+type BackfillPassTimings = typeof BackfillPassTimings.Type
 
 // BackfillPassArtifact stays a TypeScript type: it uses `BackfillPassContext["target"]`, which has no exact Schema.
 export interface BackfillPassArtifact {
@@ -92,7 +92,7 @@ export interface BackfillPassResult {
   artifactPath: string;
 }
 
-export interface BackfillRunLog {
+interface BackfillRunLog {
   append(entry: Record<string, unknown>): Promise<void>;
 }
 
@@ -131,13 +131,13 @@ export interface BackfillRunOptions {
   clockMs?: (() => number) | undefined;
 }
 
-export const BackfillDurationSummary = Schema.Struct({
+const BackfillDurationSummary = Schema.Struct({
   min: Schema.mutableKey(Schema.Number),
   max: Schema.mutableKey(Schema.Number),
   mean: Schema.mutableKey(Schema.Number),
   p50: Schema.mutableKey(Schema.Number)
 })
-export type BackfillDurationSummary = typeof BackfillDurationSummary.Type
+type BackfillDurationSummary = typeof BackfillDurationSummary.Type
 
 export const BackfillSummary = Schema.Struct({
   runId: Schema.mutableKey(Schema.String),
@@ -158,7 +158,7 @@ export const BackfillSummary = Schema.Struct({
 export type BackfillSummary = typeof BackfillSummary.Type
 
 /** A backfill pass produced no usable proposal: a model failure or timeout, invalid JSON, or a malformed envelope. */
-export class BackfillPassError extends Data.TaggedError("BackfillPassError")<{ readonly message: string }> {}
+class BackfillPassError extends Data.TaggedError("BackfillPassError")<{ readonly message: string }> {}
 
 /** The backfill run options are invalid. */
 export class BackfillOptionsError extends Data.TaggedError("BackfillOptionsError")<{ readonly message: string }> {}
@@ -188,7 +188,7 @@ const appendLogLine = (path: string, line: string): Effect.Effect<void, Rejected
   });
 
 /** Appends run-log entries one after another: each append starts once the one before it settled. */
-export function createBackfillRunLog(path: string): BackfillRunLog {
+function createBackfillRunLog(path: string): BackfillRunLog {
   let tail: Promise<void> = Promise.resolve();
   return {
     append(entry): Promise<void> {
@@ -370,7 +370,7 @@ export function runPass(
   return runPromise(runPassEffect(store, target, deps));
 }
 
-export const runPassEffect = (
+const runPassEffect = (
   store: KnowledgeStoreHandle,
   target: PrioritizedTargetRow,
   deps: BackfillPassDeps,

@@ -41,11 +41,11 @@ export interface AgentToolRuntimeContext {
   requestWriteSetWidening?: RequestWriteSetWideningHandler;
 }
 
-export const PiToolTextContent = Schema.Struct({
+const PiToolTextContent = Schema.Struct({
   type: Schema.mutableKey(Schema.Literal("text")),
   text: Schema.mutableKey(Schema.String)
 })
-export type PiToolTextContent = typeof PiToolTextContent.Type
+type PiToolTextContent = typeof PiToolTextContent.Type
 
 export const PiToolResult = Schema.Struct({
   content: Schema.mutableKey(Schema.mutable(Schema.Array(PiToolTextContent))),

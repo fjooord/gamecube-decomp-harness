@@ -1,6 +1,6 @@
 export const MAX_CONSECUTIVE_TARGET_INFRA_FAILURES = 3;
 
-export const PROVIDER_OUTAGE_PATTERNS = [
+const PROVIDER_OUTAGE_PATTERNS = [
   /\bno_biscuit_no_service\b/i,
   /\binvalid_request_error\b/i,
   /\bbridge_continuity_persistence_failed\b/i,

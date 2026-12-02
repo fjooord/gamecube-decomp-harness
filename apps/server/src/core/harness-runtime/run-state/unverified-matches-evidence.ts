@@ -40,7 +40,7 @@ export const UNVERIFIED_MATCHES_EVIDENCE_ENV = "ORCH_UNVERIFIED_MATCHES_JSON";
 export const UNVERIFIED_MATCHES_EVIDENCE_PATH = "build/steering/unverified-matches.json";
 
 // UnverifiedMatchesEvidenceRow stays a TypeScript type: it uses the imported type SteeringPrHoldReason.
-export interface UnverifiedMatchesEvidenceRow {
+interface UnverifiedMatchesEvidenceRow {
   unit: string;
   symbol: string;
   /** The revision the hold's facts describe (backfill or rollback analysed rev); null when unknown. */
@@ -75,7 +75,7 @@ export function unverifiedMatchesEvidence(
   return runPromise(unverifiedMatchesEvidenceEffect(store, game, options));
 }
 
-export const unverifiedMatchesEvidenceEffect = (
+const unverifiedMatchesEvidenceEffect = (
   store: StateStore,
   game: EvidenceGame,
   options: EvidenceOptions,

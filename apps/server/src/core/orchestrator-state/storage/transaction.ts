@@ -44,7 +44,7 @@ export function withBusyRetry<T>(operation: () => T): T {
  * would let other work run statements on the same connection mid-transaction.
  * The sync bodies before the port could not be interrupted that way.
  */
-export const withoutYield = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+const withoutYield = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.provideService(effect, Scheduler.PreventSchedulerYield, true);
 
 /**

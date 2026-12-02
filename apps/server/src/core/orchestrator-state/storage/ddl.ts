@@ -9,7 +9,7 @@ import {
   verifyStorageSchemaEffect,
 } from "./migrations/index.js";
 
-export { FINAL_SCHEMA_DDL, SCHEMA_MIGRATIONS_DDL } from "./migrations/ddl.js";
+export { FINAL_SCHEMA_DDL } from "./migrations/ddl.js";
 
 export function configureConnection(db: Database): void {
   db.run("PRAGMA busy_timeout = 30000");
@@ -27,7 +27,7 @@ export function ensureSchema(db: Database): void {
 export const ensureSchemaEffect = (db: Database): Effect.Effect<void, StorageMigrationError | Rejected> =>
   runStorageMigrationsEffect(db);
 
-export function verifySchema(db: Database): void {
+function verifySchema(db: Database): void {
   verifyStorageSchema(db);
 }
 

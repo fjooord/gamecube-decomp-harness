@@ -48,14 +48,14 @@ export const SyncWorktreeInspection = Schema.Struct({
 })
 export type SyncWorktreeInspection = typeof SyncWorktreeInspection.Type
 
-export const RecursiveRepositoryState = Schema.Struct({
+const RecursiveRepositoryState = Schema.Struct({
   path: Schema.mutableKey(Schema.String),
   head: Schema.mutableKey(Schema.String),
   expected_head: Schema.mutableKey(Schema.String),
   head_ref: Schema.mutableKey(Schema.NullOr(Schema.String)),
   local_status: Schema.mutableKey(Schema.String)
 })
-export type RecursiveRepositoryState = typeof RecursiveRepositoryState.Type
+type RecursiveRepositoryState = typeof RecursiveRepositoryState.Type
 
 export const RecursiveWorktreeState = Schema.Struct({
   schema_version: Schema.mutableKey(Schema.Literal(1)),
@@ -81,7 +81,7 @@ export class SyncGitError extends Data.TaggedError("SyncGitError")<{ readonly me
 const gitError = (message: string) => new SyncGitError({ message });
 
 /** One git command through the shell runner; `check` (default on) fails a nonzero exit. */
-export const syncGitEffect = (cwd: string, args: string[], options: { check?: boolean; failureHint?: string } = {}) => Effect.gen(function* () {
+const syncGitEffect = (cwd: string, args: string[], options: { check?: boolean; failureHint?: string } = {}) => Effect.gen(function* () {
   const result = yield* runCommandEffect(cwd, ["git", ...args]);
   if (options.check !== false && result.exitCode !== 0) {
     const hint = options.failureHint ?? `git ${args.join(" ")} failed`;
@@ -136,7 +136,7 @@ export const syncStagingPathsEffect = (stateDir: string, syncId: string) => Effe
   return paths;
 });
 
-export function syncPrStagingWorktreePath(stateDir: string, syncId: string, branch: string): string {
+function syncPrStagingWorktreePath(stateDir: string, syncId: string, branch: string): string {
   return runSync(syncPrStagingWorktreePathEffect(stateDir, syncId, branch));
 }
 
@@ -154,7 +154,7 @@ interface CreateDetachedSyncWorktreeInput {
   revalidateLease: () => void;
 }
 
-export async function createDetachedSyncWorktree(input: CreateDetachedSyncWorktreeInput): Promise<SyncWorktreeInspection> {
+async function createDetachedSyncWorktree(input: CreateDetachedSyncWorktreeInput): Promise<SyncWorktreeInspection> {
   return runPromise(createDetachedSyncWorktreeEffect(input));
 }
 
@@ -264,7 +264,7 @@ interface SyncWorktreeInput {
 }
 
 /** Captures root and initialized recursive submodules, including gitlink/checkout agreement. */
-export async function captureRecursiveWorktreeState(input: SyncWorktreeInput): Promise<RecursiveWorktreeState> {
+async function captureRecursiveWorktreeState(input: SyncWorktreeInput): Promise<RecursiveWorktreeState> {
   return runPromise(captureRecursiveWorktreeStateEffect(input));
 }
 
@@ -299,7 +299,7 @@ export const captureRecursiveWorktreeStateEffect = (input: SyncWorktreeInput) =>
   return state;
 });
 
-export function assertRecursiveWorktreeClean(state: RecursiveWorktreeState, label: string): void {
+function assertRecursiveWorktreeClean(state: RecursiveWorktreeState, label: string): void {
   runSync(assertRecursiveWorktreeCleanEffect(state, label));
 }
 
@@ -347,7 +347,7 @@ export function recursiveSubmodulePointers(state: RecursiveWorktreeState): Array
     }));
 }
 
-export async function initializeSyncWorktreeSubmodules(input: SyncWorktreeInput): Promise<void> {
+async function initializeSyncWorktreeSubmodules(input: SyncWorktreeInput): Promise<void> {
   return runPromise(initializeSyncWorktreeSubmodulesEffect(input));
 }
 
@@ -414,7 +414,7 @@ interface DiscardSyncStagingInput {
   revalidateLease: () => void;
 }
 
-export async function discardSyncStaging(input: DiscardSyncStagingInput): Promise<{ discarded: boolean; workspaceId: string }> {
+async function discardSyncStaging(input: DiscardSyncStagingInput): Promise<{ discarded: boolean; workspaceId: string }> {
   return runPromise(discardSyncStagingEffect(input));
 }
 
@@ -453,7 +453,7 @@ interface AbortAndRemoveSyncWorktreeInput {
  * cleanup — `git worktree remove --force` from the repo root with an rm -rf
  * fallback plus a prune — but scoped to a single workspace and tolerant of a
  * workspace that is not mid-merge or already gone. */
-export async function abortAndRemoveSyncWorktree(input: AbortAndRemoveSyncWorktreeInput): Promise<void> {
+async function abortAndRemoveSyncWorktree(input: AbortAndRemoveSyncWorktreeInput): Promise<void> {
   return runPromise(abortAndRemoveSyncWorktreeEffect(input));
 }
 
@@ -478,7 +478,7 @@ function normalizedMechanicalText(value: string): string {
   return value.replace(/\s+/g, "");
 }
 
-export function resolveTrivialConflictMarkers(content: string): { content: string; resolved: number } | null {
+function resolveTrivialConflictMarkers(content: string): { content: string; resolved: number } | null {
   const lines = content.split(/(?<=\n)/);
   const output: string[] = [];
   let resolved = 0;
@@ -504,7 +504,7 @@ export function resolveTrivialConflictMarkers(content: string): { content: strin
   return resolved > 0 ? { content: output.join(""), resolved } : null;
 }
 
-export function hasConflictMarkers(content: string): boolean {
+function hasConflictMarkers(content: string): boolean {
   return /^(?:<<<<<<< |=======\s*$|>>>>>>> )/m.test(content);
 }
 

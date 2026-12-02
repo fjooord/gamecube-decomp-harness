@@ -82,7 +82,7 @@ export function requeueTargetsForRun(input: RequeueTargetsInput): RequeueTargets
   return runSync(requeueTargetsForRunEffect(input));
 }
 
-export const requeueTargetsForRunEffect = (input: RequeueTargetsInput) =>
+const requeueTargetsForRunEffect = (input: RequeueTargetsInput) =>
   Effect.gen(function* () {
   const reason = input.reason.trim();
   if (!reason) return yield* requeueError("Target requeue requires a non-empty reason");
@@ -167,7 +167,7 @@ export function targetKeysFromArgv(argv: string[]): string[] {
   return runSync(targetKeysFromArgvEffect(argv));
 }
 
-export const targetKeysFromArgvEffect = (argv: string[]): Effect.Effect<string[], RequeueTargetsError> =>
+const targetKeysFromArgvEffect = (argv: string[]): Effect.Effect<string[], RequeueTargetsError> =>
   Effect.gen(function* () {
     const targetKeys: string[] = [];
     for (let index = 0; index < argv.length; index += 1) {
@@ -186,7 +186,7 @@ export const targetKeysFromArgvEffect = (argv: string[]): Effect.Effect<string[]
     return targetKeys;
   });
 
-export async function requeueTargets(
+async function requeueTargets(
   globals: GlobalArgs,
   args: Map<string, string | true>,
   argv: string[] = process.argv.slice(2),

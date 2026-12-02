@@ -7,10 +7,10 @@ import {
 } from "@server/core/harness-state/events.js";
 import { Schema } from "effect"
 
-export const SandboxEventActor = Schema.Literals(["operator", "runner"])
-export type SandboxEventActor = typeof SandboxEventActor.Type
-export const SandboxDeleteReason = Schema.Literals(["settlement", "reap", "reconciliation", "provision_failure", "retry_reprovision"])
-export type SandboxDeleteReason = typeof SandboxDeleteReason.Type
+const SandboxEventActor = Schema.Literals(["operator", "runner"])
+type SandboxEventActor = typeof SandboxEventActor.Type
+const SandboxDeleteReason = Schema.Literals(["settlement", "reap", "reconciliation", "provision_failure", "retry_reprovision"])
+type SandboxDeleteReason = typeof SandboxDeleteReason.Type
 
 const SandboxEventContext = Schema.Struct({
   gameId: Schema.mutableKey(Schema.String),

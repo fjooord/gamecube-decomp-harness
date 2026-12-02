@@ -7,7 +7,7 @@ import { type StorageMigration, syncMigration } from "./types.js";
  * was classified: the board skips the function only while its report score
  * still equals it, so any later source change re-queues it.
  */
-export const STACK_ONLY_FUNCTIONS_DDL = `
+const STACK_ONLY_FUNCTIONS_DDL = `
 CREATE TABLE IF NOT EXISTS stack_only_functions (
   game_id        TEXT NOT NULL,
   unit           TEXT NOT NULL,

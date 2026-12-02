@@ -27,10 +27,10 @@ export const GAME_EVENT_SUBJECT_KINDS = Object.freeze([
 ] as const);
 
 export type GameEventSubjectKind = (typeof GAME_EVENT_SUBJECT_KINDS)[number];
-export const GameEventClassification = Schema.Literals(["status_transition", "progress", "lifecycle", "recovery", "coordination"])
-export type GameEventClassification = typeof GameEventClassification.Type
-export const GameEventPayloadType = Schema.Literals(["string", "number", "integer", "boolean", "object", "array", "string[]", "number[]", "object[]"])
-export type GameEventPayloadType = typeof GameEventPayloadType.Type
+const GameEventClassification = Schema.Literals(["status_transition", "progress", "lifecycle", "recovery", "coordination"])
+type GameEventClassification = typeof GameEventClassification.Type
+const GameEventPayloadType = Schema.Literals(["string", "number", "integer", "boolean", "object", "array", "string[]", "number[]", "object[]"])
+type GameEventPayloadType = typeof GameEventPayloadType.Type
 
 export const GameEventPayloadField = Schema.Struct({
   type: GameEventPayloadType,
@@ -663,7 +663,7 @@ const KNOWLEDGE_JOB_EXECUTION_EVENT_TYPES = new Set<RegisteredGameEventType>([
   "knowledge.job_cancelled",
 ]);
 
-export const gameEventContractEffect = (eventType: string, schemaVersion?: number): Effect.Effect<GameEventContract, GameEventContractError> => {
+const gameEventContractEffect = (eventType: string, schemaVersion?: number): Effect.Effect<GameEventContract, GameEventContractError> => {
   const contract = (GAME_EVENT_REGISTRY as Record<string, GameEventContract>)[eventType];
   if (!contract) return Effect.fail(contractError(`Unknown game event type: ${eventType}`));
   if (schemaVersion !== undefined && schemaVersion !== contract.schemaVersion) {

@@ -26,8 +26,8 @@ export const MovedMatch = Schema.Struct({
 })
 export type MovedMatch = typeof MovedMatch.Type
 
-export const MasterBaselineKind = Schema.Literals(["upstream_ci", "pr_sync_artifact"])
-export type MasterBaselineKind = typeof MasterBaselineKind.Type
+const MasterBaselineKind = Schema.Literals(["upstream_ci", "pr_sync_artifact"])
+type MasterBaselineKind = typeof MasterBaselineKind.Type
 
 export const MasterBreakageGateResult = Schema.Struct({
   status: Schema.mutableKey(Schema.Literals(["clean", "breakage", "skipped", "error"])),

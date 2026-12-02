@@ -121,7 +121,7 @@ function dedupeStrings(values: string[]): string[] {
 }
 
 /** A PR worktree step was refused or failed: missing linkage, a failed git or build step, or a slice that is not ready. */
-export class PrWorktreeError extends Data.TaggedError("PrWorktreeError")<{ readonly message: string }> {}
+class PrWorktreeError extends Data.TaggedError("PrWorktreeError")<{ readonly message: string }> {}
 
 const prError = (message: string) => new PrWorktreeError({ message });
 
