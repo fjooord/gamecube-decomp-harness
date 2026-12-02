@@ -30,7 +30,7 @@ export const RunGameMetadata = Schema.Struct({
   stateDir: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   graphDbPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   descriptorPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  localOverridePath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+  localOverridePath: Schema.mutableKey(Schema.optional(Schema.String))
 })
 export type RunGameMetadata = typeof RunGameMetadata.Type
 

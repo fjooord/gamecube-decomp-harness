@@ -6,7 +6,7 @@
  * is reached through `fromPromise` or `fromSync`, which carry a rejection or a
  * throw in the error channel as `Rejected`.
  */
-import { Cause, Data, Effect, Exit } from "effect";
+import { Cause, ConfigProvider, Data, Effect, Exit } from "effect";
 
 /** Unported code rejected or threw. `cause` is the reason, unchanged. */
 export class Rejected extends Data.TaggedError("Rejected")<{ readonly cause: unknown }> {}
@@ -36,11 +36,29 @@ export const tryCatch = <A, E, B, E2>(
 ): Effect.Effect<A | B, E2> => body.pipe(Effect.catchCause((cause) => handler(reason(cause))));
 
 /**
+ * Read Config from the process environment as it is now. The default
+ * ConfigProvider copies the environment once, at the first lookup of the
+ * process, so a variable set later (config/local.env, a test) would never be
+ * seen. Each facade run reads it fresh instead, as the code before the port did.
+ * An empty value counts as set, as it did for process.env.
+ */
+const withLiveEnv = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.provideService(effect, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ preserveEmptyStrings: true }));
+
+/**
+ * Read Config from an explicit environment record (a caller's `env` argument),
+ * in place of the process environment.
+ */
+export const withEnv = (env: Record<string, string | undefined>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.provideService(effect, ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord(env, { preserveEmptyStrings: true }));
+
+/**
  * Run an Effect for a Promise caller. It resolves with the value, or rejects
  * with the failure as it was thrown or rejected before the port.
  */
 export const runPromise = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
-  Effect.runPromiseExit(effect).then((exit) =>
+  Effect.runPromiseExit(withLiveEnv(effect)).then((exit) =>
     Exit.isSuccess(exit) ? exit.value : Promise.reject(reason(exit.cause)),
   );
 
@@ -49,4 +67,4 @@ export const runPromise = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
  * failure as it was thrown before the port (a Rejected is unwrapped).
  */
 export const runSync = <A, E>(effect: Effect.Effect<A, E>): A =>
-  Effect.runSync(effect.pipe(Effect.catch((error) => (error instanceof Rejected ? Effect.die(error.cause) : Effect.fail(error)))));
+  Effect.runSync(withLiveEnv(effect).pipe(Effect.catch((error) => (error instanceof Rejected ? Effect.die(error.cause) : Effect.fail(error)))));

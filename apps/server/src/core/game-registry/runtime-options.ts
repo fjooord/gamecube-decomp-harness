@@ -1,12 +1,13 @@
-import { applyBackfillConfig } from './backfill-config';
+import { applyBackfillConfigEffect } from "./backfill-config.js";
 import { resolve } from "node:path";
-import { resolveGame, type ResolvedGame } from "./resolver.js";
+import { resolveGameEffect, type ResolvedGame } from "./resolver.js";
 import type { RunGameMetadata } from "@server/core/shared/types";
 import { DEFAULT_PI_MODEL, DEFAULT_PI_PROVIDER, DEFAULT_PI_THINKING_LEVEL } from "./runtime-defaults.js";
-import { resolveOrchestratorLayout } from "../config/orchestrator.js";
-import { Schema } from "effect"
+import { resolveOrchestratorLayoutEffect } from "../config/orchestrator.js";
+import { Config, Effect, Option } from "effect";
+import { runSync, withEnv } from "@server/core/shared/run";
+import { GameConfigError } from "./errors.js";
 
-// TODO(port:S-STRUCT) GlobalArgs stays a TypeScript type: it uses the imported type ResolvedGame.
 export interface GlobalArgs {
   repoRoot: string;
   stateDir: string;
@@ -21,7 +22,6 @@ export interface GlobalArgs {
   sandboxProfile?: string;
 }
 
-// TODO(port:S-STRUCT) ParsedArgs stays a TypeScript type: it uses GlobalArgs, which stays a TypeScript type.
 export interface ParsedArgs {
   command: string;
   globals: GlobalArgs;
@@ -40,7 +40,6 @@ export const DEFAULT_WRITE_SET_WIDENING_MODE: WriteSetWideningMode = "header";
 export const SYNC_MERGE_POLICIES = ["score", "theirs"] as const;
 export type SyncMergePolicy = (typeof SYNC_MERGE_POLICIES)[number];
 
-// TODO(port:S-STRUCT) WriteSetIntegrationFlags stays a TypeScript type: it uses WriteSetWideningMode, which stays a TypeScript type.
 export interface WriteSetIntegrationFlags {
   /** The highest write-set widening rung enabled for the run. */
   writeSetWidening: WriteSetWideningMode;
@@ -65,7 +64,6 @@ export const CHECKPOINT_KNOWLEDGE_FEED_ENV = "ORCH_CHECKPOINT_KNOWLEDGE_FEED";
 export const DEFAULT_CHECKPOINT_KNOWLEDGE_CAP = 50;
 const MODEL_NODE_FLAGS = ["--advisory-adjudication", "--checkpoint-knowledge-feed", "--checkpoint-knowledge-cap"] as const;
 
-// TODO(port:S-STRUCT) ModelNodeFlags stays a TypeScript type: it uses AdvisoryAdjudicationMode, which stays a TypeScript type.
 export interface ModelNodeFlags {
   /** Threaded to workers through the task file; the feed flags stay in the run-loop process. */
   advisoryAdjudication: AdvisoryAdjudicationMode;
@@ -73,13 +71,15 @@ export interface ModelNodeFlags {
   checkpointKnowledgeCap: number;
 }
 
-function readFlag(argv: string[], index: number): string {
-  const value = argv[index + 1];
-  if (!value || value.startsWith("--")) throw new Error(`Missing value for ${argv[index]}`);
-  return value;
-}
+const fail = (message: string) => new GameConfigError({ message });
 
-export function parse(argv: string[]): ParsedArgs {
+const readFlag = Effect.fn("readFlag")(function* (argv: string[], index: number) {
+  const value = argv[index + 1];
+  if (!value || value.startsWith("--")) return yield* fail(`Missing value for ${argv[index]}`);
+  return value;
+});
+
+const parseEffect = Effect.fn("parse")(function* (argv: string[]) {
   const defaultStateRoot = process.cwd();
   let repoRootExplicit = false;
   let stateDirExplicit = false;
@@ -95,9 +95,9 @@ export function parse(argv: string[]): ParsedArgs {
   let command = "";
 
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
+    const arg = argv[i] ?? "";
     if (arg === "--help" || arg === "-h") {
-      throw new Error("Server job options do not expose a help surface");
+      return yield* fail("Server job options do not expose a help surface");
     }
     if (!command && !arg.startsWith("--")) {
       command = arg;
@@ -106,14 +106,14 @@ export function parse(argv: string[]): ParsedArgs {
 
     if (arg.startsWith("--write-set-widening=")) {
       const value = arg.slice("--write-set-widening=".length);
-      if (!value) throw new Error("Missing value for --write-set-widening");
+      if (!value) return yield* fail("Missing value for --write-set-widening");
       args.set("--write-set-widening", value);
       continue;
     }
 
     if (arg.startsWith("--sync-merge-policy=")) {
       const value = arg.slice("--sync-merge-policy=".length);
-      if (!value) throw new Error("Missing value for --sync-merge-policy");
+      if (!value) return yield* fail("Missing value for --sync-merge-policy");
       args.set("--sync-merge-policy", value);
       continue;
     }
@@ -121,41 +121,41 @@ export function parse(argv: string[]): ParsedArgs {
     const modelNodeFlag = MODEL_NODE_FLAGS.find((flag) => arg.startsWith(`${flag}=`));
     if (modelNodeFlag) {
       const value = arg.slice(modelNodeFlag.length + 1);
-      if (!value) throw new Error(`Missing value for ${modelNodeFlag}`);
+      if (!value) return yield* fail(`Missing value for ${modelNodeFlag}`);
       args.set(modelNodeFlag, value);
       continue;
     }
 
     if (arg === "--repo-root") {
-      globals.repoRoot = resolve(readFlag(argv, i));
+      globals.repoRoot = resolve((yield* readFlag(argv, i)));
       repoRootExplicit = true;
       i += 1;
     } else if (arg === "--state-dir") {
-      globals.stateDir = resolve(readFlag(argv, i));
+      globals.stateDir = resolve((yield* readFlag(argv, i)));
       stateDirExplicit = true;
       i += 1;
     } else if (arg === "--game") {
-      globals.gameId = readFlag(argv, i);
+      globals.gameId = (yield* readFlag(argv, i));
       i += 1;
     } else if (arg === "--dry-run-agents") {
       globals.dryRunAgents = true;
     } else if (arg === "--provider") {
-      globals.provider = readFlag(argv, i);
+      globals.provider = (yield* readFlag(argv, i));
       i += 1;
     } else if (arg === "--model") {
-      globals.model = readFlag(argv, i);
+      globals.model = (yield* readFlag(argv, i));
       i += 1;
     } else if (arg === "--thinking-level") {
-      globals.thinkingLevel = readFlag(argv, i);
+      globals.thinkingLevel = (yield* readFlag(argv, i));
       i += 1;
     } else if (arg === "--agent-timeout-seconds") {
-      globals.agentTimeoutSeconds = Number(readFlag(argv, i));
+      globals.agentTimeoutSeconds = Number((yield* readFlag(argv, i)));
       if (!Number.isFinite(globals.agentTimeoutSeconds) || globals.agentTimeoutSeconds < 0) {
-        throw new Error(`Invalid --agent-timeout-seconds: ${String(argv[i + 1])}`);
+        return yield* fail(`Invalid --agent-timeout-seconds: ${String(argv[i + 1])}`);
       }
       i += 1;
     } else if (arg === "--sandbox-profile") {
-      globals.sandboxProfile = readFlag(argv, i);
+      globals.sandboxProfile = (yield* readFlag(argv, i));
       i += 1;
     } else if (arg.startsWith("--")) {
       const value = argv[i + 1];
@@ -166,13 +166,13 @@ export function parse(argv: string[]): ParsedArgs {
         args.set(arg, true);
       }
     } else {
-      throw new Error(`Unexpected argument: ${arg}`);
+      return yield* fail(`Unexpected argument: ${arg}`);
     }
   }
 
   if (!command) command = "status";
   if (globals.gameId) {
-    const game = resolveGame({
+    const game = yield* resolveGameEffect({
       gameId: globals.gameId,
       explicitOverrides: {
         repoRoot: repoRootExplicit ? globals.repoRoot : undefined,
@@ -185,11 +185,15 @@ export function parse(argv: string[]): ParsedArgs {
     globals.repoRoot = game.repoRoot;
     globals.stateDir = game.stateDir;
     globals.graphDbPath = game.graphDbPath;
-    if (command === "kg2-backfill") applyBackfillConfig(game.gameDir, globals, args, argv);
+    if (command === "kg2-backfill") yield* applyBackfillConfigEffect(game.gameDir, globals, args, argv);
   } else if (!globals.stateDir) {
-    globals.stateDir = resolveOrchestratorLayout(defaultStateRoot).stateDir;
+    globals.stateDir = (yield* resolveOrchestratorLayoutEffect(defaultStateRoot)).stateDir;
   }
-  return { command, globals, args };
+  return { command, globals, args } satisfies ParsedArgs;
+});
+
+export function parse(argv: string[]): ParsedArgs {
+  return runSync(parseEffect(argv));
 }
 
 export function gameMetadata(globals: GlobalArgs, overrides: Partial<RunGameMetadata> = {}): RunGameMetadata | undefined {
@@ -213,11 +217,15 @@ export function stringArg(args: Map<string, string | true>, name: string, fallba
 }
 
 export function numberArg(args: Map<string, string | true>, name: string, fallback: number): number {
-  const raw = args.get(name);
-  if (typeof raw !== "string") return fallback;
-  const value = Number(raw);
-  if (!Number.isFinite(value)) throw new Error(`${name} must be numeric`);
-  return value;
+  return runSync(
+    Effect.gen(function* () {
+      const raw = args.get(name);
+      if (typeof raw !== "string") return fallback;
+      const value = Number(raw);
+      if (!Number.isFinite(value)) return yield* fail(`${name} must be numeric`);
+      return value;
+    }),
+  );
 }
 
 export function booleanArg(args: Map<string, string | true>, name: string): boolean {
@@ -232,91 +240,109 @@ export function librarianConsumerFlag(args: Map<string, string | true>): boolean
   return booleanArg(args, "--librarian-consumer");
 }
 
-export function writeSetWideningArg(args: Map<string, string | true>): WriteSetWideningMode {
+const isMode = <T extends string>(modes: readonly T[], value: string): value is T =>
+  (modes as readonly string[]).includes(value);
+
+const writeSetWideningArgEffect = Effect.fn("writeSetWideningArg")(function* (args: Map<string, string | true>) {
   const raw = args.get("--write-set-widening");
   const value = (raw === true ? "shadow" : typeof raw === "string" ? raw : DEFAULT_WRITE_SET_WIDENING_MODE).trim().toLowerCase();
-  if (!WRITE_SET_WIDENING_MODES.includes(value as WriteSetWideningMode)) {
-    throw new Error(`--write-set-widening must be one of: ${WRITE_SET_WIDENING_MODES.join(", ")}`);
+  if (!isMode(WRITE_SET_WIDENING_MODES, value)) {
+    return yield* fail(`--write-set-widening must be one of: ${WRITE_SET_WIDENING_MODES.join(", ")}`);
   }
-  return value as WriteSetWideningMode;
+  return value;
+});
+
+export function writeSetWideningArg(args: Map<string, string | true>): WriteSetWideningMode {
+  return runSync(writeSetWideningArgEffect(args));
 }
 
 export function syncMergePolicyArg(args: Map<string, string | true>): SyncMergePolicy {
-  const raw = args.get("--sync-merge-policy");
-  if (raw === true) throw new Error("Missing value for --sync-merge-policy");
-  const value = (typeof raw === "string" ? raw : "score").trim().toLowerCase();
-  if (!SYNC_MERGE_POLICIES.includes(value as SyncMergePolicy)) {
-    throw new Error(`--sync-merge-policy must be one of: ${SYNC_MERGE_POLICIES.join(", ")}`);
-  }
-  return value as SyncMergePolicy;
+  return runSync(
+    Effect.gen(function* () {
+      const raw = args.get("--sync-merge-policy");
+      if (raw === true) return yield* fail("Missing value for --sync-merge-policy");
+      const value = (typeof raw === "string" ? raw : "score").trim().toLowerCase();
+      if (!isMode(SYNC_MERGE_POLICIES, value)) {
+        return yield* fail(`--sync-merge-policy must be one of: ${SYNC_MERGE_POLICIES.join(", ")}`);
+      }
+      return value;
+    }),
+  );
 }
 
 export function writeSetIntegrationFlags(args: Map<string, string | true>): WriteSetIntegrationFlags {
   return { writeSetWidening: writeSetWideningArg(args) };
 }
 
-const EnvSource = Schema.Record(Schema.String, Schema.mutableKey(Schema.UndefinedOr(Schema.String)))
-type EnvSource = typeof EnvSource.Type
+/** An environment record a caller passes in place of the process environment. */
+type EnvSource = Record<string, string | undefined>;
 
 // Error messages name the source and the allowed modes, never the rejected value.
-function modeValue<T extends string>(raw: unknown, modes: readonly T[], source: string): T {
-  if (raw === true) throw new Error(`Missing value for ${source}`);
-  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (!modes.includes(value as T)) throw new Error(`${source} must be one of: ${modes.join(", ")}`);
-  return value as T;
-}
+const modeValue = <T extends string>(raw: unknown, modes: readonly T[], source: string) =>
+  Effect.gen(function* () {
+    if (raw === true) return yield* fail(`Missing value for ${source}`);
+    const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (!isMode(modes, value)) return yield* fail(`${source} must be one of: ${modes.join(", ")}`);
+    return value;
+  });
 
 /** The flag is validated even when the env var overrides it. */
-function modeArg<T extends string>(
+const modeArg = <T extends string>(
   args: Map<string, string | true>,
   flag: string,
   envName: string,
-  env: EnvSource,
   modes: readonly T[],
   fallback: T,
-): T {
-  const raw = args.get(flag);
-  const fromFlag = raw === undefined ? fallback : modeValue(raw, modes, flag);
-  const fromEnv = env[envName];
-  return fromEnv === undefined ? fromFlag : modeValue(fromEnv, modes, envName);
-}
+) =>
+  Effect.gen(function* () {
+    const raw = args.get(flag);
+    const fromFlag = raw === undefined ? fallback : yield* modeValue(raw, modes, flag);
+    const fromEnv = yield* Config.option(Config.String(envName));
+    return Option.isNone(fromEnv) ? fromFlag : yield* modeValue(fromEnv.value, modes, envName);
+  });
+
+/** Config from the caller's env record, or from the process environment when none is given. */
+const fromEnvSource = (env: EnvSource | undefined) =>
+  <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> => (env === undefined ? effect : effect.pipe(withEnv(env)));
 
 export function parseAdvisoryAdjudicationMode(raw: unknown, source: string): AdvisoryAdjudicationMode {
-  return modeValue(raw, ADVISORY_ADJUDICATION_MODES, source);
+  return runSync(modeValue(raw, ADVISORY_ADJUDICATION_MODES, source));
 }
 
-export function advisoryAdjudicationArg(
-  args: Map<string, string | true>,
-  env: EnvSource = process.env,
-): AdvisoryAdjudicationMode {
-  return modeArg(
-    args, "--advisory-adjudication", ADVISORY_ADJUDICATION_ENV, env,
-    ADVISORY_ADJUDICATION_MODES, DEFAULT_ADVISORY_ADJUDICATION_MODE,
-  );
+const advisoryAdjudicationArgEffect = (args: Map<string, string | true>) =>
+  modeArg(args, "--advisory-adjudication", ADVISORY_ADJUDICATION_ENV, ADVISORY_ADJUDICATION_MODES, DEFAULT_ADVISORY_ADJUDICATION_MODE);
+
+const checkpointKnowledgeFeedArgEffect = (args: Map<string, string | true>) =>
+  modeArg(args, "--checkpoint-knowledge-feed", CHECKPOINT_KNOWLEDGE_FEED_ENV, CHECKPOINT_KNOWLEDGE_FEED_MODES, DEFAULT_CHECKPOINT_KNOWLEDGE_FEED);
+
+export function advisoryAdjudicationArg(args: Map<string, string | true>, env?: EnvSource): AdvisoryAdjudicationMode {
+  return runSync(advisoryAdjudicationArgEffect(args).pipe(fromEnvSource(env)));
 }
 
-export function checkpointKnowledgeFeedArg(
-  args: Map<string, string | true>,
-  env: EnvSource = process.env,
-): CheckpointKnowledgeFeedMode {
-  return modeArg(
-    args, "--checkpoint-knowledge-feed", CHECKPOINT_KNOWLEDGE_FEED_ENV, env,
-    CHECKPOINT_KNOWLEDGE_FEED_MODES, DEFAULT_CHECKPOINT_KNOWLEDGE_FEED,
-  );
+export function checkpointKnowledgeFeedArg(args: Map<string, string | true>, env?: EnvSource): CheckpointKnowledgeFeedMode {
+  return runSync(checkpointKnowledgeFeedArgEffect(args).pipe(fromEnvSource(env)));
 }
 
-export function checkpointKnowledgeCapArg(args: Map<string, string | true>): number {
+const checkpointKnowledgeCapArgEffect = Effect.fn("checkpointKnowledgeCapArg")(function* (args: Map<string, string | true>) {
   const raw = args.get("--checkpoint-knowledge-cap");
   if (raw === undefined) return DEFAULT_CHECKPOINT_KNOWLEDGE_CAP;
   const value = typeof raw === "string" && raw.trim() ? Number(raw) : Number.NaN;
-  if (!Number.isInteger(value) || value < 1) throw new Error("--checkpoint-knowledge-cap must be a positive integer");
+  if (!Number.isInteger(value) || value < 1) return yield* fail("--checkpoint-knowledge-cap must be a positive integer");
   return value;
+});
+
+export function checkpointKnowledgeCapArg(args: Map<string, string | true>): number {
+  return runSync(checkpointKnowledgeCapArgEffect(args));
 }
 
-export function modelNodeFlags(args: Map<string, string | true>, env: EnvSource = process.env): ModelNodeFlags {
-  return {
-    advisoryAdjudication: advisoryAdjudicationArg(args, env),
-    checkpointKnowledgeFeed: checkpointKnowledgeFeedArg(args, env),
-    checkpointKnowledgeCap: checkpointKnowledgeCapArg(args),
-  };
+export function modelNodeFlags(args: Map<string, string | true>, env?: EnvSource): ModelNodeFlags {
+  return runSync(
+    Effect.gen(function* () {
+      return {
+        advisoryAdjudication: yield* advisoryAdjudicationArgEffect(args),
+        checkpointKnowledgeFeed: yield* checkpointKnowledgeFeedArgEffect(args),
+        checkpointKnowledgeCap: yield* checkpointKnowledgeCapArgEffect(args),
+      };
+    }).pipe(fromEnvSource(env)),
+  );
 }
