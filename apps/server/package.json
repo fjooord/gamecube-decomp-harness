@@ -14,7 +14,9 @@
     "@boundaryml/baml": "0.226.2",
     "@codecaine-ai/prompt-kit": "link:@codecaine-ai/prompt-kit",
     "@daytonaio/sdk": "^0.205.0",
+    "@effect/platform-bun": "4.1.6",
     "drizzle-orm": "^0.45.0",
+    "effect": "4.1.6",
     "postgres": "^3.4.7"
   }
 }

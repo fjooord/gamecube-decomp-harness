@@ -15,8 +15,8 @@
     "jsx": "react-jsx",
     "types": ["vite/client"],
     "paths": {
-      "@/*": ["apps/frontend/src/*"],
-      "@server/*": ["apps/server/src/*"]
+      "@/*": ["./src/*"],
+      "@server/*": ["../server/src/*"]
     }
   },
   "include": ["src", "vite.config.ts"]

@@ -1,12 +1,19 @@
 {
-  "extends": "./tsconfig.base.json",
+  "extends": "./preset/tsconfig.base.json",
   "compilerOptions": {
-    "outDir": "dist"
+    "jsx": "react-jsx",
+    "paths": {
+      "@/*": ["./apps/frontend/src/*"],
+      "@server/*": ["./apps/server/src/*"]
+    }
   },
   "include": [
-    "apps/server/src/**/*.ts",
-    "apps/frontend/src/**/*.ts",
-    "apps/server/tests/**/*.ts"
-  ],
-  "exclude": ["apps/frontend/dist"]
+    "apps/server/src/infrastructure",
+    "apps/server/src/generated",
+    "apps/server/src/core/shared",
+    "apps/server/src/core/config",
+    "apps/server/src/core/game-registry",
+    "apps/server/src/core/model-node-work",
+    "apps/server/src/core/job-queue"
+  ]
 }
