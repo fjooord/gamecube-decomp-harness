@@ -1,43 +1,52 @@
-export type GrainBlendMode = "screen" | "overlay" | "soft-light" | "normal";
+import { Schema } from "effect"
 
-export type SofteningChannel = "background" | "font" | "borders" | "icons";
+export const GrainBlendMode = Schema.Literals(["screen", "overlay", "soft-light", "normal"])
+export type GrainBlendMode = typeof GrainBlendMode.Type
 
-export interface SofteningSettings {
-  background: number;
-  font: number;
-  borders: number;
-  icons: number;
-}
+export const SofteningChannel = Schema.Literals(["background", "font", "borders", "icons"])
+export type SofteningChannel = typeof SofteningChannel.Type
 
-export interface SvgNormalSettings {
-  enabled: boolean;
-  opacity: number;
-  frequency: number;
-  depth: number;
-  azimuth: number;
-  elevation: number;
-}
+export const SofteningSettings = Schema.Struct({
+  background: Schema.mutableKey(Schema.Number),
+  font: Schema.mutableKey(Schema.Number),
+  borders: Schema.mutableKey(Schema.Number),
+  icons: Schema.mutableKey(Schema.Number)
+})
+export type SofteningSettings = typeof SofteningSettings.Type
 
-export interface CssBevelSettings {
-  enabled: boolean;
-  strength: number;
-  depth: number;
-  highlight: number;
-  shadow: number;
-  text: number;
-}
+export const SvgNormalSettings = Schema.Struct({
+  enabled: Schema.mutableKey(Schema.Boolean),
+  opacity: Schema.mutableKey(Schema.Number),
+  frequency: Schema.mutableKey(Schema.Number),
+  depth: Schema.mutableKey(Schema.Number),
+  azimuth: Schema.mutableKey(Schema.Number),
+  elevation: Schema.mutableKey(Schema.Number)
+})
+export type SvgNormalSettings = typeof SvgNormalSettings.Type
 
-export interface GrainSettings {
-  enabled: boolean;
-  opacity: number;
-  frequency: number;
-  contrast: number;
-  blendMode: GrainBlendMode;
-  softening: SofteningSettings;
-  svgNormal: SvgNormalSettings;
-  cssBevel: CssBevelSettings;
-}
+export const CssBevelSettings = Schema.Struct({
+  enabled: Schema.mutableKey(Schema.Boolean),
+  strength: Schema.mutableKey(Schema.Number),
+  depth: Schema.mutableKey(Schema.Number),
+  highlight: Schema.mutableKey(Schema.Number),
+  shadow: Schema.mutableKey(Schema.Number),
+  text: Schema.mutableKey(Schema.Number)
+})
+export type CssBevelSettings = typeof CssBevelSettings.Type
 
+export const GrainSettings = Schema.Struct({
+  enabled: Schema.mutableKey(Schema.Boolean),
+  opacity: Schema.mutableKey(Schema.Number),
+  frequency: Schema.mutableKey(Schema.Number),
+  contrast: Schema.mutableKey(Schema.Number),
+  blendMode: Schema.mutableKey(GrainBlendMode),
+  softening: Schema.mutableKey(SofteningSettings),
+  svgNormal: Schema.mutableKey(SvgNormalSettings),
+  cssBevel: Schema.mutableKey(CssBevelSettings)
+})
+export type GrainSettings = typeof GrainSettings.Type
+
+// TODO(port:S-STRUCT) GrainSettingsPatch stays a TypeScript type: it intersects `Omit<Partial<GrainSettings>, "softening" | "svgNormal" | "cssBevel">`, which is not a struct of this file.
 export type GrainSettingsPatch = Omit<Partial<GrainSettings>, "softening" | "svgNormal" | "cssBevel"> & {
   softening?: Partial<SofteningSettings>;
   svgNormal?: Partial<SvgNormalSettings>;

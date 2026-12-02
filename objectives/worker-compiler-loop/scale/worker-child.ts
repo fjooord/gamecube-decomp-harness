@@ -56,6 +56,7 @@ process.env[STATE_MIGRATION_MODE_ENV] = "verify";
 
 // Route every DaytonaSandboxProvider in this process (the injected one and any
 // default-constructed build-sandbox provider) through the instrumented client.
+// TODO(port:A-CALLBACK): callback: it returns `daytona.httpFakeClient(process.env.SCALE_FAKE...`, which may be a Promise
 const clientFactory = daytona.scaleClientFactory(
   process.env.SCALE_MODE === "live"
     ? () => daytona.liveSdkClient(process.env.DAYTONA_API_KEY ?? "")
@@ -80,6 +81,7 @@ let agentCalls = 0;
 let agentMs = 0;
 const toolResults: Record<string, unknown> = {};
 
+// TODO(port:A-FN): runAgent: convertible: no await or throw in try, no runner in reach, no returned Promise
 const runAgent = async (options: any) => {
   agentCalls += 1;
   const outputPath = resolve(options.outputDir, `canned-agent-${agentCalls}.txt`);
@@ -101,6 +103,7 @@ const runAgent = async (options: any) => {
   const repoRoot: string = context.repoRoot;
   const handle = context.sandboxHandle;
   if (!handle) throw new Error("canned agent: worker tool context has no sandbox handle");
+  // TODO(port:A-CALLBACK): tool: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const tool = async (registration: any, params: Record<string, unknown>, label: NativeOperation) => {
     const toolStarted = performance.now();
     try {
@@ -142,6 +145,7 @@ let status: string | undefined;
 let failure: string | undefined;
 let verdict: string | null = null;
 try {
+  // TODO(port:A-CALLBACK): nodeKernel: convertible: no await or throw in try, no runner in reach, no returned Promise
   const result = await runWorkerCycleFromTask(globals, args, {
     sandboxProvider: provider,
     runAgent: runAgent as never,

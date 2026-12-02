@@ -17,20 +17,26 @@ import type {
   WorkerStateTrace,
 } from "./api-types";
 import type { EvidenceReviewDecisionBody, EvidenceReviewDecisionResult, EvidenceReviewStatusFilter, EvidenceReviewsPayload } from "./api-types";
+import { Schema } from "effect"
 
-export type KernelAgentGroup = "running" | "knowledge" | "pr";
+export const KernelAgentGroup = Schema.Literals(["running", "knowledge", "pr"])
+export type KernelAgentGroup = typeof KernelAgentGroup.Type
 
+// TODO(port:S-STRUCT) KernelAgentDefinition stays a TypeScript type: it uses the imported type AgentViewerDefinition.
 export interface KernelAgentDefinition extends AgentViewerDefinition {
   group: KernelAgentGroup;
   renderedTools: string | null;
 }
 
 /** Which `previous_attempt` variant the worker sample renders (steering-gated games). */
-export type KernelPreviousAttemptVariant = "rollback" | "unverified_match" | "none";
+export const KernelPreviousAttemptVariant = Schema.Literals(["rollback", "unverified_match", "none"])
+export type KernelPreviousAttemptVariant = typeof KernelPreviousAttemptVariant.Type
 
 /** Which `compiler_delta` variant the worker sample's steering_probe renders (enforced steering gate). */
-export type KernelCompilerDeltaVariant = "present" | "unavailable" | "absent";
+export const KernelCompilerDeltaVariant = Schema.Literals(["present", "unavailable", "absent"])
+export type KernelCompilerDeltaVariant = typeof KernelCompilerDeltaVariant.Type
 
+// TODO(port:S-STRUCT) KernelAgentsPayload stays a TypeScript type: it uses KernelAgentDefinition, which stays a TypeScript type.
 export interface KernelAgentsPayload {
   generatedAt: string;
   source: "sample";
@@ -44,6 +50,7 @@ export interface KernelAgentsPayload {
   warnings: string[];
 }
 
+// TODO(port:S-STRUCT) KernelStatusPayload stays a TypeScript type: it uses the imported type JsonObject.
 export interface KernelStatusPayload extends JsonObject {
   configured: boolean;
   enabled: boolean;
@@ -55,6 +62,7 @@ export interface KernelStatusPayload extends JsonObject {
   error?: string;
 }
 
+// TODO(port:A-FN): fetchJson: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options);
   const data = (await response.json()) as JsonObject;
@@ -101,11 +109,13 @@ export const GAME_EVENT_PAGE_SIZE = 50;
 export const GAME_EVENT_RECONSTRUCTION_PAGE_SIZE = 50;
 const MAX_GAME_EVENT_PAGE_SIZE = 200;
 
-export interface GameEventPageRequest {
-  afterSequence?: number | null;
-  limit?: number;
-}
+export const GameEventPageRequest = Schema.Struct({
+  afterSequence: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.Number))),
+  limit: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type GameEventPageRequest = typeof GameEventPageRequest.Type
 
+// TODO(port:S-ALIAS) GameEventContext stays a TypeScript type: it uses the generic type `Pick<FormState, "gameId">`.
 type GameEventContext = Pick<FormState, "gameId">;
 
 function gameEventParams(form: GameEventContext): URLSearchParams {
@@ -154,6 +164,7 @@ function validateGameEventPageCursor(
   }
 }
 
+// TODO(port:A-FN): fetchGameEvents: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function fetchGameEvents(
   form: GameEventContext,
   request: GameEventPageRequest = {},
@@ -170,6 +181,7 @@ export async function fetchGameEvents(
   return page;
 }
 
+// TODO(port:A-FN): fetchGameEventReconstruction: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function fetchGameEventReconstruction(
   form: GameEventContext,
   correlationId: string,
@@ -255,6 +267,7 @@ export function fetchKernelAgents(
   return fetchJson<KernelAgentsPayload>(`/api/kernel/agents?${params}`);
 }
 
+// TODO(port:A-FN): fetchKernelTraceSessions: it returns `fetchJson<KernelTraceSessionListResponse>(KER...`, which may be a Promise
 export async function fetchKernelTraceSessions(): Promise<KernelTraceSessionListResponse> {
   return fetchJson<KernelTraceSessionListResponse>(KERNEL_TRACE_READ_PATHS.listTraceSessions);
 }
@@ -267,13 +280,14 @@ export function fetchKernelContainerTrace(containerId: string): Promise<KernelTr
   return fetchJson<KernelTraceSessionDetail>(KERNEL_TRACE_READ_PATHS.containerTrace(containerId));
 }
 
-export interface KernelWorkerTraceIdentity {
-  claimId: string;
-  epochId: string;
-  gameId: string;
-  runId: string;
-  sessionId: string;
-}
+export const KernelWorkerTraceIdentity = Schema.Struct({
+  claimId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  gameId: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  sessionId: Schema.mutableKey(Schema.String)
+})
+export type KernelWorkerTraceIdentity = typeof KernelWorkerTraceIdentity.Type
 
 const kernelWorkerTraceRequests = new Map<string, Promise<KernelTraceSessionDetail | null>>();
 

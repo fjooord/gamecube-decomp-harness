@@ -5,11 +5,16 @@ import { gameLayoutPath, readGameConfigWithLocal } from "../../../../../apps/ser
 import { gameToolsRoot } from "../../../../../apps/server/src/core/tools/platform.js";
 import { resolveRegisteredTool } from "../../../../../apps/server/src/core/tools/resolver.js";
 import { ASM_WINDOW_INDEX_FILES, ASM_WINDOW_SEARCH_TOOL_ID } from "../../../../../apps/server/src/core/tools/wrappers/asm-window-search.js";
+import { Schema } from "effect"
 
 /** Traced MWCC versions every image carries (contract: build/compilers-traced/GC/<ver>/mwcceppc.exe). */
 export const TRACED_COMPILER_VERSIONS = ["1.1p1", "1.2.5", "1.2.5n"] as const;
 
-export interface TracedRequirement { required: string[]; stock_exclusions: Record<string, string[]> }
+export const TracedRequirement = Schema.Struct({
+  required: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  stock_exclusions: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))))
+})
+export type TracedRequirement = typeof TracedRequirement.Type
 
 /**
  * A game's traced-compiler policy from `traced_compilers` in

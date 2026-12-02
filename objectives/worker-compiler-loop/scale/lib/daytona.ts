@@ -12,9 +12,15 @@
 import type { DaytonaClientFactory } from "@server/core/job-queue/sandbox.js";
 import { classifyCommand, parseSandboxCommand } from "./commands.js";
 import { errorStatus, errorText, type EventSink } from "./events.js";
+import { Schema } from "effect"
 
 /** Structural copies of the provider's private SDK shapes (sandbox.ts). */
-export interface ExecResponse { exitCode?: number; stdout?: string; stderr?: string }
+export const ExecResponse = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  stderr: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type ExecResponse = typeof ExecResponse.Type
 export interface ClientSandbox {
   id: string;
   labels?: Record<string, string>;
@@ -49,6 +55,7 @@ export class HttpStatusError extends Error {
   }
 }
 
+// TODO(port:A-FN): post: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function post<T>(baseUrl: string, path: string, body: unknown): Promise<T> {
   const response = await fetch(`${baseUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const text = await response.text();
@@ -58,6 +65,14 @@ async function post<T>(baseUrl: string, path: string, body: unknown): Promise<T>
 
 /** A DaytonaClient that talks to the fake server. Behaves like the SDK at the provider's call sites. */
 export function httpFakeClient(baseUrl: string): ClientShape {
+  // TODO(port:A-CALLBACK): createSession: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): executeSessionCommand: it returns `post<ExecResponse>(baseUrl, "/session/exec", ...`, which may be a Promise
+  // TODO(port:A-CALLBACK): deleteSession: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): uploadFile: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): callback: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): stop: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): start: convertible: no await or throw in try, no runner in reach, no returned Promise
+  // TODO(port:A-CALLBACK): delete: convertible: no await or throw in try, no runner in reach, no returned Promise
   const sandboxObject = (id: string, labels: Record<string, string>): ClientSandbox => ({
     id,
     labels,
@@ -83,6 +98,9 @@ export function httpFakeClient(baseUrl: string): ClientShape {
     start: async () => { await post(baseUrl, "/sandbox/start", { id }); },
     delete: async () => { await post(baseUrl, "/sandbox/delete", { id }); },
   });
+  // TODO(port:A-CALLBACK): create: it returns `sandboxObject(created.id, created.labels)`, which may be a Promise
+  // TODO(port:A-CALLBACK): get: it returns `sandboxObject(found.id, found.labels)`, which may be a Promise
+  // TODO(port:A-CALLBACK): list: it uses `sandboxObject` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     create: async (params) => {
       const created = await post<{ id: string; labels: Record<string, string> }>(baseUrl, "/sandbox/create", params);
@@ -99,6 +117,7 @@ export function httpFakeClient(baseUrl: string): ClientShape {
   };
 }
 
+// TODO(port:A-FN): liveSdkClient: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** The real SDK client (live only). The import is dynamic so dry-runs never load it. */
 export async function liveSdkClient(apiKey: string): Promise<ClientShape> {
   const moduleName = "@daytonaio/sdk";
@@ -128,6 +147,7 @@ export interface CreateAdmission {
 /** The provider's per-attempt label (job-queue/sandbox.ts SANDBOX_CREATE_ATTEMPT_LABEL): one failed allocation attempt, never a later one. */
 const CREATE_ATTEMPT_LABEL = "orch_create_attempt";
 
+// TODO(port:A-FN): listedSandboxes: it uses `for await`
 async function listedSandboxes(value: unknown): Promise<ClientSandbox[]> {
   const resolved = await value;
   if (Array.isArray(resolved)) return resolved as ClientSandbox[];
@@ -140,6 +160,7 @@ async function listedSandboxes(value: unknown): Promise<ClientSandbox[]> {
   return Array.isArray(items) ? items as ClientSandbox[] : [];
 }
 
+// TODO(port:S-STRUCT) InstrumentOptions stays a TypeScript type: it uses the imported type EventSink.
 export interface InstrumentOptions {
   sink: EventSink;
   scaleRunId: string;
@@ -151,6 +172,7 @@ export interface InstrumentOptions {
 /** Wraps a client so every call is measured and every created sandbox carries the run label. */
 export function instrumentClient(client: ClientShape, options: InstrumentOptions): ClientShape {
   const { sink } = options;
+  // TODO(port:A-CALLBACK): measure: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const measure = async <T>(op: string, sandboxId: string | undefined, work: () => Promise<T>): Promise<T> => {
     const started = performance.now();
     try {
@@ -162,6 +184,8 @@ export function instrumentClient(client: ClientShape, options: InstrumentOptions
       throw error;
     }
   };
+  // TODO(port:A-CALLBACK): executeSessionCommand: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+  // TODO(port:A-CALLBACK): delete: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const wrapSandbox = (sandbox: ClientSandbox): ClientSandbox => ({
     id: sandbox.id,
     labels: sandbox.labels,
@@ -208,6 +232,9 @@ export function instrumentClient(client: ClientShape, options: InstrumentOptions
       },
     } : {}),
   });
+  // TODO(port:A-CALLBACK): create: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
+  // TODO(port:A-CALLBACK): get: it returns `wrapSandbox(await measure("sandbox.get", sand...`, which may be a Promise
+  // TODO(port:A-CALLBACK): measure callback: it uses `list` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return {
     create: async (params, createOptions) => {
       // Build sandboxes carry purpose=harness-build (validation/build/daytona.ts); worker ones do not.
@@ -227,6 +254,7 @@ export function instrumentClient(client: ClientShape, options: InstrumentOptions
         let allocations: string[] | null = null;
         if (requestId) {
           try {
+            // TODO(port:A-CALLBACK): measure callback: it returns `client.list({ labels: { [CREATE_ATTEMPT_LABEL...`, which may be a Promise
             allocations = (await listedSandboxes(await measure("sandbox.list", undefined, async () => client.list({ labels: { [CREATE_ATTEMPT_LABEL]: requestId } }) as Promise<unknown>))).map((item) => item.id);
           } catch {}
         }
@@ -249,6 +277,7 @@ export function instrumentClient(client: ClientShape, options: InstrumentOptions
 /** A clientFactory for `new DaytonaSandboxProvider({ clientFactory })`. */
 export function scaleClientFactory(base: () => Promise<ClientShape>, options: InstrumentOptions): DaytonaClientFactory {
   let client: Promise<ClientShape> | undefined;
+  // TODO(port:A-CALLBACK): callback: it uses `instrumentClient` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   return (async () => {
     client ??= base().then((value) => instrumentClient(value, options));
     return client;

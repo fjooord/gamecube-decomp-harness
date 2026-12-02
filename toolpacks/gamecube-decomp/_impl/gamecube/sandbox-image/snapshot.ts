@@ -28,8 +28,14 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { bundlePlan } from "./bundle-plan";
+import { Schema } from "effect"
 
-export interface CommandResult { exitCode: number; stdout: string; stderr: string }
+export const CommandResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.Number),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type CommandResult = typeof CommandResult.Type
 /** `stream` hands the terminal to long commands (bundle, daytona); their output is not captured. */
 export type CommandRunner = (argv: string[], options?: { cwd?: string; stream?: boolean }) => Promise<CommandResult>;
 
@@ -53,7 +59,12 @@ export interface SnapshotOptions {
   log?: (line: string) => void;
 }
 
-export interface SnapshotUpdate { profile: string; snapshotName: string; bakedRev: string }
+export const SnapshotUpdate = Schema.Struct({
+  profile: Schema.mutableKey(Schema.String),
+  snapshotName: Schema.mutableKey(Schema.String),
+  bakedRev: Schema.mutableKey(Schema.String)
+})
+export type SnapshotUpdate = typeof SnapshotUpdate.Type
 
 /** Dockerfile build arguments the snapshot pins as defaults (Daytona builds take no --build-arg). */
 const PINNED_ARGS = ["GAME_ID", "WORKSPACE_ROOT", "REPORT_PATH", "SNAPSHOT_BAKED_REV"] as const;
@@ -140,6 +151,7 @@ function sandboxConfigPath(harnessRoot: string, gameId: string): string {
   return path;
 }
 
+// TODO(port:A-FN): runSnapshots: convertible: no await or throw in try, no runner in reach, no returned Promise
 export async function runSnapshots(options: SnapshotOptions): Promise<{ updates: Record<string, SnapshotUpdate[]> }> {
   const log = options.log ?? ((line: string) => console.log(line));
   const harnessRoot = resolve(options.harnessRoot);
@@ -149,6 +161,7 @@ export async function runSnapshots(options: SnapshotOptions): Promise<{ updates:
   const bundleScript = join(import.meta.dir, "build_image_bundle.sh");
   const stampScript = join(import.meta.dir, "content_stamp.sh");
   const mode = options.apply ? "APPLY" : "DRY RUN";
+  // TODO(port:A-CALLBACK): exec: it sits inside a ported function, and a runner must not run inside an Effect
   const exec = async (argv: string[], stream = false): Promise<string> => {
     log(`${options.apply ? "$" : "would run:"} ${shellQuote(argv)}`);
     if (!options.apply) return "";
@@ -260,6 +273,7 @@ export async function runSnapshots(options: SnapshotOptions): Promise<{ updates:
   return { updates: allUpdates };
 }
 
+// TODO(port:A-FN): spawnRunner: its variable has a type annotation that types the parameters
 /** Real runner: piped output by default, the terminal for streamed commands. */
 export const spawnRunner: CommandRunner = async (argv, options = {}) => {
   const child = Bun.spawn(argv, {

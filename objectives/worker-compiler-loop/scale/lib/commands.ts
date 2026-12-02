@@ -1,3 +1,5 @@
+import { Schema } from "effect"
+
 /**
  * Command parsing and step classification shared by the fake Daytona server,
  * the instrumented clients and the report.
@@ -9,11 +11,12 @@
  * that back into cwd, env and argv.
  */
 
-export interface ParsedSandboxCommand {
-  cwd: string | null;
-  env: Record<string, string>;
-  argv: string[];
-}
+export const ParsedSandboxCommand = Schema.Struct({
+  cwd: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  env: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
+  argv: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type ParsedSandboxCommand = typeof ParsedSandboxCommand.Type
 
 /** Splits a POSIX shell string into words (single/double quotes, backslash escapes) and bare `&&` tokens. */
 export function shellWords(text: string): string[] {

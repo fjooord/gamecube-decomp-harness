@@ -30,17 +30,20 @@
 import { Database } from "bun:sqlite";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { Schema } from "effect"
 
-export type ExtraRevSource = "unverified" | "run" | "claim" | "job";
+export const ExtraRevSource = Schema.Literals(["unverified", "run", "claim", "job"])
+export type ExtraRevSource = typeof ExtraRevSource.Type
 
-export interface ExtraBakedRevs {
+export const ExtraBakedRevs = Schema.Struct({
   /** Sorted, de-duplicated revisions (as stored, lower-cased). */
-  revs: string[];
+  revs: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
   /** Which sources named each revision. */
-  sources: Record<string, ExtraRevSource[]>;
+  sources: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.mutable(Schema.Array(ExtraRevSource))))),
   /** Values dropped because they are not hex SHAs. */
-  invalid: string[];
-}
+  invalid: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type ExtraBakedRevs = typeof ExtraBakedRevs.Type
 
 const NON_TERMINAL_RUN_STATUSES = ["draft", "ready", "active", "paused"];
 const UNFINISHED_JOB_STATUSES = ["queued", "claimed", "running", "waiting"];
@@ -152,7 +155,13 @@ export function renderExtraRevsFile(params: { gameId: string; stateDb: string; r
   ].join("\n");
 }
 
-interface CliOptions { stateDb?: string; gameId?: string; out?: string; repo?: string }
+const CliOptions = Schema.Struct({
+  stateDb: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  gameId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  out: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  repo: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type CliOptions = typeof CliOptions.Type
 
 function parseArgs(argv: string[]): CliOptions {
   const options: CliOptions = {};

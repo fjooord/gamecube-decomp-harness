@@ -18,12 +18,14 @@
  */
 import { errorText, type EventSink } from "./events.js";
 import type { CreateAdmission } from "./daytona.js";
+import { Schema } from "effect"
 
-export interface GuardLimits {
-  maxAlive: number;
-  maxSandboxMinutes: number;
-  allowBuildSandboxes: boolean;
-}
+export const GuardLimits = Schema.Struct({
+  maxAlive: Schema.mutableKey(Schema.Number),
+  maxSandboxMinutes: Schema.mutableKey(Schema.Number),
+  allowBuildSandboxes: Schema.mutableKey(Schema.Boolean)
+})
+export type GuardLimits = typeof GuardLimits.Type
 
 export class CostGuardError extends Error {
   constructor(message: string) {
@@ -33,9 +35,21 @@ export class CostGuardError extends Error {
 }
 
 /** `sandbox`: created; `failed_allocation`: allocated by a create that failed; `failed_create`: an admitted create that allocated nothing; `unconfirmed`: a failed create whose allocations are unknown. */
-type EntryKind = "sandbox" | "failed_allocation" | "failed_create" | "unconfirmed";
-interface Entry { purpose: string; createdAt: number; deletedAt: number | null; kind: EntryKind }
-interface Reservation { purpose: string; admittedAt: number; requestId: string | null }
+const EntryKind = Schema.Literals(["sandbox", "failed_allocation", "failed_create", "unconfirmed"])
+type EntryKind = typeof EntryKind.Type
+const Entry = Schema.Struct({
+  purpose: Schema.mutableKey(Schema.String),
+  createdAt: Schema.mutableKey(Schema.Number),
+  deletedAt: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  kind: Schema.mutableKey(EntryKind)
+})
+type Entry = typeof Entry.Type
+const Reservation = Schema.Struct({
+  purpose: Schema.mutableKey(Schema.String),
+  admittedAt: Schema.mutableKey(Schema.Number),
+  requestId: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type Reservation = typeof Reservation.Type
 
 export class CostGuard implements CreateAdmission {
   private readonly entries = new Map<string, Entry>();
@@ -92,6 +106,7 @@ export class CostGuard implements CreateAdmission {
     return this.trippedReason;
   }
 
+  // TODO(port:A-CALLBACK): CostGuard.admitCreate: convertible: no await or throw in try, no runner in reach, no returned Promise
   async admitCreate(purpose: string, requestId?: string | null): Promise<string> {
     const refuse = (message: string): never => {
       this.refusedCreates += 1;
@@ -123,6 +138,7 @@ export class CostGuard implements CreateAdmission {
     return [key, reservation];
   }
 
+  // TODO(port:A-CALLBACK): CostGuard.created: convertible: no await or throw in try, no runner in reach, no returned Promise
   async created(sandboxId: string, purpose: string, reservationId?: string | void): Promise<void> {
     const taken = this.takeReservation(reservationId, purpose);
     this.entries.set(sandboxId, { purpose, createdAt: taken?.[1].admittedAt ?? this.now(), deletedAt: null, kind: "sandbox" });
@@ -161,6 +177,7 @@ export class CostGuard implements CreateAdmission {
     }
   }
 
+  // TODO(port:A-CALLBACK): CostGuard.deleted: convertible: no await or throw in try, no runner in reach, no returned Promise
   async deleted(sandboxId: string): Promise<void> {
     const entry = this.entries.get(sandboxId);
     if (entry && entry.deletedAt === null) entry.deletedAt = this.now();
@@ -190,6 +207,7 @@ export class CostGuard implements CreateAdmission {
 
 /** Child-side admission: the orchestrator's guard over HTTP. */
 export function httpAdmission(controlUrl: string): CreateAdmission {
+  // TODO(port:A-CALLBACK): call: convertible: no await or throw in try, no runner in reach, no returned Promise
   const call = async (path: string, body: unknown) => {
     const response = await fetch(`${controlUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const text = await response.text();
@@ -207,6 +225,7 @@ export function httpAdmission(controlUrl: string): CreateAdmission {
 
 /** The orchestrator's control server: the guard for children, plus a status endpoint. */
 export function startControlServer(guard: CostGuard): { url: string; stop(): void } {
+  // TODO(port:A-CALLBACK): fetch: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,

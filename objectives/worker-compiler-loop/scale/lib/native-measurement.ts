@@ -1,3 +1,5 @@
+import { Schema } from "effect"
+
 /**
  * Whether a native-capture tool call measured anything (readiness item 6).
  *
@@ -19,7 +21,8 @@
  *   whole diff at `full_report`, which is loaded and validated too.
  */
 
-export type NativeOperation = "native_decisions" | "compare_sources";
+export const NativeOperation = Schema.Literals(["native_decisions", "compare_sources"])
+export type NativeOperation = typeof NativeOperation.Type
 
 /** The schema each operation's measured document must carry (mwcc_alloc/api/decisions.py). */
 export const NATIVE_SCHEMAS: Record<NativeOperation, string> = {
@@ -33,15 +36,15 @@ export const NATIVE_CAPTURE_FORMAT = "mwcc-alloc-native-capture-v1";
 /** Reads a checkout-relative artifact the tool wrote in the sandbox. */
 export type NativeArtifactReader = (repoRelativePath: string) => Promise<string>;
 
-export type NativeMeasurement =
-  | { ok: true; schema: string }
-  | { ok: false; reason: "tool_failed" | "unavailable" | "not_ok" | "malformed"; detail: string };
+export const NativeMeasurement = Schema.Union([Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(true)), schema: Schema.mutableKey(Schema.String) }), Schema.Struct({ ok: Schema.mutableKey(Schema.Literal(false)), reason: Schema.mutableKey(Schema.Literals(["tool_failed", "unavailable", "not_ok", "malformed"])), detail: Schema.mutableKey(Schema.String) })])
+export type NativeMeasurement = typeof NativeMeasurement.Type
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 
 const malformed = (detail: string): NativeMeasurement => ({ ok: false, reason: "malformed", detail });
 
+// TODO(port:A-FN): loadArtifact: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function loadArtifact(readArtifact: NativeArtifactReader | undefined, path: string, what: string): Promise<Record<string, unknown> | string> {
   if (!readArtifact) return `${what} ${path} cannot be read here`;
   let text: string;
@@ -57,6 +60,7 @@ async function loadArtifact(readArtifact: NativeArtifactReader | undefined, path
   }
 }
 
+// TODO(port:A-FN): classifyDecisions: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function classifyDecisions(inner: Record<string, unknown>, readArtifact?: NativeArtifactReader): Promise<NativeMeasurement> {
   const schema = NATIVE_SCHEMAS.native_decisions;
   if (inner.format !== NATIVE_CAPTURE_FORMAT) return malformed(`format ${JSON.stringify(inner.format)}, expected ${NATIVE_CAPTURE_FORMAT}`);
@@ -72,6 +76,7 @@ async function classifyDecisions(inner: Record<string, unknown>, readArtifact?: 
   return { ok: true, schema };
 }
 
+// TODO(port:A-FN): classifyCompare: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function classifyCompare(inner: Record<string, unknown>, readArtifact?: NativeArtifactReader): Promise<NativeMeasurement> {
   const schema = NATIVE_SCHEMAS.compare_sources;
   if (inner.schema !== schema) return malformed(`schema ${JSON.stringify(inner.schema)}, expected ${schema}`);
@@ -86,6 +91,7 @@ async function classifyCompare(inner: Record<string, unknown>, readArtifact?: Na
   return { ok: true, schema };
 }
 
+// TODO(port:A-FN): classifyNativeResult: it returns `operation === "native_decisions" ? classifyDe...`, which may be a Promise
 export async function classifyNativeResult(operation: NativeOperation, envelope: unknown, readArtifact?: NativeArtifactReader): Promise<NativeMeasurement> {
   const outer = record(envelope);
   if (!outer) return malformed("no JSON tool result");

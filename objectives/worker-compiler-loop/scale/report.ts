@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { resolve } from "node:path";
 import { REQUIRED_ATTEMPT_STEPS, hostCommandIsOrchestration } from "./lib/commands.js";
 
+// TODO(port:S-STRUCT) Event stays a TypeScript type: it intersects `Record<string, any>`, which is not a struct of this file.
 type Event = Record<string, any> & { t: number; role: string; kind: string };
 
 export function percentile(values: number[], p: number): number | null {

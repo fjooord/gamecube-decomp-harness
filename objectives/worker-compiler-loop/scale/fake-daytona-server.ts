@@ -29,16 +29,18 @@ import { posix, resolve } from "node:path";
 import { classifyCommand, parseSandboxCommand } from "./lib/commands.js";
 import { envEventSink } from "./lib/events.js";
 import { unifiedDiff } from "./lib/udiff.js";
+import { Schema } from "effect"
 
-export interface FakeTarget {
-  kind: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  baseScore: number;
-  afterScore: number;
-  expectedVerdict: string;
-}
+export const FakeTarget = Schema.Struct({
+  kind: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  baseScore: Schema.mutableKey(Schema.Number),
+  afterScore: Schema.mutableKey(Schema.Number),
+  expectedVerdict: Schema.mutableKey(Schema.String)
+})
+export type FakeTarget = typeof FakeTarget.Type
 
 export interface FakeWorldOptions {
   seedRoot: string;
@@ -83,6 +85,7 @@ export const STEP_SECONDS: Record<string, number> = {
   provision_checkout: 0.6,
 };
 
+// TODO(port:S-STRUCT) FakeSandbox stays a TypeScript type: it uses the generic type `Map<string, Buffer>`.
 interface FakeSandbox {
   id: string;
   labels: Record<string, string>;
@@ -147,6 +150,7 @@ export class FakeWorld {
     return ms / 60_000;
   }
 
+  // TODO(port:A-CALLBACK): FakeWorld.sleep: convertible: no await or throw in try, no runner in reach, no returned Promise
   async sleep(seconds: number): Promise<void> {
     const ms = seconds * this.options.timeScale * 1000;
     if (ms > 0) await new Promise((r) => setTimeout(r, ms));
@@ -172,6 +176,7 @@ export class FakeWorld {
     return sandbox;
   }
 
+  // TODO(port:A-CALLBACK): FakeWorld.create: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   async create(params: { labels?: Record<string, string> }): Promise<{ id: string; labels: Record<string, string> }> {
     // Creates in flight hold quota too, as Daytona reserves the resources at request time.
     const inflight = this.counters.create_inflight ?? 0;
@@ -192,6 +197,7 @@ export class FakeWorld {
     return { id, labels: { ...(params.labels ?? {}) } };
   }
 
+  // TODO(port:A-CALLBACK): FakeWorld.remove: it uses `sleep` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async remove(id: string): Promise<void> {
     const sandbox = this.sandbox(id);
     await this.sleep(STEP_SECONDS["sandbox.delete"]!);
@@ -293,6 +299,7 @@ export class FakeWorld {
 
   // ---- exec -------------------------------------------------------------------
 
+  // TODO(port:A-CALLBACK): FakeWorld.exec: it uses `sleep` where the rule cannot yield an Effect, and a runner must not run inside an Effect
   async exec(id: string, command: string): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     const sandbox = this.sandbox(id);
     if (sandbox.state !== "started") throw new HttpError(409, `sandbox ${id} is stopped`);
@@ -661,6 +668,7 @@ export class FakeWorld {
 
 /** HTTP front of a FakeWorld. Returns the bound port. */
 export function serveFakeDaytona(world: FakeWorld, port = 0): { port: number; stop(): void } {
+  // TODO(port:A-CALLBACK): handle: it returns `world.create(body)`, which may be a Promise
   const handle = async (path: string, body: Record<string, any>): Promise<unknown> => {
     switch (path) {
       case "/sandbox/create": world.admit("sandbox.create"); return world.create(body);
@@ -689,6 +697,7 @@ export function serveFakeDaytona(world: FakeWorld, port = 0): { port: number; st
       default: throw new HttpError(404, `unknown endpoint ${path}`);
     }
   };
+  // TODO(port:A-CALLBACK): fetch: it returns `Response.json(world.stats())`, which may be a Promise
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,

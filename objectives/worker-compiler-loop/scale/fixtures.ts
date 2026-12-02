@@ -19,29 +19,32 @@
  */
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { Schema } from "effect"
 
-export type TargetKind = "clean_fix" | "steering" | "unverified_repair" | "evidence_review";
+export const TargetKind = Schema.Literals(["clean_fix", "steering", "unverified_repair", "evidence_review"])
+export type TargetKind = typeof TargetKind.Type
 export const TARGET_KINDS: TargetKind[] = ["clean_fix", "steering", "unverified_repair", "evidence_review"];
 
-export interface ScaleTarget {
-  kind: TargetKind;
+export const ScaleTarget = Schema.Struct({
+  kind: Schema.mutableKey(TargetKind),
   /** Report unit (e.g. `mario/Enemy/chuuhana`). */
-  unit: string;
-  symbol: string;
-  sourcePath: string;
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
   /** Full file text the canned edit writes. */
-  editedContent: string;
+  editedContent: Schema.mutableKey(Schema.String),
   /** Fake-model scores (the live run measures its own). */
-  baseScore: number;
-  afterScore: number;
+  baseScore: Schema.mutableKey(Schema.Number),
+  afterScore: Schema.mutableKey(Schema.Number),
   /** What the fake gate answers; the live gate decides for itself. */
-  expectedVerdict: "pass" | "steering_located" | "evidence_review";
-  size: number;
+  expectedVerdict: Schema.mutableKey(Schema.Literals(["pass", "steering_located", "evidence_review"])),
+  size: Schema.mutableKey(Schema.Number),
   /** unverified_repair: the trusted base the state DB records. */
-  trustedBaseRev?: string;
+  trustedBaseRev: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** Where the edit comes from (commit and file), for the report. */
-  provenance: string;
-}
+  provenance: Schema.mutableKey(Schema.String)
+})
+export type ScaleTarget = typeof ScaleTarget.Type
 
 /** Steering revert commits on the SMS integration branch (sms-real-codegen backfill). */
 export const STEERING_REVERT_RANGE = { from: "fa5d5210^", to: "d9a205de" };
@@ -73,7 +76,14 @@ export function prepareScratchRepo(params: { source: string; dir: string; rev?: 
   return rev;
 }
 
-interface ReportFunction { unit: string; name: string; fuzzy: number; size: number; demangled: string | null }
+const ReportFunction = Schema.Struct({
+  unit: Schema.mutableKey(Schema.String),
+  name: Schema.mutableKey(Schema.String),
+  fuzzy: Schema.mutableKey(Schema.Number),
+  size: Schema.mutableKey(Schema.Number),
+  demangled: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+type ReportFunction = typeof ReportFunction.Type
 
 function readReport(reportPath: string): ReportFunction[] {
   const report = JSON.parse(readFileSync(reportPath, "utf8")) as { units: Array<{ name: string; functions?: Array<Record<string, any>> }> };
@@ -109,13 +119,14 @@ export function isAccessorSwap(revertDiff: string): boolean {
   return [...accessors].some((name) => fields.has(name));
 }
 
-export interface FixtureSet {
-  baseRev: string;
-  headRev: string;
-  targets: ScaleTarget[];
+export const FixtureSet = Schema.Struct({
+  baseRev: Schema.mutableKey(Schema.String),
+  headRev: Schema.mutableKey(Schema.String),
+  targets: Schema.mutableKey(Schema.mutable(Schema.Array(ScaleTarget))),
   /** Kinds that could not reach their share (not enough applicable history). */
-  shortfalls: Record<string, number>;
-}
+  shortfalls: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number)))
+})
+export type FixtureSet = typeof FixtureSet.Type
 
 /**
  * Builds the synthetic claim base in `scratch` and returns `count` targets,

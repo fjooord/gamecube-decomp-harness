@@ -34,6 +34,7 @@ import { CostGuard, startControlServer, type GuardLimits } from "./lib/guard.js"
 import { httpFakeClient, instrumentClient, liveSdkClient, SCALE_RUN_LABEL, type ClientShape } from "./lib/daytona.js";
 import { loadOrBuildFixtures, git } from "./fixtures.js";
 import { loadEvents, nativeMeasurementSummary } from "./report.js";
+import { Schema } from "effect"
 
 export const SCALE_DIR = import.meta.dir;
 export const HARNESS_ROOT = resolve(SCALE_DIR, "../../..");
@@ -42,33 +43,34 @@ const BACKFILL_REPORT = resolve(HARNESS_ROOT, "objectives/sms-real-codegen/backf
 
 // ---- options ------------------------------------------------------------------
 
-export interface LoadTestOptions {
-  runId: string;
-  live: boolean;
-  confirmLive: string | null;
-  kill: string | null;
-  ramp: number[];
-  maxAlive: number | null;
-  maxSandboxMinutes: number | null;
-  attemptTimeoutSeconds: number;
-  stepTimeoutSeconds: number;
-  maxHostRssGb: number;
-  allowBuildSandboxes: boolean;
-  timeScale: number;
-  fakeQuota: number;
-  fakeRateLimitRps: number;
-  fakeInject429: number;
+export const LoadTestOptions = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  live: Schema.mutableKey(Schema.Boolean),
+  confirmLive: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  kill: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  ramp: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Number))),
+  maxAlive: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  maxSandboxMinutes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  attemptTimeoutSeconds: Schema.mutableKey(Schema.Number),
+  stepTimeoutSeconds: Schema.mutableKey(Schema.Number),
+  maxHostRssGb: Schema.mutableKey(Schema.Number),
+  allowBuildSandboxes: Schema.mutableKey(Schema.Boolean),
+  timeScale: Schema.mutableKey(Schema.Number),
+  fakeQuota: Schema.mutableKey(Schema.Number),
+  fakeRateLimitRps: Schema.mutableKey(Schema.Number),
+  fakeInject429: Schema.mutableKey(Schema.Number),
   /** Dry-run: fraction of native decisions captures the fake answers `unavailable`. */
-  fakeNativeUnavailable: number;
-  killAfterSeconds: number | null;
-  profile: string;
-  smsCheckout: string;
-  workDir: string;
-  reportDir: string;
-  sandboxValidationEvidence: string | null;
+  fakeNativeUnavailable: Schema.mutableKey(Schema.Number),
+  killAfterSeconds: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  profile: Schema.mutableKey(Schema.String),
+  smsCheckout: Schema.mutableKey(Schema.String),
+  workDir: Schema.mutableKey(Schema.String),
+  reportDir: Schema.mutableKey(Schema.String),
+  sandboxValidationEvidence: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Dry-run: bake the targets' trusted bases into the fake image's .git (S11 item 4); off reproduces the S10 image. */
-  bakeExtraRevs: boolean;
-}
+  bakeExtraRevs: Schema.mutableKey(Schema.Boolean)
+})
+export type LoadTestOptions = typeof LoadTestOptions.Type
 
 function newRunId(): string {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "").replace("T", "-");
@@ -132,7 +134,11 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const VALIDATION_OPERATION = /^sandbox-validation-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The sandbox the evidence must have validated: the configured profile's snapshot and baked rev. */
-export interface ExpectedSandbox { snapshot_name: string; snapshot_baked_rev: string }
+export const ExpectedSandbox = Schema.Struct({
+  snapshot_name: Schema.mutableKey(Schema.String),
+  snapshot_baked_rev: Schema.mutableKey(Schema.String)
+})
+export type ExpectedSandbox = typeof ExpectedSandbox.Type
 
 /** The dry run's stand-in for validateHarnessSandbox evidence; marked synthetic, never accepted live. */
 export function syntheticAdmissionEvidence(configurationRevision: string, sandbox: ExpectedSandbox): Record<string, unknown> {
@@ -208,18 +214,19 @@ export function liveRefusal(
 // ---- outcome ------------------------------------------------------------------
 
 /** What `runStep` reports that decides whether the step passed. */
-export interface StepOutcome {
-  concurrency: number;
-  targets: number;
-  timed_out: boolean;
-  guard_tripped: string | null;
+export const StepOutcome = Schema.Struct({
+  concurrency: Schema.mutableKey(Schema.Number),
+  targets: Schema.mutableKey(Schema.Number),
+  timed_out: Schema.mutableKey(Schema.Boolean),
+  guard_tripped: Schema.mutableKey(Schema.NullOr(Schema.String)),
   /** Worker job counts by status. */
-  jobs: Record<string, number>;
+  jobs: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
   /** Native measurements per operation (report.ts nativeMeasurementSummary); every succeeded attempt needs one ok per operation. */
-  native_measurements?: Record<string, { calls: number; ok: number; failed: number; by_reason?: Record<string, number> }>;
+  native_measurements: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Struct({ calls: Schema.mutableKey(Schema.Number), ok: Schema.mutableKey(Schema.Number), failed: Schema.mutableKey(Schema.Number), by_reason: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number)))) }))))),
   /** Integration drains or outcome queries that threw. */
-  integration_failures?: number;
-}
+  integration_failures: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+})
+export type StepOutcome = typeof StepOutcome.Type
 
 /** The native measurements every worker attempt must produce (readiness item 6). */
 const REQUIRED_MEASUREMENTS = ["native_decisions", "compare_sources"] as const;
@@ -267,6 +274,7 @@ export interface KillSwitchProvider {
   delete(id: string, reason: "reconciliation"): Promise<void>;
 }
 
+// TODO(port:A-FN): killSwitch: convertible: no await or throw in try, no runner in reach, no returned Promise
 /** Deletes every sandbox labelled with this run id; returns what it found and what is left. */
 export async function killSwitch(provider: KillSwitchProvider, runId: string, sink: EventSink, concurrency = 16): Promise<{ found: number; deleted: number; errors: string[]; remaining: number }> {
   const started = performance.now();
@@ -274,6 +282,7 @@ export async function killSwitch(provider: KillSwitchProvider, runId: string, si
   const errors: string[] = [];
   let deleted = 0;
   const queue = [...found];
+  // TODO(port:A-CALLBACK): from callback: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       try {
@@ -330,6 +339,7 @@ function startSampler(sink: EventSink, guard: CostGuard, maxHostRssGb: number, f
 
 // ---- fake Daytona process -------------------------------------------------------------
 
+// TODO(port:A-FN): startFakeDaytona: convertible: no await or throw in try, no runner in reach, no returned Promise
 async function startFakeDaytona(options: LoadTestOptions, seedRoot: string, targetsFile: string, eventsDir: string) {
   const portFile = resolve(options.workDir, "fake-daytona.port");
   const statsFile = resolve(options.workDir, "fake-daytona.stats.json");
@@ -345,11 +355,13 @@ async function startFakeDaytona(options: LoadTestOptions, seedRoot: string, targ
     throw new Error("fake Daytona did not start");
   }
   const url = `http://127.0.0.1:${readFileSync(portFile, "utf8").trim()}`;
+  // TODO(port:A-CALLBACK): stop: it sits inside a ported function, and a runner must not run inside an Effect
   return { url, pid: proc.pid, statsFile, stop: async () => { proc.kill("SIGTERM"); await proc.exited; } };
 }
 
 // ---- main ------------------------------------------------------------------------
 
+// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 export async function main(argv = process.argv.slice(2)): Promise<number> {
   const options = parseOptions(argv);
   // The harness reads DAYTONA_API_KEY from the Codecaine env file (job-runner.ts); load it only for a confirmed live run.
@@ -454,6 +466,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   } else {
     fake = await startFakeDaytona(options, scratch, targetsFile, eventsDir);
     const url = fake.url;
+    // TODO(port:A-CALLBACK): makeProvider callback: it returns `httpFakeClient(url)`, which may be a Promise
     provider = makeProvider(async () => httpFakeClient(url));
   }
   const childEnv = {
@@ -466,6 +479,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   // creates already in flight at the trip finish later and need the second sweep.
   let killing: Promise<unknown> = Promise.resolve();
   const runKill = (why: string) => {
+    // TODO(port:A-CALLBACK): then callback: convertible: no await or throw in try, no runner in reach, no returned Promise
     killing = killing.then(async () => {
       console.error(`[scale] kill switch: ${why}`);
       const result = await killSwitch(provider, options.runId, sink);
@@ -541,6 +555,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (guard.alive() !== 0) runFailures.push(`${guard.alive()} sandboxes still alive after the kill switch`);
   return runExitCode(runFailures);
 
+  // TODO(port:A-CALLBACK): bakeFakeImage: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** Dry-run "image bake": one provisioned sandbox's stamps become the fake snapshot's files. */
   async function bakeFakeImage(url: string): Promise<void> {
     const bakeStore = store.openState(resolve(options.workDir, "bake-state"));
@@ -566,6 +581,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     sink.emit({ kind: "control", action: "image_baked" });
   }
 
+  // TODO(port:A-CALLBACK): runStep: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
   /** One ramp step: a fresh state DB, run and epoch with `concurrency` targets, drained to completion. */
   async function runStep(concurrency: number): Promise<Record<string, unknown>> {
     const stepTargets = fixtures.targets.slice(0, concurrency);
@@ -634,6 +650,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       cancel: (handle: never) => local.cancel(handle),
     };
     const deletions = new Set<Promise<void>>();
+    // TODO(port:A-CALLBACK): timedProvision: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
     const timedProvision = async (params: Parameters<typeof provisioning.provisionSandboxWorkspace>[0]) => {
       const started = performance.now();
       try {
@@ -661,6 +678,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     });
     const integrationOrdering = { ordering: editScope.editScopePolicyFromGame({ ordering: ordering.gameOrdering(game) }) };
     let integrationProcessed = 0;
+    // TODO(port:A-CALLBACK): drain: convertible: no await or throw in try, no runner in reach, no returned Promise
     const drain = async () => {
       const started = performance.now();
       const result = await integration.processWorkerOutputIntegrationQueue({ dryRun: false, leaseId: dispatch.leaseId, ...integrationOrdering, repoRoot: scratch, runId: run.id, stateDir, store: db } as never);

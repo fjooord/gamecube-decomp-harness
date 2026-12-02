@@ -33,6 +33,7 @@ function arg(argv: string[], name: string): string | undefined {
   return i >= 0 ? argv[i + 1] : undefined;
 }
 
+// TODO(port:A-FN): main: it awaits or throws inside `try`, and a failed `yield*` never reaches `catch` or `finally`
 async function main(argv = process.argv.slice(2)): Promise<number> {
   const live = argv.includes("--live");
   const runId = arg(argv, "--run-id") ?? `readiness-${Date.now().toString(36)}`;
@@ -76,6 +77,7 @@ async function main(argv = process.argv.slice(2)): Promise<number> {
     const world = new FakeWorld({ seedRoot: scratch, workspaceRoot: profile.workspace_root, targets: fixtures.targets, timeScale: 0, quota: 10, rateLimitRps: 0, inject429: 0, inject502: 0 });
     const served = serveFakeDaytona(world);
     stopFake = served.stop;
+    // TODO(port:A-CALLBACK): callback: it returns `httpFakeClient(`http://127.0.0.1:${served.por...`, which may be a Promise
     base = async () => httpFakeClient(`http://127.0.0.1:${served.port}`);
   }
   const client = base().then((value) => instrumentClient(value, { sink, scaleRunId: runId, admission: guard, defaultPurpose: "readiness" }));

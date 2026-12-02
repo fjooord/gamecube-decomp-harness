@@ -13,6 +13,7 @@
 import * as childProcess from "node:child_process";
 import { classifyCommand } from "./commands.js";
 import type { EventSink } from "./events.js";
+import { Schema } from "effect"
 
 let installed = false;
 
@@ -98,7 +99,14 @@ export function instrumentSqliteLocks(target: LockableDb, sink: EventSink, slowM
   }
 }
 
-export interface ProcSample { pid: number; ppid: number; rssKb: number; cpuSeconds: number; command: string }
+export const ProcSample = Schema.Struct({
+  pid: Schema.mutableKey(Schema.Number),
+  ppid: Schema.mutableKey(Schema.Number),
+  rssKb: Schema.mutableKey(Schema.Number),
+  cpuSeconds: Schema.mutableKey(Schema.Number),
+  command: Schema.mutableKey(Schema.String)
+})
+export type ProcSample = typeof ProcSample.Type
 
 function cpuSeconds(time: string): number {
   // ps TIME: [[dd-]hh:]mm:ss.ss
