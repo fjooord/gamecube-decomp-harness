@@ -60,12 +60,10 @@ export const AttemptRecordOptions = Schema.Struct({
 })
 export type AttemptRecordOptions = typeof AttemptRecordOptions.Type
 
-// TODO(port:S-ALIAS) AttemptCheckpointsByWorkerId stays a TypeScript type: it uses the generic type `ReadonlyMap<string, readonly AttemptCheckpointRow[]>`.
 export type AttemptCheckpointsByWorkerId =
   | ReadonlyMap<string, readonly AttemptCheckpointRow[]>
   | Readonly<Record<string, readonly AttemptCheckpointRow[]>>;
 
-// TODO(port:S-ALIAS) AttemptCheckpointSource stays a TypeScript type: it uses AttemptCheckpointsByWorkerId, which stays a TypeScript type.
 type AttemptCheckpointSource = AttemptCheckpointsByWorkerId | readonly AttemptCheckpointRow[];
 
 function isCheckpointList(checkpoints: AttemptCheckpointSource): checkpoints is readonly AttemptCheckpointRow[] {

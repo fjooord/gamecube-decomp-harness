@@ -141,8 +141,8 @@ const RelationshipEdge = Schema.Struct({
   type: Schema.mutableKey(Schema.String),
   weight: Schema.mutableKey(Schema.Number),
   evidenceRef: Schema.mutableKey(Schema.String),
-  fromPayload: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
-  toPayload: Schema.mutableKey(Schema.optionalKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+  fromPayload: Schema.mutableKey(Schema.optional(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))),
+  toPayload: Schema.mutableKey(Schema.optional(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
 })
 type RelationshipEdge = typeof RelationshipEdge.Type
 

@@ -3,7 +3,6 @@ import type { SearchResult } from "../types.js";
 import { truncate } from "../util.js";
 import type { KnowledgeGraphStore } from "./store.js";
 
-// TODO(port:S-STRUCT) SearchRow stays a TypeScript type: it uses `SearchResult["trust_tier"]`, which has no exact Schema.
 interface SearchRow {
   id: string;
   source_id: string;
@@ -16,7 +15,7 @@ interface SearchRow {
 
 export function searchKnowledgeGraph(
   store: KnowledgeGraphStore,
-  params: { query: string; sourceId?: string; limit: number; activeSourcesOnly?: boolean },
+  params: { query: string; sourceId?: string | undefined; limit: number; activeSourcesOnly?: boolean },
 ): SearchResult[] {
   const queryText = params.query.trim();
   if (!queryText) return [];
@@ -117,7 +116,7 @@ function scoredSearchResult(
       title,
       snippet: searchSnippet(text, [lowerQuery, ...terms]),
       evidence_ref: String(row.evidence_ref ?? ""),
-      entity_id: row.entity_id == null ? undefined : String(row.entity_id),
+      ...(row.entity_id == null ? {} : { entity_id: String(row.entity_id) }),
       confidence: Math.min(0.95, 0.35 + score * 0.04),
       trust_tier: (row.trust_tier ?? "historical") as SearchResult["trust_tier"],
     },

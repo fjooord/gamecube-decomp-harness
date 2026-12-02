@@ -19,7 +19,6 @@ const PatternDefinition = Schema.Struct({
 })
 type PatternDefinition = typeof PatternDefinition.Type
 
-// TODO(port:S-STRUCT) PatternEvidence stays a TypeScript type: it uses the imported type TrustTier.
 interface PatternEvidence {
   id: string;
   kind: string;
@@ -27,25 +26,25 @@ interface PatternEvidence {
   text: string;
   evidenceRef: string;
   sourcePaths: string[];
-  unit?: string;
-  symbol?: string;
-  pr?: number;
+  unit?: string | undefined;
+  symbol?: string | undefined;
+  pr?: number | undefined;
   confidence: number;
   trustTier: TrustTier;
 }
 
 const CurrentFunction = Schema.Struct({
   entityId: Schema.mutableKey(Schema.String),
-  fileEntityId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  fileEntityId: Schema.mutableKey(Schema.optional(Schema.String)),
+  sourcePath: Schema.mutableKey(Schema.optional(Schema.String)),
   symbol: Schema.mutableKey(Schema.String),
   unit: Schema.mutableKey(Schema.String)
 })
 type CurrentFunction = typeof CurrentFunction.Type
 
 export const BuildMismatchPatternGraphRecordsOptions = Schema.Struct({
-  agentStateEnrichmentPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  knowledgeCuratorEnrichmentPath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+  agentStateEnrichmentPath: Schema.mutableKey(Schema.optional(Schema.String)),
+  knowledgeCuratorEnrichmentPath: Schema.mutableKey(Schema.optional(Schema.String))
 })
 export type BuildMismatchPatternGraphRecordsOptions = typeof BuildMismatchPatternGraphRecordsOptions.Type
 
@@ -447,7 +446,7 @@ function dedupeEvidence(rows: PatternEvidence[]): PatternEvidence[] {
 }
 
 function sourcePathsFor(text: string, primary = ""): string[] {
-  const paths = [...text.matchAll(FILE_MENTION_RE)].map((match) => match[1].replace(/[),.;:]+$/, ""));
+  const paths = [...text.matchAll(FILE_MENTION_RE)].map((match) => (match[1] ?? "").replace(/[),.;:]+$/, ""));
   if (primary) paths.unshift(primary);
   return [...new Set(paths.filter((path) => path.startsWith("src/") || path.startsWith("include/") || path.startsWith("asm/") || path.startsWith("config/")))].sort();
 }

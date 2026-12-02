@@ -31,7 +31,6 @@ export const SourceDescriptor = Schema.Struct({
 })
 export type SourceDescriptor = typeof SourceDescriptor.Type
 
-// TODO(port:S-STRUCT) SourceRegistryObject stays a TypeScript type: it mixes an index signature with named keys.
 export interface SourceRegistryObject {
   id: string;
   path?: string;
@@ -42,7 +41,6 @@ export interface SourceRegistryObject {
   [key: string]: unknown;
 }
 
-// TODO(port:S-ALIAS) SourceRegistryEntry stays a TypeScript type: it uses SourceRegistryObject, which stays a TypeScript type.
 export type SourceRegistryEntry = string | SourceRegistryObject;
 
 export const ToolDescriptor = Schema.Struct({
@@ -59,7 +57,6 @@ export const ToolDescriptor = Schema.Struct({
 })
 export type ToolDescriptor = typeof ToolDescriptor.Type
 
-// TODO(port:S-STRUCT) ToolRegistryObject stays a TypeScript type: it mixes an index signature with named keys.
 export interface ToolRegistryObject {
   id: string;
   path?: string;
@@ -69,7 +66,6 @@ export interface ToolRegistryObject {
   [key: string]: unknown;
 }
 
-// TODO(port:S-ALIAS) ToolRegistryEntry stays a TypeScript type: it uses ToolRegistryObject, which stays a TypeScript type.
 export type ToolRegistryEntry = string | ToolRegistryObject;
 
 export interface GraphEntity<TType extends GraphEntityType = GraphEntityType> {
@@ -92,7 +88,6 @@ export interface GraphFact<TType extends GraphFactType = GraphFactType> {
   status?: GraphStatus;
 }
 
-// TODO(port:S-STRUCT) GraphEdge stays a TypeScript type: it uses the imported type GraphEdgeType.
 export interface GraphEdge {
   id: string;
   fromEntityId: string;
@@ -116,7 +111,6 @@ export const SearchChunk = Schema.Struct({
 })
 export type SearchChunk = typeof SearchChunk.Type
 
-// TODO(port:S-STRUCT) GraphRecords stays a TypeScript type: it uses GraphEntity, which stays a TypeScript type.
 export interface GraphRecords {
   sourceVersion: {
     id: string;

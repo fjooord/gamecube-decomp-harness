@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { globalSourceStorageRoot, packageRoot } from "./paths.js";
-import { Schema } from "effect"
+import { Config, Effect, Option, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
 
 /**
  * Slice-file access for the decomp_standards source.
@@ -41,10 +42,14 @@ export const GLOBAL_STANDARDS_DIR_ENV = "REVIEW_LINT_GLOBAL_STANDARDS_DIR";
 export const GLOBAL_STANDARDS_SOURCE_ID = "decomp_standards";
 
 /** Slices root of the global standards set (env override, else `<globalKnowledgeRoot>/sources/injectable/decomp_standards/standards`). */
-export function globalStandardsSlicesRoot(): string {
-  const override = process.env[GLOBAL_STANDARDS_DIR_ENV];
+const globalStandardsSlicesRootEffect: Effect.Effect<string, Config.ConfigError> = Effect.gen(function* () {
+  const override = Option.getOrUndefined(yield* Config.option(Config.String(GLOBAL_STANDARDS_DIR_ENV)));
   if (override) return isAbsolute(override) ? override : resolve(packageRoot(), override);
   return standardsSlicesRoot(globalSourceStorageRoot(GLOBAL_STANDARDS_SOURCE_ID));
+});
+
+export function globalStandardsSlicesRoot(): string {
+  return runSync(globalStandardsSlicesRootEffect);
 }
 
 function sameDirectory(left: string, right: string): boolean {

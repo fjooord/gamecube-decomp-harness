@@ -28,7 +28,6 @@ const CurrentFunction = Schema.Struct({
 })
 type CurrentFunction = typeof CurrentFunction.Type
 
-// TODO(port:S-STRUCT) FunctionIndex stays a TypeScript type: it uses the generic type `Map<string, CurrentFunction>`.
 interface FunctionIndex {
   byEntityId: Map<string, CurrentFunction>;
   byUnitSymbol: Map<string, CurrentFunction>;
@@ -269,7 +268,7 @@ function dataRefObservations(path: string, functions: FunctionIndex): DataRefObs
 
 function resolveUniqueSymbol(symbol: string, functions: FunctionIndex): CurrentFunction | null {
   const matches = functions.bySymbol.get(symbol);
-  return matches?.length === 1 ? matches[0] : null;
+  return matches?.length === 1 ? matches[0] ?? null : null;
 }
 
 function groupByCaller(calls: CallObservation[]): Map<string, CallObservation[]> {

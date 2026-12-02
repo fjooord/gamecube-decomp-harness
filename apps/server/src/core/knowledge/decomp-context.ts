@@ -26,7 +26,6 @@ function globalSourceScriptCommand(sourceId: string, ...parts: string[]): string
   return `python3 ${packageRelativePath(resolve(globalSourceRoot(sourceId), ...parts))}`;
 }
 
-// TODO(port:S-STRUCT) StandardExampleSelector stays a TypeScript type: it uses the generic type `Iterable<string>`.
 export interface StandardExampleSelector {
   standardIds?: Iterable<string>;
   qaRuleIds?: Iterable<string>;
@@ -39,7 +38,6 @@ export const StandardsSelection = Schema.Struct({
 })
 export type StandardsSelection = typeof StandardsSelection.Type
 
-// TODO(port:S-STRUCT) StandardsPromptOptions stays a TypeScript type: it uses the imported type AdvisoryAdjudicationMode.
 export interface StandardsPromptOptions {
   /** Shadow and enforce point kept advisories at the `kept_advisories` note field; omitted renders `off`, today's text. */
   advisoryAdjudication?: AdvisoryAdjudicationMode;
@@ -79,7 +77,6 @@ export function hasGameScopedStandards(selection: StandardsSelection = {}): bool
   return loadScopedStandards(selection).some((item) => item.scope === "game");
 }
 
-// TODO(port:S-STRUCT) ScopedStandard stays a TypeScript type: it uses the imported type StandardsScope.
 interface ScopedStandard {
   record: JsonRecord;
   scope: StandardsScope;

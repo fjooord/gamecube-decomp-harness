@@ -16,7 +16,6 @@ import { graphEdges, graphEntities, graphFacts, searchChunks } from "../storage/
 import type { FileGraphCard } from "../types.js";
 import { arrayValue, objectValue, stringValue } from "../util.js";
 
-// TODO(port:S-STRUCT) FileGraphCardOptions stays a TypeScript type: it uses the imported type UnverifiedFunctionRef.
 export interface FileGraphCardOptions {
   /**
    * Steering-gated games: the game's active `unverified_match` functions,

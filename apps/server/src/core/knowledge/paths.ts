@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gameLayoutPath, readGameConfigWithLocal } from "../game-registry/config.js";
-import { Schema } from "effect"
+import { Config, Effect, Option, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
 
 const SourceRegistryEntry = Schema.Struct({
   id: Schema.mutableKey(Schema.String),
@@ -15,6 +16,13 @@ const SourceRegistryFile = Schema.Struct({
   sources: Schema.mutableKey(Schema.optionalKey(Schema.mutable(Schema.Array(Schema.Union([Schema.String, SourceRegistryEntry])))))
 })
 type SourceRegistryFile = typeof SourceRegistryFile.Type
+
+/** A path override variable through Config; unset is undefined, and an empty value counts as unset by the callers. */
+const envOverride = (name: string): Effect.Effect<string | undefined, Config.ConfigError> =>
+  Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined));
+
+/** An override path: absolute as given, relative to the package root otherwise. */
+const overridePath = (override: string): string => (isAbsolute(override) ? override : resolve(packageRoot(), override));
 
 export function packageRoot(): string {
   return fileURLToPath(new URL("../../../../..", import.meta.url));
@@ -29,10 +37,13 @@ export function knowledgeRoot(): string {
  * `knowledge/` layout (`sources/registry.json`, `sources/<section>/<id>`).
  * `ORCH_GLOBAL_KNOWLEDGE_ROOT` overrides it; default `<packageRoot>/knowledge/global`.
  */
+const globalKnowledgeRootEffect: Effect.Effect<string, Config.ConfigError> = Effect.gen(function* () {
+  const override = yield* envOverride("ORCH_GLOBAL_KNOWLEDGE_ROOT");
+  return override ? overridePath(override) : resolve(packageRoot(), "knowledge/global");
+});
+
 export function globalKnowledgeRoot(): string {
-  const override = process.env.ORCH_GLOBAL_KNOWLEDGE_ROOT;
-  if (override) return isAbsolute(override) ? override : resolve(packageRoot(), override);
-  return resolve(packageRoot(), "knowledge/global");
+  return runSync(globalKnowledgeRootEffect);
 }
 
 export function globalKnowledgeSourcesRoot(): string {
@@ -52,11 +63,14 @@ export function globalSourceRoot(sourceId: string): string {
   return globalSourceStorageRoot(sourceId);
 }
 
+export const gameKnowledgeRootEffect = (gameId = "melee"): Effect.Effect<string, Config.ConfigError> => Effect.gen(function* () {
+  const override = (yield* envOverride("ORCH_GAME_KNOWLEDGE_ROOT"))
+    ?? (yield* envOverride("ORCHESTRATOR_GAME_KNOWLEDGE_ROOT"));
+  return override ? overridePath(override) : resolve(gameRoot(gameId), "knowledge");
+});
+
 export function gameKnowledgeRoot(gameId = "melee"): string {
-  const override = process.env.ORCH_GAME_KNOWLEDGE_ROOT
-    ?? process.env.ORCHESTRATOR_GAME_KNOWLEDGE_ROOT;
-  if (override) return isAbsolute(override) ? override : resolve(packageRoot(), override);
-  return resolve(gameRoot(gameId), "knowledge");
+  return runSync(gameKnowledgeRootEffect(gameId));
 }
 
 export function pastPrsRoot(): string {
@@ -103,16 +117,24 @@ export function toolpacksRoot(): string {
   return resolve(packageRoot(), "toolpacks");
 }
 
+export const defaultToolpackIdEffect: Effect.Effect<string, Config.ConfigError> =
+  envOverride("ORCH_DEFAULT_TOOLPACK_ID").pipe(Effect.map((id) => id ?? "gamecube-decomp"));
+
 export function defaultToolpackId(): string {
-  return process.env.ORCH_DEFAULT_TOOLPACK_ID ?? "gamecube-decomp";
+  return runSync(defaultToolpackIdEffect);
 }
 
+/** The toolpack's root; ORCH_TOOLPACK_ROOT overrides the default toolpack's root only. */
+export const toolpackRootEffect = (toolpackId?: string): Effect.Effect<string, Config.ConfigError> => Effect.gen(function* () {
+  const defaultId = yield* defaultToolpackIdEffect;
+  const id = toolpackId ?? defaultId;
+  const override = yield* envOverride("ORCH_TOOLPACK_ROOT");
+  if (override && id === defaultId) return overridePath(override);
+  return resolve(toolpacksRoot(), id);
+});
+
 export function toolpackRoot(toolpackId = defaultToolpackId()): string {
-  const override = process.env.ORCH_TOOLPACK_ROOT;
-  if (override && toolpackId === defaultToolpackId()) {
-    return isAbsolute(override) ? override : resolve(packageRoot(), override);
-  }
-  return resolve(toolpacksRoot(), toolpackId);
+  return runSync(toolpackRootEffect(toolpackId));
 }
 
 export function toolpackRegistryPath(toolpackId = defaultToolpackId()): string {

@@ -19,7 +19,6 @@ import { Schema } from "effect"
 export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
 export type JsonObject = typeof JsonObject.Type
 
-// TODO(port:S-STRUCT) StandardsFileRecord stays a TypeScript type: it mixes an index signature with named keys.
 export interface StandardsFileRecord {
   schema_version: string;
   id: string;
@@ -30,28 +29,26 @@ export interface StandardsFileRecord {
   do: string[];
   do_not: string[];
   evidence_refs: string[];
-  family?: string;
-  disposition?: string;
-  severity?: string;
-  qa_enforcement?: string;
-  worker_facing?: boolean;
-  retired_into?: string;
-  qa_rule_ids?: string[];
-  example_policy?: string;
-  preferred_repairs?: string[];
-  superseded_by?: string[];
-  curator_update_policy?: JsonObject;
+  family?: string | undefined;
+  disposition?: string | undefined;
+  severity?: string | undefined;
+  qa_enforcement?: string | undefined;
+  worker_facing?: boolean | undefined;
+  retired_into?: string | undefined;
+  qa_rule_ids?: string[] | undefined;
+  example_policy?: string | undefined;
+  preferred_repairs?: string[] | undefined;
+  superseded_by?: string[] | undefined;
+  curator_update_policy?: JsonObject | undefined;
   [key: string]: unknown;
 }
 
-// TODO(port:S-STRUCT) ScopedStandardsFileRecord stays a TypeScript type: it uses StandardsFileRecord, which stays a TypeScript type.
 /** A standards record plus the root scope (game or composed global) it was read from. */
 export interface ScopedStandardsFileRecord {
   record: StandardsFileRecord;
   scope: StandardsScope;
 }
 
-// TODO(port:S-STRUCT) StandardExampleFileRecord stays a TypeScript type: it mixes an index signature with named keys.
 export interface StandardExampleFileRecord {
   schema_version: string;
   id: string;
@@ -187,6 +184,12 @@ function examplesByStandardId(examples: StandardExampleFileRecord[]): Map<string
     grouped.set(example.standard_id, items);
   }
   return grouped;
+}
+
+/** The first (canonical) example of a standard, formatted, or undefined when it has none. */
+function canonicalExamplePayload(examples: readonly StandardExampleFileRecord[] | undefined): JsonObject | undefined {
+  const [first] = examples ?? [];
+  return first ? formatStandardExamplePayload(first) : undefined;
 }
 
 function formatStandardExamplePayload(example: StandardExampleFileRecord): JsonObject {
@@ -370,7 +373,7 @@ export function createStandardsService(deps: StandardsServiceDeps): StandardsSer
         examplePolicy: typeof record.example_policy === "string" ? record.example_policy : undefined,
         preferredRepairs: Array.isArray(record.preferred_repairs) ? record.preferred_repairs.map((item) => String(item)) : undefined,
         exampleCount: examplesByStandard.get(record.id)?.length ?? 0,
-        canonicalExample: examplesByStandard.get(record.id)?.[0] ? formatStandardExamplePayload(examplesByStandard.get(record.id)![0]) : undefined,
+        canonicalExample: canonicalExamplePayload(examplesByStandard.get(record.id)),
         do: record.do ?? [],
         doNot: record.do_not ?? [],
         evidenceRefs: record.evidence_refs ?? [],

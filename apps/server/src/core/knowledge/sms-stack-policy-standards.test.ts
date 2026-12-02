@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { globalStandardsContext, globalStandardsPromptXml, loadStandardExamples } from './decomp-context';
+import { applyProcessEnvPatch } from '@server/infrastructure/agent-runtime/runtime/process-env';
 
 // SMS overrides leaking global advice by record id: an SMS record or example
 // with the global id is read first and the global one is dropped for SMS only.
@@ -22,7 +23,7 @@ const LEAKS = [
 ];
 
 afterEach(() => {
-  delete process.env.REVIEW_LINT_GLOBAL_STANDARDS_DIR;
+  applyProcessEnvPatch({ REVIEW_LINT_GLOBAL_STANDARDS_DIR: undefined });
 });
 
 test('SMS standards render drops global TODO, padding and fabricated-inline advice', () => {

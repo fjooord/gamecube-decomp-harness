@@ -12,7 +12,6 @@ export const KNOWLEDGE_CURATOR_SCHEMA_VERSION = "knowledge_curator_enrichment_v1
 export const CuratedKnowledgeKind = Schema.Literals(["worker_lesson", "pr_lesson", "source_update_proposal"])
 export type CuratedKnowledgeKind = typeof CuratedKnowledgeKind.Type
 
-// TODO(port:S-STRUCT) CuratedKnowledgeRecord stays a TypeScript type: it uses `typeof KNOWLEDGE_CURATOR_SCHEMA_VERSION`, which has no exact Schema.
 export interface CuratedKnowledgeRecord {
   schema_version: typeof KNOWLEDGE_CURATOR_SCHEMA_VERSION;
   id: string;
@@ -20,26 +19,25 @@ export interface CuratedKnowledgeRecord {
   status: "accepted" | "proposal" | "rejected";
   trust_tier: TrustTier;
   confidence: number;
-  source_path?: string;
-  unit?: string;
-  symbol?: string;
+  source_path?: string | undefined;
+  unit?: string | undefined;
+  symbol?: string | undefined;
   title: string;
   text: string;
   evidence_ref: string;
-  created_at?: string;
+  created_at?: string | undefined;
   payload: Record<string, unknown>;
 }
 
-// TODO(port:S-STRUCT) CurateKnowledgeOptions stays a TypeScript type: it uses the imported type StateStore.
 export interface CurateKnowledgeOptions {
   repoRoot: string;
   stateDir: string;
-  stateStore?: StateStore;
-  outputPath?: string;
-  runId?: string;
-  workerLimit?: number;
-  prLimit?: number;
-  includeStalled?: boolean;
+  stateStore?: StateStore | undefined;
+  outputPath?: string | undefined;
+  runId?: string | undefined;
+  workerLimit?: number | undefined;
+  prLimit?: number | undefined;
+  includeStalled?: boolean | undefined;
 }
 
 export const CurateKnowledgeResult = Schema.Struct({
@@ -129,9 +127,8 @@ function workerLessonRecords(options: CurateKnowledgeOptions): CuratedKnowledgeR
     return records;
   }
 
-  const ownedStore = options.stateStore ? null : openState(options.stateDir);
-  const store = options.stateStore ?? ownedStore;
-  if (!store) throw new Error("Knowledge curator could not open state");
+  const ownsStore = options.stateStore === undefined;
+  const store = options.stateStore ?? openState(options.stateDir);
   try {
     const limit = nonNegativeLimit(options.workerLimit, 250);
     const where = options.runId ? "WHERE worker_state.run_id = ?" : "";
@@ -194,7 +191,7 @@ function workerLessonRecords(options: CurateKnowledgeOptions): CuratedKnowledgeR
       else skipped += 1;
     }
   } finally {
-    ownedStore?.db.close();
+    if (ownsStore) store.db.close();
   }
 
   records.skipped = skipped;

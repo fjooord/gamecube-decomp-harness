@@ -100,8 +100,8 @@ test("gamecube registry wires the per-epoch tool index runners", () => {
     ["type_layout_lookup", "build_type_index.py"],
   ] as const) {
     const item = configured.find((candidate) => candidate.toolId === toolId);
-    expect(item?.entry.knowledge_runner).toBe(script);
-    expect(item?.entry.knowledge_runner_timeout_ms).toBe(120_000);
+    expect(item?.entry?.knowledge_runner).toBe(script);
+    expect(item?.entry?.knowledge_runner_timeout_ms).toBe(120_000);
     expect(knowledgeRunnerPlan()).toContainEqual({ toolId, script, timeoutMs: 120_000 });
     expect(existsSync(resolve(repoRoot, "toolpacks/gamecube-decomp/research", toolId, "runners", script))).toBe(true);
   }

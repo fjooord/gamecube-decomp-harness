@@ -4,7 +4,6 @@ import { canonicalHarnessSessionId } from "@server/core/harness-state/session.js
 import { openState } from "@server/core/orchestrator-state";
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 
-// TODO(port:S-STRUCT) KnowledgeHarnessSessionInput stays a TypeScript type: it uses the imported type GlobalArgs.
 export interface KnowledgeHarnessSessionInput {
   globals: GlobalArgs;
   /** Explicit game id when the CLI invocation did not hydrate globals.game. */
@@ -23,11 +22,11 @@ export function knowledgeHarnessSessionId(input: KnowledgeHarnessSessionInput): 
   const explicitGameId = String(input.gameId ?? "").trim();
   const gameId = explicitGameId || input.globals.game?.gameId || input.globals.gameId;
   if (input.db) {
-    return canonicalHarnessSessionId({ db: input.db, gameId, fallback: input.fallback });
+    return canonicalHarnessSessionId({ db: input.db, ...(gameId === undefined ? {} : { gameId }), fallback: input.fallback });
   }
   const store = openState(input.globals.stateDir);
   try {
-    return canonicalHarnessSessionId({ db: store.db, gameId, fallback: input.fallback });
+    return canonicalHarnessSessionId({ db: store.db, ...(gameId === undefined ? {} : { gameId }), fallback: input.fallback });
   } finally {
     store.db.close();
   }

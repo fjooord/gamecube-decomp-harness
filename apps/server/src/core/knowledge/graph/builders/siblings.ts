@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { gameRoot } from "../../paths.js";
 import type { GraphEdge, GraphFact, GraphRecords, SearchChunk } from "../types.js";
-import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, shortHash, stableJson, stringValue, truncate } from "../util.js";
+import { arrayValue, filesFingerprint, numberValue, objectValue, readJson, shortHash, sortedPair, stableJson, stringValue, truncate } from "../util.js";
 import { functionEntityId } from "./code-graph.js";
 import { Schema } from "effect"
 
@@ -237,7 +237,7 @@ function addEdge(
   sourceVersionId: string,
   evidenceRef: string,
 ): void {
-  const [fromEntityId, toEntityId] = [left.fn.entityId, right.fn.entityId].sort();
+  const [fromEntityId, toEntityId] = sortedPair(left.fn.entityId, right.fn.entityId);
   const key = pairKey(fromEntityId, toEntityId);
   const candidate: GraphEdge = {
     id: `edge:SIBLING_OF:${shortHash(`${fromEntityId}:${toEntityId}:siblings`)}`,

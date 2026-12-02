@@ -217,9 +217,10 @@ function splitMarkdown(text: string, relPath: string): MarkdownSection[] {
 function parseHeading(line: string): { level: number; title: string } | null {
   const match = /^(#{1,6})\s+(.*)$/.exec(line);
   if (!match) return null;
+  const [, hashes = "", title = ""] = match;
   return {
-    level: match[1].length,
-    title: match[2].replace(/\s+#+\s*$/, "").trim(),
+    level: hashes.length,
+    title: title.replace(/\s+#+\s*$/, "").trim(),
   };
 }
 
@@ -276,7 +277,8 @@ function jsonSummaryChunk(
   if (file.fileKind === "jsonl") {
     const lines = contents.split(/\r?\n/).filter((line) => line.trim().length > 0);
     rowCount = lines.length;
-    firstValue = lines.length > 0 ? JSON.parse(lines[0]) : undefined;
+    const [firstLine] = lines;
+    firstValue = firstLine === undefined ? undefined : JSON.parse(firstLine);
   } else {
     const parsed = JSON.parse(contents) as unknown;
     rowCount = Array.isArray(parsed) ? parsed.length : "object";

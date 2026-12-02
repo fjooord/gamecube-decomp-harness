@@ -42,7 +42,7 @@ export const runSandboxReviewLintScanEffect = (params: SandboxReviewLintScanPara
     yield* fromPromise(() => sandboxHandle.writeFile(path, text));
     args.splice(textIndex, 2, "--file", path);
   }
-  // sandboxQaScanPlan (core/validation) and packageRoot (core/knowledge) are not ported yet.
+  // sandboxQaScanPlan (core/validation) is not ported yet.
   const { env } = yield* fromSync(() => sandboxQaScanPlan({
     resolved,
     orchestratorRoot: packageRoot(),

@@ -5,7 +5,8 @@ import { agentSharedStateEnrichmentPath } from "../../paths.js";
 import { fileEntityId, functionEntityId } from "./code-graph.js";
 import type { GraphEdge, GraphEntity, GraphFact, GraphRecords, SearchChunk } from "../types.js";
 import { ensureParentDir, filesFingerprint, objectValue, readJson, readJsonlLazy, shortHash, stringValue } from "../util.js";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
 
 const SOURCE_ID = "agent_shared_state";
 const BOILERPLATE_NOTES = new Set(["completed via workflow finish", "committed via commit apply", "recovered from slug_map (synced to production)"]);
@@ -27,11 +28,11 @@ const ToolIssueLesson = Schema.Struct({
   issue_kind: Schema.mutableKey(Schema.String),
   tool: Schema.mutableKey(Schema.String),
   summary: Schema.mutableKey(Schema.String),
-  body: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  body: Schema.mutableKey(Schema.optional(Schema.String)),
   functions: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
-  resolution_note: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  created_at: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  updated_at: Schema.mutableKey(Schema.optionalKey(Schema.String))
+  resolution_note: Schema.mutableKey(Schema.optional(Schema.String)),
+  created_at: Schema.mutableKey(Schema.optional(Schema.String)),
+  updated_at: Schema.mutableKey(Schema.optional(Schema.String))
 })
 type ToolIssueLesson = typeof ToolIssueLesson.Type
 
@@ -39,13 +40,13 @@ const FunctionHintLesson = Schema.Struct({
   ...AgentSharedStateLesson.fields,
   kind: Schema.mutableKey(Schema.Literal("function_hint")),
   function_name: Schema.mutableKey(Schema.String),
-  canonical_address: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  legacy_match_percent: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
-  legacy_status: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  legacy_build_status: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  build_diagnosis: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  note: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  updated_at: Schema.mutableKey(Schema.optionalKey(Schema.String))
+  canonical_address: Schema.mutableKey(Schema.optional(Schema.String)),
+  legacy_match_percent: Schema.mutableKey(Schema.optional(Schema.Number)),
+  legacy_status: Schema.mutableKey(Schema.optional(Schema.String)),
+  legacy_build_status: Schema.mutableKey(Schema.optional(Schema.String)),
+  build_diagnosis: Schema.mutableKey(Schema.optional(Schema.String)),
+  note: Schema.mutableKey(Schema.optional(Schema.String)),
+  updated_at: Schema.mutableKey(Schema.optional(Schema.String))
 })
 type FunctionHintLesson = typeof FunctionHintLesson.Type
 
@@ -54,17 +55,17 @@ type Lesson = typeof Lesson.Type
 
 const CurrentFunction = Schema.Struct({
   entityId: Schema.mutableKey(Schema.String),
-  fileEntityId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  sourcePath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  fileEntityId: Schema.mutableKey(Schema.optional(Schema.String)),
+  sourcePath: Schema.mutableKey(Schema.optional(Schema.String)),
   symbol: Schema.mutableKey(Schema.String),
   unit: Schema.mutableKey(Schema.String),
-  fuzzy: Schema.mutableKey(Schema.optionalKey(Schema.Number))
+  fuzzy: Schema.mutableKey(Schema.optional(Schema.Number))
 })
 type CurrentFunction = typeof CurrentFunction.Type
 
 export const ImportAgentSharedStateOptions = Schema.Struct({
   inputPath: Schema.mutableKey(Schema.String),
-  outputPath: Schema.mutableKey(Schema.optionalKey(Schema.String))
+  outputPath: Schema.mutableKey(Schema.optional(Schema.String))
 })
 export type ImportAgentSharedStateOptions = typeof ImportAgentSharedStateOptions.Type
 
@@ -77,10 +78,23 @@ export const ImportAgentSharedStateResult = Schema.Struct({
 })
 export type ImportAgentSharedStateResult = typeof ImportAgentSharedStateResult.Type
 
-export function importAgentSharedStateLessons(options: ImportAgentSharedStateOptions): ImportAgentSharedStateResult {
+/** The legacy agent state database to import from does not exist. */
+export class AgentStateDbMissing extends Data.TaggedError("AgentStateDbMissing")<{ readonly message: string }> {}
+
+/** Import the legacy agent state lessons into the enrichment JSONL. */
+export const importAgentSharedStateLessonsEffect = (
+  options: ImportAgentSharedStateOptions,
+): Effect.Effect<ImportAgentSharedStateResult, AgentStateDbMissing> => Effect.suspend(() => {
   const inputPath = resolve(options.inputPath);
-  if (!existsSync(inputPath)) throw new Error(`Missing legacy agent state DB: ${inputPath}`);
-  const outputPath = resolve(options.outputPath ?? agentSharedStateEnrichmentPath());
+  if (!existsSync(inputPath)) return Effect.fail(new AgentStateDbMissing({ message: `Missing legacy agent state DB: ${inputPath}` }));
+  return Effect.sync(() => writeAgentSharedStateLessons(inputPath, resolve(options.outputPath ?? agentSharedStateEnrichmentPath())));
+});
+
+export function importAgentSharedStateLessons(options: ImportAgentSharedStateOptions): ImportAgentSharedStateResult {
+  return runSync(importAgentSharedStateLessonsEffect(options));
+}
+
+function writeAgentSharedStateLessons(inputPath: string, outputPath: string): ImportAgentSharedStateResult {
   const db = new Database(inputPath, { readonly: true });
   const lessons: Lesson[] = [];
   try {

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
-import { defaultToolpackId, packageRoot, toolpackRoot } from "@server/core/knowledge/paths.js";
+import { defaultToolpackIdEffect, packageRoot, toolpackRootEffect } from "@server/core/knowledge/paths.js";
 import type { StateStore } from "@server/core/orchestrator-state";
 import { runCommand } from "@server/infrastructure/shell";
 import {
@@ -1103,7 +1103,7 @@ export function provisionSandboxWorkspace(params: ProvisionSandboxWorkspaceParam
   }), params.env);
 }
 
-const provisionSandboxWorkspaceOnce = (params: ProvisionSandboxWorkspaceParams): Effect.Effect<ProvisionSandboxWorkspaceResult, ProvisionFailure | SandboxWiboExecError> => {
+const provisionSandboxWorkspaceOnce = (params: ProvisionSandboxWorkspaceParams): Effect.Effect<ProvisionSandboxWorkspaceResult, ProvisionFailure | SandboxWiboExecError | Config.ConfigError> => {
   const runner = params.commandRunner ?? defaultRunner;
   let sandbox: SandboxHandle | undefined;
   const provision = Effect.gen(function* () {
@@ -1146,12 +1146,12 @@ const provisionSandboxWorkspaceOnce = (params: ProvisionSandboxWorkspaceParams):
       yield* fromPromise(() => created.writeFile(remotePath, file.content));
     }
     yield* ensureSandboxCompilerSourceLinkEffect(created, params.workspaceRoot);
-    const toolpackId = yield* fromSync(() => defaultToolpackId());
+    const toolpackId = yield* defaultToolpackIdEffect;
     yield* ensureSandboxToolpackEffect(created, {
-      hostToolpackRoot: yield* fromSync(() => toolpackRoot(toolpackId)),
+      hostToolpackRoot: yield* toolpackRootEffect(toolpackId),
       toolpackId,
     });
-    yield* ensureSandboxQaAssetsEffect(created, { orchestratorRoot: yield* fromSync(() => packageRoot()), gameId: params.labels.game_id });
+    yield* ensureSandboxQaAssetsEffect(created, { orchestratorRoot: packageRoot(), gameId: params.labels.game_id });
     for (const tree of params.toolData ?? []) {
       if (!(yield* ensureSandboxToolDataEffect(created, tree))) {
         yield* Console.warn(`[sandbox] ${created.sandboxId}: no ${tree.toolId} data at ${tree.hostRoot}; the tool reports it missing in this sandbox`);

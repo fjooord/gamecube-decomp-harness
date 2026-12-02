@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildAgentSharedStateGraphRecords } from "./agent-shared-state.js";
 import { buildCallGraphEdgeRecords } from "./call-graph-edges.js";
-import { buildCodeGraphRecords, type UnverifiedFunctionRef } from "./code-graph.js";
+import { buildCodeGraphRecordsEffect, type UnverifiedFunctionRef } from "./code-graph.js";
 import type { UnitKeyGame } from "../../../harness-runtime/run-state/unit-key.js";
 import { buildDecompStandardsGraphRecords } from "./decomp-standards.js";
 import { buildDocumentSourceGraphRecords } from "./document-sources.js";
@@ -15,6 +15,10 @@ import { buildOpseqSimilarityGraphRecords } from "./opseq-similarity.js";
 import { buildPastPrsGraphRecords } from "./past-prs.js";
 import { buildSiblingGraphRecords } from "./siblings.js";
 import { readSourceRegistry, readToolRegistry } from "../registry/sources.js";
+import { Effect } from "effect";
+import { runSync } from "@server/core/shared/run";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
+import type { CodeGraphInputsMissing } from "./code-graph.js";
 
 const STATIC_GRAPH_SOURCES = [
   "code_graph",
@@ -29,44 +33,52 @@ const STATIC_GRAPH_SOURCES = [
   "siblings",
 ];
 
-// TODO(port:S-STRUCT) RebuildKnowledgeGraphOptions stays a TypeScript type: it uses the imported type UnverifiedFunctionRef.
 export interface RebuildKnowledgeGraphOptions {
   repoRoot: string;
-  dbPath?: string;
-  sources?: string[];
-  agentStateEnrichmentPath?: string;
-  knowledgeCuratorEnrichmentPath?: string;
-  knowledgeRoot?: string;
-  reportPath?: string;
-  ghidraIndexesRoot?: string;
-  opseqIndexesRoot?: string;
+  dbPath?: string | undefined;
+  sources?: string[] | undefined;
+  agentStateEnrichmentPath?: string | undefined;
+  knowledgeCuratorEnrichmentPath?: string | undefined;
+  knowledgeRoot?: string | undefined;
+  reportPath?: string | undefined;
+  ghidraIndexesRoot?: string | undefined;
+  opseqIndexesRoot?: string | undefined;
   /**
    * Steering-gated games: the active `unverified_match` functions at rebuild
    * time. code_graph counts them unmatched (their files stay editable) and
    * opseq_similarity never offers them as matched analogs; their raw scores
    * are unchanged. Omitted for Melee and gate-off games.
    */
-  unverifiedMatches?: readonly UnverifiedFunctionRef[];
+  unverifiedMatches?: readonly UnverifiedFunctionRef[] | undefined;
   /** The game `unverifiedMatches` belong to: their short steering units match the report's module-prefixed ones. */
-  game?: UnitKeyGame;
+  game?: UnitKeyGame | undefined;
 }
+
+/**
+ * Rebuild the graph. A `knowledgeRoot` points ORCH_GAME_KNOWLEDGE_ROOT at the
+ * game's knowledge tree for the rebuild: the builders resolve every source
+ * path through it. The variable is restored afterwards.
+ */
+export const rebuildKnowledgeGraphEffect = (
+  options: RebuildKnowledgeGraphOptions,
+): Effect.Effect<Record<string, unknown>, CodeGraphInputsMissing> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => applyProcessEnvPatch(options.knowledgeRoot ? { ORCH_GAME_KNOWLEDGE_ROOT: options.knowledgeRoot } : undefined)),
+    () => rebuildSelectedKnowledgeGraph(options),
+    (restore) => Effect.sync(restore),
+  );
 
 export function rebuildKnowledgeGraph(options: RebuildKnowledgeGraphOptions): Record<string, unknown> {
-  const previous = process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-  if (options.knowledgeRoot) process.env.ORCH_GAME_KNOWLEDGE_ROOT = options.knowledgeRoot;
-  try { return rebuildSelectedKnowledgeGraph(options); }
-  finally {
-    if (previous === undefined) delete process.env.ORCH_GAME_KNOWLEDGE_ROOT;
-    else process.env.ORCH_GAME_KNOWLEDGE_ROOT = previous;
-  }
+  return runSync(rebuildKnowledgeGraphEffect(options));
 }
 
-function rebuildSelectedKnowledgeGraph(options: RebuildKnowledgeGraphOptions): Record<string, unknown> {
-  const selected = new Set(options.sources && options.sources.length > 0 ? options.sources : defaultGraphSources());
-  const store = openKnowledgeGraph(options.dbPath);
-  const indexedSources: string[] = [];
-  const skippedSources: string[] = [];
-  try {
+const rebuildSelectedKnowledgeGraph = (options: RebuildKnowledgeGraphOptions): Effect.Effect<Record<string, unknown>, CodeGraphInputsMissing> =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => openKnowledgeGraph(options.dbPath)),
+    (store) => Effect.gen(function* () {
+    const selected = new Set(options.sources && options.sources.length > 0 ? options.sources : defaultGraphSources());
+    const indexedSources: string[] = [];
+    const skippedSources: string[] = [];
     resetKnowledgeGraph(store);
     const reportPath = resolve(options.repoRoot, options.reportPath ?? "build/GALE01/report.json");
     const provenance = reportProvenance(options.repoRoot, reportPath);
@@ -76,7 +88,7 @@ function rebuildSelectedKnowledgeGraph(options: RebuildKnowledgeGraphOptions): R
     for (const tool of readToolRegistry()) upsertToolDescriptor(store, tool);
 
     if (selected.has("code_graph")) {
-      insertGraphRecords(store, buildCodeGraphRecords(options.repoRoot, { reportPath: options.reportPath, unverifiedMatches: options.unverifiedMatches, game: options.game }));
+      insertGraphRecords(store, yield* buildCodeGraphRecordsEffect(options.repoRoot, { reportPath: options.reportPath, unverifiedMatches: options.unverifiedMatches, game: options.game }));
       indexedSources.push("code_graph");
     }
     if (selected.has("past_prs")) {
@@ -185,10 +197,9 @@ function rebuildSelectedKnowledgeGraph(options: RebuildKnowledgeGraphOptions): R
       skipped_sources: skippedSources,
       stats: graphStats(store),
     };
-  } finally {
-    store.db.close();
-  }
-}
+    }),
+    (store) => Effect.sync(() => store.db.close()),
+  );
 
 function reportProvenance(repoRoot: string, reportPath: string) {
   if (!existsSync(reportPath)) return null;

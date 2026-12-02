@@ -22,8 +22,8 @@ export const GHIDRA_XREFS_SOURCE_ID = "ghidra_xrefs";
 const MAX_PROFILE_REFS = 16;
 
 export const BuildGhidraXrefGraphRecordsOptions = Schema.Struct({
-  reportPath: Schema.mutableKey(Schema.optionalKey(Schema.String)),
-  indexesRoot: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  reportPath: Schema.mutableKey(Schema.optional(Schema.String)),
+  indexesRoot: Schema.mutableKey(Schema.optional(Schema.String)),
   maxRefsPerFunction: Schema.mutableKey(Schema.optionalKey(Schema.Number))
 })
 export type BuildGhidraXrefGraphRecordsOptions = typeof BuildGhidraXrefGraphRecordsOptions.Type
@@ -41,7 +41,6 @@ const CurrentFunction = Schema.Struct({
 })
 type CurrentFunction = typeof CurrentFunction.Type
 
-// TODO(port:S-STRUCT) FunctionIndex stays a TypeScript type: it uses the generic type `Map<string, CurrentFunction[]>`.
 interface FunctionIndex {
   bySymbol: Map<string, CurrentFunction[]>;
   byAddress: Map<number, CurrentFunction>;
@@ -99,7 +98,9 @@ export function buildGhidraXrefGraphRecords(
   const facts: GraphFact[] = [];
   const chunks: SearchChunk[] = [];
   for (const [entityId, xrefs] of [...bySource.entries()].sort(([left], [right]) => left.localeCompare(right))) {
-    const source = xrefs[0].source;
+    const [first] = xrefs;
+    if (!first) continue;
+    const source = first.source;
     const calls = xrefs.filter((xref) => xref.isCall);
     const dataRefs = xrefs.filter((xref) => xref.isData);
     const otherRefs = xrefs.filter((xref) => !xref.isCall && !xref.isData);
@@ -114,7 +115,7 @@ export function buildGhidraXrefGraphRecords(
       top_data_refs: dataRefs.slice(0, maxRefs).map(xrefSummary),
       top_other_refs: otherRefs.slice(0, maxRefs).map(xrefSummary),
     };
-    const evidenceRef = xrefs[0].evidenceRef;
+    const evidenceRef = first.evidenceRef;
     facts.push({
       id: `fact:${GHIDRA_XREFS_SOURCE_ID}:${shortHash(entityId)}`,
       entityId,
@@ -239,7 +240,8 @@ function xrefObservations(path: string, functions: FunctionIndex): XrefObservati
 
 function resolveFunction(symbol: string, address: string, functions: FunctionIndex, containing: boolean): CurrentFunction | null {
   const symbolMatches = symbol ? functions.bySymbol.get(symbol) : undefined;
-  if (symbolMatches?.length === 1) return symbolMatches[0];
+  const [onlyMatch] = symbolMatches ?? [];
+  if (onlyMatch && symbolMatches?.length === 1) return onlyMatch;
   const numericAddress = parseAddress(address);
   if (numericAddress === null) return null;
   const exact = functions.byAddress.get(numericAddress);

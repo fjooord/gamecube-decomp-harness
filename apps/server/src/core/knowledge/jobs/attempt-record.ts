@@ -5,9 +5,9 @@ import { buildAttemptRecord, type AttemptCheckpointRow, type AttemptWorkerStateR
 import type { GlobalArgs } from "@server/core/game-registry/runtime-options.js";
 import { addPiSession, type StateStore } from "@server/core/harness-runtime/run-state";
 import { runMeleeKernelPiAgent as runPiAgent } from "@server/infrastructure/agent-runtime/kernel-pi-runner";
-import { Schema } from "effect"
+import { Data, Effect, Schema } from "effect"
+import { runSync } from "@server/core/shared/run"
 
-// TODO(port:S-STRUCT) AttemptRecordWorkerStateRow stays a TypeScript type: it uses the imported type AttemptWorkerStateRow.
 export interface AttemptRecordWorkerStateRow extends AttemptWorkerStateRow {
   run_id: string;
   epoch_id: string;
@@ -22,7 +22,6 @@ export interface AttemptRecordWorkerStateRow extends AttemptWorkerStateRow {
   error_summary: string | null;
 }
 
-// TODO(port:S-STRUCT) AttemptRecordCheckpointRow stays a TypeScript type: it uses the imported type AttemptCheckpointRow.
 export interface AttemptRecordCheckpointRow extends AttemptCheckpointRow {
   kind: "checkpoint";
   hard_gates_passed: number | boolean;
@@ -50,7 +49,6 @@ export const AttemptRecordTranscript = Schema.Struct({
 })
 export type AttemptRecordTranscript = typeof AttemptRecordTranscript.Type
 
-// TODO(port:S-STRUCT) AttemptRecordWorkerCondenseInput stays a TypeScript type: it uses `Record<string, unknown> & AttemptWorkerStateRow`, which has no exact Schema.
 export interface AttemptRecordWorkerCondenseInput {
   worker_state: Record<string, unknown> & AttemptWorkerStateRow;
   checkpoints: AttemptRecordCheckpointRow[];
@@ -87,7 +85,7 @@ export function recordAttemptSession(
     runId,
     role: "librarian",
     sessionId: result.sessionId,
-    sessionFile: result.sessionFile,
+    ...(result.sessionFile === undefined ? {} : { sessionFile: result.sessionFile }),
     provider: globals.provider,
     model: globals.model,
     thinkingLevel: globals.thinkingLevel,
@@ -96,7 +94,14 @@ export function recordAttemptSession(
   });
 }
 
-export function loadWorkerCondenseInput(db: Database, workerStateId: string): AttemptRecordWorkerCondenseInput {
+/** No worker_state row has the requested id. */
+export class WorkerStateNotFound extends Data.TaggedError("WorkerStateNotFound")<{ readonly message: string }> {}
+
+/** The worker state, its checkpoints, its attempt record and its transcript spans, for condensing. */
+const loadWorkerCondenseInputEffect = (
+  db: Database,
+  workerStateId: string,
+): Effect.Effect<AttemptRecordWorkerCondenseInput, WorkerStateNotFound> => Effect.suspend(() => {
   const [workerRow] = db
     .query(
       `
@@ -110,7 +115,15 @@ export function loadWorkerCondenseInput(db: Database, workerStateId: string): At
       `,
     )
     .all(workerStateId) as AttemptRecordWorkerStateRow[];
-  if (!workerRow) throw new Error(`Worker state not found: ${workerStateId}`);
+  if (!workerRow) return Effect.fail(new WorkerStateNotFound({ message: `Worker state not found: ${workerStateId}` }));
+  return Effect.sync(() => condenseInputForWorker(db, workerStateId, workerRow));
+});
+
+export function loadWorkerCondenseInput(db: Database, workerStateId: string): AttemptRecordWorkerCondenseInput {
+  return runSync(loadWorkerCondenseInputEffect(db, workerStateId));
+}
+
+function condenseInputForWorker(db: Database, workerStateId: string, workerRow: AttemptRecordWorkerStateRow): AttemptRecordWorkerCondenseInput {
 
   const rawCheckpointRows = db
     .query(

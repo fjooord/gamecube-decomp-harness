@@ -3,9 +3,11 @@ import { gameLayoutPath, readGameConfigWithLocal } from "@server/core/game-regis
 import { dirname, isAbsolute, resolve } from "node:path";
 import {
   defaultToolpackId,
+  defaultToolpackIdEffect,
   packageRoot,
   gameRoot,
   toolpackRoot,
+  toolpackRootEffect,
 } from "@server/core/knowledge/paths";
 import type { RunGameMetadata } from "@server/core/shared/types";
 import type { SandboxHandle } from "@server/core/job-queue/sandbox.js";
@@ -318,8 +320,8 @@ export const resolveRegisteredToolEffect = (
 ): Effect.Effect<ResolvedRegisteredTool, ResolveToolFailure> => Effect.gen(function* () {
   const paths = gameRuntimePaths(context);
   const config = gameToolsConfig(paths);
-  const toolpackId = config.toolpacks?.[0] ?? defaultToolpackId();
-  const packRoot = toolpackRoot(toolpackId);
+  const toolpackId = config.toolpacks?.[0] ?? (yield* defaultToolpackIdEffect);
+  const packRoot = yield* toolpackRootEffect(toolpackId);
   const registryEntry = readToolpackToolEntries(toolpackId).find((entry) => entry.id === toolId);
   if (!registryEntry) {
     return yield* new UnknownToolIdError({ message: `Unknown tool id ${toolId} in toolpack ${toolpackId}` });
