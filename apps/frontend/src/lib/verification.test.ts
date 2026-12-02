@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import { doneWithUnverifiedLabel, unverifiedMatch, unverifiedRunTargets } from "./verification";
 
 describe("unverified match view", () => {
-  test("reads the server's verification fields into a badge label and tooltip", () => {
+  it("reads the server's verification fields into a badge label and tooltip", () => {
     const view = unverifiedMatch({
       symbol: "update",
       verification: "unverified_match",
@@ -17,12 +17,12 @@ describe("unverified match view", () => {
     });
   });
 
-  test("verified rows and games without a steering gate have no badge", () => {
+  it("verified rows and games without a steering gate have no badge", () => {
     expect(unverifiedMatch({ symbol: "update" })).toBeNull();
     expect(unverifiedMatch(null)).toBeNull();
   });
 
-  test("done count carries the unverified count only when the game reports one", () => {
+  it("done count carries the unverified count only when the game reports one", () => {
     expect(unverifiedRunTargets({ unverified_run_targets: 3 })).toBe(3);
     expect(unverifiedRunTargets({ targetExactMatches: 12 })).toBeNull();
     expect(doneWithUnverifiedLabel(12, 3)).toBe("12 done · 3 100% but unverified");

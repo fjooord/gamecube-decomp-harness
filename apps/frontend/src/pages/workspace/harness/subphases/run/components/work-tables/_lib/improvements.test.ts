@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import type { Dashboard } from "@/lib/format";
 import {
   confirmedImprovementRows,
@@ -35,7 +35,7 @@ const dashboard = {
 } as unknown as Dashboard;
 
 describe("score tier pane rows", () => {
-  test("reads confirmed and tentative rows only from scoreTiers", () => {
+  it("reads confirmed and tentative rows only from scoreTiers", () => {
     expect(confirmedMatchRows(dashboard).map((row) => row.symbol)).toEqual(["matched"]);
     expect(confirmedImprovementRows(dashboard).map((row) => row.symbol)).toEqual(["better"]);
     expect(confirmedBreakageRows(dashboard).map((row) => row.symbol)).toEqual(["regressed"]);
@@ -43,14 +43,14 @@ describe("score tier pane rows", () => {
     expect(tentativeRows(dashboard).map((row) => row.symbol)).toEqual(["open-match", "open-improvement"]);
   });
 
-  test("shows row score and upstream state from the projection", () => {
+  it("shows row score and upstream state from the projection", () => {
     expect(rowScore(confirmedMatchRows(dashboard)[0])).toBe("100%");
     expect(rowScore(confirmedImprovementRows(dashboard)[0])).toBe("+2.500 pp");
     expect(rowUpstreamState(confirmedMatchRows(dashboard)[0])).toBe("In branch");
     expect(rowUpstreamState(confirmedImprovementRows(dashboard)[0])).toBe("In upstream");
   });
 
-  test("uses plain harness evidence empty messages", () => {
+  it("uses plain harness evidence empty messages", () => {
     expect(improvedEmptyText(dashboard, "tentative", "matches")).toBe("No tentative wins yet this epoch");
     expect(improvedEmptyText(dashboard, "confirmed", "matches")).toBe("No confirmed matches against upstream yet");
     expect(improvedEmptyText(dashboard, "confirmed", "breakages")).toBe("No confirmed breakages against upstream yet");

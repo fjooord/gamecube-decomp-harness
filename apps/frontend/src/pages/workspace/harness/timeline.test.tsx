@@ -1,11 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Dashboard } from "@/lib/format";
 import { harnessStateReadModel } from "@/pages/workspace/_lib/model";
 import { HarnessTimeline } from "./timeline";
 
 describe("Harness boundary evidence", () => {
-  test("preserves no-change Sync and missing evidence as distinct facts", () => {
+  it("preserves no-change Sync and missing evidence as distinct facts", () => {
     const state = harnessStateReadModel({ harnessState: {
       game_id: "melee", timeline: [{
         identity: { game_id: "melee", harness_id: "harness-1", event_id: "sync-event", order: 12, occurred_at: "2026-09-11T18:00:00Z", command_id: "sync-command" },

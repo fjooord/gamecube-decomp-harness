@@ -1,11 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import type { KernelTraceSessionDetail, KernelTraceSessionSummary } from "@codecaine-ai/agent-kernel-viewer-core";
 
 import { currentEpochId, epochOptionsFor } from "@/components/details-rail/_components/worker-reports/epoch-selector";
 
 import { buildAgentListModel, findEpochTraceContainer, findWorkerTraceContainer, traceSessionMatchesContext, workerTraceContainerId } from "./model";
 
-test("workerTraceContainerId matches the kernel worker identity", async () => {
+it("workerTraceContainerId matches the kernel worker identity", async () => {
   expect(await workerTraceContainerId({
     claimId: "f4905559-47b6-4048-8ae7-09073c8db3b3",
     epochId: "8595207d-a676-41a9-877d-0874ad855b03",
@@ -16,7 +16,7 @@ test("workerTraceContainerId matches the kernel worker identity", async () => {
 });
 
 describe("buildAgentListModel", () => {
-  test("scopes outcome counts and rows to the selected epoch", () => {
+  it("scopes outcome counts and rows to the selected epoch", () => {
     const reports = [
       { workerStateId: "state-a", epochId: "epoch-a", lifecycleStatus: "running" },
       { workerStateId: "state-b", epochId: "epoch-b", lifecycleStatus: "finished" },
@@ -32,7 +32,7 @@ describe("buildAgentListModel", () => {
 });
 
 describe("epochOptionsFor", () => {
-  test("keeps the newest numbered epoch ahead of legacy records without an ordinal", () => {
+  it("keeps the newest numbered epoch ahead of legacy records without an ordinal", () => {
     const options = epochOptionsFor([
       { workerStateId: "legacy", epochId: "zzzz-legacy" },
       { workerStateId: "current", epochId: "epoch-7", epochOrdinal: 7 },
@@ -48,7 +48,7 @@ describe("traceSessionMatchesContext", () => {
     metadata: { gameId: "melee", sessionId: "harness-1" },
   } as unknown as KernelTraceSessionSummary;
 
-  test("keeps trace sessions inside the current game harness", () => {
+  it("keeps trace sessions inside the current game harness", () => {
     expect(traceSessionMatchesContext(session, "melee", "harness-1")).toBe(true);
     expect(traceSessionMatchesContext(session, "melee", "harness-2")).toBe(false);
     expect(traceSessionMatchesContext(session, "test", "harness-1")).toBe(false);
@@ -73,12 +73,12 @@ describe("findWorkerTraceContainer", () => {
     ],
   } as unknown as KernelTraceSessionDetail;
 
-  test("prefers the worker-state path and falls back to claim metadata", () => {
+  it("prefers the worker-state path and falls back to claim metadata", () => {
     expect(findWorkerTraceContainer(detail, { claimId: "claim-2" }, "state-1", "run-1")?.id).toBe("worker-by-path");
     expect(findWorkerTraceContainer(detail, { claimId: "claim-2" }, "state-2", "run-1")?.id).toBe("worker-by-claim");
   });
 
-  test("does not use a claim from another run", () => {
+  it("does not use a claim from another run", () => {
     expect(findWorkerTraceContainer(detail, { claimId: "claim-2" }, "state-2", "run-2")).toBeNull();
   });
 });
@@ -91,7 +91,7 @@ describe("findEpochTraceContainer", () => {
     ],
   } as unknown as KernelTraceSessionDetail;
 
-  test("finds the current run epoch before loading its worker subtree", () => {
+  it("finds the current run epoch before loading its worker subtree", () => {
     expect(findEpochTraceContainer(detail, "epoch-7", "run-2")?.id).toBe("epoch-current");
     expect(findEpochTraceContainer(detail, "epoch-7", "run-1")).toBeNull();
   });

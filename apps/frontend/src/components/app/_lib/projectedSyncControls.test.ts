@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DispatchStateSyncReadModel } from "@/pages/workspace/_lib/types";
@@ -19,7 +19,7 @@ const sync = {
 const sourceRoot = resolve(import.meta.dir, "../../..");
 
 describe("projected sync controls", () => {
-  test("maps every UI action to the server projection and route", () => {
+  it("maps every UI action to the server projection and route", () => {
     expect(SYNC_CONTROL_ACTION_IDS).toEqual({
       syncStart: "sync.start",
       syncResolveConflict: "sync.resolve_conflict",
@@ -40,14 +40,14 @@ describe("projected sync controls", () => {
     });
   });
 
-  test("resumes only crash recovery and cancels stale candidates without an adopt body", () => {
+  it("resumes only crash recovery and cancels stale candidates without an adopt body", () => {
     expect(syncControlRequestPatch("syncRevalidate")).toEqual({});
     expect(syncControlRequestPatch("syncRecover")).toEqual({ confirmed: true, choice: "resume" });
     expect(syncControlRequestPatch("syncRecoverDiscard")).toEqual({ confirmed: true, choice: "discard" });
     expect(syncControlRequestPatch("syncPublish")).toEqual({});
   });
 
-  test("describes the exact publish and discard consequences", () => {
+  it("describes the exact publish and discard consequences", () => {
     expect(syncConfirmationMessage("syncPublish", sync)).toBe(
       "Publish this validated sync?\n\nHead advance: old-head → new-head\nPR series pushes: 3",
     );
@@ -59,7 +59,7 @@ describe("projected sync controls", () => {
     expect(syncConfirmationMessage("syncRevalidate", sync)).toContain("Start a new sync");
   });
 
-  test("renders sync controls from the server projection without legacy client gates", () => {
+  it("renders sync controls from the server projection without legacy client gates", () => {
     const card = readFileSync(resolve(sourceRoot, "pages/workspace/overview/SyncStateCard.tsx"), "utf8");
     const overview = readFileSync(resolve(sourceRoot, "pages/workspace/overview/index.tsx"), "utf8");
     const dispatcher = readFileSync(resolve(sourceRoot, "components/app/index.tsx"), "utf8");

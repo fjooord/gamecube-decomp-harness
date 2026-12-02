@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import type {
   BoundaryStepDetail,
   BoundaryStepDetailArtifact,
@@ -33,20 +33,20 @@ function detail(changes: Partial<BoundaryStepDetail> = {}): BoundaryStepDetail {
 }
 
 describe("step detail model", () => {
-  test("formats byte counts with compact binary units", () => {
+  it("formats byte counts with compact binary units", () => {
     expect([formatBytes(0), formatBytes(1024), formatBytes(1536), formatBytes(2 * 1024 * 1024)]).toEqual([
       "0 B", "1 KB", "1.5 KB", "2 MB",
     ]);
   });
 
-  test("summarizes event status and the first message line", () => {
+  it("summarizes event status and the first message line", () => {
     expect(eventSummary(event({ payload: { status: "failed", message: "compiler failed\nfull diagnostic" } }))).toBe(
       "not-a-date · step.updated · failed · compiler failed",
     );
     expect(eventSummary(event({ payload: { status: 3, message: null } }))).toBe("not-a-date · step.updated");
   });
 
-  test("builds artifact labels and preserves preview text", () => {
+  it("builds artifact labels and preserves preview text", () => {
     expect(artifactPreview(artifact({ truncated: true }))).toEqual({
       label: "report.txt · 1.5 KB · (truncated)",
       text: "full report",
@@ -54,7 +54,7 @@ describe("step detail model", () => {
     expect(artifactPreview(artifact({ text: null }))).toMatchObject({ text: null });
   });
 
-  test("derives visible section metadata", () => {
+  it("derives visible section metadata", () => {
     expect(detailSections(detail({
       error: "failed",
       events: [event(), event({ id: "event-2" })],

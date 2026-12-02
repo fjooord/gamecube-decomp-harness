@@ -1,9 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "@effect/vitest"
 import type { Dashboard } from "@/lib/format";
 import { queueRows, queueRowStatus } from "./queue";
 
 describe("queue rows", () => {
-  test("lists admitted targets, then readiness-blocked targets with their waiting-on label", () => {
+  it("lists admitted targets, then readiness-blocked targets with their waiting-on label", () => {
     const dashboard = {
       epochTargets: [
         { epochTargetId: "t1", symbol: "ready_fn", epochStatus: "active", epochTargetStatus: "admitted", targetStatus: "admitted" },
@@ -26,12 +26,12 @@ describe("queue rows", () => {
     expect(rows[2]?.reason).toBe("waiting on: TKoopa (Enemy/Koopa, not decompiled)");
   });
 
-  test("games without ordering show only admitted targets", () => {
+  it("games without ordering show only admitted targets", () => {
     const dashboard = { epochTargets: [{ symbol: "fn", epochStatus: "active", epochTargetStatus: "admitted" }] } as unknown as Dashboard;
     expect(queueRows(dashboard).map(queueRowStatus)).toEqual(["admitted"]);
   });
 
-  test("unverified targets keep their 100% but unverified state in the queue, admitted or readiness-blocked", () => {
+  it("unverified targets keep their 100% but unverified state in the queue, admitted or readiness-blocked", () => {
     const unverified = { verification: "unverified_match", verification_label: "100% but unverified", verification_reasons: ["no steering located"] };
     const dashboard = {
       epochTargets: [
