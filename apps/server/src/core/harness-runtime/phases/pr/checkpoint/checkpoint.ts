@@ -4,24 +4,17 @@ import { resolve } from "node:path";
 import { immediateTransaction, now, withBusyRetry, type StateStore } from "@server/core/orchestrator-state";
 import { gameSteeringGate } from "@server/core/tools/steering-gate.js";
 import { checkpointOwnRunnerValidation, steeringPrHolds, type SteeringPrHold, type SteeringPrHolds } from "./steering-holds.js";
+import { fromSync, runSync } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
-export type CheckpointDisposition =
-  | "pr_candidate"
-  | "improvement_candidate"
-  | "deferred_patch"
-  | "stalled"
-  | "needs_rework"
-  | "tool_error"
-  | "review_required"
-  // Steering-gated games: an exact checkpoint of an active `unverified_match`,
-  // or of a function a steering rollback rewrote with no later certified pass
-  // (steering-holds.ts). It is not done: no exact credit, it never ships.
-  | "steering_hold";
+export const CheckpointDisposition = Schema.Literals(["pr_candidate", "improvement_candidate", "deferred_patch", "stalled", "needs_rework", "tool_error", "review_required", "steering_hold"])
+export type CheckpointDisposition = typeof CheckpointDisposition.Type
 
-export interface ImprovementPromotionPolicy {
-  minGainPoints: number;
-  minMatchedBytes: number;
-}
+export const ImprovementPromotionPolicy = Schema.Struct({
+  minGainPoints: Schema.mutableKey(Schema.Number),
+  minMatchedBytes: Schema.mutableKey(Schema.Number)
+})
+export type ImprovementPromotionPolicy = typeof ImprovementPromotionPolicy.Type
 
 export const defaultImprovementPromotion: ImprovementPromotionPolicy = {
   minGainPoints: 2,
@@ -35,58 +28,51 @@ export function shipsInPr(disposition: CheckpointDisposition | string): boolean 
   return disposition === "pr_candidate";
 }
 
-export interface RunCheckpointItem {
-  id: string;
-  checkpointId: string;
-  runId: string;
-  workerStateId: string;
-  workerCheckpointId: string;
-  targetClaimId: string;
-  epochId: string;
-  epochTargetId: string;
-  targetKey: string;
-  unit: string;
-  symbol: string;
-  sourcePath: string;
-  lifecycleStatus: string;
-  validationStatus: string;
-  validationState: "tentative" | "confirmed" | "regressed";
-  disposition: CheckpointDisposition;
-  itemStatus: "pending";
-  exactMatch: boolean;
-  prCandidate: boolean;
-  patchPath: string;
-  summaryPath: string;
-  itemSummary: string;
-  evidence: Record<string, unknown>;
-  createdAt: string;
-}
+export const RunCheckpointItem = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  checkpointId: Schema.mutableKey(Schema.String),
+  runId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  workerCheckpointId: Schema.mutableKey(Schema.String),
+  targetClaimId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  epochTargetId: Schema.mutableKey(Schema.String),
+  targetKey: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  sourcePath: Schema.mutableKey(Schema.String),
+  lifecycleStatus: Schema.mutableKey(Schema.String),
+  validationStatus: Schema.mutableKey(Schema.String),
+  validationState: Schema.mutableKey(Schema.Literals(["tentative", "confirmed", "regressed"])),
+  disposition: Schema.mutableKey(CheckpointDisposition),
+  itemStatus: Schema.mutableKey(Schema.Literal("pending")),
+  exactMatch: Schema.mutableKey(Schema.Boolean),
+  prCandidate: Schema.mutableKey(Schema.Boolean),
+  patchPath: Schema.mutableKey(Schema.String),
+  summaryPath: Schema.mutableKey(Schema.String),
+  itemSummary: Schema.mutableKey(Schema.String),
+  evidence: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  createdAt: Schema.mutableKey(Schema.String)
+})
+export type RunCheckpointItem = typeof RunCheckpointItem.Type
 
-export interface RunCheckpointResult {
-  checkpoint: {
-    id: string;
-    runId: string;
-    checkpointType: string;
-    status: string;
-    artifactDir: string;
-    summaryPath: string;
-    prCandidatesPath: string;
-    carryForwardPath: string;
-    createdAt: string;
-  };
-  counts: Record<string, number>;
-  eligibility: {
-    confirmedOnly: boolean;
-    activationReasons: string[];
-    excludedTentative: number;
-    excludedRegressed: number;
-    /** Steering-gated games: exact items held back by an active steering hold (any validation state). */
-    steeringGate: string;
-    excludedSteeringHold: number;
-  };
-  items: RunCheckpointItem[];
-}
+export const RunCheckpointResult = Schema.Struct({
+  checkpoint: Schema.mutableKey(Schema.Struct({ id: Schema.mutableKey(Schema.String), runId: Schema.mutableKey(Schema.String), checkpointType: Schema.mutableKey(Schema.String), status: Schema.mutableKey(Schema.String), artifactDir: Schema.mutableKey(Schema.String), summaryPath: Schema.mutableKey(Schema.String), prCandidatesPath: Schema.mutableKey(Schema.String), carryForwardPath: Schema.mutableKey(Schema.String), createdAt: Schema.mutableKey(Schema.String) })),
+  counts: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Number))),
+  eligibility: Schema.mutableKey(Schema.Struct({
+  confirmedOnly: Schema.mutableKey(Schema.Boolean),
+  activationReasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  excludedTentative: Schema.mutableKey(Schema.Number),
+  excludedRegressed: Schema.mutableKey(Schema.Number),
+  /** Steering-gated games: exact items held back by an active steering hold (any validation state). */
+  steeringGate: Schema.mutableKey(Schema.String),
+  excludedSteeringHold: Schema.mutableKey(Schema.Number)
+})),
+  items: Schema.mutableKey(Schema.mutable(Schema.Array(RunCheckpointItem)))
+})
+export type RunCheckpointResult = typeof RunCheckpointResult.Type
 
+// CreateRunCheckpointOptions stays a TypeScript type: it uses the generic type `Partial<ImprovementPromotionPolicy>`.
 interface CreateRunCheckpointOptions {
   allowActiveClaims?: boolean;
   artifactDir?: string;
@@ -111,29 +97,30 @@ interface CreateRunCheckpointOptions {
   title?: string;
 }
 
-interface WorkerCheckpointEvidence {
-  id: string;
-  attemptIndex: number;
-  validationTime: string;
-  oldScore: number | null;
-  newScore: number | null;
-  delta: number | null;
-  exactMatch: boolean;
-  hardGatesPassed: boolean;
-  improvedOverBaseline: boolean;
-  selectable: boolean;
-  selected: boolean;
-  buildStatus: string;
-  qaStatus: string;
-  objdiffStatus: string;
-  validationStatus: string;
-  validationState: "tentative" | "confirmed" | "regressed";
-  artifactPath: string;
-  patchPath: string;
-  diffPath: string;
-  failureReasons: string[];
-  metadata: Record<string, unknown>;
-}
+const WorkerCheckpointEvidence = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  attemptIndex: Schema.mutableKey(Schema.Number),
+  validationTime: Schema.mutableKey(Schema.String),
+  oldScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  newScore: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  delta: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exactMatch: Schema.mutableKey(Schema.Boolean),
+  hardGatesPassed: Schema.mutableKey(Schema.Boolean),
+  improvedOverBaseline: Schema.mutableKey(Schema.Boolean),
+  selectable: Schema.mutableKey(Schema.Boolean),
+  selected: Schema.mutableKey(Schema.Boolean),
+  buildStatus: Schema.mutableKey(Schema.String),
+  qaStatus: Schema.mutableKey(Schema.String),
+  objdiffStatus: Schema.mutableKey(Schema.String),
+  validationStatus: Schema.mutableKey(Schema.String),
+  validationState: Schema.mutableKey(Schema.Literals(["tentative", "confirmed", "regressed"])),
+  artifactPath: Schema.mutableKey(Schema.String),
+  patchPath: Schema.mutableKey(Schema.String),
+  diffPath: Schema.mutableKey(Schema.String),
+  failureReasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  metadata: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+type WorkerCheckpointEvidence = typeof WorkerCheckpointEvidence.Type
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -250,17 +237,18 @@ function ownRunnerValidation(checkpoint: Pick<WorkerCheckpointEvidence, "artifac
   return checkpointOwnRunnerValidation(checkpoint.artifactPath, checkpoint.metadata);
 }
 
-export interface ImprovementPromotionEvaluation {
-  promoted: boolean;
-  gain_points: number | null;
-  target_before: number | null;
-  target_after: number | null;
-  function_size_bytes: number | null;
-  estimated_matched_bytes: number | null;
-  min_gain_points: number;
-  min_matched_bytes: number;
-  reasons: string[];
-}
+export const ImprovementPromotionEvaluation = Schema.Struct({
+  promoted: Schema.mutableKey(Schema.Boolean),
+  gain_points: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  target_before: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  target_after: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  function_size_bytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  estimated_matched_bytes: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  min_gain_points: Schema.mutableKey(Schema.Number),
+  min_matched_bytes: Schema.mutableKey(Schema.Number),
+  reasons: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type ImprovementPromotionEvaluation = typeof ImprovementPromotionEvaluation.Type
 
 function baselineFunctionSize(runnerValidation: Record<string, unknown>, symbol: string): number | null {
   const snapshot = readJsonObject(stringValue(runnerValidation.baselinePath, stringValue(runnerValidation.baseline_path)));
@@ -361,11 +349,15 @@ function checkpointCounts(items: RunCheckpointItem[]): Record<string, number> {
     exact_match: 0,
     carry_forward: 0,
   };
+  let exactMatch = 0;
+  let carryForward = 0;
   for (const item of items) {
     counts[item.disposition] = numberValue(counts[item.disposition]) + 1;
-    if (item.exactMatch) counts.exact_match += 1;
-    if (!shipsInPr(item.disposition)) counts.carry_forward += 1;
+    if (item.exactMatch) exactMatch += 1;
+    if (!shipsInPr(item.disposition)) carryForward += 1;
   }
+  counts.exact_match = exactMatch;
+  counts.carry_forward = carryForward;
   return counts;
 }
 
@@ -813,16 +805,30 @@ function runSteeringGame(
   const steeringGate = options.steeringGate !== undefined
     ? options.steeringGate
     : gameId
-      ? gameSteeringGate({ gameId, descriptorPath: stringValue(row?.game_descriptor_path) || undefined })
+      ? gameSteeringGate({ gameId, ...(stringValue(row?.game_descriptor_path) ? { descriptorPath: stringValue(row?.game_descriptor_path) } : {}) })
       : null;
   return { gameId, steeringGate };
 }
 
+/** The run still has active claims: a checkpoint now would miss their work. */
+export class RunCheckpointError extends Data.TaggedError("RunCheckpointError")<{ readonly message: string }> {}
+
 export function createRunCheckpoint(store: StateStore, runId: string, options: CreateRunCheckpointOptions = {}): RunCheckpointResult {
-  const activeClaims = activeClaimCount(store, runId);
+  return runSync(createRunCheckpointEffect(store, runId, options));
+}
+
+export const createRunCheckpointEffect = (store: StateStore, runId: string, options: CreateRunCheckpointOptions = {}) => Effect.gen(function* () {
+  const activeClaims = yield* fromSync(() => activeClaimCount(store, runId));
   if (activeClaims > 0 && !options.allowActiveClaims) {
-    throw new Error(`Run ${runId} still has ${activeClaims} active claim(s); drain or recover them before checkpointing.`);
+    return yield* new RunCheckpointError({
+      message: `Run ${runId} still has ${activeClaims} active claim(s); drain or recover them before checkpointing.`,
+    });
   }
+  // The checkpoint is built, written and persisted (one immediate transaction) as one sync step, as before.
+  return yield* fromSync(() => recordRunCheckpoint(store, runId, options));
+});
+
+function recordRunCheckpoint(store: StateStore, runId: string, options: CreateRunCheckpointOptions): RunCheckpointResult {
 
   const createdAt = options.now ?? now();
   const checkpointId = randomUUID();
@@ -882,6 +888,7 @@ export function createRunCheckpoint(store: StateStore, runId: string, options: C
   return result;
 }
 
+// CheckpointPrRecheck stays a TypeScript type: it uses the imported type SteeringPrHold.
 export interface CheckpointPrRecheck {
   /** Stored `pr_candidate` items no current steering hold covers: what may still ship. */
   shipping: Record<string, unknown>[];

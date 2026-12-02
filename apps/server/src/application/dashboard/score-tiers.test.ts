@@ -36,7 +36,7 @@ function addPoint(
   const campaign = ensureCampaign(store, { gameId, baseRef: "origin/master" });
   const point = addSavePoint(store, {
     campaignId: campaign.id, triggerKind, commitSha: head,
-    matchedCodePercent: score, reportPath, payload: score === null ? {} : { measures: { matched_code_percent: score } },
+    matchedCodePercent: score, ...(reportPath === undefined ? {} : { reportPath }), payload: score === null ? {} : { measures: { matched_code_percent: score } },
   });
   store.db.query("UPDATE save_points SET id = ?, created_at = ? WHERE id = ?").run(id, at, point.id);
 }

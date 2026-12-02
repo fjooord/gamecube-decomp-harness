@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { Database } from "bun:sqlite";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { getContainer } from "@agent-kernel/db";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
@@ -12,6 +12,19 @@ import {
   ensureKernelObservabilitySchema,
   openMeleeKernelDatabase,
 } from "../src/infrastructure/kernel/bridge/database.js";
+import { fromPromise, fromSync, Rejected, runPromise, tryCatch } from "../src/core/shared/run.js";
+import { Config, Console, Data, Effect, Exit, Fiber, Option, Schema, Stream } from "effect";
+
+/** The migration refused or failed a check: an export, a reference, a count or a row differs. */
+class MigrationError extends Data.TaggedError("MigrationError")<{ readonly message: string }> {}
+
+const migrationError = (message: string) => new MigrationError({ message });
+
+/** `try { body } finally { finalizer }`, where a failed finalizer fails the whole, as a throwing finally block did. */
+const tryFinally = <A, E, E2>(body: Effect.Effect<A, E>, finalizer: Effect.Effect<unknown, E2>): Effect.Effect<A, E | E2> =>
+  Effect.exit(body).pipe(
+    Effect.flatMap((exit) => finalizer.pipe(Effect.andThen(Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause)))),
+  );
 
 const SESSION_SHORT_ID = "02a80f9b";
 const SESSION_ID = "02a80f9b-1045-481b-88cf-d32b7a673afe";
@@ -20,7 +33,6 @@ const PROGRESS_EVERY = 100_000;
 const SOURCE_CONTAINER = "agent-kernel-db";
 const SOURCE_DATABASE = "agent_kernel";
 const SOURCE_USER = "agent_kernel";
-const SKIP_EXPORT = process.env.MIGRATE_KERNEL_TRACES_SKIP_EXPORT === "1";
 const VERIFIED_SOURCE_COUNTS = {
   containers: 14_339,
   pi_agent_sessions: 14_604,
@@ -31,17 +43,30 @@ const VERIFIED_SOURCE_COUNTS = {
 } as const;
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
-const SQLITE_PATH = resolve(
-  process.env.KERNEL_MIGRATION_DB_PATH ??
-    resolve(REPO_ROOT, "games/melee/state/agent-kernel.sqlite"),
-);
-const STAGE_DIR = resolve(
-  process.env.KERNEL_MIGRATION_STAGE_DIR ??
-    `/private/tmp/kernel-migrate-${SESSION_SHORT_ID}`,
-);
 
-type JsonRow = Record<string, unknown>;
+/** Where the migration reads and writes, from the environment. */
+interface MigrationSettings {
+  skipExport: boolean;
+  sqlitePath: string;
+  stageDir: string;
+}
 
+const migrationSettings = Effect.gen(function* () {
+  const skipExport = yield* Config.option(Config.String("MIGRATE_KERNEL_TRACES_SKIP_EXPORT"));
+  const sqlitePath = yield* Config.option(Config.String("KERNEL_MIGRATION_DB_PATH"));
+  const stageDir = yield* Config.option(Config.String("KERNEL_MIGRATION_STAGE_DIR"));
+  const settings: MigrationSettings = {
+    skipExport: Option.getOrUndefined(skipExport) === "1",
+    sqlitePath: resolve(Option.getOrElse(sqlitePath, () => resolve(REPO_ROOT, "games/melee/state/agent-kernel.sqlite"))),
+    stageDir: resolve(Option.getOrElse(stageDir, () => `/private/tmp/kernel-migrate-${SESSION_SHORT_ID}`)),
+  };
+  return settings;
+});
+
+const JsonRow = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonRow = typeof JsonRow.Type
+
+// TableSpec stays a TypeScript type: it uses the generic type `ReadonlySet<string>`.
 interface TableSpec {
   columns: readonly string[];
   jsonColumns: ReadonlySet<string>;
@@ -282,15 +307,15 @@ const SOURCE_COUNTS_QUERY = `
   )::text
 `;
 
-function printUsage(): void {
-  console.log(`Usage: bun apps/server/scripts/migrate-kernel-traces-${SESSION_SHORT_ID}.ts\n`);
-  console.log(`Source: Docker container ${SOURCE_CONTAINER}, database ${SOURCE_DATABASE}`);
-  console.log(`Destination: ${SQLITE_PATH}`);
-  console.log(`Stage directory: ${STAGE_DIR}`);
-}
+const printUsage = (settings: MigrationSettings) => Effect.gen(function* () {
+  yield* Console.log(`Usage: bun apps/server/scripts/migrate-kernel-traces-${SESSION_SHORT_ID}.ts\n`);
+  yield* Console.log(`Source: Docker container ${SOURCE_CONTAINER}, database ${SOURCE_DATABASE}`);
+  yield* Console.log(`Destination: ${settings.sqlitePath}`);
+  yield* Console.log(`Stage directory: ${settings.stageDir}`);
+});
 
-function stagedRowsPath(table: TableName): string {
-  return resolve(STAGE_DIR, `${table}.${SKIP_EXPORT ? "ndjson" : "csv"}`);
+function stagedRowsPath(settings: MigrationSettings, table: TableName): string {
+  return resolve(settings.stageDir, `${table}.${settings.skipExport ? "ndjson" : "csv"}`);
 }
 
 function csvJsonLine(line: string): JsonRow {
@@ -309,11 +334,11 @@ function countNewlines(bytes: Uint8Array): number {
   return count;
 }
 
-async function exportQuery(
+const exportQuery = (
   label: string,
   query: string,
   outputPath: string,
-): Promise<number> {
+) => Effect.gen(function* () {
   // psql backslash commands end at a newline, so keep the full \copy command
   // on one physical line while still defining readable SQL above.
   const compactQuery = query.replace(/\s+/g, " ").trim();
@@ -333,63 +358,67 @@ async function exportQuery(
     "-c",
     `\\copy (${compactQuery}) TO STDOUT WITH (FORMAT csv)`,
   ];
-  const process = Bun.spawn(command, {
+  const child = yield* fromSync(() => Bun.spawn(command, {
     stdout: "pipe",
     stderr: "pipe",
-  });
-  const stderrPromise = new Response(process.stderr).text();
-  const output = createWriteStream(outputPath, { flags: "w" });
+  }));
+  // stderr drains while stdout streams, as before, so a full stderr pipe never stalls the export.
+  const stderrFiber = yield* Effect.forkChild(fromPromise(() => new Response(child.stderr).text()));
+  const output = yield* fromSync(() => createWriteStream(outputPath, { flags: "w" }));
   let rows = 0;
   let nextProgress = PROGRESS_EVERY;
 
-  try {
-    for await (const chunk of process.stdout) {
-      const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
-      rows += countNewlines(bytes);
-      if (!output.write(bytes)) await once(output, "drain");
-      if (rows >= nextProgress) {
-        console.log(`[export] ${label}: ${rows.toLocaleString()} rows`);
-        while (rows >= nextProgress) nextProgress += PROGRESS_EVERY;
-      }
-    }
-    output.end();
-    await once(output, "close");
-  } catch (error) {
-    output.destroy();
-    throw error;
-  }
+  yield* tryCatch(
+    Stream.fromAsyncIterable(child.stdout, (cause) => new Rejected({ cause })).pipe(
+      Stream.runForEach((chunk) => Effect.gen(function* () {
+        const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+        rows += countNewlines(bytes);
+        if (!output.write(bytes)) yield* fromPromise(() => once(output, "drain"));
+        if (rows >= nextProgress) {
+          yield* Console.log(`[export] ${label}: ${rows.toLocaleString()} rows`);
+          while (rows >= nextProgress) nextProgress += PROGRESS_EVERY;
+        }
+      })),
+      Effect.andThen(Effect.sync(() => output.end())),
+      Effect.andThen(fromPromise(() => once(output, "close"))),
+    ),
+    (error) => Effect.sync(() => output.destroy()).pipe(Effect.andThen(Effect.fail(new Rejected({ cause: error })))),
+  );
 
-  const [exitCode, stderr] = await Promise.all([process.exited, stderrPromise]);
+  const exitCode = yield* fromPromise(() => child.exited);
+  const stderr = yield* Fiber.join(stderrFiber);
   if (exitCode !== 0) {
-    throw new Error(
+    return yield* migrationError(
       `Postgres export failed for ${label} with exit ${exitCode}: ${stderr.trim()}`,
     );
   }
-  if (stderr.trim()) console.error(stderr.trim());
-  console.log(`[export] ${label}: ${rows.toLocaleString()} rows complete`);
+  if (stderr.trim()) yield* Console.error(stderr.trim());
+  yield* Console.log(`[export] ${label}: ${rows.toLocaleString()} rows complete`);
   return rows;
-}
+});
 
-async function* readRows(path: string): AsyncGenerator<JsonRow> {
-  const lines = createInterface({
-    input: createReadStream(path),
-    crlfDelay: Infinity,
-  });
-  for await (const line of lines) {
-    if (line.length > 0) yield csvJsonLine(line);
-  }
-}
+/** The staged rows of a file, one JSON row per non-empty line, read when the stream runs. */
+const readRows = (path: string): Stream.Stream<JsonRow, Rejected> =>
+  Stream.suspend(() => Stream.fromAsyncIterable(
+    createInterface({
+      input: createReadStream(path),
+      crlfDelay: Infinity,
+    }),
+    (cause) => new Rejected({ cause }),
+  )).pipe(
+    Stream.filter((line) => line.length > 0),
+    Stream.mapEffect((line) => fromSync(() => csvJsonLine(line))),
+  );
 
-async function readAllRows(path: string): Promise<JsonRow[]> {
-  const rows: JsonRow[] = [];
-  for await (const row of readRows(path)) rows.push(row);
-  return rows;
-}
+const readAllRows = (path: string): Effect.Effect<JsonRow[], Rejected> => Stream.runCollect(readRows(path));
 
-function sqliteValue(spec: TableSpec, column: string, value: unknown): unknown {
+function sqliteValue(spec: TableSpec, column: string, value: unknown): SQLQueryBindings {
   if (value === null || value === undefined) return null;
   if (spec.jsonColumns.has(column)) return JSON.stringify(value);
-  return value;
+  // A staged row is parsed JSON: a scalar, or an object SQLite binds as it is.
+  if (typeof value === "string" || typeof value === "number" || typeof value === "bigint" || typeof value === "boolean") return value;
+  if (typeof value === "object") return value as SQLQueryBindings;
+  return String(value);
 }
 
 function upsertStatement(database: Database, table: TableName) {
@@ -414,16 +443,16 @@ function insertOrIgnoreStatement(database: Database, table: TableName) {
   `);
 }
 
-function bindRow(table: TableName, row: JsonRow): unknown[] {
+function bindRow(table: TableName, row: JsonRow): SQLQueryBindings[] {
   const spec = TABLES[table];
   return spec.columns.map((column) => sqliteValue(spec, column, row[column]));
 }
 
-function parentFirst(
+const parentFirst = (
   rows: JsonRow[],
   keyColumn: string,
   parentColumn: string,
-): JsonRow[] {
+): Effect.Effect<JsonRow[], MigrationError> => Effect.gen(function* () {
   const pending = new Map(
     rows.map((row) => [String(row[keyColumn]), row] as const),
   );
@@ -439,13 +468,13 @@ function parentFirst(
       }
     }
     if (moved === 0) {
-      throw new Error(
+      return yield* migrationError(
         `Parent cycle found through ${parentColumn}: ${[...pending.keys()].slice(0, 5).join(", ")}`,
       );
     }
   }
   return ordered;
-}
+});
 
 function existingIds(database: Database, table: string, keyColumn: string): Set<string> {
   const rows = database.query(`SELECT ${keyColumn} AS id FROM ${table}`).all() as Array<{
@@ -454,12 +483,12 @@ function existingIds(database: Database, table: string, keyColumn: string): Set<
   return new Set(rows.map((row) => String(row.id)));
 }
 
-function assertReferences(
+const assertReferences = (
   label: string,
   rows: JsonRow[],
   column: string,
   allowedIds: Set<string>,
-): void {
+): Effect.Effect<void, MigrationError> => Effect.gen(function* () {
   const missing = new Set<string>();
   for (const row of rows) {
     const value = row[column];
@@ -468,39 +497,41 @@ function assertReferences(
     }
   }
   if (missing.size > 0) {
-    throw new Error(
+    return yield* migrationError(
       `${label} has ${missing.size} references outside the migration scope in ${column}: ${[...missing].slice(0, 5).join(", ")}`,
     );
   }
-}
+});
 
-function migrateRows(
+const migrateRows = (
   database: Database,
   table: Exclude<TableName, "trace_events">,
   rows: JsonRow[],
-): number {
-  const statement = upsertStatement(database, table);
+) => Effect.gen(function* () {
+  const statement = yield* fromSync(() => upsertStatement(database, table));
+  // One SQLite transaction per batch, as before: each batch commits whole or not at all.
   const writeBatch = database.transaction((batch: JsonRow[]) => {
     for (const row of batch) statement.run(...bindRow(table, row));
   });
   let completed = 0;
   for (let offset = 0; offset < rows.length; offset += BATCH_SIZE) {
     const batch = rows.slice(offset, offset + BATCH_SIZE);
-    writeBatch(batch);
+    yield* fromSync(() => writeBatch(batch));
     completed += batch.length;
     if (completed % PROGRESS_EVERY === 0 || completed === rows.length) {
-      console.log(`[migrate] ${table}: ${completed.toLocaleString()} rows`);
+      yield* Console.log(`[migrate] ${table}: ${completed.toLocaleString()} rows`);
     }
   }
   return completed;
-}
+});
 
-async function migrateTraceEvents(
+const migrateTraceEvents = (
   database: Database,
   path: string,
-): Promise<{ rows: number; spots: JsonRow[] }> {
+) => Effect.gen(function* () {
   const table: TableName = "trace_events";
-  const statement = insertOrIgnoreStatement(database, table);
+  const statement = yield* fromSync(() => insertOrIgnoreStatement(database, table));
+  // One SQLite transaction per batch, as before: each batch commits whole or not at all.
   const writeBatch = database.transaction((batch: JsonRow[]) => {
     for (const row of batch) statement.run(...bindRow(table, row));
   });
@@ -509,25 +540,25 @@ async function migrateTraceEvents(
   let completed = 0;
   let nextProgress = PROGRESS_EVERY;
 
-  for await (const row of readRows(path)) {
+  yield* Stream.runForEach(readRows(path), (row) => Effect.gen(function* () {
     if (spots.length < 3) spots.push(row);
     batch.push(row);
-    if (batch.length < BATCH_SIZE) continue;
-    writeBatch(batch);
+    if (batch.length < BATCH_SIZE) return;
+    yield* fromSync(() => writeBatch(batch));
     completed += batch.length;
     batch.length = 0;
     if (completed >= nextProgress) {
-      console.log(`[migrate] trace_events: ${completed.toLocaleString()} rows`);
+      yield* Console.log(`[migrate] trace_events: ${completed.toLocaleString()} rows`);
       while (completed >= nextProgress) nextProgress += PROGRESS_EVERY;
     }
-  }
+  }));
   if (batch.length > 0) {
-    writeBatch(batch);
+    yield* fromSync(() => writeBatch(batch));
     completed += batch.length;
   }
-  console.log(`[migrate] trace_events: ${completed.toLocaleString()} rows complete`);
+  yield* Console.log(`[migrate] trace_events: ${completed.toLocaleString()} rows complete`);
   return { rows: completed, spots };
-}
+});
 
 function createRegistrationCompatibilityTable(database: Database): void {
   // The SQLite-first Agent Kernel replaced registrations with a local manifest.
@@ -639,35 +670,35 @@ function rowDiff(expected: JsonRow, actual: JsonRow): string[] {
   return differences;
 }
 
-function verifySpots(
+const verifySpots = (
   database: Database,
   table: TableName,
   spots: JsonRow[],
-): number {
+) => Effect.gen(function* () {
   const spec = TABLES[table];
-  const query = database.query(
+  const query = yield* fromSync(() => database.query(
     `SELECT ${spec.columns.join(", ")} FROM ${table} WHERE ${spec.primaryKey} = ?`,
-  );
+  ));
   let failures = 0;
   for (const expected of spots.slice(0, 3)) {
     const key = String(expected[spec.primaryKey]);
-    const raw = query.get(key) as JsonRow | null;
+    const raw = yield* fromSync(() => query.get(key) as JsonRow | null);
     if (!raw) {
-      console.error(`[spot] ${table} ${key}: missing in SQLite`);
+      yield* Console.error(`[spot] ${table} ${key}: missing in SQLite`);
       failures += 1;
       continue;
     }
-    const differences = rowDiff(expected, decodeSqliteRow(table, raw));
+    const differences = yield* fromSync(() => rowDiff(expected, decodeSqliteRow(table, raw)));
     if (differences.length === 0) {
-      console.log(`[spot] ${table} ${key}: OK`);
+      yield* Console.log(`[spot] ${table} ${key}: OK`);
     } else {
-      console.error(`[spot] ${table} ${key}: ${differences.length} field differences`);
-      for (const difference of differences) console.error(`  ${difference}`);
+      yield* Console.error(`[spot] ${table} ${key}: ${differences.length} field differences`);
+      for (const difference of differences) yield* Console.error(`  ${difference}`);
       failures += 1;
     }
   }
   return failures;
-}
+});
 
 function bridgeContainerShape(row: Awaited<ReturnType<typeof getContainer>>): JsonRow {
   if (!row) return {};
@@ -694,65 +725,59 @@ function bridgeContainerShape(row: Awaited<ReturnType<typeof getContainer>>): Js
   };
 }
 
-async function verifyBridgeRoundTrip(expected: JsonRow): Promise<void> {
-  const handle = await openMeleeKernelDatabase({
-    databasePath: SQLITE_PATH,
+const verifyBridgeRoundTrip = (settings: MigrationSettings, expected: JsonRow) => Effect.gen(function* () {
+  const handle = yield* fromPromise(() => openMeleeKernelDatabase({
+    databasePath: settings.sqlitePath,
     env: {},
-  });
-  try {
-    await ensureKernelObservabilitySchema(handle.db);
+  }));
+  yield* tryFinally(Effect.gen(function* () {
+    yield* fromPromise(() => ensureKernelObservabilitySchema(handle.db));
     const id = String(expected.id);
-    const row = await getContainer(handle.db, id);
-    if (!row) throw new Error(`Bridge could not read migrated container ${id}`);
+    const row = yield* fromPromise(() => getContainer(handle.db, id));
+    if (!row) return yield* migrationError(`Bridge could not read migrated container ${id}`);
     const differences = rowDiff(expected, bridgeContainerShape(row));
     if (differences.length > 0) {
-      throw new Error(
+      return yield* migrationError(
         `Bridge container ${id} differed after round-trip:\n${differences.join("\n")}`,
       );
     }
-    console.log(`[bridge] open and container round-trip ${id}: OK`);
-  } finally {
-    await handle.close();
-  }
-}
+    yield* Console.log(`[bridge] open and container round-trip ${id}: OK`);
+  }), fromPromise(() => handle.close()));
+});
 
-async function readSourceCounts(path: string): Promise<Record<TableName, number>> {
-  const rows = await readAllRows(path);
-  if (rows.length !== 1) {
-    throw new Error(`Expected one source count row, found ${rows.length}`);
+const readSourceCounts = (path: string) => Effect.gen(function* () {
+  const rows = yield* readAllRows(path);
+  const [counts] = rows;
+  if (rows.length !== 1 || counts === undefined) {
+    return yield* migrationError(`Expected one source count row, found ${rows.length}`);
   }
   return Object.fromEntries(
-    Object.keys(TABLES).map((table) => [table, Number(rows[0][table])]),
+    Object.keys(TABLES).map((table) => [table, Number(counts[table])]),
   ) as Record<TableName, number>;
-}
+});
 
-async function checkpointDatabase(): Promise<void> {
-  const database = new Database(SQLITE_PATH);
-  try {
-    database.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-  } finally {
-    database.close();
-  }
-}
+const checkpointDatabase = (settings: MigrationSettings) => Effect.gen(function* () {
+  const database = yield* fromSync(() => new Database(settings.sqlitePath));
+  yield* fromSync(() => database.exec("PRAGMA wal_checkpoint(TRUNCATE);")).pipe(
+    Effect.ensuring(Effect.sync(() => database.close())),
+  );
+});
 
-async function main(): Promise<void> {
+const main = Effect.gen(function* () {
+  const settings = yield* migrationSettings;
   if (process.argv.includes("--help")) {
-    printUsage();
+    yield* printUsage(settings);
     return;
   }
 
   const startedAt = performance.now();
-  await mkdir(STAGE_DIR, { recursive: true });
+  yield* fromPromise(() => mkdir(settings.stageDir, { recursive: true }));
 
-  const bridge = await openMeleeKernelDatabase({ databasePath: SQLITE_PATH, env: {} });
-  try {
-    await ensureKernelObservabilitySchema(bridge.db);
-  } finally {
-    await bridge.close();
-  }
-  console.log(`[bootstrap] bridge opened ${SQLITE_PATH}`);
-  if (SKIP_EXPORT) {
-    console.log(`[export] skipped; reading existing staged files from ${STAGE_DIR}`);
+  const bridge = yield* fromPromise(() => openMeleeKernelDatabase({ databasePath: settings.sqlitePath, env: {} }));
+  yield* tryFinally(fromPromise(() => ensureKernelObservabilitySchema(bridge.db)), fromPromise(() => bridge.close()));
+  yield* Console.log(`[bootstrap] bridge opened ${settings.sqlitePath}`);
+  if (settings.skipExport) {
+    yield* Console.log(`[export] skipped; reading existing staged files from ${settings.stageDir}`);
   }
 
   const exportOrder: TableName[] = [
@@ -765,20 +790,20 @@ async function main(): Promise<void> {
   ];
   const exportCounts = {} as Record<TableName, number>;
   let sourceCounts = {} as Record<TableName, number>;
-  if (!SKIP_EXPORT) {
+  if (!settings.skipExport) {
     for (const table of exportOrder) {
-      exportCounts[table] = await exportQuery(
+      exportCounts[table] = yield* exportQuery(
         table,
         EXPORT_QUERIES[table],
-        stagedRowsPath(table),
+        stagedRowsPath(settings, table),
       );
     }
-    const sourceCountsPath = resolve(STAGE_DIR, "source-counts.csv");
-    await exportQuery("source counts", SOURCE_COUNTS_QUERY, sourceCountsPath);
-    sourceCounts = await readSourceCounts(sourceCountsPath);
+    const sourceCountsPath = resolve(settings.stageDir, "source-counts.csv");
+    yield* exportQuery("source counts", SOURCE_COUNTS_QUERY, sourceCountsPath);
+    sourceCounts = yield* readSourceCounts(sourceCountsPath);
     for (const table of exportOrder) {
       if (exportCounts[table] !== sourceCounts[table]) {
-        throw new Error(
+        return yield* migrationError(
           `${table} changed during export: staged ${exportCounts[table]}, current Postgres ${sourceCounts[table]}`,
         );
       }
@@ -786,13 +811,13 @@ async function main(): Promise<void> {
   }
 
   const smallRows = {
-    prompt_revisions: await readAllRows(stagedRowsPath("prompt_revisions")),
-    containers: await readAllRows(stagedRowsPath("containers")),
-    pi_agent_sessions: await readAllRows(stagedRowsPath("pi_agent_sessions")),
-    agent_runs: await readAllRows(stagedRowsPath("agent_runs")),
-    kernel_registrations: await readAllRows(stagedRowsPath("kernel_registrations")),
+    prompt_revisions: yield* readAllRows(stagedRowsPath(settings, "prompt_revisions")),
+    containers: yield* readAllRows(stagedRowsPath(settings, "containers")),
+    pi_agent_sessions: yield* readAllRows(stagedRowsPath(settings, "pi_agent_sessions")),
+    agent_runs: yield* readAllRows(stagedRowsPath(settings, "agent_runs")),
+    kernel_registrations: yield* readAllRows(stagedRowsPath(settings, "kernel_registrations")),
   };
-  if (SKIP_EXPORT) {
+  if (settings.skipExport) {
     sourceCounts = { ...VERIFIED_SOURCE_COUNTS };
     for (const table of [
       "prompt_revisions",
@@ -802,118 +827,120 @@ async function main(): Promise<void> {
       "kernel_registrations",
     ] as const) {
       if (smallRows[table].length !== sourceCounts[table]) {
-        throw new Error(
+        return yield* migrationError(
           `${table} staged ${smallRows[table].length} rows, expected verified Postgres count ${sourceCounts[table]}`,
         );
       }
     }
   }
 
-  const database = new Database(SQLITE_PATH);
+  const database = yield* fromSync(() => new Database(settings.sqlitePath));
   let spotFailures = 0;
-  let sqliteCounts = {} as Record<TableName, number>;
+  const sqliteCounts = {} as Record<TableName, number>;
   let traceSpots: JsonRow[] = [];
-  try {
-    database.exec("PRAGMA journal_mode = WAL;");
-    database.exec("PRAGMA synchronous = NORMAL;");
-    database.exec("PRAGMA foreign_keys = ON;");
-    database.exec("PRAGMA busy_timeout = 30000;");
-    createRegistrationCompatibilityTable(database);
-    createVerificationScope(database);
+  yield* Effect.gen(function* () {
+    yield* fromSync(() => {
+      database.exec("PRAGMA journal_mode = WAL;");
+      database.exec("PRAGMA synchronous = NORMAL;");
+      database.exec("PRAGMA foreign_keys = ON;");
+      database.exec("PRAGMA busy_timeout = 30000;");
+      createRegistrationCompatibilityTable(database);
+      createVerificationScope(database);
+    });
 
     const sourceContainerIds = new Set(
       smallRows.containers.map((row) => String(row.id)),
     );
-    const allowedContainerIds = existingIds(database, "containers", "id");
+    const allowedContainerIds = yield* fromSync(() => existingIds(database, "containers", "id"));
     for (const id of sourceContainerIds) allowedContainerIds.add(id);
-    assertReferences(
+    yield* assertReferences(
       "containers",
       smallRows.containers,
       "parent_container_id",
       allowedContainerIds,
     );
-    assertReferences(
+    yield* assertReferences(
       "pi_agent_sessions",
       smallRows.pi_agent_sessions,
       "container_id",
       allowedContainerIds,
     );
 
-    const allowedSessionIds = existingIds(database, "pi_agent_sessions", "id");
+    const allowedSessionIds = yield* fromSync(() => existingIds(database, "pi_agent_sessions", "id"));
     for (const row of smallRows.pi_agent_sessions) allowedSessionIds.add(String(row.id));
-    assertReferences(
+    yield* assertReferences(
       "pi_agent_sessions",
       smallRows.pi_agent_sessions,
       "parent_session_id",
       allowedSessionIds,
     );
-    assertReferences(
+    yield* assertReferences(
       "agent_runs",
       smallRows.agent_runs,
       "pi_session_id",
       allowedSessionIds,
     );
-    assertReferences(
+    yield* assertReferences(
       "agent_runs",
       smallRows.agent_runs,
       "container_id",
       allowedContainerIds,
     );
 
-    const allowedRunIds = existingIds(database, "agent_runs", "id");
+    const allowedRunIds = yield* fromSync(() => existingIds(database, "agent_runs", "id"));
     for (const row of smallRows.agent_runs) allowedRunIds.add(String(row.id));
-    assertReferences(
+    yield* assertReferences(
       "agent_runs",
       smallRows.agent_runs,
       "parent_run_id",
       allowedRunIds,
     );
 
-    smallRows.containers = parentFirst(
+    smallRows.containers = yield* parentFirst(
       smallRows.containers,
       "id",
       "parent_container_id",
     );
-    smallRows.pi_agent_sessions = parentFirst(
+    smallRows.pi_agent_sessions = yield* parentFirst(
       smallRows.pi_agent_sessions,
       "id",
       "parent_session_id",
     );
-    smallRows.agent_runs = parentFirst(
+    smallRows.agent_runs = yield* parentFirst(
       smallRows.agent_runs,
       "id",
       "parent_run_id",
     );
 
-    migrateRows(database, "prompt_revisions", smallRows.prompt_revisions);
-    migrateRows(database, "containers", smallRows.containers);
-    migrateRows(database, "pi_agent_sessions", smallRows.pi_agent_sessions);
-    migrateRows(database, "agent_runs", smallRows.agent_runs);
-    migrateRows(database, "kernel_registrations", smallRows.kernel_registrations);
-    const traceResult = await migrateTraceEvents(
+    yield* migrateRows(database, "prompt_revisions", smallRows.prompt_revisions);
+    yield* migrateRows(database, "containers", smallRows.containers);
+    yield* migrateRows(database, "pi_agent_sessions", smallRows.pi_agent_sessions);
+    yield* migrateRows(database, "agent_runs", smallRows.agent_runs);
+    yield* migrateRows(database, "kernel_registrations", smallRows.kernel_registrations);
+    const traceResult = yield* migrateTraceEvents(
       database,
-      stagedRowsPath("trace_events"),
+      stagedRowsPath(settings, "trace_events"),
     );
     traceSpots = traceResult.spots;
     if (traceResult.rows !== sourceCounts.trace_events) {
-      throw new Error(
+      return yield* migrationError(
         `Parsed ${traceResult.rows} trace events, expected ${sourceCounts.trace_events}`,
       );
     }
 
     for (const table of exportOrder) {
       if (table !== "trace_events") {
-        addVerificationIds(database, table, smallRows[table]);
+        yield* fromSync(() => addVerificationIds(database, table, smallRows[table]));
       }
-      sqliteCounts[table] = scopedSqliteCount(database, table);
+      sqliteCounts[table] = yield* fromSync(() => scopedSqliteCount(database, table));
     }
 
-    console.log("\n[counts] Postgres scoped vs SQLite");
+    yield* Console.log("\n[counts] Postgres scoped vs SQLite");
     for (const table of exportOrder) {
       const source = sourceCounts[table];
       const destination = sqliteCounts[table];
       const status = source === destination ? "OK" : "MISMATCH";
-      console.log(
+      yield* Console.log(
         `[count] ${table}: postgres=${source.toLocaleString()} sqlite=${destination.toLocaleString()} ${status}`,
       );
       if (status !== "OK") spotFailures += 1;
@@ -927,43 +954,42 @@ async function main(): Promise<void> {
       kernel_registrations: smallRows.kernel_registrations,
       trace_events: traceSpots,
     };
-    console.log("\n[spots] field-by-field checks");
+    yield* Console.log("\n[spots] field-by-field checks");
     for (const table of exportOrder) {
-      spotFailures += verifySpots(database, table, spotRows[table]);
+      spotFailures += yield* verifySpots(database, table, spotRows[table]);
     }
 
-    const foreignKeyProblems = database.query("PRAGMA foreign_key_check").all();
+    const foreignKeyProblems = yield* fromSync(() => database.query("PRAGMA foreign_key_check").all());
     if (foreignKeyProblems.length > 0) {
-      console.error(`[verify] foreign_key_check: ${foreignKeyProblems.length} failures`);
-      console.error(JSON.stringify(foreignKeyProblems.slice(0, 10), null, 2));
+      yield* Console.error(`[verify] foreign_key_check: ${foreignKeyProblems.length} failures`);
+      yield* Console.error(JSON.stringify(foreignKeyProblems.slice(0, 10), null, 2));
       spotFailures += foreignKeyProblems.length;
     } else {
-      console.log("[verify] foreign_key_check: OK");
+      yield* Console.log("[verify] foreign_key_check: OK");
     }
-    database.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-  } finally {
-    database.close();
-  }
+    yield* fromSync(() => database.exec("PRAGMA wal_checkpoint(TRUNCATE);"));
+  }).pipe(Effect.ensuring(Effect.sync(() => database.close())));
 
-  if (smallRows.containers.length === 0) {
-    throw new Error(`No Postgres containers matched ${SESSION_SHORT_ID}`);
+  const firstContainer = smallRows.containers[0];
+  if (smallRows.containers.length === 0 || firstContainer === undefined) {
+    return yield* migrationError(`No Postgres containers matched ${SESSION_SHORT_ID}`);
   }
-  await verifyBridgeRoundTrip(smallRows.containers[0]);
-  await checkpointDatabase();
+  yield* verifyBridgeRoundTrip(settings, firstContainer);
+  yield* checkpointDatabase(settings);
 
-  const file = await stat(SQLITE_PATH);
+  const file = yield* fromPromise(() => stat(settings.sqlitePath));
   const elapsedSeconds = (performance.now() - startedAt) / 1_000;
-  console.log(`[result] runtime: ${elapsedSeconds.toFixed(1)} seconds`);
-  console.log(
+  yield* Console.log(`[result] runtime: ${elapsedSeconds.toFixed(1)} seconds`);
+  yield* Console.log(
     `[result] SQLite size: ${file.size.toLocaleString()} bytes (${(file.size / 1024 / 1024 / 1024).toFixed(3)} GiB)`,
   );
   if (spotFailures > 0) {
-    throw new Error(`Verification failed with ${spotFailures} count or row differences`);
+    return yield* migrationError(`Verification failed with ${spotFailures} count or row differences`);
   }
-  console.log("[result] migration and verification: OK");
-}
+  yield* Console.log("[result] migration and verification: OK");
+});
 
-main().catch((error) => {
+runPromise(main).catch((error: unknown) => {
   console.error(error instanceof Error ? error.stack : error);
   process.exitCode = 1;
 });

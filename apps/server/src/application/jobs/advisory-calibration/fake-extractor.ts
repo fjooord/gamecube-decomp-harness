@@ -6,6 +6,7 @@
 // copies evidence from the note's `validation` strings. Prose-only notes yield
 // no justification, which is the safe direction for a stand-in.
 import type { AdvisoryFindingRef, CheckpointKnowledge } from "@server/generated/baml_client/types";
+import { Schema } from "effect"
 
 const LEGACY_FIELDS = ["review_justification", "tactic_justification", "review_advisories"] as const;
 const LINE_SLACK = 3;
@@ -44,12 +45,13 @@ function evidenceOf(note: Record<string, unknown>): string[] {
     .map((value) => value.trim());
 }
 
-interface KeptEntry {
-  rule_id?: unknown;
-  file?: unknown;
-  line?: unknown;
-  justification?: unknown;
-}
+const KeptEntry = Schema.Struct({
+  rule_id: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  file: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  line: Schema.mutableKey(Schema.optionalKey(Schema.Unknown)),
+  justification: Schema.mutableKey(Schema.optionalKey(Schema.Unknown))
+})
+type KeptEntry = typeof KeptEntry.Type
 
 function matchesEntry(finding: AdvisoryFindingRef, entry: KeptEntry): boolean {
   if (entry.rule_id !== undefined && entry.rule_id !== finding.rule_id) return false;

@@ -36,14 +36,19 @@ export const tryCatch = <A, E, B, E2>(
 ): Effect.Effect<A | B, E2> => body.pipe(Effect.catchCause((cause) => handler(reason(cause))));
 
 /**
- * Read Config from the process environment as it is now. The default
- * ConfigProvider copies the environment once, at the first lookup of the
- * process, so a variable set later (config/local.env, a test) would never be
- * seen. Each facade run reads it fresh instead, as the code before the port did.
+ * Config backed by the process environment as it is at each lookup. A
+ * `fromEnv` provider copies the environment at its first lookup, so a variable
+ * set later (config/local.env, an env patch for a session or a knowledge root,
+ * a test) would not be seen by a later read in the same run. Each lookup here
+ * takes a new copy, as the `process.env` reads before the port did.
  * An empty value counts as set, as it did for process.env.
  */
+const liveEnv: ConfigProvider.ConfigProvider = ConfigProvider.make((path) =>
+  Effect.suspend(() => ConfigProvider.fromEnv({ preserveEmptyStrings: true }).load(path)),
+);
+
 const withLiveEnv = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-  Effect.provideService(effect, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ preserveEmptyStrings: true }));
+  Effect.provideService(effect, ConfigProvider.ConfigProvider, liveEnv);
 
 /**
  * Read Config from an explicit environment record (a caller's `env` argument),

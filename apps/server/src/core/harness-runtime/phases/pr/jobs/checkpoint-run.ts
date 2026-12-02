@@ -1,6 +1,8 @@
 import { createRunCheckpoint, shipsInPr } from "@server/core/harness-runtime/phases/pr/checkpoint";
 import { getLatestRun, getRun, openState } from "@server/core/harness-runtime/run-state";
 import { booleanArg, stringArg, type GlobalArgs } from "@server/core/game-registry/runtime-options.js";
+import { fromSync, runPromise } from "@server/core/shared/run";
+import { Console, Data, Effect } from "effect";
 
 function compactItem(item: {
   disposition: string;
@@ -28,30 +30,40 @@ function compactItem(item: {
   };
 }
 
+/** The checkpoint command found no run to checkpoint. */
+export class CheckpointRunError extends Data.TaggedError("CheckpointRunError")<{ readonly message: string }> {}
+
 export async function checkpointRun(globals: GlobalArgs, args: Map<string, string | true>): Promise<void> {
-  const store = openState(globals.stateDir);
-  try {
-    const runId = stringArg(args, "--run-id", getLatestRun(store)?.id ?? "");
-    if (!runId) throw new Error("No run found. Run init-run first.");
-    const run = getRun(store, runId);
-    if (!run) throw new Error(`Run not found: ${runId}`);
+  return runPromise(checkpointRunEffect(globals, args));
+}
+
+export const checkpointRunEffect = (globals: GlobalArgs, args: Map<string, string | true>) => Effect.acquireUseRelease(
+  fromSync(() => openState(globals.stateDir)),
+  (store) => Effect.gen(function* () {
+    const latest = yield* fromSync(() => getLatestRun(store));
+    const runId = stringArg(args, "--run-id", latest?.id ?? "");
+    if (!runId) return yield* new CheckpointRunError({ message: "No run found. Run init-run first." });
+    const run = yield* fromSync(() => getRun(store, runId));
+    if (!run) return yield* new CheckpointRunError({ message: `Run not found: ${runId}` });
     const artifactDir = stringArg(args, "--artifact-dir", "");
     const reworkSymbols = stringArg(args, "--rework-symbols", "")
       .split(",")
       .map((symbol) => symbol.trim())
       .filter(Boolean);
-    const result = createRunCheckpoint(store, runId, {
+    const minGainPoints = globals.game?.pr.improvementMinGainPoints;
+    const minMatchedBytes = globals.game?.pr.improvementMinMatchedBytes;
+    const result = yield* fromSync(() => createRunCheckpoint(store, runId, {
       allowActiveClaims: booleanArg(args, "--allow-active-claims"),
-      artifactDir: artifactDir || undefined,
+      ...(artifactDir ? { artifactDir } : {}),
       improvementPromotion: {
-        minGainPoints: globals.game?.pr.improvementMinGainPoints,
-        minMatchedBytes: globals.game?.pr.improvementMinMatchedBytes,
+        ...(minGainPoints !== undefined ? { minGainPoints } : {}),
+        ...(minMatchedBytes !== undefined ? { minMatchedBytes } : {}),
       },
       reworkSymbols,
       ...(globals.game ? { gameId: globals.game.gameId, steeringGate: globals.game.matching?.steeringGate ?? "off" } : {}),
       title: stringArg(args, "--title", "Run checkpoint"),
-    });
-    console.log(
+    }));
+    yield* Console.log(
       JSON.stringify(
         {
           checkpoint: result.checkpoint,
@@ -64,7 +76,6 @@ export async function checkpointRun(globals: GlobalArgs, args: Map<string, strin
         2,
       ),
     );
-  } finally {
-    store.db.close();
-  }
-}
+  }),
+  (store) => Effect.sync(() => store.db.close()),
+);

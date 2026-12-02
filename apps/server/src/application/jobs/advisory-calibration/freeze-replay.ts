@@ -16,11 +16,14 @@ import { join, resolve } from "node:path";
 import { isAdvisoryFinding } from "@server/core/validation/qa/advisory-fingerprint.js";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
-import { assertKnownFlags, integerFlag, numberFlag, requiredFlag, stringFlag, type CalibrationArgs } from "./args.js";
+import { fromSync, runPromise, runSync } from "@server/core/shared/run";
+import { Data, Effect } from "effect";
+import { assertKnownFlagsEffect, integerFlagEffect, numberFlagEffect, requiredFlagEffect, stringFlagEffect, type CalibrationArgs } from "./args.js";
 import { fakeExtractCheckpointKnowledge } from "./fake-extractor.js";
-import { assertNoShortSecrets, createSanitizer, sanitizeDeep, sanitizeNoteText, type Sanitize } from "./sanitize.js";
-import { assertOutputOutsideSource, openSourceRoot, type SourceRoot } from "./source-root.js";
+import { assertNoShortSecretsEffect, createSanitizer, sanitizeDeep, sanitizeNoteText, type Sanitize } from "./sanitize.js";
+import { assertOutputOutsideSourceEffect, openSourceRootEffect, type SourceRoot } from "./source-root.js";
 import { sha256Hex } from "./store.js";
+import { Schema } from "effect"
 
 export const REPLAY_FIXTURE_FILES = [
   "findings.json",
@@ -34,33 +37,35 @@ export const MAX_FIXTURE_FILE_BYTES = 64 * 1024;
 /** The probability `--engine replay` answers when `--probability` is not given. */
 export const DEFAULT_FIXTURE_PROBABILITY = 0.9;
 
-export interface ReplayFixtureManifest {
-  schema: "advisory_replay_fixture_v1";
-  source: { game: string; run_id: string; worker_state_id: string; attempt: number; checkpoint_id: string; target_key: string | null };
+export const ReplayFixtureManifest = Schema.Struct({
+  schema: Schema.mutableKey(Schema.Literal("advisory_replay_fixture_v1")),
+  source: Schema.mutableKey(Schema.Struct({ game: Schema.mutableKey(Schema.String), run_id: Schema.mutableKey(Schema.String), worker_state_id: Schema.mutableKey(Schema.String), attempt: Schema.mutableKey(Schema.Number), checkpoint_id: Schema.mutableKey(Schema.String), target_key: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
   /** sha256 of each fixture file as written. */
-  files: Record<string, string>;
+  files: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.String))),
   /** sha256 of each source as read, before sanitizing (paths sanitized). */
-  sources: Record<string, { path: string; sha256: string }>;
-  trimmed: string[];
-  command: string;
-  frozen_at: string;
-  notes: string[];
-}
+  sources: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Struct({ path: Schema.mutableKey(Schema.String), sha256: Schema.mutableKey(Schema.String) })))),
+  trimmed: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  command: Schema.mutableKey(Schema.String),
+  frozen_at: Schema.mutableKey(Schema.String),
+  notes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type ReplayFixtureManifest = typeof ReplayFixtureManifest.Type
 
 /** Advisory ids as adjudicateAdvisories assigns them: A1, A2, … in finding order. */
 export function fixtureAdvisoryId(index: number): string {
   return `A${index + 1}`;
 }
 
-export interface FixtureProbabilityRow {
-  id: string;
-  rule_id: string;
-  file: string;
-  line: number;
-  probability: number;
-  served_model: null;
-  source: "fixture";
-}
+export const FixtureProbabilityRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  rule_id: Schema.mutableKey(Schema.String),
+  file: Schema.mutableKey(Schema.String),
+  line: Schema.mutableKey(Schema.Number),
+  probability: Schema.mutableKey(Schema.Number),
+  served_model: Schema.mutableKey(Schema.Null),
+  source: Schema.mutableKey(Schema.Literal("fixture"))
+})
+export type FixtureProbabilityRow = typeof FixtureProbabilityRow.Type
 
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
@@ -138,21 +143,23 @@ function normalizeRawPatchPaths(patch: string): string {
   return patch.replace(/^(---|\+\+\+) ([ab])\/.*?\/(?:pre_worker_source|attempt-\d+\.qa_current)\/(.*?)\t?$/gm, "$1 $2/$3");
 }
 
-interface CheckpointRow {
-  id: string;
-  run_id: string;
-  worker_state_id: string;
-  attempt_index: number;
-  old_score: number | null;
-  new_score: number | null;
-  delta: number | null;
-  exact_match: number;
-  qa_status: string | null;
-  validation_status: string;
-  artifact_path: string | null;
-  metadata_json: string;
-}
+const CheckpointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  attempt_index: Schema.mutableKey(Schema.Number),
+  old_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  new_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  delta: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exact_match: Schema.mutableKey(Schema.Number),
+  qa_status: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  validation_status: Schema.mutableKey(Schema.String),
+  artifact_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata_json: Schema.mutableKey(Schema.String)
+})
+type CheckpointRow = typeof CheckpointRow.Type
 
+// FreezeReplayOptions stays a TypeScript type: it uses the imported type SourceRoot.
 export interface FreezeReplayOptions {
   source: SourceRoot;
   runId: string;
@@ -165,41 +172,49 @@ export interface FreezeReplayOptions {
   command?: string;
 }
 
+/** The replay fixture cannot be frozen: history is missing a piece, or an argument is invalid. */
+export class FreezeReplayError extends Data.TaggedError("FreezeReplayError")<{ readonly message: string }> {}
+
+const freezeError = (message: string) => new FreezeReplayError({ message });
+
 export function freezeReplay(opts: FreezeReplayOptions): ReplayFixtureManifest {
+  return runSync(freezeReplayEffect(opts));
+}
+
+export const freezeReplayEffect = (opts: FreezeReplayOptions) => Effect.gen(function* () {
   const { source, runId, workerStateId, attempt } = opts;
-  assertOutputOutsideSource(
+  yield* assertOutputOutsideSourceEffect(
     [opts.outDir, ...REPLAY_FIXTURE_FILES.map((name) => join(opts.outDir, name)), join(opts.outDir, "manifest.json")],
     source,
     "freeze-replay",
   );
-  const sanitize = opts.sanitize ?? createSanitizer({ sourceRoot: source.root });
+  const sanitize = opts.sanitize ?? (yield* fromSync(() => createSanitizer({ sourceRoot: source.root })));
   const runDir = join(source.runsDir, runId);
   const workerDir = join(runDir, "worker_state", workerStateId);
-  if (!existsSync(runDir)) throw new Error(`freeze-replay: run ${runId} not found under ${source.runsDir}`);
-  if (!existsSync(workerDir)) throw new Error(`freeze-replay: worker state ${workerStateId} not found in run ${runId}`);
+  if (!existsSync(runDir)) return yield* freezeError(`freeze-replay: run ${runId} not found under ${source.runsDir}`);
+  if (!existsSync(workerDir)) return yield* freezeError(`freeze-replay: worker state ${workerStateId} not found in run ${runId}`);
   const validationDir = join(workerDir, "runner_validation");
   const summaryPath = join(validationDir, `attempt-${attempt}.runner_validation.summary.json`);
-  const summaryText = source.readText(summaryPath);
-  if (summaryText === null) throw new Error(`freeze-replay: no runner validation summary for attempt ${attempt}`);
-  const summary = JSON.parse(summaryText) as { qaLint?: { findings?: QaScanFinding[] } };
+  const summaryText = yield* fromSync(() => source.readText(summaryPath));
+  if (summaryText === null) return yield* freezeError(`freeze-replay: no runner validation summary for attempt ${attempt}`);
+  const summary = yield* fromSync(() => JSON.parse(summaryText) as { qaLint?: { findings?: QaScanFinding[] } });
   const findings = (summary.qaLint?.findings ?? []).filter(isAdvisoryFinding);
-  if (findings.length === 0) throw new Error(`freeze-replay: attempt ${attempt} has no llm_review findings`);
+  if (findings.length === 0) return yield* freezeError(`freeze-replay: attempt ${attempt} has no llm_review findings`);
 
   let patchPath = join(validationDir, `attempt-${attempt}.qa_diff.patch`);
-  let patchText = source.readText(patchPath);
+  let patchText = yield* fromSync(() => source.readText(patchPath));
   let rawPatch = false;
   if (patchText === null) {
     patchPath = join(validationDir, `attempt-${attempt}.qa_diff.raw.patch`);
-    patchText = source.readText(patchPath);
+    patchText = yield* fromSync(() => source.readText(patchPath));
     rawPatch = true;
   }
-  if (patchText === null) throw new Error(`freeze-replay: attempt ${attempt} has no qa_diff patch`);
+  if (patchText === null) return yield* freezeError(`freeze-replay: attempt ${attempt} has no qa_diff patch`);
+  const patch = patchText;
 
-  const store = source.openOrchestratorDb();
-  let row: CheckpointRow | null;
-  let targetKey: string | null;
-  try {
-    row = store.db
+  const store = yield* fromSync(() => source.openOrchestratorDb());
+  const { row, targetKey } = yield* fromSync(() => {
+    const found = store.db
       .query(
         `SELECT id, run_id, worker_state_id, attempt_index, old_score, new_score, delta, exact_match, qa_status,
                 validation_status, artifact_path, metadata_json
@@ -207,137 +222,148 @@ export function freezeReplay(opts: FreezeReplayOptions): ReplayFixtureManifest {
       )
       .get(workerStateId, attempt) as CheckpointRow | null;
     const state = store.db.query("SELECT target_key FROM worker_state WHERE id = ?").get(workerStateId) as { target_key: string } | null;
-    targetKey = state?.target_key ?? null;
-  } finally {
-    store.close();
-  }
-  if (!row) throw new Error(`freeze-replay: no checkpoint row for worker state ${workerStateId} attempt ${attempt}`);
-  if (row.run_id !== runId) throw new Error(`freeze-replay: checkpoint ${row.id} belongs to run ${row.run_id}, not ${runId}`);
-  const metadata = JSON.parse(row.metadata_json) as Record<string, unknown>;
+    return { row: found, targetKey: state?.target_key ?? null };
+  }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
+  if (!row) return yield* freezeError(`freeze-replay: no checkpoint row for worker state ${workerStateId} attempt ${attempt}`);
+  if (row.run_id !== runId) return yield* freezeError(`freeze-replay: checkpoint ${row.id} belongs to run ${row.run_id}, not ${runId}`);
+  const metadata = yield* fromSync(() => JSON.parse(row.metadata_json) as Record<string, unknown>);
 
   const outputPath = typeof metadata.agent_output_path === "string" ? source.rebase(metadata.agent_output_path) : null;
-  const outputText = outputPath ? source.readText(outputPath) : null;
+  const outputText = outputPath ? yield* fromSync(() => source.readText(outputPath)) : null;
   const noteSource = outputText !== null ? "agent_output" : "agent_note";
   const noteRaw = outputText ?? (metadata.agent_note !== undefined && metadata.agent_note !== null ? JSON.stringify(metadata.agent_note, null, 2) : null);
-  if (noteRaw === null) throw new Error(`freeze-replay: checkpoint ${row.id} has neither an agent output file nor an agent note`);
+  if (noteRaw === null) return yield* freezeError(`freeze-replay: checkpoint ${row.id} has neither an agent output file nor an agent note`);
 
-  const trimmed: string[] = [];
-  let patchOut = sanitize(rawPatch ? normalizeRawPatchPaths(patchText) : patchText);
-  if (Buffer.byteLength(patchOut) > MAX_FIXTURE_FILE_BYTES) {
-    patchOut = cap(trimPatchToFindings(patchOut, findings));
-    trimmed.push("qa_diff.patch");
-  }
-  let noteOut = sanitizeNoteText(noteRaw, sanitize);
-  if (Buffer.byteLength(noteOut) > MAX_FIXTURE_FILE_BYTES) {
-    noteOut = cap(noteOut);
-    trimmed.push("note.txt");
-  }
-  // Values are scrubbed before serialization, so a token pattern never eats JSON punctuation.
-  const findingsOut = sanitizeDeep(findings, sanitize);
-  const checkpointOut = sanitizeDeep(
-    {
-      id: row.id,
-      run_id: row.run_id,
-      worker_state_id: row.worker_state_id,
-      attempt_index: row.attempt_index,
-      target_key: targetKey,
-      old_score: row.old_score,
-      new_score: row.new_score,
-      delta: row.delta,
-      exact_match: row.exact_match === 1,
-      qa_status: row.qa_status,
-      validation_status: row.validation_status,
-      agent_note: metadata.agent_note ?? null,
-      metadata_keys: Object.keys(metadata).sort(),
-    },
-    sanitize,
-  );
-  const refs = findingsOut.map((f, index) => ({
-    id: fixtureAdvisoryId(index),
-    rule_id: f.rule_id,
-    severity: f.severity as "warning" | "info",
-    file: f.file,
-    line: f.line,
-    excerpt: f.excerpt,
-    message: f.message,
-  }));
-  const extraction = { source: "fixture", ...fakeExtractCheckpointKnowledge(noteOut, refs) };
-  const probability = opts.probability ?? DEFAULT_FIXTURE_PROBABILITY;
-  const probabilities: FixtureProbabilityRow[] = refs
-    .filter((ref) => ref.severity === "warning")
-    .map((ref) => ({ id: ref.id, rule_id: ref.rule_id, file: ref.file, line: ref.line, probability, served_model: null, source: "fixture" }));
+  // Every scrub runs before the refusal check, and every write after it, in their order.
+  const prepared = yield* fromSync(() => {
+    const trimmed: string[] = [];
+    let patchOut = sanitize(rawPatch ? normalizeRawPatchPaths(patch) : patch);
+    if (Buffer.byteLength(patchOut) > MAX_FIXTURE_FILE_BYTES) {
+      patchOut = cap(trimPatchToFindings(patchOut, findings));
+      trimmed.push("qa_diff.patch");
+    }
+    let noteOut = sanitizeNoteText(noteRaw, sanitize);
+    if (Buffer.byteLength(noteOut) > MAX_FIXTURE_FILE_BYTES) {
+      noteOut = cap(noteOut);
+      trimmed.push("note.txt");
+    }
+    // Values are scrubbed before serialization, so a token pattern never eats JSON punctuation.
+    const findingsOut = sanitizeDeep(findings, sanitize);
+    const checkpointOut = sanitizeDeep(
+      {
+        id: row.id,
+        run_id: row.run_id,
+        worker_state_id: row.worker_state_id,
+        attempt_index: row.attempt_index,
+        target_key: targetKey,
+        old_score: row.old_score,
+        new_score: row.new_score,
+        delta: row.delta,
+        exact_match: row.exact_match === 1,
+        qa_status: row.qa_status,
+        validation_status: row.validation_status,
+        agent_note: metadata.agent_note ?? null,
+        metadata_keys: Object.keys(metadata).sort(),
+      },
+      sanitize,
+    );
+    const refs = findingsOut.map((f, index) => ({
+      id: fixtureAdvisoryId(index),
+      rule_id: f.rule_id,
+      severity: f.severity as "warning" | "info",
+      file: f.file,
+      line: f.line,
+      excerpt: f.excerpt,
+      message: f.message,
+    }));
+    const extraction = { source: "fixture", ...fakeExtractCheckpointKnowledge(noteOut, refs) };
+    const probability = opts.probability ?? DEFAULT_FIXTURE_PROBABILITY;
+    const probabilities: FixtureProbabilityRow[] = refs
+      .filter((ref) => ref.severity === "warning")
+      .map((ref) => ({ id: ref.id, rule_id: ref.rule_id, file: ref.file, line: ref.line, probability, served_model: null, source: "fixture" }));
 
-  const contents: Record<(typeof REPLAY_FIXTURE_FILES)[number], string> = {
-    "findings.json": `${JSON.stringify(findingsOut, null, 2)}\n`,
-    "qa_diff.patch": patchOut,
-    "note.txt": noteOut.endsWith("\n") ? noteOut : `${noteOut}\n`,
-    "checkpoint.json": `${JSON.stringify(checkpointOut, null, 2)}\n`,
-    "fixture-extraction.json": `${JSON.stringify(extraction, null, 2)}\n`,
-    "fixture-probabilities.jsonl": probabilities.map((r) => `${JSON.stringify(r)}\n`).join(""),
-  };
-  const shown = (path: string) => sanitize(path);
-  const command = sanitize(
-    opts.command ??
-      `advisory-calibration freeze-replay --source-root ${source.root} --game ${source.game} --run ${runId} --worker-state ${workerStateId} --attempt ${attempt} --out ${opts.outDir}`,
-  );
-  // Every manifest field from history is scrubbed here, before the refusal check below.
-  const sourcePaths = {
-    summary: shown(summaryPath),
-    patch: shown(patchPath),
-    note: shown(outputPath ?? `${row.id}:metadata.agent_note`),
-    checkpoint: shown(`${source.orchestratorDbPath}#worker_checkpoints/${row.id}`),
-  };
-  const manifestSource = sanitizeDeep(
-    { game: source.game, run_id: runId, worker_state_id: workerStateId, attempt, checkpoint_id: row.id, target_key: targetKey },
-    sanitize,
-  );
+    const contents: Record<(typeof REPLAY_FIXTURE_FILES)[number], string> = {
+      "findings.json": `${JSON.stringify(findingsOut, null, 2)}\n`,
+      "qa_diff.patch": patchOut,
+      "note.txt": noteOut.endsWith("\n") ? noteOut : `${noteOut}\n`,
+      "checkpoint.json": `${JSON.stringify(checkpointOut, null, 2)}\n`,
+      "fixture-extraction.json": `${JSON.stringify(extraction, null, 2)}\n`,
+      "fixture-probabilities.jsonl": probabilities.map((r) => `${JSON.stringify(r)}\n`).join(""),
+    };
+    const shown = (path: string) => sanitize(path);
+    const command = sanitize(
+      opts.command ??
+        `advisory-calibration freeze-replay --source-root ${source.root} --game ${source.game} --run ${runId} --worker-state ${workerStateId} --attempt ${attempt} --out ${opts.outDir}`,
+    );
+    // Every manifest field from history is scrubbed here, before the refusal check below.
+    const sourcePaths = {
+      summary: shown(summaryPath),
+      patch: shown(patchPath),
+      note: shown(outputPath ?? `${row.id}:metadata.agent_note`),
+      checkpoint: shown(`${source.orchestratorDbPath}#worker_checkpoints/${row.id}`),
+    };
+    const manifestSource = sanitizeDeep(
+      { game: source.game, run_id: runId, worker_state_id: workerStateId, attempt, checkpoint_id: row.id, target_key: targetKey },
+      sanitize,
+    );
+    return { trimmed, contents, command, sourcePaths, manifestSource };
+  });
+  const { trimmed, contents, command, sourcePaths, manifestSource } = prepared;
   // Nothing is written when a short secret-looking value occurred anywhere above.
-  assertNoShortSecrets(sanitize, "freeze-replay");
-  mkdirSync(opts.outDir, { recursive: true });
-  const files: Record<string, string> = {};
-  for (const name of REPLAY_FIXTURE_FILES) {
-    writeFileSync(join(opts.outDir, name), contents[name]);
-    files[name] = sha256Hex(contents[name]);
-  }
-  const manifest: ReplayFixtureManifest = {
-    schema: "advisory_replay_fixture_v1",
-    source: manifestSource,
-    files,
-    sources: {
-      summary: { path: sourcePaths.summary, sha256: sha256Hex(summaryText) },
-      patch: { path: sourcePaths.patch, sha256: sha256Hex(patchText) },
-      note: { path: sourcePaths.note, sha256: sha256Hex(noteRaw) },
-      checkpoint: { path: sourcePaths.checkpoint, sha256: sha256Hex(row.metadata_json) },
-    },
-    trimmed,
-    command,
-    frozen_at: new Date().toISOString(),
-    notes: [
-      `note.txt is the worker's final message (${noteSource === "agent_output" ? "agent_output_path" : "metadata.agent_note"}).`,
-      "fixture-extraction.json and fixture-probabilities.jsonl are deterministic fixture values for --engine replay, not model output.",
-    ],
-  };
-  writeFileSync(join(opts.outDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  return manifest;
+  yield* assertNoShortSecretsEffect(sanitize, "freeze-replay");
+  return yield* fromSync((): ReplayFixtureManifest => {
+    mkdirSync(opts.outDir, { recursive: true });
+    const files: Record<string, string> = {};
+    for (const name of REPLAY_FIXTURE_FILES) {
+      writeFileSync(join(opts.outDir, name), contents[name]);
+      files[name] = sha256Hex(contents[name]);
+    }
+    const manifest: ReplayFixtureManifest = {
+      schema: "advisory_replay_fixture_v1",
+      source: manifestSource,
+      files,
+      sources: {
+        summary: { path: sourcePaths.summary, sha256: sha256Hex(summaryText) },
+        patch: { path: sourcePaths.patch, sha256: sha256Hex(patch) },
+        note: { path: sourcePaths.note, sha256: sha256Hex(noteRaw) },
+        checkpoint: { path: sourcePaths.checkpoint, sha256: sha256Hex(row.metadata_json) },
+      },
+      trimmed,
+      command,
+      frozen_at: new Date().toISOString(),
+      notes: [
+        `note.txt is the worker's final message (${noteSource === "agent_output" ? "agent_output_path" : "metadata.agent_note"}).`,
+        "fixture-extraction.json and fixture-probabilities.jsonl are deterministic fixture values for --engine replay, not model output.",
+      ],
+    };
+    writeFileSync(join(opts.outDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+    return manifest;
+  });
+});
+
+export function freezeReplayCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ReplayFixtureManifest> {
+  return runPromise(freezeReplayCommandEffect(args, print));
 }
 
-export async function freezeReplayCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ReplayFixtureManifest> {
-  assertKnownFlags(args, ["--source-root", "--game", "--run", "--worker-state", "--attempt", "--out", "--probability"]);
-  const attempt = integerFlag(args, "--attempt");
-  if (attempt === undefined) throw new Error("advisory-calibration freeze-replay: --attempt is required");
-  const probability = numberFlag(args, "--probability");
-  if (probability !== undefined && (probability < 0 || probability > 1)) throw new Error("advisory-calibration freeze-replay: --probability must be in [0, 1]");
-  const source = openSourceRoot(requiredFlag(args, "--source-root"), stringFlag(args, "--game") ?? "melee");
-  const outDir = resolve(requiredFlag(args, "--out"));
-  const manifest = freezeReplay({
+export const freezeReplayCommandEffect = (args: CalibrationArgs, print: (line: string) => void = console.log) => Effect.gen(function* () {
+  yield* assertKnownFlagsEffect(args, ["--source-root", "--game", "--run", "--worker-state", "--attempt", "--out", "--probability"]);
+  const attempt = yield* integerFlagEffect(args, "--attempt");
+  if (attempt === undefined) return yield* freezeError("advisory-calibration freeze-replay: --attempt is required");
+  const probability = yield* numberFlagEffect(args, "--probability");
+  if (probability !== undefined && (probability < 0 || probability > 1)) return yield* freezeError("advisory-calibration freeze-replay: --probability must be in [0, 1]");
+  const source = yield* openSourceRootEffect(yield* requiredFlagEffect(args, "--source-root"), (yield* stringFlagEffect(args, "--game")) ?? "melee");
+  const outDir = resolve(yield* requiredFlagEffect(args, "--out"));
+  const runId = yield* requiredFlagEffect(args, "--run");
+  const workerStateId = yield* requiredFlagEffect(args, "--worker-state");
+  const manifest = yield* freezeReplayEffect({
     source,
-    runId: requiredFlag(args, "--run"),
-    workerStateId: requiredFlag(args, "--worker-state"),
+    runId,
+    workerStateId,
     attempt,
     outDir,
     ...(probability !== undefined && { probability }),
-    command: `advisory-calibration freeze-replay --source-root ${source.root} --game ${source.game} --run ${requiredFlag(args, "--run")} --worker-state ${requiredFlag(args, "--worker-state")} --attempt ${attempt} --out ${requiredFlag(args, "--out")}`,
+    command: `advisory-calibration freeze-replay --source-root ${source.root} --game ${source.game} --run ${runId} --worker-state ${workerStateId} --attempt ${attempt} --out ${yield* requiredFlagEffect(args, "--out")}`,
   });
-  print(`freeze-replay: ${Object.keys(manifest.files).length} files → ${outDir}${manifest.trimmed.length ? ` (trimmed: ${manifest.trimmed.join(", ")})` : ""}`);
+  yield* fromSync(() => print(`freeze-replay: ${Object.keys(manifest.files).length} files → ${outDir}${manifest.trimmed.length ? ` (trimmed: ${manifest.trimmed.join(", ")})` : ""}`));
   return manifest;
-}
+});

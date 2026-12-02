@@ -14,9 +14,11 @@ import { NODE_CALL_MANIFESTS, NODE_CALL_MODEL, type NodeFunctionName } from "@se
 
 import { canonicalJson, sha256Hex } from "./store.js";
 import type { CalibrationEngine } from "./types.js";
+import { Schema } from "effect"
 
 /** Reasoning passed explicitly on calibration calls, so the digest names what the kernel receives. */
-export type CallReasoning = "low" | "medium" | "high";
+export const CallReasoning = Schema.Literals(["low", "medium", "high"])
+export type CallReasoning = typeof CallReasoning.Type
 
 /** Sources that configure clients and code generation, not prompts (as the kernel's bamlPromptHash). */
 const NON_PROMPT_SOURCES: ReadonlySet<string> = new Set(["clients.baml", "generators.baml"]);
@@ -41,6 +43,7 @@ function digest(parts: unknown): string {
   return sha256Hex(canonicalJson(parts)).slice(0, 24);
 }
 
+// CallRequestParts stays a TypeScript type: it uses the imported type CalibrationEngine.
 export interface CallRequestParts {
   engine: CalibrationEngine;
   /** The fixed parent run the call nests under (the dataset's namespace). */

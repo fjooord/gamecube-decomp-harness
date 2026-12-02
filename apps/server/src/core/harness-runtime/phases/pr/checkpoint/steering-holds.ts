@@ -17,6 +17,8 @@ import { landedContentProofBound } from "@server/core/harness-runtime/run-state/
 import { sqlPlaceholders, targetKey, targetKeyVariants, type UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
 import type { WorkerSteeringResult } from "@server/core/validation/steering/steering-check.js";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 /**
  * Why a function's 100% may not ship in a PR on a steering-gated game,
@@ -49,24 +51,27 @@ import type { WorkerSteeringResult } from "@server/core/validation/steering/stee
  * (the run-state readers, `targetKeyVariants`, game-aware gate rows) and
  * every key is canonical (`targetKey`), so neither spelling misses a hold.
  */
-export type SteeringPrHoldReason = "unverified_match" | "steering_rollback";
+export const SteeringPrHoldReason = Schema.Literals(["unverified_match", "steering_rollback"])
+export type SteeringPrHoldReason = typeof SteeringPrHoldReason.Type
 
-export interface SteeringPrHold {
-  reason: SteeringPrHoldReason;
-  unit: string;
-  symbol: string;
-  detail: string;
+export const SteeringPrHold = Schema.Struct({
+  reason: Schema.mutableKey(SteeringPrHoldReason),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  detail: Schema.mutableKey(Schema.String),
   /** `steering_rollbacks.id` for a rollback hold. */
-  rollbackId?: number;
-  rollbackStatus?: string;
-}
+  rollbackId: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  rollbackStatus: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type SteeringPrHold = typeof SteeringPrHold.Type
 
 /** The checkpoint evidence a rollback hold is judged against. */
-export interface SteeringHoldCheckpoint {
-  validationTime: string;
+export const SteeringHoldCheckpoint = Schema.Struct({
+  validationTime: Schema.mutableKey(Schema.String),
   /** The checkpoint's runner validation (artifact or metadata copy): `steering` and `unverifiedTarget` are re-derived, never trusted as flags. */
-  runnerValidation: Record<string, unknown>;
-}
+  runnerValidation: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)))
+})
+export type SteeringHoldCheckpoint = typeof SteeringHoldCheckpoint.Type
 
 export interface SteeringPrHolds {
   active: boolean;
@@ -100,6 +105,10 @@ export function checkpointOwnRunnerValidation(artifactPath: string | null | unde
   }
   return asObject(metadata.runner_validation);
 }
+
+/** `checkpointOwnRunnerValidation` as an Effect: a read error of the artifact fails with Rejected. */
+export const checkpointOwnRunnerValidationEffect = (artifactPath: string | null | undefined, metadata: Record<string, unknown>) =>
+  fromSync(() => checkpointOwnRunnerValidation(artifactPath, metadata));
 
 function timeMs(value: string | null | undefined): number {
   const parsed = Date.parse(value ?? "");
@@ -163,6 +172,10 @@ export function steeringPrHolds(store: StateStore, game: { gameId?: string | nul
     },
   };
 }
+
+/** `steeringPrHolds` as an Effect. */
+export const steeringPrHoldsEffect = (store: StateStore, game: { gameId?: string | null; steeringGate?: string | null }) =>
+  fromSync(() => steeringPrHolds(store, game));
 
 /**
  * The backfill rev that certifies a rolled-back function for a branch, or
@@ -231,6 +244,7 @@ function rollbackIntegrationRevs(store: StateStore, gameId: string, rollback: St
   return revs;
 }
 
+// SteeringRollbackCertification stays a TypeScript type: it uses the imported type SteeringRollbackRecord.
 /** A function's latest rollback with every rev that would certify it (empty: none recorded). */
 export interface SteeringRollbackCertification {
   key: string;
@@ -265,6 +279,10 @@ export function steeringHoldLedger(
   return { unverified, rollbacks };
 }
 
+/** `steeringHoldLedger` as an Effect: a store read error fails with Rejected. */
+export const steeringHoldLedgerEffect = (store: StateStore, game: { gameId?: string | null; steeringGate?: string | null }) =>
+  fromSync(() => steeringHoldLedger(store, game));
+
 /**
  * The functions a branch publication may not present as matches: every
  * active `unverified_match`; every cleared one whose certifying revision
@@ -281,14 +299,26 @@ export async function branchSteeringHolds(
   game: { gameId?: string | null; steeringGate?: string | null },
   isAncestor?: (rev: string) => Promise<boolean>,
 ): Promise<SteeringPrHold[]> {
-  const ledger = steeringHoldLedger(store, game);
+  return runPromise(branchSteeringHoldsEffect(store, game, isAncestor));
+}
+
+export const branchSteeringHoldsEffect = (
+  store: StateStore,
+  game: { gameId?: string | null; steeringGate?: string | null },
+  isAncestor?: (rev: string) => Promise<boolean>,
+) => Effect.gen(function* () {
+  const ledger = yield* steeringHoldLedgerEffect(store, game);
   if (!ledger) return [];
+  // A rejected ancestry check counts as "not an ancestor", as `.catch(() => false)` did.
+  const ancestorOf = (rev: string) =>
+    isAncestor ? fromPromise(() => isAncestor(rev)).pipe(Effect.orElseSucceed(() => false)) : Effect.succeed(false);
   const holds = new Map<string, SteeringPrHold>();
   const key = (hold: SteeringPrHold) => targetKey(game.gameId, hold.unit, hold.symbol);
   for (const hold of ledger.unverified) holds.set(key(hold), hold);
-  for (const row of listUnverifiedMatches(store, game.gameId ?? "", { includeCleared: true })) {
+  const rows = yield* fromSync(() => listUnverifiedMatches(store, game.gameId ?? "", { includeCleared: true }));
+  for (const row of rows) {
     if (row.clearedAt === null || holds.has(targetKey(game.gameId, row.unit, row.symbol))) continue;
-    const certified = Boolean(row.clearedRev && isAncestor && await isAncestor(row.clearedRev).catch(() => false));
+    const certified = Boolean(row.clearedRev && isAncestor && (yield* ancestorOf(row.clearedRev)));
     if (certified) continue;
     holds.set(targetKey(game.gameId, row.unit, row.symbol), {
       reason: "unverified_match",
@@ -304,7 +334,7 @@ export async function branchSteeringHolds(
     if (holds.has(key)) continue;
     let cleared = false;
     for (const rev of revs) {
-      if (isAncestor && await isAncestor(rev).catch(() => false)) {
+      if (isAncestor && (yield* ancestorOf(rev))) {
         cleared = true;
         break;
       }
@@ -315,4 +345,4 @@ export async function branchSteeringHolds(
       : "no certified backfill pass or certified worker integration was recorded after it"));
   }
   return [...holds.values()].sort((left, right) => key(left).localeCompare(key(right)));
-}
+});

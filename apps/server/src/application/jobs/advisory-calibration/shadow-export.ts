@@ -14,9 +14,11 @@ import type {
 import { fullFlaggedLineFromPatch, normalizeAdvisoryPath } from "@server/core/validation/qa/advisory-fingerprint.js";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
-import { assertKnownFlags, requiredFlag, stringFlag, type CalibrationArgs } from "./args.js";
+import { fromSync, runPromise } from "@server/core/shared/run";
+import { Effect } from "effect";
+import { assertKnownFlagsEffect, requiredFlagEffect, stringFlagEffect, type CalibrationArgs } from "./args.js";
 import {
-  assertOutsideSourceRoot,
+  assertOutsideSourceRootEffect,
   byId,
   calibrationFinding,
   calibrationItemId,
@@ -33,16 +35,18 @@ import {
   type CheckpointRow,
 } from "./build-dataset.js";
 import { baseGroupKey } from "./groups.js";
-import { assertNoShortSecrets, createSanitizer, sanitizeDeep, type Sanitize } from "./sanitize.js";
-import { openSourceRoot, type SourceRoot } from "./source-root.js";
-import { appendJsonl, calibrationPaths, DEFAULT_CALIBRATION_DIR, latestById, readJsonl, writeJsonl } from "./store.js";
+import { assertNoShortSecretsEffect, createSanitizer, sanitizeDeep, type Sanitize } from "./sanitize.js";
+import { openSourceRootEffect, type SourceRoot } from "./source-root.js";
+import { appendJsonl, calibrationPaths, DEFAULT_CALIBRATION_DIR, latestById, readJsonlEffect, writeJsonl } from "./store.js";
 import type { CalibrationItem, CodeFacts, ExtractionRecord, NoteRecord, ProbabilityRow } from "./types.js";
 
 /** Abstains whose probability is not a model answer. */
 const NO_PROBABILITY_REASONS = new Set(["engine-error", "refusal"]);
 
+// ShadowCheckpointRow stays a TypeScript type: it intersects `Omit<CheckpointRow, "artifact_path">`, which is not a struct of this file.
 type ShadowCheckpointRow = Omit<CheckpointRow, "artifact_path"> & { target_key: string | null };
 
+// ShadowExport stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface ShadowExport {
   items: CalibrationItem[];
   notes: NoteRecord[];
@@ -248,6 +252,7 @@ export function collectShadowResults(opts: { source: SourceRoot; sanitize: Sanit
   };
 }
 
+// ShadowExportResult stays a TypeScript type: it uses ShadowExport, which stays a TypeScript type.
 export interface ShadowExportResult {
   dir: string;
   export: ShadowExport;
@@ -262,28 +267,34 @@ export function runFileStamp(date: Date = new Date()): string {
   return date.toISOString().replaceAll(":", "-").replace(/\.\d+Z$/, "Z");
 }
 
-export async function shadowExportCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ShadowExportResult> {
-  assertKnownFlags(args, ["--source-root", "--game", "--dir"]);
-  const source = openSourceRoot(requiredFlag(args, "--source-root"), stringFlag(args, "--game") ?? "melee");
-  const paths = calibrationPaths(stringFlag(args, "--dir") ?? DEFAULT_CALIBRATION_DIR);
-  assertOutsideSourceRoot([paths.dir, paths.candidates, paths.notes, paths.extractions, paths.runs], source, args.command);
+export function shadowExportCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<ShadowExportResult> {
+  return runPromise(shadowExportCommandEffect(args, print));
+}
+
+export const shadowExportCommandEffect = (args: CalibrationArgs, print: (line: string) => void = console.log) => Effect.gen(function* () {
+  yield* assertKnownFlagsEffect(args, ["--source-root", "--game", "--dir"]);
+  const source = yield* openSourceRootEffect(yield* requiredFlagEffect(args, "--source-root"), (yield* stringFlagEffect(args, "--game")) ?? "melee");
+  const paths = calibrationPaths((yield* stringFlagEffect(args, "--dir")) ?? DEFAULT_CALIBRATION_DIR);
+  yield* assertOutsideSourceRootEffect([paths.dir, paths.candidates, paths.notes, paths.extractions, paths.runs], source, args.command);
   const date = new Date();
-  const sanitize = createSanitizer({ sourceRoot: source.root });
-  const exported = collectShadowResults({ source, sanitize, now: date.toISOString() });
-  assertNoShortSecrets(sanitize, `advisory-calibration ${args.command}`);
+  const sanitize = yield* fromSync(() => createSanitizer({ sourceRoot: source.root }));
+  const exported = yield* fromSync(() => collectShadowResults({ source, sanitize, now: date.toISOString() }));
+  yield* assertNoShortSecretsEffect(sanitize, `advisory-calibration ${args.command}`);
 
   // A history item for the same advisory and checkpoint wins: it carries the summary's finding and the attempt hunk.
-  const merged = new Map<string, CalibrationItem>(readJsonl<CalibrationItem>(paths.candidates).map((row) => [row.id, row]));
+  const merged = new Map<string, CalibrationItem>((yield* readJsonlEffect<CalibrationItem>(paths.candidates)).map((row) => [row.id, row]));
   for (const item of exported.items) if (merged.get(item.id)?.source !== "history") merged.set(item.id, item);
   const items = [...merged.values()].sort(byId);
-  writeJsonl(paths.candidates, items);
-  writeJsonl(paths.notes, mergeNotes(readJsonl<NoteRecord>(paths.notes), exported.notes, referencedNoteKeys(items, paths.synthetic)));
+  yield* fromSync(() => writeJsonl(paths.candidates, items));
+  const existingNotes = yield* readJsonlEffect<NoteRecord>(paths.notes);
+  const notes = mergeNotes(existingNotes, exported.notes, yield* fromSync(() => referencedNoteKeys(items, paths.synthetic)));
+  yield* fromSync(() => writeJsonl(paths.notes, notes));
 
-  const known = latestById(readJsonl<ExtractionRecord>(paths.extractions));
+  const known = latestById(yield* readJsonlEffect<ExtractionRecord>(paths.extractions));
   let appendedExtractions = 0;
   for (const record of exported.extractions) {
     if (known.has(record.id)) continue;
-    appendJsonl(paths.extractions, record);
+    yield* fromSync(() => appendJsonl(paths.extractions, record));
     appendedExtractions += 1;
   }
 
@@ -291,17 +302,18 @@ export async function shadowExportCommand(args: CalibrationArgs, print: (line: s
   const runFiles: string[] = [];
   for (const [model, rows] of exported.runs) {
     const file = join(paths.runs, ...modelRunDir(model), `${stamp}.shadow.jsonl`);
-    assertOutsideSourceRoot(file, source, args.command);
-    writeJsonl(file, rows);
+    yield* assertOutsideSourceRootEffect(file, source, args.command);
+    yield* fromSync(() => writeJsonl(file, rows));
     runFiles.push(file);
   }
 
   const s = exported.stats;
   const probabilityRows = [...exported.runs.values()].reduce((sum, rows) => sum + rows.length, 0);
-  print(
+  yield* fromSync(() => print(
     `shadow-export: ${s.checkpoints} adjudicated checkpoints, ${s.advisories} advisories (${s.unfingerprinted} without fingerprint), ` +
       `${s.items} items, ${s.notes} notes, ${appendedExtractions} extractions appended, ` +
       `${probabilityRows} probability rows in ${runFiles.length} run files → ${paths.dir}`,
-  );
-  return { dir: paths.dir, export: exported, appendedExtractions, runFiles };
-}
+  ));
+  const result: ShadowExportResult = { dir: paths.dir, export: exported, appendedExtractions, runFiles };
+  return result;
+});

@@ -11,7 +11,10 @@ import type { WorkerNodeKernel } from "@server/infrastructure/kernel/nodes/node-
 
 import type { BehaviourHunk } from "./dataset.js";
 import { STEERING_BEHAVIOUR_QUESTION_ID, steeringBehaviourQuestions, type BehaviourThresholds, type SteeringBehaviourQuestions } from "./question.js";
+import { fromPromise, runPromise } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
+// BehaviourState stays a TypeScript type: it mixes an index signature with named keys.
 /** The decision state Jev sees: code only, each side bounded like an advisory hunk. */
 export interface BehaviourState {
   [key: string]: string;
@@ -21,16 +24,17 @@ export interface BehaviourState {
   added: string;
 }
 
-export interface BehaviourAnswer {
+export const BehaviourAnswer = Schema.Struct({
   /** The question that was asked (always STEERING_BEHAVIOUR_QUESTION_ID from the production judge). */
-  questionId: string;
+  questionId: Schema.mutableKey(Schema.String),
   /** p(the added code behaves differently); null when the decision has no probability. */
-  probability: number | null;
+  probability: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** Why no probability (engine-error, refusal, ...). */
-  abstainReason?: string;
+  abstainReason: Schema.mutableKey(Schema.optionalKey(Schema.String)),
   /** The model that served the decision. */
-  servedModel: string;
-}
+  servedModel: Schema.mutableKey(Schema.String)
+})
+export type BehaviourAnswer = typeof BehaviourAnswer.Type
 
 export interface BehaviourJudge {
   /** The requested decision model. */
@@ -68,24 +72,26 @@ export function kernelBehaviourJudge(params: {
   thresholds: Pick<BehaviourThresholds, "passAt" | "failAt">;
 }): BehaviourJudge {
   const questions = steeringBehaviourQuestions(params.thresholds);
+  const judgeEffect = (hunk: BehaviourHunk, state: BehaviourState) => Effect.gen(function* () {
+    const outcome: DecisionOutcome<SteeringBehaviourQuestions> = yield* fromPromise(() => params.kernel.decide(behaviourDecisionName(hunk.id), state, {
+      questions,
+      model: params.model,
+      parentRunId: params.parentRunId,
+      trigger: "judge",
+      requestId: behaviourRequestId({ parentRunId: params.parentRunId, model: params.model, hunkId: hunk.id, state, questions }),
+    }));
+    const answer = outcome.answers[STEERING_BEHAVIOUR_QUESTION_ID];
+    const probability = answer?.probability;
+    const answered = typeof probability === "number" && answer?.abstainReason !== "engine-error" && answer?.abstainReason !== "refusal";
+    return {
+      questionId: STEERING_BEHAVIOUR_QUESTION_ID,
+      probability: answered ? probability : null,
+      ...(!answered && { abstainReason: answer?.abstainReason ?? outcome.abstainReason ?? outcome.error?.kind ?? "no-answer" }),
+      servedModel: outcome.model,
+    };
+  });
   return {
     model: params.model,
-    async judge(hunk, state) {
-      const outcome: DecisionOutcome<SteeringBehaviourQuestions> = await params.kernel.decide(behaviourDecisionName(hunk.id), state, {
-        questions,
-        model: params.model,
-        parentRunId: params.parentRunId,
-        trigger: "judge",
-        requestId: behaviourRequestId({ parentRunId: params.parentRunId, model: params.model, hunkId: hunk.id, state, questions }),
-      });
-      const answer = outcome.answers[STEERING_BEHAVIOUR_QUESTION_ID];
-      const answered = typeof answer?.probability === "number" && answer.abstainReason !== "engine-error" && answer.abstainReason !== "refusal";
-      return {
-        questionId: STEERING_BEHAVIOUR_QUESTION_ID,
-        probability: answered ? answer!.probability! : null,
-        ...(!answered && { abstainReason: answer?.abstainReason ?? outcome.abstainReason ?? outcome.error?.kind ?? "no-answer" }),
-        servedModel: outcome.model,
-      };
-    },
+    judge: (hunk, state) => runPromise(judgeEffect(hunk, state)),
   };
 }

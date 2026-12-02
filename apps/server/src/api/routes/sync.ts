@@ -2,8 +2,11 @@ import type {
   SyncActionId,
   SyncActionProjection,
 } from "@server/core/harness-runtime/phases/sync/runtime.js";
+import { fromPromise, fromSync, Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
 export interface SyncApiRouteDeps {
@@ -16,9 +19,8 @@ export interface SyncApiRouteDeps {
   start: (body: JsonObject) => Promise<unknown>;
 }
 
-async function requestBody(req: Request): Promise<JsonObject> {
-  return (await req.json().catch(() => ({}))) as JsonObject;
-}
+const requestBody = (req: Request): Effect.Effect<JsonObject, Rejected> =>
+  fromPromise(() => req.json().catch(() => ({})) as Promise<JsonObject>);
 
 function commandResponse(action: SyncActionProjection, result: unknown, error?: string): JsonObject {
   return {
@@ -37,22 +39,30 @@ function routeAction(pathname: string): SyncActionId | null {
   return null;
 }
 
-export async function handleSyncApiRoute(
+export function handleSyncApiRoute(
   req: Request,
   url: URL,
   deps: SyncApiRouteDeps,
 ): Promise<Response | null> {
+  return runPromise(handleSyncApiRouteEffect(req, url, deps));
+}
+
+export const handleSyncApiRouteEffect = (
+  req: Request,
+  url: URL,
+  deps: SyncApiRouteDeps,
+): Effect.Effect<Response | null, Rejected> => Effect.gen(function* () {
   if (req.method !== "POST") return null;
   const actionId = routeAction(url.pathname);
   if (!actionId) return null;
-  const body = await requestBody(req);
-  const action = deps.action(body, actionId);
-  if (!action.enabled) return deps.json(commandResponse(action, null), { status: 409 });
+  const body = yield* requestBody(req);
+  const action = yield* fromSync(() => deps.action(body, actionId));
+  if (!action.enabled) return yield* fromSync(() => deps.json(commandResponse(action, null), { status: 409 }));
   if (action.confirmation_required && body.confirmed !== true) {
-    return deps.json(
+    return yield* fromSync(() => deps.json(
       commandResponse(action, null, `${actionId} requires operator confirmation`),
       { status: 409 },
-    );
+    ));
   }
 
   const execute = actionId === "sync.start"
@@ -64,24 +74,27 @@ export async function handleSyncApiRoute(
         : actionId === "sync.cancel"
           ? deps.cancel
           : deps.recover;
-  try {
-    const result = await execute(body);
-    const sync = result && typeof result === "object"
-      ? ((result as JsonObject).sync ?? result) as JsonObject
-      : null;
-    if (sync?.status === "blocked") {
-      const latest = deps.action(body, actionId);
-      return deps.json(commandResponse(latest, result), { status: 409 });
-    }
-    return deps.json(commandResponse(action, result));
-  } catch (error) {
-    const latest = deps.action(body, actionId);
-    if (!latest.enabled) {
-      return deps.json(
-        commandResponse(latest, null, error instanceof Error ? error.message : String(error)),
-        { status: 409 },
-      );
-    }
-    throw error;
-  }
-}
+  return yield* tryCatch(
+    Effect.gen(function* () {
+      const result = yield* fromPromise(() => execute(body));
+      const sync = result && typeof result === "object"
+        ? ((result as JsonObject).sync ?? result) as JsonObject
+        : null;
+      if (sync?.status === "blocked") {
+        const latest = yield* fromSync(() => deps.action(body, actionId));
+        return yield* fromSync(() => deps.json(commandResponse(latest, result), { status: 409 }));
+      }
+      return yield* fromSync(() => deps.json(commandResponse(action, result)));
+    }),
+    (error) => Effect.gen(function* () {
+      const latest = yield* fromSync(() => deps.action(body, actionId));
+      if (!latest.enabled) {
+        return yield* fromSync(() => deps.json(
+          commandResponse(latest, null, error instanceof Error ? error.message : String(error)),
+          { status: 409 },
+        ));
+      }
+      return yield* new Rejected({ cause: error });
+    }),
+  );
+});

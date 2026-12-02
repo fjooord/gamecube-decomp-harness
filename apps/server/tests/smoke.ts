@@ -14,14 +14,14 @@ import { parse } from "../src/core/game-registry/runtime-options.js";
 import {
   agentNoteSignalsToolError,
   resolveBaseRev,
-  runWorkerCycleFromTask,
+  runWorkerCycleFromTaskEffect,
   workerAttemptRepairReasons,
   type WorkerCycleResult,
 } from "../src/core/harness-runtime/phases/running/workers/worker-cycle.js";
 import { workerKernelOps, type WorkerJobRunContext } from "../src/core/harness-runtime/phases/running/workers/worker-job.js";
 import { activateRun } from "../src/core/harness-runtime/phases/running/run-control.js";
-import { settleRunOnExit } from "../src/core/harness-runtime/phases/running/jobs/settle-supervised-run.js";
-import { runRunLoop, type RunLoopResult } from "../src/core/harness-runtime/phases/running/scheduler/run-loop.js";
+import { settleRunOnExitEffect } from "../src/core/harness-runtime/phases/running/jobs/settle-supervised-run.js";
+import { runRunLoopEffect, type RunLoopResult } from "../src/core/harness-runtime/phases/running/scheduler/run-loop.js";
 import { LocalProcessExecutor } from "../src/core/job-queue/executor.js";
 import { completeJob, markJobRunning } from "../src/core/job-queue/kernel.js";
 import { FakeSandboxProvider } from "../src/core/job-queue/sandbox.js";
@@ -50,23 +50,40 @@ import { scoreOrPercent, scorePairLooksPercent } from "../../frontend/src/lib/fo
 import { loadTrustedReport } from "../src/core/validation/report/trusted-report.js";
 import { fetchServer } from "../src/server.js";
 import type { TargetCandidate } from "@server/core/shared/types";
+import { fromPromise, fromSync, Rejected, runPromise, tryCatch } from "../src/core/shared/run.js";
+import { Console, Data, Effect, Exit, Schema } from "effect"
 
+/** A smoke step failed: an assertion, a CLI command, or a fixture step the smoke needs. */
+class SmokeError extends Data.TaggedError("SmokeError")<{ readonly message: string }> {}
+
+/** `try { body } finally { finalizer }`, where a failed finalizer fails the whole, as a throwing finally block did. */
+const tryFinally = <A, E, E2>(body: Effect.Effect<A, E>, finalizer: Effect.Effect<unknown, E2>): Effect.Effect<A, E | E2> =>
+  Effect.exit(body).pipe(
+    Effect.flatMap((exit) => finalizer.pipe(Effect.andThen(Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause)))),
+  );
+
+// SqlBinding stays a TypeScript type: it uses the type Uint8Array, which has no Schema here.
 type SqlBinding = string | number | bigint | boolean | null | Uint8Array;
 
-interface CommandResult {
-  command: string[];
-  stdout: string;
-  stderr: string;
-}
+const CommandResult = Schema.Struct({
+  command: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+type CommandResult = typeof CommandResult.Type
 
-interface AssertionRecord {
-  name: string;
-  passed: boolean;
-}
+const AssertionRecord = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  passed: Schema.mutableKey(Schema.Boolean)
+})
+type AssertionRecord = typeof AssertionRecord.Type
 
-type SmokeWorkerResult = WorkerCycleResult & Required<
-  Pick<WorkerCycleResult, "workerOutput" | "workerSystemPrompt" | "workerUserPrompt">
->;
+// SmokeWorkerResult stays a TypeScript type: it intersects `WorkerCycleResult`, which is not a struct of this file.
+type SmokeWorkerResult = WorkerCycleResult & {
+  workerOutput: string;
+  workerSystemPrompt: string;
+  workerUserPrompt: string;
+};
 
 const packageRoot = resolve(import.meta.dir, "../../..");
 const fixtureRoot = resolve(packageRoot, "apps/server/testdata/smoke_repo");
@@ -87,21 +104,21 @@ function recordWorkerCheckpoint(store: StateStore, input: Omit<Parameters<typeof
   return recordWorkerCheckpointRaw(store, { ...input, authority: { host: "server-smoke" } });
 }
 
-async function runDryWorkerTask(params: {
+const runDryWorkerTask = (params: {
   commonFlags: string[];
   dispatchLeaseId: string;
   graphDbPath: string;
   runId: string;
-}): Promise<SmokeWorkerResult> {
+}) => Effect.gen(function* () {
   const globals = parse([...params.commonFlags, "status"]).globals;
   const store = openState(globals.stateDir);
   const sandboxProvider = new FakeSandboxProvider();
-  const sandbox = await sandboxProvider.create({
+  const sandbox = yield* fromPromise(() => sandboxProvider.create({
     snapshot: "server-smoke",
     labels: { run_id: params.runId },
     resources: { cpu: 2, memoryGiB: 4, diskGiB: 5 },
     ttlMinutes: 60,
-  });
+  }));
   const context: WorkerJobRunContext = {
     store,
     globals,
@@ -127,7 +144,7 @@ async function runDryWorkerTask(params: {
   });
   if (!claimed) {
     store.db.close();
-    throw new Error(`No worker job was claimable for smoke run ${params.runId}`);
+    return yield* new SmokeError({ message: `No worker job was claimable for smoke run ${params.runId}` });
   }
   markJobRunning(store, claimed.token, {
     actor: "runner",
@@ -142,14 +159,14 @@ async function runDryWorkerTask(params: {
   );
   if (targetSourcePath) {
     const sourceFile = resolve(globals.repoRoot, targetSourcePath);
-    await sandbox.uploadFile(sourceFile, sourceFile);
+    yield* fromPromise(() => sandbox.uploadFile(sourceFile, sourceFile));
   }
   const artifactDir = String(
     (store.db.query("SELECT artifact_dir FROM worker_state WHERE id = ?").get(workerStateId) as { artifact_dir?: unknown } | null)?.artifact_dir ?? "",
   );
   const taskFile = resolve(artifactDir, "task_spec.json");
-  await mkdir(artifactDir, { recursive: true });
-  await writeFile(
+  yield* fromPromise(() => mkdir(artifactDir, { recursive: true }));
+  yield* fromPromise(() => writeFile(
     taskFile,
     JSON.stringify(
       {
@@ -177,38 +194,39 @@ async function runDryWorkerTask(params: {
       null,
       2,
     ),
-  );
+  ));
   store.db.close();
 
-  const result = await runWorkerCycleFromTask(
+  const result = yield* runWorkerCycleFromTaskEffect(
     globals,
     new Map([["--task-file", taskFile]]),
     { sandboxProvider },
   );
-  if (!result.workerOutput || !result.workerSystemPrompt || !result.workerUserPrompt) {
-    throw new Error(`Dry-run worker task ${claimed.job.jobId} did not produce all prompt artifacts`);
+  const { workerOutput, workerSystemPrompt, workerUserPrompt } = result;
+  if (!workerOutput || !workerSystemPrompt || !workerUserPrompt) {
+    return yield* new SmokeError({ message: `Dry-run worker task ${claimed.job.jobId} did not produce all prompt artifacts` });
   }
   const settlementStore = openState(globals.stateDir);
-  try {
-    completeJob(settlementStore, claimed.token, { resultRef: result.workerStateId }, { actor: "runner" });
-  } finally {
-    settlementStore.db.close();
-  }
-  return result as SmokeWorkerResult;
-}
+  yield* fromSync(() => completeJob(settlementStore, claimed.token, { resultRef: result.workerStateId }, { actor: "runner" })).pipe(
+    Effect.ensuring(Effect.sync(() => settlementStore.db.close())),
+  );
+  const smokeResult: SmokeWorkerResult = { ...result, workerOutput, workerSystemPrompt, workerUserPrompt };
+  return smokeResult;
+});
 
-async function runLoopWithFakeWorkerTasks(params: {
+const runLoopWithFakeWorkerTasks = (params: {
   args: Map<string, string | true>;
   globals: ReturnType<typeof parse>["globals"];
   sandboxProvider: FakeSandboxProvider;
-}): Promise<RunLoopResult> {
+}) => Effect.gen(function* () {
   const originalSubmit = LocalProcessExecutor.prototype.submit;
   const originalPoll = LocalProcessExecutor.prototype.poll;
   const originalCollect = LocalProcessExecutor.prototype.collect;
   const originalCancel = LocalProcessExecutor.prototype.cancel;
   const tasks = new Map<string, { outcome: Promise<TaskOutcome>; state: TaskStatus["state"] }>();
 
-  LocalProcessExecutor.prototype.submit = async (task): Promise<TaskHandle> => {
+  // The executor methods stay Promise methods: the run loop calls them through the executor interface.
+  LocalProcessExecutor.prototype.submit = (task): Promise<TaskHandle> => runPromise(Effect.sync(() => {
     const handleId = crypto.randomUUID();
     const startedAt = new Date().toISOString();
     const record: { outcome: Promise<TaskOutcome>; state: TaskStatus["state"] } = {
@@ -223,13 +241,13 @@ async function runLoopWithFakeWorkerTasks(params: {
       }),
       state: "running",
     };
-    record.outcome = (async (): Promise<TaskOutcome> => {
-      try {
-        const parsed = parse(task.command.slice(2));
-        const result = await runWorkerCycleFromTask(parsed.globals, parsed.args, {
+    record.outcome = runPromise(tryCatch(
+      Effect.gen(function* () {
+        const parsed = yield* fromSync(() => parse(task.command.slice(2)));
+        const result = yield* runWorkerCycleFromTaskEffect(parsed.globals, parsed.args, {
           sandboxProvider: params.sandboxProvider,
         });
-        return {
+        const outcome: TaskOutcome = {
           exitCode: 0,
           signal: null,
           stdout: JSON.stringify(result),
@@ -238,89 +256,90 @@ async function runLoopWithFakeWorkerTasks(params: {
           startedAt,
           endedAt: new Date().toISOString(),
         };
-      } catch (error) {
-        return {
-          exitCode: 1,
-          signal: null,
-          stdout: "",
-          stderr: error instanceof Error ? error.message : String(error),
-          timedOut: false,
-          startedAt,
-          endedAt: new Date().toISOString(),
-        };
-      } finally {
-        record.state = "exited";
-      }
-    })();
+        return outcome;
+      }),
+      (error) => Effect.sync((): TaskOutcome => ({
+        exitCode: 1,
+        signal: null,
+        stdout: "",
+        stderr: error instanceof Error ? error.message : String(error),
+        timedOut: false,
+        startedAt,
+        endedAt: new Date().toISOString(),
+      })),
+    ).pipe(Effect.ensuring(Effect.sync(() => {
+      record.state = "exited";
+    }))));
     tasks.set(handleId, record);
-    return { executorId: "server-smoke", handleId, startedAt };
-  };
-  LocalProcessExecutor.prototype.poll = async (handle): Promise<TaskStatus> => {
+    const handle: TaskHandle = { executorId: "server-smoke", handleId, startedAt };
+    return handle;
+  }));
+  LocalProcessExecutor.prototype.poll = (handle): Promise<TaskStatus> => runPromise(Effect.suspend(() => {
     const record = tasks.get(handle.handleId);
-    if (!record) throw new Error(`Unknown server smoke task: ${handle.handleId}`);
-    return { state: record.state };
-  };
-  LocalProcessExecutor.prototype.collect = async (handle): Promise<TaskOutcome> => {
+    if (!record) return Effect.fail(new SmokeError({ message: `Unknown server smoke task: ${handle.handleId}` }));
+    const status: TaskStatus = { state: record.state };
+    return Effect.succeed(status);
+  }));
+  LocalProcessExecutor.prototype.collect = (handle): Promise<TaskOutcome> => runPromise(Effect.suspend((): Effect.Effect<TaskOutcome, SmokeError | Rejected> => {
     const record = tasks.get(handle.handleId);
-    if (!record) throw new Error(`Unknown server smoke task: ${handle.handleId}`);
-    try {
-      return await record.outcome;
-    } finally {
-      tasks.delete(handle.handleId);
-    }
-  };
-  LocalProcessExecutor.prototype.cancel = async (handle): Promise<void> => {
+    if (!record) return Effect.fail(new SmokeError({ message: `Unknown server smoke task: ${handle.handleId}` }));
+    return fromPromise(() => record.outcome).pipe(Effect.ensuring(Effect.sync(() => tasks.delete(handle.handleId))));
+  }));
+  LocalProcessExecutor.prototype.cancel = (handle): Promise<void> => runPromise(Effect.gen(function* () {
     const record = tasks.get(handle.handleId);
     if (!record) return;
-    await record.outcome;
+    yield* fromPromise(() => record.outcome);
     tasks.delete(handle.handleId);
-  };
+  }));
 
   const leaseId = String(params.args.get("--lease-id") ?? "");
   let stoppedReason = "error";
-  try {
-    const result = await runRunLoop(params.globals, params.args, {
-      sandboxProvider: params.sandboxProvider,
-    });
-    stoppedReason = result.stoppedReason;
-    return result;
-  } finally {
-    LocalProcessExecutor.prototype.submit = originalSubmit;
-    LocalProcessExecutor.prototype.poll = originalPoll;
-    LocalProcessExecutor.prototype.collect = originalCollect;
-    LocalProcessExecutor.prototype.cancel = originalCancel;
-    await settleRunOnExit({
-      globals: params.globals,
-      args: params.args,
-      leaseId,
-      stoppedReason,
-    });
-  }
-}
+  return yield* tryFinally(
+    Effect.gen(function* () {
+      const result: RunLoopResult = yield* runRunLoopEffect(params.globals, params.args, {
+        sandboxProvider: params.sandboxProvider,
+      });
+      stoppedReason = result.stoppedReason;
+      return result;
+    }),
+    Effect.suspend(() => {
+      LocalProcessExecutor.prototype.submit = originalSubmit;
+      LocalProcessExecutor.prototype.poll = originalPoll;
+      LocalProcessExecutor.prototype.collect = originalCollect;
+      LocalProcessExecutor.prototype.cancel = originalCancel;
+      return settleRunOnExitEffect({
+        globals: params.globals,
+        args: params.args,
+        leaseId,
+        stoppedReason,
+      });
+    }),
+  );
+});
 
-function assertSmoke(name: string, condition: unknown): void {
+const assertSmoke = (name: string, condition: unknown): Effect.Effect<void, SmokeError> => Effect.suspend(() => {
   const passed = Boolean(condition);
   assertions.push({ name, passed });
-  if (!passed) throw new Error(`Smoke assertion failed: ${name}`);
-}
+  return passed ? Effect.void : Effect.fail(new SmokeError({ message: `Smoke assertion failed: ${name}` }));
+});
 
-async function runCli(args: string[]): Promise<CommandResult> {
+const runCli = (args: string[]) => Effect.gen(function* () {
   const command = ["bun", "apps/server/src/job-runner.ts", ...args];
-  const proc = Bun.spawn(command, {
+  const proc = yield* fromSync(() => Bun.spawn(command, {
     cwd: packageRoot,
     stdout: "pipe",
     stderr: "pipe",
-  });
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-  const result = { command, stdout, stderr };
+  }));
+  const stdout = yield* fromPromise(() => new Response(proc.stdout).text());
+  const stderr = yield* fromPromise(() => new Response(proc.stderr).text());
+  const exitCode = yield* fromPromise(() => proc.exited);
+  const result: CommandResult = { command, stdout, stderr };
   commands.push(result);
   if (exitCode !== 0) {
-    throw new Error(`Command failed (${exitCode}): ${command.join(" ")}\n${stderr || stdout}`);
+    return yield* new SmokeError({ message: `Command failed (${exitCode}): ${command.join(" ")}\n${stderr || stdout}` });
   }
   return result;
-}
+});
 
 function parseJson<T>(result: CommandResult): T {
   return JSON.parse(result.stdout) as T;
@@ -430,21 +449,21 @@ function createLegacyAgentStateDb(path: string): void {
   }
 }
 
-async function main(): Promise<void> {
+const main = Effect.gen(function* () {
   const parsedDefaultState = parse(["--repo-root", fixtureRoot, "status"]);
-  assertSmoke("server job default state dir follows command cwd", parsedDefaultState.globals.stateDir === resolve(process.cwd(), ".decomp-orchestrator-state"));
-  assertSmoke("server job default state dir does not follow repo root", parsedDefaultState.globals.stateDir !== resolve(fixtureRoot, ".decomp-orchestrator-state"));
+  yield* assertSmoke("server job default state dir follows command cwd", parsedDefaultState.globals.stateDir === resolve(process.cwd(), ".decomp-orchestrator-state"));
+  yield* assertSmoke("server job default state dir does not follow repo root", parsedDefaultState.globals.stateDir !== resolve(fixtureRoot, ".decomp-orchestrator-state"));
   const parsedGame = parse(["--game", "melee", "status"]);
-  assertSmoke("server job game flag resolves game identity", parsedGame.globals.game?.gameId === "melee");
-  assertSmoke("server job game flag resolves game state dir", parsedGame.globals.stateDir.endsWith("games/melee/runtime/state"));
+  yield* assertSmoke("server job game flag resolves game identity", parsedGame.globals.game?.gameId === "melee");
+  yield* assertSmoke("server job game flag resolves game state dir", parsedGame.globals.stateDir.endsWith("games/melee/runtime/state"));
 
-  const gameWorkspace = await mkdtemp(join(tmpdir(), "decomp-orchestrator-games-"));
+  const gameWorkspace = (yield* fromPromise(() => mkdtemp(join(tmpdir(), "decomp-orchestrator-games-"))));
   const gameDir = resolve(gameWorkspace, "games/fixture");
   const externalRepo = resolve(gameWorkspace, "external-checkout");
   const explicitStateDir = resolve(gameWorkspace, "explicit-state");
-  await mkdir(resolve(gameDir, "config"), { recursive: true });
-  await mkdir(externalRepo, { recursive: true });
-  await writeFile(
+  (yield* fromPromise(() => mkdir(resolve(gameDir, "config"), { recursive: true })));
+  (yield* fromPromise(() => mkdir(externalRepo, { recursive: true })));
+  (yield* fromPromise(() => writeFile(
     resolve(gameDir, "game.json"),
     JSON.stringify(
       {
@@ -460,8 +479,8 @@ async function main(): Promise<void> {
       null,
       2,
     ),
-  );
-  await writeFile(
+  )));
+  (yield* fromPromise(() => writeFile(
     resolve(gameDir, "config/local.json"),
     JSON.stringify(
       {
@@ -471,19 +490,19 @@ async function main(): Promise<void> {
       null,
       2,
     ),
-  );
+  )));
   const resolvedGame = resolveGame({
     orchestratorRoot: gameWorkspace,
     gameId: "fixture",
     explicitOverrides: { stateDir: explicitStateDir },
   });
-  assertSmoke("game resolver preserves descriptor identity", resolvedGame.gameId === "fixture" && resolvedGame.kind === "fixture-decomp");
-  assertSmoke("game resolver lets local override repo root win", resolvedGame.repoRoot === externalRepo);
-  assertSmoke("game resolver lets explicit state dir win", resolvedGame.stateDir === explicitStateDir);
-  assertSmoke("game resolver uses local graph override", resolvedGame.graphDbPath === resolve(gameDir, "graph/local.sqlite"));
-  assertSmoke("game resolver reports local override path", resolvedGame.localOverridePath === resolve(gameDir, "config/local.json"));
-  assertSmoke("game listing returns configured fixture", listGames({ orchestratorRoot: gameWorkspace }).some((game) => game.id === "fixture"));
-  assertSmoke("game resolver rejects missing ids", (() => {
+  yield* assertSmoke("game resolver preserves descriptor identity", resolvedGame.gameId === "fixture" && resolvedGame.kind === "fixture-decomp");
+  yield* assertSmoke("game resolver lets local override repo root win", resolvedGame.repoRoot === externalRepo);
+  yield* assertSmoke("game resolver lets explicit state dir win", resolvedGame.stateDir === explicitStateDir);
+  yield* assertSmoke("game resolver uses local graph override", resolvedGame.graphDbPath === resolve(gameDir, "graph/local.sqlite"));
+  yield* assertSmoke("game resolver reports local override path", resolvedGame.localOverridePath === resolve(gameDir, "config/local.json"));
+  yield* assertSmoke("game listing returns configured fixture", listGames({ orchestratorRoot: gameWorkspace }).some((game) => game.id === "fixture"));
+  yield* assertSmoke("game resolver rejects missing ids", (() => {
     try {
       resolveGame({ orchestratorRoot: gameWorkspace, gameId: "missing" });
       return false;
@@ -492,19 +511,19 @@ async function main(): Promise<void> {
     }
   })());
 
-  const trustedReport = await loadTrustedReport(fixtureRoot);
-  assertSmoke("ui trusted report reads objdiff report_changes", trustedReport.status === "ready");
-  assertSmoke("ui trusted report counts report new matches", trustedReport.counts.newMatches === 1);
-  assertSmoke("ui trusted report keeps worker-independent improvements separate", trustedReport.counts.improvements === 1);
-  assertSmoke("ui trusted report exposes matched code byte delta", trustedReport.measures?.matchedCodeBytesDelta === 26);
-  assertSmoke("ui trusted report exposes PR promotion status", trustedReport.promotion?.status === "pr_ready");
-  assertSmoke("ui worker score formatter keeps percent scores as percentages", scoreOrPercent(100, scorePairLooksPercent(99.5, 100, 0.5)) === "100.000%");
-  assertSmoke("ui worker score formatter does not percent-format large mismatch counts", scoreOrPercent(894, scorePairLooksPercent(900, 894, 6)) === "894.000");
-  assertSmoke("ui worker score formatter rejects lower-is-better local counts", scoreOrPercent(31, scorePairLooksPercent(34, 31, 3)) === "31.000");
+  const trustedReport = (yield* fromPromise(() => loadTrustedReport(fixtureRoot)));
+  yield* assertSmoke("ui trusted report reads objdiff report_changes", trustedReport.status === "ready");
+  yield* assertSmoke("ui trusted report counts report new matches", trustedReport.counts.newMatches === 1);
+  yield* assertSmoke("ui trusted report keeps worker-independent improvements separate", trustedReport.counts.improvements === 1);
+  yield* assertSmoke("ui trusted report exposes matched code byte delta", trustedReport.measures?.matchedCodeBytesDelta === 26);
+  yield* assertSmoke("ui trusted report exposes PR promotion status", trustedReport.promotion?.status === "pr_ready");
+  yield* assertSmoke("ui worker score formatter keeps percent scores as percentages", scoreOrPercent(100, scorePairLooksPercent(99.5, 100, 0.5)) === "100.000%");
+  yield* assertSmoke("ui worker score formatter does not percent-format large mismatch counts", scoreOrPercent(894, scorePairLooksPercent(900, 894, 6)) === "894.000");
+  yield* assertSmoke("ui worker score formatter rejects lower-is-better local counts", scoreOrPercent(31, scorePairLooksPercent(34, 31, 3)) === "31.000");
 
-  const regressionReport = await readRegressionReport(resolve(fixtureRoot, "build/GALE01/report_changes.json"), "Fixture local report", 30);
-  assertSmoke("regression report promotes exact matched progress", regressionReport.promotion.status === "pr_ready");
-  assertSmoke("regression report explains exact match promotion evidence", regressionReport.promotion.reasons.some((reason) => reason.includes("new exact match")));
+  const regressionReport = (yield* fromPromise(() => readRegressionReport(resolve(fixtureRoot, "build/GALE01/report_changes.json"), "Fixture local report", 30)));
+  yield* assertSmoke("regression report promotes exact matched progress", regressionReport.promotion.status === "pr_ready");
+  yield* assertSmoke("regression report explains exact match promotion evidence", regressionReport.promotion.reasons.some((reason) => reason.includes("new exact match")));
   const partialOnlyInput = {
     regressions: [],
     newMatches: [],
@@ -520,9 +539,9 @@ async function main(): Promise<void> {
     },
   };
   const partialOnlyPromotion = evaluatePrPromotion(partialOnlyInput);
-  assertSmoke("PR promotion gate holds fuzzy-only local wins", partialOnlyPromotion.status === "local_only");
-  assertSmoke("PR promotion gate can explicitly allow large fuzzy-only movement", evaluatePrPromotion(partialOnlyInput, { minUnmatchedImprovementBytes: 1 }).status === "pr_ready");
-  assertSmoke(
+  yield* assertSmoke("PR promotion gate holds fuzzy-only local wins", partialOnlyPromotion.status === "local_only");
+  yield* assertSmoke("PR promotion gate can explicitly allow large fuzzy-only movement", evaluatePrPromotion(partialOnlyInput, { minUnmatchedImprovementBytes: 1 }).status === "pr_ready");
+  yield* assertSmoke(
     "PR promotion gate treats zero thresholds as disabled evidence paths",
     evaluatePrPromotion(partialOnlyInput, {
       minNewMatches: 0,
@@ -532,7 +551,7 @@ async function main(): Promise<void> {
     }).status === "local_only",
   );
 
-  assertSmoke(
+  yield* assertSmoke(
     "worker classifier ignores explicit non-blocking tool issues",
     agentNoteSignalsToolError({
       status: "validation_ready",
@@ -545,7 +564,7 @@ async function main(): Promise<void> {
       ],
     }).advisory.length === 0,
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker classifier ignores optional tool issues that recovered",
     agentNoteSignalsToolError({
       status: "validation_ready",
@@ -558,18 +577,18 @@ async function main(): Promise<void> {
       ],
     }).advisory.length === 0,
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker classifier still flags blocking tool failures",
     agentNoteSignalsToolError({
       status: "validation_ready",
       blockers: [{ tool: "checkdiff", issue: "checkdiff failed because executable missing" }],
     }).advisory.length > 0,
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker classifier keeps explicit tool_error notes lifecycle-fatal",
     agentNoteSignalsToolError({ status: "tool_error" }).fatal.length > 0,
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker classifier treats checkpoint note tool-ish summary as advisory only",
     (() => {
       const signals = agentNoteSignalsToolError({
@@ -579,20 +598,20 @@ async function main(): Promise<void> {
       return signals.fatal.length === 0 && signals.advisory.length > 0;
     })(),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker repair reasons surface out-of-write-set edits dropped at patch capture",
     workerAttemptRepairReasons({
       runnerValidation: { status: "passed", reasons: [], qaLint: null },
       outOfWriteSetChanges: [{ path: "src/melee/ft/ftcoll.h", category: "owning-header" }],
     }).some((reason) => reason.startsWith("out_of_write_set_edit:") && reason.includes("src/melee/ft/ftcoll.h (owning-header)")),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker repair reasons include runner validation failure",
     workerAttemptRepairReasons({
       runnerValidation: { status: "failed", reasons: ["post-return check command exited 1"], qaLint: null },
     }).some((reason) => reason.includes("runner validation")),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker repair reasons include build validation failure",
     workerAttemptRepairReasons({
       runnerValidation: { status: "build_failed", reasons: ["post-worker object build exited 1"], qaLint: null },
@@ -603,8 +622,8 @@ async function main(): Promise<void> {
     after: workerUnitSnapshot({ targetScore: 100, sectionScore: 25, unitFuzzy: 100 }),
     claimedExact: true,
   });
-  assertSmoke("worker change validation blocks same-unit .sdata2 regression", sectionRegressionValidation.status === "same_unit_regression");
-  assertSmoke(
+  yield* assertSmoke("worker change validation blocks same-unit .sdata2 regression", sectionRegressionValidation.status === "same_unit_regression");
+  yield* assertSmoke(
     "worker change validation reports regressed section",
     sectionRegressionValidation.regressions?.some((regression) => regression.kind === "section" && regression.item === ".sdata2") === true,
   );
@@ -613,14 +632,14 @@ async function main(): Promise<void> {
     after: workerUnitSnapshot({ targetScore: 100, sectionScore: 40, unitFuzzy: 100 }),
     claimedExact: true,
   });
-  assertSmoke("worker change validation allows unchanged imperfect data section", unchangedDataValidation.status === "passed");
+  yield* assertSmoke("worker change validation allows unchanged imperfect data section", unchangedDataValidation.status === "passed");
   const noOfficialMovementValidation = compareWorkerUnitSnapshots({
     before: workerUnitSnapshot({ targetScore: 99.5, sectionScore: 40, unitFuzzy: 99.5 }),
     after: workerUnitSnapshot({ targetScore: 99.5, sectionScore: 40, unitFuzzy: 99.5 }),
     claimedExact: true,
   });
-  assertSmoke("worker change validation rejects exact claims without official score movement", noOfficialMovementValidation.status === "no_official_score_change");
-  assertSmoke(
+  yield* assertSmoke("worker change validation rejects exact claims without official score movement", noOfficialMovementValidation.status === "no_official_score_change");
+  yield* assertSmoke(
     "worker repair reasons include no official score movement",
     workerAttemptRepairReasons({
       runnerValidation: { ...noOfficialMovementValidation, qaLint: null },
@@ -630,34 +649,34 @@ async function main(): Promise<void> {
 @@ -1,2 +1,3 @@
 +#define devtext_drawlist un_804D6E18
 `);
-  assertSmoke("worker review lint rejects variable #define aliases", defineAliasLint.status === "failed");
-  assertSmoke("worker review lint names define alias rule", defineAliasLint.findings.some((finding) => finding.ruleId === "no-define-alias-global-renames"));
+  yield* assertSmoke("worker review lint rejects variable #define aliases", defineAliasLint.status === "failed");
+  yield* assertSmoke("worker review lint names define alias rule", defineAliasLint.findings.some((finding) => finding.ruleId === "no-define-alias-global-renames"));
   const duplicateExternLint = lintWorkerReviewDiff(`diff --git a/src/melee/if/textlib.c b/src/melee/if/textlib.c
 @@ -1,3 +1,4 @@
  /* 4D6E18 */ extern DevText* devtext_drawlist;
 +/* 4D6E18 */ extern DevText* un_804D6E18;
 `);
-  assertSmoke("worker review lint rejects duplicate address extern aliases", duplicateExternLint.status === "failed");
-  assertSmoke("worker review lint names duplicate extern rule", duplicateExternLint.findings.some((finding) => finding.ruleId === "duplicate-address-extern-alias"));
+  yield* assertSmoke("worker review lint rejects duplicate address extern aliases", duplicateExternLint.status === "failed");
+  yield* assertSmoke("worker review lint names duplicate extern rule", duplicateExternLint.findings.some((finding) => finding.ruleId === "duplicate-address-extern-alias"));
   const cleanDefineLint = lintWorkerReviewDiff(`diff --git a/src/melee/if/textlib.c b/src/melee/if/textlib.c
 @@ -1,2 +1,3 @@
 +#define TEXTLIB_POOL_SIZE 32
 `);
-  assertSmoke("worker review lint allows uppercase numeric constants", cleanDefineLint.status === "passed");
+  yield* assertSmoke("worker review lint allows uppercase numeric constants", cleanDefineLint.status === "passed");
   const stringSymbolLint = lintWorkerReviewDiff(`diff --git a/src/melee/mn/mnnamenew.c b/src/melee/mn/mnnamenew.c
 @@ -1,3 +1,3 @@
 -        (void**) &MenMainBack_Top.joint, "MenMainBack_Top_joint",
 +        (void**) &MenMainBack_Top.joint, mnNameNew_803EE38C,
 `);
-  assertSmoke("worker review lint rejects string literal symbol regressions", stringSymbolLint.status === "failed");
-  assertSmoke("worker review lint names string literal symbol rule", stringSymbolLint.findings.some((finding) => finding.ruleId === "no-string-literal-symbol-regression"));
+  yield* assertSmoke("worker review lint rejects string literal symbol regressions", stringSymbolLint.status === "failed");
+  yield* assertSmoke("worker review lint names string literal symbol rule", stringSymbolLint.findings.some((finding) => finding.ruleId === "no-string-literal-symbol-regression"));
   const cleanStringEditLint = lintWorkerReviewDiff(`diff --git a/src/melee/mn/mnnamenew.c b/src/melee/mn/mnnamenew.c
 @@ -1,3 +1,3 @@
 -        (void**) &MenMainBack_Top.joint, "MenMainBack_Top_joint",
 +        (void**) &MenMainBack_Top.joint, "MenMainBack_Top_model",
 `);
-  assertSmoke("worker review lint allows string literal to string literal edits", cleanStringEditLint.status === "passed");
-  assertSmoke(
+  yield* assertSmoke("worker review lint allows string literal to string literal edits", cleanStringEditLint.status === "passed");
+  yield* assertSmoke(
     "worker repair reasons include review lint failure",
     workerAttemptRepairReasons({
       runnerValidation: { status: "passed", reasons: [], qaLint: null },
@@ -683,13 +702,13 @@ async function main(): Promise<void> {
     },
     { pauseThreshold: 12, requeueLimit: 32, sourcePaths: repairSources },
   );
-  assertSmoke(
+  yield* assertSmoke(
     "epoch repair plan admits regressed functions with source paths",
     repairPlan.repairCandidates.length === 1 && repairPlan.repairCandidates[0]?.symbol === "ftA_Broken",
   );
-  assertSmoke("epoch repair plan counts sections toward the regression summary", repairPlan.summary.regressedSections === 1);
-  assertSmoke("epoch repair plan reports skipped no-source functions", repairPlan.reasons.some((reason: string) => reason.includes("ftB_NoSource")));
-  assertSmoke("epoch repair plan does not pause under the threshold", repairPlan.paused === false);
+  yield* assertSmoke("epoch repair plan counts sections toward the regression summary", repairPlan.summary.regressedSections === 1);
+  yield* assertSmoke("epoch repair plan reports skipped no-source functions", repairPlan.reasons.some((reason: string) => reason.includes("ftB_NoSource")));
+  yield* assertSmoke("epoch repair plan does not pause under the threshold", repairPlan.paused === false);
   const pausedPlan = planRegressionRepair(
     {
       brokenMatches: Array.from({ length: 13 }, (_, index) => repairEntry("GALE01:ft/ft_a", `ftA_Regressed_${index}`, 100, 90)),
@@ -698,11 +717,11 @@ async function main(): Promise<void> {
     },
     { pauseThreshold: 12, requeueLimit: 32, sourcePaths: repairSources },
   );
-  assertSmoke("epoch repair plan pauses above the regression threshold", pausedPlan.paused === true && pausedPlan.repairCandidates.length === 0);
+  yield* assertSmoke("epoch repair plan pauses above the regression threshold", pausedPlan.paused === true && pausedPlan.repairCandidates.length === 0);
 
-  const workerStateDir = await mkdtemp(join(tmpdir(), "decomp-orchestrator-worker-state-smoke-"));
+  const workerStateDir = (yield* fromPromise(() => mkdtemp(join(tmpdir(), "decomp-orchestrator-worker-state-smoke-"))));
   const workerStateStore = openState(workerStateDir);
-  try {
+  yield* Effect.gen(function* () {
     const run = createRun(workerStateStore, "matched_code_percent", 100, 4, { gameId: "melee" });
     const candidate = (index: number, sourcePath: string): TargetCandidate => ({
       kind: "function",
@@ -721,9 +740,9 @@ async function main(): Promise<void> {
       candidates: [candidate(1, "src/shared.c"), candidate(2, "src/shared.c"), candidate(3, "src/b.c")],
       workerPoolSize: 2,
     });
-    assertSmoke("epoch admission records fixed worker-state batch", admission.admitted === 3);
-    assertSmoke("epoch admission exposes admitted targets as schedulable", schedulableTargetCount(workerStateStore, run.id) === 3);
-    assertSmoke("epoch admission records available target count", admittedTargetCount(workerStateStore, run.id) === 3);
+    yield* assertSmoke("epoch admission records fixed worker-state batch", admission.admitted === 3);
+    yield* assertSmoke("epoch admission exposes admitted targets as schedulable", schedulableTargetCount(workerStateStore, run.id) === 3);
+    yield* assertSmoke("epoch admission records available target count", admittedTargetCount(workerStateStore, run.id) === 3);
 
     const firstClaim = claimNextEpochTarget({
       store: workerStateStore,
@@ -731,9 +750,9 @@ async function main(): Promise<void> {
       workerId: "worker-state-smoke-1",
       baseRev: "smoke-base",
     });
-    assertSmoke("worker-state smoke created an active claim", Boolean(firstClaim));
+    yield* assertSmoke("worker-state smoke created an active claim", Boolean(firstClaim));
     const leaseMs = new Date(firstClaim?.ttl ?? "").getTime() - Date.now();
-    assertSmoke(
+    yield* assertSmoke(
       "worker claim ttl follows configured worker timeout",
       leaseMs > (TEST_WORKER_TIMEOUT_SECONDS - 5) * 1000 && leaseMs <= TEST_WORKER_TIMEOUT_SECONDS * 1000,
     );
@@ -743,8 +762,8 @@ async function main(): Promise<void> {
       workerId: "worker-state-smoke-2",
       baseRev: "smoke-base",
     });
-    assertSmoke("claim selection prefers a source without an active claim", Boolean(secondClaim) && firstClaim?.writeSet[0] !== secondClaim?.writeSet[0]);
-    assertSmoke("worker-state smoke tracks active claims", activeClaimsForRun(workerStateStore, run.id).length === 2);
+    yield* assertSmoke("claim selection prefers a source without an active claim", Boolean(secondClaim) && firstClaim?.writeSet[0] !== secondClaim?.writeSet[0]);
+    yield* assertSmoke("worker-state smoke tracks active claims", activeClaimsForRun(workerStateStore, run.id).length === 2);
     const selected = recordWorkerCheckpoint(workerStateStore, {
       workerStateId: firstClaim?.workerStateId ?? "",
       runId: run.id,
@@ -769,25 +788,25 @@ async function main(): Promise<void> {
       worker_state_id: firstClaim?.workerStateId ?? "",
       target_claim_id: firstClaim?.claimId ?? "",
     });
-    assertSmoke(
+    yield* assertSmoke(
       "worker-state error close closes target claim",
       count(workerStateStore, "SELECT COUNT(*) AS count FROM target_claims WHERE id = ? AND status = 'closed' AND close_reason = 'error'", firstClaim?.claimId ?? "") === 1,
     );
-    assertSmoke(
+    yield* assertSmoke(
       "worker-state error close preserves selected checkpoint",
       count(workerStateStore, "SELECT COUNT(*) AS count FROM worker_state WHERE id = ? AND lifecycle_status = 'error' AND best_checkpoint_id = ?", firstClaim?.workerStateId ?? "", selected.id) === 1,
     );
-    assertSmoke(
+    yield* assertSmoke(
       "worker-state error emits worker_error wake event",
       count(workerStateStore, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND event_type = 'worker_error'", run.id) === 1,
     );
-  } finally {
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     workerStateStore.db.close();
-  }
+  })));
 
-  const rankingRepo = await mkdtemp(join(tmpdir(), "decomp-orchestrator-rank-"));
-  await mkdir(join(rankingRepo, "build/GALE01"), { recursive: true });
-  await writeFile(
+  const rankingRepo = (yield* fromPromise(() => mkdtemp(join(tmpdir(), "decomp-orchestrator-rank-"))));
+  (yield* fromPromise(() => mkdir(join(rankingRepo, "build/GALE01"), { recursive: true })));
+  (yield* fromPromise(() => writeFile(
     join(rankingRepo, "build/GALE01/report.json"),
     JSON.stringify({
       measures: { matched_code_percent: 60, matched_functions_percent: 50 },
@@ -804,8 +823,8 @@ async function main(): Promise<void> {
         },
       ],
     }),
-  );
-  await writeFile(
+  )));
+  (yield* fromPromise(() => writeFile(
     join(rankingRepo, "objdiff.json"),
     JSON.stringify({
       units: [
@@ -813,10 +832,10 @@ async function main(): Promise<void> {
         { name: "unit_info", metadata: { source_path: "src/info.c" } },
       ],
     }),
-  );
+  )));
   const rankingGraphPath = join(rankingRepo, "graph.sqlite");
   const rankingGraph = openKnowledgeGraph(rankingGraphPath);
-  try {
+  yield* Effect.gen(function* () {
     const insertFact = rankingGraph.db.query(`
       INSERT INTO graph_facts
       (id, entity_id, fact_type, payload_json, confidence, trust_tier, evidence_ref, resource_version_id, status)
@@ -863,13 +882,13 @@ async function main(): Promise<void> {
     insertEdge.run("edge:hint:0", "file:src/info.c", "HAS_HISTORICAL_FUNCTION_HINT", "legacy_function:infoRich", 0.5, "smoke", version, "accepted");
     insertEdge.run("edge:curated:0", "file:src/info.c", "HAS_CURATED_WORKER_LESSON", "curated_knowledge:info", 0.6, "smoke", version, "accepted");
     insertFact.run("fact:proposal:info", "file:src/info.c", "curated_worker_lesson", JSON.stringify({ summary: "candidate may unlock sibling facts" }), 0.6, "local", "smoke", version, "proposal");
-  } finally {
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     rankingGraph.db.close();
-  }
+  })));
   const rankedBoard = loadKnowledgeBoardSnapshot(rankingRepo, { graphDbPath: rankingGraphPath });
-  assertSmoke("knowledge board includes graph fixture candidates", rankedBoard.candidates.length >= 2);
+  yield* assertSmoke("knowledge board includes graph fixture candidates", rankedBoard.candidates.length >= 2);
 
-  stateDir = await mkdtemp(join(tmpdir(), "decomp-orchestrator-smoke-"));
+  stateDir = (yield* fromPromise(() => mkdtemp(join(tmpdir(), "decomp-orchestrator-smoke-"))));
   const commonFlags = ["--game", "melee", "--repo-root", fixtureRoot, "--state-dir", stateDir, "--dry-run-agents"];
   const smokeGraphSources = "code_graph,past_prs,agent_shared_state,mismatch_patterns";
   const graphDb = join(stateDir, "knowledge-graph.sqlite");
@@ -878,13 +897,13 @@ async function main(): Promise<void> {
   const emptyCuratorEnrichment = join(stateDir, "empty-knowledge-curator-updates.jsonl");
   createLegacyAgentStateDb(legacyAgentStateDb);
   const kgImportAgentState = parseJson<{ tool_issues: number; function_hints: number; skipped_audit_log: boolean }>(
-    await runCli([...commonFlags, "kg-import-agent-state", "--input", legacyAgentStateDb, "--output", legacyAgentStateEnrichment]),
+    (yield* runCli([...commonFlags, "kg-import-agent-state", "--input", legacyAgentStateDb, "--output", legacyAgentStateEnrichment])),
   );
-  assertSmoke("kg-import-agent-state extracts historical tool issues", kgImportAgentState.tool_issues === 1);
-  assertSmoke("kg-import-agent-state extracts useful function hints", kgImportAgentState.function_hints === 1);
-  assertSmoke("kg-import-agent-state skips legacy audit log state", kgImportAgentState.skipped_audit_log);
+  yield* assertSmoke("kg-import-agent-state extracts historical tool issues", kgImportAgentState.tool_issues === 1);
+  yield* assertSmoke("kg-import-agent-state extracts useful function hints", kgImportAgentState.function_hints === 1);
+  yield* assertSmoke("kg-import-agent-state skips legacy audit log state", kgImportAgentState.skipped_audit_log);
   const kgRebuild = parseJson<{ indexed_sources: string[]; stats: { entities: number; edges: number; search_chunks: number } }>(
-    await runCli([
+    (yield* runCli([
       ...commonFlags,
       "kg-rebuild-graph",
       "--graph-db",
@@ -895,91 +914,91 @@ async function main(): Promise<void> {
       emptyCuratorEnrichment,
       "--sources",
       smokeGraphSources,
-    ]),
+    ])),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "kg-rebuild-graph indexes code graph, past PRs, agent state, and mismatch patterns",
     kgRebuild.indexed_sources.includes("code_graph") &&
       kgRebuild.indexed_sources.includes("past_prs") &&
       kgRebuild.indexed_sources.includes("agent_shared_state") &&
       kgRebuild.indexed_sources.includes("mismatch_patterns"),
   );
-  assertSmoke("kg-rebuild-graph writes graph entities", kgRebuild.stats.entities > 0);
-  assertSmoke("kg-rebuild-graph writes graph edges", kgRebuild.stats.edges > 0);
-  assertSmoke("kg-rebuild-graph writes search chunks", kgRebuild.stats.search_chunks > 0);
+  yield* assertSmoke("kg-rebuild-graph writes graph entities", kgRebuild.stats.entities > 0);
+  yield* assertSmoke("kg-rebuild-graph writes graph edges", kgRebuild.stats.edges > 0);
+  yield* assertSmoke("kg-rebuild-graph writes search chunks", kgRebuild.stats.search_chunks > 0);
   const kgFileCard = parseJson<{
     editability: { mode: string };
     functions: unknown[];
     mismatch_patterns: unknown[];
     scheduling_signals: { priority_bonus: number };
   }>(
-    await runCli([...commonFlags, "kg-file-card", "--graph-db", graphDb, "--source", "src/melee/ft/chara/ftDemo.c"]),
+    (yield* runCli([...commonFlags, "kg-file-card", "--graph-db", graphDb, "--source", "src/melee/ft/chara/ftDemo.c"])),
   );
-  assertSmoke("kg-file-card reports fixture file editable", kgFileCard.editability.mode === "editable");
-  assertSmoke("kg-file-card includes fixture functions", kgFileCard.functions.length === 2);
-  assertSmoke("kg-file-card includes linked mismatch patterns", kgFileCard.mismatch_patterns.length > 0);
-  assertSmoke("kg-file-card includes graph scheduling signals", Number.isFinite(kgFileCard.scheduling_signals.priority_bonus));
+  yield* assertSmoke("kg-file-card reports fixture file editable", kgFileCard.editability.mode === "editable");
+  yield* assertSmoke("kg-file-card includes fixture functions", kgFileCard.functions.length === 2);
+  yield* assertSmoke("kg-file-card includes linked mismatch patterns", kgFileCard.mismatch_patterns.length > 0);
+  yield* assertSmoke("kg-file-card includes graph scheduling signals", Number.isFinite(kgFileCard.scheduling_signals.priority_bonus));
   const kgSearch = parseJson<{ results: unknown[] }>(
-    await runCli([...commonFlags, "kg-search", "--graph-db", graphDb, "--source", "past_prs", "--query", "ftDemo", "--limit", "3"]),
+    (yield* runCli([...commonFlags, "kg-search", "--graph-db", graphDb, "--source", "past_prs", "--query", "ftDemo", "--limit", "3"])),
   );
-  assertSmoke("kg-search can query past PR source", kgSearch.results.length > 0);
+  yield* assertSmoke("kg-search can query past PR source", kgSearch.results.length > 0);
   const kgAgentStateSearch = parseJson<{ results: unknown[] }>(
-    await runCli([...commonFlags, "kg-search", "--graph-db", graphDb, "--source", "agent_shared_state", "--query", "fixture stack", "--limit", "3"]),
+    (yield* runCli([...commonFlags, "kg-search", "--graph-db", graphDb, "--source", "agent_shared_state", "--query", "fixture stack", "--limit", "3"])),
   );
-  assertSmoke("kg-search can query agent shared state enrichment", kgAgentStateSearch.results.length > 0);
+  yield* assertSmoke("kg-search can query agent shared state enrichment", kgAgentStateSearch.results.length > 0);
   const kgMismatchPatternSearch = parseJson<{ results: unknown[] }>(
-    await runCli([...commonFlags, "kg-search", "--graph-db", graphDb, "--source", "mismatch_patterns", "--query", "stack mismatch", "--limit", "3"]),
+    (yield* runCli([...commonFlags, "kg-search", "--graph-db", graphDb, "--source", "mismatch_patterns", "--query", "stack mismatch", "--limit", "3"])),
   );
-  assertSmoke("kg-search can query graph-owned mismatch patterns", kgMismatchPatternSearch.results.length > 0);
-  const kgRank = parseJson<{ features: unknown[] }>(await runCli([...commonFlags, "kg-rank-features", "--graph-db", graphDb, "--limit", "3"]));
-  assertSmoke("kg-rank-features returns fixture candidate features", kgRank.features.length === 1);
+  yield* assertSmoke("kg-search can query graph-owned mismatch patterns", kgMismatchPatternSearch.results.length > 0);
+  const kgRank = parseJson<{ features: unknown[] }>((yield* runCli([...commonFlags, "kg-rank-features", "--graph-db", graphDb, "--limit", "3"])));
+  yield* assertSmoke("kg-rank-features returns fixture candidate features", kgRank.features.length === 1);
 
   const init = parseJson<{ run: { id: string }; targetCount: number }>(
-    await runCli([...commonFlags, "init-run", "--desired-workers", "1", "--goal-kind", "matched_code_percent", "--goal-value", "72"]),
+    (yield* runCli([...commonFlags, "init-run", "--desired-workers", "1", "--goal-kind", "matched_code_percent", "--goal-value", "72"])),
   );
-  assertSmoke("init-run snapshots only the imperfect fixture candidate", init.targetCount === 1);
+  yield* assertSmoke("init-run snapshots only the imperfect fixture candidate", init.targetCount === 1);
 
   const initStore = openState(stateDir);
   let dispatchLeaseId = "";
-  try {
+  yield* Effect.gen(function* () {
     dispatchLeaseId = activateRun({ reason: "smoke tick", runId: init.run.id, store: initStore }).leaseId;
-  } finally {
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     initStore.db.close();
-  }
+  })));
 
   const tick = parseJson<{ handledEvent: string; schedulerTargetUpdates: number; epochAdmission?: { admitted: number } }>(
-    await runCli([...commonFlags, "tick", "--run-id", init.run.id]),
+    (yield* runCli([...commonFlags, "tick", "--run-id", init.run.id])),
   );
-  assertSmoke("scheduler tick handles the run-start wake event", Boolean(tick.handledEvent));
-  assertSmoke("scheduler tick admits the first epoch target", tick.epochAdmission?.admitted === 1);
-  const worker = await runDryWorkerTask({
+  yield* assertSmoke("scheduler tick handles the run-start wake event", Boolean(tick.handledEvent));
+  yield* assertSmoke("scheduler tick admits the first epoch target", tick.epochAdmission?.admitted === 1);
+  const worker = (yield* runDryWorkerTask({
     commonFlags,
     dispatchLeaseId,
     graphDbPath: graphDb,
     runId: init.run.id,
-  });
-  const status = parseJson<Record<string, unknown>>(await runCli([...commonFlags, "status"]));
+  }));
+  const status = parseJson<Record<string, unknown>>((yield* runCli([...commonFlags, "status"])));
 
   const store = openState(stateDir);
-  try {
+  yield* Effect.gen(function* () {
     const runId = init.run.id;
-    assertSmoke("runs row exists", count(store, "SELECT COUNT(*) AS count FROM runs WHERE id = ?", runId) === 1);
-    assertSmoke("epoch row exists", count(store, "SELECT COUNT(*) AS count FROM epochs WHERE run_id = ?", runId) === 1);
-    assertSmoke("epoch target row exists", count(store, "SELECT COUNT(*) AS count FROM epoch_targets WHERE run_id = ?", runId) === 1);
-    assertSmoke("events include run start and worker wake", count(store, "SELECT COUNT(*) AS count FROM events WHERE run_id = ?", runId) >= 2);
-    assertSmoke("run_started event handled", count(store, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND event_type = 'run_started' AND handled_at IS NOT NULL", runId) === 1);
-    assertSmoke("worker wake remains unhandled", count(store, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND event_type = 'worker_finished' AND handled_at IS NULL", runId) === 1);
-    assertSmoke("worker session row exists", count(store, "SELECT COUNT(*) AS count FROM pi_sessions WHERE run_id = ? AND role = 'worker' AND target_claim_id = ? AND status = 'dry_run'", runId, worker.claimId) === 1);
-    assertSmoke("scheduler tick does not create director cycles", count(store, "SELECT COUNT(*) AS count FROM director_cycles WHERE run_id = ?", runId) === 0);
-    assertSmoke("target claim closed", count(store, "SELECT COUNT(*) AS count FROM target_claims WHERE id = ? AND status = 'closed'", worker.claimId) === 1);
-    assertSmoke("worker state row exists", count(store, "SELECT COUNT(*) AS count FROM worker_state WHERE id = ? AND target_claim_id = ?", worker.workerStateId, worker.claimId) === 1);
-    assertSmoke("worker checkpoint row exists", count(store, "SELECT COUNT(*) AS count FROM worker_checkpoints WHERE worker_state_id = ?", worker.workerStateId) >= 1);
-  } finally {
+    yield* assertSmoke("runs row exists", count(store, "SELECT COUNT(*) AS count FROM runs WHERE id = ?", runId) === 1);
+    yield* assertSmoke("epoch row exists", count(store, "SELECT COUNT(*) AS count FROM epochs WHERE run_id = ?", runId) === 1);
+    yield* assertSmoke("epoch target row exists", count(store, "SELECT COUNT(*) AS count FROM epoch_targets WHERE run_id = ?", runId) === 1);
+    yield* assertSmoke("events include run start and worker wake", count(store, "SELECT COUNT(*) AS count FROM events WHERE run_id = ?", runId) >= 2);
+    yield* assertSmoke("run_started event handled", count(store, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND event_type = 'run_started' AND handled_at IS NOT NULL", runId) === 1);
+    yield* assertSmoke("worker wake remains unhandled", count(store, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND event_type = 'worker_finished' AND handled_at IS NULL", runId) === 1);
+    yield* assertSmoke("worker session row exists", count(store, "SELECT COUNT(*) AS count FROM pi_sessions WHERE run_id = ? AND role = 'worker' AND target_claim_id = ? AND status = 'dry_run'", runId, worker.claimId) === 1);
+    yield* assertSmoke("scheduler tick does not create director cycles", count(store, "SELECT COUNT(*) AS count FROM director_cycles WHERE run_id = ?", runId) === 0);
+    yield* assertSmoke("target claim closed", count(store, "SELECT COUNT(*) AS count FROM target_claims WHERE id = ? AND status = 'closed'", worker.claimId) === 1);
+    yield* assertSmoke("worker state row exists", count(store, "SELECT COUNT(*) AS count FROM worker_state WHERE id = ? AND target_claim_id = ?", worker.workerStateId, worker.claimId) === 1);
+    yield* assertSmoke("worker checkpoint row exists", count(store, "SELECT COUNT(*) AS count FROM worker_checkpoints WHERE worker_state_id = ?", worker.workerStateId) >= 1);
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     store.db.close();
-  }
+  })));
 
   const checkpointFixtureDir = join(stateDir, "synthetic-worker-checkpoints");
-  await mkdir(checkpointFixtureDir, { recursive: true });
+  (yield* fromPromise(() => mkdir(checkpointFixtureDir, { recursive: true })));
   const exactValidationPath = join(checkpointFixtureDir, "exact.validation.json");
   const exactPatchPath = join(checkpointFixtureDir, "patch.diff");
   const skippedExactValidationPath = join(checkpointFixtureDir, "skipped_exact.validation.json");
@@ -991,21 +1010,21 @@ async function main(): Promise<void> {
   const tinyImproveValidationPath = join(checkpointFixtureDir, "tiny_improve.validation.json");
   const tinyImprovePatchPath = join(checkpointFixtureDir, "patch_tiny_improve.diff");
   const tinyImproveBaselinePath = join(checkpointFixtureDir, "baseline_tiny_improve.json");
-  await writeFile(exactPatchPath, "diff --git a/src/melee/ft/chara/ftDemo.c b/src/melee/ft/chara/ftDemo.c\n");
-  await writeFile(skippedExactPatchPath, "diff --git a/src/melee/ft/chara/ftDemo2.c b/src/melee/ft/chara/ftDemo2.c\n");
-  await writeFile(improvePatchPath, "diff --git a/src/melee/ft/chara/ftDemo4.c b/src/melee/ft/chara/ftDemo4.c\n");
-  await writeFile(tinyImprovePatchPath, "diff --git a/src/melee/ft/chara/ftDemo5.c b/src/melee/ft/chara/ftDemo5.c\n");
-  await writeFile(
+  (yield* fromPromise(() => writeFile(exactPatchPath, "diff --git a/src/melee/ft/chara/ftDemo.c b/src/melee/ft/chara/ftDemo.c\n")));
+  (yield* fromPromise(() => writeFile(skippedExactPatchPath, "diff --git a/src/melee/ft/chara/ftDemo2.c b/src/melee/ft/chara/ftDemo2.c\n")));
+  (yield* fromPromise(() => writeFile(improvePatchPath, "diff --git a/src/melee/ft/chara/ftDemo4.c b/src/melee/ft/chara/ftDemo4.c\n")));
+  (yield* fromPromise(() => writeFile(tinyImprovePatchPath, "diff --git a/src/melee/ft/chara/ftDemo5.c b/src/melee/ft/chara/ftDemo5.c\n")));
+  (yield* fromPromise(() => writeFile(
     improveBaselinePath,
     JSON.stringify({ unit: "main/melee/ft/chara/ftDemo4", symbol: "ftDemo_Improve", functions: [{ name: "ftDemo_Improve", score: 60, size: 512 }], sections: [] }, null, 2),
-  );
-  await writeFile(
+  )));
+  (yield* fromPromise(() => writeFile(
     tinyImproveBaselinePath,
     JSON.stringify({ unit: "main/melee/ft/chara/ftDemo5", symbol: "ftDemo_TinyImprove", functions: [{ name: "ftDemo_TinyImprove", score: 99, size: 512 }], sections: [] }, null, 2),
-  );
+  )));
   const checkpointSeedStore = openState(stateDir);
-  try {
-    const seedWorkerCheckpoint = async (params: {
+  yield* Effect.gen(function* () {
+    const seedWorkerCheckpoint = (params: {
       key: string;
       unit: string;
       symbol: string;
@@ -1022,7 +1041,7 @@ async function main(): Promise<void> {
       lifecycleStatus: "exact" | "timeout" | "error";
       failureReasons?: string[];
       summary: string;
-    }): Promise<void> => {
+    }) => Effect.gen(function* () {
       const target = {
         unit: params.unit,
         symbol: params.symbol,
@@ -1042,7 +1061,7 @@ async function main(): Promise<void> {
             : [],
         ...(params.baselinePath ? { baselinePath: params.baselinePath } : {}),
       };
-      await writeFile(params.validationPath, JSON.stringify(validation, null, 2));
+      (yield* fromPromise(() => writeFile(params.validationPath, JSON.stringify(validation, null, 2))));
 
       const epoch = startSchedulerEpoch(checkpointSeedStore, init.run.id, {
         workerPoolSize: 16,
@@ -1070,7 +1089,7 @@ async function main(): Promise<void> {
         baseRev: "smoke-base",
         artifactDir: workerArtifactDir,
       });
-      if (!claimed) throw new Error(`Could not claim synthetic checkpoint target ${params.key}`);
+      if (!claimed) return yield* new SmokeError({ message: `Could not claim synthetic checkpoint target ${params.key}` });
       const checkpointRecord = recordWorkerCheckpoint(checkpointSeedStore, {
         workerStateId: claimed.workerStateId,
         runId: init.run.id,
@@ -1110,8 +1129,8 @@ async function main(): Promise<void> {
         summary_path: statePath,
         created_at: new Date().toISOString(),
       };
-      await mkdir(join(workerArtifactDir, "state"), { recursive: true });
-      await writeFile(statePath, JSON.stringify(workerStateSummary, null, 2));
+      (yield* fromPromise(() => mkdir(join(workerArtifactDir, "state"), { recursive: true })));
+      (yield* fromPromise(() => writeFile(statePath, JSON.stringify(workerStateSummary, null, 2))));
       closeWorkerState(checkpointSeedStore, {
         workerStateId: claimed.workerStateId,
         lifecycleStatus: params.lifecycleStatus,
@@ -1119,8 +1138,8 @@ async function main(): Promise<void> {
         errorSummary: params.lifecycleStatus === "error" ? params.summary : null,
         summary: workerStateSummary,
       });
-    };
-    await seedWorkerCheckpoint({
+    });
+    yield* seedWorkerCheckpoint({
       key: "checkpoint-exact",
       unit: "main/melee/ft/chara/ftDemo",
       symbol: "ftDemo_Exact",
@@ -1136,7 +1155,7 @@ async function main(): Promise<void> {
       lifecycleStatus: "exact",
       summary: "Synthetic exact match for checkpoint smoke.",
     });
-    await seedWorkerCheckpoint({
+    yield* seedWorkerCheckpoint({
       key: "checkpoint-skipped-exact",
       unit: "main/melee/ft/chara/ftDemo2",
       symbol: "ftDemo_SkippedExact",
@@ -1153,7 +1172,7 @@ async function main(): Promise<void> {
       failureReasons: ["runner-owned same-unit validation did not pass"],
       summary: "Synthetic exact-looking checkpoint without runner-owned validation.",
     });
-    await seedWorkerCheckpoint({
+    yield* seedWorkerCheckpoint({
       key: "checkpoint-tool-error",
       unit: "main/melee/ft/chara/ftDemo3",
       symbol: "ftDemo_ToolError",
@@ -1169,7 +1188,7 @@ async function main(): Promise<void> {
       failureReasons: ["post-worker unit diff exited 127"],
       summary: "Synthetic tool error for checkpoint smoke.",
     });
-    await seedWorkerCheckpoint({
+    yield* seedWorkerCheckpoint({
       key: "checkpoint-improve",
       unit: "main/melee/ft/chara/ftDemo4",
       symbol: "ftDemo_Improve",
@@ -1186,7 +1205,7 @@ async function main(): Promise<void> {
       lifecycleStatus: "timeout",
       summary: "Synthetic non-exact improvement for checkpoint smoke.",
     });
-    await seedWorkerCheckpoint({
+    yield* seedWorkerCheckpoint({
       key: "checkpoint-tiny-improve",
       unit: "main/melee/ft/chara/ftDemo5",
       symbol: "ftDemo_TinyImprove",
@@ -1203,9 +1222,9 @@ async function main(): Promise<void> {
       lifecycleStatus: "timeout",
       summary: "Synthetic sub-floor improvement for checkpoint smoke.",
     });
-  } finally {
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     checkpointSeedStore.db.close();
-  }
+  })));
   const checkpointOutputDir = join(stateDir, "checkpoint-smoke");
   const checkpoint = parseJson<{
     checkpoint: { summaryPath: string; prCandidatesPath: string; carryForwardPath: string };
@@ -1213,33 +1232,33 @@ async function main(): Promise<void> {
     prCandidates: unknown[];
     improvementCandidates: unknown[];
     carryForwardCount: number;
-  }>(await runCli([...commonFlags, "checkpoint-run", "--run-id", init.run.id, "--artifact-dir", checkpointOutputDir]));
-  assertSmoke("checkpoint-run allows runner-validated exact match as PR candidate", checkpoint.counts.pr_candidate === 1 && checkpoint.prCandidates.length === 1);
-  assertSmoke("checkpoint-run does not promote exact match without runner validation", checkpoint.counts.review_required === 1);
-  assertSmoke(
+  }>((yield* runCli([...commonFlags, "checkpoint-run", "--run-id", init.run.id, "--artifact-dir", checkpointOutputDir])));
+  yield* assertSmoke("checkpoint-run allows runner-validated exact match as PR candidate", checkpoint.counts.pr_candidate === 1 && checkpoint.prCandidates.length === 1);
+  yield* assertSmoke("checkpoint-run does not promote exact match without runner validation", checkpoint.counts.review_required === 1);
+  yield* assertSmoke(
     "checkpoint-run flags validated improvement above the floors as notable",
     checkpoint.counts.improvement_candidate === 1 && checkpoint.improvementCandidates.length === 1,
   );
-  assertSmoke("checkpoint-run keeps sub-floor improvement local", checkpoint.counts.deferred_patch === 1);
-  assertSmoke(
+  yield* assertSmoke("checkpoint-run keeps sub-floor improvement local", checkpoint.counts.deferred_patch === 1);
+  yield* assertSmoke(
     "checkpoint-run carries everything except matches forward",
     checkpoint.carryForwardCount === 5 && checkpoint.counts.stalled === 1 && checkpoint.counts.tool_error === 1,
   );
-  assertSmoke("checkpoint-run writes checkpoint artifacts", existsSync(checkpoint.checkpoint.summaryPath) && existsSync(checkpoint.checkpoint.prCandidatesPath) && existsSync(checkpoint.checkpoint.carryForwardPath));
+  yield* assertSmoke("checkpoint-run writes checkpoint artifacts", existsSync(checkpoint.checkpoint.summaryPath) && existsSync(checkpoint.checkpoint.prCandidatesPath) && existsSync(checkpoint.checkpoint.carryForwardPath));
   const checkpointStore = openState(stateDir);
-  try {
-    assertSmoke("checkpoint-run persists checkpoint row", count(checkpointStore, "SELECT COUNT(*) AS count FROM run_checkpoints WHERE run_id = ?", init.run.id) === 1);
-    assertSmoke("checkpoint-run persists checkpoint item rows", count(checkpointStore, "SELECT COUNT(*) AS count FROM checkpoint_items WHERE run_id = ?", init.run.id) === 6);
-    assertSmoke("checkpoint-run marks exact matches as PR candidates", count(checkpointStore, "SELECT COUNT(*) AS count FROM checkpoint_items WHERE run_id = ? AND disposition = 'pr_candidate' AND exact_match = 1", init.run.id) === 1);
-    assertSmoke(
+  yield* Effect.gen(function* () {
+    yield* assertSmoke("checkpoint-run persists checkpoint row", count(checkpointStore, "SELECT COUNT(*) AS count FROM run_checkpoints WHERE run_id = ?", init.run.id) === 1);
+    yield* assertSmoke("checkpoint-run persists checkpoint item rows", count(checkpointStore, "SELECT COUNT(*) AS count FROM checkpoint_items WHERE run_id = ?", init.run.id) === 6);
+    yield* assertSmoke("checkpoint-run marks exact matches as PR candidates", count(checkpointStore, "SELECT COUNT(*) AS count FROM checkpoint_items WHERE run_id = ? AND disposition = 'pr_candidate' AND exact_match = 1", init.run.id) === 1);
+    yield* assertSmoke(
       "checkpoint-run persists improvement candidate disposition",
       count(checkpointStore, "SELECT COUNT(*) AS count FROM checkpoint_items WHERE run_id = ? AND disposition = 'improvement_candidate' AND symbol = 'ftDemo_Improve'", init.run.id) === 1,
     );
-    assertSmoke(
+    yield* assertSmoke(
       "checkpoint-run keeps tiny improvement as deferred patch",
       count(checkpointStore, "SELECT COUNT(*) AS count FROM checkpoint_items WHERE run_id = ? AND disposition = 'deferred_patch' AND symbol = 'ftDemo_TinyImprove'", init.run.id) === 1,
     );
-    assertSmoke(
+    yield* assertSmoke(
       "checkpoint-run keeps skipped runner validation out of PR candidates",
       count(
         checkpointStore,
@@ -1247,19 +1266,19 @@ async function main(): Promise<void> {
         init.run.id,
       ) === 1,
     );
-    assertSmoke(
+    yield* assertSmoke(
       "checkpoint-run preserves tool error disposition",
       count(checkpointStore, "SELECT COUNT(*) AS count FROM checkpoint_items WHERE run_id = ? AND disposition = 'tool_error' AND symbol = 'ftDemo_ToolError'", init.run.id) === 1,
     );
-  } finally {
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     checkpointStore.db.close();
-  }
+  })));
   const reworkCheckpoint = parseJson<{
     counts: Record<string, number>;
     prCandidates: unknown[];
     improvementCandidates: unknown[];
-  }>(await runCli([...commonFlags, "checkpoint-run", "--run-id", init.run.id, "--rework-symbols", "ftDemo_Exact,ftDemo_Improve"]));
-  assertSmoke(
+  }>((yield* runCli([...commonFlags, "checkpoint-run", "--run-id", init.run.id, "--rework-symbols", "ftDemo_Exact,ftDemo_Improve"])));
+  yield* assertSmoke(
     "checkpoint-run pulls baseline-regressed symbols out of the shipping lanes",
     reworkCheckpoint.counts.needs_rework === 2 &&
       reworkCheckpoint.counts.pr_candidate === 0 &&
@@ -1269,19 +1288,19 @@ async function main(): Promise<void> {
   );
 
   const pausedStore = openState(stateDir);
-  try {
+  yield* Effect.gen(function* () {
     const pausedRun = updateRunStatus(pausedStore, init.run.id, "paused", "test");
-    assertSmoke("run pause sets non-schedulable paused status", pausedRun.status === "paused");
+    yield* assertSmoke("run pause sets non-schedulable paused status", pausedRun.status === "paused");
     const resumedRun = updateRunStatus(pausedStore, init.run.id, "active", "test");
-    assertSmoke("run resume restores active status", resumedRun.status === "active");
-  } finally {
+    yield* assertSmoke("run resume restores active status", resumedRun.status === "active");
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     pausedStore.db.close();
-  }
+  })));
 
-  const recoveryStateDir = await mkdtemp(join(tmpdir(), "decomp-orchestrator-recover-smoke-"));
+  const recoveryStateDir = (yield* fromPromise(() => mkdtemp(join(tmpdir(), "decomp-orchestrator-recover-smoke-"))));
   const recoveryFlags = ["--game", "melee", "--repo-root", fixtureRoot, "--state-dir", recoveryStateDir, "--dry-run-agents"];
   const recoveryInit = parseJson<{ run: { id: string } }>(
-    await runCli([
+    (yield* runCli([
       ...recoveryFlags,
       "init-run",
       "--desired-workers",
@@ -1290,12 +1309,12 @@ async function main(): Promise<void> {
       "matched_code_percent",
       "--goal-value",
       "72",
-    ]),
+    ])),
   );
   const recoveryStore = openState(recoveryStateDir);
   let recoveryClaimId = "";
   let recoveryWorkerStateId = "";
-  try {
+  yield* Effect.gen(function* () {
     const recoveryEpoch = startSchedulerEpoch(recoveryStore, recoveryInit.run.id, {
       workerPoolSize: 1,
     });
@@ -1320,28 +1339,28 @@ async function main(): Promise<void> {
       workerId: "interrupted-smoke-worker",
       baseRev: "smoke-base",
     });
-    assertSmoke("recovery smoke created an active claim", Boolean(claimed));
+    yield* assertSmoke("recovery smoke created an active claim", Boolean(claimed));
     recoveryClaimId = claimed?.claimId ?? "";
     recoveryWorkerStateId = claimed?.workerStateId ?? "";
-  } finally {
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     recoveryStore.db.close();
-  }
+  })));
   const recovered = parseJson<{ recoveredClaims: number }>(
-    await runCli([...recoveryFlags, "recover-claims", "--run-id", recoveryInit.run.id, "--force", "--reason", "smoke interrupted worker"]),
+    (yield* runCli([...recoveryFlags, "recover-claims", "--run-id", recoveryInit.run.id, "--force", "--reason", "smoke interrupted worker"])),
   );
   const recoveredStore = openState(recoveryStateDir);
-  try {
-    assertSmoke("recover-claims recovers one active claim", recovered.recoveredClaims === 1);
-    assertSmoke(
+  yield* Effect.gen(function* () {
+    yield* assertSmoke("recover-claims recovers one active claim", recovered.recoveredClaims === 1);
+    yield* assertSmoke(
       "recover-claims closes target claim",
       count(recoveredStore, "SELECT COUNT(*) AS count FROM target_claims WHERE id = ? AND status = 'closed' AND close_reason = 'error'", recoveryClaimId) === 1,
     );
-    assertSmoke(
+    yield* assertSmoke(
       "recover-claims closes worker state as error",
       count(recoveredStore, "SELECT COUNT(*) AS count FROM worker_state WHERE id = ? AND lifecycle_status = 'error'", recoveryWorkerStateId) === 1,
     );
-    assertSmoke("recover-claims emits worker error wake event", count(recoveredStore, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND event_type = 'worker_error' AND handled_at IS NULL", recoveryInit.run.id) === 1);
-    assertSmoke("recover-claims leaves no active claims", count(recoveredStore, "SELECT COUNT(*) AS count FROM target_claims WHERE status = 'active'") === 0);
+    yield* assertSmoke("recover-claims emits worker error wake event", count(recoveredStore, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND event_type = 'worker_error' AND handled_at IS NULL", recoveryInit.run.id) === 1);
+    yield* assertSmoke("recover-claims leaves no active claims", count(recoveredStore, "SELECT COUNT(*) AS count FROM target_claims WHERE status = 'active'") === 0);
 
     const nextRecoveryEpoch = startSchedulerEpoch(recoveredStore, recoveryInit.run.id, {
       workerPoolSize: 1,
@@ -1367,12 +1386,12 @@ async function main(): Promise<void> {
       workerId: "reused-claim-smoke-worker",
       baseRev: "smoke-base",
     });
-    assertSmoke("closed worker claim does not block a later same-path claim", Boolean(released));
-  } finally {
+    yield* assertSmoke("closed worker claim does not block a later same-path claim", Boolean(released));
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     recoveredStore.db.close();
-  }
+  })));
 
-  const triggerStateDir = await mkdtemp(join(tmpdir(), "decomp-orchestrator-trigger-smoke-"));
+  const triggerStateDir = (yield* fromPromise(() => mkdtemp(join(tmpdir(), "decomp-orchestrator-trigger-smoke-"))));
   const triggerFlags = [
     "--game",
     "melee",
@@ -1385,7 +1404,7 @@ async function main(): Promise<void> {
     String(TEST_WORKER_TIMEOUT_SECONDS),
   ];
   const triggerInit = parseJson<{ run: { id: string } }>(
-    await runCli([
+    (yield* runCli([
       ...triggerFlags,
       "init-run",
       "--desired-workers",
@@ -1394,16 +1413,13 @@ async function main(): Promise<void> {
       "matched_code_percent",
       "--goal-value",
       "72",
-    ]),
+    ])),
   );
-  const triggerRun = await (async () => {
+  const triggerRun = yield* Effect.gen(function* () {
     const store = openState(triggerStateDir);
-    let leaseId = "";
-    try {
-      leaseId = activateRun({ reason: "smoke run-loop", runId: triggerInit.run.id, store }).leaseId;
-    } finally {
-      store.db.close();
-    }
+    const leaseId = yield* fromSync(() => activateRun({ reason: "smoke run-loop", runId: triggerInit.run.id, store }).leaseId).pipe(
+      Effect.ensuring(Effect.sync(() => store.db.close())),
+    );
     const parsed = parse([
       ...triggerFlags,
       "run-loop",
@@ -1425,58 +1441,58 @@ async function main(): Promise<void> {
     if (parsed.globals.game) {
       parsed.globals.game.sandbox.snapshot_baked_rev = resolveBaseRev(parsed.globals.repoRoot, "HEAD");
     }
-    return runLoopWithFakeWorkerTasks({
+    return yield* runLoopWithFakeWorkerTasks({
       args: parsed.args,
       globals: parsed.globals,
       sandboxProvider: new FakeSandboxProvider(),
     });
-  })();
+  });
   const triggerStore = openState(triggerStateDir);
-  try {
-    assertSmoke("run-loop reports run_loop mode", triggerRun.mode === "run_loop");
-    assertSmoke("run-loop stops at the bounded iteration limit", triggerRun.stoppedReason === "max_iterations");
-    assertSmoke("run-loop handles wake events deterministically", triggerRun.schedulerTicks >= 3);
-    assertSmoke("run-loop starts bounded workers for fixture target", triggerRun.workersStarted > 0 && triggerRun.workersStarted <= 16);
-    assertSmoke("run-loop captures every worker result", triggerRun.workerResults.length === triggerRun.workersStarted);
-    assertSmoke("run-loop has no worker errors", triggerRun.workerErrors.length === 0);
-    assertSmoke("run-loop leaves no active workers", triggerRun.finalStatus.activeWorkers === 0);
-    assertSmoke("run-loop drains unhandled events", triggerRun.finalStatus.unhandledEvents === 0);
-    assertSmoke("run-loop does not record director cycles", count(triggerStore, "SELECT COUNT(*) AS count FROM director_cycles WHERE run_id = ?", triggerInit.run.id) === 0);
-    assertSmoke("run-loop records one worker state per started worker", count(triggerStore, "SELECT COUNT(*) AS count FROM worker_state WHERE run_id = ?", triggerInit.run.id) === triggerRun.workersStarted);
-    assertSmoke("run-loop handled all wake events", count(triggerStore, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND handled_at IS NULL", triggerInit.run.id) === 0);
-    assertSmoke("run-loop settles its dispatch lease on exit", getDispatchState(triggerStore, "melee")?.active_workflow == null);
-  } finally {
+  yield* Effect.gen(function* () {
+    yield* assertSmoke("run-loop reports run_loop mode", triggerRun.mode === "run_loop");
+    yield* assertSmoke("run-loop stops at the bounded iteration limit", triggerRun.stoppedReason === "max_iterations");
+    yield* assertSmoke("run-loop handles wake events deterministically", triggerRun.schedulerTicks >= 3);
+    yield* assertSmoke("run-loop starts bounded workers for fixture target", triggerRun.workersStarted > 0 && triggerRun.workersStarted <= 16);
+    yield* assertSmoke("run-loop captures every worker result", triggerRun.workerResults.length === triggerRun.workersStarted);
+    yield* assertSmoke("run-loop has no worker errors", triggerRun.workerErrors.length === 0);
+    yield* assertSmoke("run-loop leaves no active workers", triggerRun.finalStatus.activeWorkers === 0);
+    yield* assertSmoke("run-loop drains unhandled events", triggerRun.finalStatus.unhandledEvents === 0);
+    yield* assertSmoke("run-loop does not record director cycles", count(triggerStore, "SELECT COUNT(*) AS count FROM director_cycles WHERE run_id = ?", triggerInit.run.id) === 0);
+    yield* assertSmoke("run-loop records one worker state per started worker", count(triggerStore, "SELECT COUNT(*) AS count FROM worker_state WHERE run_id = ?", triggerInit.run.id) === triggerRun.workersStarted);
+    yield* assertSmoke("run-loop handled all wake events", count(triggerStore, "SELECT COUNT(*) AS count FROM events WHERE run_id = ? AND handled_at IS NULL", triggerInit.run.id) === 0);
+    yield* assertSmoke("run-loop settles its dispatch lease on exit", getDispatchState(triggerStore, "melee")?.active_workflow == null);
+  }).pipe(Effect.ensuring(Effect.sync(() => {
     triggerStore.db.close();
-  }
+  })));
 
   const initialBoard = resolve(stateDir, "runs", init.run.id, "snapshots", "initial_board.json");
   const smokeSummaryPath = resolve(stateDir, "runs", init.run.id, "smoke_summary.json");
-  assertSmoke("initial board snapshot artifact exists", existsSync(initialBoard));
-  assertSmoke("worker dry-run artifact exists", existsSync(worker.workerOutput));
-  assertSmoke("worker system prompt artifact exists", existsSync(worker.workerSystemPrompt));
-  assertSmoke("worker user prompt artifact exists", existsSync(worker.workerUserPrompt));
-  assertSmoke("worker state artifact exists", existsSync(worker.workerStatePath));
-  assertSmoke("status output includes worker state count", Number(status.workerStates ?? 0) === 1);
+  yield* assertSmoke("initial board snapshot artifact exists", existsSync(initialBoard));
+  yield* assertSmoke("worker dry-run artifact exists", existsSync(worker.workerOutput));
+  yield* assertSmoke("worker system prompt artifact exists", existsSync(worker.workerSystemPrompt));
+  yield* assertSmoke("worker user prompt artifact exists", existsSync(worker.workerUserPrompt));
+  yield* assertSmoke("worker state artifact exists", existsSync(worker.workerStatePath));
+  yield* assertSmoke("status output includes worker state count", Number(status.workerStates ?? 0) === 1);
   const workerSystemPrompt = readFileSync(worker.workerSystemPrompt, "utf8");
   const workerUserPrompt = readFileSync(worker.workerUserPrompt, "utf8");
   const renderedPrompts = [workerSystemPrompt, workerUserPrompt].join("\n");
-  assertSmoke("worker system prompt names target-file edit rule", workerSystemPrompt.includes('&lt;target_file path="..."&gt;'));
-  assertSmoke("worker system prompt rejects separate manual regression ledger", workerSystemPrompt.includes("Do not create a separate manual verification ledger"));
-  assertSmoke("worker system prompt does not define a report-shaped output contract", !workerSystemPrompt.includes("<output_contract>") && !workerSystemPrompt.includes("Use this top-level shape"));
-  assertSmoke("worker system prompt keeps regression reporting runner-owned", workerSystemPrompt.includes("This handoff is not a worker report") && !workerSystemPrompt.includes("local_regression_check"));
-  assertSmoke("worker system prompt is compact", workerSystemPrompt.length < 12000);
-  assertSmoke(
+  yield* assertSmoke("worker system prompt names target-file edit rule", workerSystemPrompt.includes('&lt;target_file path="..."&gt;'));
+  yield* assertSmoke("worker system prompt rejects separate manual regression ledger", workerSystemPrompt.includes("Do not create a separate manual verification ledger"));
+  yield* assertSmoke("worker system prompt does not define a report-shaped output contract", !workerSystemPrompt.includes("<output_contract>") && !workerSystemPrompt.includes("Use this top-level shape"));
+  yield* assertSmoke("worker system prompt keeps regression reporting runner-owned", workerSystemPrompt.includes("This handoff is not a worker report") && !workerSystemPrompt.includes("local_regression_check"));
+  yield* assertSmoke("worker system prompt is compact", workerSystemPrompt.length < 12000);
+  yield* assertSmoke(
     "worker system prompt keeps process-oriented workflow phases",
     workerSystemPrompt.includes("<workflow_context>") &&
       workerSystemPrompt.includes('<phase id="1" name="holistic_file_understanding">') &&
       workerSystemPrompt.includes('<phase id="3" name="hypothesis_generation">'),
   );
-  assertSmoke("worker system prompt includes Sudoku board metaphor", workerSystemPrompt.includes("Think like Sudoku"));
-  assertSmoke("worker system prompt does not embed standards section", !workerSystemPrompt.includes("<source_standardization_rules>"));
-  assertSmoke("worker system prompt forbids unresolved local regressions", workerSystemPrompt.includes("unresolved local regression"));
-  assertSmoke("worker system prompt allows runner-checkable non-exact progress", workerSystemPrompt.includes("Do not treat non-100% progress as failure"));
-  assertSmoke("worker system prompt leaves follow-up decisions to runner", workerSystemPrompt.includes("the runner owns the follow-up decision"));
-  assertSmoke(
+  yield* assertSmoke("worker system prompt includes Sudoku board metaphor", workerSystemPrompt.includes("Think like Sudoku"));
+  yield* assertSmoke("worker system prompt does not embed standards section", !workerSystemPrompt.includes("<source_standardization_rules>"));
+  yield* assertSmoke("worker system prompt forbids unresolved local regressions", workerSystemPrompt.includes("unresolved local regression"));
+  yield* assertSmoke("worker system prompt allows runner-checkable non-exact progress", workerSystemPrompt.includes("Do not treat non-100% progress as failure"));
+  yield* assertSmoke("worker system prompt leaves follow-up decisions to runner", workerSystemPrompt.includes("the runner owns the follow-up decision"));
+  yield* assertSmoke(
     "worker user prompt includes complete target and baseline JSON instead of current state JSON",
     workerUserPrompt.includes("<target ") &&
       workerUserPrompt.includes("<baseline") &&
@@ -1489,7 +1505,7 @@ async function main(): Promise<void> {
       !workerUserPrompt.includes('"lease"'),
   );
   const injectedStandardsBlock = workerUserPrompt.match(/<decomp_standards\b[\s\S]*?<\/decomp_standards>/)?.[0] ?? "";
-  assertSmoke(
+  yield* assertSmoke(
     "worker user prompt injects decomp standards as XML",
     injectedStandardsBlock.includes('id="natural-loops"') &&
       injectedStandardsBlock.includes("<description>") &&
@@ -1497,9 +1513,9 @@ async function main(): Promise<void> {
       injectedStandardsBlock.includes("<bad_code>") &&
       injectedStandardsBlock.includes("<preferred_code>"),
   );
-  assertSmoke("worker user prompt omits legacy tool/resource catalogs", !workerUserPrompt.includes("<available_pi_tools_json>") && !workerUserPrompt.includes("<available_resources_json>"));
-  assertSmoke("worker system prompt describes attempt evaluation", workerSystemPrompt.includes("Evaluate attempts"));
-  assertSmoke(
+  yield* assertSmoke("worker user prompt omits legacy tool/resource catalogs", !workerUserPrompt.includes("<available_pi_tools_json>") && !workerUserPrompt.includes("<available_resources_json>"));
+  yield* assertSmoke("worker system prompt describes attempt evaluation", workerSystemPrompt.includes("Evaluate attempts"));
+  yield* assertSmoke(
     "worker user prompt includes compact target file XML",
     workerUserPrompt.includes("<target ") &&
       workerUserPrompt.includes("<target_file") &&
@@ -1507,14 +1523,14 @@ async function main(): Promise<void> {
       workerUserPrompt.includes("baseline_match_percent") &&
       workerUserPrompt.includes("<![CDATA["),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker user prompt includes available tools XML",
     workerUserPrompt.includes("<available_tools>") &&
       workerUserPrompt.includes('<tool name="code_graph_file_card"') &&
       workerUserPrompt.includes('provider="code_graph" type="target_context"') &&
       workerUserPrompt.includes('use_when="Get the file card for a specific source file."'),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker user prompt injects compact target graph file card",
     workerUserPrompt.includes("<target_graph_file_card ") &&
       workerUserPrompt.includes('"source": "code_graph_file_card"') &&
@@ -1529,14 +1545,14 @@ async function main(): Promise<void> {
       !workerUserPrompt.includes('"scheduling_signals"') &&
       !workerUserPrompt.includes('"priority_bonus"'),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "worker user prompt omits retired short turn instruction",
     !workerUserPrompt.includes("for this claimed target") &&
       !workerUserPrompt.includes("Continue toward exact match"),
   );
-  assertSmoke("worker user prompt omits selected context references", !workerUserPrompt.includes("selected_agent_context_references") && !workerUserPrompt.includes("worker_operating_guide"));
-  const kernelAgentsResponse = await fetchServer(new Request("http://dashboard.local/api/kernel/agents"));
-  const kernelAgentsPayload = (await kernelAgentsResponse.json()) as {
+  yield* assertSmoke("worker user prompt omits selected context references", !workerUserPrompt.includes("selected_agent_context_references") && !workerUserPrompt.includes("worker_operating_guide"));
+  const kernelAgentsResponse = (yield* fromPromise(() => fetchServer(new Request("http://dashboard.local/api/kernel/agents"))));
+  const kernelAgentsPayload = ((yield* fromPromise(() => kernelAgentsResponse.json()))) as {
     agents?: Array<{
       name?: string;
       group?: string;
@@ -1552,23 +1568,23 @@ async function main(): Promise<void> {
   const kernelWorkerPrompt = kernelWorker?.renderedPrompt?.content ?? "";
   const kernelWorkerContext = kernelWorker?.context?.renderedContext ?? "";
   const kernelWorkerJson = JSON.stringify(kernelWorker ?? {});
-  assertSmoke("dashboard kernel agents endpoint responds", kernelAgentsResponse.ok);
-  assertSmoke("dashboard kernel agents endpoint renders all migrated agents", kernelAgents.length === 5);
-  assertSmoke("dashboard kernel agents endpoint has no warnings", (kernelAgentsPayload.warnings ?? []).length === 0);
-  assertSmoke("dashboard kernel worker catalog entry exists", Boolean(kernelWorker));
+  yield* assertSmoke("dashboard kernel agents endpoint responds", kernelAgentsResponse.ok);
+  yield* assertSmoke("dashboard kernel agents endpoint renders all migrated agents", kernelAgents.length === 5);
+  yield* assertSmoke("dashboard kernel agents endpoint has no warnings", (kernelAgentsPayload.warnings ?? []).length === 0);
+  yield* assertSmoke("dashboard kernel worker catalog entry exists", Boolean(kernelWorker));
   // The selected game's list: the static profile plus its game-gated tools (steering gate, code graph).
-  assertSmoke("dashboard kernel worker catalog exposes attached tools out of prompt", defaultWorkerToolProfile.every((toolId) => (kernelWorker?.tools ?? []).includes(toolId)));
-  assertSmoke(
+  yield* assertSmoke("dashboard kernel worker catalog exposes attached tools out of prompt", defaultWorkerToolProfile.every((toolId) => (kernelWorker?.tools ?? []).includes(toolId)));
+  yield* assertSmoke(
     "dashboard kernel worker catalog has no raw placeholders",
     !kernelWorkerJson.includes("{{"),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "dashboard kernel worker catalog renders sample target file context",
     kernelWorkerContext.includes('<target_file path="src/melee/ft/chara/ftDemo.c"') &&
       kernelWorkerContext.includes('"source_path": "src/melee/ft/chara/ftDemo.c"') &&
       kernelWorkerContext.includes("ftDemo_KernelViewerSample"),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "dashboard kernel worker context matches runtime input envelopes",
     kernelWorkerContext.startsWith('<worker_packet ref="worker-packet">\n') &&
       kernelWorkerContext.includes(
@@ -1576,7 +1592,7 @@ async function main(): Promise<void> {
       ) &&
       kernelWorkerContext.endsWith("\n</knowledge_graph_file_card>"),
   );
-  assertSmoke(
+  yield* assertSmoke(
     "dashboard kernel worker catalog keeps target, baseline, tools, and standards",
     kernelWorkerPrompt.includes("=== SYSTEM PROMPT ===") &&
       !kernelWorkerPrompt.includes("=== INITIAL USER PROMPT ===") &&
@@ -1617,27 +1633,27 @@ async function main(): Promise<void> {
     "external_symbol_lookup",
     "path_facts_resolve",
   ];
-  assertSmoke("worker dry-run uses gpt-6-astra", workerOutput.includes("model: gpt-6-astra"));
-  assertSmoke("worker dry-run uses medium thinking", workerOutput.includes("thinking: medium"));
-  assertSmoke("worker dry-run attaches decomposed Pi tools", expectedWorkerTools.every((toolId) => workerCustomToolsLine.includes(toolId)));
-  assertSmoke("worker dry-run omits deprecated/default-injected tools", deprecatedWorkerToolIds.every((toolId) => !workerCustomToolsLine.includes(toolId)));
-  assertSmoke("worker dry-run omits old context guide tool", !workerCustomToolsLine.includes("worker_context_get"));
-  assertSmoke("worker dry-run omits generic lookup router by default", !workerCustomToolsLine.includes("decomp_lookup"));
-  assertSmoke("worker user prompt does not list lookup commands", !workerUserPrompt.includes('"lookup_commands"'));
-  assertSmoke("rendered prompts do not reference design doc", !renderedPrompts.includes("decomp-orchestrator-design.html"));
-  assertSmoke("rendered prompts do not reference Codex skill paths", !renderedPrompts.includes(".codex/skills"));
-  assertSmoke("worker prompt includes structured past PR resources", workerUserPrompt.includes("past_prs"));
-  assertSmoke("worker prompt omits deprecated data sheet resources", !workerUserPrompt.includes("ssbm_data_sheet"));
-  assertSmoke("rendered prompts do not include director scheduling context", !renderedPrompts.includes("legacy/director/context/scheduling.md"));
-  assertSmoke("rendered prompts do not include worker context guide paths", !renderedPrompts.includes("legacy/worker/context/"));
-  assertSmoke("worker user prompt does not duplicate Pi tool affordances", !workerUserPrompt.includes("<available_pi_tools_json>"));
-  assertSmoke("rendered prompts do not include old worker overview context", !renderedPrompts.includes("legacy/worker/context/overview.md"));
-  assertSmoke("rendered prompts do not reference old knowledge references", !renderedPrompts.includes("knowledge/references"));
-  assertSmoke("rendered prompts do not reference old knowledge workflows", !renderedPrompts.includes("knowledge/workflows"));
-  assertSmoke("rendered prompts do not reference targeted iteration workflow file", !renderedPrompts.includes("workflows/targeted-iteration.md"));
-  assertSmoke("rendered prompts omit legacy sweep workflow", !renderedPrompts.includes("melee-decomp-sweep"));
-  assertSmoke("worker prompt omits helper command paths", !workerUserPrompt.includes("decomp_context_lookup.py"));
-  assertSmoke("worker prompt omits deprecated worker knowledge tools", deprecatedWorkerToolIds.every((toolId) => !workerUserPrompt.includes(toolId)));
+  yield* assertSmoke("worker dry-run uses gpt-6-astra", workerOutput.includes("model: gpt-6-astra"));
+  yield* assertSmoke("worker dry-run uses medium thinking", workerOutput.includes("thinking: medium"));
+  yield* assertSmoke("worker dry-run attaches decomposed Pi tools", expectedWorkerTools.every((toolId) => workerCustomToolsLine.includes(toolId)));
+  yield* assertSmoke("worker dry-run omits deprecated/default-injected tools", deprecatedWorkerToolIds.every((toolId) => !workerCustomToolsLine.includes(toolId)));
+  yield* assertSmoke("worker dry-run omits old context guide tool", !workerCustomToolsLine.includes("worker_context_get"));
+  yield* assertSmoke("worker dry-run omits generic lookup router by default", !workerCustomToolsLine.includes("decomp_lookup"));
+  yield* assertSmoke("worker user prompt does not list lookup commands", !workerUserPrompt.includes('"lookup_commands"'));
+  yield* assertSmoke("rendered prompts do not reference design doc", !renderedPrompts.includes("decomp-orchestrator-design.html"));
+  yield* assertSmoke("rendered prompts do not reference Codex skill paths", !renderedPrompts.includes(".codex/skills"));
+  yield* assertSmoke("worker prompt includes structured past PR resources", workerUserPrompt.includes("past_prs"));
+  yield* assertSmoke("worker prompt omits deprecated data sheet resources", !workerUserPrompt.includes("ssbm_data_sheet"));
+  yield* assertSmoke("rendered prompts do not include director scheduling context", !renderedPrompts.includes("legacy/director/context/scheduling.md"));
+  yield* assertSmoke("rendered prompts do not include worker context guide paths", !renderedPrompts.includes("legacy/worker/context/"));
+  yield* assertSmoke("worker user prompt does not duplicate Pi tool affordances", !workerUserPrompt.includes("<available_pi_tools_json>"));
+  yield* assertSmoke("rendered prompts do not include old worker overview context", !renderedPrompts.includes("legacy/worker/context/overview.md"));
+  yield* assertSmoke("rendered prompts do not reference old knowledge references", !renderedPrompts.includes("knowledge/references"));
+  yield* assertSmoke("rendered prompts do not reference old knowledge workflows", !renderedPrompts.includes("knowledge/workflows"));
+  yield* assertSmoke("rendered prompts do not reference targeted iteration workflow file", !renderedPrompts.includes("workflows/targeted-iteration.md"));
+  yield* assertSmoke("rendered prompts omit legacy sweep workflow", !renderedPrompts.includes("melee-decomp-sweep"));
+  yield* assertSmoke("worker prompt omits helper command paths", !workerUserPrompt.includes("decomp_context_lookup.py"));
+  yield* assertSmoke("worker prompt omits deprecated worker knowledge tools", deprecatedWorkerToolIds.every((toolId) => !workerUserPrompt.includes(toolId)));
 
   const summary = {
     state_dir: stateDir,
@@ -1666,13 +1682,13 @@ async function main(): Promise<void> {
     status,
     assertions,
   };
-  await writeFile(smokeSummaryPath, JSON.stringify(summary, null, 2));
-  assertSmoke("smoke summary artifact exists", existsSync(smokeSummaryPath));
+  (yield* fromPromise(() => writeFile(smokeSummaryPath, JSON.stringify(summary, null, 2))));
+  yield* assertSmoke("smoke summary artifact exists", existsSync(smokeSummaryPath));
 
-  console.log(JSON.stringify({ ok: true, stateDir, runId: init.run.id, summaryPath: smokeSummaryPath }, null, 2));
-}
+  yield* Console.log(JSON.stringify({ ok: true, stateDir, runId: init.run.id, summaryPath: smokeSummaryPath }, null, 2));
+});
 
-main().catch((error) => {
+runPromise(main).catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error));
   if (stateDir) console.error(`Smoke state dir: ${stateDir}`);
   process.exit(1);

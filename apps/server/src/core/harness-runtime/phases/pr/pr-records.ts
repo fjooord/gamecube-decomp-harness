@@ -1,18 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Effect, Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
 export const PR_RECORDS_SCHEMA_VERSION = "harness_pr_records_v1";
 export const PR_RECORD_SCHEMA_VERSION = "harness_pr_record_v1";
 export const DEFAULT_PR_BATCH_LIMIT = 3;
 
-export interface PrRecordContext {
-  baseSha?: string;
-  runId?: string;
-  sourcePlan?: JsonObject;
-}
+export const PrRecordContext = Schema.Struct({
+  baseSha: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  runId: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  // Undefined is a real value: a run without a split plan has `sourcePlan: undefined`.
+  sourcePlan: Schema.mutableKey(Schema.optional(JsonObject))
+})
+export type PrRecordContext = typeof PrRecordContext.Type
 
 export interface PrRecordsServiceDeps {
   latestChildDirectory: (root: string) => string;
@@ -301,8 +305,9 @@ export function createPrRecordsService(deps: PrRecordsServiceDeps): {
     const payload = normalizePrRecordsPayload(readPrRecords(stateDir));
     const records = asArray(payload.records).map(asObject);
     const index = records.findIndex((candidate) => stringValue(candidate.branch) === branch);
-    if (index < 0) return null;
-    records[index] = normalizePrRecord(update(records[index]));
+    const current = records[index];
+    if (index < 0 || !current) return null;
+    records[index] = normalizePrRecord(update(current));
     return writePrRecords(stateDir, { ...payload, records, syncedAt: new Date().toISOString() });
   }
 
@@ -354,3 +359,6 @@ export function createPrRecordsService(deps: PrRecordsServiceDeps): {
     writePrRecords,
   };
 }
+
+/** `createPrRecordsService` as an Effect, for Effect callers that build the service in a program. */
+export const createPrRecordsServiceEffect = (deps: PrRecordsServiceDeps) => Effect.sync(() => createPrRecordsService(deps));

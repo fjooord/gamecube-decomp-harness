@@ -37,7 +37,7 @@ import { parseBaseRef } from "@server/core/harness-runtime/phases/sync/upstream.
 import { observeUpstreamDrift, withLiveUpstreamDrift } from "@server/core/harness-state/upstream-drift.js";
 import { quietGit } from "@server/core/harness-runtime/phases/pr/pr-sync.js";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
-import { savePointProgress, scoreTiersProjection, type DashboardScoreTiers } from "./score-tiers.js";
+import { savePointProgress, scoreTiersProjectionEffect, type DashboardScoreTiers } from "./score-tiers.js";
 import {
   completionIndexAt,
   withholdUnverifiedReport,
@@ -77,47 +77,22 @@ import {
   type BoundaryStepDetail,
   type BoundaryStepDetailQuery,
 } from "./boundary-step-detail.js";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
-type WorkerStateOutcome =
-  | "running"
-  | "exact"
-  | "timeout_selected_checkpoint"
-  | "timeout_baseline"
-  | "claim_deadline"
-  | "attempt_budget_exhausted"
-  | "cold_attempt_budget_exhausted"
-  | "improvement_followup_budget_exhausted"
-  | "improvement_banked"
-  | "gate_failed_exact_followup_budget_exhausted"
-  | "accepted_or_no_repair_reasons"
-  | "dry_run"
-  | "recovered_requeued"
-  | "recovered_finished"
-  | "provider_outage"
-  | "provider_error"
-  | "worker_session_failed"
-  | "agent_tool_error"
-  | "validation_qa_lint_failed"
-  | "validation_build_failed"
-  | "validation_snapshot_unavailable"
-  | "validation_no_official_score_change"
-  | "validation_target_regressed"
-  | "validation_same_unit_regression"
-  /** Steering gate enforce rejected the worker's latest attempt: its match depended on behaviour-identical edits. */
-  | "validation_steering_located"
-  /** The edit-scope fence rejected the worker's latest attempt: it declared or filled in classes whose units are not decompiled. */
-  | "validation_edit_scope_rejected"
-  | "validation_failed"
-  | "validation_skipped"
-  | "cancelled"
-  | "finished"
-  | "unknown_error";
-type WorkerStateResult = "exact" | "improved" | "no_progress";
-type StopReason = "target_complete" | "stalled";
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
+const WorkerStateOutcome = Schema.Literals(["running", "exact", "timeout_selected_checkpoint", "timeout_baseline", "claim_deadline", "attempt_budget_exhausted", "cold_attempt_budget_exhausted", "improvement_followup_budget_exhausted", "improvement_banked", "gate_failed_exact_followup_budget_exhausted", "accepted_or_no_repair_reasons", "dry_run", "recovered_requeued", "recovered_finished", "provider_outage", "provider_error", "worker_session_failed", "agent_tool_error", "validation_qa_lint_failed", "validation_build_failed", "validation_snapshot_unavailable", "validation_no_official_score_change", "validation_target_regressed", "validation_same_unit_regression", "validation_steering_located", "validation_edit_scope_rejected", "validation_failed", "validation_skipped", "cancelled", "finished", "unknown_error"])
+type WorkerStateOutcome = typeof WorkerStateOutcome.Type
+const WorkerStateResult = Schema.Literals(["exact", "improved", "no_progress"])
+type WorkerStateResult = typeof WorkerStateResult.Type
+const StopReason = Schema.Literals(["target_complete", "stalled"])
+type StopReason = typeof StopReason.Type
 
+// DashboardGameContext stays a TypeScript type: it uses the imported type GameRuntimeContext.
 export type DashboardGameContext = GameRuntimeContext;
 
+// ActionProjection stays a TypeScript type: it uses the imported type SyncActionId.
 export interface ActionProjection {
   action_id:
     | "run.start"
@@ -135,32 +110,31 @@ export interface ActionProjection {
   confirmation_required: boolean;
 }
 
-export interface DashboardRunRecoveryPoint {
-  event_id: string;
-  sequence: number;
-  occurred_at: string;
-  recovery_reason: string | null;
-  cancelled_claim_ids: string[];
-  cancelled_operation_ids: string[];
-  resulting_status: string | null;
-}
+export const DashboardRunRecoveryPoint = Schema.Struct({
+  event_id: Schema.mutableKey(Schema.String),
+  sequence: Schema.mutableKey(Schema.Number),
+  occurred_at: Schema.mutableKey(Schema.String),
+  recovery_reason: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  cancelled_claim_ids: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  cancelled_operation_ids: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))),
+  resulting_status: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type DashboardRunRecoveryPoint = typeof DashboardRunRecoveryPoint.Type
 
-export interface DashboardProviderCircuit {
-  state: "open" | "closed";
-  status: "waiting_for_provider" | "available";
-  opened_at: string | null;
-  next_probe_at: string | null;
-  probe_interval_seconds: number | null;
-  outage_count: number | null;
-  provider: string | null;
-  model: string | null;
-  last_probe: {
-    at: string;
-    success: boolean | null;
-    error: string | null;
-  } | null;
-}
+export const DashboardProviderCircuit = Schema.Struct({
+  state: Schema.mutableKey(Schema.Literals(["open", "closed"])),
+  status: Schema.mutableKey(Schema.Literals(["waiting_for_provider", "available"])),
+  opened_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  next_probe_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  probe_interval_seconds: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  outage_count: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  provider: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  model: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  last_probe: Schema.mutableKey(Schema.NullOr(Schema.Struct({ at: Schema.mutableKey(Schema.String), success: Schema.mutableKey(Schema.NullOr(Schema.Boolean)), error: Schema.mutableKey(Schema.NullOr(Schema.String)) })))
+})
+export type DashboardProviderCircuit = typeof DashboardProviderCircuit.Type
 
+// DashboardRunSummary stays a TypeScript type: it uses the imported type RunStatus.
 export interface DashboardRunSummary {
   workflow_id: string;
   status: RunStatus;
@@ -183,23 +157,25 @@ export interface DashboardRunSummary {
   recovery_points: DashboardRunRecoveryPoint[];
 }
 
+// GameRunActionState stays a TypeScript type: it uses ActionProjection, which stays a TypeScript type.
 export interface GameRunActionState {
   availableActions: ActionProjection[];
   run: DashboardRunSummary | null;
 }
 
 export interface GameRunActionStateOptions {
-  hasActiveProcess?: (stateDir: string) => { active: boolean };
-  now?: Date | number | string;
-  runId?: string;
+  hasActiveProcess?: ((stateDir: string) => { active: boolean }) | undefined;
+  now?: Date | number | string | undefined;
+  runId?: string | undefined;
   /**
    * Completion holds for the run's board figures (a revision-aware index
    * judges rollback holds at each board's saved revision). Explicit null
    * means the selected game has no active gate.
    */
-  unverified?: CompletionIndexSource | null;
+  unverified?: CompletionIndexSource | null | undefined;
 }
 
+// DashboardSyncSummary stays a TypeScript type: it uses the imported type SyncStatus.
 export interface DashboardSyncSummary {
   workflow_id: string;
   status: SyncStatus;
@@ -256,27 +232,30 @@ export interface DashboardSyncSummary {
   };
 }
 
-interface DashboardKnowledgeJobCounts {
-  jobs_total: number;
-  jobs_succeeded: number;
-  jobs_failed: number;
-  jobs_processing: number;
-}
+const DashboardKnowledgeJobCounts = Schema.Struct({
+  jobs_total: Schema.mutableKey(Schema.Number),
+  jobs_succeeded: Schema.mutableKey(Schema.Number),
+  jobs_failed: Schema.mutableKey(Schema.Number),
+  jobs_processing: Schema.mutableKey(Schema.Number)
+})
+type DashboardKnowledgeJobCounts = typeof DashboardKnowledgeJobCounts.Type
 
-export interface DashboardKnowledgeIntakeSummary {
-  fetched_prs: number;
-  skipped_prs: number;
-  renames_applied: number;
-  tasks_enqueued: number;
-  lanes: string[];
-}
+export const DashboardKnowledgeIntakeSummary = Schema.Struct({
+  fetched_prs: Schema.mutableKey(Schema.Number),
+  skipped_prs: Schema.mutableKey(Schema.Number),
+  renames_applied: Schema.mutableKey(Schema.Number),
+  tasks_enqueued: Schema.mutableKey(Schema.Number),
+  lanes: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type DashboardKnowledgeIntakeSummary = typeof DashboardKnowledgeIntakeSummary.Type
 
-export interface DashboardSyncPublication {
-  remote_application_id?: string;
-  prior_head: string;
-  new_head: string;
-  knowledge_intake: DashboardKnowledgeIntakeSummary | null;
-}
+export const DashboardSyncPublication = Schema.Struct({
+  remote_application_id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  prior_head: Schema.mutableKey(Schema.String),
+  new_head: Schema.mutableKey(Schema.String),
+  knowledge_intake: Schema.mutableKey(Schema.NullOr(DashboardKnowledgeIntakeSummary))
+})
+export type DashboardSyncPublication = typeof DashboardSyncPublication.Type
 
 /**
  * Standing repo-sync posture for the harness.  Unlike
@@ -284,21 +263,24 @@ export interface DashboardSyncPublication {
  * active, and it only consults local git refs — fresh remote observation stays
  * behind the sync actions (refreshSyncUpstreamObservation).
  */
-export interface DashboardRepoSyncState {
-  head: string | null;
-  upstream_ref: string;
-  upstream_anchor: string | null;
-  local_upstream_sha: string | null;
-  behind_count: number | null;
-  last_synced_at: string | null;
-  needs_sync: boolean;
-}
+export const DashboardRepoSyncState = Schema.Struct({
+  head: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  upstream_ref: Schema.mutableKey(Schema.String),
+  upstream_anchor: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  local_upstream_sha: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  behind_count: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  last_synced_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  needs_sync: Schema.mutableKey(Schema.Boolean)
+})
+export type DashboardRepoSyncState = typeof DashboardRepoSyncState.Type
 
+// GameSyncActionState stays a TypeScript type: it uses ActionProjection, which stays a TypeScript type.
 export interface GameSyncActionState {
   availableActions: ActionProjection[];
   sync: DashboardSyncSummary | null;
 }
 
+// HarnessStateView stays a TypeScript type: it uses the imported type HarnessState.
 /** The server-owned, operator-facing game projection. */
 export interface HarnessStateView {
   state: HarnessState | null;
@@ -331,9 +313,10 @@ export interface HarnessStateView {
   available_actions: ActionProjection[];
 }
 
+// HarnessStateViewOptions stays a TypeScript type: it extends the generic type `Pick<GameRunActionStateOptions, "hasActiveProcess" | "now" | "unverified">`.
 export interface HarnessStateViewOptions extends Pick<GameRunActionStateOptions, "hasActiveProcess" | "now" | "unverified"> {
   /** Game checkout used for the local-only repo_sync git observation. */
-  gameContext?: Pick<GameRuntimeContext, "game" | "repoRoot">;
+  gameContext?: Pick<GameRuntimeContext, "game" | "repoRoot"> | undefined;
 }
 
 export interface DashboardReadModelDependencies {
@@ -384,10 +367,13 @@ function syncKnowledgeIntakeSummary(value: unknown): DashboardKnowledgeIntakeSum
   };
 }
 
-function dashboardDeps(): DashboardReadModelDependencies {
-  if (!readModelDependencies) throw new Error("Dashboard read model dependencies have not been configured.");
-  return readModelDependencies;
-}
+/** runDashboard ran before createDashboardReadModel configured its dependencies. */
+export class DashboardDependenciesMissing extends Data.TaggedError("DashboardDependenciesMissing")<{ readonly message: string }> {}
+
+const dashboardDeps: Effect.Effect<DashboardReadModelDependencies, DashboardDependenciesMissing> = Effect.suspend(() =>
+  readModelDependencies
+    ? Effect.succeed(readModelDependencies)
+    : Effect.fail(new DashboardDependenciesMissing({ message: "Dashboard read model dependencies have not been configured." })));
 
 function gameSummary(game: ResolvedGame): unknown {
   return readModelDependencies?.gameToSummary ? readModelDependencies.gameToSummary(game) : defaultGameToSummary(game);
@@ -887,11 +873,16 @@ export function gameRunActionState(
       ? []
       : !lease
       ? (() => {
-          let processIsLive: boolean;
-          try {
-            if (!options.hasActiveProcess) throw new Error("process liveness unavailable");
-            processIsLive = options.hasActiveProcess(store.stateDir).active;
-          } catch {
+          // No liveness probe, or a probe that throws: the liveness is unknown.
+          let processIsLive: boolean | null = null;
+          if (options.hasActiveProcess) {
+            try {
+              processIsLive = options.hasActiveProcess(store.stateDir).active;
+            } catch {
+              processIsLive = null;
+            }
+          }
+          if (processIsLive === null) {
             return [
               stateBlocker(
                 "process_liveness_unknown",
@@ -1177,8 +1168,8 @@ export function gameSyncActionState(
 ): GameSyncActionState {
   const availableActions = SYNC_ACTION_IDS.map((actionId) =>
     gameSyncAction(store, gameId, actionId, undefined, {
-      hasActiveProcess: options.hasActiveProcess,
-      now: options.now,
+      ...(options.hasActiveProcess === undefined ? {} : { hasActiveProcess: options.hasActiveProcess }),
+      ...(options.now === undefined ? {} : { now: options.now }),
       stateDir: store.stateDir,
     }) as ActionProjection,
   );
@@ -1587,7 +1578,7 @@ function loadCurrentBoard(
   campaign?: JsonObject,
   unverified?: CompletionIndexSource,
 ): {
-  units?: JsonObject[]; error?: string; generatedAt?: string; measures: JsonObject; candidates: unknown[]; reportPath?: string; source?: string;
+  units?: JsonObject[]; error?: string; generatedAt?: string | undefined; measures: JsonObject; candidates: unknown[]; reportPath?: string; source?: string;
   savePointSha?: string | null; measuredRevision?: string | null;
 } {
   const current = runId
@@ -3020,6 +3011,29 @@ function epochTargetsForRun(stateDir: string, runId: string): JsonObject[] {
 /** How many of the gate's reasons a dashboard row carries. */
 const UNVERIFIED_REASON_LIMIT = 3;
 
+/** A game as the dashboard reads it: a resolved game, or a partial one from a caller. */
+interface DashboardGame {
+  gameId?: string | null | undefined;
+  id?: string | null | undefined;
+  repoRoot?: string | null | undefined;
+  matching?: { steeringGate?: string | null | undefined; unitModulePrefixes?: readonly string[] | null | undefined } | null | undefined;
+}
+
+/**
+ * The unit-key view of a game: its id and, when it lists them, its module
+ * prefixes. unit-key.ts reads nothing else (prefixes when they are an array,
+ * else the descriptor of the game id).
+ */
+function unitKeyGame(game: DashboardGame | null | undefined): UnitKeyGame {
+  if (!game) return game;
+  const prefixes = game.matching?.unitModulePrefixes;
+  return {
+    ...(game.gameId === undefined ? {} : { gameId: game.gameId }),
+    ...(game.id === undefined ? {} : { id: game.id }),
+    ...(Array.isArray(prefixes) ? { matching: { unitModulePrefixes: [...prefixes] } } : {}),
+  };
+}
+
 /**
  * The game's completion holds, or undefined for games without an active
  * steering gate (Melee): their rows and counts stay exactly as before.
@@ -3032,11 +3046,7 @@ const UNVERIFIED_REASON_LIMIT = 3;
  */
 function unverifiedIndexForDashboard(
   stateDir: string,
-  game: {
-    gameId?: string | null;
-    repoRoot?: string | null;
-    matching?: { steeringGate?: string | null; unitModulePrefixes?: readonly string[] | null } | null;
-  } | null | undefined,
+  game: DashboardGame | null | undefined,
   repoRoot?: string | null,
 ): SteeringCompletionHolds | undefined {
   const steeringGate = game?.matching?.steeringGate ?? null;
@@ -3044,7 +3054,7 @@ function unverifiedIndexForDashboard(
   try {
     const store = openState(stateDir);
     try {
-      return holdsForGame(steeringCompletionHolds(store, { gameId: game.gameId, steeringGate }, repoRoot || game.repoRoot || null), game);
+      return holdsForGame(steeringCompletionHolds(store, { gameId: game.gameId, steeringGate }, repoRoot || game.repoRoot || null), unitKeyGame(game));
     } finally {
       store.db.close();
     }
@@ -3473,7 +3483,7 @@ function knowledgeIntakeSummary(stateDir: string, graphDbPath: string): JsonObje
 
 function runDetails(stateDir: string, explicitRunId = "", game: ResolvedGame | null = null): JsonObject {
   let holds = unverifiedIndexForDashboard(stateDir, game);
-  let unitGame: UnitKeyGame = game;
+  let unitGame: UnitKeyGame = unitKeyGame(game);
   const store = openState(stateDir);
   let status: JsonObject;
   let runId = explicitRunId;
@@ -3755,22 +3765,25 @@ function runScopedTrustedReport(report: JsonObject, runCreatedAt: string, report
   return report;
 }
 
-async function runDashboard(paths: DashboardGameContext): Promise<JsonObject> {
+function runDashboard(paths: DashboardGameContext): Promise<JsonObject> {
+  return runPromise(runDashboardEffect(paths));
+}
+
+const runDashboardEffect = (paths: DashboardGameContext) => Effect.gen(function* () {
   const { stateDir } = paths;
-  const holds = unverifiedIndexForDashboard(stateDir, paths.game, paths.repoRoot);
+  const holds = yield* fromSync(() => unverifiedIndexForDashboard(stateDir, paths.game, paths.repoRoot));
   // Active rows label rows and count; the holds withhold every stored figure at its saved revision.
   const unverified = holds?.active;
-  let repoRoot = paths.repoRoot;
-  const store = openState(stateDir);
-  let status: JsonObject;
-  let runId = "";
-  let runCreatedAt = "";
-  let runDesiredWorkers = 0;
-  let providerCircuit: DashboardProviderCircuit | null = null;
-  let canonicalState: HarnessState | null = null;
-  let boundary: BoundaryDashboard = { current: null, recent: [] };
-  try {
-    canonicalState = paths.game ? getHarnessState(store.db, paths.game.gameId) : null;
+  const store = yield* fromSync(() => openState(stateDir));
+  const selected = yield* fromSync(() => {
+    let status: JsonObject;
+    let repoRoot = paths.repoRoot;
+    let runId = "";
+    let runCreatedAt = "";
+    let runDesiredWorkers = 0;
+    let providerCircuit: DashboardProviderCircuit | null = null;
+    let boundary: BoundaryDashboard = { current: null, recent: [] };
+    const canonicalState: HarnessState | null = paths.game ? getHarnessState(store.db, paths.game.gameId) : null;
     const selectedRun = canonicalState?.history.run_id ? getRun(store, canonicalState.history.run_id) : null;
     status = selectedRun ? runStatusProjection(store, selectedRun) : { run: null };
     const run = asObject(status.run);
@@ -3782,50 +3795,59 @@ async function runDashboard(paths: DashboardGameContext): Promise<JsonObject> {
       providerCircuit = providerCircuitProjection(store, runId);
     }
     repoRoot = dashboardAuthorityRepoRoot(paths, canonicalState);
-  } finally {
-    store.db.close();
-  }
+    return { status, repoRoot, runId, runCreatedAt, runDesiredWorkers, providerCircuit, boundary };
+  }).pipe(Effect.ensuring(Effect.sync(() => store.db.close())));
+  const { status, runId, runCreatedAt, runDesiredWorkers, providerCircuit, boundary } = selected;
+  const repoRoot = selected.repoRoot;
 
-  const initialSnapshot = runId ? latestInitialSnapshot(stateDir, runId) : {};
-  let initialMeasures = compactMeasures(withholdUnverifiedStoredMeasures(measuresFromSnapshot(initialSnapshot), stringValue(initialSnapshot.reportPath),
-    completionIndexAt(holds, boardRevision(initialSnapshot))));
-  const campaign = campaignProgress(dashboardDeps().campaignStatus(repoRoot, stateDir, paths.game?.baseRef ?? "origin/master", paths.game?.gameId ?? ""), holds);
+  const initialSnapshot = runId ? yield* fromSync(() => latestInitialSnapshot(stateDir, runId)) : {};
+  let initialMeasures = yield* fromSync(() => compactMeasures(withholdUnverifiedStoredMeasures(measuresFromSnapshot(initialSnapshot), stringValue(initialSnapshot.reportPath),
+    completionIndexAt(holds, boardRevision(initialSnapshot)))));
+  const deps = yield* dashboardDeps;
+  const campaign = yield* fromSync(() => campaignProgress(deps.campaignStatus(repoRoot, stateDir, paths.game?.baseRef ?? "origin/master", paths.game?.gameId ?? ""), holds));
   const observedUpstream = stringValue(campaign.baseSha);
-  if (observedUpstream) {
-    await dashboardDeps().refreshSyncUpstreamObservation?.(paths, observedUpstream);
+  const refreshUpstream = deps.refreshSyncUpstreamObservation;
+  if (observedUpstream && refreshUpstream) {
+    yield* fromPromise(() => refreshUpstream(paths, observedUpstream));
   }
-  const loadedBoard = loadCurrentBoard(stateDir, runId, campaign, holds);
-  const currentBoard = holds
-    ? { ...loadedBoard, candidates: annotateUnverified(loadedBoard.candidates, holds.active), unverified_matches: holds.unknown ? null : holds.active.size }
-    : loadedBoard;
-  // With no run baseline, "start" is the campaign anchor: the last save point.
-  // A future run measures forward from here, and until then the metric table
-  // shows drift since the anchor instead of n/a.
-  let initialSource: string | null = runId ? "run" : null;
-  let initialGeneratedAt: unknown = initialSnapshot.generatedAt ?? null;
-  if (!summaryHasValue(measuresFromSnapshot(initialSnapshot))) {
-    const savePoint = asObject(campaign.savePoint);
-    const savePointMeasures = asObject(asObject(savePoint.payload).measures);
-    if (Object.keys(savePointMeasures).length > 0) {
-      initialMeasures = compactMeasures(savePointMeasures);
-      initialSource = "save_point";
-      initialGeneratedAt = savePoint.createdAt ?? null;
+  // The board, worker state and report reads stay one sync step, in their order.
+  const reads = yield* fromSync(() => {
+    const loadedBoard = loadCurrentBoard(stateDir, runId, campaign, holds);
+    const currentBoard = holds
+      ? { ...loadedBoard, candidates: annotateUnverified(loadedBoard.candidates, holds.active), unverified_matches: holds.unknown ? null : holds.active.size }
+      : loadedBoard;
+    // With no run baseline, "start" is the campaign anchor: the last save point.
+    // A future run measures forward from here, and until then the metric table
+    // shows drift since the anchor instead of n/a.
+    let initialSource: string | null = runId ? "run" : null;
+    let initialGeneratedAt: unknown = initialSnapshot.generatedAt ?? null;
+    if (!summaryHasValue(measuresFromSnapshot(initialSnapshot))) {
+      const savePoint = asObject(campaign.savePoint);
+      const savePointMeasures = asObject(asObject(savePoint.payload).measures);
+      if (Object.keys(savePointMeasures).length > 0) {
+        initialMeasures = compactMeasures(savePointMeasures);
+        initialSource = "save_point";
+        initialGeneratedAt = savePoint.createdAt ?? null;
+      }
     }
-  }
-  const workerStates = runId ? annotateWorkerCompletionHolds(stateDir, runId, workerStatesForRun(stateDir, runId, 100), holds) : [];
-  const allWorkerStates = runId ? annotateWorkerCompletionHolds(stateDir, runId, workerStatesForRun(stateDir, runId, 0), holds) : [];
-  const progressWorkerStates = workerStates.filter((workerState) => {
-    const result = workerStateResult(workerState);
-    return result === "exact" || result === "improved";
+    const workerStates = runId ? annotateWorkerCompletionHolds(stateDir, runId, workerStatesForRun(stateDir, runId, 100), holds) : [];
+    const allWorkerStates = runId ? annotateWorkerCompletionHolds(stateDir, runId, workerStatesForRun(stateDir, runId, 0), holds) : [];
+    const progressWorkerStates = workerStates.filter((workerState) => {
+      const result = workerStateResult(workerState);
+      return result === "exact" || result === "improved";
+    });
+    const improvements = withholdUnverifiedExact(improvementRowsFromWorkerStates(allWorkerStates, unitKeyGame(paths.game)), unverified);
+    const improvedFiles = fileImprovementRows(improvements);
+    const epochTargets = runId ? annotateUnverified(epochTargetsForRun(stateDir, runId), unverified) : [];
+    const trustedReport = trustedReportProgress(trustedReportFromDatabase(stateDir, runId, runCreatedAt),
+      completionIndexAt(holds, loadedBoard.savePointSha || loadedBoard.measuredRevision || null), unverified);
+    const checkpoint = runId ? checkpointForRun(stateDir, runId) : null;
+    const handoff = runId ? handoffForRun(stateDir, runId, checkpoint) : { checkpoint: null, qa: null, splitPlan: null };
+    const epochs = runId ? runningEpochHistory(stateDir, 48, holds === undefined ? {} : { unverified: holds }).filter(epoch => epoch.runId === runId) : [];
+    return { currentBoard, initialMeasures, initialSource, initialGeneratedAt, workerStates, allWorkerStates, progressWorkerStates, improvements, improvedFiles, epochTargets, trustedReport, checkpoint, handoff, epochs };
   });
-  const improvements = withholdUnverifiedExact(improvementRowsFromWorkerStates(allWorkerStates, paths.game), unverified);
-  const improvedFiles = fileImprovementRows(improvements);
-  const epochTargets = runId ? annotateUnverified(epochTargetsForRun(stateDir, runId), unverified) : [];
-  const trustedReport = trustedReportProgress(trustedReportFromDatabase(stateDir, runId, runCreatedAt),
-    completionIndexAt(holds, loadedBoard.savePointSha || loadedBoard.measuredRevision || null), unverified);
-  const checkpoint = runId ? checkpointForRun(stateDir, runId) : null;
-  const handoff = runId ? handoffForRun(stateDir, runId, checkpoint) : { checkpoint: null, qa: null, splitPlan: null };
-  const epochs = runId ? runningEpochHistory(stateDir, 48, { unverified: holds }).filter(epoch => epoch.runId === runId) : [];
+  const { currentBoard, initialSource, initialGeneratedAt, workerStates, allWorkerStates, progressWorkerStates, improvements, improvedFiles, epochTargets, trustedReport, checkpoint, handoff, epochs } = reads;
+  initialMeasures = reads.initialMeasures;
   const gameId = paths.game?.gameId ?? "";
   let harnessState: HarnessStateView | null = null;
   let scoreTiers: DashboardScoreTiers = {
@@ -3838,25 +3860,25 @@ async function runDashboard(paths: DashboardGameContext): Promise<JsonObject> {
     timeline: [],
   };
   if (gameId) {
-    const harnessStateStore = openState(stateDir);
-    try {
-      scoreTiers = await scoreTiersProjection(harnessStateStore, gameId, {
+    const harnessStateStore = yield* fromSync(() => openState(stateDir));
+    yield* Effect.gen(function* () {
+      scoreTiers = yield* scoreTiersProjectionEffect(harnessStateStore, gameId, {
         unverified: holds,
         labels: unverified,
         sourceState: { head: stringValue(asObject(campaign.head).sha) || null, dirty: typeof asObject(campaign.head).dirty === "boolean" ? asObject(campaign.head).dirty as boolean : null },
       });
-      harnessState = getHarnessStateView(harnessStateStore, gameId, {
+      harnessState = yield* fromSync(() => getHarnessStateView(harnessStateStore, gameId, {
         unverified: holds ?? null,
         gameContext: { game: paths.game, repoRoot: repoRoot || paths.repoRoot },
-        hasActiveProcess: dashboardDeps().hasActiveProcess,
-      });
-    } finally {
-      harnessStateStore.db.close();
-    }
+        hasActiveProcess: deps.hasActiveProcess,
+      }));
+    }).pipe(Effect.ensuring(Effect.sync(() => harnessStateStore.db.close())));
   }
-  return {
+  const finalHarnessState: HarnessStateView | null = harnessState;
+  const finalScoreTiers: DashboardScoreTiers = scoreTiers;
+  return yield* fromSync((): JsonObject => ({
     game: paths.game ? gameSummary(paths.game) : null,
-    harnessState,
+    harnessState: finalHarnessState,
     gameWarnings: paths.game?.warnings ?? [],
     repoRoot,
     configuredRepoRoot: paths.repoRoot,
@@ -3871,7 +3893,7 @@ async function runDashboard(paths: DashboardGameContext): Promise<JsonObject> {
       source: initialSource,
     },
     current: currentBoard,
-    scoreTiers,
+    scoreTiers: finalScoreTiers,
     trustedReport,
     checkpoint,
     handoff,
@@ -3889,7 +3911,7 @@ async function runDashboard(paths: DashboardGameContext): Promise<JsonObject> {
     progressWorkerStates,
     touchedFiles: touchedFilesFromWorkerStates(allWorkerStates),
     events: runId ? eventsForRun(stateDir, runId, 40) : [],
-    process: dashboardDeps().processStatus(stateDir, paths.game),
+    process: deps.processStatus(stateDir, paths.game),
     campaign,
     epochs,
     checkpointProgress: runId
@@ -3902,6 +3924,6 @@ async function runDashboard(paths: DashboardGameContext): Promise<JsonObject> {
           desiredWorkers: runDesiredWorkers,
         })
       : null,
-    prs: dashboardDeps().buildPrRecordsView(stateDir, runId),
-  };
-}
+    prs: deps.buildPrRecordsView(stateDir, runId),
+  }));
+});

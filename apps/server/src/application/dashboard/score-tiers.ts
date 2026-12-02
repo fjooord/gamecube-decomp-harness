@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { getHarnessState } from "@server/core/harness-state/state.js";
+import { getHarnessStateEffect, type HarnessStateError } from "@server/core/harness-state/state.js";
 import { completionIndexUnknown, isUnverifiedTarget, type UnverifiedIndex } from "@server/core/harness-runtime/phases/running/board/candidates.js";
 import {
   completionIndexAt,
@@ -18,82 +18,73 @@ import type { StateStore } from "@server/core/orchestrator-state";
 import { buildRegressionReport, type ReportEntry } from "@server/core/validation/objdiff/report.js";
 import { judgeMasterBreakages } from "@server/core/harness-runtime/phases/running/epochs/certified-regression.js";
 import { gitRevAncestry } from "@server/core/validation/steering/unverified-certification.js";
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
-export type ScoreTierState = "in_branch" | "in_upstream";
-export type ScoreTimelineKind = "baseline" | "epoch_finish" | "pr_sync" | "legacy";
+export const ScoreTierState = Schema.Literals(["in_branch", "in_upstream"])
+export type ScoreTierState = typeof ScoreTierState.Type
+export const ScoreTimelineKind = Schema.Literals(["baseline", "epoch_finish", "pr_sync", "legacy"])
+export type ScoreTimelineKind = typeof ScoreTimelineKind.Type
 
-export interface ScoreTierMatch {
-  targetKey: string;
-  unit: string;
-  symbol: string;
-  score: number;
-  oldScore: number;
-  newScore: number;
-  delta: number;
-  bytesDelta?: number;
-  kind?: "function" | "section";
-  state: ScoreTierState;
-}
+export const ScoreTierMatch = Schema.Struct({
+  targetKey: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  score: Schema.mutableKey(Schema.Number),
+  oldScore: Schema.mutableKey(Schema.Number),
+  newScore: Schema.mutableKey(Schema.Number),
+  delta: Schema.mutableKey(Schema.Number),
+  bytesDelta: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  kind: Schema.mutableKey(Schema.optionalKey(Schema.Literals(["function", "section"]))),
+  state: Schema.mutableKey(ScoreTierState)
+})
+export type ScoreTierMatch = typeof ScoreTierMatch.Type
 
-export interface ScoreTierImprovement {
-  targetKey: string;
-  unit: string;
-  symbol: string;
-  delta: number;
-  oldScore: number;
-  newScore: number;
-  bytesDelta?: number;
-  kind?: "function" | "section";
-  state: ScoreTierState;
+export const ScoreTierImprovement = Schema.Struct({
+  targetKey: Schema.mutableKey(Schema.String),
+  unit: Schema.mutableKey(Schema.String),
+  symbol: Schema.mutableKey(Schema.String),
+  delta: Schema.mutableKey(Schema.Number),
+  oldScore: Schema.mutableKey(Schema.Number),
+  newScore: Schema.mutableKey(Schema.Number),
+  bytesDelta: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+  kind: Schema.mutableKey(Schema.optionalKey(Schema.Literals(["function", "section"]))),
+  state: Schema.mutableKey(ScoreTierState),
   /** A 100% function still `unverified_match`: not a match, listed with the improvements. */
-  verification?: "unverified_match";
-}
+  verification: Schema.mutableKey(Schema.optionalKey(Schema.Literal("unverified_match")))
+})
+export type ScoreTierImprovement = typeof ScoreTierImprovement.Type
 
-export interface ScoreTierPoint {
-  savePointId: string;
-  commitSha: string | null;
-  score: number | null;
-  measures: Record<string, unknown>;
-  kind: ScoreTimelineKind;
-  label: string | null;
-  createdAt: string;
-}
+export const ScoreTierPoint = Schema.Struct({
+  savePointId: Schema.mutableKey(Schema.String),
+  commitSha: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  measures: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))),
+  kind: Schema.mutableKey(ScoreTimelineKind),
+  label: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  createdAt: Schema.mutableKey(Schema.String)
+})
+export type ScoreTierPoint = typeof ScoreTierPoint.Type
 
-export interface DashboardScoreTiers {
-  baseline: {
-    score: number | null;
-    measures: Record<string, unknown>;
-    anchorRevision: string | null;
-    savePointId: string | null;
-  };
-  confirmed: {
-    score: number | null;
-    measures: Record<string, unknown>;
-    delta: number | null;
-    savePointId: string | null;
-    anchorRevision: string | null;
-    comparisonStatus: "vs_upstream" | "baseline_unavailable";
-    matches: ScoreTierMatch[];
-    improvements: ScoreTierImprovement[];
-    breakages: ScoreTierImprovement[];
-  };
-  tentative: {
-    matches: ScoreTierMatch[];
-    improvements: ScoreTierImprovement[];
-  };
-  timeline: ScoreTierPoint[];
-}
+export const DashboardScoreTiers = Schema.Struct({
+  baseline: Schema.mutableKey(Schema.Struct({ score: Schema.mutableKey(Schema.NullOr(Schema.Number)), measures: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))), anchorRevision: Schema.mutableKey(Schema.NullOr(Schema.String)), savePointId: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
+  confirmed: Schema.mutableKey(Schema.Struct({ score: Schema.mutableKey(Schema.NullOr(Schema.Number)), measures: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))), delta: Schema.mutableKey(Schema.NullOr(Schema.Number)), savePointId: Schema.mutableKey(Schema.NullOr(Schema.String)), anchorRevision: Schema.mutableKey(Schema.NullOr(Schema.String)), comparisonStatus: Schema.mutableKey(Schema.Literals(["vs_upstream", "baseline_unavailable"])), matches: Schema.mutableKey(Schema.mutable(Schema.Array(ScoreTierMatch))), improvements: Schema.mutableKey(Schema.mutable(Schema.Array(ScoreTierImprovement))), breakages: Schema.mutableKey(Schema.mutable(Schema.Array(ScoreTierImprovement))) })),
+  tentative: Schema.mutableKey(Schema.Struct({ matches: Schema.mutableKey(Schema.mutable(Schema.Array(ScoreTierMatch))), improvements: Schema.mutableKey(Schema.mutable(Schema.Array(ScoreTierImprovement))) })),
+  timeline: Schema.mutableKey(Schema.mutable(Schema.Array(ScoreTierPoint)))
+})
+export type DashboardScoreTiers = typeof DashboardScoreTiers.Type
 
-interface SavePointRow {
-  id: string;
-  trigger_kind: string;
-  label: string | null;
-  commit_sha: string | null;
-  matched_code_percent: number | null;
-  report_path: string | null;
-  payload_json: string;
-  created_at: string;
-}
+const SavePointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  trigger_kind: Schema.mutableKey(Schema.String),
+  label: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  commit_sha: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  matched_code_percent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  report_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  payload_json: Schema.mutableKey(Schema.String),
+  created_at: Schema.mutableKey(Schema.String)
+})
+type SavePointRow = typeof SavePointRow.Type
 
 function parseObject(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
@@ -112,13 +103,14 @@ function finiteNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export interface SavePointProgressRow {
-  matched_code_percent: number | null;
+export const SavePointProgressRow = Schema.Struct({
+  matched_code_percent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** The saved revision: a revision-aware index withholds the figures under its own holds. */
-  commit_sha?: string | null;
-  report_path?: string | null;
-  payload_json: string;
-}
+  commit_sha: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  report_path: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  payload_json: Schema.mutableKey(Schema.String)
+})
+export type SavePointProgressRow = typeof SavePointProgressRow.Type
 
 /** Re-derived stored progress per `report_path` + mtime + active rows: archived reports are immutable but large. */
 const progressCache = new Map<string, Record<string, unknown>>();
@@ -258,19 +250,20 @@ function confirmedComparison(baseline: SavePointRow | null, confirmed: SavePoint
  * that holds its certified baseline, or a function still unverified) are not
  * breakages (certified-regression.ts `judgeMasterBreakages`).
  */
-async function judgeConfirmedBreakages<T extends { breakages: ScoreTierImprovement[] }>(
+const judgeConfirmedBreakages = <T extends { breakages: ScoreTierImprovement[] }>(
   store: StateStore,
   gameId: string,
   tier: T,
   provenance: { measuredRev: string | null; repoRoot: string | null },
-): Promise<T> {
+) => Effect.gen(function* () {
   if (tier.breakages.length === 0) return tier;
-  const rows = tier.breakages.map((row) => ({ row, unitName: row.unit, itemName: row.symbol, toPercent: row.newScore, kind: row.kind }));
+  const rows = tier.breakages.map((row) => ({ row, unitName: row.unit, itemName: row.symbol, toPercent: row.newScore, ...(row.kind === undefined ? {} : { kind: row.kind }) }));
   // Only landings proven to be in the measured save point's commit excuse a row (no repo: none).
-  if (!provenance.repoRoot || !provenance.measuredRev) return tier;
-  const { kept } = await judgeMasterBreakages(rows, { store, gameId, measuredRev: provenance.measuredRev, isAncestor: gitRevAncestry(provenance.repoRoot) });
+  const { repoRoot, measuredRev } = provenance;
+  if (!repoRoot || !measuredRev) return tier;
+  const { kept } = yield* fromPromise(() => judgeMasterBreakages(rows, { store, gameId, measuredRev, isAncestor: gitRevAncestry(repoRoot) }));
   return kept.length === rows.length ? tier : { ...tier, breakages: kept.map(({ row }) => row) };
-}
+});
 
 /**
  * Matches of functions still held (`unverified_match`, an uncertified
@@ -366,23 +359,33 @@ function keyedCompletionSource(source: CompletionIndexSource | undefined, game: 
   return { ...source, at: (rev) => keyed(source.at(rev)) };
 }
 
-export async function scoreTiersProjection(
+export interface ScoreTiersProjectionOptions {
+  sourceState?: { head: string | null; dirty: boolean | null } | undefined;
+  /**
+   * Steering-gated games: the completion holds (active `unverified_match`
+   * rows; a revision-aware index adds the rollback holds of each save
+   * point's own commit). Every score, measure and timeline point withholds
+   * them and their matches list as improvements. Omitted (Melee, gate
+   * off): the stored figures.
+   */
+  unverified?: CompletionIndexSource | undefined;
+  /** Active rows that flag withheld matches (default: every withheld match is flagged). */
+  labels?: UnverifiedIndex | undefined;
+}
+
+export function scoreTiersProjection(
   store: StateStore,
   gameId: string,
-  options: {
-    sourceState?: { head: string | null; dirty: boolean | null };
-    /**
-     * Steering-gated games: the completion holds (active `unverified_match`
-     * rows; a revision-aware index adds the rollback holds of each save
-     * point's own commit). Every score, measure and timeline point withholds
-     * them and their matches list as improvements. Omitted (Melee, gate
-     * off): the stored figures.
-     */
-    unverified?: CompletionIndexSource;
-    /** Active rows that flag withheld matches (default: every withheld match is flagged). */
-    labels?: UnverifiedIndex;
-  } = {},
+  options: ScoreTiersProjectionOptions = {},
 ): Promise<DashboardScoreTiers> {
+  return runPromise(scoreTiersProjectionEffect(store, gameId, options));
+}
+
+export const scoreTiersProjectionEffect = (
+  store: StateStore,
+  gameId: string,
+  options: ScoreTiersProjectionOptions = {},
+): Effect.Effect<DashboardScoreTiers, HarnessStateError | Rejected> => Effect.gen(function* () {
   const empty: DashboardScoreTiers = {
     baseline: { score: null, measures: {}, anchorRevision: null, savePointId: null },
     confirmed: {
@@ -392,8 +395,10 @@ export async function scoreTiersProjection(
     tentative: { matches: [], improvements: [] },
     timeline: [],
   };
-  const canonicalState = getHarnessState(store.db, gameId);
+  const canonicalState = yield* getHarnessStateEffect(store.db, gameId);
   if (canonicalState) {
+    // The save point reads and the comparison stay one sync step, as before; only the breakage judgement awaits.
+    const prepared = yield* fromSync(() => {
     const unverified = keyedCompletionSource(options.unverified, gameId);
     const progress = new Map<string, { score: number | null; measures: Record<string, unknown> }>();
     const rowProgress = (row: SavePointRow) => {
@@ -442,11 +447,14 @@ export async function scoreTiersProjection(
       options.sourceState.head === canonicalState.source.head && latest?.commit_sha === canonicalState.source.head;
     const withheldComparison = withholdUnverifiedMatches(confirmedComparison(baselineReportRow, latest),
       latest ? completionIndexAt(unverified, latest.commit_sha) : undefined, options.labels, gameId);
+    return { score, measures, savePoints, baseline, latest, fresh, unverified, withheldComparison };
+    });
+    const { score, measures, savePoints, baseline, latest, fresh, unverified, withheldComparison } = prepared;
     // Steering-gated games: an open-verification target is judged against its certified baseline, not the uncertified upstream score.
     const comparison = options.unverified
-      ? await judgeConfirmedBreakages(store, gameId, withheldComparison, { measuredRev: latest?.commit_sha ?? null, repoRoot: canonicalState.source.worktree || null })
+      ? yield* judgeConfirmedBreakages(store, gameId, withheldComparison, { measuredRev: latest?.commit_sha ?? null, repoRoot: canonicalState.source.worktree || null })
       : withheldComparison;
-    return {
+    return yield* fromSync((): DashboardScoreTiers => ({
       ...empty,
       baseline: { score: baseline ? score(baseline) : null, measures: baseline ? measures(baseline) : {}, anchorRevision: baseline?.commit_sha ?? canonicalState.source.upstream_revision, savePointId: baseline?.id ?? null },
       // A scalar comparison needs matching metric/build scope. Keep delta unknown
@@ -466,7 +474,7 @@ export async function scoreTiersProjection(
       tentative: withholdUnverifiedMatches(tentativeWins(store, canonicalState.history.run_id),
         completionIndexAt(unverified, options.sourceState?.head ?? canonicalState.source.head), options.labels, gameId),
       timeline: savePoints.map((row) => ({ savePointId: row.id, commitSha: row.commit_sha, score: score(row), measures: measures(row), kind: scoreTimelineKind(row.trigger_kind, row.label), label: row.label, createdAt: row.created_at })),
-    };
+    }));
   }
   return empty;
-}
+});

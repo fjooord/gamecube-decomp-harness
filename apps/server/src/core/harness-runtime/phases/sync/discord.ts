@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 
 import { sourceStorageRoot } from "@server/core/knowledge/paths.js";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { fromPromise, fromSync, reason, runPromise } from "@server/core/shared/run";
+import { Effect } from "effect";
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 5 * 60 * 1_000;
 
@@ -14,11 +16,15 @@ function logOutput(stream: "stdout" | "stderr", output: string): void {
 export async function refreshDiscordMirror(options: {
   timeoutMs?: number;
 }): Promise<{ ok: boolean; detail: string }> {
-  const cwd = sourceStorageRoot("discord_raw");
+  return runPromise(refreshDiscordMirrorEffect(options));
+}
+
+export const refreshDiscordMirrorEffect = (options: { timeoutMs?: number }) => Effect.gen(function* () {
+  const cwd = yield* fromSync(() => sourceStorageRoot("discord_raw"));
   const timeoutMs = Math.max(1, Math.floor(options.timeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS));
 
-  try {
-    return await new Promise((resolveResult) => {
+  // The child process is driven by its events, so the refresh stays one Promise; it never rejects by design.
+  return yield* fromPromise(() => new Promise<{ ok: boolean; detail: string }>((resolveResult) => {
       let settled = false;
       let timedOut = false;
       let stdout = "";
@@ -72,11 +78,11 @@ export async function refreshDiscordMirror(options: {
         }
         finish({ ok: true, detail: "Discord mirror refresh completed" });
       });
-    });
-  } catch (error) {
-    return {
+  })).pipe(Effect.catchCause((cause) => {
+    const error = reason(cause);
+    return Effect.succeed({
       ok: false,
       detail: `Discord mirror refresh failed: ${error instanceof Error ? error.message : String(error)}`,
-    };
-  }
-}
+    });
+  }));
+});

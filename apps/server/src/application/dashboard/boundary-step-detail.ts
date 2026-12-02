@@ -3,39 +3,44 @@ import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Database } from "bun:sqlite";
 import type { CompletionIndexSource } from "@server/core/harness-runtime/phases/running/board/unverified-measures.js";
 import { BOUNDARY_STEP_KEYS, boundaryDashboardForRun, projectBoundaryDashboard, withholdUnverifiedSavePointScores, type BoundaryEpochRow, type BoundaryEventRow, type BoundaryGameEventRow, type BoundarySavePointRow, type BoundaryView } from "./boundary-view";
+import { Schema } from "effect"
 
-export interface BoundaryStepDetail {
-  runId: string;
-  epochId: string;
-  ordinal: number | null;
-  attempt: number;
-  step: string;
-  window: { from: string | null; to: string | null };
-  stepWindow: { from: string | null; to: string | null };
-  events: Array<{ id: string; event_type: string; created_at: string; payload: Record<string, unknown> }>;
-  error: string | null;
-  artifactDir: string | null;
-  artifacts: Array<{ name: string; sizeBytes: number; text: string | null; truncated: boolean }>;
-  stderrLog: { path: string; from: string; to: string; lines: string[]; truncated: boolean } | null;
-}
+export const BoundaryStepDetail = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  epochId: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  attempt: Schema.mutableKey(Schema.Number),
+  step: Schema.mutableKey(Schema.String),
+  window: Schema.mutableKey(Schema.Struct({ from: Schema.mutableKey(Schema.NullOr(Schema.String)), to: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
+  stepWindow: Schema.mutableKey(Schema.Struct({ from: Schema.mutableKey(Schema.NullOr(Schema.String)), to: Schema.mutableKey(Schema.NullOr(Schema.String)) })),
+  events: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ id: Schema.mutableKey(Schema.String), event_type: Schema.mutableKey(Schema.String), created_at: Schema.mutableKey(Schema.String), payload: Schema.mutableKey(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))) })))),
+  error: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  artifactDir: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  artifacts: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.Struct({ name: Schema.mutableKey(Schema.String), sizeBytes: Schema.mutableKey(Schema.Number), text: Schema.mutableKey(Schema.NullOr(Schema.String)), truncated: Schema.mutableKey(Schema.Boolean) })))),
+  stderrLog: Schema.mutableKey(Schema.NullOr(Schema.Struct({ path: Schema.mutableKey(Schema.String), from: Schema.mutableKey(Schema.String), to: Schema.mutableKey(Schema.String), lines: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String))), truncated: Schema.mutableKey(Schema.Boolean) })))
+})
+export type BoundaryStepDetail = typeof BoundaryStepDetail.Type
 
-export interface BoundaryStepDetailQuery {
-  epochId: string;
-  attempt: number;
-  step: string;
-}
+export const BoundaryStepDetailQuery = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  attempt: Schema.mutableKey(Schema.Number),
+  step: Schema.mutableKey(Schema.String)
+})
+export type BoundaryStepDetailQuery = typeof BoundaryStepDetailQuery.Type
 
-export interface BoundaryStepDetailNotFound {
-  error: string;
-  notFound: "epoch" | "attempt" | "step";
-}
+export const BoundaryStepDetailNotFound = Schema.Struct({
+  error: Schema.mutableKey(Schema.String),
+  notFound: Schema.mutableKey(Schema.Literals(["epoch", "attempt", "step"]))
+})
+export type BoundaryStepDetailNotFound = typeof BoundaryStepDetailNotFound.Type
 
-export interface BoundaryDetailFsEntry {
-  name: string;
-  sizeBytes: number;
-  isDirectory?: boolean;
-  isSymbolicLink?: boolean;
-}
+export const BoundaryDetailFsEntry = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  sizeBytes: Schema.mutableKey(Schema.Number),
+  isDirectory: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  isSymbolicLink: Schema.mutableKey(Schema.optionalKey(Schema.Boolean))
+})
+export type BoundaryDetailFsEntry = typeof BoundaryDetailFsEntry.Type
 
 export interface BoundaryDetailFs {
   readBytes(path: string, offset: number, length: number): Buffer | null;

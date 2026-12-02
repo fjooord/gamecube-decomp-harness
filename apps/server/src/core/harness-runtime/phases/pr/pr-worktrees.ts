@@ -1,4 +1,4 @@
-import { executeBuildTask, remoteBuildsEnabled } from "@server/core/validation/build/execution.js";
+import { executeBuildTaskEffect, remoteBuildsEnabledEffect } from "@server/core/validation/build/execution.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import {
   isHostToolPlatform,
   requiredStateToolArtifactError,
   resolveStateToolArtifact,
-  resolveToolPlatform,
+  resolveToolPlatformEffect,
   type ToolPlatform,
 } from "@server/core/tools/platform.js";
 import { installMwccCacheShim } from "@server/core/tools/mwcc-cache.js";
@@ -21,7 +21,7 @@ import {
 import { uiLog } from "@server/infrastructure/logging/ui-log";
 import { Database } from "bun:sqlite";
 import { createOrchestratorStateOrm } from "@server/core/orchestrator-state";
-import { branchSteeringHolds, type SteeringPrHold } from "./checkpoint/steering-holds.js";
+import { branchSteeringHoldsEffect, type SteeringPrHold } from "./checkpoint/steering-holds.js";
 import { unverifiedMatchKey } from "@server/core/harness-runtime/run-state/unverified-matches.js";
 import { canonicalUnit, targetKey, unitKeyedGet, withUnitKeys, type UnitKeyGame } from "@server/core/harness-runtime/run-state/unit-key.js";
 import { steeringGateActive } from "@server/core/tools/steering-gate.js";
@@ -32,21 +32,27 @@ import {
   verificationJudgements,
   type VerificationJudgement,
 } from "@server/core/harness-runtime/phases/running/epochs/certified-regression.js";
+import { fromPromise, fromSync, reason, runPromise, runSync } from "@server/core/shared/run";
+import { Config, Data, Effect, Exit, Schema } from "effect"
 
-export type JsonObject = Record<string, unknown>;
+export const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+export type JsonObject = typeof JsonObject.Type
 
-export interface CliResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const CliResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type CliResult = typeof CliResult.Type
 
-export interface CodeIssuesResult {
-  status: "clean" | "issues" | "unavailable";
-  output: string;
-  files: string[];
-}
+export const CodeIssuesResult = Schema.Struct({
+  status: Schema.mutableKey(Schema.Literals(["clean", "issues", "unavailable"])),
+  output: Schema.mutableKey(Schema.String),
+  files: Schema.mutableKey(Schema.mutable(Schema.Array(Schema.String)))
+})
+export type CodeIssuesResult = typeof CodeIssuesResult.Type
 
+// PrWorktreeGameContext stays a TypeScript type: it uses the imported type ToolPlatform.
 export interface PrWorktreeGameContext {
   handoffDir?: string;
   game: { baseRef?: string; kind?: string; gameId?: string; steeringGate?: string | null; matching?: { steeringGate?: string | null } } | null;
@@ -55,8 +61,10 @@ export interface PrWorktreeGameContext {
   toolPlatform?: ToolPlatform;
 }
 
-type WorkflowStatus = "started" | "completed" | "failed" | "skipped";
+const WorkflowStatus = Schema.Literals(["started", "completed", "failed", "skipped"])
+type WorkflowStatus = typeof WorkflowStatus.Type
 
+// WorkflowEventInput stays a TypeScript type: it uses the imported type GameEventTraceLinkage.
 interface WorkflowEventInput extends GameEventTraceLinkage {
   kind: "baseline";
   operation: string;
@@ -65,14 +73,16 @@ interface WorkflowEventInput extends GameEventTraceLinkage {
   metadata?: Record<string, unknown>;
 }
 
+// PrProductionWorkflowLinkage stays a TypeScript type: it uses the imported type GameEventTraceLinkage.
 export interface PrProductionWorkflowLinkage extends GameEventTraceLinkage {
   workflowId: string;
 }
 
-interface RunGitOptions {
-  check?: boolean;
-  failureHint?: string;
-}
+const RunGitOptions = Schema.Struct({
+  check: Schema.mutableKey(Schema.optionalKey(Schema.Boolean)),
+  failureHint: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+type RunGitOptions = typeof RunGitOptions.Type
 
 export interface PrWorktreeServiceDeps<Context extends PrWorktreeGameContext> {
   branchExists: (repoRoot: string, branch: string) => boolean;
@@ -110,26 +120,42 @@ function dedupeStrings(values: string[]): string[] {
   return [...new Set(values)];
 }
 
-function requiredProductionTraceLinkage(
+/** A PR worktree step was refused or failed: missing linkage, a failed git or build step, or a slice that is not ready. */
+export class PrWorktreeError extends Data.TaggedError("PrWorktreeError")<{ readonly message: string }> {}
+
+const prError = (message: string) => new PrWorktreeError({ message });
+
+/**
+ * `try { body } finally { finalizer }`: the finalizer runs after the body
+ * whatever its outcome; a finalizer failure replaces the body's outcome, as a
+ * throw in `finally` did.
+ */
+const tryFinally = <A, E, B, E2>(body: Effect.Effect<A, E>, finalizer: Effect.Effect<B, E2>): Effect.Effect<A, E | E2> =>
+  Effect.exit(body).pipe(
+    Effect.flatMap((exit) => finalizer.pipe(Effect.andThen(Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause)))),
+  );
+
+const requiredProductionTraceLinkage = (
   input: PrProductionWorkflowLinkage | undefined,
-): GameEventTraceLinkage {
+) => Effect.gen(function* () {
   if (!input) {
-    throw new Error("Production baseline tracing requires durable PR dispatch linkage");
+    return yield* prError("Production baseline tracing requires durable PR dispatch linkage");
   }
   const workflowId = input.workflowId.trim();
   const correlationId = input.correlationId.trim();
   const gameEventId = input.gameEventId.trim();
   const causedByEventId = input.causedByEventId?.trim() ?? "";
   if (!workflowId || !correlationId || !gameEventId || !causedByEventId) {
-    throw new Error("Production baseline tracing requires complete durable PR dispatch linkage");
+    return yield* prError("Production baseline tracing requires complete durable PR dispatch linkage");
   }
   if (correlationId !== workflowId) {
-    throw new Error(
+    return yield* prError(
       `Production baseline trace correlation ${correlationId} does not match owning PR workflow ${workflowId}`,
     );
   }
-  return { correlationId, gameEventId, causedByEventId };
-}
+  const linkage: GameEventTraceLinkage = { correlationId, gameEventId, causedByEventId };
+  return linkage;
+});
 
 /** Preserve the legacy primary manifest exactly; append only novel support paths. */
 function manifestFiles(files: string[], supportFiles?: string[]): string[] {
@@ -169,53 +195,53 @@ function linkMissingFiles(sourceDir: string, targetDir: string): number {
   return linked;
 }
 
-function pathCommandExists(command: string): boolean {
-  for (const entry of (process.env.PATH ?? "").split(":")) {
+const pathCommandExists = (command: string) => Effect.gen(function* () {
+  const path = yield* Config.String("PATH").pipe(Config.withDefault(""));
+  for (const entry of path.split(":")) {
     if (!entry) continue;
     if (existsSync(resolve(entry, command))) return true;
   }
   return false;
-}
+});
 
-function seedLocalWibo(paths: PrWorktreeGameContext, worktreeDir: string, toolPlatform: ToolPlatform): boolean {
+const seedLocalWibo = (paths: PrWorktreeGameContext, worktreeDir: string, toolPlatform: ToolPlatform) => Effect.gen(function* () {
   const localWibo = resolve(worktreeDir, "build", "tools", "wibo");
   const crossPlatformTarget = !isHostToolPlatform(toolPlatform);
   if (!crossPlatformTarget && existsSync(localWibo)) {
-    installMwccCacheShim(worktreeDir);
+    yield* fromSync(() => installMwccCacheShim(worktreeDir));
     return true;
   }
-  const source = resolveStateToolArtifact({ stateDir: paths.stateDir, name: "wibo", platform: toolPlatform });
+  const source = yield* fromSync(() => resolveStateToolArtifact({ stateDir: paths.stateDir, name: "wibo", platform: toolPlatform }));
   if (!source) {
     if (crossPlatformTarget) {
-      throw requiredStateToolArtifactError({ stateDir: paths.stateDir, name: "wibo", platform: toolPlatform });
+      return yield* prError(requiredStateToolArtifactError({ stateDir: paths.stateDir, name: "wibo", platform: toolPlatform }).message);
     }
     return false;
   }
-  if (crossPlatformTarget) rmSync(localWibo, { recursive: true, force: true });
-  mkdirSync(dirname(localWibo), { recursive: true });
-  copyFileSync(source, localWibo);
-  try {
-    chmodSync(localWibo, 0o755);
-  } catch {
-    // Best effort; copied game tools are usually already executable.
-  }
-  installMwccCacheShim(worktreeDir);
+  yield* fromSync(() => {
+    if (crossPlatformTarget) rmSync(localWibo, { recursive: true, force: true });
+    mkdirSync(dirname(localWibo), { recursive: true });
+    copyFileSync(source, localWibo);
+  });
+  // Best effort; copied game tools are usually already executable.
+  yield* Effect.ignore(fromSync(() => chmodSync(localWibo, 0o755)));
+  yield* fromSync(() => installMwccCacheShim(worktreeDir));
   return true;
-}
+});
 
-function preferredConfigureCommand(paths: PrWorktreeGameContext, worktreeDir: string): string[] {
+const preferredConfigureCommand = (paths: PrWorktreeGameContext, worktreeDir: string) => Effect.gen(function* () {
   const baseCommand = baseConfigureCommand(paths.game);
-  if (remoteBuildsEnabled()) return ["/bin/sh", "-c", configureCommandWithWrapper(baseCommand, "build/tools/wibo")];
-  const toolPlatform = resolveToolPlatform({ targetPlatform: paths.toolPlatform });
-  if (seedLocalWibo(paths, worktreeDir, toolPlatform)) {
+  if (yield* remoteBuildsEnabledEffect) return ["/bin/sh", "-c", configureCommandWithWrapper(baseCommand, "build/tools/wibo")];
+  const toolPlatform = yield* resolveToolPlatformEffect(paths.toolPlatform ? { targetPlatform: paths.toolPlatform } : {});
+  if (yield* seedLocalWibo(paths, worktreeDir, toolPlatform)) {
     return ["/bin/sh", "-c", configureCommandWithWrapper(baseCommand, "build/tools/wibo")];
   }
-  if (isHostToolPlatform(toolPlatform) && pathCommandExists("wibo")) {
+  if (isHostToolPlatform(toolPlatform) && (yield* pathCommandExists("wibo"))) {
     return ["/bin/sh", "-c", configureCommandWithWrapper(baseCommand, "wibo")];
   }
   // The base command may carry shell substitutions (Melee flag probe); run it through sh.
   return ["/bin/sh", "-c", baseCommand];
-}
+});
 
 function sourcePathFromUnit(name: string): string {
   const unit = name.split("::")[0] ?? "";
@@ -298,12 +324,17 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     updatePrRecord,
   } = deps;
 
+  const cli = (command: string[], cwd?: string) => fromPromise(() => runCli(command, cwd));
+  const git = (repoRoot: string, args: string[], options?: RunGitOptions) => fromPromise(() => runGit(repoRoot, args, options));
+  const revalidate = (revalidateLease?: DispatchLeaseRevalidator) => fromSync(() => revalidateLease?.());
+  const log = (channel: Parameters<typeof uiLog>[0], message: string) => Effect.sync(() => uiLog(channel, message));
+
   /**
    * Match credit for a verification report, plus every shipped file that
    * carries a held function's edit. Without an active steering gate (Melee)
    * nothing is read and only the legacy credit fields exist.
    */
-  async function steeringReview(paths: Context, report: RegressionReport, sourceRef: string, files: string[]) {
+  const steeringReview = (paths: Context, report: RegressionReport, sourceRef: string, files: string[]) => Effect.gen(function* () {
     const game = paths.game;
     const steeringGate = game?.matching?.steeringGate ?? game?.steeringGate;
     if (!game || !steeringGateActive(steeringGate)) {
@@ -313,34 +344,36 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
         certifiedRepairs: new Map<string, VerificationJudgement>(),
       };
     }
-    if (!game.gameId) throw new Error("Steering-gated PR verification requires a gameId.");
+    const gameId = game.gameId;
+    if (!gameId) return yield* prError("Steering-gated PR verification requires a gameId.");
     const path = resolve(paths.stateDir, "orchestrator.sqlite");
     // Verification must never create/migrate production state. Missing state
     // fails closed rather than silently treating every raw 100% as certified.
-    const db = new Database(path, { readonly: true });
-    let holds: SteeringPrHold[];
-    let certifiedRepairs: Map<string, VerificationJudgement>;
-    try {
-      // Labels only (the rows stay blockers): landings proven to be in the shipped source ref.
-      certifiedRepairs = await verificationJudgements({
-        store: { db } as unknown as StateStore,
-        gameId: game.gameId,
-        scope: "upstream",
-        measuredRev: sourceRef || null,
-        isAncestor: async (ancestor, descendant) => !ancestor.startsWith("-") && !descendant.startsWith("-")
-          && (await runGit(paths.repoRoot, ["merge-base", "--is-ancestor", ancestor, descendant], { check: false })).exitCode === 0,
-      });
-      holds = await branchSteeringHolds(
-        { db, orm: createOrchestratorStateOrm(db), path, stateDir: paths.stateDir },
-        { gameId: game.gameId, steeringGate },
-        sourceRef ? async (rev) => (await runGit(paths.repoRoot,
-          ["merge-base", "--is-ancestor", rev, sourceRef], { check: false })).exitCode === 0 : undefined,
-      );
-    } finally {
-      db.close();
-    }
+    const { holds, certifiedRepairs } = yield* Effect.acquireUseRelease(
+      fromSync(() => new Database(path, { readonly: true })),
+      (db) => Effect.gen(function* () {
+        // Labels only (the rows stay blockers): landings proven to be in the shipped source ref.
+        // The ancestry callbacks keep their Promise shape: the readers take Promise predicates.
+        const certifiedRepairs = yield* fromPromise(() => verificationJudgements({
+          store: { db } as unknown as StateStore,
+          gameId,
+          scope: "upstream",
+          measuredRev: sourceRef || null,
+          isAncestor: async (ancestor, descendant) => !ancestor.startsWith("-") && !descendant.startsWith("-")
+            && (await runGit(paths.repoRoot, ["merge-base", "--is-ancestor", ancestor, descendant], { check: false })).exitCode === 0,
+        }));
+        const holds = yield* branchSteeringHoldsEffect(
+          { db, orm: createOrchestratorStateOrm(db), path, stateDir: paths.stateDir },
+          { gameId, steeringGate: steeringGate ?? null },
+          sourceRef ? async (rev) => (await runGit(paths.repoRoot,
+            ["merge-base", "--is-ancestor", rev, sourceRef], { check: false })).exitCode === 0 : undefined,
+        );
+        return { holds, certifiedRepairs };
+      }),
+      (db) => Effect.sync(() => db.close()),
+    );
     // Canonical keys on both sides: holds may name the unit without the report's module prefix.
-    const byTarget = withUnitKeys(new Map(holds.map((hold) => [targetKey(game.gameId, hold.unit, hold.symbol), hold])), game.gameId);
+    const byTarget = withUnitKeys(new Map(holds.map((hold) => [targetKey(gameId, hold.unit, hold.symbol), hold])), gameId);
     const held = report.newMatches.flatMap((entry) => {
       const hold = unitKeyedGet(byTarget, unverifiedMatchKey(entry.unitName, entry.itemName));
       return hold ? [{ entry, hold }] : [];
@@ -359,101 +392,114 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
           rawMatchedCodeBytesDelta: report.summary.matchedCodeBytesDelta,
         },
       },
-      heldFiles: heldShippedFiles(holds, report, files, game.gameId),
+      heldFiles: heldShippedFiles(holds, report, files, gameId),
       certifiedRepairs,
     };
-  }
+  });
 
-  async function rebuildProductionBaselineWithTrace(
+  const rebuildProductionBaselineWithTrace = (
     paths: Context,
     revalidateLease?: DispatchLeaseRevalidator,
     traceLinkage: GameEventTraceLinkage | null = null,
-  ): Promise<JsonObject> {
+  ) => Effect.gen(function* () {
     const { repoRoot } = paths;
     const baseRef = paths.game?.baseRef ?? "origin/master";
-    const baseSha = (await runGit(repoRoot, ["rev-parse", "--verify", baseRef], { failureHint: `Unable to resolve ${baseRef}` })).stdout.trim();
+    const baseSha = (yield* git(repoRoot, ["rev-parse", "--verify", baseRef], { failureHint: `Unable to resolve ${baseRef}` })).stdout.trim();
     const worktreeDir = resolve(tmpdir(), `melee-baseline-${baseSha}`);
     const worktreeBaseline = resolve(worktreeDir, "build/GALE01/baseline.json");
     const cached = existsSync(worktreeBaseline);
     if (submitWorkflowEvent) {
-      await submitWorkflowEvent(paths, {
+      yield* fromPromise(() => submitWorkflowEvent(paths, {
         kind: "baseline",
         operation: "rebuildProductionBaseline",
         status: "started",
         detail: `${baseRef} ${baseSha.slice(0, 10)}${cached ? " cached" : ""}`.trim(),
         metadata: { baseRef, baseSha, cached, worktreeDir },
         ...traceLinkage!,
-      });
+      }));
     }
     if (!cached) {
       if (!existsSync(worktreeDir)) {
-        uiLog("ui", `baseline worktree add ${worktreeDir} @ ${baseSha.slice(0, 10)}`);
-        revalidateLease?.();
-        await runGit(repoRoot, ["worktree", "add", "--detach", worktreeDir, baseSha], { failureHint: "Unable to add the baseline worktree" });
+        yield* log("ui", `baseline worktree add ${worktreeDir} @ ${baseSha.slice(0, 10)}`);
+        yield* revalidate(revalidateLease);
+        yield* git(repoRoot, ["worktree", "add", "--detach", worktreeDir, baseSha], { failureHint: "Unable to add the baseline worktree" });
       }
       // Original game assets under orig/ are gitignored (only .gitkeep skeleton
       // dirs are tracked), so a fresh worktree cannot split the DOL. Symlink
       // every asset file the main checkout has that the worktree lacks.
       const origSource = resolve(repoRoot, "orig");
       if (existsSync(origSource)) {
-        const linked = linkMissingFiles(origSource, resolve(worktreeDir, "orig"));
-        if (linked > 0) uiLog("ui", `baseline worktree linked ${linked} orig/ game asset file(s) from the main checkout`);
+        const linked = yield* fromSync(() => linkMissingFiles(origSource, resolve(worktreeDir, "orig")));
+        if (linked > 0) yield* log("ui", `baseline worktree linked ${linked} orig/ game asset file(s) from the main checkout`);
       }
       if (!existsSync(resolve(worktreeDir, "build.ninja"))) {
-        uiLog("ui", "baseline configure started");
-        const configure = await runCli(preferredConfigureCommand(paths, worktreeDir), worktreeDir);
+        yield* log("ui", "baseline configure started");
+        const configure = yield* cli(yield* preferredConfigureCommand(paths, worktreeDir), worktreeDir);
         if (configure.exitCode !== 0) {
-          throw new Error(`Baseline configure failed (${configure.exitCode}): ${outputTail(configure.stderr || configure.stdout, 4000)}`);
+          return yield* prError(`Baseline configure failed (${configure.exitCode}): ${outputTail(configure.stderr || configure.stdout, 4000)}`);
         }
       }
-      uiLog("ui", `baseline build started: ninja baseline @ ${baseSha.slice(0, 10)} (first build for this base SHA does a full build)`);
-      const build = await runCli(["ninja", "baseline"], worktreeDir);
+      yield* log("ui", `baseline build started: ninja baseline @ ${baseSha.slice(0, 10)} (first build for this base SHA does a full build)`);
+      const build = yield* cli(["ninja", "baseline"], worktreeDir);
       if (build.exitCode !== 0) {
-        throw new Error(`Baseline build failed (${build.exitCode}): ${outputTail(build.stderr || build.stdout, 4000)}`);
+        return yield* prError(`Baseline build failed (${build.exitCode}): ${outputTail(build.stderr || build.stdout, 4000)}`);
       }
-      uiLog("ui", "baseline build complete");
+      yield* log("ui", "baseline build complete");
     } else {
-      uiLog("ui", `baseline reused from cache for ${baseSha.slice(0, 10)}`);
+      yield* log("ui", `baseline reused from cache for ${baseSha.slice(0, 10)}`);
     }
     const baselinePath = resolve(repoRoot, "build/GALE01/baseline.json");
-    mkdirSync(dirname(baselinePath), { recursive: true });
-    copyFileSync(worktreeBaseline, baselinePath);
-    uiLog("ui", `production baseline installed at ${baselinePath}`);
+    yield* fromSync(() => {
+      mkdirSync(dirname(baselinePath), { recursive: true });
+      copyFileSync(worktreeBaseline, baselinePath);
+    });
+    yield* log("ui", `production baseline installed at ${baselinePath}`);
     const status = { baseRef, baseSha, worktreeDir, cached, baselinePath, installedAt: new Date().toISOString() };
     const statusPath = resolve(paths.handoffDir ?? resolve(paths.stateDir, "pr_handoff"), "baseline_status.json");
-    mkdirSync(dirname(statusPath), { recursive: true });
-    writeFileSync(statusPath, JSON.stringify(status, null, 2), "utf8");
+    yield* fromSync(() => {
+      mkdirSync(dirname(statusPath), { recursive: true });
+      writeFileSync(statusPath, JSON.stringify(status, null, 2), "utf8");
+    });
     if (submitWorkflowEvent) {
-      await submitWorkflowEvent(paths, {
+      yield* fromPromise(() => submitWorkflowEvent(paths, {
         kind: "baseline",
         operation: "rebuildProductionBaseline",
         status: "completed",
         detail: `${baseSha.slice(0, 10)} installed`,
         metadata: status,
         ...traceLinkage!,
-      });
+      }));
     }
-    return status as unknown as JsonObject;
-  }
+    const result: JsonObject = status;
+    return result;
+  });
+
+  const rebuildProductionBaselineEffect = (
+    paths: Context,
+    revalidateLease?: DispatchLeaseRevalidator,
+    productionLinkage?: PrProductionWorkflowLinkage,
+  ) => Effect.gen(function* () {
+    const traceLinkage = submitWorkflowEvent
+      ? yield* requiredProductionTraceLinkage(productionLinkage)
+      : null;
+    return yield* rebuildProductionBaselineWithTrace(paths, revalidateLease, traceLinkage);
+  });
 
   async function rebuildProductionBaseline(
     paths: Context,
     revalidateLease?: DispatchLeaseRevalidator,
     productionLinkage?: PrProductionWorkflowLinkage,
   ): Promise<JsonObject> {
-    const traceLinkage = submitWorkflowEvent
-      ? requiredProductionTraceLinkage(productionLinkage)
-      : null;
-    return rebuildProductionBaselineWithTrace(paths, revalidateLease, traceLinkage);
+    return runPromise(rebuildProductionBaselineEffect(paths, revalidateLease, productionLinkage));
   }
 
-  async function ensureOpenPrBaseline(
+  const ensureOpenPrBaselineEffect = (
     paths: Context,
     revalidateLease?: DispatchLeaseRevalidator,
     productionLinkage?: PrProductionWorkflowLinkage,
-  ): Promise<JsonObject> {
+  ) => Effect.gen(function* () {
     const baseRef = paths.game?.baseRef ?? "origin/master";
-    const baseSha = (await runGit(paths.repoRoot, ["rev-parse", "--verify", baseRef], { failureHint: `Unable to resolve ${baseRef}` })).stdout.trim();
+    const baseSha = (yield* git(paths.repoRoot, ["rev-parse", "--verify", baseRef], { failureHint: `Unable to resolve ${baseRef}` })).stdout.trim();
     const status = readJsonObject(resolve(paths.stateDir, "pr_handoff", "baseline_status.json"));
     const worktreeDir = stringValue(status.worktreeDir);
     const baselinePath = worktreeDir ? resolve(worktreeDir, "build/GALE01/baseline.json") : "";
@@ -466,37 +512,45 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
           ? `baseline cache is missing at ${worktreeDir}`
           : "baseline cache is missing";
     const traceLinkage = submitWorkflowEvent
-      ? requiredProductionTraceLinkage(productionLinkage)
+      ? yield* requiredProductionTraceLinkage(productionLinkage)
       : null;
-    uiLog("ui", `open draft: ${reason}; rebuilding production baseline`);
-    return rebuildProductionBaselineWithTrace(paths, revalidateLease, traceLinkage);
+    yield* log("ui", `open draft: ${reason}; rebuilding production baseline`);
+    return yield* rebuildProductionBaselineWithTrace(paths, revalidateLease, traceLinkage);
+  });
+
+  async function ensureOpenPrBaseline(
+    paths: Context,
+    revalidateLease?: DispatchLeaseRevalidator,
+    productionLinkage?: PrProductionWorkflowLinkage,
+  ): Promise<JsonObject> {
+    return runPromise(ensureOpenPrBaselineEffect(paths, revalidateLease, productionLinkage));
   }
 
-  async function verifyShipSet(
+  const verifyShipSetEffect = (
     paths: Context,
     baseline: JsonObject,
     matchPathspecs: string[],
     options: { revalidateLease?: DispatchLeaseRevalidator; sourceRef?: string } = {},
-  ): Promise<JsonObject> {
+  ) => Effect.gen(function* () {
     const { repoRoot, stateDir } = paths;
     const worktreeDir = stringValue(baseline.worktreeDir);
     const baseSha = stringValue(baseline.baseSha);
     const handoffDir = paths.handoffDir ?? resolve(stateDir, "pr_handoff");
     const statusPath = resolve(handoffDir, "ship_status.json");
-    const writeStatus = (status: JsonObject): JsonObject => {
+    const writeStatus = (status: JsonObject) => fromSync((): JsonObject => {
       mkdirSync(dirname(statusPath), { recursive: true });
       writeFileSync(statusPath, JSON.stringify(status, null, 2), "utf8");
       return status;
-    };
+    });
     if (!worktreeDir || !baseSha || !existsSync(worktreeDir)) {
-      throw new Error("Ship-set verification needs the baseline worktree; run the rebuild-production-baseline step first.");
+      return yield* prError("Ship-set verification needs the baseline worktree; run the rebuild-production-baseline step first.");
     }
     if (matchPathspecs.length === 0) {
-      return writeStatus({ status: "nothing_to_ship", baseSha, files: 0, checkedAt: new Date().toISOString() });
+      return yield* writeStatus({ status: "nothing_to_ship", baseSha, files: 0, checkedAt: new Date().toISOString() });
     }
 
     const patchPath = resolve(handoffDir, "ship_set.patch");
-    mkdirSync(dirname(patchPath), { recursive: true });
+    yield* fromSync(() => mkdirSync(dirname(patchPath), { recursive: true }));
     let pathspecs = [...matchPathspecs];
     const droppedFiles = new Map<string, string[]>();
 
@@ -505,36 +559,39 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     // symbols are already readmitted as rework by the branch QA pass.
     for (let round = 1; round <= 4; round += 1) {
       if (pathspecs.length === 0) {
-        return writeStatus({ status: "nothing_to_ship", baseSha, files: 0, droppedFiles: Object.fromEntries(droppedFiles), checkedAt: new Date().toISOString() });
+        return yield* writeStatus({ status: "nothing_to_ship", baseSha, files: 0, droppedFiles: Object.fromEntries(droppedFiles), checkedAt: new Date().toISOString() });
       }
       const sourceRef = stringValue(options.sourceRef);
-      const diff = await runCli(["git", "diff", "--binary", baseSha, ...(sourceRef ? [sourceRef] : []), "--", ...pathspecs], repoRoot);
-      if (diff.exitCode !== 0) throw new Error(`Ship-set diff failed (${diff.exitCode}): ${outputTail(diff.stderr, 2000)}`);
-      writeFileSync(patchPath, diff.stdout, "utf8");
+      const diff = yield* cli(["git", "diff", "--binary", baseSha, ...(sourceRef ? [sourceRef] : []), "--", ...pathspecs], repoRoot);
+      if (diff.exitCode !== 0) return yield* prError(`Ship-set diff failed (${diff.exitCode}): ${outputTail(diff.stderr, 2000)}`);
+      yield* fromSync(() => writeFileSync(patchPath, diff.stdout, "utf8"));
 
-      let report: RegressionReport;
-      let issues: CodeIssuesResult;
-      try {
-        uiLog("ui", `ship-set round ${round}: applying ${pathspecs.length} match file(s) onto the baseline worktree`);
-        options.revalidateLease?.();
-        const apply = await runCli(["git", "apply", patchPath], worktreeDir);
-        if (apply.exitCode !== 0) throw new Error(`Ship-set patch did not apply cleanly (${apply.exitCode}): ${outputTail(apply.stderr, 2000)}`);
-        const build = await runCli(["ninja", "changes_all"], worktreeDir);
-        if (build.exitCode !== 0) throw new Error(`Ship-set build failed (${build.exitCode}): ${outputTail(build.stderr || build.stdout, 4000)}`);
-        report = await readRegressionReport(resolve(worktreeDir, "build/GALE01/report_changes.json"), "ship set", 0);
-        // Upstream CI parity: the patched tree must also pass the Issues lint.
-        issues = await checkCodeIssues(worktreeDir);
-        if (issues.status === "unavailable") uiLog("ui", `ship-set round ${round}: code-issues check skipped — ${outputTail(issues.output, 300)}`);
-        if (issues.status === "issues") uiLog("ui", `ship-set round ${round}: code issues in ${issues.files.join(", ") || "(unattributed)"}\n${outputTail(issues.output, 2000)}`);
-      } finally {
+      const shippedCount = pathspecs.length;
+      const { report, issues } = yield* tryFinally(
+        Effect.gen(function* () {
+          yield* log("ui", `ship-set round ${round}: applying ${shippedCount} match file(s) onto the baseline worktree`);
+          yield* revalidate(options.revalidateLease);
+          const apply = yield* cli(["git", "apply", patchPath], worktreeDir);
+          if (apply.exitCode !== 0) return yield* prError(`Ship-set patch did not apply cleanly (${apply.exitCode}): ${outputTail(apply.stderr, 2000)}`);
+          const build = yield* cli(["ninja", "changes_all"], worktreeDir);
+          if (build.exitCode !== 0) return yield* prError(`Ship-set build failed (${build.exitCode}): ${outputTail(build.stderr || build.stdout, 4000)}`);
+          const report = yield* fromPromise(() => readRegressionReport(resolve(worktreeDir, "build/GALE01/report_changes.json"), "ship set", 0));
+          // Upstream CI parity: the patched tree must also pass the Issues lint.
+          const issues = yield* checkCodeIssuesEffect(worktreeDir);
+          if (issues.status === "unavailable") yield* log("ui", `ship-set round ${round}: code-issues check skipped — ${outputTail(issues.output, 300)}`);
+          if (issues.status === "issues") yield* log("ui", `ship-set round ${round}: code issues in ${issues.files.join(", ") || "(unattributed)"}\n${outputTail(issues.output, 2000)}`);
+          return { report, issues };
+        }),
         // Restore the cached worktree to its pristine base state for reuse.
-        options.revalidateLease?.();
-        await runCli(["git", "reset", "--hard", baseSha], worktreeDir);
-        options.revalidateLease?.();
-        await runCli(["git", "clean", "-fd", "--", "src", "include", "config"], worktreeDir);
-      }
+        Effect.gen(function* () {
+          yield* revalidate(options.revalidateLease);
+          yield* cli(["git", "reset", "--hard", baseSha], worktreeDir);
+          yield* revalidate(options.revalidateLease);
+          yield* cli(["git", "clean", "-fd", "--", "src", "include", "config"], worktreeDir);
+        }),
+      );
 
-      const { credit, heldFiles, certifiedRepairs } = await steeringReview(paths, report, stringValue(options.sourceRef), pathspecs);
+      const { credit, heldFiles, certifiedRepairs } = yield* steeringReview(paths, report, stringValue(options.sourceRef), pathspecs);
       const repairs = new Map(certifiedRepairRows(report, certifiedRepairs).map((row) => [row.entry, row.certifiedScore]));
       const clean =
         report.regressions.length === 0 && report.brokenMatches.length === 0 && report.fuzzyRegressions.length === 0 && issues.status === "clean"
@@ -558,8 +615,8 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
           checkedAt: new Date().toISOString(),
         };
         const holdCounts = credit.steering ? `, ${credit.steering.unverifiedMatches} 100% but unverified, ${credit.steering.heldMatches} steering holds` : "";
-        uiLog("ui", `ship-set verification: ${status.status} (${status.newMatches} confirmed matches${holdCounts}, ${droppedFiles.size} file(s) dropped for rework)`);
-        return writeStatus(status);
+        yield* log("ui", `ship-set verification: ${status.status} (${status.newMatches} confirmed matches${holdCounts}, ${droppedFiles.size} file(s) dropped for rework)`);
+        return yield* writeStatus(status);
       }
 
       const offenders = new Map<string, string[]>();
@@ -584,7 +641,8 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
       for (const change of report.regressions) {
         note(sourcePathFromUnit(stringValue((change as unknown as JsonObject).name)), `metric ${stringValue((change as unknown as JsonObject).name)}`);
       }
-      const droppable = [...offenders.keys()].filter((file) => pathspecs.includes(file));
+      const remaining = pathspecs;
+      const droppable = [...offenders.keys()].filter((file) => remaining.includes(file));
       if (droppable.length === 0) {
         const status = {
           status: "blocked",
@@ -601,51 +659,67 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
           patchPath,
           checkedAt: new Date().toISOString(),
         };
-        uiLog("ui", "ship-set verification: blocked — regressions could not be attributed to a shippable file");
-        return writeStatus(status);
+        yield* log("ui", "ship-set verification: blocked — regressions could not be attributed to a shippable file");
+        return yield* writeStatus(status);
       }
       for (const file of droppable) {
         droppedFiles.set(file, offenders.get(file) ?? []);
-        uiLog("ui", `ship-set round ${round}: dropping ${file} (${(offenders.get(file) ?? []).join("; ")})`);
+        yield* log("ui", `ship-set round ${round}: dropping ${file} (${(offenders.get(file) ?? []).join("; ")})`);
       }
       pathspecs = pathspecs.filter((file) => !droppable.includes(file));
     }
-    return writeStatus({ status: "blocked", baseSha, rounds: 4, droppedFiles: Object.fromEntries(droppedFiles), reason: "regressions persisted after 4 refinement rounds", checkedAt: new Date().toISOString() });
+    return yield* writeStatus({ status: "blocked", baseSha, rounds: 4, droppedFiles: Object.fromEntries(droppedFiles), reason: "regressions persisted after 4 refinement rounds", checkedAt: new Date().toISOString() });
+  });
+
+  async function verifyShipSet(
+    paths: Context,
+    baseline: JsonObject,
+    matchPathspecs: string[],
+    options: { revalidateLease?: DispatchLeaseRevalidator; sourceRef?: string } = {},
+  ): Promise<JsonObject> {
+    return runPromise(verifyShipSetEffect(paths, baseline, matchPathspecs, options));
   }
 
   function remoteOwner(repoRoot: string, remote: string): string {
     const result = spawnSync("git", ["-C", repoRoot, "remote", "get-url", remote], { encoding: "utf8" });
     if (result.status !== 0) return "";
     const match = (result.stdout ?? "").trim().match(/github\.com[:/]([^/]+)\//);
-    return match ? match[1] : "";
+    return match?.[1] ?? "";
   }
 
-  async function checkCodeIssues(worktreeDir: string): Promise<CodeIssuesResult> {
-    if (deps.codeIssuesChecker) return deps.codeIssuesChecker(worktreeDir);
-    if (remoteBuildsEnabled()) {
+  const issueFiles = (output: string): string[] =>
+    [...new Set([...output.matchAll(/^\s+((?:src|include)\/\S+) \(\d+\)$/gm)].flatMap((match) => (match[1] ? [match[1]] : [])))];
+
+  const checkCodeIssuesEffect = (worktreeDir: string) => Effect.gen(function* () {
+    const checker = deps.codeIssuesChecker;
+    if (checker) return yield* fromPromise(() => checker(worktreeDir));
+    if (yield* remoteBuildsEnabledEffect) {
       // Optional legacy checker must never start Docker on the harness host.
-      try {
-        const run = await executeBuildTask<{ exitCode: number; stdout: string; stderr: string }>(worktreeDir, {
-          kind: "command", input: { skipConfigure: true, command: ["docker", "run", "--rm", "--platform", "linux/amd64", "--volume", `${worktreeDir}:/input:ro`, CHECK_ISSUES_IMAGE] },
-        });
-        const output = `${run.stdout}\n${run.stderr}`.trim();
-        if (run.exitCode === 0) return { status: "clean", output, files: [] };
-        if (!/Issues: \d/.test(output)) return { status: "unavailable", output, files: [] };
-        const files = [...new Set([...output.matchAll(/^\s+((?:src|include)\/\S+) \(\d+\)$/gm)].map(match => match[1]))];
-        return { status: "issues", output, files };
-      } catch (error) {
-        return { status: "unavailable", output: `Daytona issue checker unavailable: ${error instanceof Error ? error.message : String(error)}`, files: [] };
-      }
+      return yield* executeBuildTaskEffect<{ exitCode: number; stdout: string; stderr: string }>(worktreeDir, {
+        kind: "command", input: { skipConfigure: true, command: ["docker", "run", "--rm", "--platform", "linux/amd64", "--volume", `${worktreeDir}:/input:ro`, CHECK_ISSUES_IMAGE] },
+      }).pipe(
+        Effect.map((run): CodeIssuesResult => {
+          const output = `${run.stdout}\n${run.stderr}`.trim();
+          if (run.exitCode === 0) return { status: "clean", output, files: [] };
+          if (!/Issues: \d/.test(output)) return { status: "unavailable", output, files: [] };
+          return { status: "issues", output, files: issueFiles(output) };
+        }),
+        Effect.catchCause((cause) => {
+          const error = reason(cause);
+          return Effect.succeed<CodeIssuesResult>({ status: "unavailable", output: `Daytona issue checker unavailable: ${error instanceof Error ? error.message : String(error)}`, files: [] });
+        }),
+      );
     }
     if (dockerAvailable === null) {
       dockerAvailable = spawnSync("docker", ["info"], { stdio: "ignore" }).status === 0;
     }
     if (!dockerAvailable) {
-      return { status: "unavailable", output: "docker is not available; upstream CI will still run the Issues check", files: [] };
+      const unavailable: CodeIssuesResult = { status: "unavailable", output: "docker is not available; upstream CI will still run the Issues check", files: [] };
+      return unavailable;
     }
     const uid = typeof process.getuid === "function" ? process.getuid() : 0;
     const gid = typeof process.getgid === "function" ? process.getgid() : 0;
-    const run = await runCli([
+    const run = yield* cli([
       "docker", "run", "--rm",
       "--platform", "linux/amd64",
       "--user", `${uid}:${gid}`,
@@ -653,60 +727,69 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
       CHECK_ISSUES_IMAGE,
     ]);
     const output = `${run.stdout}\n${run.stderr}`.trim();
-    if (run.exitCode === 0) return { status: "clean", output, files: [] };
-    // The checker prints an issue tree with per-file counts; anything else
-    // (daemon hiccup, image pull failure) is infrastructure, not a verdict.
-    if (!/Issues: \d/.test(output)) return { status: "unavailable", output, files: [] };
-    const files = [...new Set([...output.matchAll(/^\s+((?:src|include)\/\S+) \(\d+\)$/gm)].map((match) => match[1]))];
-    return { status: "issues", output, files };
+    const result: CodeIssuesResult = run.exitCode === 0
+      ? { status: "clean", output, files: [] }
+      // The checker prints an issue tree with per-file counts; anything else
+      // (daemon hiccup, image pull failure) is infrastructure, not a verdict.
+      : !/Issues: \d/.test(output)
+        ? { status: "unavailable", output, files: [] }
+        : { status: "issues", output, files: issueFiles(output) };
+    return result;
+  });
+
+  async function checkCodeIssues(worktreeDir: string): Promise<CodeIssuesResult> {
+    return runPromise(checkCodeIssuesEffect(worktreeDir));
   }
 
-  async function verifyPrSliceInBaseline(params: { paths: Context; sourceRef?: string; baseSha: string; baselineWorktree: string; files: string[]; supportFiles?: string[]; patchPath: string; revalidateLease?: DispatchLeaseRevalidator }): Promise<{ issues: CodeIssuesResult; report: RegressionReport; validation: JsonObject }> {
+  interface VerifyPrSliceParams { paths: Context; sourceRef?: string; baseSha: string; baselineWorktree: string; files: string[]; supportFiles?: string[]; patchPath: string; revalidateLease?: DispatchLeaseRevalidator }
+
+  const verifyPrSliceInBaselineEffect = (params: VerifyPrSliceParams) => Effect.gen(function* () {
     const allFiles = manifestFiles(params.files, params.supportFiles);
     const includeArgs = allFiles.map((file) => `--include=${file}`);
-    let report: RegressionReport | null = null;
-    let issues: CodeIssuesResult = { status: "unavailable", output: "verification did not reach code-issues", files: [] };
-    try {
-      params.revalidateLease?.();
-      const apply = await runCli(["git", "apply", ...includeArgs, params.patchPath], params.baselineWorktree);
-      if (apply.exitCode !== 0) throw new Error(`Slice patch did not apply (${apply.exitCode}): ${outputTail(apply.stderr, 1500)}`);
-      const build = await runCli(["ninja", "changes_all"], params.baselineWorktree);
-      if (build.exitCode !== 0) throw new Error(`Slice build failed (${build.exitCode}): ${outputTail(build.stderr || build.stdout, 3000)}`);
-      report = await readRegressionReport(resolve(params.baselineWorktree, "build/GALE01/report_changes.json"), "slice isolation", 0);
-      if (report.regressions.length === 0 && report.brokenMatches.length === 0 && report.fuzzyRegressions.length === 0) {
-        issues = await checkCodeIssues(params.baselineWorktree);
-      } else {
-        issues = { status: "unavailable", output: "skipped — slice regressed in isolation", files: [] };
-      }
-    } finally {
-      params.revalidateLease?.();
-      const reset = await runCli(["git", "reset", "--hard", params.baseSha], params.baselineWorktree);
-      const cleanPaths = params.supportFiles?.length
-        ? dedupeStrings(["src", "include", "config", ...params.supportFiles])
-        : ["src", "include", "config"];
-      params.revalidateLease?.();
-      const clean = await runCli(["git", "clean", "-fd", "--", ...cleanPaths], params.baselineWorktree);
-      if (reset.exitCode !== 0 || clean.exitCode !== 0) {
-        throw new Error(
-          `Slice verification could not restore pristine baseline ${params.baseSha.slice(0, 10)} ` +
-          `(reset=${String(reset.exitCode)}, clean=${String(clean.exitCode)}).`,
-        );
-      }
-    }
-    if (!report) throw new Error("Slice verification did not produce a regression report.");
+    const verified = yield* tryFinally(
+      Effect.gen(function* () {
+        yield* revalidate(params.revalidateLease);
+        const apply = yield* cli(["git", "apply", ...includeArgs, params.patchPath], params.baselineWorktree);
+        if (apply.exitCode !== 0) return yield* prError(`Slice patch did not apply (${apply.exitCode}): ${outputTail(apply.stderr, 1500)}`);
+        const build = yield* cli(["ninja", "changes_all"], params.baselineWorktree);
+        if (build.exitCode !== 0) return yield* prError(`Slice build failed (${build.exitCode}): ${outputTail(build.stderr || build.stdout, 3000)}`);
+        const report = yield* fromPromise(() => readRegressionReport(resolve(params.baselineWorktree, "build/GALE01/report_changes.json"), "slice isolation", 0));
+        const issues: CodeIssuesResult = report.regressions.length === 0 && report.brokenMatches.length === 0 && report.fuzzyRegressions.length === 0
+          ? yield* checkCodeIssuesEffect(params.baselineWorktree)
+          : { status: "unavailable", output: "skipped — slice regressed in isolation", files: [] };
+        return { report, issues };
+      }),
+      Effect.gen(function* () {
+        yield* revalidate(params.revalidateLease);
+        const reset = yield* cli(["git", "reset", "--hard", params.baseSha], params.baselineWorktree);
+        const cleanPaths = params.supportFiles?.length
+          ? dedupeStrings(["src", "include", "config", ...params.supportFiles])
+          : ["src", "include", "config"];
+        yield* revalidate(params.revalidateLease);
+        const clean = yield* cli(["git", "clean", "-fd", "--", ...cleanPaths], params.baselineWorktree);
+        if (reset.exitCode !== 0 || clean.exitCode !== 0) {
+          return yield* prError(
+            `Slice verification could not restore pristine baseline ${params.baseSha.slice(0, 10)} ` +
+            `(reset=${String(reset.exitCode)}, clean=${String(clean.exitCode)}).`,
+          );
+        }
+      }),
+    );
+    const report = verified.report;
+    let issues = verified.issues;
     if (issues.status === "issues") {
       // The upstream image reports issues already present on pristine master
       // (e.g. types.h static_asserts); a slice only fails on issues it adds.
       const patchedEntries = issueEntries(issues.output);
       if (patchedEntries.length === 0) {
-        throw new Error("Slice Issues output could not be parsed for pristine-master parity; refusing to classify it as a new clang issue.");
+        return yield* prError("Slice Issues output could not be parsed for pristine-master parity; refusing to classify it as a new clang issue.");
       }
-      const baselineIssues = await checkCodeIssues(params.baselineWorktree);
+      const baselineIssues = yield* checkCodeIssuesEffect(params.baselineWorktree);
       if (baselineIssues.status === "issues" || baselineIssues.status === "clean") {
         const pristineCounts = new Map<string, number>();
         const baselineEntries = issueEntries(baselineIssues.output);
         if (baselineIssues.status === "issues" && baselineEntries.length === 0) {
-          throw new Error("Pristine baseline Issues output could not be parsed; refusing to guess slice/master clang parity.");
+          return yield* prError("Pristine baseline Issues output could not be parsed; refusing to guess slice/master clang parity.");
         }
         for (const entry of baselineEntries) pristineCounts.set(entry, (pristineCounts.get(entry) ?? 0) + 1);
         const added = patchedEntries.filter((entry) => {
@@ -726,8 +809,12 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
         }
       }
     }
-    const validation = await sliceValidationSummary(report, issues, params.paths, params.sourceRef, allFiles);
+    const validation = yield* sliceValidationSummaryEffect(report, issues, params.paths, params.sourceRef, allFiles);
     return { report, issues, validation };
+  });
+
+  async function verifyPrSliceInBaseline(params: VerifyPrSliceParams): Promise<{ issues: CodeIssuesResult; report: RegressionReport; validation: JsonObject }> {
+    return runPromise(verifyPrSliceInBaselineEffect(params));
   }
 
   // Flatten a check-issues tree into "file :: message" entries, ignoring line
@@ -738,18 +825,18 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     for (const line of output.split("\n")) {
       const fileMatch = line.match(/^\s+((?:src|include)\/\S+) \(\d+\)$/);
       if (fileMatch) {
-        file = fileMatch[1];
+        file = fileMatch[1] ?? "";
         continue;
       }
       const issueMatch = line.match(/^\s+\d+:\d+: (.+)$/);
-      if (issueMatch && file) entries.push(`${file} :: ${issueMatch[1].trim()}`);
+      if (issueMatch && file) entries.push(`${file} :: ${(issueMatch[1] ?? "").trim()}`);
     }
     return entries.sort();
   }
 
   /** `files` is the slice's shipped manifest; a held function's edit in any of them rejects the slice. */
-  async function sliceValidationSummary(report: RegressionReport, issues: CodeIssuesResult, paths: Context, sourceRef = "", files: string[] = []): Promise<JsonObject> {
-    const { credit, heldFiles, certifiedRepairs } = await steeringReview(paths, report, sourceRef, files);
+  const sliceValidationSummaryEffect = (report: RegressionReport, issues: CodeIssuesResult, paths: Context, sourceRef = "", files: string[] = []) => Effect.gen(function* () {
+    const { credit, heldFiles, certifiedRepairs } = yield* steeringReview(paths, report, sourceRef, files);
     const repairs = certifiedRepairRows(report, certifiedRepairs).map(({ entry, certifiedScore }) => ({
       target: `${entry.unitName}::${entry.itemName}`, fromPercent: entry.fromPercent, toPercent: entry.toPercent, certifiedScore, reason: CERTIFIED_REPAIR_HOLD_REASON,
     }));
@@ -759,7 +846,7 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
       : credit.steering && credit.steering.heldMatches > 0 && credit.newMatches === 0
         ? "nothing_to_ship"
         : issues.status === "unavailable" ? "warning" : "passed";
-    return {
+    const summary: JsonObject = {
       status,
       checkedAt: new Date().toISOString(),
       newMatches: credit.newMatches,
@@ -774,28 +861,43 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
       issuesFiles: issues.files,
       issuesOutput: issues.status === "clean" ? "" : outputTail(issues.output, 1200),
     };
+    return summary;
+  });
+
+  async function sliceValidationSummary(report: RegressionReport, issues: CodeIssuesResult, paths: Context, sourceRef = "", files: string[] = []): Promise<JsonObject> {
+    return runPromise(sliceValidationSummaryEffect(report, issues, paths, sourceRef, files));
   }
 
-  function assertSliceVerificationClean(branch: string, validation: JsonObject): void {
-    if (stringValue(validation.status) === "passed" || stringValue(validation.status) === "warning") return;
+  /** The reason a slice is not locally ready, or null when its validation passed (or only warned). */
+  function sliceNotReadyMessage(branch: string, validation: JsonObject): string | null {
+    if (stringValue(validation.status) === "passed" || stringValue(validation.status) === "warning") return null;
     const heldFiles = Object.keys(asObject(validation.steeringHeldFiles));
     if (heldFiles.length > 0) {
-      throw new Error(`Slice ${branch} is not locally ready: its patch ships held steering edits in ${heldFiles.join(", ")}; move the held functions out or certify them first.`);
+      return `Slice ${branch} is not locally ready: its patch ships held steering edits in ${heldFiles.join(", ")}; move the held functions out or certify them first.`;
     }
     const repairs = Array.isArray(validation.certifiedRepairs) ? validation.certifiedRepairs.map(asObject) : [];
     if (repairs.length > 0) {
-      throw new Error(`Slice ${branch} is not locally ready: ${repairs.length} ${CERTIFIED_REPAIR_HOLD_REASON} (${
-        repairs.map((row) => `${stringValue(row.target)} ${numberValue(row.toPercent)}%`).join(", ")}).`);
+      return `Slice ${branch} is not locally ready: ${repairs.length} ${CERTIFIED_REPAIR_HOLD_REASON} (${
+        repairs.map((row) => `${stringValue(row.target)} ${numberValue(row.toPercent)}%`).join(", ")}).`;
     }
     if (stringValue(validation.status) === "nothing_to_ship") {
-      throw new Error(`Slice ${branch} is not locally ready: nothing to ship (${numberValue(validation.unverifiedMatches)} 100% but unverified, ${numberValue(validation.heldMatches)} steering holds).`);
+      return `Slice ${branch} is not locally ready: nothing to ship (${numberValue(validation.unverifiedMatches)} 100% but unverified, ${numberValue(validation.heldMatches)} steering holds).`;
     }
-    throw new Error(
-      `Slice ${branch} is not locally ready: ${numberValue(validation.brokenMatches)} broken · ${numberValue(validation.fuzzyRegressions)} fuzzy · ${numberValue(validation.metricRegressions)} metric · ${stringValue(validation.issuesCheck)} issues.`,
-    );
+    return `Slice ${branch} is not locally ready: ${numberValue(validation.brokenMatches)} broken · ${numberValue(validation.fuzzyRegressions)} fuzzy · ${numberValue(validation.metricRegressions)} metric · ${stringValue(validation.issuesCheck)} issues.`;
   }
 
-  async function readyLocalPrSource(params: { baseSha: string; branch: string; files: string[]; supportFiles?: string[]; record: JsonObject; repoRoot: string; stateDir: string }): Promise<JsonObject | null> {
+  const assertSliceVerificationCleanEffect = (branch: string, validation: JsonObject) => {
+    const message = sliceNotReadyMessage(branch, validation);
+    return message === null ? Effect.void : Effect.fail(prError(message));
+  };
+
+  function assertSliceVerificationClean(branch: string, validation: JsonObject): void {
+    runSync(assertSliceVerificationCleanEffect(branch, validation));
+  }
+
+  interface ReadyLocalPrSourceParams { baseSha: string; branch: string; files: string[]; supportFiles?: string[]; record: JsonObject; repoRoot: string; stateDir: string }
+
+  const readyLocalPrSourceEffect = (params: ReadyLocalPrSourceParams) => Effect.gen(function* () {
     const local = asObject(params.record.local);
     const worktreePath = stringValue(local.worktreePath);
     const localStatus = stringValue(local.status);
@@ -803,72 +905,77 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
 
     if (localStatus !== "ready" && !localBranchRecord) return null;
     if (localStatus === "ready" && (!worktreePath || !existsSync(resolve(worktreePath, ".git")))) {
-      updatePrRecord(params.stateDir, params.branch, (record) => ({
+      yield* fromSync(() => updatePrRecord(params.stateDir, params.branch, (record) => ({
         ...record,
         local: {
           ...asObject(record.local),
           status: localBranchRecord ? "local_only" : "blocked",
           error: worktreePath ? `Local PR worktree is missing at ${worktreePath}.` : "Local PR worktree path is missing.",
         },
-      }));
+      })));
       if (!localBranchRecord) return null;
     }
 
     if (worktreePath && existsSync(resolve(worktreePath, ".git"))) {
-      const status = await runGit(worktreePath, ["status", "--porcelain"], { check: false });
-      if (status.exitCode !== 0) throw new Error(`Unable to inspect local PR worktree for ${params.branch}: ${outputTail(status.stderr || status.stdout, 1200)}`);
+      const status = yield* git(worktreePath, ["status", "--porcelain"], { check: false });
+      if (status.exitCode !== 0) return yield* prError(`Unable to inspect local PR worktree for ${params.branch}: ${outputTail(status.stderr || status.stdout, 1200)}`);
       if (status.stdout.trim()) {
         const message = `Local PR worktree for ${params.branch} has uncommitted changes at ${worktreePath}. Commit or stash them before opening a draft.`;
-        updatePrRecord(params.stateDir, params.branch, (record) => ({
+        yield* fromSync(() => updatePrRecord(params.stateDir, params.branch, (record) => ({
           ...record,
           local: {
             ...asObject(record.local),
             status: "dirty",
             error: message,
           },
-        }));
-        throw new Error(message);
+        })));
+        return yield* prError(message);
       }
 
-      const currentBranch = await runGit(worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"], { failureHint: `Unable to read local PR worktree branch for ${params.branch}` });
+      const currentBranch = yield* git(worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"], { failureHint: `Unable to read local PR worktree branch for ${params.branch}` });
       if (currentBranch.stdout.trim() !== params.branch) {
-        throw new Error(`Local PR worktree for ${params.branch} is checked out to ${currentBranch.stdout.trim() || "(detached)"}. Check out ${params.branch} before opening.`);
+        return yield* prError(`Local PR worktree for ${params.branch} is checked out to ${currentBranch.stdout.trim() || "(detached)"}. Check out ${params.branch} before opening.`);
       }
     }
 
-    if (!branchExists(params.repoRoot, params.branch)) return null;
+    if (!(yield* fromSync(() => branchExists(params.repoRoot, params.branch)))) return null;
     const sourceRepo = worktreePath && existsSync(resolve(worktreePath, ".git")) ? worktreePath : params.repoRoot;
-    const head = await runGit(params.repoRoot, ["rev-parse", params.branch], { failureHint: `Unable to read local PR branch HEAD for ${params.branch}` });
+    const head = yield* git(params.repoRoot, ["rev-parse", params.branch], { failureHint: `Unable to read local PR branch HEAD for ${params.branch}` });
     const commitSha = head.stdout.trim();
-    const diffBase = localBranchDiffBase(params.repoRoot, params.baseSha, params.branch);
+    const diffBase = yield* fromSync(() => localBranchDiffBase(params.repoRoot, params.baseSha, params.branch));
     const allFiles = manifestFiles(params.files, params.supportFiles);
-    const changed = await runGit(params.repoRoot, ["diff", "--name-only", `${diffBase}..${params.branch}`], { failureHint: `Unable to inspect local PR diff for ${params.branch}` });
+    const changed = yield* git(params.repoRoot, ["diff", "--name-only", `${diffBase}..${params.branch}`], { failureHint: `Unable to inspect local PR diff for ${params.branch}` });
     const changedFiles = changed.stdout.split("\n").map((file) => file.trim()).filter(Boolean);
-    if (changedFiles.length === 0) throw new Error(`Local PR branch ${params.branch} has no committed diff from ${diffBase.slice(0, 10)}.`);
+    if (changedFiles.length === 0) return yield* prError(`Local PR branch ${params.branch} has no committed diff from ${diffBase.slice(0, 10)}.`);
     const manifest = new Set(allFiles);
     const outsideManifest = changedFiles.filter((file) => !manifest.has(file));
     if (outsideManifest.length > 0) {
       const manifestLabel = params.supportFiles?.length ? "PR manifest (files + declared support files)" : "PR manifest";
-      throw new Error(`Local PR branch ${params.branch} changes file(s) outside the ${manifestLabel}: ${outsideManifest.slice(0, 8).join(", ")}${outsideManifest.length > 8 ? `, +${outsideManifest.length - 8} more` : ""}. Re-plan or move those edits before opening.`);
+      return yield* prError(`Local PR branch ${params.branch} changes file(s) outside the ${manifestLabel}: ${outsideManifest.slice(0, 8).join(", ")}${outsideManifest.length > 8 ? `, +${outsideManifest.length - 8} more` : ""}. Re-plan or move those edits before opening.`);
     }
 
     const patchDir = resolve(params.stateDir, "pr_handoff", "local_patches");
-    mkdirSync(patchDir, { recursive: true });
+    yield* fromSync(() => mkdirSync(patchDir, { recursive: true }));
     const patchPath = resolve(patchDir, `${prBranchPathSlug(params.branch)}.patch`);
-    const diff = await runGit(params.repoRoot, ["diff", "--binary", `${diffBase}..${params.branch}`, "--", ...allFiles], { failureHint: `Unable to write local PR patch for ${params.branch}` });
-    if (!diff.stdout.trim()) throw new Error(`Local PR worktree for ${params.branch} produced an empty manifest diff.`);
-    writeFileSync(patchPath, diff.stdout, "utf8");
+    const diff = yield* git(params.repoRoot, ["diff", "--binary", `${diffBase}..${params.branch}`, "--", ...allFiles], { failureHint: `Unable to write local PR patch for ${params.branch}` });
+    if (!diff.stdout.trim()) return yield* prError(`Local PR worktree for ${params.branch} produced an empty manifest diff.`);
+    yield* fromSync(() => writeFileSync(patchPath, diff.stdout, "utf8"));
 
-    return {
+    const source: JsonObject = {
       commitSha,
       diffBase,
       patchPath,
       source: sourceRepo === worktreePath ? "local_worktree" : "local_branch",
       worktreePath: sourceRepo === worktreePath ? worktreePath : "",
     };
+    return source;
+  });
+
+  async function readyLocalPrSource(params: ReadyLocalPrSourceParams): Promise<JsonObject | null> {
+    return runPromise(readyLocalPrSourceEffect(params));
   }
 
-  async function prepareLocalPrWorkspace(params: {
+  interface PrepareLocalPrWorkspaceParams {
     baseSha: string;
     branch: string;
     files: string[];
@@ -881,51 +988,54 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
     runId: string;
     stateDir: string;
     title: string;
-  }): Promise<JsonObject> {
+  }
+
+  const prepareLocalPrWorkspaceEffect = (params: PrepareLocalPrWorkspaceParams) => Effect.gen(function* () {
     const local = asObject(params.record.local);
     const existingWorktree = stringValue(local.worktreePath);
     const worktreePath = existingWorktree || prWorkspacePath(params.stateDir, params.runId, params.branch);
     if (stringValue(local.status) === "ready" && worktreePath && existsSync(resolve(worktreePath, ".git"))) {
-      return {
+      const ready: JsonObject = {
         ...params.record,
         local: { ...local, status: "ready", branch: params.branch, worktreePath },
       };
+      return ready;
     }
     if (existsSync(worktreePath) && !params.force) {
-      throw new Error(`Local worktree already exists at ${worktreePath}. Inspect it or rerun with force before overwriting local PR workspace state.`);
+      return yield* prError(`Local worktree already exists at ${worktreePath}. Inspect it or rerun with force before overwriting local PR workspace state.`);
     }
 
-    mkdirSync(dirname(worktreePath), { recursive: true });
+    yield* fromSync(() => mkdirSync(dirname(worktreePath), { recursive: true }));
     if (!existsSync(resolve(worktreePath, ".git"))) {
-      params.revalidateLease?.();
-      await runGit(params.repoRoot, ["worktree", "prune"], { check: false });
-      params.revalidateLease?.();
-      const add = await runGit(params.repoRoot, ["worktree", "add", "-B", params.branch, worktreePath, params.baseSha], { check: false });
-      if (add.exitCode !== 0) throw new Error(`git worktree add failed (${add.exitCode}): ${outputTail(add.stderr || add.stdout, 1500)}`);
+      yield* revalidate(params.revalidateLease);
+      yield* git(params.repoRoot, ["worktree", "prune"], { check: false });
+      yield* revalidate(params.revalidateLease);
+      const add = yield* git(params.repoRoot, ["worktree", "add", "-B", params.branch, worktreePath, params.baseSha], { check: false });
+      if (add.exitCode !== 0) return yield* prError(`git worktree add failed (${add.exitCode}): ${outputTail(add.stderr || add.stdout, 1500)}`);
     } else if (params.force) {
-      params.revalidateLease?.();
-      const checkout = await runGit(worktreePath, ["checkout", "-B", params.branch, params.baseSha], { check: false });
-      if (checkout.exitCode !== 0) throw new Error(`git checkout failed in local PR worktree (${checkout.exitCode}): ${outputTail(checkout.stderr || checkout.stdout, 1500)}`);
-      params.revalidateLease?.();
-      await runGit(worktreePath, ["reset", "--hard", params.baseSha], { check: false });
-      params.revalidateLease?.();
-      await runGit(worktreePath, ["clean", "-fd", "--", "src", "include", "config"], { check: false });
+      yield* revalidate(params.revalidateLease);
+      const checkout = yield* git(worktreePath, ["checkout", "-B", params.branch, params.baseSha], { check: false });
+      if (checkout.exitCode !== 0) return yield* prError(`git checkout failed in local PR worktree (${checkout.exitCode}): ${outputTail(checkout.stderr || checkout.stdout, 1500)}`);
+      yield* revalidate(params.revalidateLease);
+      yield* git(worktreePath, ["reset", "--hard", params.baseSha], { check: false });
+      yield* revalidate(params.revalidateLease);
+      yield* git(worktreePath, ["clean", "-fd", "--", "src", "include", "config"], { check: false });
     }
 
     const origSource = resolve(params.repoRoot, "orig");
-    params.revalidateLease?.();
-    if (existsSync(origSource)) linkMissingFiles(origSource, resolve(worktreePath, "orig"));
+    yield* revalidate(params.revalidateLease);
+    if (existsSync(origSource)) yield* fromSync(() => linkMissingFiles(origSource, resolve(worktreePath, "orig")));
 
     const allFiles = manifestFiles(params.files, params.supportFiles);
     const includeArgs = allFiles.map((file) => `--include=${file}`);
-    params.revalidateLease?.();
-    const apply = await runCli(["git", "apply", "--index", ...includeArgs, params.patchPath], worktreePath);
-    if (apply.exitCode !== 0) throw new Error(`Patch apply failed in the local PR worktree (${apply.exitCode}): ${outputTail(apply.stderr, 1500)}`);
-    params.revalidateLease?.();
-    const commit = await runCli(["git", "commit", "-m", params.title], worktreePath);
-    if (commit.exitCode !== 0) throw new Error(`git commit failed in the local PR worktree (${commit.exitCode}): ${outputTail(commit.stderr || commit.stdout, 1500)}`);
-    const head = await runGit(worktreePath, ["rev-parse", "HEAD"], { failureHint: "Unable to read local PR worktree HEAD" });
-    return {
+    yield* revalidate(params.revalidateLease);
+    const apply = yield* cli(["git", "apply", "--index", ...includeArgs, params.patchPath], worktreePath);
+    if (apply.exitCode !== 0) return yield* prError(`Patch apply failed in the local PR worktree (${apply.exitCode}): ${outputTail(apply.stderr, 1500)}`);
+    yield* revalidate(params.revalidateLease);
+    const commit = yield* cli(["git", "commit", "-m", params.title], worktreePath);
+    if (commit.exitCode !== 0) return yield* prError(`git commit failed in the local PR worktree (${commit.exitCode}): ${outputTail(commit.stderr || commit.stdout, 1500)}`);
+    const head = yield* git(worktreePath, ["rev-parse", "HEAD"], { failureHint: "Unable to read local PR worktree HEAD" });
+    const prepared: JsonObject = {
       ...params.record,
       local: {
         ...local,
@@ -937,41 +1047,57 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
         error: "",
       },
     };
+    return prepared;
+  });
+
+  async function prepareLocalPrWorkspace(params: PrepareLocalPrWorkspaceParams): Promise<JsonObject> {
+    return runPromise(prepareLocalPrWorkspaceEffect(params));
   }
 
-  async function publishPatchToFork(params: { baseSha: string; branch: string; files: string[]; supportFiles?: string[]; patchPath: string; repoRoot: string; revalidateLease?: DispatchLeaseRevalidator; title: string }): Promise<void> {
+  interface PublishPatchToForkParams { baseSha: string; branch: string; files: string[]; supportFiles?: string[]; patchPath: string; repoRoot: string; revalidateLease?: DispatchLeaseRevalidator; title: string }
+
+  const publishPatchToForkEffect = (params: PublishPatchToForkParams) => Effect.gen(function* () {
     const allFiles = manifestFiles(params.files, params.supportFiles);
     const includeArgs = allFiles.map((file) => `--include=${file}`);
     const worktreeDir = resolve(tmpdir(), `melee-pr-${params.branch.replace(/[^A-Za-z0-9_.-]+/g, "-")}`);
-    params.revalidateLease?.();
-    if (existsSync(worktreeDir)) await runCli(["git", "worktree", "remove", "--force", worktreeDir], params.repoRoot);
-    params.revalidateLease?.();
-    const add = await runCli(["git", "worktree", "add", "-B", params.branch, worktreeDir, params.baseSha], params.repoRoot);
-    if (add.exitCode !== 0) throw new Error(`git worktree add failed (${add.exitCode}): ${outputTail(add.stderr, 1500)}`);
-    try {
-      params.revalidateLease?.();
-      const apply = await runCli(["git", "apply", "--index", ...includeArgs, params.patchPath], worktreeDir);
-      if (apply.exitCode !== 0) throw new Error(`Patch apply failed in the PR worktree (${apply.exitCode}): ${outputTail(apply.stderr, 1500)}`);
-      params.revalidateLease?.();
-      const commit = await runCli(["git", "commit", "-m", params.title], worktreeDir);
-      if (commit.exitCode !== 0) throw new Error(`git commit failed (${commit.exitCode}): ${outputTail(commit.stderr || commit.stdout, 1500)}`);
-      params.revalidateLease?.();
-      const push = await runCli(["git", "push", "--force-with-lease", "-u", "fork", params.branch], worktreeDir);
-      if (push.exitCode !== 0) throw new Error(`git push failed (${push.exitCode}): ${outputTail(push.stderr, 1500)}`);
-    } finally {
-      params.revalidateLease?.();
-      await runCli(["git", "worktree", "remove", "--force", worktreeDir], params.repoRoot);
-    }
+    yield* revalidate(params.revalidateLease);
+    if (existsSync(worktreeDir)) yield* cli(["git", "worktree", "remove", "--force", worktreeDir], params.repoRoot);
+    yield* revalidate(params.revalidateLease);
+    const add = yield* cli(["git", "worktree", "add", "-B", params.branch, worktreeDir, params.baseSha], params.repoRoot);
+    if (add.exitCode !== 0) return yield* prError(`git worktree add failed (${add.exitCode}): ${outputTail(add.stderr, 1500)}`);
+    yield* tryFinally(
+      Effect.gen(function* () {
+        yield* revalidate(params.revalidateLease);
+        const apply = yield* cli(["git", "apply", "--index", ...includeArgs, params.patchPath], worktreeDir);
+        if (apply.exitCode !== 0) return yield* prError(`Patch apply failed in the PR worktree (${apply.exitCode}): ${outputTail(apply.stderr, 1500)}`);
+        yield* revalidate(params.revalidateLease);
+        const commit = yield* cli(["git", "commit", "-m", params.title], worktreeDir);
+        if (commit.exitCode !== 0) return yield* prError(`git commit failed (${commit.exitCode}): ${outputTail(commit.stderr || commit.stdout, 1500)}`);
+        yield* revalidate(params.revalidateLease);
+        const push = yield* cli(["git", "push", "--force-with-lease", "-u", "fork", params.branch], worktreeDir);
+        if (push.exitCode !== 0) return yield* prError(`git push failed (${push.exitCode}): ${outputTail(push.stderr, 1500)}`);
+      }),
+      Effect.gen(function* () {
+        yield* revalidate(params.revalidateLease);
+        yield* cli(["git", "worktree", "remove", "--force", worktreeDir], params.repoRoot);
+      }),
+    );
+  });
+
+  async function publishPatchToFork(params: PublishPatchToForkParams): Promise<void> {
+    return runPromise(publishPatchToForkEffect(params));
   }
 
-  async function verifySupportMergeOrder(params: {
+  interface VerifySupportMergeOrderParams {
     repoRoot: string;
     branch: string;
     sliceId: string;
     files: string[];
     supportFiles: string[];
     others: Array<{ branch: string; sliceId: string; files: string[]; supportFiles: string[] }>;
-  }): Promise<JsonObject> {
+  }
+
+  const verifySupportMergeOrderEffect = (params: VerifySupportMergeOrderParams) => Effect.gen(function* () {
     let checkedPairs = 0;
     const skipped: JsonObject[] = [];
     for (const other of params.others) {
@@ -983,26 +1109,26 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
         ...params.files.filter((file) => otherSupportFiles.has(file)),
       ]);
       if (overlap.length === 0) continue;
-      if (!branchExists(params.repoRoot, params.branch)) {
-        throw new Error(
+      if (!(yield* fromSync(() => branchExists(params.repoRoot, params.branch)))) {
+        return yield* prError(
           `Merge-order verification cannot resolve slice ${params.sliceId} (branch ${params.branch}) while checking ` +
           `prepared slice ${other.sliceId}; shared support file(s): ${overlap.join(", ")}.`,
         );
       }
-      if (!branchExists(params.repoRoot, other.branch)) {
-        throw new Error(
+      if (!(yield* fromSync(() => branchExists(params.repoRoot, other.branch)))) {
+        return yield* prError(
           `Merge-order verification cannot resolve prepared slice ${other.sliceId} (branch ${other.branch}) while checking ` +
           `slice ${params.sliceId} (branch ${params.branch}); shared support file(s): ${overlap.join(", ")}.`,
         );
       }
 
-      const [forward, reverse] = await Promise.all([
+      const [forward, reverse] = yield* fromPromise(() => Promise.all([
         runGit(params.repoRoot, ["merge-tree", "--write-tree", "--name-only", params.branch, other.branch], { check: false }),
         runGit(params.repoRoot, ["merge-tree", "--write-tree", "--name-only", other.branch, params.branch], { check: false }),
-      ]);
+      ]));
       const unsupported = [forward, reverse].find((result) => result.exitCode !== 0 && result.exitCode !== 1);
       if (unsupported) {
-        throw new Error(
+        return yield* prError(
           `Merge-order verification requires git >= 2.38 with \`merge-tree --write-tree\` (git merge-tree exited ${String(unsupported.exitCode)} for slices ${params.sliceId} and ${other.sliceId}).`,
         );
       }
@@ -1027,20 +1153,20 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
       );
       if (forward.exitCode === 1 || reverse.exitCode === 1) {
         const conflictList = conflictedFiles.length > 0 ? conflictedFiles.join(", ") : overlap.join(", ");
-        throw new Error(
+        return yield* prError(
           `Merge-order conflict: slice ${params.sliceId} (branch ${params.branch}) and slice ${other.sliceId} (branch ${other.branch}) both change ${conflictList} with non-identical, overlapping hunks. Per the cross-module ruling, shared foreign-file hunks must be byte-identical mirrors or zero-overlap.`,
         );
       }
       const forwardTree = forward.stdout.split("\n").map((line) => line.trim()).find((line) => /^[0-9a-f]{40,64}$/i.test(line));
       const reverseTree = reverse.stdout.split("\n").map((line) => line.trim()).find((line) => /^[0-9a-f]{40,64}$/i.test(line));
       if (!forwardTree || !reverseTree) {
-        throw new Error(
+        return yield* prError(
           `Merge-order verification produced no result tree for slices ${params.sliceId} and ${other.sliceId}; ` +
           `shared support file(s): ${overlap.join(", ")}.`,
         );
       }
       if (forwardTree !== reverseTree) {
-        throw new Error(
+        return yield* prError(
           `Merge-order result mismatch: slice ${params.sliceId} (branch ${params.branch}) and slice ${other.sliceId} ` +
           `(branch ${other.branch}) produce different trees in opposite orders for ${overlap.join(", ")}. ` +
           "Shared foreign-file changes must be byte-identical mirrors or zero-overlap.",
@@ -1048,21 +1174,37 @@ export function createPrWorktreeService<Context extends PrWorktreeGameContext>(d
       }
       checkedPairs += 1;
     }
-    return { checkedPairs, conflicts: [], skipped };
+    const result: JsonObject = { checkedPairs, conflicts: [], skipped };
+    return result;
+  });
+
+  async function verifySupportMergeOrder(params: VerifySupportMergeOrderParams): Promise<JsonObject> {
+    return runPromise(verifySupportMergeOrderEffect(params));
   }
 
   return {
     assertSliceVerificationClean,
+    assertSliceVerificationCleanEffect,
     checkCodeIssues,
+    checkCodeIssuesEffect,
     ensureOpenPrBaseline,
+    ensureOpenPrBaselineEffect,
     prepareLocalPrWorkspace,
+    prepareLocalPrWorkspaceEffect,
     publishPatchToFork,
+    publishPatchToForkEffect,
     readyLocalPrSource,
+    readyLocalPrSourceEffect,
     rebuildProductionBaseline,
+    rebuildProductionBaselineEffect,
     remoteOwner,
     sliceValidationSummary,
+    sliceValidationSummaryEffect,
     verifyPrSliceInBaseline,
+    verifyPrSliceInBaselineEffect,
     verifySupportMergeOrder,
+    verifySupportMergeOrderEffect,
     verifyShipSet,
+    verifyShipSetEffect,
   };
 }

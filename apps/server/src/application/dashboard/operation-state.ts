@@ -1,24 +1,31 @@
-export type OperationStepStatus = "pending" | "running" | "done" | "failed" | "skipped";
-export type OperationStatus = "running" | "done" | "failed";
+import { fromPromise, Rejected, runPromise, tryCatch } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
-export interface OperationStepRecord {
-  name: string;
-  status: OperationStepStatus;
-  startedAt?: string;
-  endedAt?: string;
-  detail?: string;
-}
+export const OperationStepStatus = Schema.Literals(["pending", "running", "done", "failed", "skipped"])
+export type OperationStepStatus = typeof OperationStepStatus.Type
+export const OperationStatus = Schema.Literals(["running", "done", "failed"])
+export type OperationStatus = typeof OperationStatus.Type
 
-export interface OperationRecord {
-  name: string;
-  label: string;
-  status: OperationStatus;
-  startedAt: string;
-  endedAt?: string;
-  error?: string;
-  next?: string;
-  steps: OperationStepRecord[];
-}
+export const OperationStepRecord = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(OperationStepStatus),
+  startedAt: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  endedAt: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  detail: Schema.mutableKey(Schema.optionalKey(Schema.String))
+})
+export type OperationStepRecord = typeof OperationStepRecord.Type
+
+export const OperationRecord = Schema.Struct({
+  name: Schema.mutableKey(Schema.String),
+  label: Schema.mutableKey(Schema.String),
+  status: Schema.mutableKey(OperationStatus),
+  startedAt: Schema.mutableKey(Schema.String),
+  endedAt: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  error: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  next: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  steps: Schema.mutableKey(Schema.mutable(Schema.Array(OperationStepRecord)))
+})
+export type OperationRecord = typeof OperationRecord.Type
 
 export interface OperationStateService {
   beginOperation: (name: string, label: string, stepNames: string[]) => void;
@@ -110,17 +117,17 @@ export function createOperationStateService(): OperationStateService {
     if (error) operation.error = error instanceof Error ? error.message : String(error);
   }
 
-  async function withOperation<T>(name: string, label: string, stepNames: string[], fn: () => Promise<T>): Promise<T> {
+  function withOperation<T>(name: string, label: string, stepNames: string[], fn: () => Promise<T>): Promise<T> {
     const owns = !operation || operation.status !== "running";
     if (owns) beginOperation(name, label, stepNames);
-    try {
-      const result = await fn();
-      if (owns) endOperation();
-      return result;
-    } catch (error) {
-      if (owns) endOperation(error);
-      throw error;
-    }
+    return runPromise(tryCatch(
+      fromPromise(fn).pipe(Effect.tap(() => Effect.sync(() => {
+        if (owns) endOperation();
+      }))),
+      (error) => Effect.sync(() => {
+        if (owns) endOperation(error);
+      }).pipe(Effect.andThen(Effect.fail(new Rejected({ cause: error })))),
+    ));
   }
 
   return {

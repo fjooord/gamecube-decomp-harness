@@ -20,11 +20,14 @@ import { LABEL_ADVISORY_MODEL, LABEL_ADVISORY_REASONING } from "@server/infrastr
 import type { NodeCalls } from "@server/infrastructure/kernel/nodes/node-kernel.js";
 
 import { advisoryCaseOf } from "./advisory-case.js";
-import { assertKnownFlags, engineFlag, integerFlag, stringFlag, type CalibrationArgs } from "./args.js";
-import { openCalibrationKernel, seededParentIds, type CalibrationKernel } from "./kernels.js";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Effect, Result } from "effect";
+import { assertKnownFlagsEffect, engineFlagEffect, integerFlagEffect, stringFlagEffect, type CalibrationArgs } from "./args.js";
+import { openCalibrationKernelEffect, seededParentIds, tryFinally, type CalibrationKernel } from "./kernels.js";
 import { callRequestId, nodePromptHash } from "./request-ids.js";
-import { appendJsonl, DEFAULT_CALIBRATION_DIR, justificationOf, loadDataset, sha256Hex, type CalibrationDataset } from "./store.js";
+import { appendJsonl, DEFAULT_CALIBRATION_DIR, justificationOf, loadDatasetEffect, sha256Hex, type CalibrationDataset } from "./store.js";
 import type { CalibrationItem, ProposalRecord, ProposedLabel } from "./types.js";
+import { Schema } from "effect"
 
 const LABEL_FUNCTION = "LabelAdvisoryJustification";
 const SYNTHESIZE_FUNCTION = "SynthesizeJustification";
@@ -39,13 +42,14 @@ const PROPOSED_LABELS: readonly ProposedLabel[] = ["justified", "unjustified", "
 /** What the fake labeller treats as a concrete matching reason. */
 const FAKE_EVIDENCE = /objdiff|register|offset|instruction|stack|checkdiff/i;
 
-export interface BootstrapSummary {
-  proposals: number;
-  synthetic: number;
+export const BootstrapSummary = Schema.Struct({
+  proposals: Schema.mutableKey(Schema.Number),
+  synthetic: Schema.mutableKey(Schema.Number),
   /** Model calls made (0 for replay). */
-  calls: number;
-  failed: number;
-}
+  calls: Schema.mutableKey(Schema.Number),
+  failed: Schema.mutableKey(Schema.Number)
+})
+export type BootstrapSummary = typeof BootstrapSummary.Type
 
 export function syntheticItemId(sourceId: string, quality: Quality): string {
   return `syn-${sha256Hex(`${sourceId}\n${quality}`).slice(0, 20)}`;
@@ -98,8 +102,8 @@ function fakeSynthesis(advisory: AdvisoryCase, quality: Quality): SynthesizedJus
   };
 }
 
-async function fakeRespond() {
-  const testing = await import("@agent-kernel/kernel/model-nodes/testing");
+const fakeRespond = Effect.gen(function* () {
+  const testing = yield* fromPromise(() => import("@agent-kernel/kernel/model-nodes/testing"));
   return (request: FakeCallRequest<NodeCalls>) => {
     if (request.name === LABEL_FUNCTION) {
       const [advisory] = request.args as [AdvisoryCase];
@@ -117,20 +121,24 @@ async function fakeRespond() {
     }
     return testing.fakeFailure({ kind: "other", message: `bootstrap-labels does not call ${request.name}` });
   };
-}
+});
 
 function proposedLabel(proposal: AdvisoryLabelProposal | null | undefined): ProposedLabel | null {
   const label = typeof proposal?.label === "string" ? (proposal.label as string).toLowerCase() : "";
   return PROPOSED_LABELS.includes(label as ProposedLabel) ? (label as ProposedLabel) : null;
 }
 
-export async function bootstrapLabelsCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<BootstrapSummary> {
-  assertKnownFlags(args, ["--engine", "--dir", "--limit", "--synthesize", "--db"]);
-  const engine = engineFlag(args);
-  const limit = integerFlag(args, "--limit");
-  const synthesize = integerFlag(args, "--synthesize") ?? 0;
-  const dbPath = stringFlag(args, "--db");
-  const dataset = loadDataset(stringFlag(args, "--dir") ?? DEFAULT_CALIBRATION_DIR);
+export function bootstrapLabelsCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<BootstrapSummary> {
+  return runPromise(bootstrapLabelsCommandEffect(args, print));
+}
+
+export const bootstrapLabelsCommandEffect = (args: CalibrationArgs, print: (line: string) => void = console.log) => Effect.gen(function* () {
+  yield* assertKnownFlagsEffect(args, ["--engine", "--dir", "--limit", "--synthesize", "--db"]);
+  const engine = yield* engineFlagEffect(args);
+  const limit = yield* integerFlagEffect(args, "--limit");
+  const synthesize = (yield* integerFlagEffect(args, "--synthesize")) ?? 0;
+  const dbPath = yield* stringFlagEffect(args, "--db");
+  const dataset = yield* loadDatasetEffect((yield* stringFlagEffect(args, "--dir")) ?? DEFAULT_CALIBRATION_DIR);
 
   const unproposed = dataset.items
     .filter((item) => !item.synthetic && dataset.extractions.has(item.id) && !dataset.proposals.has(item.id))
@@ -143,49 +151,51 @@ export async function bootstrapLabelsCommand(args: CalibrationArgs, print: (line
   const labelCalls = toPropose.filter((item) => justificationOf(item, dataset.extractions) !== null).length;
 
   if (engine === "replay") {
-    print(
+    yield* fromSync(() => print(
       `bootstrap-labels (replay): ${dataset.proposals.size} proposals recorded; ${unproposed.length} extracted real items unproposed ` +
         `(${labelCalls} would need a model call in this run); ${toSynthesize.length} synthetic items would be written; nothing written`,
-    );
-    return { proposals: 0, synthetic: 0, calls: 0, failed: 0 };
+    ));
+    const summary: BootstrapSummary = { proposals: 0, synthetic: 0, calls: 0, failed: 0 };
+    return summary;
   }
 
   let proposals = 0;
   let synthetic = 0;
   let calls = 0;
   let failed = 0;
-  const propose = (row: ProposalRecord) => {
+  const propose = (row: ProposalRecord) => fromSync(() => {
     appendJsonl(dataset.paths.proposals, row);
     proposals += 1;
-  };
-  const report = (what: string, error: Error & { runId: string }) => {
+  });
+  const report = (what: string, error: Error & { runId: string }) => fromSync(() => {
     failed += 1;
     print(`${what}: ${error.message} (run ${error.runId}); not recorded`);
-  };
+  });
 
   for (const item of toPropose) {
     if (justificationOf(item, dataset.extractions) !== null) continue;
-    propose({ id: item.id, label: "unjustified", rationale: NO_JUSTIFICATION_RATIONALE, model: NO_MODEL, proposed_at: new Date().toISOString() });
+    yield* propose({ id: item.id, label: "unjustified", rationale: NO_JUSTIFICATION_RATIONALE, model: NO_MODEL, proposed_at: new Date().toISOString() });
   }
 
   if (labelCalls > 0 || toSynthesize.length > 0) {
-    const calibration: CalibrationKernel = await openCalibrationKernel({
+    const respond = engine === "fake" ? yield* fakeRespond : undefined;
+    const calibration: CalibrationKernel = yield* openCalibrationKernelEffect({
       engine,
       label: "bootstrap-labels",
       ...(dbPath !== undefined && { dbPath }),
       parent: seededParentIds("bootstrap-labels", `${resolve(dataset.paths.dir)}\n${engine}`),
-      ...(engine === "fake" && { fake: { respond: await fakeRespond() } }),
+      ...(respond !== undefined && { fake: { respond } }),
     });
-    try {
+    yield* tryFinally(Effect.gen(function* () {
       for (const item of toPropose) {
         const justification = justificationOf(item, dataset.extractions);
         if (justification === null) continue;
         let runId: string | undefined;
-        let proposal: AdvisoryLabelProposal;
         calls += 1;
         const args: [AdvisoryCase] = [advisoryCaseOf(item, justification)];
-        try {
-          proposal = await calibration.kernel.call(LABEL_FUNCTION, args, {
+        const called = yield* Effect.result(Effect.gen(function* () {
+          const promptHash = yield* fromPromise(() => nodePromptHash());
+          return yield* fromPromise((): Promise<AdvisoryLabelProposal> => calibration.kernel.call(LABEL_FUNCTION, args, {
             parentRunId: calibration.parentRunId,
             trigger: "system",
             reasoning: LABEL_ADVISORY_REASONING,
@@ -195,24 +205,28 @@ export async function bootstrapLabelsCommand(args: CalibrationArgs, print: (line
               name: LABEL_FUNCTION,
               args,
               reasoning: LABEL_ADVISORY_REASONING,
-              promptHash: await nodePromptHash(),
+              promptHash,
             }),
             onNodeStarted: (ids) => {
               runId = ids.runId;
             },
-          });
-        } catch (error) {
-          if (!isCallError(error)) throw error;
-          report(`propose ${item.id}`, error);
+          }));
+        }));
+        if (Result.isFailure(called)) {
+          // A failed model call records nothing and the run goes on; any other failure ends it.
+          const error = called.failure.cause;
+          if (!isCallError(error)) return yield* Effect.fail(called.failure);
+          yield* report(`propose ${item.id}`, error);
           continue;
         }
+        const proposal = called.success;
         const label = proposedLabel(proposal);
         if (label === null) {
           failed += 1;
-          print(`propose ${item.id}: unknown label ${String(proposal?.label)}; not recorded`);
+          yield* fromSync(() => print(`propose ${item.id}: unknown label ${String(proposal?.label)}; not recorded`));
           continue;
         }
-        propose({
+        yield* propose({
           id: item.id,
           label,
           rationale: typeof proposal.rationale === "string" ? proposal.rationale : "",
@@ -223,11 +237,11 @@ export async function bootstrapLabelsCommand(args: CalibrationArgs, print: (line
       }
 
       for (const { item, quality, id } of toSynthesize) {
-        let generated: SynthesizedJustification;
         calls += 1;
-        try {
-          const args: [AdvisoryCase, JustificationQuality] = [advisoryCaseOf(item, null), quality.toUpperCase() as unknown as JustificationQuality];
-          generated = await calibration.kernel.call(SYNTHESIZE_FUNCTION, args, {
+        const called = yield* Effect.result(Effect.gen(function* () {
+          const args = yield* fromSync((): [AdvisoryCase, JustificationQuality] => [advisoryCaseOf(item, null), quality.toUpperCase() as unknown as JustificationQuality]);
+          const promptHash = yield* fromPromise(() => nodePromptHash());
+          return yield* fromPromise((): Promise<SynthesizedJustification> => calibration.kernel.call(SYNTHESIZE_FUNCTION, args, {
             parentRunId: calibration.parentRunId,
             trigger: "system",
             reasoning: SYNTHESIZE_REASONING,
@@ -237,17 +251,20 @@ export async function bootstrapLabelsCommand(args: CalibrationArgs, print: (line
               name: SYNTHESIZE_FUNCTION,
               args,
               reasoning: SYNTHESIZE_REASONING,
-              promptHash: await nodePromptHash(),
+              promptHash,
             }),
-          });
-        } catch (error) {
-          if (!isCallError(error)) throw error;
-          report(`synthesize ${id} (${quality}, from ${item.id})`, error);
+          }));
+        }));
+        if (Result.isFailure(called)) {
+          const error = called.failure.cause;
+          if (!isCallError(error)) return yield* Effect.fail(called.failure);
+          yield* report(`synthesize ${id} (${quality}, from ${item.id})`, error);
           continue;
         }
+        const generated = called.success;
         if (typeof generated?.justification !== "string" || !generated.justification.trim()) {
           failed += 1;
-          print(`synthesize ${id} (${quality}, from ${item.id}): empty justification; not recorded`);
+          yield* fromSync(() => print(`synthesize ${id} (${quality}, from ${item.id}): empty justification; not recorded`));
           continue;
         }
         const { fixture_p: _fixture, ...source } = item;
@@ -261,18 +278,17 @@ export async function bootstrapLabelsCommand(args: CalibrationArgs, print: (line
           justification: generated.justification,
           rationale: typeof generated.rationale === "string" ? generated.rationale : "",
         };
-        appendJsonl(dataset.paths.synthetic, row);
+        yield* fromSync(() => appendJsonl(dataset.paths.synthetic, row));
         synthetic += 1;
       }
-    } finally {
-      await calibration.close();
-    }
-    if (engine === "live" && dbPath === undefined) print(`kernel database: ${calibration.dbPath}`);
+    }), fromPromise(() => calibration.close()));
+    if (engine === "live" && dbPath === undefined) yield* fromSync(() => print(`kernel database: ${calibration.dbPath}`));
   }
 
-  print(
+  yield* fromSync(() => print(
     `bootstrap-labels (${engine}): ${calls} model calls (${failed} failed); ${proposals} proposals and ` +
       `${synthetic} synthetic items written; ${unproposed.length - proposals} extracted real items still unproposed`,
-  );
-  return { proposals, synthetic, calls, failed };
-}
+  ));
+  const summary: BootstrapSummary = { proposals, synthetic, calls, failed };
+  return summary;
+});

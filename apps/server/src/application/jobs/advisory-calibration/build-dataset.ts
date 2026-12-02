@@ -16,12 +16,14 @@ import {
 } from "@server/core/validation/qa/advisory-fingerprint.js";
 import type { QaScanFinding } from "@server/core/validation/qa/scan-diff.js";
 
-import { assertKnownFlags, requiredFlag, stringFlag, type CalibrationArgs } from "./args.js";
+import { assertKnownFlagsEffect, requiredFlagEffect, stringFlagEffect, type CalibrationArgs } from "./args.js";
 import { baseGroupKey } from "./groups.js";
-import { assertNoShortSecrets, createSanitizer, sanitizeDeep, sanitizeNoteText, type Sanitize } from "./sanitize.js";
-import { assertOutputOutsideSource, openSourceRoot, type SourceRoot } from "./source-root.js";
-import { calibrationPaths, DEFAULT_CALIBRATION_DIR, readJsonl, sha256Hex, writeJson, writeJsonl } from "./store.js";
+import { assertNoShortSecretsEffect, createSanitizer, sanitizeDeep, sanitizeNoteText, type Sanitize } from "./sanitize.js";
+import { assertOutputOutsideSource, assertOutputOutsideSourceEffect, openSourceRootEffect, type SourceRoot } from "./source-root.js";
+import { calibrationPaths, DEFAULT_CALIBRATION_DIR, readJsonl, readJsonlEffect, sha256Hex, writeJson, writeJsonl } from "./store.js";
 import type { CalibrationFinding, CalibrationItem, CodeFacts, NoteRecord } from "./types.js";
+import { fromSync, runPromise } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
 
 const SUMMARY_FILE = /^attempt-(\d+)\.runner_validation\.summary\.json$/;
 /** Raw patches name both sides by absolute path: `<…>/runner_validation/pre_worker_source/<file>` and `<…>/attempt-N.qa_current/<file>`. */
@@ -29,44 +31,48 @@ const RAW_ANCHOR = /^(?:.*\/)?runner_validation\/(?:pre_worker_source|attempt-\d
 const FILE_HEADER = /^(---|\+\+\+) (a|b)\/(.*?)\s*$/;
 const GIT_HEADER = /^diff --git a\/(.+?) b\/(.+?)\s*$/;
 
-export interface CheckpointRow {
-  id: string;
-  run_id: string;
-  worker_state_id: string;
-  attempt_index: number;
-  old_score: number | null;
-  new_score: number | null;
-  exact_match: number;
-  artifact_path: string | null;
-  metadata_json: string;
-}
+export const CheckpointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  run_id: Schema.mutableKey(Schema.String),
+  worker_state_id: Schema.mutableKey(Schema.String),
+  attempt_index: Schema.mutableKey(Schema.Number),
+  old_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  new_score: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  exact_match: Schema.mutableKey(Schema.Number),
+  artifact_path: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  metadata_json: Schema.mutableKey(Schema.String)
+})
+export type CheckpointRow = typeof CheckpointRow.Type
 
-export interface HistoryDatasetStats {
-  summaries_scanned: number;
-  summaries_with_advisories: number;
+export const HistoryDatasetStats = Schema.Struct({
+  summaries_scanned: Schema.mutableKey(Schema.Number),
+  summaries_with_advisories: Schema.mutableKey(Schema.Number),
   /** Summaries that mention llm_review but are not valid JSON. */
-  summaries_unparseable: number;
-  findings: number;
-  unreadable_lines: number;
-  items: number;
-  checkpoints_matched: number;
-  checkpoints_unmatched: number;
-  notes: number;
-}
+  summaries_unparseable: Schema.mutableKey(Schema.Number),
+  findings: Schema.mutableKey(Schema.Number),
+  unreadable_lines: Schema.mutableKey(Schema.Number),
+  items: Schema.mutableKey(Schema.Number),
+  checkpoints_matched: Schema.mutableKey(Schema.Number),
+  checkpoints_unmatched: Schema.mutableKey(Schema.Number),
+  notes: Schema.mutableKey(Schema.Number)
+})
+export type HistoryDatasetStats = typeof HistoryDatasetStats.Type
 
+// HistoryDataset stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface HistoryDataset {
   items: CalibrationItem[];
   notes: NoteRecord[];
   stats: HistoryDatasetStats;
 }
 
-export interface CalibrationManifest {
-  schema: "advisory_calibration_manifest_v1";
-  game: string;
-  source_root: "<source-root>";
-  built_at: string;
-  counts: HistoryDatasetStats;
-}
+export const CalibrationManifest = Schema.Struct({
+  schema: Schema.mutableKey(Schema.Literal("advisory_calibration_manifest_v1")),
+  game: Schema.mutableKey(Schema.String),
+  source_root: Schema.mutableKey(Schema.Literal("<source-root>")),
+  built_at: Schema.mutableKey(Schema.String),
+  counts: Schema.mutableKey(HistoryDatasetStats)
+})
+export type CalibrationManifest = typeof CalibrationManifest.Type
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -206,13 +212,14 @@ export function codeFactsOfRow(row: Pick<CheckpointRow, "exact_match" | "old_sco
   return { exact: row.exact_match === 1, old_score: finiteOrNull(row.old_score), new_score: finiteOrNull(row.new_score) };
 }
 
-interface SummaryFile {
-  runId: string;
-  workerStateId: string;
-  attempt: number;
-  dir: string;
-  path: string;
-}
+const SummaryFile = Schema.Struct({
+  runId: Schema.mutableKey(Schema.String),
+  workerStateId: Schema.mutableKey(Schema.String),
+  attempt: Schema.mutableKey(Schema.Number),
+  dir: Schema.mutableKey(Schema.String),
+  path: Schema.mutableKey(Schema.String)
+})
+type SummaryFile = typeof SummaryFile.Type
 
 function directories(path: string): string[] {
   try {
@@ -381,6 +388,9 @@ export function assertOutsideSourceRoot(outputs: string | readonly string[], sou
   assertOutputOutsideSource(typeof outputs === "string" ? [outputs] : outputs, source, `advisory-calibration ${command}`);
 }
 
+export const assertOutsideSourceRootEffect = (outputs: string | readonly string[], source: SourceRoot, command: string) =>
+  assertOutputOutsideSourceEffect(typeof outputs === "string" ? [outputs] : outputs, source, `advisory-calibration ${command}`);
+
 /** notes.jsonl merged: produced notes replace their key; older notes stay while an item still points at them. */
 export function mergeNotes(existing: readonly NoteRecord[], produced: readonly NoteRecord[], referenced: ReadonlySet<string>): NoteRecord[] {
   const byNoteKey = new Map<string, NoteRecord>();
@@ -396,6 +406,7 @@ export function referencedNoteKeys(candidates: readonly CalibrationItem[], synth
   return keys;
 }
 
+// BuildDatasetResult stays a TypeScript type: it uses the imported type CalibrationItem.
 export interface BuildDatasetResult {
   dir: string;
   manifest: CalibrationManifest;
@@ -403,21 +414,26 @@ export interface BuildDatasetResult {
   notes: NoteRecord[];
 }
 
-export async function buildDatasetCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<BuildDatasetResult> {
-  assertKnownFlags(args, ["--source-root", "--game", "--dir"]);
-  const source = openSourceRoot(requiredFlag(args, "--source-root"), stringFlag(args, "--game") ?? "melee");
-  const paths = calibrationPaths(stringFlag(args, "--dir") ?? DEFAULT_CALIBRATION_DIR);
-  assertOutsideSourceRoot([paths.dir, paths.candidates, paths.notes, paths.manifest], source, args.command);
-  const sanitize = createSanitizer({ sourceRoot: source.root });
-  const dataset = buildHistoryDataset({ source, sanitize });
-  assertNoShortSecrets(sanitize, `advisory-calibration ${args.command}`);
+export function buildDatasetCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<BuildDatasetResult> {
+  return runPromise(buildDatasetCommandEffect(args, print));
+}
+
+export const buildDatasetCommandEffect = (args: CalibrationArgs, print: (line: string) => void = console.log) => Effect.gen(function* () {
+  yield* assertKnownFlagsEffect(args, ["--source-root", "--game", "--dir"]);
+  const source = yield* openSourceRootEffect(yield* requiredFlagEffect(args, "--source-root"), (yield* stringFlagEffect(args, "--game")) ?? "melee");
+  const paths = calibrationPaths((yield* stringFlagEffect(args, "--dir")) ?? DEFAULT_CALIBRATION_DIR);
+  yield* assertOutsideSourceRootEffect([paths.dir, paths.candidates, paths.notes, paths.manifest], source, args.command);
+  const sanitize = yield* fromSync(() => createSanitizer({ sourceRoot: source.root }));
+  const dataset = yield* fromSync(() => buildHistoryDataset({ source, sanitize }));
+  yield* assertNoShortSecretsEffect(sanitize, `advisory-calibration ${args.command}`);
 
   // History is rebuilt whole: earlier history rows go, other sources stay unless re-produced here.
   const merged = new Map<string, CalibrationItem>();
-  for (const row of readJsonl<CalibrationItem>(paths.candidates)) if (row.source !== "history") merged.set(row.id, row);
+  for (const row of yield* readJsonlEffect<CalibrationItem>(paths.candidates)) if (row.source !== "history") merged.set(row.id, row);
   for (const item of dataset.items) merged.set(item.id, item);
   const items = [...merged.values()].sort(byId);
-  const notes = mergeNotes(readJsonl<NoteRecord>(paths.notes), dataset.notes, referencedNoteKeys(items, paths.synthetic));
+  const existingNotes = yield* readJsonlEffect<NoteRecord>(paths.notes);
+  const notes = mergeNotes(existingNotes, dataset.notes, yield* fromSync(() => referencedNoteKeys(items, paths.synthetic)));
   const manifest: CalibrationManifest = {
     schema: "advisory_calibration_manifest_v1",
     game: source.game,
@@ -425,16 +441,20 @@ export async function buildDatasetCommand(args: CalibrationArgs, print: (line: s
     built_at: new Date().toISOString(),
     counts: dataset.stats,
   };
-  writeJsonl(paths.candidates, items);
-  writeJsonl(paths.notes, notes);
-  writeJson(paths.manifest, manifest);
+  // The three files are written in this order, each atomically, as before.
+  yield* fromSync(() => {
+    writeJsonl(paths.candidates, items);
+    writeJsonl(paths.notes, notes);
+    writeJson(paths.manifest, manifest);
+  });
 
   const s = dataset.stats;
-  print(
+  yield* fromSync(() => print(
     `build-dataset: ${s.summaries_scanned} summaries, ${s.summaries_with_advisories} with advisories, ` +
       `${s.findings} findings (${s.unreadable_lines} unreadable), ${s.items} items, ${s.notes} notes, ` +
       `checkpoints ${s.checkpoints_matched} matched / ${s.checkpoints_unmatched} unmatched` +
       `${s.summaries_unparseable > 0 ? `, ${s.summaries_unparseable} unparseable summaries` : ""} → ${paths.dir}`,
-  );
-  return { dir: paths.dir, manifest, items, notes };
-}
+  ));
+  const result: BuildDatasetResult = { dir: paths.dir, manifest, items, notes };
+  return result;
+});

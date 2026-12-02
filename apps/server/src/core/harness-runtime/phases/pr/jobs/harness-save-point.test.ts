@@ -31,7 +31,7 @@ test("pins existing commit with configured report, preserves unrelated gates, an
   const f = fixture();
   const result = await captureHarnessSavePoint(f.store, f.input);
   expect(result.freshness).toBe("valid"); expect(result.savePoint.commitSha).toBe(f.head); expect(result.savePoint.committed).toBe(false); expect(result.savePoint.matchedCodePercent).toBe(67.5);
-  expect(readFileSync(result.savePoint.reportPath, "utf8")).toContain("67.5");
+  expect(readFileSync(result.savePoint.reportPath ?? "", "utf8")).toContain("67.5");
   expect(await captureHarnessSavePoint(f.store, f.input)).toEqual(result);
   expect(getHarnessTimeline(f.store.db, "example")).toHaveLength(2);
   expect(git(f.repo, ["rev-parse", "HEAD"])).toBe(f.head);
@@ -111,7 +111,7 @@ test("a steering-gated save point withholds an active unverified_match from its 
   expect(gated.freshness).toBe("valid");
   expect(gated.savePoint.matchedCodePercent).toBe(30);
   expect(gated.savePoint.payload.measures).toMatchObject({ matched_code: 600, matched_functions: 1, unmatched_targets: 3 });
-  expect(JSON.parse(readFileSync(gated.savePoint.reportPath, "utf8")).measures.matched_code).toBe(1000);
+  expect(JSON.parse(readFileSync(gated.savePoint.reportPath ?? "", "utf8")).measures.matched_code).toBe(1000);
 
   const melee = await captureHarnessSavePoint(f.store, { ...f.input, commandId: "melee-capture" }, { steeringGate: "off" });
   expect(melee.savePoint.matchedCodePercent).toBe(50);
@@ -140,7 +140,7 @@ test("capture withholds rollback-held exact credit until later backfill evidence
   expect(held.freshness).toBe("valid");
   expect(held.savePoint.matchedCodePercent).toBe(60);
   expect(held.savePoint.payload.measures).toMatchObject({ matched_code: 600, matched_functions: 1, unmatched_targets: 1, unverified_code: 400 });
-  expect(readFileSync(held.savePoint.reportPath)).toEqual(rawReport);
+  expect(readFileSync(held.savePoint.reportPath ?? "")).toEqual(rawReport);
 
   const melee = await captureHarnessSavePoint(f.store, { ...f.input, commandId: "rollback-gate-off" }, { steeringGate: "off" });
   expect(melee.savePoint.matchedCodePercent).toBe(100);
@@ -152,5 +152,5 @@ test("capture withholds rollback-held exact credit until later backfill evidence
   expect(certified.freshness).toBe("valid");
   expect(certified.savePoint.matchedCodePercent).toBe(100);
   expect(certified.savePoint.payload.measures).toEqual(report.measures);
-  expect(readFileSync(certified.savePoint.reportPath)).toEqual(rawReport);
+  expect(readFileSync(certified.savePoint.reportPath ?? "")).toEqual(rawReport);
 });

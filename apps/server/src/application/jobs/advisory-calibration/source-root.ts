@@ -22,6 +22,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fromSync, runSync, type Rejected } from "@server/core/shared/run";
+import { Data, Effect } from "effect";
+
+/** History is missing or out of reach, or an output would land inside it. */
+export class SourceRootError extends Data.TaggedError("SourceRootError")<{ readonly message: string }> {}
+
+const sourceError = (message: string) => new SourceRootError({ message });
 
 /** The checkout root the history recorded in absolute paths before the move to `~/workspace`. */
 export const LEGACY_HARNESS_ROOT = "/Users/Ford/Github Repos/Codecaine/gamecube-decomp-harness/";
@@ -37,25 +44,31 @@ function sqliteUri(path: string, params: string): string {
 
 /** Opens a SQLite file without any write to it or its sidecar files. */
 export function openSqliteReadOnly(path: string): ReadOnlySqlite {
-  if (!existsSync(path)) throw new Error(`SQLite database not found: ${path}`);
-  const wal = `${path}-wal`;
-  if (!existsSync(wal) || statSync(wal).size === 0) {
-    const db = new Database(sqliteUri(path, "mode=ro&immutable=1"), { readonly: true });
-    return { db, close: () => db.close() };
-  }
-  const snapshotDir = mkdtempSync(join(tmpdir(), "advisory-calibration-db-"));
-  const copy = join(snapshotDir, "snapshot.sqlite");
-  copyFileSync(path, copy);
-  copyFileSync(wal, `${copy}-wal`);
-  const db = new Database(copy, { readonly: true });
-  return {
-    db,
-    close: () => {
-      db.close();
-      rmSync(snapshotDir, { recursive: true, force: true });
-    },
-  };
+  return runSync(openSqliteReadOnlyEffect(path));
 }
+
+export const openSqliteReadOnlyEffect = (path: string): Effect.Effect<ReadOnlySqlite, SourceRootError | Rejected> => Effect.gen(function* () {
+  if (!existsSync(path)) return yield* sourceError(`SQLite database not found: ${path}`);
+  return yield* fromSync((): ReadOnlySqlite => {
+    const wal = `${path}-wal`;
+    if (!existsSync(wal) || statSync(wal).size === 0) {
+      const db = new Database(sqliteUri(path, "mode=ro&immutable=1"), { readonly: true });
+      return { db, close: () => db.close() };
+    }
+    const snapshotDir = mkdtempSync(join(tmpdir(), "advisory-calibration-db-"));
+    const copy = join(snapshotDir, "snapshot.sqlite");
+    copyFileSync(path, copy);
+    copyFileSync(wal, `${copy}-wal`);
+    const db = new Database(copy, { readonly: true });
+    return {
+      db,
+      close: () => {
+        db.close();
+        rmSync(snapshotDir, { recursive: true, force: true });
+      },
+    };
+  });
+});
 
 export interface SourceRoot {
   /** Absolute source root. */
@@ -76,12 +89,16 @@ export interface SourceRoot {
 }
 
 export function openSourceRoot(dir: string, game: string): SourceRoot {
-  if (!dir) throw new Error("--source-root is required (no default: history is never read from the working tree)");
-  if (!/^[A-Za-z0-9_-]+$/.test(game)) throw new Error(`invalid --game ${game}`);
+  return runSync(openSourceRootEffect(dir, game));
+}
+
+export const openSourceRootEffect = (dir: string, game: string): Effect.Effect<SourceRoot, SourceRootError> => Effect.gen(function* () {
+  if (!dir) return yield* sourceError("--source-root is required (no default: history is never read from the working tree)");
+  if (!/^[A-Za-z0-9_-]+$/.test(game)) return yield* sourceError(`invalid --game ${game}`);
   const root = resolve(dir);
   const runtimeDir = join(root, "games", game, "runtime");
   const stateDir = join(runtimeDir, "state");
-  if (!existsSync(stateDir)) throw new Error(`no history under --source-root: ${stateDir} does not exist`);
+  if (!existsSync(stateDir)) return yield* sourceError(`no history under --source-root: ${stateDir} does not exist`);
   const legacyState = `games/${game}/state/`;
   const currentState = `games/${game}/runtime/state/`;
   const toRelative = (recorded: string): string | null => {
@@ -96,7 +113,19 @@ export function openSourceRoot(dir: string, game: string): SourceRoot {
     const rel = relative(root, resolve(path));
     return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
   };
-  return {
+  const readTextEffect = (path: string): Effect.Effect<string | null, SourceRootError | Rejected> => Effect.gen(function* () {
+    if (!inside(path)) return yield* sourceError(`refusing to read outside --source-root: ${path}`);
+    return yield* fromSync(() => {
+      if (!existsSync(path) || !statSync(path).isFile()) return null;
+      const fd = openSync(path, "r");
+      try {
+        return readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
+    });
+  });
+  const sourceRoot: SourceRoot = {
     root,
     game,
     runtimeDir,
@@ -109,18 +138,12 @@ export function openSourceRoot(dir: string, game: string): SourceRoot {
       return rel === null ? null : join(root, rel);
     },
     readText(path) {
-      if (!inside(path)) throw new Error(`refusing to read outside --source-root: ${path}`);
-      if (!existsSync(path) || !statSync(path).isFile()) return null;
-      const fd = openSync(path, "r");
-      try {
-        return readFileSync(fd, "utf8");
-      } finally {
-        closeSync(fd);
-      }
+      return runSync(readTextEffect(path));
     },
     openOrchestratorDb: () => openSqliteReadOnly(join(stateDir, "orchestrator.sqlite")),
   };
-}
+  return sourceRoot;
+});
 
 /**
  * Where a path really lands: symlinks followed at every level, including a
@@ -128,19 +151,22 @@ export function openSourceRoot(dir: string, game: string): SourceRoot {
  * resolved against its nearest existing ancestor.
  */
 export function canonicalTarget(path: string, depth = 0): string {
+  return runSync(canonicalTargetEffect(path, depth));
+}
+
+export const canonicalTargetEffect = (path: string, depth = 0): Effect.Effect<string, SourceRootError | Rejected> => Effect.gen(function* () {
   const absolute = resolve(path);
-  if (depth > 40) throw new Error(`too many symbolic links resolving ${path}`);
-  let link: boolean;
-  try {
-    link = lstatSync(absolute).isSymbolicLink();
-  } catch {
+  if (depth > 40) return yield* sourceError(`too many symbolic links resolving ${path}`);
+  const link = yield* Effect.option(fromSync(() => lstatSync(absolute).isSymbolicLink()));
+  if (link._tag === "None") {
     // Missing: canonicalize the parent, keep the name.
     const parent = dirname(absolute);
-    return parent === absolute ? absolute : join(canonicalTarget(parent, depth + 1), basename(absolute));
+    return parent === absolute ? absolute : join(yield* canonicalTargetEffect(parent, depth + 1), basename(absolute));
   }
-  if (!link) return realpathSync(absolute);
-  return canonicalTarget(resolve(dirname(absolute), readlinkSync(absolute)), depth + 1);
-}
+  if (!link.value) return yield* fromSync(() => realpathSync(absolute));
+  const target = yield* fromSync(() => readlinkSync(absolute));
+  return yield* canonicalTargetEffect(resolve(dirname(absolute), target), depth + 1);
+});
 
 function within(child: string, parent: string): boolean {
   const rel = relative(parent, child);
@@ -154,15 +180,23 @@ function within(child: string, parent: string): boolean {
  * as a plain path. Checked before anything is read or written.
  */
 export function assertOutputOutsideSource(outputs: readonly string[], source: Pick<SourceRoot, "root">, what: string): void {
-  const roots = [...new Set([resolve(source.root), canonicalTarget(source.root)])];
+  runSync(assertOutputOutsideSourceEffect(outputs, source, what));
+}
+
+export const assertOutputOutsideSourceEffect = (
+  outputs: readonly string[],
+  source: Pick<SourceRoot, "root">,
+  what: string,
+): Effect.Effect<void, SourceRootError | Rejected> => Effect.gen(function* () {
+  const roots = [...new Set([resolve(source.root), yield* canonicalTargetEffect(source.root)])];
   for (const output of outputs) {
-    const targets = [...new Set([resolve(output), canonicalTarget(output)])];
+    const targets = [...new Set([resolve(output), yield* canonicalTargetEffect(output)])];
     for (const target of targets) {
       for (const root of roots) {
         if (within(target, root) || within(root, target)) {
-          throw new Error(`${what}: ${output} is inside --source-root ${source.root} (or contains it) once symlinks are resolved; history is read-only`);
+          return yield* sourceError(`${what}: ${output} is inside --source-root ${source.root} (or contains it) once symlinks are resolved; history is read-only`);
         }
       }
     }
   }
-}
+});

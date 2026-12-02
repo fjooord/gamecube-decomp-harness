@@ -7,9 +7,11 @@
 // under `conflicts`.
 import { randomBytes } from "node:crypto";
 
-import { assertKnownFlags, stringFlag, type CalibrationArgs } from "./args.js";
+import { fromSync, runPromise, runSync } from "@server/core/shared/run";
+import { Data, Effect } from "effect";
+import { assertKnownFlagsEffect, stringFlagEffect, type CalibrationArgs } from "./args.js";
 import { computeGroups } from "./groups.js";
-import { canonicalJson, DEFAULT_CALIBRATION_DIR, loadDataset, sha256Hex, writeJson } from "./store.js";
+import { canonicalJson, DEFAULT_CALIBRATION_DIR, loadDatasetEffect, sha256Hex, writeJson } from "./store.js";
 import type { CalibrationItem, SplitFile, SplitSide } from "./types.js";
 
 export const HELDOUT_PERCENT = 40;
@@ -19,10 +21,17 @@ export function hashSide(group: string, salt: string, heldoutPercent = HELDOUT_P
   return bucket < BigInt(heldoutPercent) ? "heldout" : "selection";
 }
 
+/** The split cannot run: a changed salt, or no items. */
+export class CalibrationSplitError extends Data.TaggedError("CalibrationSplitError")<{ readonly message: string }> {}
+
 export function computeSplit(items: readonly CalibrationItem[], previous: SplitFile | null, salt?: string): SplitFile {
+  return runSync(computeSplitEffect(items, previous, salt));
+}
+
+export const computeSplitEffect = (items: readonly CalibrationItem[], previous: SplitFile | null, salt?: string): Effect.Effect<SplitFile, CalibrationSplitError> => Effect.suspend(() => {
   const resolvedSalt = previous?.salt ?? salt ?? randomBytes(8).toString("hex");
   if (previous && salt !== undefined && salt !== previous.salt) {
-    throw new Error("advisory-calibration split: --salt differs from the salt fixed in split.json");
+    return Effect.fail(new CalibrationSplitError({ message: "advisory-calibration split: --salt differs from the salt fixed in split.json" }));
   }
   const heldoutPercent = previous?.heldout_percent ?? HELDOUT_PERCENT;
   const { itemGroup, baseGroups } = computeGroups(items);
@@ -44,7 +53,7 @@ export function computeSplit(items: readonly CalibrationItem[], previous: SplitF
   }
   const itemsRecord: Record<string, string> = {};
   for (const id of [...itemGroup.keys()].sort()) itemsRecord[id] = itemGroup.get(id)!;
-  return {
+  return Effect.succeed({
     schema: "advisory_calibration_split_v1",
     salt: resolvedSalt,
     heldout_percent: heldoutPercent,
@@ -52,25 +61,29 @@ export function computeSplit(items: readonly CalibrationItem[], previous: SplitF
     items: itemsRecord,
     components,
     conflicts: [...conflicts].sort(),
-  };
-}
+  });
+});
 
 /** Recorded with every calibration: the item → group → side assignment and the salt. */
 export function splitHash(split: SplitFile): string {
   return sha256Hex(canonicalJson({ salt: split.salt, items: split.items, components: split.components }));
 }
 
-export async function splitCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<SplitFile> {
-  assertKnownFlags(args, ["--dir", "--salt"]);
-  const dataset = loadDataset(stringFlag(args, "--dir") ?? DEFAULT_CALIBRATION_DIR);
-  if (dataset.items.length === 0) throw new Error(`advisory-calibration split: no items in ${dataset.paths.dir}`);
-  const split = computeSplit(dataset.items, dataset.split, stringFlag(args, "--salt"));
-  writeJson(dataset.paths.split, split);
+export function splitCommand(args: CalibrationArgs, print: (line: string) => void = console.log): Promise<SplitFile> {
+  return runPromise(splitCommandEffect(args, print));
+}
+
+export const splitCommandEffect = (args: CalibrationArgs, print: (line: string) => void = console.log) => Effect.gen(function* () {
+  yield* assertKnownFlagsEffect(args, ["--dir", "--salt"]);
+  const dataset = yield* loadDatasetEffect((yield* stringFlagEffect(args, "--dir")) ?? DEFAULT_CALIBRATION_DIR);
+  if (dataset.items.length === 0) return yield* new CalibrationSplitError({ message: `advisory-calibration split: no items in ${dataset.paths.dir}` });
+  const split = yield* computeSplitEffect(dataset.items, dataset.split, yield* stringFlagEffect(args, "--salt"));
+  yield* fromSync(() => writeJson(dataset.paths.split, split));
   const sides = Object.values(split.components);
-  print(
+  yield* fromSync(() => print(
     `split: ${Object.keys(split.items).length} items in ${sides.length} groups ` +
       `(${sides.filter((side) => side === "heldout").length} held-out, ${sides.filter((side) => side === "selection").length} selection, ` +
       `${split.conflicts.length} conflicts) → ${dataset.paths.split}`,
-  );
+  ));
   return split;
-}
+});

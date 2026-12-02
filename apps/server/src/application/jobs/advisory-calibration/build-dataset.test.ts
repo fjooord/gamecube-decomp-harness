@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { applyProcessEnvPatch } from "@server/infrastructure/agent-runtime/runtime/process-env";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -293,8 +294,7 @@ describe("advisory-calibration history datasets", () => {
     } finally {
       db.close();
     }
-    const saved = process.env.LONG_TOKEN;
-    process.env.LONG_TOKEN = "abcdefgh";
+    const restoreEnv = applyProcessEnvPatch({ LONG_TOKEN: "abcdefgh" });
     try {
       const dir = outDir();
       await buildDataset(history.root, dir);
@@ -314,8 +314,7 @@ describe("advisory-calibration history datasets", () => {
       expect(shadow0.finding.excerpt).toBe("x = 1; // <redacted:token>");
       expect(shadow0.finding.message).toBe("rule <redacted:token>");
     } finally {
-      if (saved === undefined) delete process.env.LONG_TOKEN;
-      else process.env.LONG_TOKEN = saved;
+      restoreEnv();
     }
   });
 });

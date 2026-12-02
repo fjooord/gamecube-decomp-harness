@@ -3,18 +3,22 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import type { JsonObject, PrRecordContext } from "@server/core/harness-runtime/phases/pr/pr-records";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { fromPromise, fromSync, runPromise } from "@server/core/shared/run";
+import { Data, Effect, Schema } from "effect"
 
-export interface CliResult {
-  exitCode: number | null;
-  stdout: string;
-  stderr: string;
-}
+export const CliResult = Schema.Struct({
+  exitCode: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  stdout: Schema.mutableKey(Schema.String),
+  stderr: Schema.mutableKey(Schema.String)
+})
+export type CliResult = typeof CliResult.Type
 
-export interface PrSyncGameContext {
-  game: { baseRef?: string } | null;
-  repoRoot: string;
-  stateDir: string;
-}
+export const PrSyncGameContext = Schema.Struct({
+  game: Schema.mutableKey(Schema.NullOr(Schema.Struct({ baseRef: Schema.mutableKey(Schema.optionalKey(Schema.String)) }))),
+  repoRoot: Schema.mutableKey(Schema.String),
+  stateDir: Schema.mutableKey(Schema.String)
+})
+export type PrSyncGameContext = typeof PrSyncGameContext.Type
 
 export interface PrSyncRecordsService {
   deriveReviewSubState: (prev: JsonObject, githubStatus: string, reviewDecision: string, comments: number) => JsonObject;
@@ -67,6 +71,12 @@ function sameStringSet(left: string[], right: string[]): boolean {
   return leftValues.length === rightValues.length && leftValues.every((value, index) => value === rightValues[index]);
 }
 
+/** `quietGit` as an Effect. It never fails: a git error is in the result's exit code and stderr. */
+export const quietGitEffect = (repoRoot: string, args: string[]) => Effect.sync(() => quietGit(repoRoot, args));
+
+/** PR sync found no run to sync. */
+export class PrSyncError extends Data.TaggedError("PrSyncError")<{ readonly message: string }> {}
+
 export function quietGit(repoRoot: string, args: string[]): CliResult {
   const result = spawnSync("git", ["-C", repoRoot, ...args], { encoding: "utf8" });
   return {
@@ -80,7 +90,7 @@ export function upstreamRepoSlug(repoRoot: string, runGitQuiet: (repoRoot: strin
   const result = runGitQuiet(repoRoot, ["remote", "get-url", "origin"]);
   if (result.exitCode !== 0) return "";
   const match = result.stdout.trim().match(/github\.com[:/]([^/]+\/[^/.]+)/);
-  return match ? match[1] : "";
+  return match?.[1] ?? "";
 }
 
 /** PR lifecycle status from GitHub fields; `planned` when no PR exists yet. */
@@ -128,7 +138,7 @@ export function splitSeriesTitle(branch: string, total: number): string {
   const match = splitSeriesMatch(branch);
   if (!match) return branch;
   const ordinal = Number(match[1]);
-  return `${ordinal}/${total}: ${humanizeBranchSlug(match[2])}`;
+  return `${ordinal}/${total}: ${humanizeBranchSlug(match[2] ?? "")}`;
 }
 
 export function splitSeriesSort(left: JsonObject, right: JsonObject): number {
@@ -174,11 +184,11 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
     readPrRecords,
     writePrRecords,
   } = deps.records;
-  function activeRunIdFromBody(body: JsonObject, stateDir: string): string {
-    const runId = stringValue(body.runId) || deps.latestRunId(stateDir);
-    if (!runId) throw new Error("No run found. Run init-run first.");
+  const activeRunIdFromBody = (body: JsonObject, stateDir: string) => Effect.gen(function* () {
+    const runId = stringValue(body.runId) || (yield* fromSync(() => deps.latestRunId(stateDir)));
+    if (!runId) return yield* new PrSyncError({ message: "No run found. Run init-run first." });
     return runId;
-  }
+  });
 
   function mergePrRecord(base: JsonObject, update: JsonObject, context: PrRecordContext = {}): JsonObject {
     return normalizePrRecord(
@@ -285,6 +295,10 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
   }
 
   async function hydratePrRecordFromGithub(record: JsonObject, pr: JsonObject, repoSlug: string, repoRoot: string): Promise<JsonObject> {
+    return runPromise(hydratePrRecordFromGithubEffect(record, pr, repoSlug, repoRoot));
+  }
+
+  const hydratePrRecordFromGithubEffect = (record: JsonObject, pr: JsonObject, repoSlug: string, repoRoot: string) => Effect.gen(function* () {
     const prNumber = numberValue(pr.number, NaN);
     if (!Number.isFinite(prNumber)) return record;
     const reviewDecision = stringValue(pr.reviewDecision);
@@ -302,10 +316,10 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
         updatedAt: stringValue(pr.updatedAt),
       },
     };
-    const view = await deps.runCli(["gh", "pr", "view", String(prNumber), "--repo", repoSlug, "--json", "comments,reviews,statusCheckRollup,files"], repoRoot);
+    const view = yield* fromPromise(() => deps.runCli(["gh", "pr", "view", String(prNumber), "--repo", repoSlug, "--json", "comments,reviews,statusCheckRollup,files"], repoRoot));
     let comments = numberValue(record.comments, 0);
     if (view.exitCode === 0) {
-      const detail = asObject(JSON.parse(view.stdout || "{}"));
+      const detail = asObject(yield* fromSync((): unknown => JSON.parse(view.stdout || "{}")));
       comments = asArray(detail.comments).length;
       const ci = ciVerdict(detail.statusCheckRollup);
       update.comments = comments;
@@ -323,7 +337,7 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
     const githubStatus = stringValue(update.status);
     update.review = deriveReviewSubState(asObject(record.review), githubStatus, reviewDecision, comments);
     return mergePrRecord(record, update);
-  }
+  });
 
   /**
    * Seed records from the latest (ship-filtered) split plan's match slices,
@@ -333,12 +347,16 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
    * because GitHub was unreachable.
    */
   async function syncPrRecords(body: JsonObject): Promise<JsonObject> {
-    const paths = deps.resolveDashboardGame(body, { useDefaultGame: true });
+    return runPromise(syncPrRecordsEffect(body));
+  }
+
+  const syncPrRecordsEffect = (body: JsonObject) => Effect.gen(function* () {
+    const paths = yield* fromSync(() => deps.resolveDashboardGame(body, { useDefaultGame: true }));
     const { repoRoot, stateDir } = paths;
-    const runId = activeRunIdFromBody(body, stateDir);
-    const context = prRecordContext(stateDir, runId);
-    const plan = deps.latestPrSplitPlanSummary(stateDir, runId);
-    const previous = asArray(normalizePrRecordsPayload(readPrRecords(stateDir)).records).map(asObject);
+    const runId = yield* activeRunIdFromBody(body, stateDir);
+    const context = yield* fromSync(() => prRecordContext(stateDir, runId));
+    const plan = yield* fromSync(() => deps.latestPrSplitPlanSummary(stateDir, runId));
+    const previous = asArray(normalizePrRecordsPayload(yield* fromSync(() => readPrRecords(stateDir))).records).map(asObject);
     const previousByBranch = new Map(previous.map((record) => [stringValue(record.branch), record]));
     const baseRef = paths.game?.baseRef ?? "origin/master";
     const baseSha = stringValue(context.baseSha) || runGitQuiet(repoRoot, ["rev-parse", "--verify", baseRef]).stdout.trim();
@@ -437,12 +455,12 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
     let upstreamOpen: number | null = null;
     let warning = "";
     if (repoSlug) {
-      const list = await deps.runCli(
+      const list = yield* fromPromise(() => deps.runCli(
         ["gh", "pr", "list", "--repo", repoSlug, "--state", "all", "--limit", "100", "--json", "number,title,state,isDraft,url,headRefName,author,reviewDecision,updatedAt"],
         repoRoot,
-      );
+      ));
       if (list.exitCode === 0) {
-        const pulls = (JSON.parse(list.stdout || "[]") as unknown[]).map(asObject);
+        const pulls = (yield* fromSync(() => JSON.parse(list.stdout || "[]") as unknown[])).map(asObject);
         const byHead = new Map(pulls.map((pr) => [stringValue(pr.headRefName), pr]));
         const importHeads = new Set<string>();
         for (const pr of pulls) {
@@ -478,14 +496,14 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
           const record = recordsByBranch.get(branch);
           const pr = byHead.get(branch);
           if (!record || !pr) continue;
-          recordsByBranch.set(branch, await hydratePrRecordFromGithub(record, pr, repoSlug, repoRoot));
+          recordsByBranch.set(branch, yield* hydratePrRecordFromGithubEffect(record, pr, repoSlug, repoRoot));
         }
 
         for (const [branch, record] of [...recordsByBranch.entries()]) {
           if (importHeads.has(branch)) continue;
           const pr = byHead.get(branch);
           if (!pr) continue;
-          recordsByBranch.set(branch, await hydratePrRecordFromGithub(record, pr, repoSlug, repoRoot));
+          recordsByBranch.set(branch, yield* hydratePrRecordFromGithubEffect(record, pr, repoSlug, repoRoot));
         }
 
         const trackedHeads = new Set([...recordsByBranch.values()].map((record) => stringValue(record.branch)));
@@ -498,15 +516,16 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
     }
 
     const records = [...recordsByBranch.values()].map((record) => normalizePrRecord(record)).sort(splitSeriesSort);
-    const payload = writePrRecords(stateDir, { records, upstreamOpen, repo: repoSlug, syncedAt: new Date().toISOString(), ...(warning ? { warning } : {}) });
-    uiLog("ui", `PR sync: ${records.length} tracked record(s)${Number.isFinite(Number(upstreamOpen)) ? `, ${upstreamOpen} other open upstream` : ""}${warning ? ` - ${warning}` : ""}`);
+    const payload = yield* fromSync(() => writePrRecords(stateDir, { records, upstreamOpen, repo: repoSlug, syncedAt: new Date().toISOString(), ...(warning ? { warning } : {}) }));
+    yield* Effect.sync(() => uiLog("ui", `PR sync: ${records.length} tracked record(s)${Number.isFinite(Number(upstreamOpen)) ? `, ${upstreamOpen} other open upstream` : ""}${warning ? ` - ${warning}` : ""}`));
     return payload;
-  }
+  });
 
   return {
     branchExists: (repoRoot: string, branch: string) => branchExists(repoRoot, branch, runGitQuiet),
     branchWorktreePaths: (repoRoot: string) => branchWorktreePaths(repoRoot, runGitQuiet),
     hydratePrRecordFromGithub,
+    hydratePrRecordFromGithubEffect,
     isLocalBranchPrRecord,
     localBranchDiffBase: (repoRoot: string, baseRef: string, branch: string) => localBranchDiffBase(repoRoot, baseRef, branch, runGitQuiet),
     localSplitSeriesRecords,
@@ -514,5 +533,6 @@ export function createPrSyncService<Context extends PrSyncGameContext>(deps: PrS
     setPrRecord,
     shouldKeepUnplannedPrRecord,
     syncPrRecords,
+    syncPrRecordsEffect,
   };
 }

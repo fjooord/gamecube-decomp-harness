@@ -1,4 +1,8 @@
-type JsonObject = Record<string, unknown>;
+import { fromPromise, fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { Effect, Schema } from "effect"
+
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
 export interface HandoffApiRouteDeps {
@@ -7,14 +11,24 @@ export interface HandoffApiRouteDeps {
   json: JsonResponder;
 }
 
-async function requestBody(req: Request): Promise<JsonObject> {
-  return (await req.json().catch(() => ({}))) as JsonObject;
+const requestBody = (req: Request): Effect.Effect<JsonObject, Rejected> =>
+  fromPromise(() => req.json().catch(() => ({})) as Promise<JsonObject>);
+
+export function handleHandoffApiRoute(req: Request, url: URL, deps: HandoffApiRouteDeps): Promise<Response | null> {
+  return runPromise(handleHandoffApiRouteEffect(req, url, deps));
 }
 
-export async function handleHandoffApiRoute(req: Request, url: URL, deps: HandoffApiRouteDeps): Promise<Response | null> {
+export const handleHandoffApiRouteEffect = (req: Request, url: URL, deps: HandoffApiRouteDeps): Effect.Effect<Response | null, Rejected> => Effect.gen(function* () {
   if (req.method !== "POST") return null;
-  const body = () => requestBody(req);
-  if (url.pathname === "/api/run/checkpoint") return deps.json(await deps.checkpointRun(await body()));
-  if (url.pathname === "/api/save-point") return deps.json(await deps.createSavePoint(await body()));
+  if (url.pathname === "/api/run/checkpoint") {
+    const body = yield* requestBody(req);
+    const result = yield* fromPromise(() => deps.checkpointRun(body));
+    return yield* fromSync(() => deps.json(result));
+  }
+  if (url.pathname === "/api/save-point") {
+    const body = yield* requestBody(req);
+    const result = yield* fromPromise(() => deps.createSavePoint(body));
+    return yield* fromSync(() => deps.json(result));
+  }
   return null;
-}
+});

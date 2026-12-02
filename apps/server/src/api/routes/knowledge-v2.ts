@@ -9,6 +9,8 @@ import {
   openKnowledgeStore,
   type KnowledgeStore,
 } from "@server/core/knowledge-v2/storage/store";
+import { fromSync, runPromise, type Rejected } from "@server/core/shared/run";
+import { Effect, Result, Schema } from "effect"
 
 type JsonResponder = (data: unknown, init?: ResponseInit) => Response;
 
@@ -17,11 +19,13 @@ export interface KnowledgeV2ApiRouteDeps {
   openStore?: (gameId: string) => KnowledgeStore;
 }
 
-interface CountRow {
-  value: string;
-  count: number;
-}
+const CountRow = Schema.Struct({
+  value: Schema.mutableKey(Schema.String),
+  count: Schema.mutableKey(Schema.Number)
+})
+type CountRow = typeof CountRow.Type
 
+// TreeNode stays a TypeScript type: it refers to itself, and a recursive Schema needs Schema.suspend.
 interface TreeNode {
   name: string;
   path: string;
@@ -339,16 +343,24 @@ function search(store: KnowledgeStore, url: URL, json: JsonResponder): Response 
   return json({ hits });
 }
 
-export async function handleKnowledgeV2ApiRoute(
+export function handleKnowledgeV2ApiRoute(
   req: Request,
   url: URL,
   deps: KnowledgeV2ApiRouteDeps,
 ): Promise<Response | null> {
+  return runPromise(handleKnowledgeV2ApiRouteEffect(req, url, deps));
+}
+
+export const handleKnowledgeV2ApiRouteEffect = (
+  req: Request,
+  url: URL,
+  deps: KnowledgeV2ApiRouteDeps,
+): Effect.Effect<Response | null, Rejected> => Effect.gen(function* () {
   const prefix = "/api/knowledge/v2";
   if (url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return null;
-  if (req.method !== "GET") return deps.json({ error: "method_not_allowed" }, { status: 405 });
+  if (req.method !== "GET") return yield* fromSync(() => deps.json({ error: "method_not_allowed" }, { status: 405 }));
   const gameId = url.searchParams.get("game") ?? "melee";
-  if (!gameId.trim()) return badRequest(deps.json);
+  if (!gameId.trim()) return yield* fromSync(() => badRequest(deps.json));
 
   let route: "summary" | "drift-warnings" | "tree" | "unit" | "record" | "entities" | "search" | null = null;
   let unit = "";
@@ -357,27 +369,24 @@ export async function handleKnowledgeV2ApiRoute(
   else if (url.pathname === `${prefix}/tree`) route = "tree";
   else if (url.pathname.startsWith(`${prefix}/units/`) && url.pathname.endsWith("/targets")) {
     route = "unit";
-    try {
-      unit = decodeURIComponent(url.pathname.slice(`${prefix}/units/`.length, -"/targets".length));
-    } catch {
-      return badRequest(deps.json);
-    }
-    if (!unit) return badRequest(deps.json);
+    const decoded = yield* Effect.result(fromSync(() => decodeURIComponent(url.pathname.slice(`${prefix}/units/`.length, -"/targets".length))));
+    if (Result.isFailure(decoded)) return yield* fromSync(() => badRequest(deps.json));
+    unit = decoded.success;
+    if (!unit) return yield* fromSync(() => badRequest(deps.json));
   } else if (url.pathname === `${prefix}/record`) route = "record";
   else if (url.pathname === `${prefix}/entities`) route = "entities";
   else if (url.pathname === `${prefix}/search`) route = "search";
   else return null;
 
-  const store = deps.openStore?.(gameId) ?? openKnowledgeStore({ gameId });
-  try {
-    if (route === "summary") return deps.json(summary(store));
-    if (route === "drift-warnings") return driftWarnings(store, url, deps.json);
-    if (route === "tree") return deps.json(tree(store));
-    if (route === "unit") return deps.json(unitTargets(store, unit));
-    if (route === "record") return record(store, url, deps.json);
-    if (route === "entities") return entities(store, url, deps.json);
+  const selected = route;
+  const store = yield* fromSync(() => deps.openStore?.(gameId) ?? openKnowledgeStore({ gameId }));
+  return yield* fromSync(() => {
+    if (selected === "summary") return deps.json(summary(store));
+    if (selected === "drift-warnings") return driftWarnings(store, url, deps.json);
+    if (selected === "tree") return deps.json(tree(store));
+    if (selected === "unit") return deps.json(unitTargets(store, unit));
+    if (selected === "record") return record(store, url, deps.json);
+    if (selected === "entities") return entities(store, url, deps.json);
     return search(store, url, deps.json);
-  } finally {
-    store.close();
-  }
-}
+  }).pipe(Effect.ensuring(Effect.sync(() => store.close())));
+});

@@ -5,8 +5,10 @@ import { openState } from "@server/core/harness-runtime/run-state";
 import { parseBaseRef } from "@server/core/harness-runtime/phases/sync/upstream";
 import type { CliResult } from "@server/infrastructure/shell/ui-command-runner";
 import { uiLog } from "@server/infrastructure/logging/ui-log";
+import { Schema } from "effect"
 
-type JsonObject = Record<string, unknown>;
+const JsonObject = Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))
+type JsonObject = typeof JsonObject.Type
 
 export interface CampaignStatusService {
   campaignStatus: (repoRoot: string, stateDir: string, baseRefFallback: string, gameId: string) => JsonObject;

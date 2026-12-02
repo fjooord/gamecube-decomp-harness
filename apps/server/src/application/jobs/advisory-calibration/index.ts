@@ -14,7 +14,9 @@
 //             [--limit <n>] [--db <path>] [--max-false-accept-upper <x>]
 //   freeze-replay --source-root <dir> --run <id> --worker-state <id> --attempt <n> --out <dir> [--game <g>] [--probability <p>]
 //   replay --fixture <dir> --engine live|replay|fake [--db <path>]   (an existing --db reopens the same replay and reuses its results)
-import { parseCalibrationArgs } from "./args.js";
+import { fromPromise, runPromise } from "@server/core/shared/run";
+import { Data, Effect } from "effect";
+import { parseCalibrationArgsEffect } from "./args.js";
 
 export const ADVISORY_CALIBRATION_COMMANDS = [
   "build-dataset",
@@ -28,37 +30,44 @@ export const ADVISORY_CALIBRATION_COMMANDS = [
   "replay",
 ] as const;
 
-export async function advisoryCalibration(argv: readonly string[]): Promise<void> {
-  const args = parseCalibrationArgs(argv);
+/** The command is not an advisory-calibration command. */
+export class UnknownCalibrationCommand extends Data.TaggedError("UnknownCalibrationCommand")<{ readonly message: string }> {}
+
+export function advisoryCalibration(argv: readonly string[]): Promise<void> {
+  return runPromise(advisoryCalibrationEffect(argv));
+}
+
+export const advisoryCalibrationEffect = (argv: readonly string[]) => Effect.gen(function* () {
+  const args = yield* parseCalibrationArgsEffect(argv);
   switch (args.command) {
     case "build-dataset":
-      await (await import("./build-dataset.js")).buildDatasetCommand(args);
+      yield* (yield* fromPromise(() => import("./build-dataset.js"))).buildDatasetCommandEffect(args);
       return;
     case "shadow-export":
-      await (await import("./shadow-export.js")).shadowExportCommand(args);
+      yield* (yield* fromPromise(() => import("./shadow-export.js"))).shadowExportCommandEffect(args);
       return;
     case "extract":
-      await (await import("./extract.js")).extractCommand(args);
+      yield* (yield* fromPromise(() => import("./extract.js"))).extractCommandEffect(args);
       return;
     case "bootstrap-labels":
-      await (await import("./bootstrap-labels.js")).bootstrapLabelsCommand(args);
+      yield* (yield* fromPromise(() => import("./bootstrap-labels.js"))).bootstrapLabelsCommandEffect(args);
       return;
     case "review":
-      await (await import("./review.js")).reviewCommand(args);
+      yield* (yield* fromPromise(() => import("./review.js"))).reviewCommandEffect(args);
       return;
     case "split":
-      await (await import("./split.js")).splitCommand(args);
+      yield* (yield* fromPromise(() => import("./split.js"))).splitCommandEffect(args);
       return;
     case "calibrate":
-      await (await import("./calibrate.js")).calibrateCommand(args);
+      yield* (yield* fromPromise(() => import("./calibrate.js"))).calibrateCommandEffect(args);
       return;
     case "freeze-replay":
-      await (await import("./freeze-replay.js")).freezeReplayCommand(args);
+      yield* (yield* fromPromise(() => import("./freeze-replay.js"))).freezeReplayCommandEffect(args);
       return;
     case "replay":
-      await (await import("./replay.js")).replayCommand(args);
+      yield* (yield* fromPromise(() => import("./replay.js"))).replayCommandEffect(args);
       return;
     default:
-      throw new Error(`advisory-calibration: unknown command ${args.command} (${ADVISORY_CALIBRATION_COMMANDS.join(", ")})`);
+      return yield* new UnknownCalibrationCommand({ message: `advisory-calibration: unknown command ${args.command} (${ADVISORY_CALIBRATION_COMMANDS.join(", ")})` });
   }
-}
+});

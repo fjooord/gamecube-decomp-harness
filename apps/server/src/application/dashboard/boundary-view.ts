@@ -1,51 +1,57 @@
 import type { Database } from "bun:sqlite";
 import type { CompletionIndexSource } from "@server/core/harness-runtime/phases/running/board/unverified-measures.js";
 import { savePointProgress } from "./score-tiers.js";
+import { Schema } from "effect"
 
-export type BoundaryStepState = "pending" | "running" | "done" | "warning" | "failed" | "skipped";
+export const BoundaryStepState = Schema.Literals(["pending", "running", "done", "warning", "failed", "skipped"])
+export type BoundaryStepState = typeof BoundaryStepState.Type
 
-export interface BoundaryStep {
-  key: string;
-  state: BoundaryStepState;
-  startedAt: string | null;
-  finishedAt: string | null;
-  durationMs: number | null;
-  detail: string | null;
-  error: string | null;
-  payload: Record<string, unknown> | null;
-}
+export const BoundaryStep = Schema.Struct({
+  key: Schema.mutableKey(Schema.String),
+  state: Schema.mutableKey(BoundaryStepState),
+  startedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  finishedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  durationMs: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  detail: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  error: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  payload: Schema.mutableKey(Schema.NullOr(Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown))))
+})
+export type BoundaryStep = typeof BoundaryStep.Type
 
-export interface BoundaryAttempt {
-  attempt: number;
-  reconciled: boolean;
-  startedAt: string | null;
-  finishedAt: string | null;
-  steps: BoundaryStep[];
-  error: string | null;
-  failedStep: string | null;
-  artifactDir: string | null;
-}
+export const BoundaryAttempt = Schema.Struct({
+  attempt: Schema.mutableKey(Schema.Number),
+  reconciled: Schema.mutableKey(Schema.Boolean),
+  startedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  finishedAt: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  steps: Schema.mutableKey(Schema.mutable(Schema.Array(BoundaryStep))),
+  error: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  failedStep: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  artifactDir: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type BoundaryAttempt = typeof BoundaryAttempt.Type
 
-export interface BoundaryView {
-  epochId: string;
-  ordinal: number;
-  epochStatus: string;
-  boundaryStatus: string | null;
-  admittedCount: number;
-  finishedCount: number;
-  active: boolean;
-  attempts: BoundaryAttempt[];
-  error: string | null;
-  retry: { attemptCount: number; maxAttempts: number | null; nextAttemptAt: string | null; exhausted: boolean } | null;
-  savePointId: string | null;
-  matchedCodePercent: number | null;
-  nextEpoch: { ordinal: number; admitted: number } | null;
-}
+export const BoundaryView = Schema.Struct({
+  epochId: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.Number),
+  epochStatus: Schema.mutableKey(Schema.String),
+  boundaryStatus: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  admittedCount: Schema.mutableKey(Schema.Number),
+  finishedCount: Schema.mutableKey(Schema.Number),
+  active: Schema.mutableKey(Schema.Boolean),
+  attempts: Schema.mutableKey(Schema.mutable(Schema.Array(BoundaryAttempt))),
+  error: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  retry: Schema.mutableKey(Schema.NullOr(Schema.Struct({ attemptCount: Schema.mutableKey(Schema.Number), maxAttempts: Schema.mutableKey(Schema.NullOr(Schema.Number)), nextAttemptAt: Schema.mutableKey(Schema.NullOr(Schema.String)), exhausted: Schema.mutableKey(Schema.Boolean) }))),
+  savePointId: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  matchedCodePercent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
+  nextEpoch: Schema.mutableKey(Schema.NullOr(Schema.Struct({ ordinal: Schema.mutableKey(Schema.Number), admitted: Schema.mutableKey(Schema.Number) })))
+})
+export type BoundaryView = typeof BoundaryView.Type
 
-export interface BoundaryDashboard {
-  current: BoundaryView | null;
-  recent: BoundaryView[];
-}
+export const BoundaryDashboard = Schema.Struct({
+  current: Schema.mutableKey(Schema.NullOr(BoundaryView)),
+  recent: Schema.mutableKey(Schema.mutable(Schema.Array(BoundaryView)))
+})
+export type BoundaryDashboard = typeof BoundaryDashboard.Type
 
 export const BOUNDARY_STEP_KEYS = [
   "integration_drain", "link_complete_units", "snapshot_commit", "worktree_prepare", "configure", "report_build", "report_build_fixer", "report_read",
@@ -54,37 +60,40 @@ export const BOUNDARY_STEP_KEYS = [
   "typed_close", "admission",
 ] as const;
 
-export interface BoundaryEpochRow {
-  id: string;
-  ordinal: number;
-  status: string;
-  admitted_count: number;
-  finished_count: number;
-  boundary_status: string | null;
-  boundary_attempt_count: number;
-  boundary_next_attempt_at: string | null;
-  created_at: string;
-  closed_at: string | null;
-}
+export const BoundaryEpochRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  ordinal: Schema.mutableKey(Schema.Number),
+  status: Schema.mutableKey(Schema.String),
+  admitted_count: Schema.mutableKey(Schema.Number),
+  finished_count: Schema.mutableKey(Schema.Number),
+  boundary_status: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  boundary_attempt_count: Schema.mutableKey(Schema.Number),
+  boundary_next_attempt_at: Schema.mutableKey(Schema.NullOr(Schema.String)),
+  created_at: Schema.mutableKey(Schema.String),
+  closed_at: Schema.mutableKey(Schema.NullOr(Schema.String))
+})
+export type BoundaryEpochRow = typeof BoundaryEpochRow.Type
 
-export interface BoundaryEventRow {
-  id?: string;
-  event_type: string;
-  payload_json: string;
-  created_at: string;
-}
+export const BoundaryEventRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.optionalKey(Schema.String)),
+  event_type: Schema.mutableKey(Schema.String),
+  payload_json: Schema.mutableKey(Schema.String),
+  created_at: Schema.mutableKey(Schema.String)
+})
+export type BoundaryEventRow = typeof BoundaryEventRow.Type
 
-export interface BoundarySavePointRow {
-  id: string;
-  trigger_kind: string;
-  matched_code_percent: number | null;
+export const BoundarySavePointRow = Schema.Struct({
+  id: Schema.mutableKey(Schema.String),
+  trigger_kind: Schema.mutableKey(Schema.String),
+  matched_code_percent: Schema.mutableKey(Schema.NullOr(Schema.Number)),
   /** The saved revision: rollback holds are judged at it, never at the live head. */
-  commit_sha?: string | null;
+  commit_sha: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
   /** The save point's raw archived report: re-derives its score under active `unverified_match` rows. */
-  report_path?: string | null;
-  payload_json: string;
-  created_at: string;
-}
+  report_path: Schema.mutableKey(Schema.optionalKey(Schema.NullOr(Schema.String))),
+  payload_json: Schema.mutableKey(Schema.String),
+  created_at: Schema.mutableKey(Schema.String)
+})
+export type BoundarySavePointRow = typeof BoundarySavePointRow.Type
 
 /**
  * Save points with their score as progress: steering-gated games withhold
@@ -98,19 +107,21 @@ export function withholdUnverifiedSavePointScores(rows: BoundarySavePointRow[], 
   return rows.map((row) => ({ ...row, matched_code_percent: savePointProgress(row, unverified).score }));
 }
 
-export interface BoundaryGameEventRow {
-  event_type: string;
-  payload_json: string;
-  occurred_at: string;
-}
+export const BoundaryGameEventRow = Schema.Struct({
+  event_type: Schema.mutableKey(Schema.String),
+  payload_json: Schema.mutableKey(Schema.String),
+  occurred_at: Schema.mutableKey(Schema.String)
+})
+export type BoundaryGameEventRow = typeof BoundaryGameEventRow.Type
 
-export interface BoundaryProjectionRows {
-  epochs: BoundaryEpochRow[];
-  events: BoundaryEventRow[];
-  savePoints: BoundarySavePointRow[];
-  gameEvents: BoundaryGameEventRow[];
-  now?: string | number | Date;
-}
+export const BoundaryProjectionRows = Schema.Struct({
+  epochs: Schema.mutableKey(Schema.mutable(Schema.Array(BoundaryEpochRow))),
+  events: Schema.mutableKey(Schema.mutable(Schema.Array(BoundaryEventRow))),
+  savePoints: Schema.mutableKey(Schema.mutable(Schema.Array(BoundarySavePointRow))),
+  gameEvents: Schema.mutableKey(Schema.mutable(Schema.Array(BoundaryGameEventRow))),
+  now: Schema.mutableKey(Schema.optionalKey(Schema.Union([Schema.String, Schema.Number, Schema.Date])))
+})
+export type BoundaryProjectionRows = typeof BoundaryProjectionRows.Type
 
 const EVENT_TYPES = [
   "epoch_started", "epoch_finished", "epoch_checkpoint_progress", "boundary_breakage_gate", "ci_parity_gate",
@@ -430,5 +441,5 @@ export function boundaryDashboardForRun(db: Database, runId: string, now?: strin
     unverified,
   );
   const gameEvents = db.query(`SELECT event_type, payload_json, occurred_at FROM game_events WHERE subject_kind = 'run' AND subject_id = ? AND event_type = 'run.epoch_integrated' ORDER BY occurred_at ASC`).all(runId) as BoundaryGameEventRow[];
-  return projectBoundaryDashboard({ epochs, events, savePoints, gameEvents, now });
+  return projectBoundaryDashboard({ epochs, events, savePoints, gameEvents, ...(now === undefined ? {} : { now }) });
 }
