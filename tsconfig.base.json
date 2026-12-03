@@ -17,7 +17,6 @@
       "@server/*": [
         "./apps/server/src/*"
       ]
-    },
-    "jsx": "react-jsx"
+    }
   }
 }

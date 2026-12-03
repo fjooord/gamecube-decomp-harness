@@ -1,7 +1,6 @@
 {
   "extends": "./preset/tsconfig.base.json",
   "compilerOptions": {
-    "jsx": "react-jsx",
     "paths": {
       "@/*": [
         "./apps/frontend/src/*"
