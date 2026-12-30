@@ -314,7 +314,7 @@ class Inlines:
 def all_edits(f):
     """Every edit of the function, the natural ones first. Two edits with the same result count once."""
     out, seen, numbers = [], {f.data}, defaultdict(int)
-    makers = (order_edits, later_edits, other_name_edits, value_edits, place_edits, form_edits, step_edits, operand_edits, pointer_edits, assign_edits, type_edits, inline_edits, vector_edits, vector_steps, loop_edits, branch_edits)
+    makers = (order_edits, later_edits, other_name_edits, value_edits, place_edits, form_edits, step_edits, operand_edits, pointer_edits, assign_edits, chain_edits, type_edits, inline_edits, vector_edits, vector_steps, loop_edits, choice_edits, branch_edits)
     for e in sorted((e for make in makers for e in make(f)), key=lambda e: e.cost):
         spans = sorted(p[:2] for p in e.patches)
         if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
@@ -767,6 +767,26 @@ def pointer_edits(f):
                     yield Edit(1.8, f"put the minus of `{short(up)}` on the other side", (put(up, f"{text(v)} * -{fit(text(field(up, 'right')), rank(field(up, 'right')), field(up, 'right'))}"),))
 
 
+def chain_edits(f):
+    """`a = b = 0;` against two assignments."""
+    zero = ("0", "0.0f", "nullptr", "NULL", "false", "FALSE")
+    for _, kids in f.blocks():
+        for s, q in zip(kids, kids[1:] + [None]):
+            a = assignment(s)
+            if not a:
+                continue
+            to, value = text(field(a, "left")), field(a, "right")
+            if value.type == "assignment_expression" and text(field(value, "operator")) == "=":
+                first, last = text(field(value, "left")), text(field(value, "right"))
+                yield Edit(1.3, f"write `{short(s)}` as two assignments", (put(s, f"{first} = {last}; {to} = {last};"),))
+                yield Edit(1.5, f"write `{short(s)}` as two assignments, one from the other", (put(s, f"{first} = {last}; {to} = {first};"),))
+            b = assignment(q)
+            if b and (squeeze(text(value)) == squeeze(text(field(b, "right"))) or text(value) in zero and text(field(b, "right")) in zero):
+                other = text(field(b, "left"))
+                yield Edit(1.5, f"set `{short(to)}` and `{short(other)}` in one statement", (put(s, f"{to} = {other} = {text(field(b, 'right'))};"), gone(q)))
+                yield Edit(1.5, f"set `{short(other)}` and `{short(to)}` in one statement", (put(s, f"{other} = {to} = {text(value)};"), gone(q)))
+
+
 def is_number(code):
     return bool(re.fullmatch(r"-?[\d.]+[fF]?|0x[0-9A-Fa-f]+", code))
 
@@ -820,9 +840,17 @@ def assign_edits(f):
                 yield Edit(1.8, f"return {yes} or {no} for `{short(n.named_children[0])}`", (put(n.named_children[0], f"{text(n.named_children[0])} ? {yes} : {no}"),))
 
 
+# Two names for things that hold the same: the C struct of the SDK and the class of the game.
+TWINS = (("Mtx", "TPosition3f", "TRotation3f"), ("Vec", "JGeometry::TVec3<f32>"), ("Quaternion", "JGeometry::TQuat4<f32>"), ("GXColor", "JUtility::TColor"))
+
+
 def type_edits(f):
-    """Another whole number type for a variable."""
+    """Another whole number type for a variable, or the class in place of the C struct."""
     for v in f.variables:
+        for twins in TWINS:
+            for other in twins if v.node and v.kind in twins else ():
+                if other != v.kind:
+                    yield Edit(2, f"make `{v.name}` a `{other}` in place of `{v.kind}`", (put(field(v.node, "type"), other),))
         if not v.node or v.kind.replace("const ", "") not in WHOLE:
             continue
         kind, spot = v.kind.replace("const ", ""), field(v.node, "type")
@@ -1094,80 +1122,118 @@ def walk_array(f, loop, body, step, code):
                        (before(loop, f"{kind}* {name} = {array};"), put(step, f"{text(step)}, ++{name}"), *(put(x, fit(f"*{name}", 14, x)) for x in nodes)))
 
 
-def branch_edits(f):
+def choice_edits(f):
+    """`?:` as if and else, and the cases of a switch."""
     for n in f.nodes:
-        if n.type == "conditional_expression":
-            c, yes, no = (field(n, k) for k in ("condition", "consequence", "alternative"))
-            for other in opposite(c):
-                yield Edit(1.8, f"turn `{short(n)}` round", (put(n, f"{other} ? {text(no)} : {text(yes)}"),))
-            up, s = n.parent, n.parent.parent
-            if up.type == "return_statement":
-                yield Edit(1.5, f"write `{short(n)}` as an if with two returns", (put(up, f"if ({text(inner(c))}) return {text(yes)}; return {text(no)};"),))
-            elif assignment(s) == up and up.type == "assignment_expression":
-                to = text(field(up, "left"))
-                yield Edit(1.5, f"write `{short(n)}` as if and else", (put(s, f"if ({text(inner(c))}) {to} = {text(yes)}; else {to} = {text(no)};"),))
-            elif up.type == "init_declarator" and s.parent.type == "compound_statement" and f.variable(text(name_of(up))):
-                v = f.variable(text(name_of(up)))
-                if "&" not in v.kind and "const" not in v.kind:
-                    yield Edit(1.8, f"write `{short(n)}` as if and else", (put(s, f"{spaced(v.kind)}{v.name}; if ({text(inner(c))}) {v.name} = {text(yes)}; else {v.name} = {text(no)};"),))
         if n.type == "switch_statement":
             yield from switch_edits(n)
-        if n.type != "if_statement":
+        if n.type != "conditional_expression":
             continue
-        cond, yes, other = field(n, "condition"), field(n, "consequence"), field(n, "alternative")
-        no = other.named_children[-1] if other and other.named_children else None
-        c = inner(cond)
+        c, yes, no = (field(n, k) for k in ("condition", "consequence", "alternative"))
+        for other in opposite(c):
+            yield Edit(1.8, f"turn `{short(n)}` round", (put(n, f"{other} ? {text(no)} : {text(yes)}"),))
+        up, s = n.parent, n.parent.parent
+        test = f"if ({text(inner(c))})"
+        if up.type == "return_statement":
+            yield Edit(1.5, f"write `{short(n)}` as an if with two returns", (put(up, f"{test} return {text(yes)}; return {text(no)};"),))
+        elif assignment(s) == up and up.type == "assignment_expression":
+            to = text(field(up, "left"))
+            yield Edit(1.5, f"write `{short(n)}` as if and else", (put(s, f"{test} {to} = {text(yes)}; else {to} = {text(no)};"),))
+        elif up.type == "init_declarator" and s.parent.type == "compound_statement":
+            v = f.variable(text(name_of(up)))
+            if v and "&" not in v.kind and "const" not in v.kind:
+                yield Edit(1.8, f"write `{short(n)}` as if and else", (put(s, f"{spaced(v.kind)}{v.name}; {test} {v.name} = {text(yes)}; else {v.name} = {text(no)};"),))
+
+
+def branch_edits(f):
+    """The forms of an if."""
+    for n in f.nodes:
+        c = inner(field(n, "condition")) if n.type == "if_statement" else None
         if c is None or c.type == "declaration":
             continue
-        code, up = short(c), n.parent
         yield from test_edits(f, c)
-        if no:
-            for turned in opposite(c):
-                yield Edit(1.5, f"turn if and else of `{code}` round", (put(n, f"if ({turned}) {{ {block(no)} }} else {{ {block(yes)} }}"),))
-            a, b = (assignment(x) or assignment(x.named_children[0] if x.type == "compound_statement" and len(x.named_children) == 1 else None) for x in (yes, no))
-            if a and b and text(field(a, "left")) == text(field(b, "left")):
-                yield Edit(1.5, f"set `{short(field(a, 'left'))}` with `?:` for `{code}`", (put(n, f"{text(field(a, 'left'))} = {text(c)} ? {text(field(a, 'right'))} : {text(field(b, 'right'))};"),))
-                yield Edit(1.8, f"set `{short(field(a, 'left'))}` first and change it if `{code}`", (put(n, f"{text(b)}; if ({text(c)}) {text(a)};"),))
-            if leaves(yes) and up.type == "compound_statement":
-                yield Edit(1, f"leave out the else after `{code}`", ((other.start_byte, no.start_byte, GONE), *(((no.start_byte, no.start_byte + 1, b""), (no.end_byte - 1, no.end_byte, b"")) if no.type == "compound_statement" else ())))
-            if no.type == "if_statement":
-                yield from chain_to_switch(n)
+        if field(n, "alternative"):
+            yield from else_edits(n, c)
         else:
-            tests = [t for _, t in chain(c, ("&&",))]
-            for i in range(1, len(tests)):
-                one, two = (" && ".join(text(t) for t in part) if len(part) > 1 else text(inner(part[0])) for part in (tests[:i], tests[i:]))
-                yield Edit(1.8, f"write `{code}` as two ifs" + (f", the second one from `{short(tests[i])}` on" if len(tests) > 2 else ""), (put(n, f"if ({one}) {{ if ({two}) {{ {block(yes)} }} }}"),))
-            only = yes.named_children[0] if yes.type == "compound_statement" and len(yes.named_children) == 1 else yes
-            if only.type == "if_statement" and not field(only, "alternative"):
-                a, b = c, inner(field(only, "condition"))
-                yield Edit(1, f"write the two ifs of `{code}` as one with `&&`", (put(n, f"if ({fit_and(a)} && {fit_and(b)}) {{ {block(field(only, 'consequence'))} }}"),))
-            kids = [k for k in up.named_children if k.type != "comment"] if up.type == "compound_statement" else []
-            after = kids[kids.index(n) + 1:] if kids else []
-            q = after[0] if after else None
-            if q and q.type == "if_statement" and not field(q, "alternative") and leaves(yes) and squeeze(block(yes)) == squeeze(block(field(q, "consequence"))):
-                d = inner(field(q, "condition"))
-                yield Edit(1.3, f"join the tests `{code}` and `{short(d)}` with `||`", (put(cond, f"({text(c)} || {text(d)})"), gone(q)))
-            if c.type == "binary_expression" and text(field(c, "operator")) == "||" and leaves(yes) and kids:
-                yield Edit(1.5, f"write `{code}` as two ifs", (put(n, f"if ({text(inner(field(c, 'left')))}) {text(yes)} if ({text(inner(field(c, 'right')))}) {text(yes)}"),))
-            if after and leaves(yes):
-                rest = f.data[after[0].start_byte : after[-1].end_byte].decode()
-                back = re.sub(r"\s+", " ", block(yes))
-                if back in ("return;", "continue;"):
-                    for turned in opposite(c):
-                        yield Edit(1.8, f"put what follows `{code}` inside the if", ((n.start_byte, after[-1].end_byte, f"if ({turned}) {{ {rest} }}".encode()),))
-                elif len(after) == 1 and after[0].type == "return_statement" and re.fullmatch(r"return .*;", back) and after[0].named_children:
-                    a, b = back[7:-1], text(after[0].named_children[0])
-                    yield Edit(1.5, f"return with `?:` for `{code}`", ((n.start_byte, after[0].end_byte, f"return {text(c)} ? {a} : {b};".encode()),))
-                    if (a.lower(), b.lower()) in (("true", "false"), ("1", "0")):
-                        yield Edit(1.2, f"return `{code}` itself", ((n.start_byte, after[0].end_byte, f"return {text(c)};".encode()),))
-                    if (a.lower(), b.lower()) in (("false", "true"), ("0", "1")):
-                        yield Edit(1.2, f"return the opposite of `{code}`", ((n.start_byte, after[0].end_byte, f"return {opposite(c)[0]};".encode()),))
-                    for turned in opposite(c):
-                        yield Edit(1.3, f"exchange the two returns at `{code}`", ((n.start_byte, after[0].end_byte, f"if ({turned}) {{ return {b}; }} return {a};".encode()),))
-                else:
-                    yield Edit(1.8, f"put what follows `{code}` into an else", ((after[0].start_byte, after[-1].end_byte, f"else {{ {rest} }}".encode()),))
-            if kids and not after and up.parent == f.node and yes.type == "compound_statement":
-                yield Edit(1.8, f"return early when not `{code}`", (put(n, f"if ({opposite(c)[0]}) return; {block(yes)}"),))
+            yield from nest_edits(n, c)
+            yield from early_edits(f, n, c)
+
+
+def else_edits(n, c):
+    yes, other = field(n, "consequence"), field(n, "alternative")
+    no, code = other.named_children[-1], short(c)
+    for turned in opposite(c):
+        yield Edit(1.5, f"turn if and else of `{code}` round", (put(n, f"if ({turned}) {{ {block(no)} }} else {{ {block(yes)} }}"),))
+    a, b = (assignment(x) or assignment(x.named_children[0] if x.type == "compound_statement" and len(x.named_children) == 1 else None) for x in (yes, no))
+    if a and b and text(field(a, "left")) == text(field(b, "left")):
+        to = field(a, "left")
+        yield Edit(1.5, f"set `{short(to)}` with `?:` for `{code}`", (put(n, f"{text(to)} = {text(c)} ? {text(field(a, 'right'))} : {text(field(b, 'right'))};"),))
+        yield Edit(1.8, f"set `{short(to)}` first and change it if `{code}`", (put(n, f"{text(b)}; if ({text(c)}) {text(a)};"),))
+    if leaves(yes) and n.parent.type == "compound_statement":
+        braces = ((no.start_byte, no.start_byte + 1, b""), (no.end_byte - 1, no.end_byte, b"")) if no.type == "compound_statement" else ()
+        yield Edit(1, f"leave out the else after `{code}`", ((other.start_byte, no.start_byte, GONE), *braces))
+    if no.type == "if_statement":
+        yield from chain_to_switch(n)
+
+
+def nest_edits(n, c):
+    """One if with `&&` or `||` against two."""
+    cond, yes, code = field(n, "condition"), field(n, "consequence"), short(c)
+    tests = [t for _, t in chain(c, ("&&",))]
+    for i in range(1, len(tests)):
+        one, two = (" && ".join(text(t) for t in part) if len(part) > 1 else text(inner(part[0])) for part in (tests[:i], tests[i:]))
+        label = f"write `{code}` as two ifs" + (f", the second one from `{short(tests[i])}` on" if len(tests) > 2 else "")
+        yield Edit(1.8, label, (put(n, f"if ({one}) {{ if ({two}) {{ {block(yes)} }} }}"),))
+    only = yes.named_children[0] if yes.type == "compound_statement" and len(yes.named_children) == 1 else yes
+    if only.type == "if_statement" and not field(only, "alternative"):
+        both = f"{fit_and(c)} && {fit_and(inner(field(only, 'condition')))}"
+        yield Edit(1, f"write the two ifs of `{code}` as one with `&&`", (put(n, f"if ({both}) {{ {block(field(only, 'consequence'))} }}"),))
+    if not leaves(yes) or n.parent.type != "compound_statement":
+        return
+    q = next(iter(following(n)), None)
+    if q and q.type == "if_statement" and not field(q, "alternative") and squeeze(block(yes)) == squeeze(block(field(q, "consequence"))):
+        d = inner(field(q, "condition"))
+        yield Edit(1.3, f"join the tests `{code}` and `{short(d)}` with `||`", (put(cond, f"({text(c)} || {text(d)})"), gone(q)))
+    if c.type == "binary_expression" and text(field(c, "operator")) == "||":
+        one, two = (text(inner(field(c, side))) for side in ("left", "right"))
+        yield Edit(1.5, f"write `{code}` as two ifs", (put(n, f"if ({one}) {text(yes)} if ({two}) {text(yes)}"),))
+
+
+def following(n):
+    kids = [k for k in n.parent.named_children if k.type != "comment"]
+    return kids[kids.index(n) + 1:]
+
+
+def early_edits(f, n, c):
+    """An early return or continue against a block, and two returns against one."""
+    yes, code = field(n, "consequence"), short(c)
+    if n.parent.type != "compound_statement":
+        return
+    after = following(n)
+    if not after and n.parent.parent == f.node and yes.type == "compound_statement":
+        yield Edit(1.8, f"return early when not `{code}`", (put(n, f"if ({opposite(c)[0]}) return; {block(yes)}"),))
+    if not after or not leaves(yes):
+        return
+    rest = f.data[after[0].start_byte : after[-1].end_byte].decode()
+
+    def instead(cost, label, new):
+        return Edit(cost, label, ((n.start_byte, after[-1].end_byte, new.encode()),))
+
+    back = re.sub(r"\s+", " ", block(yes))
+    if back in ("return;", "continue;"):
+        for turned in opposite(c):
+            yield instead(1.8, f"put what follows `{code}` inside the if", f"if ({turned}) {{ {rest} }}")
+    elif len(after) == 1 and after[0].type == "return_statement" and re.fullmatch(r"return .*;", back) and after[0].named_children:
+        a, b = back[7:-1], text(after[0].named_children[0])
+        yield instead(1.5, f"return with `?:` for `{code}`", f"return {text(c)} ? {a} : {b};")
+        if (a.lower(), b.lower()) in (("true", "false"), ("1", "0")):
+            yield instead(1.2, f"return `{code}` itself", f"return {text(c)};")
+        if (a.lower(), b.lower()) in (("false", "true"), ("0", "1")):
+            yield instead(1.2, f"return the opposite of `{code}`", f"return {opposite(c)[0]};")
+        for turned in opposite(c):
+            yield instead(1.3, f"exchange the two returns at `{code}`", f"if ({turned}) {{ return {b}; }} return {a};")
+    else:
+        yield Edit(1.8, f"put what follows `{code}` into an else", ((after[0].start_byte, after[-1].end_byte, f"else {{ {rest} }}".encode()),))
 
 
 def fit_and(node):
