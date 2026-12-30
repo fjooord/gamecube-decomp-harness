@@ -7,7 +7,7 @@ python3 -c 'import json,sys
 for i, x in enumerate(json.load(open(sys.argv[1]))): print(i, x["unit"], x["symbol"])' "$2" > "$out/list"
 cat > "$out/one.sh" <<'X'
 start=$(date +%s%N)
-/opt/gc/why --unit "$2" --function "$3" > "/out/$1.json" || true
+/opt/gc/gc why --unit "$2" --function "$3" > "/out/$1.json" || true
 echo $(( ($(date +%s%N) - start) / 1000000 )) > "/out/$1.ms"
 X
 podman run --rm --network none -v "$game:/work" -v "$out:/out" "${IMAGE:-gc-worker}" sh -c 'xargs -P 8 -L 1 sh /out/one.sh < /out/list'

@@ -171,10 +171,15 @@ priv fn compiler_command(u: Unit, tree: str, real: bool, tools: str) -> std.sys.
 }
 
 /// Runs the Blood compiler, and real MWCC when Blood is missing or gives no answer. Answers if Blood made the object.
-priv fn run_compiler(u: Unit, tree: str, more: [str], made: str, real: bool, tools: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+/// `watch` is the environment of the recorder: with it, the recorder runs in place of the Blood compiler. It makes the same objects.
+priv fn run_compiler(u: Unit, tree: str, more: [str], made: str, real: bool, tools: str, watch: [str]) -> bool needs { std.sys.Process, std.sys.Fs } fails { Failed } {
     try {
-        if !real && std.sys.Fs.exists("$tools/blood/${u.compiler}/mwblood")? {
-            let cmd = compiler_command(u, tree, false, tools)
+        let from = if watch.is_empty() { tools.clone() } else { "$tools/recorder" }
+        if !real && std.sys.Fs.exists("$from/blood/${u.compiler}/mwblood")? {
+            let cmd = compiler_command(u, tree, false, from)
+            let env = std.mem.take(mut cmd.env) ?? []
+            for e in watch { env.push(e.clone()) }
+            cmd.env = .Some(move env)
             for a in more { cmd.args.push(a.clone()) }
             let run = std.sys.run_bytes(cmd, 0)?
             if run.status == .Code(0) && std.sys.Fs.exists(made)? { return true }
@@ -198,8 +203,8 @@ priv fn compiler_message(run: std.sys.BytesOutput) -> str {
 }
 
 /// Compiles the file of `u` as it is in `tree`. Answers if Blood made the object.
-pub fn compile(u: Unit, tree: str, object: str, real: bool, tools: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { Failed } {
-    run_compiler(u, tree, ["-c", u.source.clone(), "-o", object.clone()], object, real, tools)?
+pub fn compile(u: Unit, tree: str, object: str, real: bool, tools: str, watch: [str]) -> bool needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    run_compiler(u, tree, ["-c", u.source.clone(), "-o", object.clone()], object, real, tools, watch)?
 }
 
 /// The precompiled header that a file starts with.
@@ -233,5 +238,5 @@ pub fn read_pch(u: Unit, ninja: str) -> Option<Pch> needs { std.sys.Process, std
 pub fn compile_pch(p: Pch, tree: str, tools: str) needs { std.sys.Process, std.sys.Fs } fails { Failed } {
     let made = "$tree/${p.object}"
     let folder = std.path.parent(made) ?? tree
-    let _ = run_compiler(p.unit, tree, ["-c", p.unit.source.clone(), "-o", folder.clone(), "-precompile", p.unit.name.clone()], made, false, tools)?
+    let _ = run_compiler(p.unit, tree, ["-c", p.unit.source.clone(), "-o", folder.clone(), "-precompile", p.unit.name.clone()], made, false, tools, [])?
 }

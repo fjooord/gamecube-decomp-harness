@@ -143,7 +143,8 @@ priv fn distance(kind: u8) -> u64 { match kind { 'l' => 0, 'a' => 1, '@' => 2, _
 /// What explains the registers of one class, and the order to force for the proof.
 priv struct Finding { class: u64, wrong: u64, left: u64, order: Vec<u64>, pairs: Vec<Pair>, more: Vec<Pair>, splits: Vec<Split> }
 
-priv fn find_choice(record: Record, ours: Code, target: Code, class: u64) -> Option<Finding> {
+/// `most` is how many orders one search can try.
+priv fn find_choice(record: Record, ours: Code, target: Code, class: u64, most: u64) -> Option<Finding> {
     let .Some(g) = record.graph(class) else { return .None }
     let kept = read_registers(record, ours, target, g)
     let p = open_puzzle(g, kept.wanted)
@@ -152,7 +153,7 @@ priv fn find_choice(record: Record, ours: Code, target: Code, class: u64) -> Opt
     if wrong == 0 && kept.splits.is_empty() { return .None }
     let out = Finding { class, wrong, left: wrong, order: order.clone(), pairs: [], more: [], splits: kept.splits }
     if wrong == 0 || wrong >= SPILLS { return .Some(move out) }
-    let small = order.len() <= 260
+    let small = order.len() * order.len() <= most + most / 8
     let singles: Vec<Move> = if small { single_moves(p, order) } else { [] }
     let exchanges: Vec<Move> = if small && singles.is_empty() { single_exchanges(p, order) } else { [] }
     // Two names that change places are the easiest edit of all.
@@ -161,7 +162,7 @@ priv fn find_choice(record: Record, ours: Code, target: Code, class: u64) -> Opt
         take_best(g, order, if singles.is_empty() { names } else { singles }, mut out)
         return .Some(move out)
     }
-    let budget = std.num.min(60_000u64, 40_000_000 / std.num.max(p.count * 8, 1))
+    let budget = std.num.min(most, 40_000_000 / std.num.max(p.count * 8, 1))
     for both in [false, true] {
         for seed in 0..3u64 {
             let (left, moves, o) = best_moves(p, order, both, budget, seed)
@@ -241,7 +242,7 @@ priv fn explain_registers(c: Case, record: Record, ours: Code, target: Code, for
 /// The same when no operands are the other way round.
 priv fn explain_picks(c: Case, record: Record, ours: Code, target: Code, forced: Vec<str>, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process } {
     let all: Vec<Finding> = []
-    for class in 0..2u64 { if find_choice(record, ours, target, class) is .Some(f) { all.push(move f) } }
+    for class in 0..2u64 { if find_choice(record, ours, target, class, 60_000) is .Some(f) { all.push(move f) } }
     if all.is_empty() {
         a.cannot_tell = "Each value has the register of the original, but another part of an instruction differs. See the diff."
         return
@@ -308,7 +309,7 @@ priv fn explain_picks(c: Case, record: Record, ours: Code, target: Code, forced:
         return
     }
     let same = try {
-        compare_code(compile_recorded(c.job, c.tree, "proof", .Some(c.record.number), lines)?.code, target) != .Code
+        compare_code(compile_recorded(c.job, c.tree, "proof", lines)?.code, target) != .Code
     } catch { Failed { .. } => false }
     a.proved = .Some(same)
     if !same { a.cannot_tell = "Something else differs as well: the forced compile does not give the original's code." }

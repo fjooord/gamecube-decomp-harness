@@ -1,9 +1,9 @@
 # why
 
-Says why the code of one function differs from the original: the choice inside the compiler, the value or source line behind it, what the original needs instead, and the kind of edit that changes it. It reads `/work` as it is now, changes nothing there, and prints one JSON object. Workers call it with the `why` tool.
+The part of [gc](../gc/README.md) that looks inside the compiler. `gc why` says why the code of one function differs from the original: the choice inside the compiler, the value or source line behind it, what the original needs instead, and the kind of edit that changes it. It reads `/work` as it is now, changes nothing there, and prints one JSON object. Workers call it with the `why` tool. `gc test` gets one line from the same source for each variant: `inside`.
 
 ```sh
-/opt/gc/why --function cleanedAll__17TPollutionManagerCFv
+gc why --function cleanedAll__17TPollutionManagerCFv
 ```
 
 ```json
@@ -34,6 +34,16 @@ That function matches when `getPollutionDegree` reads `layer->mCounter` in place
 
 Exit 0 is an answer. Exit 2 is a wrong call, with `error`.
 
+## The line in `gc test`
+
+`inside` says what an edit changed in the compiler, seen from the original. For example:
+
+- `The compiler makes the same code as before this edit.` About half of the variants that workers try are like this.
+- `2 instructions differ, 5 before. like the original now: \`lwzx\`. lost: \`lwz 0\`. still the original does \`lwz 260\` again, ours keeps the value at line 484 ...`
+- `3 values in a wrong register, 5 before. right now: \`gridX\`. next: the variable \`i\` needs a higher number than ...`
+
+It costs nearly nothing. The recorder makes the object that the score needs, so there is no second compile.
+
 ## How it works
 
 1. It compiles the file with a **recorder**: the Blood build of GC/1.2.5 that also writes down its decisions. The object files are the same as those of the compiler without recording.
@@ -58,11 +68,11 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 ## Files
 
-`main` reads the call. `why` compiles, compares and writes the answer. `code` compares words. `record` reads the recorder's lines. `registers` and `solve` explain registers. `order` explains the order. The modules that read the project, link folders and object files come from [gc](../gc/README.md): `image/build.sh` copies them next to these.
+`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` compares words, `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `order` explains the order. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
 
 ## Build and test
 
-`apps/engine/image/build.sh` runs the unit tests and puts `why` and the recorder into the image. `RECORDER` is the path of the recorder. `build.sh` checks its sum. Its source is not in this repository, because the patch holds lines of the compiler.
+`apps/engine/image/build.sh` runs the unit tests and puts `gc` and the recorder into the image. `RECORDER` is the path of the recorder. `build.sh` checks its sum. Its source is not in this repository, because the patch holds lines of the compiler.
 
 ## Limits
 

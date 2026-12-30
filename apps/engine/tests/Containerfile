@@ -1,5 +1,4 @@
 FROM localhost/gc-worker
 COPY --chmod=755 gc.py /opt/gc/gc
-COPY --chmod=755 why.py /opt/gc/why
 WORKDIR /work
 RUN git init -q && echo base >value.txt && git add value.txt && git -c user.name=Test -c user.email=test@example.invalid commit -qm base
