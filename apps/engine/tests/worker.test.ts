@@ -10,7 +10,7 @@ import { Effect, Schema } from "effect"
 import { call, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
 import { sandbox, sweep } from "../sandbox"
-import { work } from "../worker"
+import { work, type WorkerConfig } from "../worker"
 import type { Reviewer, Verdict } from "../review"
 import fixture from "./fake.json"
 
@@ -18,7 +18,7 @@ const config = { image: process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test", comma
 const job = { symbol: "demo", unit: "demo", source: "value.txt" }
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", config.image]).success
 
-async function run(script: Script, options = config, budget_minutes = 1, reviewer?: Reviewer) {
+async function run(script: Script, options: WorkerConfig = config, budget_minutes = 1, reviewer?: Reviewer) {
   const journal = new Journal(":memory:")
   const id = journal.start(job)
   const paused: boolean[] = []
@@ -181,6 +181,71 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
       await rm(dir, { recursive: true, force: true })
     }
   }, 20000)
+
+  test("write-up failure preserves the checked outcome", async () => {
+    const { events, exported, result } = await run([edit("base", "right"), finish(), { error: "400 Bad Request" }])
+    expect(result.status).toBe("passed")
+    expect(exported.job.status).toBe("passed")
+    expect(exported.result.check.patch).toContain("+right")
+    expect(events("write-up-error")).toHaveLength(1)
+    expect(events("closed")).toEqual([{ status: "passed" }])
+  })
+
+  test("write-up timeout ends a hung child and keeps a partial gain", async () => {
+    const { events, result } = await run([edit("base", "stack"), finish(), { waitMs: 1800 }],
+      { ...config, writeUpMs: 150 })
+    expect(result.status).toBe("passed")
+    expect(result.check?.score_after).toBe(99)
+    expect(events("write-up-error")).toEqual(["Write-up timed out."])
+    expect(events("closed")).toHaveLength(1)
+  })
+
+  test("write-up begins only after a long guest command and its container are gone", async () => {
+    const journal = new Journal(":memory:")
+    const id = journal.start(job)
+    const event = journal.event.bind(journal)
+    let name = "", atWriteUp = -1, started = 0, elapsed = 0
+    journal.event = (key, kind, data, ...args) => {
+      event(key, kind, data, ...args)
+      if (kind === "container") name = JSON.parse(JSON.stringify(data)).name
+      if (kind === "call") started = Date.now()
+      if (kind === "write-up") {
+        elapsed = Date.now() - started
+        atWriteUp = Bun.spawnSync(["podman", "container", "exists", name]).exitCode
+      }
+    }
+    try {
+      const result = await Effect.runPromise(work({ ...job, budget_minutes: 0.015 }, id, journal,
+        { ...config, commandSeconds: 30 }, () => {}, [
+          call("bash", { command: "sleep 12; printf late > value.txt" }), done()
+        ]).pipe(Effect.provide(AgentHost.layer)))
+      expect(started).toBeGreaterThan(0)
+      expect(result.status).toBe("timeout")
+      expect(atWriteUp).toBe(1)
+      expect(elapsed).toBeLessThan(6000)
+    } finally { journal.db.close() }
+  }, 16000)
+
+  test("fatal coding exit checks a kept improvement once through the reviewer", async () => {
+    const { result, events } = await run([edit("base", "near"), finish(),
+      call("test_variants", { idea: "keep", expect: "exact", variants: [
+        { id: "candidate", edits: [{ path: "value.txt", old: "near", new: "right" }] }
+      ] }), call("keep_variant", { test_id: "$candidate" }), { kill: true }, { kill: true }, done()])
+    expect(result.status).toBe("passed")
+    expect(result.check?.patch).toContain("+right")
+    expect(events("check").map(c => c.score_after)).toEqual([97, 100])
+    expect(events("review")).toHaveLength(1)
+    expect(events("closed")).toHaveLength(1)
+  }, 10000)
+
+  test("fatal coding exit checks a direct edit and never accepts a forced match", async () => {
+    const { result, events } = await run([edit("base", "forced"), { error: "400 Bad Request" }, done()],
+      config, 1, async () => decision("nudge"))
+    expect(result.status).toBe("clue")
+    expect(result.check).toBeUndefined()
+    expect(events("check")).toHaveLength(1)
+    expect(events("review")).toHaveLength(1)
+  })
 
   test("a private game copy can change its sources but cannot write the base", async () => {
     const game = await mkdtemp("./test-game-")

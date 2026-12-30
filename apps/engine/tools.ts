@@ -44,7 +44,7 @@ const check = Schema.StructWithRest(Schema.Struct({
 }), extra)
 export type Check = typeof check.Type
 export type Progress = {
-  writing: boolean; check?: Check; best?: Check; stop?: string
+  writing: boolean; unchecked?: boolean; check?: Check; best?: Check; stop?: string
   reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
   budgetMs: number; deadline: number; repeats: number
 }
@@ -91,6 +91,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         if (state.stop && !state.writing) return "Coding is over."
         if (!Value.Check(parameters, input)) return "Check the required fields and their types."
         const value = await callbacks.runPromise(action(input), { signal })
+        if (name === "edit" || name === "bash" || name === "keep_variant") state.unchecked = true
         return typeof value === "string" ? value.slice(0, 32000) : JSON.stringify(value)
       }
     } satisfies Tool
@@ -114,6 +115,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   const checkFinish = (reason: string, out_of_ideas = false) => Effect.gen(function* () {
     const raw = yield* box.gc(["check", ...target])
     let result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw)
+    state.unchecked = false
     journal.event(id, "check", { reason, ...result })
     if (result.status === "passed" && result.score_after === 100) {
       const patch = result.patch

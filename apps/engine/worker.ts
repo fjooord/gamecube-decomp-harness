@@ -1,4 +1,4 @@
-import { Cause, Data, Effect, Exit, Schema } from "effect"
+import { Cause, Data, Effect, Exit, Schema, Scope } from "effect"
 import { conversation } from "./agent"
 import type { Script } from "./fake"
 import type { Block, Reply } from "./gateway"
@@ -60,7 +60,7 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
   }
 }
 
-export type WorkerConfig = SandboxConfig & ModelConfig & { reviewerModel?: string }
+export type WorkerConfig = SandboxConfig & ModelConfig & { reviewerModel?: string; writeUpMs?: number }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number
 }), [Schema.Record(Schema.String, Schema.Unknown)])
@@ -70,7 +70,8 @@ export const work = Effect.fn("engine.work")(function* (
   script?: Script, scriptedReviewer?: Reviewer
 ) {
   const host = yield* AgentHost
-  const box = yield* sandbox(config)
+  const codingScope = yield* Scope.fork(yield* Effect.scope)
+  const box = yield* sandbox(config).pipe(Scope.provide(codingScope))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
   const first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
@@ -137,7 +138,17 @@ Already tried: ${JSON.stringify(journal.history(job))}`
   })
   const coding = Effect.gen(function* () {
     for (const text of [initial, "Test an idea or call finish."]) {
-      const turn = yield* prompt(text)
+      const response = yield* prompt(text).pipe(Effect.result)
+      if (response._tag === "Failure") {
+        // A CLI can die after editing the checkout but before calling finish.
+        // Use the same real check and reviewer. Never promote a search score.
+        journal.event(id, "error", response.failure.message)
+        if (state.unchecked) yield* checkFinish("CLI stopped after editing.", true)
+        if (!state.best && !state.clue && !state.stop) return yield* response.failure
+        state.stop ??= state.clue ? "clue" : "passed"
+        return
+      }
+      const turn = response.success
       if (state.stop) return
       // A reviewer can finish between deadline checks. Never give a late
       // verdict another coding turn or run the final check a second time.
@@ -153,6 +164,9 @@ Already tried: ${JSON.stringify(journal.history(job))}`
   yield* Effect.raceFirst(coding, deadline)
   if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
   if (!state.stop) return yield* new WorkerError({ message: "Coding ended without a finish." })
+  // Ending podman exec on the host can leave its guest command running.
+  // Force-remove the container and its copy before any library writes.
+  yield* Scope.close(codingScope, Exit.void)
   state.writing = true
   const clue = state.best?.score_after === 100 ? undefined : state.clue
   const outcome = clue ? `A 100% nudge is a clue only. ${clue.why} ${state.best ? "Best clean patch: " + state.best.score_after + "%." : "No accepted patch."}`
@@ -160,7 +174,9 @@ Already tried: ${JSON.stringify(journal.history(job))}`
     : state.stop === "nothing" ? `No gain over ${first.score}%.`
     : `${state.stop === "context" ? "Context" : "Time"} limit reached. No accepted patch. ${state.check?.reasons.join(" ") ?? ""}`
   journal.event(id, "write-up", outcome)
-  yield* prompt(writeUp(outcome))
+  const written = yield* prompt(writeUp(outcome)).pipe(Effect.timeout(config.writeUpMs ?? 300000), Effect.result)
+  if (written._tag === "Failure")
+    journal.event(id, "write-up-error", written.failure._tag === "TimeoutError" ? "Write-up timed out." : written.failure.message)
   return { status: clue ? "clue" : state.best ? "passed" : state.stop, stoppedBy: state.stop,
     check: state.best ?? (clue ? undefined : state.check) }
 }, Effect.scoped, (task, _job, id, journal) => task.pipe(Effect.onExit(exit => Effect.sync(() => {
