@@ -1,0 +1,124 @@
+/// A small reader for the PowerPC objects that MWCC and dtk write: ELF32, big endian, RELA.
+namespace gc
+
+@derive(Copy)
+pub struct Reloc { at: u64, kind: u32, sym: u64, addend: i64 }
+pub struct Section { name: str, kind: u32, flags: u32, start: u64, size: u64, relocs: Vec<Reloc> = [] }
+pub struct Symbol { name: str, value: u64, size: u64, kind: u8, section: u64 }
+pub struct Function { name: str, section: u64, start: u64, size: u64 }
+pub struct Object { data: Vec<u8>, sections: Vec<Section>, symbols: Vec<Symbol>, functions: Vec<Function> }
+
+@derive(Show)
+pub struct BadObject { why: str }
+
+const SYMTAB: u32 = 2
+const RELA: u32 = 4
+const NOBITS: u32 = 8
+const FUNC: u8 = 2
+const SECTION: u8 = 3
+const FILE: u8 = 4
+
+pub fn be32(d: [u8], at: u64) -> u32 {
+    (d[at].to_u32() << 24) | (d[at + 1].to_u32() << 16) | (d[at + 2].to_u32() << 8) | d[at + 3].to_u32()
+}
+
+priv fn be16(d: [u8], at: u64) -> u32 { (d[at].to_u32() << 8) | d[at + 1].to_u32() }
+
+priv fn text_at(d: [u8], table: u64, off: u64) -> str {
+    let from = table + off
+    std.text.from_utf8_lossy(d[from..std.bytes.find_byte(d, from, d.len(), 0)])
+}
+
+pub fn Section.is_code(s: Section) -> bool { s.flags & 4 != 0 }
+pub fn Section.is_loaded(s: Section) -> bool { s.flags & 2 != 0 }
+pub fn Section.has_bytes(s: Section) -> bool { s.kind != NOBITS }
+
+pub fn Object.parse(move data: Vec<u8>) -> Object fails { BadObject } {
+    if data.len() < 52 || be32(data, 0) != 0x7F454C46 || data[4] != 1 || data[5] != 2 { fail BadObject { why: "not a big-endian ELF32 object" } }
+    let table = be32(data, 0x20).to_u64()
+    let count = be16(data, 0x30).to_u64()
+    if be16(data, 0x2E) != 40 || table + count * 40 > data.len() { fail BadObject { why: "bad section table" } }
+    let names = be32(data, table + be16(data, 0x32).to_u64() * 40 + 16).to_u64()
+    let sections: Vec<Section> = []
+    let symbols: Vec<Symbol> = []
+    for i in 0..count {
+        let h = table + i * 40
+        sections.push(Section {
+            name: text_at(data, names, be32(data, h).to_u64()), kind: be32(data, h + 4), flags: be32(data, h + 8),
+            start: be32(data, h + 16).to_u64(), size: be32(data, h + 20).to_u64(),
+        })
+    }
+    for i in 0..count {
+        if sections[i].kind != SYMTAB || !symbols.is_empty() { continue }
+        let strings = sections[be32(data, table + i * 40 + 24).to_u64()].start
+        for j in 0..sections[i].size / 16 {
+            let e = sections[i].start + j * 16
+            let kind = data[e + 12] & 15
+            let section = be16(data, e + 14).to_u64()
+            let name = text_at(data, strings, be32(data, e).to_u64())
+            if name == "" && kind == SECTION && section < count { name = sections[section].name.clone() }
+            symbols.push(Symbol { name, value: be32(data, e + 4).to_u64(), size: be32(data, e + 8).to_u64(), kind, section })
+        }
+    }
+    for i in 0..count {
+        if sections[i].kind != RELA { continue }
+        let on = be32(data, table + i * 40 + 28).to_u64()
+        let relocs: Vec<Reloc> = []
+        for j in 0..sections[i].size / 12 {
+            let e = sections[i].start + j * 12
+            let info = be32(data, e + 4)
+            if (info >> 8).to_u64() < symbols.len() {
+                relocs.push(Reloc { at: be32(data, e).to_u64(), kind: info & 255, sym: (info >> 8).to_u64(), addend: be32(data, e + 8).to_i32().to_i64() })
+            }
+        }
+        sections[on].relocs.append_move(move relocs)
+    }
+    let functions = find_functions(sections, symbols)
+    Object { data, sections, symbols, functions }
+}
+
+/// Functions by section and address. One without a size ends at the next symbol.
+priv fn find_functions(sections: Vec<Section>, symbols: Vec<Symbol>) -> Vec<Function> {
+    let out: Vec<Function> = []
+    for i in 0..sections.len() {
+        if !sections[i].is_code() { continue }
+        let first = out.len()
+        for s in symbols {
+            if s.section != i || i == 0 || s.kind != FUNC { continue }
+            let size = s.size
+            if size == 0 {
+                let end = sections[i].size
+                for o in symbols { if o.section == i && o.kind != SECTION && o.kind != FILE && o.value > s.value && o.value < end { end = o.value } }
+                size = end - s.value
+            }
+            out.push(Function { name: s.name.clone(), section: i, start: s.value, size })
+        }
+        if out.len() == first && sections[i].size > 0 {
+            out.push(Function { name: "[${sections[i].name}]", section: i, start: 0, size: sections[i].size })
+        }
+    }
+    out.sort_by({ (a: Function, b: Function) -> Ordering => a.section.cmp(b.section).then(a.start.cmp(b.start)) })
+    out
+}
+
+pub fn Object.function(o: Object, name: str) -> Option<view Function> {
+    for f in o.functions { if f.name == name { return .Some(f) } }
+    .None
+}
+
+/// The function that holds an address of a section.
+pub fn Object.function_at(o: Object, section: u64, at: i64) -> Option<view Function> {
+    for f in o.functions {
+        if f.section == section && at >= f.start.to_i64() && at < (f.start + f.size).to_i64() { return .Some(f) }
+    }
+    .None
+}
+
+pub fn Object.words(o: Object, f: Function) -> Vec<u32> {
+    let s = o.sections[f.section]
+    let end = std.num.min(f.start + f.size, s.size)
+    let out: Vec<u32> = []
+    if !s.has_bytes() || end < f.start { return out }
+    for i in 0..(end - f.start) / 4 { out.push(be32(o.data, s.start + f.start + i * 4)) }
+    out
+}

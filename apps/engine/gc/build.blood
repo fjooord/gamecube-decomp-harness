@@ -1,0 +1,171 @@
+/// Compiles one file of the game, in `/work` or in a copy of it that holds a patch.
+///
+/// The copy is a folder of links into `/work`. Only the folders on the way to a changed file are real, so `/work` is never
+/// written and many copies can live at once.
+namespace gc
+
+@derive(Show)
+pub struct Failed { why: str }
+
+const COMPILE_NS: u64 = 120_000_000_000
+
+pub fn failed_io(e: std.sys.IoError) -> Failed { Failed { why: "${e.path}: ${e.kind.message()}" } }
+
+pub fn command(program: str, move args: Vec<str>, folder: str) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.cwd = folder.clone()
+    move cmd
+}
+
+/// The files that a unified diff touches, and the `-p` level that git needs for its names.
+pub struct Touched { files: Vec<str> = [], level: u64 = 0 }
+
+pub fn patch_files(patch: str) -> Touched fails { Failed } {
+    let files: Vec<str> = []
+    let prefixed = true
+    let lines = patch.lines()
+    for i in 1..lines.len() {
+        if !lines[i - 1].starts_with("--- ") || !lines[i].starts_with("+++ ") { continue }
+        for j in [i - 1, i] {
+            let line: str = lines[j][4..].clone()
+            let name = line.split("\t")[0].trim()
+            if name == "/dev/null" { continue }
+            if !name.starts_with("a/") && !name.starts_with("b/") { prefixed = false }
+            files.push(name.clone())
+        }
+    }
+    if files.is_empty() { fail Failed { why: "the patch is not a unified diff: it has no `--- a/file` and `+++ b/file` lines" } }
+    let out: Vec<str> = []
+    for f in files {
+        let name = if prefixed { f[2..].clone() } else { f.clone() }
+        if name.starts_with("/") || name.split("/").contains("..") || name.starts_with(".git/") {
+            fail Failed { why: "the patch must name files below $WORK, not $name" }
+        }
+        if !out.contains(name) { out.push(name) }
+    }
+    Touched { files: move out, level: if prefixed { 1 } else { 0 } }
+}
+
+pub fn apply_patch(folder: str, patch: str, level: u64, scratch: str) needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    try {
+        std.sys.write_text(scratch, if patch.ends_with("\n") { patch.clone() } else { "$patch\n" })?
+        let cmd = command("git", ["apply", "--recount", "--whitespace=nowarn", "-p$level", scratch.clone()], folder)
+        let run = std.sys.Process.run_status(cmd)?
+        if run.status != .Code(0) { fail Failed { why: "the patch does not apply: ${run.stderr.trim()}" } }
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        Failed { why } => fail Failed { why },
+    }
+}
+
+/// Makes `tree` look like `/work`, with a real copy of each of `files` and a real folder around `source`.
+/// The folder of the source must be real: `#include "../os/__os.h"` leaves a linked folder on the side of `/work`.
+pub fn make_tree(tree: str, files: [str], source: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let real: Vec<str> = []
+    open_folder(tree, "", mut real)?
+    open_folder(tree, std.path.parent(source) ?? "", mut real)?
+    for f in files {
+        open_folder(tree, std.path.parent(f) ?? "", mut real)?
+        if std.sys.Fs.exists("$WORK/$f")? {
+            std.sys.Fs.remove("$tree/$f")?
+            let _ = std.sys.Fs.copy_file("$WORK/$f", "$tree/$f")?
+        }
+    }
+}
+
+priv fn open_folder(tree: str, folder: str, mut real: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if real.contains(folder) || !std.sys.Fs.exists("$WORK/$folder")? { return }
+    if folder != "" {
+        open_folder(tree, std.path.parent(folder) ?? "", mut real)?
+        std.sys.Fs.remove("$tree/$folder")?
+    }
+    std.sys.Fs.make_dir_all("$tree/$folder")?
+    let below = if folder == "" { "" } else { "$folder/" }
+    for e in std.sys.Fs.list("$WORK/$folder")? {
+        if folder != "" || e.name != ".git" { std.sys.Fs.symlink("$WORK/$below${e.name}", "$tree/$below${e.name}")? }
+    }
+    real.push(folder.clone())
+}
+
+priv fn compiler_command(u: Unit, tree: str, real: bool, tools: str) -> std.sys.Command {
+    let stock = "$tree/build/compilers/${u.compiler}/mwcceppc.exe"
+    let cmd = std.sys.command(if real { "$WORK/build/tools/wibo" } else { "$tools/blood/${u.compiler}/mwblood" })
+    if real {
+        if u.sjis { cmd.args.push("build/tools/sjiswrap.exe") }
+        cmd.args.push("build/compilers/${u.compiler}/mwcceppc.exe")
+    } else {
+        // The port names the program in its messages, and answers 98 when stock MWCC would read leftover memory.
+        cmd.env = .Some(["MWBLOOD_ARGV0=$stock", "MWBLOOD_SJIS=${if u.sjis { "1" } else { "0" }}", "MWBLOOD_UNSURE=1"])
+    }
+    cmd.cwd = tree.clone()
+    cmd.timeout_ns = COMPILE_NS
+    for f in u.flags { cmd.args.push(f.clone()) }
+    move cmd
+}
+
+/// Runs the Blood compiler, and real MWCC when Blood is missing or gives no answer. Answers if Blood made the object.
+priv fn run_compiler(u: Unit, tree: str, more: [str], made: str, real: bool, tools: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    try {
+        if !real && std.sys.Fs.exists("$tools/blood/${u.compiler}/mwblood")? {
+            let cmd = compiler_command(u, tree, false, tools)
+            for a in more { cmd.args.push(a.clone()) }
+            let run = std.sys.run_bytes(cmd, 0)?
+            if run.status == .Code(0) && std.sys.Fs.exists(made)? { return true }
+            if run.status == .Code(1) || run.status == .Code(2) { fail Failed { why: compiler_message(run) } }
+        }
+        let cmd = compiler_command(u, tree, true, tools)
+        for a in more { cmd.args.push(a.clone()) }
+        let run = std.sys.run_bytes(cmd, 0)?
+        if run.status != .Code(0) || !std.sys.Fs.exists(made)? { fail Failed { why: compiler_message(run) } }
+        false
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        Failed { why } => fail Failed { why },
+    }
+}
+
+priv fn compiler_message(run: std.sys.BytesOutput) -> str {
+    let text = "${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}".trim()
+    if text.len() == 0 { return "the compiler stopped with ${run.status}" }
+    text[0..text.floor_char_boundary(std.num.min(text.len(), 1500))].clone()
+}
+
+/// Compiles the file of `u` as it is in `tree`. Answers if Blood made the object.
+pub fn compile(u: Unit, tree: str, object: str, real: bool, tools: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    run_compiler(u, tree, ["-c", u.source.clone(), "-o", object.clone()], object, real, tools)?
+}
+
+/// The precompiled header that a file starts with.
+pub struct Pch { unit: Unit, object: str, files: Vec<str>, stale: bool }
+
+/// Reads which files the header holds, and if one of them changed since the build made it.
+pub fn read_pch(u: Unit, ninja: str) -> Option<Pch> needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    if u.pch == "" { return .None }
+    let object = "$WORK/${build_folder(u.object)}/include/${u.pch}"
+    let block = build_block(ninja, object)
+    if block == "" { fail Wrong { why: "build.ninja does not build $object" } }
+    let built = if std.sys.Fs.exists(object)? { std.sys.Fs.stat(object)?.modified.ns } else { 0 }
+    let files: Vec<str> = []
+    let stale = built == 0
+    for line in std.sys.Process.run_status(command("ninja", ["-t", "deps", object.clone()], WORK))?.stdout.lines() {
+        if !line.starts_with("    ") { continue }
+        let path = line.trim()
+        let name = if path.starts_with("$WORK/") { path[WORK.len() + 1..].clone() } else { path.clone() }
+        if !std.sys.Fs.exists("$WORK/$name")? || std.sys.Fs.stat("$WORK/$name")?.modified.ns > built { stale = true }
+        files.push(name)
+    }
+    let words: Vec<str> = block.lines()[0].split(" ").filter { w => w != "" }
+    let unit = Unit {
+        name: u.pch.clone(), source: words[2].clone(), object: object.clone(), target: "", compiler: variable(block, "mw_version"),
+        flags: split_flags(variable(block, "cflags")), sjis: words[1].ends_with("_sjis"), pch: "",
+    }
+    .Some(Pch { unit, object: object[WORK.len() + 1..].clone(), files: if files.is_empty() { [unit.source.clone()] } else { files }, stale })
+}
+
+/// Compiles the precompiled header again inside `tree`, which holds a real copy of it.
+pub fn compile_pch(p: Pch, tree: str, tools: str) needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    let made = "$tree/${p.object}"
+    let folder = std.path.parent(made) ?? tree
+    let _ = run_compiler(p.unit, tree, ["-c", p.unit.source.clone(), "-o", folder.clone(), "-precompile", p.unit.name.clone()], made, false, tools)?
+}

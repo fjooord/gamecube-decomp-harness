@@ -1,0 +1,161 @@
+/// What the game's own project files say: which file holds a function, and how the build compiles that file.
+namespace gc
+
+pub const WORK: str = "/work"
+/// The base revision that prepare-game.sh left behind: its sources, its objects, its report.
+pub const BASE: str = "/work/build/gc-base"
+
+/// The call itself was wrong, or the game copy is not usable. Exit 2.
+@derive(Show)
+pub struct Wrong { why: str }
+
+@derive(std.Json)
+pub struct ProjectUnit { name: str, target_path: str = "", base_path: str = "" }
+
+@derive(std.Json)
+priv struct Project { units: Vec<ProjectUnit> }
+
+@derive(std.Json)
+pub struct ReportFunction { name: str, fuzzy_match_percent: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct ReportUnit { name: str, functions: Vec<ReportFunction> = [] }
+
+@derive(std.Json)
+pub struct Report { units: Vec<ReportUnit> }
+
+/// One file of the game, with its compile command from build.ninja.
+pub struct Unit {
+    name: str
+    source: str
+    /// Our object, as the build writes it.
+    object: str
+    /// The object cut out of the original game.
+    target: str
+    /// Such as `GC/1.2.5`.
+    compiler: str
+    flags: Vec<str>
+    /// The build reads the source as UTF-8 and gives it to MWCC as Shift JIS.
+    sjis: bool
+    /// The precompiled header this file starts with, or "".
+    pch: str
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Wrong { why: "cannot read $path: ${kind.message()}" },
+        std.Malformed { .. } => fail Wrong { why: "$path is not UTF-8" },
+    }
+}
+
+pub fn read_report(path: str) -> Report needs { std.sys.Fs } fails { Wrong } {
+    try { std.json.decode<Report>(read_text(path)?)? } catch {
+        std.json.Bad { .. } => fail Wrong { why: "$path is not a report" },
+        Wrong { why } => fail Wrong { why },
+    }
+}
+
+pub fn read_units() -> Vec<ProjectUnit> needs { std.sys.Fs } fails { Wrong } {
+    try { std.json.decode<Project>(read_text("$WORK/objdiff.json")?)?.units } catch {
+        std.json.Bad { .. } => fail Wrong { why: "objdiff.json is not readable" },
+        Wrong { why } => fail Wrong { why },
+    }
+}
+
+/// `build/GMSJ01/src/main.o` -> `build/GMSJ01`
+pub fn build_folder(object: str) -> str {
+    let parts = object.split("/")
+    if parts.len() < 2 { "" } else { "${parts[0]}/${parts[1]}" }
+}
+
+/// The file that holds `function`. A few names are in more than one file: then the open one, or the one `wanted` names.
+pub fn find_unit(report: Report, function: str, wanted: str) -> str fails { Wrong } {
+    let all: Vec<str> = []
+    let open: Vec<str> = []
+    for u in report.units {
+        if wanted != "" && u.name != wanted { continue }
+        for f in u.functions {
+            if f.name == function {
+                all.push(u.name.clone())
+                if f.fuzzy_match_percent < 100.0 { open.push(u.name.clone()) }
+            }
+        }
+    }
+    let found = if open.is_empty() { move all } else { move open }
+    if found.is_empty() { fail Wrong { why: "no function $function${if wanted == "" { "" } else { " in $wanted" }}" } }
+    if found.len() > 1 { fail Wrong { why: "$function is in more than one file, name one with --unit: ${std.text.join(found, ", ")}" } }
+    found[0].clone()
+}
+
+/// The text of one build statement of build.ninja, on one line for each variable, or "".
+pub fn build_block(ninja: str, output: str) -> str {
+    let at: u64 = 0
+    while (try ninja.find_from(output, at)).ok() is .Some(i) {
+        at = i + output.len()
+        let before: view str = ninja[0..i]
+        let start = before.trim_end()
+        let head = if start.ends_with("$") { start[0..start.len() - 1].trim_end() } else { start }
+        if ninja[at..].starts_with(":") && head.ends_with("build") {
+            let end = (try ninja.find_from("\nbuild ", at)).ok().unwrap_or(ninja.len())
+            return unfold(ninja[i..end])
+        }
+    }
+    ""
+}
+
+/// Joins the lines that ninja breaks with `$`.
+priv fn unfold(text: str) -> str {
+    let out = ""
+    for part in text.split("$\n") {
+        out.push(if out.is_empty() { part.clone() } else { part.trim_start() })
+    }
+    out
+}
+
+pub fn variable(block: str, name: str) -> str {
+    for line in block.lines() {
+        let t = line.trim()
+        if t.starts_with("$name = ") { return t[name.len() + 3..].clone() }
+    }
+    ""
+}
+
+/// Splits a command line as a shell does, for the quotes that the build uses.
+pub fn split_flags(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let open = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if quote != 0 {
+            if c == quote { quote = 0 } else { word.push_byte(c) }
+        } else if c == '"' || c == '\'' {
+            quote = c
+            open = true
+        } else if c == ' ' {
+            if open || word.len() > 0 { out.push(std.text.from_utf8_lossy(word.view_of())) }
+            word.clear()
+            open = false
+        } else { word.push_byte(c) }
+    }
+    if open || word.len() > 0 { out.push(std.text.from_utf8_lossy(word.view_of())) }
+    out
+}
+
+pub fn read_unit(p: ProjectUnit, ninja: str) -> Unit fails { Wrong } {
+    let block = build_block(ninja, p.base_path)
+    if block == "" { fail Wrong { why: "build.ninja does not build ${p.base_path}" } }
+    // `build/x.o: mwcc_sjis src/x.cpp | ...`
+    let head = block.lines()[0].split(" ")
+    let words: Vec<str> = head.filter { w => w != "" }
+    let rule = words[1].clone()
+    if rule != "mwcc" && rule != "mwcc_sjis" { fail Wrong { why: "gc cannot compile ${p.name}: its build rule is $rule" } }
+    let flags = split_flags(variable(block, "cflags"))
+    let pch = ""
+    for i in 1..flags.len() { if flags[i - 1] == "-prefix" { pch = flags[i].clone() } }
+    Unit {
+        name: p.name.clone(), source: words[2].clone(), object: p.base_path.clone(), target: p.target_path.clone(),
+        compiler: variable(block, "mw_version"), flags, sjis: rule == "mwcc_sjis", pch,
+    }
+}

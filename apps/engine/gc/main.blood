@@ -1,0 +1,84 @@
+/// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
+namespace gc
+
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE | gc check --function F [--unit U]"
+
+/// The value of `--name`, or "".
+priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
+    for i in 1..args.len() {
+        if args[i] == name {
+            if i + 1 >= args.len() { fail Wrong { why: "$name needs a value" } }
+            return args[i + 1].clone()
+        }
+    }
+    ""
+}
+
+priv fn needed(args: Vec<str>, name: str) -> str fails { Wrong } {
+    let v = option(args, name)?
+    if v == "" { fail Wrong { why: "${args[0]} needs $name. $USAGE" } }
+    v
+}
+
+priv fn number(args: Vec<str>, name: str, normal: u64) -> u64 fails { Wrong } {
+    let v = option(args, name)?
+    if v == "" { return normal }
+    try { std.num.parse_u64(v)? } catch { _ => fail Wrong { why: "$name needs a number, not $v" } }
+}
+
+priv fn check_options(args: Vec<str>, known: Vec<str>) fails { Wrong } {
+    let i: u64 = 1
+    while i < args.len() {
+        if !known.contains(args[i]) { fail Wrong { why: "${args[0]} does not know ${args[i]}. $USAGE" } }
+        i += 2
+    }
+}
+
+priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
+    let command = if args.is_empty() { "" } else { args[0].clone() }
+    match command {
+        "diff" => {
+            check_options(args, ["--function", "--unit", "--rows"])?
+            let j = open_job(needed(args, "--function")?, option(args, "--unit")?, tools, scratch)?
+            std.json.encode(diff(j, number(args, "--rows", 24)?))
+        }
+        "test" => {
+            check_options(args, ["--function", "--unit", "--batch", "--jobs"])?
+            let file = needed(args, "--batch")?
+            let batch = try { std.json.decode<Batch>(read_text(file)?)? } catch {
+                std.json.Bad { .. } => fail Wrong { why: "$file must hold {\"variants\": [{\"id\", \"patch\"}]}" },
+                Wrong { why } => fail Wrong { why },
+            }
+            let j = open_job(needed(args, "--function")?, option(args, "--unit")?, tools, scratch)?
+            std.json.encode(run_batch(j, batch, std.num.max(number(args, "--jobs", 4)?, 1)))
+        }
+        "keep" => {
+            check_options(args, ["--patch"])?
+            std.json.encode(keep(read_text(needed(args, "--patch")?)?, scratch))
+        }
+        _ => fail Wrong { why: USAGE },
+    }
+}
+
+@derive(std.Json)
+priv struct ErrorAnswer { error: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let code: u8 = 0
+    let text = provide { std.tasks.PoolTasks } {
+        try {
+            let tools = std.path.parent(std.sys.Process.self_path()?) ?? "/opt/gc"
+            let scratch = "${std.sys.temp_dir()}/gc-${std.sys.Process.pid()}"
+            std.sys.Fs.make_dir_all(scratch)?
+            defer clean(scratch)
+            answer(std.os.args(), tools, scratch)?
+        } catch {
+            Wrong { why } => { code = 2; std.json.encode(ErrorAnswer { error: why }) }
+            std.sys.IoError { path, kind } => { code = 2; std.json.encode(ErrorAnswer { error: "$path: ${kind.message()}" }) }
+        }
+    }
+    let _ = try std.sys.Stdio.write_out("$text\n")
+    code
+}
+
+priv fn clean(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }

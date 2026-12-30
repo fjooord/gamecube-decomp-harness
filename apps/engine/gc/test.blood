@@ -1,0 +1,141 @@
+/// `gc diff`, `gc test` and `gc keep`: fast answers while a worker tries edits. Blood MWCC compiles, real MWCC builds every 100% again.
+namespace gc
+
+/// The file of one function, and what every compile of it needs.
+pub struct Job { function: str, unit: Unit, pch: Option<Pch>, tools: str, scratch: str }
+
+pub fn open_job(function: str, wanted: str, tools: str, scratch: str) -> Job needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError } {
+    let report = read_report("$BASE/report.json")?
+    let name = find_unit(report, function, wanted)?
+    let ninja = read_text("$WORK/build.ninja")?
+    for p in read_units()? {
+        if p.name == name {
+            let unit = read_unit(p, ninja)?
+            let pch = read_pch(unit, ninja)?
+            return Job { function: function.clone(), unit, pch, tools: tools.clone(), scratch: scratch.clone() }
+        }
+    }
+    fail Wrong { why: "objdiff.json has no unit $name" }
+}
+
+@derive(std.Json)
+pub struct DiffAnswer { function: str, unit: str, source: str, score: Option<f64>, stack_only: bool, rows: Vec<Row>, more: u64, error: Option<str> }
+
+pub fn diff(j: Job, limit: u64) -> DiffAnswer needs { std.sys.Fs, std.sys.Process } {
+    let out = DiffAnswer {
+        function: j.function.clone(), unit: j.unit.name.clone(), source: j.unit.source.clone(),
+        score: .None, stack_only: false, rows: [], more: 0, error: .None,
+    }
+    try {
+        let (s, _) = try_edit(j, "now", "", limit)?
+        out.score = .Some(s.score)
+        out.stack_only = s.stack_only
+        out.more = s.more
+        out.rows = std.mem.take(mut s.rows)
+    } catch { Failed { why } => { out.error = .Some(why) } }
+    move out
+}
+
+@derive(std.Json)
+pub struct Variant { id: str, patch: str }
+@derive(std.Json)
+pub struct Batch { variants: Vec<Variant> }
+@derive(std.Json)
+pub struct Worse { function: str, from: f64, to: f64 }
+
+@derive(std.Json)
+pub struct Result {
+    id: str, score: Option<f64>, delta: Option<f64>, stack_only: bool, decided_by: Option<str>, rows: Vec<Row>, more: u64,
+    worse: Vec<Worse>, error: Option<str>, ms: u64,
+}
+@derive(std.Json)
+pub struct TestAnswer { results: Vec<Result> }
+
+priv struct Outcome { score: Option<Score>, by_blood: bool, error: str, ms: u64 }
+
+/// Compiles and scores the file with `patch` on it, or as it is now. Also answers if Blood's object was the one that counted.
+priv fn try_edit(j: Job, name: str, patch: str, limit: u64) -> (Score, bool) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    try {
+        let tree = WORK.clone()
+        let object = "${j.scratch}/$name.o"
+        let on = if patch == "" { Touched {} } else { patch_files(patch)? }
+        let new_pch = j.pch is .Some(p) && (p.stale || on.files.any({ f => p.files.contains(f) }))
+        if patch != "" || new_pch {
+            tree = "${j.scratch}/$name"
+            if new_pch && j.pch is .Some(p) { on.files.push(p.object.clone()) }
+            make_tree(tree, on.files, j.unit.source)?
+            if patch != "" { apply_patch(tree, patch, on.level, "$tree.patch")? }
+            if new_pch && j.pch is .Some(p) { compile_pch(p, tree, j.tools)? }
+        }
+        let by_blood = compile(j.unit, tree, object, false, j.tools)?
+        let score = score_object("$WORK/${j.unit.target}", object, j.function, limit)?
+        if by_blood && score.score >= 100.0 {
+            by_blood = compile(j.unit, tree, object, true, j.tools)?
+            score = score_object("$WORK/${j.unit.target}", object, j.function, limit)?
+        }
+        (move score, by_blood)
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        NoScore { why } => fail Failed { why },
+        Failed { why } => fail Failed { why },
+    }
+}
+
+/// Three decimals more than objdiff shows, so a difference has no float dust.
+priv fn round(x: f64) -> f64 { (x * 1_000_000.0).round() / 1_000_000.0 }
+
+pub fn run_batch(j: Job, batch: Batch, at_once: u64) -> TestAnswer needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    // Job 0 is the file as it is now: every variant is compared with it.
+    let outcomes = std.tasks.for_n_bounded(batch.variants.len() + 1, at_once, { i =>
+        let start = std.perf.now_ns()
+        let done = try {
+            let (s, by_blood) = try_edit(j, "v$i", if i == 0 { "" } else { batch.variants[i - 1].patch }, 8)?
+            Outcome { score: .Some(move s), by_blood, error: "", ms: 0 }
+        } catch { Failed { why } => Outcome { score: .None, by_blood: false, error: why, ms: 0 } }
+        done.ms = (std.perf.now_ns() - start) / 1_000_000
+        move done
+    })
+    let results: Vec<Result> = []
+    for i in 0..batch.variants.len() {
+        let o = outcomes[i + 1]
+        let r = Result {
+            id: batch.variants[i].id.clone(), score: .None, delta: .None, stack_only: false, decided_by: .None, rows: [], more: 0,
+            worse: [], error: .None, ms: o.ms,
+        }
+        if o.score is .Some(s) {
+            r.score = .Some(s.score)
+            r.stack_only = s.stack_only
+            r.decided_by = .Some(if o.by_blood { "blood" } else { "real" })
+            r.rows = s.rows.clone()
+            r.more = s.more
+            if outcomes[0].score is .Some(now) {
+                r.delta = .Some(round(s.score - now.score))
+                for k in 0..now.functions.len() {
+                    let f = now.functions[k]
+                    if f.name != j.function && s.functions[k].score < f.score {
+                        r.worse.push(Worse { function: f.name.clone(), from: f.score, to: s.functions[k].score })
+                    }
+                }
+            }
+        } else { r.error = .Some(o.error.clone()) }
+        results.push(move r)
+    }
+    // Best first. At the same score, the one that hurts fewer neighbors.
+    results.sort_by({ (a: Result, b: Result) -> Ordering =>
+        let x = a.score ?? -1.0
+        let y = b.score ?? -1.0
+        if x > y { Ordering.Less } else if x < y { Ordering.Greater } else { a.worse.len().cmp(b.worse.len()) }
+    })
+    TestAnswer { results }
+}
+
+@derive(std.Json)
+pub struct KeepAnswer { kept: bool, @std.Json(omit_empty) files: Vec<str>, @std.Json(omit_empty) error: Option<str> }
+
+pub fn keep(patch: str, scratch: str) -> KeepAnswer needs { std.sys.Fs, std.sys.Process } {
+    try {
+        let on = patch_files(patch)?
+        apply_patch(WORK, patch, on.level, "$scratch/keep.patch")?
+        KeepAnswer { kept: true, files: move on.files, error: .None }
+    } catch { Failed { why } => KeepAnswer { kept: false, files: [], error: .Some(why) } }
+}

@@ -1,0 +1,32 @@
+namespace gc
+
+test "the names in a diff" {
+    let on = patch_files("--- a/src/x.cpp\t2026\n+++ b/src/x.cpp\n@@ -1 +1 @@\n--- a\n+b\n--- /dev/null\n+++ b/include/new.h\n@@ -0,0 +1 @@\n+c\n")?
+    assert on.level == 1
+    assert std.text.join(on.files, " ") == "src/x.cpp include/new.h"
+    let plain = patch_files("--- src/x.cpp\n+++ src/x.cpp\n@@ -1 +1 @@\n-a\n+b\n")?
+    assert plain.level == 0 && plain.files[0] == "src/x.cpp"
+}
+
+test "a diff cannot leave the game" {
+    for bad in ["just text", "--- a/../../etc/x\n+++ b/../../etc/x\n", "--- /etc/x\n+++ /etc/x\n", "--- a/.git/config\n+++ b/.git/config\n"] {
+        assert (try patch_files(bad)).is_err()
+    }
+}
+
+test "removing a tree of links leaves what they point to" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let kept = dir.join("kept")?
+        std.sys.Fs.make_dir_all("$kept/deep")?
+        std.sys.write_text("$kept/deep/file", "x")?
+        let tree = dir.join("tree")?
+        std.sys.Fs.make_dir_all("$tree/real")?
+        std.sys.Fs.symlink(kept, "$tree/link")?
+        std.sys.Fs.symlink("$kept/deep/file", "$tree/real/file")?
+        std.sys.Fs.remove_tree(tree)?
+        assert !std.sys.Fs.exists(tree)?
+        assert std.sys.Fs.read_text("$kept/deep/file")? == "x"
+    }
+}
