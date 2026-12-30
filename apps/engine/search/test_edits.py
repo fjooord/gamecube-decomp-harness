@@ -8,6 +8,7 @@ import search
 HEADERS = [
     "struct TActor { f32 getScale() const { return mScale; } void setSpeed(f32 speed) { mSpeed = speed; } bool checkFlag(u32 flag) const { return mFlags & flag; } };",
     "inline TVec3& SMS_GetMarioPos() { return *gpMarioPos; } inline f32 SMS_GetMarioX() { return gpMarioPos->x; } void damage(f32 attackRadius, f32 height);",
+    "void damage(f32, f32); void set(f32 radius, f32 height); void set(f32 width, f32 depth);",
 ]
 
 
@@ -35,11 +36,13 @@ class Edits(unittest.TestCase):
             ("one statement for two members", "void f() { mA = 0; mB = 0; }", "void f() { mB = mA = 0; }"),
             ("a negated sum", "void f(f32 x) { g(-(-1.0f + x)); }", "void f(f32 x) { g(1.0f - x); }"),
             ("a reference to a pointer", "void f() { TVec3& p = gpMario->mPos; g(p.x, &p); }", "void f() { TVec3* p = &gpMario->mPos; g(p->x, p); }"),
+            ("brackets go with the sum", "void f() { g((a.x - b.x) * 2); }", "void f() { f32 dx = a.x - b.x; g(dx * 2); }"),
+            ("the name of a block beside", "void f() { if (a) { f32 scale = 1; g(scale); } else { g(mScale); } }", "void f() { if (a) { f32 scale = 1; g(scale); } else { f32 scale = mScale; g(scale); } }"),
             ("cases", "int f(int x) { switch (x) { case 0: return 1; case 1: return 2; } return 3; }", "int f(int x) { switch (x) { case 1: return 2; case 0: return 1; } return 3; }"),
         ]:
             with self.subTest(name):
                 types = dict(actor)
-                types["2.0f * mScale"] = "f32"
+                types.update({"2.0f * mScale": "f32", "a.x - b.x": "f32"})
                 self.assertMakes(code, wanted, types)
 
     def test_a_statement_never_passes_one_that_it_needs(self):
@@ -51,6 +54,9 @@ class Edits(unittest.TestCase):
         made = results("void f(int count, TActor* owner) { u8 left = count; if (owner) g(count, left, owner->unk10, 3); }", {"owner->unk10": "f32", "count": "int", "owner": "TActor*"})
         for m in made:
             self.assertNotRegex(m, r"= count;.*= count;|\((u8|s32|int|f32)\)|volatile|register|unk10 = |\{ \{")
+
+    def test_a_name_never_comes_from_another_function(self):
+        self.assertFalse([m for m in results("void f() { set(2.0f * mScale, 1.0f); }", {"2.0f * mScale": "f32"}) if "radius" in m or "width" in m])
 
     def test_one_value_has_one_spelling_in_a_statement(self):
         made = results("void f() { g(owner->mScale, 1, owner->mScale); }", {"owner->mScale": "f32", "owner->getScale()": "f32"})

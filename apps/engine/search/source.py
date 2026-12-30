@@ -233,11 +233,15 @@ def read_inlines(texts):
 
 
 def read_params(texts):
-    """The names of the parameters of each function in the headers: {(name, count): names}."""
-    out = {}
+    """The names of the parameters of each function in the headers: {(name, count): names}.
+
+    Two functions with one name and other parameters, such as `set`, say nothing."""
+    # A name such as `value` does not say what a value holds.
+    plain = r"(?:param|unk|arg|val|value|other|src|dst|ptr|data|tmp|local)_?[0-9A-F]*|[a-z]\d?_?"
+    out = defaultdict(set)
     for source in texts:
         for name, params in re.findall(r"\b([A-Za-z_]\w*)\s*\(([^(){};]+)\)\s*(?:const)?\s*[;{=]", source):
-            names = [re.sub(r"=.*", "", p, flags=re.S).split()[-1].lstrip("*&") if len(p.split()) > 1 else "" for p in params.split(",")]
-            if all(re.fullmatch(r"[a-z]\w*", n) and not re.match(r"param_|unk|arg\d|[a-z]$", n) for n in names):
-                out.setdefault((name, len(names)), names)
-    return out
+            names = tuple(re.sub(r"=.*", "", p, flags=re.S).split()[-1].lstrip("*&") if len(p.split()) > 1 else "" for p in params.split(","))
+            if all(re.fullmatch(r"[a-z]\w*", n) and not re.fullmatch(plain, n) for n in names):
+                out[name, len(names)].add(names)
+    return {k: next(iter(v)) for k, v in out.items() if len(v) == 1}

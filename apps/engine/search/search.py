@@ -31,6 +31,8 @@ CHECK_SECONDS = 4
 DEEPEST = 5
 # One edit of this cost is as good as it gets.
 NATURAL = 1.2
+# Above this, single edits that look natural add up to code that nobody would write.
+TOO_FAR = 9
 # A longer helper than this many bytes, or more of them, take the time of the function itself.
 LONGEST_HELPER = 4000
 MOST_HELPERS = 4
@@ -193,11 +195,10 @@ class Search:
         starts = [self.whole[:a].count(b"\n") + 1 for a, _ in self.spans]
         near = set(node.measured["lines"])
         names = {x for x in node.measured["names"] if x != "this"}
-        mine = {e.label for e in node.chain}
         out = []
         for edit, parts in self.edits_in(node.parts):
             known = self.effect.get(edit.label, 0.0)
-            if known is None or edit.label in mine:
+            if known is None:
                 continue
             points = edit.cost
             if node.chain:
@@ -358,17 +359,20 @@ def search(unit, function, seconds, jobs, with_check):
         hits = s.run()
         for node in hits[:3]:
             new = tidy(s.whole, s.spans, s.root.parts, node.parts)
-            m = s.ask("look", new)
-            if m["state"] not in ("same", "stack only"):
-                out.setdefault("refused", []).append({"labels": [e.label for e in node.chain], "reasons": ["the whole file does not match: " + m["state"]]})
-                continue
-            if with_check:
+            labels, patch = [e.label for e in node.chain], make_patch(s.path, s.whole.decode(), new.decode())
+            reasons = [f"too many edits for one that a person would make: cost {node.cost:.1f}"] if node.cost > TOO_FAR else []
+            if not reasons:
+                m = s.ask("look", new)
+                if m["state"] not in ("same", "stack only"):
+                    reasons = ["the whole file does not match: " + (m["state"] or m["why"])]
+            if not reasons and with_check:
                 said = check(unit, function, s.path, new)
                 if said["status"] != "passed":
-                    out.setdefault("refused", []).append({"labels": [e.label for e in node.chain], "reasons": said["reasons"] or [said["status"]]})
-                    continue
-            old, new = s.whole.decode(), new.decode()
-            out.update(found=True, state=m["state"], labels=[e.label for e in node.chain], cost=round(node.cost, 2), edits=make_edits(s.path, old, new), patch=make_patch(s.path, old, new))
+                    reasons = said["reasons"] or [f"the real check says `{said['status']}`"]
+            if reasons:
+                out.setdefault("refused", []).append({"labels": labels, "reasons": reasons, "patch": patch})
+                continue
+            out.update(found=True, state=m["state"], labels=labels, cost=round(node.cost, 2), edits=make_edits(s.path, s.whole.decode(), new.decode()), patch=patch)
             break
         if not out["found"]:
             b = s.best

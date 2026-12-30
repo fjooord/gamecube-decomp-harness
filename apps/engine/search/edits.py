@@ -193,11 +193,19 @@ class Function:
                     kids = kids[1:]
                 yield n, kids
 
-    def fresh(self, node):
-        """A name for the value of an expression, from the member or function that gives it. "" when nothing gives one."""
-        names = [n for n in dict.fromkeys((*guess_names(node, self.types.get(squeeze(text(node)), "")), *self.role(node))) if n and n not in KEYWORDS and not re.fullmatch(r"[a-z]?\d+", n)]
-        return next((n for n in names if n not in self.words), next((n + "2" for n in names[:1] if n + "2" not in self.words), ""))
+    def fresh(self, node, block):
+        """A name for the value of an expression in `block`, from the member or function that gives it. "" when nothing gives one."""
+        guesses = (*guess_names(node, self.types.get(squeeze(text(node)), "")), *self.role(node))
+        names = [n for n in dict.fromkeys(guesses) if n and n not in KEYWORDS and not re.fullmatch(r"[a-z]?\d+", n)]
+        return next((n for n in names if self.is_free(n, block)), next((n + "2" for n in names[:1] if n + "2" not in self.words), ""))
 
+    def is_free(self, name, block):
+        """Can a new variable of `block` have this name? Also when only blocks beside it use the name for their own variable."""
+        if name not in self.words:
+            return True
+        beside = [v.scope for v in self.variables if v.name == name and v.node and (v.scope.end_byte <= block.start_byte or block.end_byte <= v.scope.start_byte)]
+        uses = [n for n in self.nodes if n.type in ("identifier", "field_identifier") and text(n) == name]
+        return bool(beside) and all(any(b.start_byte <= u.start_byte < b.end_byte for b in beside) for u in uses)
 
     def role(self, node):
         """A name from what the code does with a value: the parameter or the member that takes it."""
@@ -330,6 +338,14 @@ def all_edits(f):
     return out
 
 
+def swap_value(node, code, strength):
+    """Other code in the place of a value. Brackets around it go when the new code needs none."""
+    up = node.parent
+    if up.type == "parenthesized_expression" and strength >= needed(up):
+        return put(up, code)
+    return put(node, fit(code, strength, node))
+
+
 def put(node, code):
     return node.start_byte, node.end_byte, code.encode() if isinstance(code, str) else code
 
@@ -394,7 +410,8 @@ def other_name_edits(f):
             strength = 16 if new == name else rank(value)
             spots = [x for x in f.nodes if made.end_byte <= x.start_byte < block.end_byte and x.type in ("identifier", "field_expression", "call_expression", "subscript_expression", "pointer_expression", "cast_expression")
                      and squeeze(text(x)) == old and not is_changed(x) and not (x.type == "identifier" and x.parent.type in ("init_declarator", "declaration"))][:8]
-            for x in spots:
+            # A long expression does not stand there twice.
+            for x in spots if len(new) < 60 else ():
                 yield Edit(1.6, f"use `{short(new)}` in place of `{short(old)}` in `{short(x.parent)}`", (put_value(x, new, strength),))
             if len(spots) > 1 and not (old == name and made.type == "declaration"):
                 yield Edit(1.3, f"use `{short(new)}` in place of `{short(old)}` in {len(spots)} places", tuple(put_value(x, new, strength) for x in spots))
@@ -420,9 +437,6 @@ def value_edits(f):
             places[squeeze(text(n))].append(n)
     for code, nodes in places.items():
         kind, n = f.types[code], nodes[0]
-        name = f.fresh(n)
-        if not name:
-            continue
         # The innermost block that holds all of them, and each one alone.
         groups = {}
         for block, kids in f.blocks():
@@ -442,7 +456,9 @@ def value_edits(f):
             first = next((k for k in kids if k.start_byte <= inside[0].start_byte < k.end_byte), None)
             if first is None or first.type in ("case_statement",) or any(a.type == "for_statement" and a.end_byte <= first.end_byte and names_declared(a) & names_used(n) for x in inside for a in above(x)):
                 continue
-            yield from name_value(f, code, kind, name, inside, first)
+            name = f.fresh(n, first.parent)
+            if name:
+                yield from name_value(f, code, kind, name, inside, first)
 
 
 def statement_of(node):
@@ -469,13 +485,15 @@ def name_value(f, code, kind, name, nodes, first):
     place = n.type in ("field_expression", "subscript_expression", "identifier", "pointer_expression")
     times = "" if once else f", used {len(nodes)} times"
     cost = (1.5 if once else 1) + 0.5 * (n.type == "binary_expression") + 0.5 * (n.type == "identifier") + 0.7 * name.endswith("2")
+    # Two variables for one value look odd.
+    cost += 2 * any(v.value and squeeze(text(v.value)) == code and v.scope.start_byte <= first.start_byte < v.scope.end_byte for v in f.variables)
     base = kind.replace("const ", "")
     simple = base.endswith("*") or base in WHOLE or base in REAL or base == "MtxPtr" or (f.type_of(n) and re.fullmatch(r"E\w+", base))
     code = " ".join(text(n).split())
 
-    def named(kind, value, label, more, swap=lambda x: name):
+    def named(kind, value, label, more, use=name, strength=16):
         gap = "" if kind[-1] in "*&" else " "
-        return Edit(cost + more, label, (before(first, f"{kind}{gap}{name} = {value};"), *(put(x, swap(x)) for x in nodes)))
+        return Edit(cost + more, label, (before(first, f"{kind}{gap}{name} = {value};"), *(swap_value(x, use, strength) for x in nodes)))
 
     if simple and not any(is_set) and not any(under):
         kind = base if not kind.endswith("*") else kind
@@ -490,14 +508,12 @@ def name_value(f, code, kind, name, nodes, first):
         if not any(is_set):
             yield named(base, code, f"copy `{short(code)}` into a variable `{name}`{times}", 1)
         if place:
-            def through(x):
-                return f"(*{name})" if needed(x) > 14 else f"*{name}"
             dots = [x.parent.type == "field_expression" and field(x.parent, "argument") == x for x in nodes]
             if all(d or u for d, u in zip(dots, under)):
                 patches = [put(x.parent, name) if u else (x.start_byte, x.parent.children[1].end_byte, f"{name}->".encode()) for x, u in zip(nodes, under)]
                 yield Edit(cost + 0.5, f"keep the address of `{short(code)}` in `{name}`{times}", (before(first, f"{base}* {name} = &{code};"), *patches))
             elif not any(under):
-                yield named(f"{base}*", f"&{code}", f"keep the address of `{short(code)}` in `{name}`{times}", 1.5, through)
+                yield named(f"{base}*", f"&{code}", f"keep the address of `{short(code)}` in `{name}`{times}", 1.5, f"*{name}", 14)
 
 
 def is_changed(use):
@@ -613,7 +629,7 @@ def step_edits(f):
         for s in x.kids[x.at + 1:]:
             a = assignment(s)
             if a and text(field(a, "left")) == v.name and v.name not in names_used(field(a, "right")) and any(u.end_byte < s.start_byte for u in v.uses):
-                name, later = f.fresh(field(a, "right")), [u for u in v.uses if u.start_byte > s.end_byte]
+                name, later = f.fresh(field(a, "right"), v.scope), [u for u in v.uses if u.start_byte > s.end_byte]
                 if name and later:
                     yield Edit(2, f"give the second value of `{v.name}` its own variable `{name}`", (put(s, f"{spaced(v.kind)}{name} = {text(field(a, 'right'))};"), *(put(u, name) for u in later)))
 
@@ -629,7 +645,7 @@ def put_value(use, value, strength):
         return use.start_byte, up.children[1].end_byte, (value[1:] + "->").encode()
     if value.startswith("&") and up.type == "field_expression" and up.children[1].type == "->":
         return use.start_byte, up.children[1].end_byte, (value[1:] + ".").encode()
-    return put(use, fit(value, strength, use))
+    return swap_value(use, value, strength)
 
 
 def other_form(f, v, base, value, changed):
@@ -681,7 +697,7 @@ def operand_edits(f):
         sign, left, right, up = text(field(n, "operator")), field(n, "left"), field(n, "right"), n.parent
         code = short(n)
         if sign in FLIP and not is_literal(left) and (not is_literal(right) or sign not in ("==", "!=")):
-            yield Edit(2 if is_literal(right) else 1.2, f"write `{code}` the other way round", (put(n, f"{fit(text(right), rank(right), left)} {FLIP[sign]} {fit(text(left), rank(left), right)}"),))
+            yield Edit(3 if up.type == "for_statement" else 2 if is_literal(right) else 1.2, f"write `{code}` the other way round", (put(n, f"{fit(text(right), rank(right), left)} {FLIP[sign]} {fit(text(left), rank(left), right)}"),))
         if sign in ("&&", "||"):
             yield Edit(1.5, f"exchange the two sides of `{code}`", (put(left, text(right)), put(right, fit(text(left), rank(left), right))))
         for signs in (("+", "-"), ("*", "/"), ("&",), ("|",), ("^",)):
@@ -923,7 +939,7 @@ def inline_forms(f, n):
         for one in f.inlines.by_name.get(name, ()):
             code = unfold(n, one)
             # A constant of another class is not known here.
-            if code and not re.search(r"\bthis\b", code) and (one.gives or not re.search(r"\b[A-Z][A-Z0-9_]{3,}\b", text(one.body))):
+            if code and not re.search(r"\bthis\b|\b__", code) and (one.gives or not re.search(r"\b[A-Z][A-Z0-9_]{3,}\b", text(one.body))):
                 strength = rank(one.body)
                 # A member in place of its getter is common. The inside of a longer function is not.
                 yield (1.2 if one.body.type in ("identifier", "field_expression") else 1.8) + 0.2 * len(args), f"write `{short(code)}` in place of `{short(n)}`", fit(code, strength, n) if one.gives else code, one.gives
@@ -1116,7 +1132,7 @@ def walk_array(f, loop, body, step, code):
             spots[squeeze(text(field(x, "argument")))].append(x)
     for array, nodes in spots.items():
         kind = f.types.get(squeeze(text(nodes[0])), "")
-        name = f.fresh(nodes[0])
+        name = f.fresh(nodes[0], loop.parent)
         if kind and name and loop.parent.type == "compound_statement":
             yield Edit(2.5, f"step a pointer `{name}` along `{array}` in `{code}`",
                        (before(loop, f"{kind}* {name} = {array};"), put(step, f"{text(step)}, ++{name}"), *(put(x, fit(f"*{name}", 14, x)) for x in nodes)))
