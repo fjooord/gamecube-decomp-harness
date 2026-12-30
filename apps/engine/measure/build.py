@@ -89,12 +89,15 @@ def measure(request):
                 raise ValueError("Target list does not match the prepared report")
             result["targets"] = sum(t["score"] < 100 and not t.get("stack_only")
                                     and t.get("cls") != "stack_only" for t in targets)
+    result["changes"] = [dict(unit=u, symbol=f, before=v, after=after[u, f])
+                         for (u, f), v in before.items() if v != after[u, f]]
     if mode == "add":
+        declines = [c for c in result["changes"] if c["after"] < c["before"]]
+        if declines:
+            return dict(reason="made others worse", declines=declines)
         if after.get((request["unit"], request["symbol"])) != 100:
             return dict(reason="target missed")
         git("commit", "-qm", "Measure natural match")
-    result["changes"] = [dict(unit=u, symbol=f, before=v, after=after[u, f])
-                         for (u, f), v in before.items() if v != after[u, f]]
     previous.write_bytes(report.read_bytes())
     return result
 

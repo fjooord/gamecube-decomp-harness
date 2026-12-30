@@ -12,7 +12,8 @@ export const report = Schema.Struct({
 })
 export const refusal = Schema.Struct({
   reason: Schema.Literals(["conflict", "invalid patch", "build failed", "invalid report", "incomparable report",
-    "base mismatch", "target missed", "duplicate"])
+    "base mismatch", "target missed", "duplicate", "made others worse"]),
+  declines: Schema.optionalKey(Schema.Array(change))
 })
 export const outcome = Schema.Union([report, refusal])
 export type Outcome = typeof outcome.Type

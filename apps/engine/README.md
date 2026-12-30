@@ -145,15 +145,16 @@ reapplies the previously measured patches and checks the last report digest.
 A closed job qualifies only with a saved, passed 100% check and a natural review
 on that check. A failed write-up can leave a valid saved check. Repeated successful
 unit/symbol pairs and identical patches are skipped. A conflict, failed build,
-missing or incomparable report, or missed target leaves the last measurement intact.
-History records refusals. A new job can retry a refused patch.
+missing or incomparable report, missed target, or any drop in a function score leaves
+the last measurement intact. History records refusals and lists each function
+that lost ground. A new job can retry a refused patch.
 
 Each step applies one more qualifying patch in the same private game copy, runs
 the default Ninja build and regenerates the whole GMSJ01 objdiff report. Exact
 counts functions scored at 100%. Matched code divides matched code bytes by total
 code bytes. Neither metric is a fuzzy average, a count of selected jobs or proof
-of a byte-identical game image. The report includes collateral changes and can go
-down. Measurements reflect the combined copy at build time, independent of the
+of a byte-identical game image. The report includes collateral changes. The chart also shows any decline
+in previously recorded measurements. Measurements reflect the combined copy at build time, independent of the
 worker timestamps and the upstream repository.
 
 ## Replay a recording

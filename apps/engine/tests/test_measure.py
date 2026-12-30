@@ -38,8 +38,13 @@ class CombinedBuild(unittest.TestCase):
             if output is not None:
                 self.report.write_text(output)
             return build.subprocess.CompletedProcess(args, exit_code)
-        with patch.object(build, "run", ninja), patch.object(build, "git"), patch.object(build, "apply", return_value=None):
-            return build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same"})
+        with patch.object(build, "run", ninja), patch.object(build, "git") as git, patch.object(build, "apply", return_value=None):
+            result = build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same"})
+            if "reason" in result:
+                git.assert_not_called()
+            else:
+                git.assert_called_once_with("commit", "-qm", "Measure natural match")
+            return result
 
     def test_refusals_never_advance_the_baseline(self):
         self.assertEqual(self.attempt(report(100, 100), 1)["reason"], "build failed")
@@ -51,8 +56,15 @@ class CombinedBuild(unittest.TestCase):
 
     def test_even_a_flat_total_can_hide_a_lost_match(self):
         result = self.attempt(report(100, 85))
-        self.assertEqual(result["exact"], 1)
-        self.assertEqual([(c["unit"], c["after"]) for c in result["changes"]], [("a", 100), ("b", 85)])
+        self.assertEqual(result, {"reason": "made others worse", "declines": [
+            {"unit": "b", "symbol": "same", "before": 100, "after": 85}]})
+        self.assertEqual(self.previous.read_text(), report(90, 100))
+
+    def test_even_a_partial_decline_is_refused(self):
+        self.previous.write_text(report(90, 85))
+        self.assertEqual(self.attempt(report(100, 84))["reason"], "made others worse")
+        self.assertEqual(self.previous.read_text(), report(90, 85))
+        self.assertEqual(self.attempt(report(100, 85))["exact"], 1)
         self.assertEqual(self.previous.read_text(), report(100, 85))
 
 

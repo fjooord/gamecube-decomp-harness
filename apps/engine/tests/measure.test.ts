@@ -60,9 +60,13 @@ test("a live viewer discovers measurements without worker events or leaking patc
     const log = recorder(db, first)
     log.record(null, base)
     expect(readBuilds(j.db, 0).builds).toHaveLength(1)
-    log.record({ ...candidate, patch: "private patch" }, { reason: "build failed" })
+    log.record({ ...candidate, patch: "private patch" }, {
+      reason: "made others worse", declines: [{ unit: "other", symbol: "same", before: 80, after: 79 }]
+    })
     const added = readBuilds(j.db, 1)
     expect(added.builds).toHaveLength(1)
+    expect(added.builds[0].result).toMatchObject({ reason: "made others worse", declines: [{ after: 79 }] })
+    expect(progress(readBuilds(j.db, 0).builds, 0)?.latest.seq).toBe(1)
     expect(JSON.stringify(added)).not.toContain("private patch")
     db.close()
     expect(readBuilds(j.db, 0).builds).toHaveLength(2)
