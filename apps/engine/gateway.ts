@@ -134,8 +134,9 @@ export async function forward(options: ModelOptions, req: Request, signal: Abort
     const watchdog = setTimeout(() => idle.abort(), options.idleMs ?? 180000)
     try {
       const response = await send(path + new URL(req.url).search, new Headers(headers), body, active)
-      if (!response.ok) {
+      if (!response.ok || active.aborted) {
         await response.body?.cancel()
+        active.throwIfAborted()
         if (!retryable(String(response.status))) return bad()
       } else {
         const reader = response.body?.getReader()

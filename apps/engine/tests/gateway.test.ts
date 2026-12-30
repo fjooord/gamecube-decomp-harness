@@ -95,7 +95,7 @@ test("a native tool request never reaches either CLI", async () => {
   }
 })
 
-test("a stalled response is cancelled before the queue pause and retry", async () => {
+test.each(["headers", "body"])("a stall at the %s is cancelled before the queue pause and retry", async stage => {
   let attempts = 0, cancelled = false
   const log: string[] = []
   const abort = new AbortController()
@@ -107,8 +107,14 @@ test("a stalled response is cancelled before the queue pause and retry", async (
     cancel() { cancelled = true }
   })
   const pending = forward({ model: "gpt-test", prompt: "Test.", names: [], idleMs: 60,
-    send: async () => ++attempts === 1 ? new Response(stalled) : new Response(
-      'data: {"type":"response.completed","response":{"usage":{"input_tokens":4,"output_tokens":2}}}\n\n'),
+    send: async () => {
+      if (++attempts === 1) {
+        // The response can arrive just after the idle timer has fired.
+        if (stage === "headers") await Bun.sleep(100)
+        return new Response(stalled)
+      }
+      return new Response('data: {"type":"response.completed","response":{"usage":{"input_tokens":4,"output_tokens":2}}}\n\n')
+    },
     retry: () => log.push(cancelled ? "pause" : "still open"), reply: () => log.push("reply")
   }, req, abort.signal)
   try {
