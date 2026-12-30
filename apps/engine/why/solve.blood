@@ -1,0 +1,217 @@
+/// Works back from the registers of the original to the order in which the values picked them.
+///
+/// The allocator takes the values in the order of their numbers and puts each one that is easy to place on a stack. Then it
+/// takes them off again, so the highest number picks first: the lowest free register, or a new saved one from r31 or f31 down.
+/// `run` is that part of Coloring.c. It gives the compiler's own result for every function that needs no spill.
+namespace gc
+
+pub struct Puzzle {
+    count: u64
+    near: Vec<Vec<u64>>
+    merged: Vec<bool>
+    free: u64
+    mask: u32
+    /// The register that each value has in the original, or -1.
+    wanted: Vec<i64>
+}
+
+/// More than any number of wrong values: this order needs a spill.
+pub const SPILLS: u64 = 1_000_000
+
+/// Memory that every run uses again.
+priv struct Room { degree: Vec<u64>, done: Vec<bool>, stack: Vec<u64>, colors: Vec<i64> }
+
+pub fn open_puzzle(g: Graph, wanted: Vec<i64>) -> Puzzle {
+    let near: Vec<Vec<u64>> = Vec.filled(32, [])
+    let merged: Vec<bool> = Vec.filled(32, false)
+    for v in g.values {
+        near.push(v.near.clone())
+        merged.push(v.merged)
+    }
+    Puzzle { count: near.len(), near, merged, free: g.free, mask: g.mask, wanted: wanted.clone() }
+}
+
+priv fn open_room(p: Puzzle) -> Room {
+    Room { degree: Vec.filled(p.count, 0), done: Vec.filled(p.count, false), stack: Vec.with_capacity(p.count), colors: Vec.filled(p.count, -1) }
+}
+
+/// The order of the compiler: by number. Values that were merged into another one do not pick.
+pub fn first_order(p: Puzzle) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for r in 32..p.count { if !p.merged[r] { out.push(r) } }
+    out
+}
+
+/// How many values get another register than in the original when they are taken in this order.
+priv fn run(p: Puzzle, order: [u64], mut m: Room) -> u64 {
+    m.stack.clear()
+    for r in 32..p.count {
+        m.degree[r] = p.near[r].len()
+        m.done[r] = p.merged[r]
+        m.colors[r] = -1
+    }
+    let again = true
+    while again {
+        again = false
+        for r in order {
+            if m.done[r] || m.degree[r] >= p.free { continue }
+            for x in p.near[r] { if x >= 32 && m.degree[x] > 0 { m.degree[x] -= 1 } }
+            m.done[r] = true
+            m.stack.push(r)
+            again = true
+        }
+    }
+    if m.stack.len() < order.len() { return SPILLS }
+    let mask = p.mask
+    let next: u32 = 31
+    let wrong: u64 = 0
+    let i = m.stack.len()
+    while i > 0 {
+        i -= 1
+        let r = m.stack[i]
+        let open = mask
+        for x in p.near[r] {
+            let c = if x < 32 { x.to_i64() } else { m.colors[x] }
+            if c >= 0 { open &= ~(1u32 << c.to_u32()) }
+        }
+        let color: u32 = 0
+        if open != 0 {
+            while (open >> color) & 1 == 0 { color += 1 }
+        } else {
+            if next < 14 { return SPILLS }
+            color = next
+            next -= 1
+            mask |= 1u32 << color
+        }
+        m.colors[r] = color.to_i64()
+        if p.wanted[r] >= 0 && p.wanted[r] != color.to_i64() { wrong += 1 }
+    }
+    wrong
+}
+
+pub fn wrong_values(p: Puzzle, order: [u64]) -> u64 {
+    let m = open_room(p)
+    run(p, order, mut m)
+}
+
+/// The registers that this order gives.
+pub fn colors_of(p: Puzzle, order: [u64]) -> Vec<i64> {
+    let m = open_room(p)
+    let _ = run(p, order, mut m)
+    move m.colors
+}
+
+/// `value` needs a higher number than `other`, or a lower one. With `exchange` each needs the number of the other.
+@derive(Copy, Eq, Show)
+pub struct Move { value: u64, higher: bool, other: u64, exchange: bool }
+
+/// Takes the element at `from` out and puts it back so that it stands at `to`.
+priv fn shift(mut order: Vec<u64>, from: u64, to: u64) {
+    let v = order[from]
+    let i = from
+    while i < to {
+        order[i] = order[i + 1]
+        i += 1
+    }
+    while i > to {
+        order[i] = order[i - 1]
+        i -= 1
+    }
+    order[to] = v
+}
+
+/// Each value whose move alone gives every register of the original, with the nearest value that it must pass.
+pub fn single_moves(p: Puzzle, order: Vec<u64>) -> Vec<Move> {
+    let out: Vec<Move> = []
+    let m = open_room(p)
+    let o = order.clone()
+    for i in 0..o.len() {
+        let up: Option<u64> = .None
+        let down: Option<u64> = .None
+        for b in i + 1..o.len() {
+            shift(mut o, i, b)
+            let good = run(p, o, mut m) == 0
+            shift(mut o, b, i)
+            if good {
+                up = .Some(b)
+                break
+            }
+        }
+        if up is .None {
+            let b = i
+            while b > 0 && down is .None {
+                b -= 1
+                shift(mut o, i, b)
+                if run(p, o, mut m) == 0 { down = .Some(b) }
+                shift(mut o, b, i)
+            }
+        }
+        if up is .Some(b) { out.push(Move { value: order[i], higher: true, other: order[b], exchange: false }) }
+        if down is .Some(b) { out.push(Move { value: order[i], higher: false, other: order[b], exchange: false }) }
+    }
+    out
+}
+
+/// Each pair of values that gives every register of the original when the two change places.
+pub fn single_exchanges(p: Puzzle, order: Vec<u64>) -> Vec<Move> {
+    let out: Vec<Move> = []
+    let m = open_room(p)
+    let o = order.clone()
+    for i in 0..o.len() {
+        for b in i + 1..o.len() {
+            o.swap(i, b)
+            if run(p, o, mut m) == 0 { out.push(Move { value: order[i], higher: true, other: order[b], exchange: true }) }
+            o.swap(i, b)
+        }
+    }
+    out
+}
+
+pub fn apply_move(order: Vec<u64>, m: Move) -> Vec<u64> {
+    let out = order.clone()
+    let from = out.find_index({ x => x == m.value }) ?? 0
+    let to = out.find_index({ x => x == m.other }) ?? 0
+    if m.exchange { out.swap(from, to) } else { shift(mut out, from, to) }
+    out
+}
+
+/// A few moves that together leave the fewest wrong registers, with exchanges when `both`. `budget` is how many orders it can try.
+pub fn best_moves(p: Puzzle, order: Vec<u64>, both: bool, budget: u64, seed: u64) -> (u64, Vec<Move>, Vec<u64>) {
+    let m = open_room(p)
+    let o = order.clone()
+    let now = run(p, o, mut m)
+    let moves: Vec<Move> = []
+    let left = budget
+    let dice = seed
+    while moves.len() < 8 && now > 0 {
+        let best = now
+        let found: Option<(u64, u64, bool)> = .None
+        let ties: u64 = 0
+        for a in 0..o.len() {
+            for b in 0..o.len() {
+                for exchange in [false, true] {
+                    // An exchange is the same both ways, and the same as a move for two neighbours.
+                    if a == b || b + 1 == a || left == 0 || (exchange && (!both || b < a + 2)) { continue }
+                    left -= 1
+                    if exchange { o.swap(a, b) } else { shift(mut o, a, b) }
+                    let e = run(p, o, mut m)
+                    if exchange { o.swap(a, b) } else { shift(mut o, b, a) }
+                    if e < best {
+                        best = e
+                        found = .Some((a, b, exchange))
+                        ties = 1
+                    } else if e == best && best < now && seed > 0 {
+                        ties += 1
+                        dice = (dice * 1_103_515_245 + 12_345) % 2_147_483_648
+                        if (dice >> 8) % ties == 0 { found = .Some((a, b, exchange)) }
+                    }
+                }
+            }
+        }
+        let .Some(f) = found else { break }
+        moves.push(Move { value: o[f.0], higher: f.1 > f.0, other: o[f.1], exchange: f.2 })
+        if f.2 { o.swap(f.0, f.1) } else { shift(mut o, f.0, f.1) }
+        now = best
+    }
+    (now, move moves, move o)
+}

@@ -1,13 +1,19 @@
 #!/bin/sh
 # build.sh: makes the podman image gc-worker on this machine (Linux x86-64).
-# MWBLOOD_DIR holds the Blood compilers as GC/<version>/mwblood. IMAGE and STAGE are for development.
+# MWBLOOD_DIR holds the Blood compilers as GC/<version>/mwblood. RECORDER is the recording GC/1.2.5 for gc test and gc why. IMAGE and STAGE are for development.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 blood=${MWBLOOD_DIR:-$HOME/kb-scratch/gamecube-decomp-harness-redesign/engine/gc/blood}
+recorder=${RECORDER:-$HOME/kb-scratch/see-inside-the-compiler/out/mwblood-see3}
 (cd "$blood" && sha256sum -c --quiet "$here/compilers.sha256")
+echo "a87527c05b7fc8fe34a4df0e0c4391e24eda7283eafafaefd9288802c7798e4f  $recorder" | sha256sum -c --quiet
 context=$(mktemp -d); trap 'rm -rf "$context"' EXIT
-mkdir "$context/blood" "$context/gc"
+mkdir "$context/blood" "$context/gc" "$context/draft"
 cp "$here/../gc/"*.blood "$context/gc/"
+cp "$here/../why/"*.blood "$context/gc/"
+install -D -m 755 "$recorder" "$context/recorder/blood/GC/1.2.5/mwblood"
+install -m 755 "$here/../draft/draft.py" "$here/../draft/like.py" "$context/draft/"
+cp -r "$here/../../../toolpacks/gamecube-decomp/_impl/gamecube/m2c" "$context/draft/m2c"
 for v in 1.2.5 1.2.5n; do install -D -m 755 "$blood/GC/$v/mwblood" "$context/blood/GC/$v/mwblood"; done
 podman build -t "${IMAGE:-gc-worker}" ${STAGE:+--target "$STAGE"} -f "$here/Containerfile" \
   --build-arg BLOOD_SHA256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 \

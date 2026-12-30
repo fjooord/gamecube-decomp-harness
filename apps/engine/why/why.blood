@@ -1,0 +1,351 @@
+/// Says why the code of one function differs from the original, in terms of the choices inside the compiler.
+namespace gc
+
+@derive(std.Json)
+pub struct WhyAnswer {
+    function: str
+    source: str
+    /// `same`, `stack only`, `registers`, `order`, `instructions` or `cannot tell`.
+    state: str
+    /// How many instructions differ, stack offsets not counted.
+    differ: u64 = 0
+    /// The first place where the two part.
+    @std.Json(omit_empty) first: str = ""
+    /// `register`, `order of instructions`, `inline`, `instruction` or `stack slot`.
+    @std.Json(omit_empty) choice: str = ""
+    @std.Json(omit_empty) value: str = ""
+    @std.Json(omit_empty) original_needs: str = ""
+    /// True when the compiler, forced to that choice, gave the code of the original.
+    @std.Json(omit_empty) proved: Option<bool> = .None
+    @std.Json(omit_empty) edit: str = ""
+    @std.Json(omit_empty) or: Vec<str> = []
+    @std.Json(omit_empty) also: Vec<str> = []
+    @std.Json(omit_empty) cannot_tell: str = ""
+}
+
+const RECORDED: str = "GC/1.2.5"
+
+/// One compile with the recording compiler.
+priv struct Compiled { code: Code, object: Object, file: str, text: str }
+
+/// Everything that one answer needs.
+priv struct Case { job: Job, tree: str, original: Object, target: Code, now: Compiled, record: Record, lines: Vec<str>, millis: u64 }
+
+/// The environment that makes the recorder write what it decides for the function to `notes`. Empty when it cannot record this file.
+pub fn watching(j: Job, notes: str) -> Vec<str> {
+    if j.unit.compiler == RECORDED { ["MWSEE_OUT=$notes", "MWSEE_NAME=${j.function}"] } else { [] }
+}
+
+/// Reads one compile of the function: its code and what the recorder wrote.
+pub fn open_case(j: Job, tree: str, file: str, notes: str, millis: u64) -> Case needs { std.sys.Fs } fails { Failed } {
+    try {
+        let now = read_compiled(j, file, notes)?
+        let .Some(record) = read_record(now.text, j.function) else { fail Failed { why: "the compiler wrote no record of this function" } }
+        let original = Object.parse(std.sys.Fs.read("$WORK/${j.unit.target}")?)?
+        let .Some(f) = original.function(j.function) else { fail Failed { why: "the object of the original has no such function" } }
+        let target = read_code(original, f)
+        let lines = std.text.from_utf8_lossy(std.sys.Fs.read("$tree/${j.unit.source}")?).lines()
+        Case { job: j.clone(), tree: tree.clone(), original, target, now, record, lines, millis }
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        BadObject { why } => fail Failed { why },
+        Failed { why, kind } => fail Failed { why, kind },
+    }
+}
+
+priv fn read_compiled(j: Job, file: str, notes: str) -> Compiled needs { std.sys.Fs } fails { Failed } {
+    try {
+        let object = Object.parse(std.sys.Fs.read(file)?)?
+        let .Some(f) = object.function(j.function) else {
+            fail Failed { why: "our source makes no function ${j.function}. Write it, or stop the compiler from pasting it into every caller" }
+        }
+        let code = read_code(object, f)
+        Compiled { code, object, file: file.clone(), text: std.text.from_utf8_lossy(std.sys.Fs.read(notes)?) }
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        BadObject { why } => fail Failed { why },
+        Failed { why, kind } => fail Failed { why, kind },
+    }
+}
+
+priv fn compile_recorded(j: Job, tree: str, name: str, force: Vec<str>) -> Compiled needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let file = "${j.scratch}/$name.o"
+    let notes = "${j.scratch}/$name.txt"
+    let watch = watching(j, notes)
+    if !force.is_empty() { watch.push("MWSEE_FORCE=${std.text.join(force, ";")}") }
+    if !compile(j.unit, tree, file, false, j.tools, watch)? { fail Failed { why: "the recorder gave no answer for this file" } }
+    read_compiled(j, file, notes)?
+}
+
+/// The text of a source line, short. A line that only closes a block says nothing.
+priv fn line_text(c: Case, n: i64) -> str {
+    if n < 1 || n > c.lines.len().to_i64() { return "" }
+    let t = c.lines[(n - 1).to_u64()].trim()
+    if t.len() < 3 { return "line $n" }
+    let end = t.floor_char_boundary(std.num.min(t.len(), 90))
+    "line $n `${t[0..end]}`"
+}
+
+priv fn source_line(c: Case, id: str) -> i64 { c.record.lines.lookup(id) ?? 0 }
+
+/// The source line of an instruction of ours. One that the compiler added at the end has none, then the nearest one before it counts.
+priv fn line_near(c: Case, at: u64) -> str {
+    let i = std.num.min(at + 1, c.record.code.len())
+    while i > 0 {
+        i -= 1
+        let n = source_line(c, c.record.code[i])
+        if n > 0 { return line_text(c, n) }
+    }
+    ""
+}
+
+priv fn at_line(text: str) -> str { if text == "" { "" } else { " at $text" } }
+
+/// An instruction of the compiler, short: its name with the number or the object that it uses, such as `lwz 20`.
+priv fn ins_text(i: Ins) -> str {
+    for a in i.args {
+        if a.starts_with("#") { return "`${i.op.lower()} ${a[1..]}`" }
+        if a.starts_with("@") {
+            let name: str = a.split("+")[0].replace("@", "")
+            if name != "" && !is_made_up(name) && !(name.byte(0) >= '0' && name.byte(0) <= '9') { return "`${i.op.lower()} ${plain_name(name)}`" }
+        }
+    }
+    "`${i.op.lower()}`"
+}
+
+/// Instructions `from` to `to` of a function as text, `;` between them.
+priv fn disassemble(file: str, o: Object, f: Function, code: Code, from: u64, to: u64, most: u64) -> str needs { std.sys.Process } {
+    let end = std.num.min(std.num.min(to, from + most), f.size / 4)
+    if from >= end { return "nothing" }
+    let args: Vec<str> = [
+        "-d", "-M", "gekko", "--no-show-raw-insn", "-j", o.sections[f.section].name.clone(),
+        "--start-address=${f.start + from * 4}", "--stop-address=${f.start + end * 4}", file.clone(),
+    ]
+    let .Some(run) = (try std.sys.Process.run_status(command("$WORK/build/binutils/powerpc-eabi-objdump", move args, WORK))).ok() else { return "?" }
+    let out: Vec<str> = []
+    for line in run.stdout.lines() {
+        let parts = line.split(":\t")
+        if parts.len() < 2 { continue }
+        let words: Vec<str> = parts[1].replace("\t", " ").split(" ").filter { w => w != "" && !w.starts_with("<") }
+        let n = from + out.len()
+        if n >= code.words.len() || words.is_empty() { continue }
+        let to = code.points_to[n]
+        let op = code.words[n] >> 26
+        if (op == 16 || op == 18) && to == "" {
+            let _ = try words.pop()
+            words.push("instruction ${goes_to(code.words[n], n)}")
+        } else if op == 18 {
+            words = [words[0].clone(), plain_name(to)]
+        } else if to != "" && to != "?" {
+            let name = plain_name(to)
+            words.push(if name.len() > 40 { "[${name[0..name.floor_char_boundary(40)]}...]" } else { "[$name]" })
+        }
+        out.push(std.text.join(words, " "))
+    }
+    if to > end { out.push("...") }
+    std.text.join(out, "; ")
+}
+
+priv fn both(c: Case, i: u64) -> str needs { std.sys.Process } {
+    "instruction $i: the original has `${original_text(c, i, i + 1)}`, ours `${our_text(c, i, i + 1)}`"
+}
+
+priv fn original_text(c: Case, from: u64, to: u64) -> str needs { std.sys.Process } {
+    let .Some(f) = c.original.function(c.job.function) else { return "?" }
+    disassemble("$WORK/${c.job.unit.target}", c.original, f, c.target, from, to, 4)
+}
+
+priv fn our_text(c: Case, from: u64, to: u64) -> str needs { std.sys.Process } {
+    let .Some(f) = c.now.object.function(c.job.function) else { return "?" }
+    disassemble(c.now.file, c.now.object, f, c.now.code, from, to, 4)
+}
+
+/// Explains a call that only one side has: the other side pasted the function in.
+priv fn explain_call(c: Case, mut a: WhyAnswer) -> bool {
+    for i in 0..c.target.calls.len() {
+        let f = c.target.calls[i]
+        if f == "" || count_of(c.target.calls, f) <= count_of(c.now.code.calls, f) { continue }
+        a.choice = "inline"
+        a.value = "the call of `${plain_name(f)}`"
+        for x in c.record.calls {
+            if x.function != f || x.verdict != "pasted" { continue }
+            a.original_needs = "a real call. Ours pastes the function in${at_line(line_text(c, x.line))}"
+            a.edit = "A call stays a call when it is one level deeper in pasted functions, when it stands in a condition such as `a && f()` and its body has an `if` or a loop, or when its body has 16 statements or more."
+            return true
+        }
+        a.original_needs = "a call that ours does not make. The original makes it at instruction $i"
+        a.edit = "Call `${plain_name(f)}` there. If ours writes out what it does, put the call in place of that code."
+        return true
+    }
+    for i in 0..c.now.code.calls.len() {
+        let f = c.now.code.calls[i]
+        if f == "" || count_of(c.now.code.calls, f) <= count_of(c.target.calls, f) { continue }
+        a.choice = "inline"
+        a.value = "the call of `${plain_name(f)}`${at_line(line_near(c, i))}"
+        a.original_needs = "no call here: the original pasted the function in, or did not use it"
+        let verdict = ""
+        for x in c.record.calls { if x.function == f && x.verdict != "pasted" { verdict = x.verdict.clone() } }
+        a.edit = match verdict {
+            "not-inline" => "The compiler may not paste it: it is not `inline`, or it has 16 statements or more.",
+            "no-body" => "The compiler has not seen its body here. It must be defined above this function or in a header.",
+            "virtual" => "It is a virtual call. A call by the class name, `T::f()`, can be pasted.",
+            "too-deep" => "It is called from a pasted function and too long for that depth: 10 statements at the first level, 7 at the second, 3 at the third. Take away one level or some statements.",
+            "in-condition" => "It has an `if` or a loop and stands inside an expression or condition. Call it in a statement of its own.",
+            _ => "Write what the original does in place of this call.",
+        }
+        return true
+    }
+    false
+}
+
+priv fn count_of(list: Vec<str>, x: str) -> u64 {
+    let n: u64 = 0
+    for y in list { if y == x { n += 1 } }
+    n
+}
+
+priv fn cuts_a_number(op: str) -> bool { op == "clrlwi" || op == "clrlwi." || op == "extsb" || op == "extsh" || op == "rlwinm" }
+priv fn copies(text: str) -> bool { text.starts_with("mr ") || text.starts_with("fmr ") || (text.starts_with("addi ") && text.ends_with(",0")) }
+priv fn reads_memory(op: str) -> bool { op.starts_with("l") && op != "li" && op != "lis" }
+
+const CONTROL_FLOW: str = "The control flow differs: the order of the cases, `if` against `?:`, an early return, or `&&` against a nested `if`."
+
+/// What a missing or extra instruction often means in the source.
+priv fn hint(original: str, ours: str) -> str {
+    let o: str = original.split(" ")[0].clone()
+    let x: str = ours.split(" ")[0].clone()
+    if o == "lis" && x == "lis" { return "The two name another object, or the constants of the file start with another one. If all else is equal, look at what stands above this function in the file." }
+    if cuts_a_number(o) != cuts_a_number(x) { return "The type of a variable, a cast or a return value has another size: `u8`, `s8`, `u16`, `s16` or `bool` against `int`." }
+    if copies(original) && o != x { return "The original copies a value: one more variable, or a parameter of an inline function." }
+    if copies(ours) && o != x { return "Ours copies a value that the original does not: one variable less." }
+    if (o.starts_with("cmpl") && x.starts_with("cmpw")) || (o.starts_with("cmpw") && x.starts_with("cmpl")) { return "One side compares signed and the other unsigned numbers. Pointers and `u32` are unsigned." }
+    if o.starts_with("frsp") || x.starts_with("frsp") { return "One side calculates in `f64` and the other in `f32`. See the constants and casts." }
+    if reads_memory(o) && !reads_memory(x) { return "The original reads memory here once more: do not keep the value in a variable, or read it earlier." }
+    if reads_memory(x) && !reads_memory(o) { return "Ours reads memory here once more: keep the value in a variable." }
+    if (o.starts_with("b") || x.starts_with("b")) && o != x { return CONTROL_FLOW }
+    ""
+}
+
+/// The first gap that is more than another number of registers to keep.
+priv fn find_gap(ours: Code, target: Code) -> Option<(u64, u64, u64, u64)> {
+    let first = first_gap(target.keys, ours.keys, 0, 0)
+    let next = first
+    while next is .Some(g) {
+        let only_saves = true
+        for i in g.0..g.1 { if !saves_register(target.words[i]) { only_saves = false } }
+        for i in g.2..g.3 { if !saves_register(ours.words[i]) { only_saves = false } }
+        if !only_saves { return next }
+        next = first_gap(target.keys, ours.keys, g.1, g.3)
+    }
+    first
+}
+
+/// The calls that the two sides make another number of times, besides the one in the answer.
+priv fn other_calls(c: Case, mut a: WhyAnswer) {
+    let seen: Vec<str> = []
+    for list in [c.target.calls.clone(), c.now.code.calls.clone()] {
+        for f in list {
+            if f == "" || seen.contains(f) { continue }
+            seen.push(f.clone())
+            let theirs = count_of(c.target.calls, f)
+            let ours = count_of(c.now.code.calls, f)
+            if theirs != ours && a.also.len() < 4 && !a.value.contains("`${plain_name(f)}`") { a.also.push("calls of `${plain_name(f)}`: $theirs in the original, $ours in ours") }
+        }
+    }
+}
+
+priv fn explain_instructions(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
+    let .Some(gap) = find_gap(c.now.code, c.target) else { return }
+    let original = original_text(c, gap.0, gap.1)
+    let ours = our_text(c, gap.2, gap.3)
+    a.first = "from instruction ${gap.0}: the original has `$original`, ours has `$ours`${at_line(line_near(c, gap.2))}"
+    if explain_call(c, mut a) {
+        other_calls(c, mut a)
+        return
+    }
+    a.choice = "instruction"
+    a.original_needs = "other instructions, so other source and not only another form"
+    a.edit = hint(original, ours)
+    if a.edit == "" { a.cannot_tell = "Which source makes these instructions. The registers after this place say nothing until they are right." }
+}
+
+priv fn frame_of(c: Code) -> i64 {
+    for w in c.words { if w >> 16 == 0x9421 { return 0x10000 - (w & 0xFFFF).to_i64() } }
+    0
+}
+
+priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
+    a.choice = "stack slot"
+    let x = frame_of(c.now.code)
+    let y = frame_of(c.target)
+    a.original_needs = if x == y { "the same frame of $y bytes with its slots in another place" } else { "a frame of $y bytes. Ours has $x" }
+    for i in 0..c.now.code.words.len() {
+        if c.now.code.words[i] >> 16 != 0x9421 && is_stack_pair(c.now.code.words[i], c.target.words[i]) && c.now.code.points_to[i] == "" {
+            a.first = both(c, i)
+            break
+        }
+    }
+    a.cannot_tell = "Which variable or temporary takes the space. All other code is equal."
+}
+
+pub fn why(j: Job) -> WhyAnswer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let a = WhyAnswer { function: j.function.clone(), source: j.unit.source.clone(), state: "cannot tell" }
+    if j.unit.compiler != RECORDED {
+        a.cannot_tell = "This file uses ${j.unit.compiler}. Only $RECORDED can be recorded."
+        return a
+    }
+    try {
+        let made = make_variant(j, "now", .None)?
+        if made.new_pch && j.pch is .Some(p) { compile_pch(p, made.tree, j.tools)? }
+        let start = std.sys.Clock.now()
+        let notes = "${j.scratch}/base.txt"
+        if !compile(j.unit, made.tree, "${j.scratch}/base.o", false, j.tools, watching(j, notes))? { fail Failed { why: "the recorder gave no answer for this file" } }
+        let c = open_case(j, made.tree, "${j.scratch}/base.o", notes, (std.sys.Clock.now() - start) / 1_000_000)?
+        explain(c, mut a)
+    } catch {
+        Failed { why, .. } => { a.cannot_tell = why }
+    }
+    a
+}
+
+/// How far the code is from the original: `same`, `stack only`, `registers`, `order` or `instructions`.
+pub fn state_of(ours: Code, target: Code) -> str {
+    match compare_code(ours, target) {
+        .Same => return "same",
+        .Stack => return "stack only",
+        .Code => {}
+    }
+    if ours.keys == target.keys { return if other_branch(ours, target) is .Some(_) { "instructions" } else { "registers" } }
+    let x = ours.keys.clone()
+    let y = target.keys.clone()
+    x.sort()
+    y.sort()
+    if x == y { "order" } else { "instructions" }
+}
+
+priv fn explain(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let ours = c.now.code
+    a.differ = count_differences(ours, c.target)
+    a.state = state_of(ours, c.target)
+    match a.state {
+        "same" => {}
+        "stack only" => explain_stack(c, mut a),
+        "registers" | "order" => {
+            for i in 0..ours.words.len() {
+                if differs(ours, c.target, i) {
+                    a.first = "${both(c, i)}${at_line(line_near(c, i))}"
+                    break
+                }
+            }
+            if a.state == "order" { explain_order(c, mut a) } else { explain_registers(c, c.record, ours, c.target, [], mut a) }
+        }
+        _ => {
+            if ours.keys == c.target.keys && other_branch(ours, c.target) is .Some(i) {
+                a.first = "${both(c, i)}${at_line(line_near(c, i))}"
+                a.choice = "instruction"
+                a.original_needs = "a branch to another place. The instructions themselves are the same"
+                a.edit = CONTROL_FLOW
+            } else { explain_instructions(c, mut a) }
+        }
+    }
+}

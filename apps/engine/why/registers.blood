@@ -1,0 +1,316 @@
+/// Explains a wrong register: which value picked its register too early or too late, and what gives a value such a number.
+namespace gc
+
+/// Where the original keeps each value of ours. `splits` are values that live in more than one register there.
+priv struct Kept { wanted: Vec<i64>, splits: Vec<Split>, flips: Vec<Flip> }
+priv struct Split { value: u64, from: u64, first: i64, then_at: u64, second: i64 }
+
+/// An instruction whose two operands stand the other way round in the original, with the places of their registers in the word.
+priv struct Flip { at: u64, one: u32, two: u32 }
+
+priv struct Use { at: u64, value: u64, register: i64, place: u32, operand: u64 }
+
+/// Can the source exchange the two operands of this instruction?
+priv fn is_symmetric(op: str) -> bool {
+    match op {
+        "ADD" | "MULLW" | "MULHW" | "MULHWU" | "AND" | "OR" | "XOR" | "NAND" | "NOR" | "EQV" | "FADD" | "FADDS" | "FMUL" | "FMULS" | "FMADD" | "FMADDS" | "FMSUB"
+            | "FMSUBS" | "FNMADD" | "FNMADDS" | "FNMSUB" | "FNMSUBS" => true,
+        _ => false,
+    }
+}
+
+/// Reads from the original's words which register each value of ours has there. `record` and `ours` are from the same compile.
+priv fn read_registers(record: Record, ours: Code, target: Code, g: Graph) -> Kept {
+    let before: Map<str, (u64, u64, u64)> = Map.new()
+    for x in record.graphs {
+        if x.class != g.class { continue }
+        let blocks = record.stages[x.stage].blocks
+        for b in 0..blocks.len() {
+            for i in 0..blocks[b].len() { if !before.contains(blocks[b][i].id) { before.insert(blocks[b][i].id.clone(), (x.stage, b, i)) } }
+        }
+    }
+    let last: Map<str, (u64, u64)> = Map.new()
+    if record.stage("final") is .Some(s) {
+        for b in 0..s.blocks.len() { for i in 0..s.blocks[b].len() { last.insert(s.blocks[b][i].id.clone(), (b, i)) } }
+    }
+    let uses: Vec<Use> = []
+    for k in 0..std.num.min(std.num.min(record.code.len(), ours.words.len()), target.words.len()) {
+        let .Some(p) = before.lookup(record.code[k]) else { continue }
+        let .Some(q) = last.lookup(record.code[k]) else { continue }
+        let .Some(s) = record.stage("final") else { continue }
+        let v = record.stages[p.0].blocks[p.1][p.2]
+        let f = s.blocks[q.0][q.1]
+        if v.op != f.op || v.args.len() != f.args.len() { continue }
+        for i in 0..v.args.len() {
+            if read_reg(v.args[i]) is .Some(x) && read_reg(f.args[i]) is .Some(y) && field(v.op, i) is .Some(place) {
+                if x.class != g.class || x.number < 32 || x.number >= g.count { continue }
+                // A clean-up step after the allocator can put another register here. Then the word says nothing about this value.
+                if y.number.to_i64() != g.colors[x.number] || (ours.words[k] >> place) & 31 != y.number.to_u32() { continue }
+                uses.push(Use { at: k, value: x.number, register: ((target.words[k] >> place) & 31).to_i64(), place, operand: if is_symmetric(v.op) { i } else { 0 } })
+            }
+        }
+    }
+    let counts: Vec<Vec<u64>> = Vec.filled(g.count, [])
+    for u in uses {
+        while counts[u.value].len() < 32 { counts[u.value].push(0) }
+        counts[u.value][u.register.to_u64()] += 1
+    }
+    let kept = Kept { wanted: Vec.filled(g.count, -1), splits: [], flips: [] }
+    for u in uses {
+        if kept.wanted[u.value] >= 0 { continue }
+        let best: u64 = 0
+        for r in 0..32u64 { if counts[u.value][r] > counts[u.value][best] { best = r } }
+        // The first one read wins a tie.
+        if counts[u.value][u.register.to_u64()] == counts[u.value][best] { kept.wanted[u.value] = u.register }
+    }
+    for i in 0..uses.len() {
+        let u = uses[i]
+        if kept.splits.any({ s => s.value == u.value }) { continue }
+        for x in uses {
+            if x.value != u.value || x.at <= u.at || x.register == u.register { continue }
+            kept.splits.push(Split { value: u.value, from: u.at, first: u.register, then_at: x.at, second: x.register })
+            let odd = if u.register == kept.wanted[u.value] { x } else { u }
+            for y in uses {
+                if y.at != odd.at || y.value == odd.value || y.operand == 0 || odd.operand == 0 || y.operand + odd.operand != 3 { continue }
+                if kept.wanted[y.value] != odd.register || y.register != kept.wanted[odd.value] { continue }
+                if !kept.flips.any({ f => f.at == odd.at }) { kept.flips.push(Flip { at: odd.at, one: odd.place, two: y.place }) }
+            }
+            break
+        }
+    }
+    move kept
+}
+
+/// The instruction that makes a value.
+priv fn maker(record: Record, class: u64, number: u64) -> Option<view Ins> {
+    let .Some(s) = record.stage("before-coloring") else { return .None }
+    for b in s.blocks {
+        for i in b {
+            for a in i.args { if read_reg(a) is .Some(r) && r.class == class && r.number == number && r.flags & 2 != 0 { return .Some(i) } }
+        }
+    }
+    .None
+}
+
+priv fn kind_of_value(g: Graph, n: u64) -> u8 { if g.value(n) is .Some(v) { v.kind } else { 't' } }
+
+/// A value in the words of the source.
+priv fn describe(c: Case, g: Graph, n: u64) -> str {
+    let made = maker(c.record, g.class, n)
+    let where = if made is .Some(i) { line_text(c, source_line(c, i.id)) } else { "" }
+    let op = if made is .Some(i) { ins_text(i) } else { "?" }
+    let .Some(v) = g.value(n) else { return "a fixed register" }
+    match v.kind {
+        'a' => "the argument `${v.name}`",
+        'l' => "the variable `${v.name}`",
+        '@' => {
+            if c.record.origins.get_view(v.name) is .Some(o) {
+                if o.how == "param" { return "the parameter `${o.name}` of the pasted `${plain_name(o.function)}`${at_line(where)}" }
+                if o.how == "local" { return "the variable `${o.name}` of the pasted `${plain_name(o.function)}`${at_line(where)}" }
+                return "an expression that occurs more than once, kept by the compiler ($op${at_line(where)})"
+            }
+            "a temporary of the compiler ($op${at_line(where)})"
+        }
+        _ => "a value without a name ($op${at_line(where)})",
+    }
+}
+
+/// Which source gives `high` a higher number than `low`. Arguments have the lowest numbers, then named variables with the last declared
+/// first, then temporaries with the last made first, then values without a name in the order of the code.
+priv fn advice(high: u8, low: u8) -> str {
+    match (high, low) {
+        ('l', 'l') => "Declare the first one before the second one. A loop counter counts too: `int i;` can stand above the loop.",
+        ('a', _) => "An argument always has a low number. So the original used a copy of it here: a variable of its own, or the parameter of an inline function.",
+        ('l', _) => "A named variable always has a lower number than a temporary. So the first one had no name of its own: write its expression in place, or make it a variable or parameter of an inline function. Or the second one was a named variable, declared after the first one.",
+        ('@', '@') => "The first one must be made before the second one: its pasted call or repeated expression comes earlier. A small inline function around one of them, or a direct member in place of a getter, also changes this.",
+        ('@', _) => "The first one was no temporary: write the expression so that the compiler keeps no copy, for example read the member once into a variable. Or the second one was a temporary or a named variable.",
+        ('t', 't') => "The code of the second one must come first: exchange operands or statements. Or one of the two had a name.",
+        _ => "One of the two had a name in the original where ours has none, or the other way round.",
+    }
+}
+
+priv struct Pair { high: u64, low: u64, exchange: bool }
+
+priv fn pair_of(m: Move) -> Pair {
+    if m.higher { Pair { high: m.value, low: m.other, exchange: m.exchange } } else { Pair { high: m.other, low: m.value, exchange: m.exchange } }
+}
+
+/// How much a reader can do with a pair: names first.
+priv fn rank(g: Graph, p: Pair) -> u64 { distance(kind_of_value(g, p.high)) + distance(kind_of_value(g, p.low)) }
+
+priv fn distance(kind: u8) -> u64 { match kind { 'l' => 0, 'a' => 1, '@' => 2, _ => 3 } }
+
+/// What explains the registers of one class, and the order to force for the proof.
+priv struct Finding { class: u64, wrong: u64, left: u64, order: Vec<u64>, pairs: Vec<Pair>, more: Vec<Pair>, splits: Vec<Split> }
+
+/// `most` is how many orders one search can try.
+priv fn find_choice(record: Record, ours: Code, target: Code, class: u64, most: u64) -> Option<Finding> {
+    let .Some(g) = record.graph(class) else { return .None }
+    let kept = read_registers(record, ours, target, g)
+    let p = open_puzzle(g, kept.wanted)
+    let order = first_order(p)
+    let wrong = wrong_values(p, order)
+    if wrong == 0 && kept.splits.is_empty() { return .None }
+    let out = Finding { class, wrong, left: wrong, order: order.clone(), pairs: [], more: [], splits: kept.splits }
+    if wrong == 0 || wrong >= SPILLS { return .Some(move out) }
+    let small = order.len() * order.len() <= most + most / 8
+    let singles: Vec<Move> = if small { single_moves(p, order) } else { [] }
+    let exchanges: Vec<Move> = if small && singles.is_empty() { single_exchanges(p, order) } else { [] }
+    // Two names that change places are the easiest edit of all.
+    let names = exchanges.filter { m => kind_of_value(g, m.value) == 'l' && kind_of_value(g, m.other) == 'l' }
+    if !singles.is_empty() || !names.is_empty() {
+        take_best(g, order, if singles.is_empty() { names } else { singles }, mut out)
+        return .Some(move out)
+    }
+    let budget = std.num.min(most, 40_000_000 / std.num.max(p.count * 8, 1))
+    for both in [false, true] {
+        for seed in 0..3u64 {
+            let (left, moves, o) = best_moves(p, order, both, budget, seed)
+            if left < out.left || (left == out.left && moves.len() < out.pairs.len()) {
+                out.left = left
+                out.order = move o
+                out.pairs = moves.map { m => pair_of(m) }
+            }
+        }
+        if out.left == 0 { break }
+        if !exchanges.is_empty() {
+            take_best(g, order, exchanges, mut out)
+            break
+        }
+    }
+    .Some(move out)
+}
+
+/// Puts the move that a reader can use best into the finding, and the others next to it.
+priv fn take_best(g: Graph, order: Vec<u64>, moves: Vec<Move>, mut out: Finding) {
+    let best: u64 = 0
+    for i in 0..moves.len() { if rank(g, pair_of(moves[i])) < rank(g, pair_of(moves[best])) { best = i } }
+    out.pairs = [pair_of(moves[best])]
+    for m in moves { out.more.push(pair_of(m)) }
+    out.more.sort_by({ (a: Pair, b: Pair) -> Ordering => rank(g, a).cmp(rank(g, b)) })
+    out.order = apply_move(order, moves[best])
+    out.left = 0
+}
+
+/// The lines that force the order of a finding in the compiler.
+priv fn force_order(f: Finding, mut lines: Vec<str>) {
+    for i in 0..f.order.len() { lines.push("r ${f.class} ${f.order[i]} ${9_000_000 + i}") }
+}
+
+priv fn needs_text(c: Case, g: Graph, p: Pair) -> str {
+    if p.exchange { return "to change places with ${describe(c, g, p.low)}: each needs the number of the other" }
+    "a higher number than ${describe(c, g, p.low)}"
+}
+
+priv fn pair_text(c: Case, g: Graph, p: Pair) -> str { "${describe(c, g, p.high)} needs ${needs_text(c, g, p)}" }
+
+/// Fills the answer for a function whose instructions are right. `forced` are choices that were already forced to get there.
+priv fn explain_registers(c: Case, record: Record, ours: Code, target: Code, forced: Vec<str>, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process } {
+    let flipped = target.clone()
+    let flips: Vec<u64> = []
+    for class in 0..2u64 {
+        let .Some(g) = record.graph(class) else { continue }
+        for f in read_registers(record, ours, target, g).flips {
+            let w = flipped.words[f.at]
+            let one = (w >> f.one) & 31
+            let two = (w >> f.two) & 31
+            flipped.words[f.at] = (w & ~(31u32 << f.one) & ~(31u32 << f.two)) | (one << f.two) | (two << f.one)
+            flips.push(f.at)
+        }
+    }
+    if flips.is_empty() {
+        explain_picks(c, record, ours, target, forced, mut a)
+        return
+    }
+    flips.sort()
+    a.choice = "register"
+    a.value = "the two operands of instruction ${flips[0]}${at_line(line_near(c, flips[0]))}"
+    a.edit = "Write the two operands in the other order, such as `b * a` for `a * b`."
+    for i in 1..std.num.min(flips.len(), 4) { a.also.push("the operands of instruction ${flips[i]} too${at_line(line_near(c, flips[i]))}") }
+    if compare_code(ours, flipped) != .Code {
+        a.original_needs = "the other way round. All other code is equal then"
+        return
+    }
+    a.original_needs = "the other way round"
+    let more = WhyAnswer { function: "", source: "", state: "" }
+    explain_picks(c, record, ours, flipped, forced, mut more)
+    a.proved = more.proved
+    if more.value != "" { a.also.push("then the register: ${more.value} needs ${more.original_needs}") }
+    a.cannot_tell = more.cannot_tell.clone()
+}
+
+/// The same when no operands are the other way round.
+priv fn explain_picks(c: Case, record: Record, ours: Code, target: Code, forced: Vec<str>, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process } {
+    let all: Vec<Finding> = []
+    for class in 0..2u64 { if find_choice(record, ours, target, class, 60_000) is .Some(f) { all.push(move f) } }
+    if all.is_empty() {
+        a.cannot_tell = "Each value has the register of the original, but another part of an instruction differs. See the diff."
+        return
+    }
+    a.choice = "register"
+    for f in all {
+        let .Some(g) = record.graph(f.class) else { continue }
+        let reg = if f.class == 0 { "r" } else { "f" }
+        for s in f.splits {
+            let text = "two values where ours has one: the original keeps it in $reg${s.first} at instruction ${s.from} and in $reg${s.second} at instruction ${s.then_at}${at_line(line_near(c, s.then_at))}"
+            if a.value == "" {
+                a.value = describe(c, g, s.value)
+                a.original_needs = text
+                a.edit = "Give the second use its own variable or write its expression again. When ours has two names there, use one variable for both."
+                a.proved = .Some(false)
+                a.cannot_tell = "Which source makes the two values. No forced compile can prove this one."
+            } else if a.also.len() < 2 { a.also.push("${describe(c, g, s.value)}: $text") }
+        }
+    }
+    if a.value != "" { return }
+    let lines = forced.clone()
+    let wrong: u64 = 0
+    let left: u64 = 0
+    for f in all {
+        let .Some(g) = record.graph(f.class) else { continue }
+        wrong += f.wrong
+        left += f.left
+        force_order(f, mut lines)
+        for p in f.pairs {
+            if a.value == "" {
+                a.value = describe(c, g, p.high)
+                a.original_needs = "${needs_text(c, g, p)}. The highest number picks its register first"
+                a.edit = if p.exchange && kind_of_value(g, p.high) == 'l' && kind_of_value(g, p.low) == 'l' { "Exchange the declarations of the two." } else {
+                    advice(kind_of_value(g, p.high), kind_of_value(g, p.low))
+                }
+            } else if a.also.len() < 3 { a.also.push(pair_text(c, g, p)) }
+        }
+        for p in f.more {
+            let text = pair_text(c, g, p)
+            if a.or.len() < 2 && !(p.high == f.pairs[0].high && p.low == f.pairs[0].low) && !a.or.contains(text) { a.or.push(move text) }
+        }
+    }
+    if left > 0 {
+        a.proved = .Some(false)
+        if left * 2 <= wrong {
+            a.cannot_tell = "This explains ${wrong - left} of $wrong wrong registers. The rest needs another change as well."
+            return
+        }
+        a.value = ""
+        a.original_needs = ""
+        a.edit = ""
+        a.or = []
+        a.also = []
+        for f in all {
+            let .Some(g) = record.graph(f.class) else { continue }
+            let kept = read_registers(record, ours, target, g)
+            let reg = if f.class == 0 { "r" } else { "f" }
+            for n in 32..g.count {
+                if kept.wanted[n] < 0 || kept.wanted[n] == g.colors[n] || a.also.len() == 3 { continue }
+                a.also.push("${describe(c, g, n)} is in $reg${kept.wanted[n]} in the original and in $reg${g.colors[n]} in ours")
+            }
+        }
+        a.cannot_tell = "No small change of the pick order gives these registers. A value lives longer or shorter in the original, or a copy is missing: look for a variable that is reused, or an expression that is written twice."
+        return
+    }
+    let same = try {
+        compare_code(compile_recorded(c.job, c.tree, "proof", lines)?.code, target) != .Code
+    } catch { Failed { .. } => false }
+    a.proved = .Some(same)
+    if !same { a.cannot_tell = "Something else differs as well: the forced compile does not give the original's code." }
+}

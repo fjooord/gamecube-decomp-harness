@@ -36,7 +36,11 @@ export function scripted(data: typeof fixture.Type): FauxResponseStep[] {
     return call("keep_variant", { test_id: results.find(r => r.variant === variant)!.id })
   }
   return [
-    fauxAssistantMessage([fauxThinking(marker), fauxToolCall("test_variants", { expect: data.expect, variants })], { stopReason: "toolUse" }),
+    call("why", {}),
+    ctx => {
+      if (!JSON.parse(answer(ctx)).state) throw new Error("why must say how far the function is.")
+      return fauxAssistantMessage([fauxThinking(marker), fauxToolCall("test_variants", { expect: data.expect, variants })], { stopReason: "toolUse" })
+    },
     ctx => {
       if (!answer(ctx).includes("Name the idea")) throw new Error("Missing idea was accepted.")
       return call("test_variants", { idea: data.idea, expect: data.expect, variants })

@@ -1,0 +1,151 @@
+/// Compares one function of ours with the original by what the code does, and not by where the compiler put its constants.
+namespace gc
+
+/// What a relocation points to, the same in two builds. A constant without a name counts by its value: its place in the pool
+/// depends on the other functions of the file.
+priv fn meaning(o: Object, r: Reloc) -> str {
+    let s = o.symbols[r.sym].clone()
+    let at = s.value.to_i64() + r.addend
+    // A symbol without a size marks the start of a section. What counts is the thing that stands at that place.
+    if s.size == 0 && s.section > 0 {
+        for t in o.symbols {
+            if t.section == s.section && t.value.to_i64() <= at && at < (t.value + t.size).to_i64() {
+                s = t.clone()
+                break
+            }
+        }
+    }
+    let inside = at - s.value.to_i64()
+    if holds_constant(o, s) {
+        let bytes = constant_bytes(o, s.section, at, std.num.clamp(s.size.to_i64() - inside, 0, 64))
+        while !bytes.is_empty() && bytes[bytes.len() - 1] == 0 { let _ = try bytes.pop() }
+        return if bytes.is_empty() { "constant 0" } else { "constant 0x${std.text.to_hex(bytes)}" }
+    }
+    // The number of a static variable in a function depends on the other functions of the file: `counter$714`.
+    let name = if !s.name.starts_with("@") && (try s.name.find_from("$", 1)).ok() is .Some(at) { s.name[0..at].clone() } else { s.name.clone() }
+    if is_made_up(name) { return "?" }
+    if inside == 0 { name } else { "$name+$inside" }
+}
+
+/// An instruction without its registers and without its place in the stack frame.
+pub fn key_of(w: u32, points_to: str) -> str {
+    let op = w >> 26
+    let extended = w & 0x7FF
+    let rest: u32 = match op {
+        18 => 0,
+        16 => (w >> 16) & 0x3FF,
+        20 | 21 => w & 0xFFFF,
+        4 | 59 | 63 => if (w >> 1) & 31 >= 18 { w & 0x3F } else { extended },
+        31 => match (w >> 1) & 0x3FF {
+            824 => w & 0xFFFF,
+            339 | 467 => w & 0x1FFFFF,
+            _ => extended,
+        },
+        19 | 23 => extended,
+        // Without a register, `addi` is `li` and `addis` is `lis`.
+        14 | 15 if points_to == "" && (w >> 16) & 31 == 0 => 0x20000 | (w & 0xFFFF),
+        _ => if points_to != "" { 0 } else if (w >> 16) & 31 == 1 && (op == 14 || op >= 32) { 0x10000 } else { w & 0xFFFF },
+    }
+    "$op $rest $points_to"
+}
+
+/// The words of a function with the key of each one. `calls` names the function that a `bl` goes to, or "".
+pub struct Code { words: Vec<u32>, keys: Vec<str>, calls: Vec<str>, points_to: Vec<str> }
+
+pub fn read_code(o: Object, f: Function) -> Code {
+    let c = Code { words: o.words(f), keys: [], calls: [], points_to: [] }
+    for i in 0..c.words.len() {
+        let to = ""
+        for r in relocs_of(o, f.section, f.start + i * 4) { to = meaning(o, r) }
+        c.keys.push(key_of(c.words[i], to))
+        c.calls.push(if c.words[i] >> 26 == 18 && to != "" { to.clone() } else { "" })
+        c.points_to.push(move to)
+    }
+    move c
+}
+
+/// Do two words differ, apart from the place in the stack frame and the bits that the linker fills in?
+priv fn differs(ours: Code, target: Code, i: u64) -> bool {
+    if ours.keys[i] != target.keys[i] { return true }
+    let x = ours.words[i]
+    let y = target.words[i]
+    if ours.points_to[i] != "" { return if x >> 26 == 18 { false } else { x & 0xFFE00000 != y & 0xFFE00000 } }
+    x != y && !is_stack_pair(x, y)
+}
+
+/// The first branch that goes to another place, when the instructions are the same.
+pub fn other_branch(ours: Code, target: Code) -> Option<u64> {
+    for i in 0..ours.words.len() {
+        let op = ours.words[i] >> 26
+        if (op == 16 || op == 18) && differs(ours, target, i) { return .Some(i) }
+    }
+    .None
+}
+
+/// Same, Stack when only the frame differs, or Code.
+pub fn compare_code(ours: Code, target: Code) -> Difference {
+    if ours.words.len() != target.words.len() { return .Code }
+    let stack = false
+    for i in 0..ours.words.len() {
+        if differs(ours, target, i) { return .Code }
+        if ours.points_to[i] == "" && is_stack_pair(ours.words[i], target.words[i]) { stack = true }
+    }
+    if stack { .Stack } else { .Same }
+}
+
+pub fn count_differences(ours: Code, target: Code) -> u64 {
+    let n = std.num.max(ours.words.len(), target.words.len())
+    let same: u64 = 0
+    for i in 0..std.num.min(ours.words.len(), target.words.len()) { if !differs(ours, target, i) { same += 1 } }
+    n - same
+}
+
+/// The first place where two lists part, from `i` in the first and `j` in the second, as ranges in both: `(from a, to a, from b, to b)`.
+/// The ranges end where the lists agree again.
+pub fn first_gap(a: Vec<str>, b: Vec<str>, move i: u64, move j: u64) -> Option<(u64, u64, u64, u64)> {
+    while i < a.len() && j < b.len() && a[i] == b[j] {
+        i += 1
+        j += 1
+    }
+    if i == a.len() && j == b.len() { return .None }
+    // The nearest place where three in a row are equal again.
+    for far in 1..200u64 {
+        for x in 0..far + 1 {
+            let y = far - x
+            let same = true
+            for k in 0..3u64 {
+                let p = i + x + k
+                let q = j + y + k
+                if p >= a.len() && q >= b.len() { continue }
+                if p >= a.len() || q >= b.len() || a[p] != b[q] { same = false }
+            }
+            if same { return .Some((i, i + x, j, j + y)) }
+        }
+    }
+    .Some((i, a.len(), j, b.len()))
+}
+
+/// Does the instruction keep or bring back a register for the caller? How many there are follows from the rest of the function.
+pub fn saves_register(w: u32) -> bool {
+    let op = w >> 26
+    (w >> 16) & 31 == 1 && (w >> 21) & 31 >= 14 && (op == 36 || op == 32 || op == 47 || op == 46 || op == 54 || op == 50 || op == 60 || op == 56)
+}
+
+/// The instruction that the branch at `at` goes to.
+pub fn goes_to(w: u32, at: u64) -> i64 {
+    let far: i64 = if w >> 26 == 16 { ((w & 0xFFFC) ^ 0x8000).to_i64() - 0x8000 } else { ((w & 0x3FFFFFC) ^ 0x2000000).to_i64() - 0x2000000 }
+    at.to_i64() + far / 4
+}
+
+/// The function name without the types that CodeWarrior adds: `getPoint__9TPathNodeCFv` is `TPathNode::getPoint`.
+pub fn plain_name(name: str) -> str {
+    let .Some(at) = (try name.find_from("__", 1)).ok() else { return name.clone() }
+    let rest: view str = name[at + 2..]
+    let digits: u64 = 0
+    while digits < rest.len() && rest.byte(digits) >= '0' && rest.byte(digits) <= '9' { digits += 1 }
+    let size = std.num.parse_u64(rest[0..digits]) ?? 0
+    if size == 0 || digits + size > rest.len() { return name[0..at].clone() }
+    let class: view str = rest[digits..digits + size]
+    let base: view str = if name.starts_with("__ct__") { class } else if name.starts_with("__dt__") { "~" } else { name[0..at] }
+    "$class::$base"
+}
