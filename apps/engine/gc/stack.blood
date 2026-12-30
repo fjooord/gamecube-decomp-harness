@@ -1,0 +1,323 @@
+/// Is a difference between two objects only the stack frame? The rules of stack_compare.py in the old harness.
+///
+/// Two functions are compared word by word. Relocated fields are masked, and the relocations are compared by type and by
+/// what they point to. A word may differ only in a displacement from r1: the frame size and the offsets in the frame.
+namespace gc
+
+@derive(Copy, Eq, Show)
+pub enum Difference { Same, Stack, Code }
+
+const SDA21: u32 = 109
+
+/// The bits of a word that a relocation of this type rewrites.
+priv fn reloc_mask(kind: u32) -> u32 {
+    match kind {
+        2 | 10 => 0x03FFFFFC,
+        3 | 4 | 5 | 6 | 32 => 0x0000FFFF,
+        7 | 8 | 9 | 11 | 12 | 13 => 0x0000FFFC,
+        109 => 0x001FFFFF,
+        _ => 0xFFFFFFFF,
+    }
+}
+
+priv fn sign_extend(v: u32, bits: u32) -> i64 {
+    let n = v.to_i64()
+    let sign = 1i64 << (bits - 1).to_i64()
+    if n & sign != 0 { n - (sign << 1) } else { n }
+}
+
+/// What a relocation points to, the same in two builds: a name, or a place for the names that the compiler numbers.
+@derive(Eq)
+priv struct Target { place: str, off: i64 }
+
+/// MWCC records an SDA21 relocation at byte 2 of the instruction, the object cut from the game at byte 0.
+priv fn reloc_at(r: Reloc) -> u64 { if r.kind == SDA21 { r.at & ~3u64 } else { r.at } }
+
+priv fn is_numbered(s: Symbol) -> bool {
+    s.kind == 3 || s.name == "" || s.name.starts_with(".") || s.name.contains("@") || s.name.contains("$")
+}
+
+priv fn reloc_target(o: Object, r: Reloc) -> Target {
+    let s = o.symbols[r.sym]
+    if s.section == 0 || s.section >= o.sections.len() || !is_numbered(s) { return Target { place: "sym ${s.name}", off: r.addend } }
+    let off = s.value.to_i64() + r.addend
+    let sec = o.sections[s.section]
+    if sec.is_code() && o.function_at(s.section, off) is .Some(f) { return Target { place: "func ${f.name}", off: off - f.start.to_i64() } }
+    Target { place: "sec ${sec.name}", off }
+}
+
+/// Two numbered constants in the same slot can hold other values, such as 1.0f and 2.0f.
+priv fn constant_differs(a: Object, x: Reloc, b: Object, y: Reloc) -> bool {
+    let sx = a.symbols[x.sym]
+    let sy = b.symbols[y.sym]
+    if !holds_constant(a, sx) || !holds_constant(b, sy) { return false }
+    let nx = sx.size.to_i64() - x.addend
+    let ny = sy.size.to_i64() - y.addend
+    let size = if nx <= 0 { ny } else if ny <= 0 { nx } else { std.num.min(nx, ny) }
+    if size <= 0 { return false }
+    let fx = sx.value.to_i64() + x.addend
+    let fy = sy.value.to_i64() + y.addend
+    if constant_bytes(a, sx.section, fx, size) != constant_bytes(b, sy.section, fy, size) { return true }
+    let rx = inner_relocs(a, sx.section, fx, size)
+    let ry = inner_relocs(b, sy.section, fy, size)
+    rx != ry
+}
+
+/// A name that the compiler or dtk made up, so it says nothing.
+pub fn is_made_up(name: str) -> bool {
+    name.starts_with("@") || name.starts_with(".") || name.starts_with("lbl_") || name.starts_with("jumptable_") || name.contains("$")
+}
+
+priv fn same_bytes(a: Object, s: Symbol, b: Object, t: Symbol) -> bool {
+    if !holds_constant(a, s) || !holds_constant(b, t) { return true }
+    let size = std.num.min(s.size, t.size).to_i64()
+    constant_bytes(a, s.section, s.value.to_i64(), size) == constant_bytes(b, t.section, t.value.to_i64(), size)
+}
+
+/// Do two constants, named as the compiler numbers them, hold the same bytes?
+pub fn same_constant(a: Object, x: str, b: Object, y: str) -> bool {
+    for s in a.symbols {
+        if s.name == x { for t in b.symbols { if t.name == y { return same_bytes(a, s, b, t) } } }
+    }
+    true
+}
+
+/// What the score cannot see in two functions with the same instructions: another symbol, or a constant with another value.
+pub fn hidden_difference(ours: Object, f: Function, target: Object, g: Function) -> str {
+    for i in 0..std.num.min(f.size, g.size) / 4 {
+        let xs = relocs_of(ours, f.section, f.start + i * 4)
+        let ys = relocs_of(target, g.section, g.start + i * 4)
+        if xs.len() != 1 || ys.len() != 1 { continue }
+        let s = ours.symbols[xs[0].sym]
+        let t = target.symbols[ys[0].sym]
+        if s.name.starts_with("@") && t.name.starts_with("@") {
+            if !same_bytes(ours, s, target, t) { return "it reads a constant with another value in instruction $i" }
+        } else if s.name != t.name && !is_made_up(s.name) && !is_made_up(t.name) {
+            return "it uses ${s.name} where the game has ${t.name}"
+        }
+    }
+    ""
+}
+
+priv fn holds_constant(o: Object, s: Symbol) -> bool {
+    s.section > 0 && s.section < o.sections.len() && is_numbered(s) && !o.sections[s.section].is_code() && o.sections[s.section].has_bytes()
+}
+
+priv fn constant_bytes(o: Object, section: u64, from: i64, size: i64) -> Vec<u8> {
+    let s = o.sections[section]
+    let lo = std.num.clamp(from, 0, s.size.to_i64()).to_u64()
+    let hi = std.num.clamp(from + size, lo.to_i64(), s.size.to_i64()).to_u64()
+    o.data.view_of()[s.start + lo..s.start + hi].to_vec()
+}
+
+priv fn inner_relocs(o: Object, section: u64, from: i64, size: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    let s = o.sections[section]
+    let i = s.reloc_from(std.num.max(from, 0).to_u64())
+    while i < s.relocs.len() && s.relocs[i].at.to_i64() < from + size {
+        let r = s.relocs[i]
+        let t = reloc_target(o, r)
+        out.push("${r.at.to_i64() - from} ${r.kind} ${t.place} ${t.off}")
+        i += 1
+    }
+    out.sort()
+    out
+}
+
+/// The relocations of the word at `at`, in one order for both objects.
+priv fn relocs_of(o: Object, section: u64, at: u64) -> Vec<Reloc> {
+    let out: Vec<Reloc> = []
+    let s = o.sections[section]
+    let i = s.reloc_from(at)
+    while i < s.relocs.len() && s.relocs[i].at < at + 4 {
+        out.push(s.relocs[i])
+        i += 1
+    }
+    out
+}
+
+priv fn relocs_match(a: Object, fa: Function, b: Object, fb: Function, word: u64) -> bool {
+    let xs = relocs_of(a, fa.section, fa.start + word)
+    let ys = relocs_of(b, fb.section, fb.start + word)
+    if xs.len() != ys.len() { return false }
+    let used: Vec<bool> = Vec.filled(ys.len(), false)
+    for x in xs {
+        let found = false
+        for j in 0..ys.len() {
+            if found || used[j] { continue }
+            let y = ys[j]
+            if x.kind == y.kind && reloc_at(x) - fa.start == reloc_at(y) - fb.start && reloc_target(a, x) == reloc_target(b, y)
+                && !constant_differs(a, x, b, y) {
+                used[j] = true
+                found = true
+            }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+/// The displacement of a relative branch, and the bits that hold it.
+priv fn branch(w: u32) -> Option<(i64, u32)> {
+    if w & 2 != 0 { return .None }
+    match w >> 26 {
+        18 => .Some((sign_extend(w & 0x03FFFFFC, 26), 0x03FFFFFC)),
+        16 => .Some((sign_extend(w & 0xFFFC, 16), 0xFFFC)),
+        _ => .None,
+    }
+}
+
+priv fn branch_target(o: Object, f: Function, word: u64, disp: i64) -> Target {
+    let to = (f.start + word).to_i64() + disp
+    if to >= f.start.to_i64() && to < (f.start + f.size).to_i64() { return Target { place: "local", off: to - f.start.to_i64() } }
+    if o.function_at(f.section, to) is .Some(g) { return Target { place: "func ${g.name}", off: to - g.start.to_i64() } }
+    Target { place: "sec ${o.sections[f.section].name}", off: to }
+}
+
+/// Two different words that differ only in a displacement from r1.
+pub fn is_stack_pair(x: u32, y: u32) -> bool {
+    if x == y || (x >> 16) & 31 != 1 { return false }
+    let op = x >> 26
+    if (op >= 12 && op <= 14) || (op >= 32 && op <= 55) { return x & 0xFFFF0000 == y & 0xFFFF0000 }
+    if op == 56 || op == 57 || op == 60 || op == 61 { return x & 0xFFFFF000 == y & 0xFFFFF000 }
+    false
+}
+
+/// Can the carry that `words[index]` sets be read later? `addic rX,r1,N` is a stack offset only while it cannot.
+pub fn carry_is_read(words: Vec<u32>, index: u64, relocated: Vec<bool>) -> bool {
+    let todo: Vec<i64> = [index.to_i64() + 1]
+    let seen: Vec<bool> = Vec.filled(words.len(), false)
+    while (try todo.pop()).ok() is .Some(at) {
+        if at < 0 || at >= words.len().to_i64() { return true }
+        let i = at.to_u64()
+        if seen[i] { continue }
+        seen[i] = true
+        let w = words[i]
+        let op = w >> 26
+        let always = (w >> 21) & 0x14 == 0x14
+        if op == 31 {
+            let x9 = (w >> 1) & 0x1FF
+            let x10 = (w >> 1) & 0x3FF
+            let xer = ((w >> 16) & 31) | (((w >> 11) & 31) << 5) == 1
+            if x9 == 138 || x9 == 202 || x9 == 234 || x9 == 136 || x9 == 200 || x9 == 232 { return true }
+            if x10 == 512 || x10 == 533 || x10 == 661 || (x10 == 339 && xer) { return true }
+            if x9 == 10 || x9 == 8 || x10 == 824 || x10 == 792 || (x10 == 467 && xer) { continue }
+        } else if op == 8 || op == 12 || op == 13 {
+            continue
+        } else if op == 16 || op == 18 {
+            if w & 1 != 0 {
+                if op == 16 && !always { todo.push(at + 1) }
+                continue
+            }
+            if w & 2 != 0 || relocated[i] { return true }
+            let disp = if op == 18 { sign_extend(w & 0x03FFFFFC, 26) } else { sign_extend(w & 0xFFFC, 16) }
+            let to = at + disp / 4
+            if to < 0 || to >= words.len().to_i64() { return true }
+            todo.push(to)
+            if op == 16 && !always { todo.push(at + 1) }
+            continue
+        } else if op == 19 {
+            let x10 = (w >> 1) & 0x3FF
+            if x10 == 16 || x10 == 528 {
+                if x10 == 528 && w & 1 == 0 { return true }
+                if !always { todo.push(at + 1) }
+                continue
+            }
+        }
+        todo.push(at + 1)
+    }
+    false
+}
+
+priv fn relocated_words(o: Object, f: Function, count: u64) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(count, false)
+    let s = o.sections[f.section]
+    let i = s.reloc_from(f.start)
+    while i < s.relocs.len() && (s.relocs[i].at - f.start) / 4 < count {
+        out[(s.relocs[i].at - f.start) / 4] = true
+        i += 1
+    }
+    out
+}
+
+pub fn compare_functions(a: Object, fa: Function, b: Object, fb: Function) -> Difference {
+    let xs = a.words(fa)
+    let ys = b.words(fb)
+    if xs.len() != ys.len() { return .Code }
+    let ra = relocated_words(a, fa, xs.len())
+    let rb = relocated_words(b, fb, ys.len())
+    let found = Difference.Same
+    for i in 0..xs.len() {
+        let x = xs[i]
+        let y = ys[i]
+        if ra[i] || rb[i] {
+            let mask: u32 = 0
+            for r in relocs_of(a, fa.section, fa.start + i * 4) { mask |= reloc_mask(r.kind) }
+            for r in relocs_of(b, fb.section, fb.start + i * 4) { mask |= reloc_mask(r.kind) }
+            if x & ~mask != y & ~mask || !relocs_match(a, fa, b, fb, i * 4) { return .Code }
+            continue
+        }
+        if branch(x) is .Some(p) && branch(y) is .Some(q) {
+            if x & ~p.1 != y & ~q.1 || branch_target(a, fa, i * 4, p.0) != branch_target(b, fb, i * 4, q.0) { return .Code }
+            continue
+        }
+        if x == y { continue }
+        if !is_stack_pair(x, y) { return .Code }
+        let op = x >> 26
+        if (op == 12 || op == 13) && (carry_is_read(xs, i, ra) || carry_is_read(ys, i, rb)) { return .Code }
+        found = .Stack
+    }
+    found
+}
+
+/// The nth function with a name, for the names that an object holds more than once.
+priv fn nth_function(o: Object, name: str, n: u64) -> Option<view Function> {
+    let left = n
+    for f in o.functions {
+        if f.name == name {
+            if left == 0 { return .Some(f) }
+            left -= 1
+        }
+    }
+    .None
+}
+
+/// The whole of two objects: `Stack` when at least one function moved its frame and nothing else changed, data included.
+pub fn compare_objects(a: Object, b: Object) -> Difference {
+    if a.functions.len() != b.functions.len() || !same_data(a, b) { return .Code }
+    let found = Difference.Same
+    let seen: Map<str, u64> = Map.new()
+    for f in a.functions {
+        let n = seen.lookup(f.name) ?? 0
+        seen.insert(f.name.clone(), n + 1)
+        let .Some(g) = nth_function(b, f.name, n) else { return .Code }
+        match compare_functions(a, f, b, g) {
+            .Code => return .Code,
+            .Stack => { found = .Stack }
+            .Same => {}
+        }
+    }
+    found
+}
+
+priv fn same_data(a: Object, b: Object) -> bool {
+    let xs = data_sections(a)
+    let ys = data_sections(b)
+    if xs.len() != ys.len() { return false }
+    for i in 0..xs.len() {
+        let x = a.sections[xs[i]]
+        let y = b.sections[ys[i]]
+        if x.name != y.name || x.size != y.size || x.kind != y.kind { return false }
+        if !x.has_bytes() { continue }
+        if constant_bytes(a, xs[i], 0, x.size.to_i64()) != constant_bytes(b, ys[i], 0, y.size.to_i64()) { return false }
+        if inner_relocs(a, xs[i], 0, x.size.to_i64()) != inner_relocs(b, ys[i], 0, y.size.to_i64()) { return false }
+    }
+    true
+}
+
+priv fn data_sections(o: Object) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..o.sections.len() { if o.sections[i].is_loaded() && !o.sections[i].is_code() { out.push(i) } }
+    out.sort_by({ (x: u64, y: u64) -> Ordering => o.sections[x].name.cmp(o.sections[y].name).then(x.cmp(y)) })
+    out
+}

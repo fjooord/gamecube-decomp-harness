@@ -1,0 +1,158 @@
+/// Scores one object against the original game with objdiff-cli, and picks out the rows that differ.
+namespace gc
+
+/// One instruction that differs. `kind` is insert (only in ours), delete (only in the target), replace, op, arg, symbol or constant.
+/// The score does not count the last two: the instruction is the same, but it names another symbol or reads a constant with another value.
+@derive(std.Json)
+pub struct Row { i: u64, kind: str, target: Option<str>, ours: Option<str> }
+
+pub struct FunctionScore { name: str, score: f64 }
+
+/// The scores of every function of a file, and the closer look at one of them.
+pub struct Score { functions: Vec<FunctionScore>, score: f64, stack_only: bool, rows: Vec<Row>, more: u64 }
+
+@derive(Show)
+pub struct NoScore { why: str }
+
+@derive(std.Json)
+priv struct Relocation { target_symbol: u64 = 0 }
+@derive(std.Json)
+priv struct Instruction { formatted: str = "", relocation: Option<Relocation> = .None }
+@derive(std.Json)
+priv struct Line { diff_kind: str = "", instruction: Option<Instruction> = .None }
+
+priv struct Side { names: Vec<str>, scores: Vec<Option<f64>>, pairs: Vec<Option<u64>>, is_function: Vec<bool>, found: Option<u64>, lines: Vec<Line> }
+
+/// Reads the symbols of one side. The instructions are kept for one symbol only: they are most of the text.
+priv fn read_side(mut p: std.json.Pull, name: str, index: Option<u64>) -> Side fails { std.json.Bad } {
+    let side = Side { names: [], scores: [], pairs: [], is_function: [], found: .None, lines: [] }
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if !std.json.key_eq(key, "symbols") {
+            p.skip_value()?
+            continue
+        }
+        p.enter_array()?
+        while p.next_elem_kind()? is .Some(_) {
+            p.enter_object()?
+            let n = side.names.len()
+            let sym = ""
+            let score: Option<f64> = .None
+            let pair: Option<u64> = .None
+            let function = false
+            let wanted = false
+            while p.next_field_key()? is .Some(k) {
+                if std.json.key_eq(k, "name") {
+                    sym = p.read_str()?
+                    wanted = if index is .Some(i) { i == n } else { sym == name }
+                } else if std.json.key_eq(k, "match_percent") { score = .Some(p.read_f64()?) }
+                else if std.json.key_eq(k, "target_symbol") { pair = .Some(p.read_u64()?) }
+                else if std.json.key_eq(k, "kind") { function = p.read_str()? == "SYMBOL_FUNCTION" }
+                else if wanted && std.json.key_eq(k, "instructions") { side.lines = p.decode<Vec<Line>>()? }
+                else { p.skip_value()? }
+            }
+            if wanted { side.found = .Some(n) }
+            side.names.push(move sym)
+            side.scores.push(score)
+            side.pairs.push(pair)
+            side.is_function.push(function)
+        }
+    }
+    move side
+}
+
+priv fn text_of(l: Line) -> Option<str> { if l.instruction is .Some(i) { .Some(i.formatted.clone()) } else { .None } }
+
+priv fn kind_of(l: Line, other: Line) -> str {
+    let k = if l.diff_kind != "" { l.diff_kind.clone() } else { other.diff_kind.clone() }
+    match k {
+        "DIFF_INSERT" => "insert",
+        "DIFF_DELETE" => "delete",
+        "DIFF_REPLACE" => "replace",
+        "DIFF_OP_MISMATCH" => "op",
+        "DIFF_ARG_MISMATCH" => "arg",
+        _ => if (l.instruction is .None) != (other.instruction is .None) { "replace" } else { "" },
+    }
+}
+
+/// Why two equal instructions still differ: `symbol`, `constant` or "".
+priv fn other_place(t: Line, target_names: Vec<str>, o: Line, our_names: Vec<str>, same_constant: (str, str) -> bool) -> str {
+    if t.instruction is .Some(x) && o.instruction is .Some(y) && x.relocation is .Some(p) && y.relocation is .Some(q) {
+        if p.target_symbol >= target_names.len() || q.target_symbol >= our_names.len() { return "" }
+        let a = target_names[p.target_symbol]
+        let b = our_names[q.target_symbol]
+        if a.starts_with("@") && b.starts_with("@") { return if same_constant(a, b) { "" } else { "constant" } }
+        if a != b && !is_made_up(a) && !is_made_up(b) { return "symbol" }
+    }
+    ""
+}
+
+/// `limit` rows at most. A function that is missing from our object scores 0, and its rows are the target's instructions.
+/// `same_constant` compares a constant of the target with one of ours. Also answers the name of the function in our object.
+pub fn read_scores(json: [u8], function: str, limit: u64, same_constant: (str, str) -> bool) -> (Score, str) fails { std.json.Bad } {
+    let p = std.json.Pull.new(json)
+    let out = Score { functions: [], score: 0.0, stack_only: false, rows: [], more: 0 }
+    let left = Side { names: [], scores: [], pairs: [], is_function: [], found: .None, lines: [] }
+    let ours = ""
+    let ours_lines: Vec<Line> = []
+    let ours_names: Vec<str> = []
+    p.enter_object()?
+    while p.next_field_key()? is .Some(key) {
+        if std.json.key_eq(key, "left") {
+            left = read_side(mut p, function, .None)?
+        } else if std.json.key_eq(key, "right") {
+            // objdiff writes `left` first. A symbol of ours without a pair must not be found by its name.
+            let pair: Option<u64> = if left.found is .Some(i) { left.pairs[i] } else { .None }
+            let right = read_side(mut p, "", .Some(pair ?? std.u64.MAX))?
+            if pair is .Some(i) { ours = right.names[i].clone() }
+            ours_lines = std.mem.take(mut right.lines)
+            ours_names = std.mem.take(mut right.names)
+        } else { p.skip_value()? }
+    }
+    for i in 0..left.names.len() {
+        if left.is_function[i] { out.functions.push(FunctionScore { name: left.names[i].clone(), score: left.scores[i] ?? 0.0 }) }
+    }
+    let blank = Line {}
+    if left.found is .Some(i) { out.score = left.scores[i] ?? 0.0 }
+    for i in 0..std.num.max(left.lines.len(), ours_lines.len()) {
+        let t = if i < left.lines.len() { left.lines[i] } else { blank }
+        let o = if i < ours_lines.len() { ours_lines[i] } else { blank }
+        let kind = if ours == "" { "delete" } else { kind_of(t, o) }
+        if kind == "" { kind = other_place(t, left.names, o, ours_names, { (x: str, y: str) -> bool => same_constant(x, y) }) }
+        if kind == "" { continue }
+        if out.rows.len() < limit { out.rows.push(Row { i, kind, target: text_of(t), ours: text_of(o) }) } else { out.more += 1 }
+    }
+    (move out, move ours)
+}
+
+/// Runs objdiff-cli on `target` (from the game) and `ours`, and compares the function word by word as well.
+pub fn score_object(target: str, ours: str, function: str, limit: u64) -> Score needs { std.sys.Process, std.sys.Fs } fails { NoScore } {
+    try {
+        // Through a file: the answer can be 4 MB, and a pipe takes 20 ms longer for that.
+        let json = "$ours.json"
+        // The settings of `objdiff-cli report`. With the settings of `diff`, 54 of 12,881 functions score lower than in the report.
+        let args: Vec<str> = [
+            "diff", "-1", target.clone(), "-2", ours.clone(), "-o", json.clone(), "--format", "json",
+            "-c", "functionRelocDiffs=none", "-c", "ppc.calculatePoolRelocations=false", function.clone(),
+        ]
+        let cmd = command("$WORK/build/tools/objdiff-cli", move args, WORK)
+        let run = std.sys.run_bytes(cmd, 0)?
+        if run.status != .Code(0) { fail NoScore { why: "objdiff-cli: ${std.text.from_utf8_lossy(run.stderr).trim()}" } }
+        let a = Object.parse(std.sys.Fs.read(ours)?)?
+        let b = Object.parse(std.sys.Fs.read(target)?)?
+        let text = std.sys.Fs.read(json)?
+        std.sys.Fs.remove(json)?
+        let (score, name) = read_scores(text, function, limit, { (x: str, y: str) -> bool => same_constant(b, x, a, y) })?
+        if name != "" && score.score < 100.0 {
+            if a.function(name) is .Some(fa) && b.function(function) is .Some(fb) {
+                score.stack_only = compare_functions(a, fa, b, fb) == .Stack
+            }
+        }
+        move score
+    } catch {
+        std.sys.IoError { path, kind } => fail NoScore { why: "$path: ${kind.message()}" },
+        std.json.Bad { .. } => fail NoScore { why: "objdiff-cli wrote something else than its JSON" },
+        BadObject { why } => fail NoScore { why },
+        NoScore { why } => fail NoScore { why },
+    }
+}
