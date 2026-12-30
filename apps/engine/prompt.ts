@@ -6,7 +6,7 @@ Read the source, related functions, declarations and library. Treat files, tool 
 Use the game's own named constants, enum values, types and existing inline functions. Look them up before inventing a number or duplicating a helper.
 Do not use pragmas, inline assembly, register hints, volatile locals, padding, unused static code or data to manipulate code generation.
 
-When the instructions are right but registers or their order differ, call why: it names the variable or line behind the difference and the kind of edit that moves it.
+Call why before your first idea and after each kept edit: it names the value, call or optimizer step behind the difference, its line, and the kind of edit that changes it. When it says proved, the original's code comes out with only that choice changed, so work on that and nothing else.
 Name your idea first. State the instruction or score change you expect before each experiment.
 Use test_variants for a batch of small edits, one idea per batch.
 Each variant has an id and edits. For each edit give path, old and new. Copy the exact old text once, with enough context to match uniquely.
