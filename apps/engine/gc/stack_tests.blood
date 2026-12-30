@@ -9,10 +9,11 @@ test "words that differ only in the stack frame" {
     assert !is_stack_pair(0x9421FFC8, 0x9421FFC8)
 }
 
+priv fn plain(words: Vec<u32>) -> Body { Body { words: words.clone(), masks: Vec.filled(words.len(), 0), points_to: Vec.filled(words.len(), ""), starts: Vec.filled(words.len(), "") } }
+
 test "a carry that is read makes addic code" {
-    let free: Vec<bool> = [false, false, false]
-    assert !carry_is_read([0x30610008, 0x4E800020, 0], 0, free) // addic, blr
-    assert carry_is_read([0x30610008, 0x7C630194, 0x4E800020], 0, free) // addic, addze, blr
-    assert !carry_is_read([0x30610008, 0x30610008, 0x7C630194], 0, free) // set again before it is read
-    assert carry_is_read([0x30610008, 0x48000100, 0], 0, free) // a branch out of the function
+    assert !carry_is_read(plain([0x30610008, 0x4E800020, 0]), 0) // addic, blr
+    assert carry_is_read(plain([0x30610008, 0x7C630194, 0x4E800020]), 0) // addic, addze, blr
+    assert !carry_is_read(plain([0x30610008, 0x30610008, 0x7C630194]), 0) // set again before it is read
+    assert carry_is_read(plain([0x30610008, 0x48000100, 0]), 0) // a branch out of the function
 }
