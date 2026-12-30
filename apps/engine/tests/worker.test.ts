@@ -54,6 +54,8 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
       return decision(input.after.includes("forced") ? "nudge" : "natural")
     })
     expect(inputs.map(i => i.before)).toEqual(["base\n", "base\n"])
+    const original = [{ i: 0, kind: "delete", target: "stwu r1, -0x30(r1)", ours: null }]
+    expect(inputs.map(i => i.firstDiff)).toEqual([original, original])
     expect(inputs[0].claim).toContain("type")
     expect(run1.exported.clues[0]).toMatchObject({ function: "demo", lines: ["forced"], why: "Check the alias." })
     expect(run1.exported.clues[0].patch).toContain("+forced")
@@ -64,6 +66,17 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(run1.result.check?.patch).toContain("+right")
     expect(run1.result.status).toBe("passed")
     expect(run1.timeline).toContain("Review  nudge")
+  })
+
+  test("returning to an earlier clue cannot win a second verdict", async () => {
+    let calls = 0
+    const { result, exported } = await run([
+      edit("base", "forced"), finish(), edit("forced", "right"), finish(), edit("right", "forced"), finish(), done()
+    ], config, 1, async () => decision(++calls > 2 ? "natural" : "nudge"))
+    expect(calls).toBe(2)
+    expect(result.status).toBe("clue")
+    expect(exported.result.check).toBeUndefined()
+    expect(exported.clues).toHaveLength(2)
   })
 
   test("the deadline leaves only a clue after a forced match", async () => {

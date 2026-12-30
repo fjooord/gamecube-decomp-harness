@@ -3,7 +3,7 @@ import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
-import { review, reviewInput, type Reviewer, type Verdict } from "./review"
+import { review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 
@@ -44,6 +44,7 @@ const check = Schema.StructWithRest(Schema.Struct({
 }), extra)
 export type Check = typeof check.Type
 export type Progress = {
+  readonly firstDiff: Input["firstDiff"]
   writing: boolean; unchecked?: boolean; check?: Check; best?: Check; stop?: string
   reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
   budgetMs: number; deadline: number; repeats: number
@@ -112,6 +113,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     })) }
   })
 
+  const clues = new Map<string, Verdict>()
   const checkFinish = (reason: string, out_of_ideas = false) => Effect.gen(function* () {
     const raw = yield* box.gc(["check", ...target])
     let result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw)
@@ -120,7 +122,9 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (result.status === "passed" && result.score_after === 100) {
       const patch = result.patch
       // A repeat of the same clue cannot turn into a match by asking again.
-      if (state.clue?.patch === patch) {
+      const previous = clues.get(patch)
+      if (previous) {
+        state.clue = { ...previous, patch }
         state.stop = "clue"
         return { status: "clue", ...state.clue, message: "This is the same clue. Coding is over." }
       }
@@ -128,7 +132,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const response = yield* review(reviewInput(job, patch, reason, before, after), reviewer, (attempt, ms) => {
+        const input = reviewInput(job, patch, reason, before, after, state.firstDiff)
+        const response = yield* review(input, reviewer, (attempt, ms) => {
           unavailable(true)
           journal.event(id, "review-retry", { attempt, ms })
         }).pipe(Effect.result)
@@ -141,6 +146,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         journal.event(id, "review", { function: job.symbol, patch, ...decision })
         const { verdict, lines, why } = decision
         if (verdict === "nudge") {
+          clues.set(patch, { verdict, lines, why })
           state.clue = { verdict, lines, why, patch }
           if (out_of_ideas) state.stop = "clue"
           return { status: "clue", verdict, lines, why, message: state.stop ? "Clue saved. Coding is over." :

@@ -6,7 +6,7 @@ import { AgentHost, type Tool } from "./mcp"
 import type { ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
 import { targetArgs, type Job } from "./queue"
-import { defaultReviewer, inspection, question, type Reviewer } from "./review"
+import { defaultReviewer, diffRows, inspection, question, reviewerEffort, type Reviewer } from "./review"
 import { cliReviewer } from "./review-cli"
 import { sandbox, type SandboxConfig } from "./sandbox"
 import type { Journal } from "./store"
@@ -62,7 +62,7 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
 
 export type WorkerConfig = SandboxConfig & ModelConfig & { reviewerModel?: string; writeUpMs?: number }
 const diff = Schema.StructWithRest(Schema.Struct({
-  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number
+  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows
 }), [Schema.Record(Schema.String, Schema.Unknown)])
 
 export const work = Effect.fn("engine.work")(function* (
@@ -80,13 +80,13 @@ export const work = Effect.fn("engine.work")(function* (
 
   journal.event(id, "initial", { score: first.score })
   const budgetMs = (job.budget_minutes ?? 30) * 60000
-  const state: Progress = { writing: false, deadline: 0, budgetMs, repeats: 0 }
+  const state: Progress = { firstDiff: first.rows, writing: false, deadline: 0, budgetMs, repeats: 0 }
   const reviewModel = config.reviewerModel ?? defaultReviewer
   const reviewer: Reviewer = script ? scriptedReviewer ?? (async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   })) : cliReviewer({
-    model: reviewModel, effort: reviewModel.startsWith("gpt-") ? "high" : "low", host,
+    model: reviewModel, effort: reviewerEffort(reviewModel), host,
     prompt: question + "\n" + inspection, tools: () => customTools,
     retry(attempt, ms) {
       unavailable(true)
