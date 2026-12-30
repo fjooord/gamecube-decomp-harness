@@ -43,7 +43,8 @@ export const serveViewer = (journal: Journal, port: number, hostname = "127.0.0.
                 : {}
               return Response.json({ ...data, ...history, ...extra }, { headers: { "cache-control": "no-store" } })
             }
-            if (pathname === "/") return Response.redirect(new URL("/harness/run" + url.search, url), 302)
+            // Preserve the browser origin when a private review proxy terminates TLS.
+            if (pathname === "/") return new Response(null, { status: 302, headers: { location: "/harness/run" + url.search } })
             if (/^\/assets\/[\w.-]+\.(js|css|woff2|svg|png)$/.test(pathname))
               return new Response(Bun.file(dir + pathname))
             if (/^\/(overview|harness|agents|trace|reviews|knowledge|style)(\/.*)?$/.test(pathname))
