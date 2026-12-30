@@ -6,10 +6,11 @@ import { Cause, Data, Effect, Exit, Schema } from "effect"
 import { provider, retryGateway, type ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
 import { targetArgs, type Job } from "./queue"
-import { defaultReviewer, gatewayReviewer, type Reviewer } from "./review"
+import { defaultReviewer, inspection, question, type Reviewer } from "./review"
+import { cliReviewer } from "./review-cli"
 import { sandbox, type SandboxConfig } from "./sandbox"
 import type { Journal } from "./store"
-import { tools, type Progress } from "./tools"
+import { callbacks, tools, type Progress } from "./tools"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
@@ -69,13 +70,17 @@ export const work = Effect.fn("engine.work")(function* (
   if (first.unit !== job.unit || first.source !== job.source || first.function !== job.symbol)
     return yield* new WorkerError({ message: `Wrong target. Scorer found ${first.function} in ${first.source}.` })
 
+  journal.event(id, "initial", { score: first.score })
   const budgetMs = (job.budget_minutes ?? 30) * 60000
   const state: Progress = { writing: false, deadline: 0, budgetMs, repeats: 0 }
   const reviewer = script ? scriptedReviewer ?? (async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-  })) : gatewayReviewer(config.reviewerModel ?? defaultReviewer)
-  const customTools = tools(job, id, journal, box, state, reviewer, unavailable)
+  })) : cliReviewer({
+    model: config.reviewerModel ?? defaultReviewer, effort: "low", image: config.image, game: box.dir,
+    prompt: question + "\n" + inspection
+  })
+  const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable)
   const session = yield* Effect.acquireRelease(Effect.tryPromise({
     try: async () => {
       const settingsManager = SettingsManager.inMemory({
@@ -99,12 +104,25 @@ export const work = Effect.fn("engine.work")(function* (
   observe(session, journal, id)
   journal.event(id, "reviewer", { model: script ? "script" : config.reviewerModel ?? defaultReviewer })
   retryGateway(session, unavailable, (attempt, ms) => journal.event(id, "retry", { attempt, ms }))
+  let reminded = false
   const finish = session.agent.finishTurn
   session.agent.finishTurn = async (turn, signal) => {
     const decision = await finish?.(turn, signal)
     if (state.writing) return decision ?? undefined
     if (!state.stop && Date.now() >= state.deadline) state.stop = "timeout"
     if (!state.stop && (session.getContextUsage()?.percent ?? 0) >= 75) state.stop = "context"
+    // Continuing without new input can repeat a sign-off for the rest of the budget.
+    if (!state.stop && !turn.toolResults.length && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted") {
+      if (state.clue || state.best) state.stop = state.clue ? "clue" : "passed"
+      else if (!reminded) {
+        reminded = true
+        await session.steer("Test an idea or call finish.")
+      } else {
+        const claim = turn.message.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ")
+        await callbacks.runPromise(checkFinish(claim, true), signal ? { signal } : {})
+        state.stop ??= state.best ? "passed" : "nothing"
+      }
+    }
     return { action: state.stop ? "end" : "continue" }
   }
 

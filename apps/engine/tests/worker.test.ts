@@ -84,7 +84,10 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
   })
 
   test("unsure counts as a match and retains its reason", async () => {
-    const { exported } = await run([edit("base", "right"), finish(), done()], config, 1, async () => decision("unsure"))
+    const { exported } = await run([edit("base", "right"), finish(), done()], config, 1, async () => ({
+      ...decision("unsure"), model: "review-model", version: "review-cli 1.0"
+    }))
+    expect(exported.reviews[0]).toMatchObject({ model: "review-model", version: "review-cli 1.0" })
     expect(exported.result.check.review).toMatchObject({ verdict: "unsure", why: "Check the alias." })
     expect(exported.job.status).toBe("passed")
     expect(exported.clues).toBeEmpty()
@@ -142,6 +145,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
   test("one conversation rejects, resumes, passes, refuses coding and saves a lesson", async () => {
     const { events, count, library, timeline } = await run(scripted(Schema.decodeUnknownSync(fixtureSchema)(fixture)))
     expect(count).toBe(3)
+    expect(events("initial")).toEqual([{ score: 90 }])
     expect(events("check").map(r => r.status)).toEqual(["rejected", "passed"])
     expect(JSON.parse(events("answer")[0].text).choice).toBe("register")
     expect(JSON.parse(events("answer")[2].text).results[0].inside).toContain("wrong register")
@@ -178,6 +182,26 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
     expect(exported.result.check.patch).not.toContain("+lower")
     expect(exported.messages.filter(m => m.role === "user")).toHaveLength(2)
   }, 15000)
+
+  test("plain text after a partial goes directly to write-up", async () => {
+    const { events, result } = await run([edit("base", "near"), finish(), done(), done()])
+    expect(result.check?.score_after).toBe(97)
+    expect(events("check")).toHaveLength(1)
+    expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+    expect(events("write-up")[0]).toContain("97%")
+  })
+
+  test("two plain replies trigger one reminder, a real check and the same review gate", async () => {
+    const { events, result } = await run([edit("base", "forced"), done(), done(), done()],
+      config, 1, async () => decision("nudge"))
+    expect(result.status).toBe("clue")
+    expect(result.check).toBeUndefined()
+    expect(events("check")).toHaveLength(1)
+    const prompts = events("message").filter(m => m.role === "user")
+    expect(prompts).toHaveLength(3)
+    expect(prompts[1].content[0].text).toBe("Test an idea or call finish.")
+    expect(events("review")[0].verdict).toBe("nudge")
+  })
 
   test("a no-change finish after a reset delivers the earlier accepted patch", async () => {
     const check = () => call("finish", { reason: "Out of ideas" })
