@@ -97,6 +97,7 @@ export const work = Effect.fn("engine.work")(function* (
   }), session => Effect.sync(() => session.dispose()))
 
   observe(session, journal, id)
+  journal.event(id, "reviewer", { model: script ? "script" : config.reviewerModel ?? defaultReviewer })
   retryGateway(session, unavailable, (attempt, ms) => journal.event(id, "retry", { attempt, ms }))
   const finish = session.agent.finishTurn
   session.agent.finishTurn = async (turn, signal) => {
@@ -120,10 +121,11 @@ Already tried: ${JSON.stringify(journal.history(job))}`
     state.stop ??= "timeout"
   })
   yield* Effect.raceFirst(prompt(session, initial), deadline)
+  if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
   if (!state.stop) return yield* new WorkerError({ message: "Coding ended without a finish." })
   state.writing = true
-  const clue = state.clue && state.best?.score_after !== 100
-  const outcome = clue ? `A 100% nudge is a clue only. ${state.clue!.why} ${state.best ? "Best clean patch: " + state.best.score_after + "%." : "No accepted patch."}`
+  const clue = state.best?.score_after === 100 ? undefined : state.clue
+  const outcome = clue ? `A 100% nudge is a clue only. ${clue.why} ${state.best ? "Best clean patch: " + state.best.score_after + "%." : "No accepted patch."}`
     : state.best ? `Final check passed. Best saved patch: ${state.best.score_before}% to ${state.best.score_after}%.`
     : state.stop === "nothing" ? `No gain over ${first.score}%.`
     : `${state.stop === "context" ? "Context" : "Time"} limit reached. No accepted patch. ${state.check?.reasons.join(" ") ?? ""}`

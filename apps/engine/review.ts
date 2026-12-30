@@ -23,6 +23,16 @@ function excerpt(file: string, symbol: string, anchor: number) {
   const lines = file.split("\n")
   const name = symbol.split("__")[0]
   const starts = lines.flatMap((line, i) => name && !/^\s/.test(line) && line.includes(name + "(") ? [i] : [])
+  // The first hunk can be in a helper. Prefer the class from the MWCC symbol
+  // when several methods have the same name or a macro defines the method.
+  const match = /__(\d+)(.*)/.exec(symbol)
+  const owner = match?.[2].slice(0, Number(match[1]))
+  if (owner && (starts.length > 1 || name === "execute" || !name)) {
+    const method = symbol.startsWith("__ct__") ? owner : name
+    const exact = lines.findIndex(line => !/^\s/.test(line) &&
+      (line.includes(owner + "::" + method + "(") || (name === "execute" && line.includes("DEFINE_NERVE(" + owner + ","))))
+    if (exact >= 0) starts.splice(0, starts.length, exact)
+  }
   const first = starts.findLast(i => i <= anchor + 5) ?? starts[0] ?? anchor
   const close = lines.findIndex((line, i) => i > first && /^}/.test(line))
   return lines.slice(Math.max(0, first - 30), (close < 0 ? first + 100 : close) + 31).join("\n")

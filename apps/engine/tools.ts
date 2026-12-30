@@ -44,7 +44,7 @@ const check = Schema.StructWithRest(Schema.Struct({
 export type Check = typeof check.Type
 export type Progress = {
   writing: boolean; check?: Check; best?: Check; stop?: string
-  reviewing?: boolean; clue?: Verdict & { patch: string }
+  reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
   budgetMs: number; deadline: number; repeats: number
 }
 
@@ -150,17 +150,23 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         try {
           const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
           const after = yield* box.exec(["cat", "--", job.source])
-          const decision = yield* review(reviewInput(job, patch, reason, before, after), reviewer, (attempt, ms) => {
+          const response = yield* review(reviewInput(job, patch, reason, before, after), reviewer, (attempt, ms) => {
             unavailable(true)
             journal.event(id, "review-retry", { attempt, ms })
-          })
+          }).pipe(Effect.result)
+          if (response._tag === "Failure") {
+            state.stop = "review-error"
+            state.reviewerError = response.failure.message
+            return state.reviewerError
+          }
+          const decision = response.success
           journal.event(id, "review", { function: job.symbol, patch, ...decision })
           const { verdict, lines, why } = decision
           if (verdict === "nudge") {
             state.clue = { verdict, lines, why, patch }
             if (out_of_ideas) state.stop = "clue"
             return { status: "clue", verdict, lines, why, message: state.stop ? "Clue saved. Coding is over." :
-              "A clue, not a match. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
+              "Clue saved. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
           }
           result = { ...result, review: { verdict, lines, why } }
         } finally {
@@ -169,9 +175,11 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         }
       }
       const answer = finish(state, result, Date.now(), result.stack_only === true)
-      if (state.clue && out_of_ideas && result.status !== "rejected" && result.score_after !== 100)
-        state.stop = "clue"
       if (state.best === result) journal.accept(id, result)
+      if (state.clue && out_of_ideas && result.score_after !== 100) {
+        state.stop = "clue"
+        return { ...result, message: "Coding is over. The clue and any clean gain are saved." }
+      }
       if (!state.stop && result.status === "passed" && result.stack_only === undefined) {
         const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ stack_only: Schema.Boolean })))),

@@ -81,6 +81,17 @@ Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
+At 100%, a fresh Claude Code call through Token Gateway reviews the patch and its source context.
+It has one turn, no tools and no session history. Live jobs require the Claude Code CLI on the host.
+Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
+
+A natural verdict accepts the match. An unsure verdict accepts it and records a reason for the lead.
+A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
+If it cannot find a natural match, the job ends as `clue` and retains its best clean partial patch, if any.
+The export distinguishes raw compiler `checks`, source `reviews`, and `clues`. Later workers receive clues in their initial history.
+When the service drops a stream, the engine retries before Pi can execute any tools from that stream.
+An unfinished review can outlast the coding deadline. A malformed verdict never accepts a patch.
+
 After an early partial pass, the worker can continue if more than a third of the budget remains and the difference goes beyond the stack.
 Two consecutive such passes without a new best end coding. A new best resets the count.
 The engine keeps the best accepted patch through lower scores, resets and interruptions. It never merges the patch.
@@ -92,6 +103,7 @@ Each command has a 120-second limit.
 | `ENGINE_GAME` | `./game` |
 | `ENGINE_IMAGE` | `gc-worker` |
 | `ENGINE_MODEL` | `gpt-6.3-astra` |
+| `ENGINE_REVIEWER_MODEL` | `claude-opus-5-6` |
 | `ENGINE_THINKING` | `high` |
 | `ENGINE_CONTEXT` | 272000 tokens |
 | `ENGINE_DB` | `engine.sqlite` for live jobs, `fake.sqlite` for scripted jobs |

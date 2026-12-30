@@ -170,7 +170,8 @@ export class Journal {
     const result = JSON.parse(row.result ?? "null")
     return {
       job: { ...events("start")[0], id, source: row.source, symbol: row.symbol, status: row.status,
-        started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started, model: events("model")[0] },
+        started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started,
+        model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
       reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),
