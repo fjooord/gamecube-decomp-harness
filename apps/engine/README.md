@@ -43,6 +43,7 @@ It checks that Pi retains the first turn's reasoning and delivers both refusals 
 ## Choose jobs and run a batch
 
 The selector reads open functions in order, skips stack-only and exact matches, and keeps one function per source.
+[gc/proof/open.py](gc/proof/open.py) writes the list of open functions of a prepared game with their classes.
 It resolves missing source paths from the prepared game's `objdiff.json`.
 A jobs file is a JSON array. Each job needs `symbol`, `unit` and repository-relative `source`.
 Set `budget_minutes` per job to change the 30-minute coding budget.

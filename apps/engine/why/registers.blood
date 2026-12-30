@@ -34,7 +34,7 @@ priv fn read_registers(record: Record, ours: Code, target: Code, g: Graph) -> Ke
         for b in 0..s.blocks.len() { for i in 0..s.blocks[b].len() { last.insert(s.blocks[b][i].id.clone(), (b, i)) } }
     }
     let uses: Vec<Use> = []
-    for k in 0..std.num.min(std.num.min(record.code.len(), ours.words.len()), target.words.len()) {
+    for k in 0..std.num.min(std.num.min(record.code.len(), ours.body.words.len()), target.body.words.len()) {
         let .Some(p) = before.lookup(record.code[k]) else { continue }
         let .Some(q) = last.lookup(record.code[k]) else { continue }
         let .Some(s) = record.stage("final") else { continue }
@@ -45,8 +45,8 @@ priv fn read_registers(record: Record, ours: Code, target: Code, g: Graph) -> Ke
             if read_reg(v.args[i]) is .Some(x) && read_reg(f.args[i]) is .Some(y) && field(v.op, i) is .Some(place) {
                 if x.class != g.class || x.number < 32 || x.number >= g.count { continue }
                 // A clean-up step after the allocator can put another register here. Then the word says nothing about this value.
-                if y.number.to_i64() != g.colors[x.number] || (ours.words[k] >> place) & 31 != y.number.to_u32() { continue }
-                uses.push(Use { at: k, value: x.number, register: ((target.words[k] >> place) & 31).to_i64(), place, operand: if is_symmetric(v.op) { i } else { 0 } })
+                if y.number.to_i64() != g.colors[x.number] || (ours.body.words[k] >> place) & 31 != y.number.to_u32() { continue }
+                uses.push(Use { at: k, value: x.number, register: ((target.body.words[k] >> place) & 31).to_i64(), place, operand: if is_symmetric(v.op) { i } else { 0 } })
             }
         }
     }
@@ -210,10 +210,10 @@ priv fn explain_registers(c: Case, record: Record, ours: Code, target: Code, for
     for class in 0..2u64 {
         let .Some(g) = record.graph(class) else { continue }
         for f in read_registers(record, ours, target, g).flips {
-            let w = flipped.words[f.at]
+            let w = flipped.body.words[f.at]
             let one = (w >> f.one) & 31
             let two = (w >> f.two) & 31
-            flipped.words[f.at] = (w & ~(31u32 << f.one) & ~(31u32 << f.two)) | (one << f.two) | (two << f.one)
+            flipped.body.words[f.at] = (w & ~(31u32 << f.one) & ~(31u32 << f.two)) | (one << f.two) | (two << f.one)
             flips.push(f.at)
         }
     }

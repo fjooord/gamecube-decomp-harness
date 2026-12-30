@@ -106,8 +106,9 @@ priv fn section_bytes(o: Object, section: u64, from: i64, size: i64) -> Vec<u8> 
 }
 
 /// The code of one function: its words, the bits of each word that only hold a place, and what the word refers to, or "".
+/// `carries` holds the addresses in the registers that the word stores, calculates with or gives to a function.
 /// `starts` names the section when the word makes the address of its very start and every use of that address is known.
-pub struct Body { words: Vec<u32>, masks: Vec<u32>, points_to: Vec<str>, starts: Vec<str> }
+pub struct Body { words: Vec<u32>, masks: Vec<u32>, points_to: Vec<str>, carries: Vec<str>, starts: Vec<str> }
 
 /// The name of the start of all constants of a section, in an object of ours: `...rodata.0`.
 const START: str = "..."
@@ -116,7 +117,7 @@ pub fn read_body(o: Object, f: Function) -> Body {
     let words = o.words(f)
     let n = words.len()
     let t = follow(o, f, words)
-    let b = Body { words, masks: Vec.filled(n, 0), points_to: Vec.filled(n, ""), starts: Vec.filled(n, "") }
+    let b = Body { words, masks: Vec.filled(n, 0), points_to: Vec.filled(n, ""), carries: Vec.filled(n, ""), starts: Vec.filled(n, "") }
     let seen: Vec<str> = []
     let all_known = true
     let relocs = o.sections[f.section].relocs
@@ -159,7 +160,7 @@ pub fn read_body(o: Object, f: Function) -> Body {
                 else if op == 10 || op == 11 { r == from } else if op >= 20 && op <= 29 { r == to }
                 else if (op == 18 || op == 19) && (w & 1 == 1 || w == BLR) { r >= 3 && r <= (if w == BLR { 3 } else { 10 }) } else { false }
             if !uses { continue }
-            if t.held(i, r) is .Some(h) { b.points_to[i] = "${b.points_to[i]}r$r is ${address_here(o, h, 0, mut seen)}|" }
+            if t.held(i, r) is .Some(h) { b.carries[i] = "${b.carries[i]}r$r is ${address_here(o, h, 0, mut seen)}|" }
             if t.is_mixed(i, r) { all_known = false }
         }
     }
@@ -231,7 +232,7 @@ priv fn same_thing(x: str, y: str) -> bool {
     x == y || (x.contains("{") != y.contains("{") && without_braces(x) == without_braces(y))
 }
 
-priv fn without_braces(x: str) -> str {
+pub fn without_braces(x: str) -> str {
     let out = ""
     for part in x.split(" {") {
         let ends = part.split("}")
@@ -312,6 +313,7 @@ pub fn compare_word(ours: Body, target: Body, i: u64) -> Difference {
     let y = target.words[i]
     let mask = ours.masks[i] | target.masks[i]
     if !same_thing(ours.points_to[i], target.points_to[i]) && !same_start(ours.starts[i], target.starts[i]) { return .Code }
+    if !same_thing(ours.carries[i], target.carries[i]) { return .Code }
     if x & ~mask == y & ~mask { return .Same }
     if mask != 0 || !is_stack_pair(x, y) { return .Code }
     let op = x >> 26
@@ -358,13 +360,15 @@ pub fn hidden_difference(ours: Object, f: Function, target: Object, g: Function)
     let b = read_body(target, g)
     for i in 0..std.num.min(a.words.len(), b.words.len()) {
         match hidden_kind(a, b, i, i) {
-            "constant" => return "it reads a constant with another value in instruction $i",
-            "symbol" => return "it uses ${refers_to(a, i)} where the game has ${refers_to(b, i)}",
+            "constant" => return "it reads ${short(refers_to(a, i))} where the game has ${short(refers_to(b, i))} in instruction $i",
+            "symbol" => return "it uses ${refers_to(a, i)} where the game has ${refers_to(b, i)} in instruction $i",
             _ => {}
         }
     }
     ""
 }
+
+priv fn short(x: str) -> str { if x.len() > 90 { "${x[0..x.floor_char_boundary(90)]}..." } else { x.clone() } }
 
 /// What a word refers to, as text for a reader, or "".
 pub fn refers_to(b: Body, i: u64) -> str { b.points_to[i].split("|")[0].clone() }

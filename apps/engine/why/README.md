@@ -37,7 +37,7 @@ Exit 0 is an answer. Exit 2 is a wrong call, with `error`.
 ## How it works
 
 1. It compiles the file with a **recorder**: the Blood build of GC/1.2.5 that also writes down its decisions. The object files are the same as those of the compiler without recording.
-2. It compares our words with the original's. Constants count by value, and static variables by name, because their place depends on the other functions of the file.
+2. It compares our words with the original's. The rule is the one of [gc](../gc/README.md): constants count by value and variables by name, because their place depends on the other functions of the file.
 3. **Registers:** the original's words tell which register each value of ours has there. `solve` runs the allocator's rule, highest number picks first, and looks for the fewest changes of the numbers that give those registers.
 4. **Order:** it moves one instruction before the scheduler runs, up to 32 tries in a round, and keeps the move that brings the order nearest to the original.
 5. It forces the found choice in the real compile. Only when that gives the original's code, `proved` is true.
@@ -58,7 +58,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 ## Files
 
-`main` reads the call. `why` compiles, compares and writes the answer. `code` compares words. `record` reads the recorder's lines. `registers` and `solve` explain registers. `order` explains the order. The modules that read the project, link folders and object files come from [gc](../gc/README.md): `image/build.sh` copies them next to these.
+`main` reads the call. `why` compiles, compares and writes the answer. `code` turns words into keys without registers. The compare itself is `stack` of gc. `record` reads the recorder's lines. `registers` and `solve` explain registers. `order` explains the order. The modules that read the project, link folders and object files come from [gc](../gc/README.md): `image/build.sh` copies them next to these.
 
 ## Build and test
 

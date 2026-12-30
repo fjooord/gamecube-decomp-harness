@@ -11,7 +11,7 @@ context=$(mktemp -d); trap 'rm -rf "$context"' EXIT
 mkdir "$context/blood" "$context/gc" "$context/why" "$context/draft"
 cp "$here/../gc/"*.blood "$context/gc/"
 # why is a second program over the same modules.
-for m in project build elf stack score edit test; do cp "$here/../gc/$m.blood" "$context/why/"; done
+for m in project build elf follow stack score edit test; do cp "$here/../gc/$m.blood" "$context/why/"; done
 cp "$here/../why/"*.blood "$context/why/"
 install -D -m 755 "$recorder" "$context/recorder/blood/GC/1.2.5/mwblood"
 install -m 755 "$here/../draft/draft.py" "$context/draft/draft.py"

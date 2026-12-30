@@ -50,26 +50,33 @@ def references(obj, fn):
             if r.type == 4 and w >> 26 == 14 and (w >> 21) & 31 >= 14:
                 bases.setdefault((w >> 21) & 31, []).append((i, r))
     for reg, made in bases.items():
-        if len(made) != 1 or sum(writes(w, reg) for w in words) != 1:
-            continue
-        at, r = made[0]
-        inside = 0 < r.sym.shndx < len(obj.sections)
-        for i in range(at + 1, len(words)):
-            w = words[i]
-            op = w >> 26
-            if i in out or (w >> 16) & 31 != reg:
+        changes = [i for i, w in enumerate(words) if writes(w, reg)]
+        for at, r in made:
+            end = min((i for i in changes if i > at), default=len(words))
+            # The register holds that address up to its next change, unless a branch from elsewhere comes in between.
+            if len(changes) > 1 and any(at < i + d // 4 < end and not at <= i <= end for i, d in jumps(words)):
                 continue
-            if op == 14 or 32 <= op <= 55:
-                off = r.addend + sc._sext(w & 0xFFFF, 16)
-                out[i] = (thing(obj, r.sym.shndx, r.sym.value + off) if inside else (r.sym.name, off), 0xFFFF, 0)
+            inside = 0 < r.sym.shndx < len(obj.sections)
+            for i in range(at + 1, min(end + 1, len(words))):
+                w = words[i]
+                op = w >> 26
+                if i in out or (w >> 16) & 31 != reg:
+                    continue
+                if op == 14 or 32 <= op <= 55:
+                    off = r.addend + sc._sext(w & 0xFFFF, 16)
+                    out[i] = (thing(obj, r.sym.shndx, r.sym.value + off) if inside else (r.sym.name, off), 0xFFFF, 0)
     return words, out
 
 
+def jumps(words):
+    return [(i, sc._branch_disp(w)[0]) for i, w in enumerate(words) if not w & 1 and sc._branch_disp(w)]
+
+
 def writes(w, reg):
-    """Does the instruction give the register a new value? Not counted: the caller's value that comes back at the end."""
+    """Does the instruction give the register a new value?"""
     op, d, a = w >> 26, (w >> 21) & 31, (w >> 16) & 31
-    if op in (32, 46) and a == 1:
-        return False
+    if op == 46:
+        return d <= reg
     if op in (7, 8, 12, 13, 14, 15, 32, 33, 34, 35, 40, 41, 42, 43):
         return d == reg or (op in (33, 35, 41, 43) and a == reg)
     if 20 <= op <= 29 or op in (37, 39, 45, 49, 51, 53, 55):

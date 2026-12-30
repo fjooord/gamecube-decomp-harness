@@ -1,32 +1,6 @@
 /// Compares one function of ours with the original by what the code does, and not by where the compiler put its constants.
 namespace gc
 
-/// What a relocation points to, the same in two builds. A constant without a name counts by its value: its place in the pool
-/// depends on the other functions of the file.
-priv fn meaning(o: Object, r: Reloc) -> str {
-    let s = o.symbols[r.sym].clone()
-    let at = s.value.to_i64() + r.addend
-    // A symbol without a size marks the start of a section. What counts is the thing that stands at that place.
-    if s.size == 0 && s.section > 0 {
-        for t in o.symbols {
-            if t.section == s.section && t.value.to_i64() <= at && at < (t.value + t.size).to_i64() {
-                s = t.clone()
-                break
-            }
-        }
-    }
-    let inside = at - s.value.to_i64()
-    if holds_constant(o, s) {
-        let bytes = constant_bytes(o, s.section, at, std.num.clamp(s.size.to_i64() - inside, 0, 64))
-        while !bytes.is_empty() && bytes[bytes.len() - 1] == 0 { let _ = try bytes.pop() }
-        return if bytes.is_empty() { "constant 0" } else { "constant 0x${std.text.to_hex(bytes)}" }
-    }
-    // The number of a static variable in a function depends on the other functions of the file: `counter$714`.
-    let name = if !s.name.starts_with("@") && (try s.name.find_from("$", 1)).ok() is .Some(at) { s.name[0..at].clone() } else { s.name.clone() }
-    if is_made_up(name) { return "?" }
-    if inside == 0 { name } else { "$name+$inside" }
-}
-
 /// An instruction without its registers and without its place in the stack frame.
 pub fn key_of(w: u32, points_to: str) -> str {
     let op = w >> 26
@@ -49,54 +23,56 @@ pub fn key_of(w: u32, points_to: str) -> str {
     "$op $rest $points_to"
 }
 
-/// The words of a function with the key of each one. `calls` names the function that a `bl` goes to, or "".
-pub struct Code { words: Vec<u32>, keys: Vec<str>, calls: Vec<str>, points_to: Vec<str> }
+/// The code of a function with the key of each word. `calls` names the function that a `bl` goes to, or "".
+pub struct Code { body: Body, keys: Vec<str>, calls: Vec<str> }
 
 pub fn read_code(o: Object, f: Function) -> Code {
-    let c = Code { words: o.words(f), keys: [], calls: [], points_to: [] }
-    for i in 0..c.words.len() {
-        let to = ""
-        for r in relocs_of(o, f.section, f.start + i * 4) { to = meaning(o, r) }
-        c.keys.push(key_of(c.words[i], to))
-        c.calls.push(if c.words[i] >> 26 == 18 && to != "" { to.clone() } else { "" })
-        c.points_to.push(move to)
+    let body = read_body(o, f)
+    let pools = pools_of(body)
+    code_of(move body, pools)
+}
+
+/// The sections for which our function keeps the start of all constants in a register. In the original that is a normal name, so its code
+/// needs the list of ours.
+pub fn pools_of(ours: Body) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in ours.starts { if s.starts_with("...") && !out.contains(s[3..].clone()) { out.push(s[3..].clone()) } }
+    out
+}
+
+pub fn code_of(move body: Body, pools: Vec<str>) -> Code {
+    let keys: Vec<str> = []
+    let calls: Vec<str> = []
+    for i in 0..body.words.len() {
+        let to = without_braces(refers_to(body, i))
+        let start = body.starts[i].replace("...", "")
+        // The start of all constants is the same place in both, whatever stands there first.
+        keys.push(key_of(body.words[i], if start != "" && pools.contains(start) { "the start of $start" } else { to.clone() }))
+        calls.push(if body.words[i] >> 26 == 18 { to } else { "" })
     }
-    move c
+    Code { body, keys, calls }
 }
 
 /// Do two words differ, apart from the place in the stack frame and the bits that the linker fills in?
-priv fn differs(ours: Code, target: Code, i: u64) -> bool {
-    if ours.keys[i] != target.keys[i] { return true }
-    let x = ours.words[i]
-    let y = target.words[i]
-    if ours.points_to[i] != "" { return if x >> 26 == 18 { false } else { x & 0xFFE00000 != y & 0xFFE00000 } }
-    x != y && !is_stack_pair(x, y)
-}
+priv fn differs(ours: Code, target: Code, i: u64) -> bool { compare_word(ours.body, target.body, i) == .Code }
 
 /// The first branch that goes to another place, when the instructions are the same.
 pub fn other_branch(ours: Code, target: Code) -> Option<u64> {
-    for i in 0..ours.words.len() {
-        let op = ours.words[i] >> 26
-        if (op == 16 || op == 18) && differs(ours, target, i) { return .Some(i) }
+    for i in 0..ours.body.words.len() {
+        let op = ours.body.words[i] >> 26
+        // Other registers for the values that a call gets are no other branch.
+        if (op == 16 || op == 18) && ours.body.carries[i] == target.body.carries[i] && differs(ours, target, i) { return .Some(i) }
     }
     .None
 }
 
-/// Same, Stack when only the frame differs, or Code.
-pub fn compare_code(ours: Code, target: Code) -> Difference {
-    if ours.words.len() != target.words.len() { return .Code }
-    let stack = false
-    for i in 0..ours.words.len() {
-        if differs(ours, target, i) { return .Code }
-        if ours.points_to[i] == "" && is_stack_pair(ours.words[i], target.words[i]) { stack = true }
-    }
-    if stack { .Stack } else { .Same }
-}
+/// Same, Stack when only the frame differs, or Code. The rule is the one of gc.
+pub fn compare_code(ours: Code, target: Code) -> Difference { compare_bodies(ours.body, target.body) }
 
 pub fn count_differences(ours: Code, target: Code) -> u64 {
-    let n = std.num.max(ours.words.len(), target.words.len())
+    let n = std.num.max(ours.body.words.len(), target.body.words.len())
     let same: u64 = 0
-    for i in 0..std.num.min(ours.words.len(), target.words.len()) { if !differs(ours, target, i) { same += 1 } }
+    for i in 0..std.num.min(ours.body.words.len(), target.body.words.len()) { if !differs(ours, target, i) { same += 1 } }
     n - same
 }
 
