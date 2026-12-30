@@ -70,7 +70,9 @@ for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-
       for (const sub of [game, prompt, ...["src", "include", "libs"].map(d => join(game, d))]) await mkdir(sub)
       await writeFile(join(game, "src/test.cpp"), "GAME_MARKER\n")
       for (const name of ["AGENTS.md", "CLAUDE.md"]) await writeFile(join(game, name), "FORBIDDEN_MARKER")
+      const originalMask = process.umask(0o077)
       const { args, version } = await command({ game, model, image, effort: "low", prompt: "Review." }, prompt, server.url.origin)
+        .finally(() => process.umask(originalMask))
       expect(version).toMatch(/\d+\.\d+\.\d+/)
       const result = Bun.spawn(args, { stdin: new Blob(["Check source."]), stdout: "ignore", stderr: "ignore",
         signal: AbortSignal.timeout(20000) })

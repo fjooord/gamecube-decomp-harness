@@ -34,9 +34,13 @@ export async function command(options: Options, folder: string, url: string) {
     if (!(await lstat(root)).isDirectory()) throw new Error("Invalid request: expected a game directory")
     args.push("-v", root + ":/work/" + dir + ":ro")
   }
+  // The engine has umask 077. Only these two public instructions cross the UID boundary.
+  await chmod(folder, 0o755)
   await writeFile(join(folder, "system"), prompt)
+  await chmod(join(folder, "system"), 0o644)
   if (codex) {
     await writeFile(join(folder, "schema"), schema)
+    await chmod(join(folder, "schema"), 0o644)
     for (const tool of ["codex-code-mode-host", "codex-exec-server"])
       args.push("-v", join(dirname(binary), tool) + ":/usr/local/bin/" + tool + ":ro")
     args.push("-v", join(dirname(binary), "../codex-resources/bwrap") + ":/usr/bin/bwrap:ro",
@@ -65,7 +69,6 @@ export const cliReviewer = (options: Options): Reviewer => async (input, signal)
   const { model } = options
   const key = (await Bun.file(join(homedir(), ".config/token-gateway/mini-key")).text()).trim()
   const folder = await mkdtemp(join(tmpdir(), "gc-review-"))
-  await chmod(folder, 0o755)
   const prefix = "/" + crypto.randomUUID()
   const codex = model.startsWith("gpt-")
   const path = codex ? "/backend-api/codex/responses" : "/v1/messages"
