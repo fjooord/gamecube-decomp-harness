@@ -1,7 +1,7 @@
 /// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
 namespace gc
 
-const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE | gc check --function F [--unit U] [--jobs 4]"
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc check --function F [--unit U] [--jobs 4]"
 
 /// The value of `--name`, or "".
 priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
@@ -44,6 +44,19 @@ priv fn check_options(args: Vec<str>, known: Vec<str>) fails { Wrong } {
     }
 }
 
+@derive(std.Json)
+priv struct EditFile { edits: Vec<Edit> }
+
+/// `{"edits": [...]}` as in a variant, or only the list.
+priv fn read_edits(file: str) -> Vec<Edit> needs { std.sys.Fs } fails { Wrong } {
+    let text = read_text(file)?
+    let edits = try { if text.trim().starts_with("[") { std.json.decode<Vec<Edit>>(text)? } else { std.json.decode<EditFile>(text)?.edits } } catch {
+        std.json.Bad { .. } => fail Wrong { why: "$file must hold {\"edits\": [{\"path\", \"old\", \"new\"}]}" },
+    }
+    if edits.is_empty() { fail Wrong { why: "$file has no edits" } }
+    edits
+}
+
 priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
     let command = if args.is_empty() { "" } else { args[0].clone() }
     match command {
@@ -56,15 +69,18 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
             check_options(args, ["--function", "--unit", "--batch", "--jobs"])?
             let file = needed(args, "--batch")?
             let batch = try { std.json.decode<Batch>(read_text(file)?)? } catch {
-                std.json.Bad { .. } => fail Wrong { why: "$file must hold {\"variants\": [{\"id\", \"patch\"}]}" },
+                std.json.Bad { .. } => fail Wrong { why: "$file must hold {\"variants\": [{\"id\", \"patch\"} or {\"id\", \"edits\": [{\"path\", \"old\", \"new\"}]}]}" },
                 Wrong { why } => fail Wrong { why },
             }
             let j = open_job(needed(args, "--function")?, option(args, "--unit")?, tools, scratch)?
             std.json.encode(run_batch(j, batch, jobs(args)?))
         }
         "keep" => {
-            check_options(args, ["--patch"])?
-            std.json.encode(keep(read_text(needed(args, "--patch")?)?, scratch))
+            check_options(args, ["--patch", "--edits"])?
+            let file = option(args, "--edits")?
+            if file == "" { return std.json.encode(keep(read_text(needed(args, "--patch")?)?, [], scratch)) }
+            if option(args, "--patch")? != "" { fail Wrong { why: "keep takes --patch or --edits, not both" } }
+            std.json.encode(keep("", read_edits(file)?, scratch))
         }
         "check" => {
             check_options(args, ["--function", "--unit", "--jobs"])?

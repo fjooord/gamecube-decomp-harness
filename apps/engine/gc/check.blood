@@ -76,6 +76,19 @@ pub fn compare_reports(before: Report, after: Report) -> (Vec<Change>, Vec<Chang
     (move better, move worse)
 }
 
+/// The files with fewer matched bytes of data than before.
+pub fn lost_data(before: Report, after: Report) -> Vec<str> {
+    let now: Map<str, u64> = Map.new()
+    for u in after.units { now.insert(u.name.clone(), std.num.parse_u64(u.measures.matched_data) ?? 0) }
+    let out: Vec<str> = []
+    for u in before.units {
+        let from = std.num.parse_u64(u.measures.matched_data) ?? 0
+        let to = now.lookup(u.name) ?? 0
+        if to < from { out.push("the matched data of ${u.name} falls by ${from - to} bytes, from $from to $to") }
+    }
+    out
+}
+
 /// Runs the game's clang-format on the changed sources, when the machine has it. Answers the files that it changed.
 priv fn format(files: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<str> = []
@@ -212,6 +225,7 @@ pub fn check(function: str, wanted: str, at_once: u64, scratch: str) -> CheckAns
         out.reasons.push(if w.to == 0.0 { "${w.function} in ${w.unit} is gone, it was at ${percent(w.from)}" }
             else { "${w.function} in ${w.unit} went from ${percent(w.from)} to ${percent(w.to)}" })
     }
+    out.reasons.append_move(lost_data(base, now))
     out.reasons.append_move(read_objects(units, base, now, better)?)
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }

@@ -1,10 +1,11 @@
 #!/bin/sh
-# prepare-game.sh OUT REVISION ORIG: a built Sunshine at REVISION in OUT, ready to copy for each job.
+# prepare-game.sh OUT REVISION ORIG: a built Sunshine at REVISION in OUT, ready to copy for each job. HEAD is the newest one upstream.
+# At the end it prints how to start a sandbox on it.
 # ORIG is a folder that holds GMSJ01/sys/main.dol and GMSJ01/files/mario.MAP.
 # The build runs at /work, as in a sandbox, because build.ninja holds absolute paths. A copy of OUT mounted at /work has nothing to build.
 # OUT/build/gc-base is the base that `gc check` compares with: the sources, the objects and the report of REVISION.
 set -eu
-out=$1 rev=$2 orig=$3 image=${IMAGE:-gc-worker}
+out=$(realpath -m "$1") rev=$2 orig=$3 image=${IMAGE:-gc-worker}
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 1; }
 git clone -q https://github.com/doldecomp/sms.git "$out"
 git -C "$out" checkout -q --detach "$rev"
@@ -27,4 +28,10 @@ podman run --rm -v "$out:/work" "$image" sh -euc '
   git rev-parse HEAD > $base/revision
   test -z "$(git status --porcelain)"
 '
-echo "$out: $(cat "$out/build/gc-base/revision")"
+cat <<END
+$out: $(cat "$out/build/gc-base/revision")
+
+A sandbox for one job. JOB is a new folder on the same disk. The base stays read-only, so a worker cannot change what it is compared with.
+  cp -a --reflink=always $out JOB
+  podman run --network none --cpus 4 --memory 2g -v JOB:/work -v $out/build/gc-base:/work/build/gc-base:ro $image
+END

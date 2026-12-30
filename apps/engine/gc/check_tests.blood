@@ -17,3 +17,12 @@ test "a neighbor that loses is worse, and a function that is gone too" {
     assert better.len() == 1 && better[0].function == "a"
     assert worse.len() == 2 && worse[0].to == 99.5 && worse[1].function == "c" && worse[1].to == 0.0
 }
+
+priv fn with_data(name: str, data: str) -> ReportUnit { ReportUnit { name: name.clone(), measures: Measures { matched_data: data.clone() } } }
+
+test "a file that loses matched data" {
+    let before = Report { units: [with_data("a", "268"), with_data("b", "8"), with_data("c", "0")] }
+    let after = Report { units: [with_data("a", "84"), with_data("b", "16"), with_data("c", "0")] }
+    assert lost_data(before, after) == ["the matched data of a falls by 184 bytes, from 268 to 84"]
+    assert lost_data(before, before).is_empty()
+}

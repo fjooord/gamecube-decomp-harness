@@ -27,17 +27,18 @@ pub fn diff(j: Job, limit: u64) -> DiffAnswer needs { std.sys.Fs, std.sys.Proces
         score: .None, stack_only: false, rows: [], more: 0, error: .None,
     }
     try {
-        let (s, _) = try_edit(j, "now", "", limit)?
+        let (s, _) = score_tree(j, "now", make_variant(j, "now", .None)?, limit)?
         out.score = .Some(s.score)
         out.stack_only = s.stack_only
         out.more = s.more
         out.rows = std.mem.take(mut s.rows)
-    } catch { Failed { why } => { out.error = .Some(why) } }
+    } catch { Failed { why, .. } => { out.error = .Some(why) } }
     move out
 }
 
+/// One edit to try: a unified diff, or texts to replace.
 @derive(std.Json)
-pub struct Variant { id: str, patch: str }
+pub struct Variant { id: str, patch: str = "", edits: Vec<Edit> = [] }
 @derive(std.Json)
 pub struct Batch { variants: Vec<Variant> }
 @derive(std.Json)
@@ -46,12 +47,12 @@ pub struct Worse { function: str, from: f64, to: f64 }
 @derive(std.Json)
 pub struct Result {
     id: str, score: Option<f64>, delta: Option<f64>, stack_only: bool, decided_by: Option<str>, rows: Vec<Row>, more: u64,
-    worse: Vec<Worse>, error: Option<str>, ms: u64,
+    worse: Vec<Worse>, error: Option<str>, error_kind: Option<str>, patch: Option<str>, ms: u64,
 }
 @derive(std.Json)
 pub struct TestAnswer { results: Vec<Result> }
 
-priv struct Outcome { score: Option<Score>, by_blood: bool, error: str, ms: u64 }
+priv struct Outcome { score: Option<Score> = .None, by_blood: bool = false, error: str = "", kind: str = "", patch: Option<str> = .None, ms: u64 = 0 }
 
 /// The commit of `/work` and everything that differs from it, with sizes and times. Two equal answers mean equal sources.
 priv fn work_state(j: Job) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -73,43 +74,86 @@ priv fn work_state(j: Job) -> str needs { std.sys.Fs, std.sys.Process } fails { 
 priv fn score_now(j: Job, limit: u64) -> (Score, bool) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     try {
         let kept = "${std.path.parent(j.scratch) ?? "/tmp"}/gc-now-${std.text.to_hex(std.crypto.sha256(work_state(j)?).to_vec())}.o"
-        if std.sys.Fs.exists(kept)? { return (score_object("$WORK/${j.unit.target}", kept, j.function, limit)?, false) }
-        let done = try_edit(j, "v0", "", limit)?
+        if std.sys.Fs.exists(kept)? { return (score_object("$WORK/${j.unit.target}", kept, "${j.scratch}/v0.json", j.function, limit)?, false) }
+        let done = score_tree(j, "v0", make_variant(j, "v0", .None)?, limit)?
         std.sys.Fs.rename("${j.scratch}/v0.o", kept)?
         move done
     } catch {
         std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
         NoScore { why } => fail Failed { why },
-        Failed { why } => fail Failed { why },
+        Failed { why, kind } => fail Failed { why, kind },
     }
 }
 
-/// Compiles and scores the file with `patch` on it, or as it is now. Also answers if Blood's object was the one that counted.
-priv fn try_edit(j: Job, name: str, patch: str, limit: u64) -> (Score, bool) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+/// The sources of one variant: a folder, the diff from `/work`, and if the precompiled header must be made again.
+priv struct Made { tree: str, patch: str = "", new_pch: bool = false }
+
+priv fn make_variant(j: Job, name: str, variant: Option<view Variant>) -> Made needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     try {
-        let tree = WORK.clone()
-        let object = "${j.scratch}/$name.o"
-        let on = if patch == "" { Touched {} } else { patch_files(patch)? }
-        let new_pch = j.pch is .Some(p) && (p.stale || on.files.any({ f => p.files.contains(f) }))
-        if patch != "" || new_pch {
-            tree = "${j.scratch}/$name"
-            if new_pch && j.pch is .Some(p) { on.files.push(p.object.clone()) }
-            make_tree(tree, on.files, j.unit.source)?
-            if patch != "" { apply_patch(tree, patch, on.level, "$tree.patch")? }
-            if new_pch && j.pch is .Some(p) { compile_pch(p, tree, j.tools)? }
+        let files: Vec<str> = []
+        let edited: Vec<NewFile> = []
+        let level: u64 = 0
+        if variant is .Some(v) {
+            if v.patch.is_empty() == v.edits.is_empty() { fail Failed { why: "a variant needs `patch` or `edits`, and not both", kind: "edit" } }
+            if v.edits.is_empty() {
+                let on = patch_files(v.patch)?
+                level = on.level
+                files = move on.files
+            } else {
+                edited = plan_edits(v.edits)?
+                for f in edited { files.push(f.path.clone()) }
+            }
         }
-        let by_blood = compile(j.unit, tree, object, false, j.tools)?
-        let score = score_object("$WORK/${j.unit.target}", object, j.function, limit)?
+        let new_pch = j.pch is .Some(p) && (p.stale || files.any({ f => p.files.contains(f) }))
+        if files.is_empty() && !new_pch { return Made { tree: WORK.clone() } }
+        let tree = "${j.scratch}/$name"
+        let real = files.clone()
+        if new_pch && j.pch is .Some(p) { real.push(p.object.clone()) }
+        make_tree(tree, real, j.unit.source)?
+        if edited.is_empty() {
+            if variant is .Some(v) { apply_patch(tree, v.patch, level, "$tree.patch")? }
+        } else { write_files(tree, edited)? }
+        Made { patch: tree_diff(tree, files)?, tree, new_pch }
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        Failed { why, kind } => fail Failed { why, kind },
+    }
+}
+
+/// Compiles and scores the file in the folder of a variant. Also answers if Blood's object was the one that counted.
+priv fn score_tree(j: Job, name: str, made: Made, limit: u64) -> (Score, bool) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    try {
+        let object = "${j.scratch}/$name.o"
+        if made.new_pch && j.pch is .Some(p) { compile_pch(p, made.tree, j.tools)? }
+        let by_blood = compile(j.unit, made.tree, object, false, j.tools)?
+        let score = score_object("$WORK/${j.unit.target}", object, "${j.scratch}/$name.json", j.function, limit)?
         if by_blood && score.score >= 100.0 {
-            by_blood = compile(j.unit, tree, object, true, j.tools)?
-            score = score_object("$WORK/${j.unit.target}", object, j.function, limit)?
+            by_blood = compile(j.unit, made.tree, object, true, j.tools)?
+            score = score_object("$WORK/${j.unit.target}", object, "${j.scratch}/$name.json", j.function, limit)?
         }
         (move score, by_blood)
     } catch {
-        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
         NoScore { why } => fail Failed { why },
-        Failed { why } => fail Failed { why },
+        Failed { why, kind } => fail Failed { why, kind },
     }
+}
+
+priv fn try_variant(j: Job, name: str, v: Variant) -> Outcome needs { std.sys.Fs, std.sys.Process } {
+    let out = Outcome {}
+    try {
+        let made = make_variant(j, name, .Some(v))?
+        // The diff is there also when the code does not compile.
+        out.patch = .Some(made.patch.clone())
+        let (s, by_blood) = score_tree(j, name, made, 8)?
+        out.score = .Some(move s)
+        out.by_blood = by_blood
+    } catch {
+        Failed { why, kind } => {
+            out.error = why
+            out.kind = kind
+        }
+    }
+    move out
 }
 
 /// Three decimals more than objdiff shows, so a difference has no float dust.
@@ -119,10 +163,12 @@ pub fn run_batch(j: Job, batch: Batch, at_once: u64) -> TestAnswer needs { std.s
     // Job 0 is the file as it is now: every variant is compared with it.
     let outcomes = std.tasks.for_n_bounded(batch.variants.len() + 1, at_once, { i =>
         let start = std.perf.now_ns()
-        let done = try {
-            let (s, by_blood) = if i == 0 { score_now(j, 0)? } else { try_edit(j, "v$i", batch.variants[i - 1].patch, 8)? }
-            Outcome { score: .Some(move s), by_blood, error: "", ms: 0 }
-        } catch { Failed { why } => Outcome { score: .None, by_blood: false, error: why, ms: 0 } }
+        let done = if i > 0 { try_variant(j, "v$i", batch.variants[i - 1]) } else {
+            try {
+                let (s, by_blood) = score_now(j, 0)?
+                Outcome { score: .Some(move s), by_blood }
+            } catch { Failed { why, kind } => Outcome { error: why, kind } }
+        }
         done.ms = (std.perf.now_ns() - start) / 1_000_000
         move done
     })
@@ -131,7 +177,7 @@ pub fn run_batch(j: Job, batch: Batch, at_once: u64) -> TestAnswer needs { std.s
         let o = outcomes[i + 1]
         let r = Result {
             id: batch.variants[i].id.clone(), score: .None, delta: .None, stack_only: false, decided_by: .None, rows: [], more: 0,
-            worse: [], error: .None, ms: o.ms,
+            worse: [], error: .None, error_kind: .None, patch: o.patch.clone(), ms: o.ms,
         }
         if o.score is .Some(s) {
             r.score = .Some(s.score)
@@ -148,7 +194,10 @@ pub fn run_batch(j: Job, batch: Batch, at_once: u64) -> TestAnswer needs { std.s
                     }
                 }
             }
-        } else { r.error = .Some(o.error.clone()) }
+        } else {
+            r.error = .Some(o.error.clone())
+            if o.kind != "" { r.error_kind = .Some(o.kind.clone()) }
+        }
         results.push(move r)
     }
     // Best first. At the same score, the one that hurts fewer neighbors.
@@ -161,12 +210,27 @@ pub fn run_batch(j: Job, batch: Batch, at_once: u64) -> TestAnswer needs { std.s
 }
 
 @derive(std.Json)
-pub struct KeepAnswer { kept: bool, @std.Json(omit_empty) files: Vec<str>, @std.Json(omit_empty) error: Option<str> }
+pub struct KeepAnswer {
+    kept: bool, @std.Json(omit_empty) files: Vec<str> = [], @std.Json(omit_empty) error: Option<str> = .None,
+    @std.Json(omit_empty) error_kind: Option<str> = .None,
+}
 
-pub fn keep(patch: str, scratch: str) -> KeepAnswer needs { std.sys.Fs, std.sys.Process } {
+/// Puts one patch or a list of edits into `/work`: all of it or nothing.
+pub fn keep(patch: str, edits: Vec<Edit>, scratch: str) -> KeepAnswer needs { std.sys.Fs, std.sys.Process } {
     try {
-        let on = patch_files(patch)?
-        apply_patch(WORK, patch, on.level, "$scratch/keep.patch")?
-        KeepAnswer { kept: true, files: move on.files, error: .None }
-    } catch { Failed { why } => KeepAnswer { kept: false, files: [], error: .Some(why) } }
+        let files: Vec<str> = []
+        if edits.is_empty() {
+            let on = patch_files(patch)?
+            apply_patch(WORK, patch, on.level, "$scratch/keep.patch")?
+            files = move on.files
+        } else {
+            let edited = plan_edits(edits)?
+            write_files(WORK, edited)?
+            for f in edited { files.push(f.path.clone()) }
+        }
+        KeepAnswer { kept: true, files }
+    } catch {
+        std.sys.IoError { path, kind } => KeepAnswer { kept: false, error: .Some("$path: ${kind.message()}") },
+        Failed { why, kind } => KeepAnswer { kept: false, error: .Some(why), error_kind: if kind == "" { .None } else { .Some(kind) } },
+    }
 }
