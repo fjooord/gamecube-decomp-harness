@@ -6,11 +6,12 @@ Shows a worker what the original does at the C level that our source does not. T
 /opt/gc/draft --unit mario/MoveBG/MapObjMare --function receiveMessage__14TCogwheelScaleFP9THitActorUl
 ```
 
-It compiles the file as it is now with real MWCC, decompiles both objects with m2c, and compares the two texts. Nothing in `/work` changes. One call takes about 0.3 to 0.6 seconds.
+It compiles the file as it is now with real MWCC, decompiles both objects with m2c, and compares the two texts. Nothing in `/work` changes. One call takes about 1 second.
 
 | Field | Meaning |
 |---|---|
 | `changes` | Our lines and the original's lines where they say something different |
+| `like` | Matched code of this game that makes instructions the original has at that place and ours does not. Absent when there is no good hit |
 | `names_only` | How many lines differ only in register or stack names |
 | `draft` | The whole original as C. Only below 95%, or when there are no changes |
 | `built_score` | The score in the game copy's report, not of the current edit |
@@ -32,6 +33,23 @@ m2c guesses names and types. The text is a hint about structure, not source to p
 | 100, false alarms | 600 | 15 | 10 | 583 | 0 |
 
 m2c cannot read 2 of the 600. For the 590 open functions without a change, the rest is order, registers, stack or inlining, and `diff` is the better tool.
+
+## like: how this game writes the same instructions elsewhere
+
+`like.py build` runs one time in `prepare-game.sh`, in about 5 seconds. It compiles every GC/1.2.5 file with the recorder of [why](../why/README.md), which tells the source line of each instruction, and stores the patterns of 5, 7, 10 and 14 instructions of 8,250 matched functions in `build/gc-base/like.pickle`. Registers, members and symbols get numbers in the order they appear, so a member that is read twice still shows. For a function, `draft` looks up the original's patterns around each place where ours has other instructions. It returns only code that shares rare names with this function, at most 2 hits for each of 3 places.
+
+```json
+{"ours": "53: mNoteEffectMtxPtr = getModel()->getAnmMtx(tab->getIndex(jointName));",
+ "original": ["clrlwi r0, r31, 16", "lwz r3, 0x58(r3)"],
+ "matched": [{"at": "src/MoveBG/MapObjPinna.cpp:647", "source": "int jointIdx\n= ...getIndex(\"center\");\nMtxPtr mtx = getModel()->getAnmMtx((u16)jointIdx);"}]}
+```
+
+With an `int` local and the `(u16)` cast, that function matches.
+
+- It is rare: 83 of 1,021 open functions get a hit. That is 67 of 390 where `why` says `instructions`, 16 of 121 with `order`, and none where only registers or the stack differ. 25 of the 83 also had no line in `changes`.
+- About 25 of the 83 looked useful when read. The others match by accident, often on a common line such as `if (spine->getTime() == 0)`.
+- 14 of the useful ones were tried as edits. 10 made the score better, and 5 of those were then finished: 1 exact, 4 with only the stack left.
+- It has no answer for a pattern that no matched function has. `control__13TMapObjSwitchFv` is one: it reads a member again after a check, and no matched code with those names does.
 
 ## Why it does not score the draft
 
