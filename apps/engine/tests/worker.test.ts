@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { fauxAssistantMessage, type FauxResponseStep } from "#pi/model"
-import { Effect } from "effect"
-import { call, scripted } from "../fake"
+import { Effect, Schema } from "effect"
+import { call, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
 import { sandbox, sweep } from "../sandbox"
 import { work } from "../worker"
 import fixture from "./fake.json"
 
 const config = { image: "gc-engine-test", commandSeconds: 5, model: "script", thinking: "high" as const, contextWindow: 272000 }
-const job = { symbol: "demo", source: "value.txt" }
+const job = { symbol: "demo", unit: "demo", source: "value.txt" }
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", config.image]).success
 
 async function run(script: FauxResponseStep[], options = config, budget_minutes = 1) {
@@ -20,15 +20,16 @@ async function run(script: FauxResponseStep[], options = config, budget_minutes 
   const events = (kind: string) => rows.filter(r => r.kind === kind).map(r => JSON.parse(r.data))
   const timeline = journal.show(id)!
   const count = journal.history(job).length
+  const exported = journal.export(id)!
   const library = journal.library(job.symbol)
   journal.db.close()
   expect(Bun.spawnSync(["podman", "container", "exists", events("container")[0].name]).exitCode).toBe(1)
-  return { result, paused, events, timeline, count, library }
+  return { result, paused, events, timeline, count, library, exported }
 }
 
 describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
   test("one conversation rejects, resumes, passes, refuses coding and saves a lesson", async () => {
-    const { events, count, library, timeline } = await run(scripted(fixture))
+    const { events, count, library, timeline } = await run(scripted(Schema.decodeUnknownSync(fixtureSchema)(fixture)))
     expect(count).toBe(3)
     expect(events("check").map(r => r.status)).toEqual(["rejected", "passed"])
     expect(events("check")[1].patch).toContain("+right")
@@ -47,6 +48,58 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
     expect(timeline).toContain("lesson-1")
     expect(timeline).toContain("tokens")
   }, 15000)
+
+  test("a saved partial survives two lower finishes and is delivered to the library", async () => {
+    const check = () => call("finish", { reason: "Out of ideas" })
+    const { result, events, exported, timeline } = await run([
+      call("edit", { path: "value.txt", old: "base", replacement: "near" }), check(),
+      call("edit", { path: "value.txt", old: "near", replacement: "lower" }), check(), check(),
+      fauxAssistantMessage("Done")
+    ])
+    expect(events("check").map(c => c.score_after)).toEqual([97, 95, 95])
+    expect(events("answer").filter(a => a.text.includes("You can continue"))).toHaveLength(2)
+    expect(timeline.match(/You can continue/g)).toHaveLength(2)
+    expect(events("write-up")[0]).toContain("97%")
+    expect(result.check?.score_after).toBe(97)
+    expect(exported.result.check.patch).toContain("+near")
+    expect(exported.result.check.patch).not.toContain("+lower")
+    expect(exported.messages.filter(m => m.role === "user")).toHaveLength(2)
+  }, 15000)
+
+  test("a no-change finish after a reset delivers the earlier accepted patch", async () => {
+    const check = () => call("finish", { reason: "Out of ideas" })
+    const { result, exported } = await run([
+      call("edit", { path: "value.txt", old: "base", replacement: "near" }), check(),
+      call("bash", { command: "git restore value.txt" }), check(), fauxAssistantMessage("Done")
+    ])
+    expect(result.status).toBe("passed")
+    expect(result.stoppedBy).toBe("nothing")
+    expect(exported.result.check.patch).toContain("+near")
+    expect(exported.checks.map(c => c.status)).toEqual(["passed", "nothing"])
+  })
+
+  test("a stack-only remainder ends coding immediately", async () => {
+    const { result } = await run([
+      call("edit", { path: "value.txt", old: "base", replacement: "stack" }),
+      call("finish", { reason: "Stack only" }), fauxAssistantMessage("Done")
+    ])
+    expect(result.check?.score_after).toBe(99)
+  })
+
+  test("edit and compile failures are distinct in show and export", async () => {
+    const { timeline, exported } = await run([
+      call("test_variants", { idea: "Try invalid edits", expect: "Two failures", variants: [
+        { id: "missing", edits: [{ path: "value.txt", old: "missing", new: "x" }] },
+        { id: "syntax", edits: [{ path: "value.txt", old: "base", new: "bad-syntax" }] }
+      ] }), call("finish", { reason: "No gain" }), fauxAssistantMessage("Done")
+    ])
+    expect(timeline).toContain("edit failed")
+    expect(timeline).toContain("compile failed")
+    expect(exported.tests.map(t => t.error_kind)).toEqual(["edit", "compile"])
+    expect(exported.tests[1].patch).toContain("+bad-syntax")
+    expect(exported.ideas[0].test_ids).toEqual(exported.tests.map(t => t.id))
+    expect(exported.tokens.output).toBeGreaterThan(0)
+  })
 
   test("a 429 retries the same request with no new user message and no gain can save nothing", async () => {
     const { result, events, library, paused } = await run([

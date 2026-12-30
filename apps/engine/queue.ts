@@ -1,9 +1,9 @@
 import { Effect, Latch } from "effect"
 
-export type Job = { symbol: string; source: string; unit?: string; budget_minutes?: number }
+export type Job = { symbol: string; source: string; unit: string; budget_minutes?: number }
 
 // File and unit are separate because one unit can share a symbol with another.
-export const targetArgs = (job: Job) => ["--function", job.symbol, ...(job.unit ? ["--unit", job.unit] : [])]
+export const targetArgs = (job: Job) => ["--function", job.symbol, "--unit", job.unit]
 
 // Each slot takes the oldest runnable job. Check and reserve the file together,
 // without yielding. A release wakes all slots, including those waiting on files.

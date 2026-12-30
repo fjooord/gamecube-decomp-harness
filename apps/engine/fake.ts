@@ -1,9 +1,13 @@
 import { fauxAssistantMessage, fauxThinking, fauxToolCall, type FauxResponseStep, type TranscriptContext } from "#pi/model"
 import { Schema } from "effect"
 
-export const fixture = Schema.Struct({
-  bad: Schema.String, good: Schema.String, idea: Schema.String, expect: Schema.String, lesson: Schema.String
-})
+const edits = Schema.NonEmptyArray(Schema.Struct({ path: Schema.String, old: Schema.String, new: Schema.String }))
+export const fixture = Schema.Union([
+  Schema.Struct({ finish: Schema.Literal("nothing") }),
+  Schema.Struct({
+    bad: edits, good: edits, idea: Schema.String, expect: Schema.String, lesson: Schema.String
+  })
+])
 
 export const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" })
@@ -16,8 +20,15 @@ function answer(context: TranscriptContext) {
 }
 
 export function scripted(data: typeof fixture.Type): FauxResponseStep[] {
+  if ("finish" in data) return [
+    call("finish", { reason: "No changes in this scripted job." }),
+    ctx => {
+      if (!JSON.stringify(ctx.messages.at(-1)).includes("No gain")) throw new Error("Expected a no-change write-up.")
+      return fauxAssistantMessage("Done.")
+    }
+  ]
   const marker = "Compare both results before deciding."
-  const variants = [{ id: "control", patch: data.bad }, { id: "candidate", patch: data.good }]
+  const variants = [{ id: "control", edits: [...data.bad] }, { id: "candidate", edits: [...data.good] }]
   let tests: string[] = []
   const keep = (variant: string) => (ctx: TranscriptContext) => {
     const results: { id: string; variant: string }[] = JSON.parse(answer(ctx)).results

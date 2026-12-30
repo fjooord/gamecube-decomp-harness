@@ -50,18 +50,20 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
   const name = `gc-engine-${crypto.randomUUID()}`
   // Register this before run. Podman can create a container even when run fails.
   yield* Effect.addFinalizer(() => remove(name).pipe(Effect.orDie))
-  yield* podman(["run", "-d", "--name", name, "--label", `${label}=${process.pid}`,
-    "--pull=never", "--http-proxy=false", "--network=none", "--cpus=1", "--memory=2g",
-    ...config.game ? ["--volume", `${config.game}:/work:O`] : [],
-    "--workdir=/work", "--entrypoint=sleep", config.image, "infinity"])
+  yield* Effect.uninterruptible(podman(["run", "-d", "--name", name, "--label", `${label}=${process.pid}`,
+    "--pull=never", "--http-proxy=false", "--network=none", "--cpus=4", "--memory=2g",
+    ...config.game ? ["--volume", `${config.game}:/work:O`,
+      "--volume", `${config.game}/build/gc-base:/work/build/gc-base:ro`] : [],
+    "--workdir=/work", "--entrypoint=sleep", config.image, "infinity"]))
 
   // The in-guest timeout owns the process group, even if the Podman client dies.
-  const exec = (argv: string[], input = "") => podman([
-    "exec", "-i", name, "timeout", "--kill-after=2", String(config.commandSeconds), ...argv
-  ], input, (config.commandSeconds + 10) * 1000)
+  const exec = (argv: string[], input = "", seconds = config.commandSeconds) => podman([
+    "exec", "-i", name, "timeout", "--kill-after=2", String(seconds), ...argv
+  ], input, (seconds + 10) * 1000)
 
   const gc = (args: string[], input?: string) => {
     const command = ["/opt/gc/gc", ...args]
+    if (args[0] === "check") return exec(command, "", Math.max(120, config.commandSeconds))
     if (input === undefined) return exec(command)
     return exec(["sh", "-ec", `p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"; "$@" "$p"`, "gc", ...command], input)
   }

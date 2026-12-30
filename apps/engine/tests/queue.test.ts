@@ -6,7 +6,7 @@ import { system } from "../prompt"
 
 test("a freed slot takes the oldest unlocked file, but a gateway pause holds all new jobs", async () => {
   const start: string[] = []
-  const jobs = ["a", "a", "b", "c", "d"].map((source, i) => ({ source, symbol: String(i) }))
+  const jobs = ["a", "a", "b", "c", "d"].map((source, i) => ({ source, unit: source, symbol: String(i) }))
   const log: string[] = []
   const twoStarted = Latch.makeUnsafe()
   const fourStarted = Latch.makeUnsafe()
@@ -37,7 +37,7 @@ test("a freed slot takes the oldest unlocked file, but a gateway pause holds all
 
 test("tests belong to one run, cleared facts disappear from search and retain history", () => {
   const journal = new Journal(":memory:")
-  const job = { symbol: "demo", source: "demo.cpp" }
+  const job = { symbol: "demo", unit: "demo", source: "demo.cpp" }
   const a = journal.start(job)
   const b = journal.start(job)
   const t = journal.test(a, "guess", "change", "diff", { id: "1", score: null, error: "compile", ms: 2 })
@@ -59,4 +59,25 @@ test("tests belong to one run, cleared facts disappear from search and retain hi
 
 test("system prompt stays under the word limit", () => {
   expect(system.split(/\s+/).length).toBeLessThan(600)
+})
+
+test("recovery retains accepted work, token counts and distinct old diagnostics", () => {
+  const journal = new Journal(":memory:")
+  const id = journal.start({ symbol: "demo", unit: "demo", source: "demo.cpp" })
+  journal.accept(id, { score_after: 97, patch: "accepted" })
+  journal.event(id, "message", { role: "assistant", content: [], usage: {
+    input: 42, cacheRead: 1234, cacheWrite: 8, output: 17
+  } })
+  for (const error of ["patch does not apply", "syntax error"]) {
+    journal.test(id, "idea", "expected", "", { id: error, score: null, ms: 0, error })
+  }
+  journal.recover(() => false)
+  const data = journal.export(id)!
+  expect(data.result.check.patch).toBe("accepted")
+  expect(data.job.status).toBe("interrupted")
+  expect(data.tests.map(t => t.error_kind)).toEqual(["edit", "compile"])
+  expect(data.tokens).toEqual({ new_input: 50, cached_input: 1234, output: 17 })
+  expect(journal.status()[0]).toMatchObject(data.tokens)
+  expect(journal.show(id)).toContain("50 new input, 1234 cached input, 17 output tokens")
+  journal.db.close()
 })

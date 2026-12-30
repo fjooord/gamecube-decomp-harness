@@ -22,13 +22,17 @@ const link = T.Object({
 })
 const batch = T.Object({
   idea: T.Optional(T.String({ description: "Required. Name the idea before testing it." })),
-  expect: text, variants: T.Array(T.Object({ id: text, patch: text }), { minItems: 1 })
+  expect: text, variants: T.Array(T.Object({ id: text, edits: T.Array(T.Object({
+    path: text, old: text, new: T.String()
+  }), { minItems: 1 }) }), { minItems: 1 })
 })
 
 const extra = [Schema.Record(Schema.String, Schema.Unknown)] as const
 const results = Schema.Struct({
   results: Schema.Array(Schema.StructWithRest(Schema.Struct({
     id: Schema.String, score: Schema.NullOr(Schema.Number), error: Schema.NullOr(Schema.String), ms: Schema.Number,
+    patch: Schema.NullOr(Schema.String),
+    error_kind: Schema.NullOr(Schema.Literals(["edit", "compile"])),
     decided_by: Schema.NullOr(Schema.Literals(["blood", "real"]))
   }), extra))
 })
@@ -37,7 +41,30 @@ const check = Schema.StructWithRest(Schema.Struct({
   score_before: Schema.NullOr(Schema.Number), score_after: Schema.NullOr(Schema.Number), patch: Schema.String
 }), extra)
 export type Check = typeof check.Type
-export type Progress = { writing: boolean; check?: Check; stop?: string }
+export type Progress = {
+  writing: boolean; check?: Check; best?: Check; stop?: string
+  budgetMs: number; deadline: number; repeats: number
+}
+
+// Only a real accepted check can replace the patch delivered to the lead.
+export function finish(state: Progress, result: Check, now: number, stackOnly: boolean) {
+  state.check = result
+  if (result.status === "rejected") {
+    state.repeats = 0
+    return result
+  }
+  if (result.status === "passed" && result.score_after !== null) {
+    const improved = result.score_after > (state.best?.score_after ?? -1)
+    if (improved) state.best = result
+    state.repeats = improved ? 0 : state.repeats + 1
+    if (result.score_after < 100 && !stackOnly && state.deadline - now > state.budgetMs / 3 && state.repeats < 2) {
+      return { ...result, best_score: state.best?.score_after,
+        message: "Your best accepted patch is saved. You can continue working toward 100%." }
+    }
+  }
+  state.stop = result.status
+  return result
+}
 
 const edit = `import sys,json,pathlib
 args = json.load(sys.stdin)
@@ -69,14 +96,14 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   const tests = (args: Static<typeof batch>) => Effect.gen(function* () {
     const idea = args.idea?.trim()
     if (!idea) return "Name the idea before testing variants."
-    const patches = new Map(args.variants.map(v => [v.id, v.patch]))
+    const patches = new Map(args.variants.map(v => [v.id, v.edits]))
     if (patches.size !== args.variants.length) return "Give each variant a different ID."
     const raw = yield* box.gc(["test", ...target, "--batch"], JSON.stringify({ variants: args.variants }))
     const parsed = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(results))(raw)
     if (parsed.results.length !== patches.size || new Set(parsed.results.map(r => r.id)).size !== patches.size ||
       parsed.results.some(r => !patches.has(r.id))) return "The scorer returned unexpected variant IDs."
-    return { results: parsed.results.map(r => ({
-      ...r, variant: r.id, id: journal.test(id, idea, args.expect, patches.get(r.id)!, r)
+    return { results: parsed.results.map(({ patch, ...r }) => ({
+      ...r, variant: r.id, id: journal.test(id, idea, args.expect, patch ?? "", { ...r, edits: patches.get(r.id)! })
     })) }
   })
 
@@ -94,18 +121,28 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       ({ command }) => box.exec(["bash", "-c", command])),
     tool("coding", "diff", "Compare this function with its target.", T.Object({ rows: T.Optional(T.Integer({ minimum: 1 })) }),
       ({ rows = 24 }) => box.gc(["diff", ...target, "--rows", String(rows)])),
-    tool("coding", "test_variants", "Test one idea with unified diffs against the current tree. Each result.id is a test ID.", batch, tests),
+    tool("coding", "test_variants", "Test one idea with literal text edits against the current tree. Each result.id is a test ID.", batch, tests),
     tool("coding", "keep_variant", "Apply a tested patch.", T.Object({ test_id: text }), ({ test_id }) => {
-      const patch = journal.patch(id, test_id)
-      return patch ? box.gc(["keep", "--patch"], patch) : Effect.succeed("Use a test ID from this job.")
+      const edits = journal.edits(id, test_id)
+      return edits ? box.gc(["keep", "--edits"], edits) : Effect.succeed("Use a compiled test ID from this job.")
     }),
-    tool("coding", "finish", "Run the final real MWCC check.", T.Object({ reason: text }), ({ reason }) => Effect.gen(function* () {
+    tool("coding", "finish", "Check a match or finish when out of ideas.", T.Object({ reason: text }), ({ reason }) => Effect.gen(function* () {
       const raw = yield* box.gc(["check", ...target])
       const result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw)
-      state.check = result
       journal.event(id, "check", { reason, ...result })
-      if (result.status !== "rejected") state.stop = result.status
-      return result
+      const answer = finish(state, result, Date.now(), result.stack_only === true)
+      if (state.best === result) journal.accept(id, result)
+      if (!state.stop && result.status === "passed" && result.stack_only === undefined) {
+        const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ stack_only: Schema.Boolean })))),
+          Effect.orElseSucceed(() => ({ stack_only: false }))
+        )
+        if (remaining.stack_only) {
+          state.stop = "passed"
+          return result
+        }
+      }
+      return answer
     })),
     tool("both", "library", "Look up evidence by symbol, file or text.", T.Object({ query: text }),
       ({ query }) => Effect.sync(() => journal.library(query))),
