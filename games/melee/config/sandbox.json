@@ -1,10 +1,10 @@
 {
   "default_profile": "2-core",
-  "snapshot_baked_rev": "c302741689bd67c361cd7faadb221df3193992c3",
+  "snapshot_baked_rev": "a1718ca7a9759167267779e5dd6755c27cb7a855",
   "workspace_root": "/opt/melee",
   "profiles": {
     "2-core": {
-      "snapshot_name": "melee-sandbox-20260916-c302741",
+      "snapshot_name": "melee-sandbox-20261230-a1718ca-2-core",
       "resource_class": {
         "cpu": 2,
         "memory_gib": 4,
@@ -12,7 +12,7 @@
       }
     },
     "4-core": {
-      "snapshot_name": "melee-sandbox-20260916-c302741-4c",
+      "snapshot_name": "melee-sandbox-20261230-a1718ca-4-core",
       "resource_class": {
         "cpu": 4,
         "memory_gib": 8,
