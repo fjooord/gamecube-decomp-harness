@@ -38,7 +38,7 @@ Exit 0 is an answer. Exit 2 is a wrong call, with `error`.
 
 `inside` says what an edit changed in the compiler, seen from the original. For example:
 
-- `The compiler makes the same code as before this edit.` About half of the variants that workers try are like this.
+- `The compiler makes the same code as before this edit.` More than a third of the variants that workers try are like this.
 - `2 instructions differ, 5 before. like the original now: \`lwzx\`. lost: \`lwz 0\`. still the original does \`lwz 260\` again, ours keeps the value at line 484 ...`
 - `3 values in a wrong register, 5 before. right now: \`gridX\`. next: the variable \`i\` needs a higher number than ...`
 
