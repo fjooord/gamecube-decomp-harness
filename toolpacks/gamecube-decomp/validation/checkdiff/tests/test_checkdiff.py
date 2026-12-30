@@ -36,18 +36,18 @@ def diff_result(func_name: str, percent: float, returncode: int = 0) -> subproce
 
 class BuildUnitTest(unittest.TestCase):
     def test_clean_compile_skips_include_diagnosis(self) -> None:
-        compiled = SimpleNamespace(obj=Path("candidate.o"))
+        compiled = SimpleNamespace(obj=Path("candidate.o"), fast=False)
         with (
             mock.patch.object(checkdiff, "direct_compile", return_value=compiled) as direct_compile,
             mock.patch.object(checkdiff.subprocess, "run") as run,
         ):
             self.assertIs(checkdiff.build_unit("melee/lb/lbtime"), compiled)
 
-        direct_compile.assert_called_once_with("melee/lb/lbtime")
+        direct_compile.assert_called_once_with("melee/lb/lbtime", fast=False)
         run.assert_not_called()
 
     def test_non_symbol_compile_failure_is_replayed_without_diagnosis(self) -> None:
-        def fail_compile(_obj_path: str):
+        def fail_compile(_obj_path: str, *, fast: bool):
             print("expression syntax error")
             print("direct compile failed:", file=sys.stderr)
             return None
@@ -67,10 +67,10 @@ class BuildUnitTest(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), "direct compile failed:\n")
 
     def test_missing_prototype_runs_diagnosis_then_retries(self) -> None:
-        compiled = SimpleNamespace(obj=Path("candidate.o"))
+        compiled = SimpleNamespace(obj=Path("candidate.o"), fast=False)
         compile_calls = 0
 
-        def compile_after_diagnosis(_obj_path: str):
+        def compile_after_diagnosis(_obj_path: str, *, fast: bool):
             nonlocal compile_calls
             compile_calls += 1
             if compile_calls == 1:
@@ -98,7 +98,7 @@ class BuildUnitTest(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), "")
 
     def test_fixer_noop_keeps_only_retry_compile_diagnostics(self) -> None:
-        def missing_symbol(_obj_path: str):
+        def missing_symbol(_obj_path: str, *, fast: bool):
             print("undefined identifier 'CodexMissingSymbol'")
             print("direct compile failed:", file=sys.stderr)
             return None
@@ -165,7 +165,7 @@ class ObjdiffTest(unittest.TestCase):
         self.assertIn("functionRelocDiffs=data_value", command)
 
     def test_exact_single_check_runs_objdiff_once(self) -> None:
-        compiled = SimpleNamespace(obj=Path("candidate.o"))
+        compiled = SimpleNamespace(obj=Path("candidate.o"), fast=False)
         result = diff_result("lbTime_8000AEC8", 100.0)
         stdout = io.StringIO()
         with (
@@ -182,7 +182,7 @@ class ObjdiffTest(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), "lbTime_8000AEC8: PASS (100.00000%)\n")
 
     def test_mismatch_preserves_relocation_only_diagnostic(self) -> None:
-        compiled = SimpleNamespace(obj=Path("candidate.o"))
+        compiled = SimpleNamespace(obj=Path("candidate.o"), fast=False)
         results = [
             diff_result("lbTime_8000AEC8", 90.0),
             diff_result("lbTime_8000AEC8", 100.0),
@@ -205,7 +205,7 @@ class ObjdiffTest(unittest.TestCase):
         )
 
     def test_summary_mismatch_keeps_relaxed_relocation_classification(self) -> None:
-        compiled = SimpleNamespace(obj=Path("candidate.o"))
+        compiled = SimpleNamespace(obj=Path("candidate.o"), fast=False)
         results = [
             diff_result("lbTime_8000AEC8", 90.0),
             diff_result("lbTime_8000AEC8", 100.0),

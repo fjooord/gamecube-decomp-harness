@@ -34,6 +34,7 @@ from typing import Optional
 from objdiff_path import objdiff_cli
 from ninja_compile import (
     CompiledObject,
+    confirm_with_stock,
     direct_compile,
     find_unit_for_function,
 )
@@ -71,14 +72,16 @@ def _emit_compile_output(stdout: str, stderr: str) -> None:
     sys.stderr.write(stderr)
 
 
-def build_unit(obj_path: str) -> Optional[CompiledObject]:
-    """Compile a TU, diagnosing includes only for MWCC missing-symbol errors."""
+def build_unit(obj_path: str, *, fast: bool = False) -> Optional[CompiledObject]:
+    """Compile a TU, diagnosing includes only for MWCC missing-symbol errors.
+
+    `fast` allows the native port of MWCC. Use `strict_diff` for its score."""
     c_file = ROOT / get_project_layout(ROOT).source_path_for_unit(obj_path)
 
     compile_stdout = io.StringIO()
     compile_stderr = io.StringIO()
     with contextlib.redirect_stdout(compile_stdout), contextlib.redirect_stderr(compile_stderr):
-        compiled = direct_compile(obj_path)
+        compiled = direct_compile(obj_path, fast=fast)
     if compiled is not None:
         _emit_compile_output(compile_stdout.getvalue(), compile_stderr.getvalue())
         return compiled
@@ -101,7 +104,7 @@ def build_unit(obj_path: str) -> Optional[CompiledObject]:
 
     # The first failure is superseded by the include diagnosis. If the fixer
     # found nothing, this retry emits the same compile diagnostics as before.
-    return direct_compile(obj_path)
+    return direct_compile(obj_path, fast=fast)
 
 
 def run_diff(
@@ -146,6 +149,22 @@ def run_diff(
         capture_output=capture,
         text=capture,
     )
+
+
+def strict_diff(obj_path: str, compiled: CompiledObject, func_name: str):
+    """(run_diff result, strict percent or None). Stock MWCC decides an exact match:
+    when the native port made the object, stock compiles the TU before the match counts."""
+    result = run_diff(obj_path, compiled.obj, func_name, capture=True)
+    percent = symbol_match_percent(result.stdout, func_name) if result.returncode == 0 else None
+    if not compiled.fast or percent is None or percent < EXACT_MATCH_PERCENT:
+        return result, percent
+    same = confirm_with_stock(obj_path, compiled)
+    if same is None:
+        return result, None
+    if not same:
+        result = run_diff(obj_path, compiled.obj, func_name, capture=True)
+        percent = symbol_match_percent(result.stdout, func_name) if result.returncode == 0 else None
+    return result, percent
 
 
 def verdict_line(func_name: str, strict_percent: Optional[float], relaxed_percent: Optional[float]) -> tuple[str, bool]:
@@ -246,7 +265,7 @@ def build_units(func_units: dict[str, list[str]]) -> dict[str, CompiledObject]:
     """Compile each translation unit once. Returns compiled objects by path."""
     built: dict[str, CompiledObject] = {}
     for obj_path in func_units:
-        compiled = build_unit(obj_path)
+        compiled = build_unit(obj_path, fast=True)
         if compiled is not None:
             built[obj_path] = compiled
     return built
@@ -314,17 +333,16 @@ def check_single(func_name: str, full_diff: bool) -> int:
         print(f"error: could not find function '{func_name}' in report.json", file=sys.stderr)
         return 1
 
-    compiled = build_unit(obj_path)
+    compiled = build_unit(obj_path, fast=True)
     if compiled is None:
         return 1
 
-    result = run_diff(obj_path, compiled.obj, func_name, capture=True)
+    result, strict_percent = strict_diff(obj_path, compiled, func_name)
     if result.stderr:
         print(result.stderr, file=sys.stderr, end="")
     if result.returncode != 0:
         print(result.stdout, end="")
         return result.returncode
-    strict_percent = symbol_match_percent(result.stdout, func_name)
     relaxed_percent = None
     if strict_percent is not None and strict_percent < EXACT_MATCH_PERCENT:
         relaxed_result = run_diff(obj_path, compiled.obj, func_name, capture=True, strict=False)
@@ -358,8 +376,7 @@ def check_multiple(func_names: list[str]) -> int:
             continue
 
         for func_name in funcs:
-            result = run_diff(obj_path, compiled.obj, func_name, capture=True)
-            strict_percent = symbol_match_percent(result.stdout, func_name) if result.returncode == 0 else None
+            _result, strict_percent = strict_diff(obj_path, compiled, func_name)
             if strict_percent is None:
                 relaxed_result = run_diff(obj_path, compiled.obj, func_name, capture=True, strict=False)
                 label = "objdiff error" if relaxed_result.returncode != 0 else "unknown"

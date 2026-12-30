@@ -174,6 +174,7 @@ tar -h -C "$CHECKOUT" \
   --exclude='./.pi-sessions' \
   --exclude='./.pi-agent' \
   --exclude='./build/orchestrator-direct-compile' \
+  --exclude='./build/compilers-fast' \
   --exclude='./build/mwcc-dump' \
   --exclude='./build/cargo' \
   --exclude='./.venv' \
@@ -287,6 +288,7 @@ require_file "$PAYLOAD_TOOLPACK/_shared/toolpack_runtime.py"
 require_file "$PAYLOAD_TOOLPACK/_impl/gamecube/tools/mwcc_ref.lock.json"
 require_file "$PAYLOAD_TOOLPACK/_impl/gamecube/tools/fetch_mwcc_ref.sh"
 require_file "$PAYLOAD_TOOLPACK/_impl/gamecube/tools/refs.lock.json"
+require_file "$PAYLOAD_TOOLPACK/_impl/gamecube/tools/fast_compilers.lock.json"
 require_dir "$PAYLOAD_TOOLPACK/compiler/mwcc_alloc/native"
 
 printf '%s\n' "$(bash "$SCRIPT_DIR/content_stamp.sh" "$PAYLOAD_TOOLPACK" .ready)" > "$PAYLOAD_TOOLPACK/.ready"
@@ -450,6 +452,20 @@ if [ -f "$LINUX_OBJDIFF" ]; then
   cp -a "$LINUX_OBJDIFF" "$PAYLOAD/checkout/build/tools/objdiff-cli"
   cp -a "$LINUX_OBJDIFF" "$PAYLOAD/provenance/objdiff-cli-3.6.1-score/"
 fi
+# Native MWCC ports, untracked like wibo: $STATE_TOOLS/mwblood/<version>/mwblood-linux-x86_64.
+# Optional: without them ninja_compile.py scores with stock MWCC. One that is not the
+# pinned build fails the bundle, and the checkout's own build/compilers-fast is not copied.
+FAST_SHIPPED=()
+while read -r ver sha; do
+  native="$STATE_TOOLS/mwblood/$ver/mwblood-linux-x86_64"
+  if [ ! -f "$native" ]; then warn "native MWCC port not baked: $native is missing"; continue; fi
+  [ "$(sha256_file "$native")" = "$sha" ] || die "$native is not the build pinned in fast_compilers.lock.json"
+  mkdir -p "$PAYLOAD/checkout/build/compilers-fast/$ver"
+  cp "$native" "$PAYLOAD/checkout/build/compilers-fast/$ver/mwblood"
+  chmod 0755 "$PAYLOAD/checkout/build/compilers-fast/$ver/mwblood"
+  FAST_SHIPPED+=("$sha  checkout/build/compilers-fast/$ver/mwblood")
+done < <(python3 -c 'import json, sys; [print(k, v) for k, v in sorted(json.load(open(sys.argv[1]))["linux-x86_64"].items())]' \
+  "$PAYLOAD_TOOLPACK/_impl/gamecube/tools/fast_compilers.lock.json")
 
 echo "Artifact SHA-256:" >&2
 for artifact in \
@@ -472,6 +488,7 @@ if [ -f "$LINUX_OBJDIFF" ]; then
   printf '%s  %s\n' "$(sha256_file "$PAYLOAD/checkout/build/tools/objdiff-cli")" \
     "checkout/build/tools/objdiff-cli"
 fi
+if [ "${#FAST_SHIPPED[@]}" -gt 0 ]; then printf '%s\n' "${FAST_SHIPPED[@]}"; fi
 if [ -f "$PAYLOAD/traced-compilers/SHA256SUMS" ]; then
   sed 's#  #  traced-compilers/#' "$PAYLOAD/traced-compilers/SHA256SUMS"
 fi

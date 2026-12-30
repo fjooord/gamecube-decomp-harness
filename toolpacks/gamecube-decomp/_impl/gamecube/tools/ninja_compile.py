@@ -12,6 +12,10 @@ For SJIS rules, sjiswrap is omitted only when a retained depfile proves the TU
 source and every dependency are ASCII; `MWCC_NO_SJIS_BYPASS=1` disables that
 optimization. The runner is wibo when available, with Wine as the macOS fallback.
 
+With `fast=True` the native port of the same MWCC version compiles instead, when
+`build/compilers-fast/<mw_version>/mwblood` exists (see "Fast compiler" below).
+Stock MWCC still decides every match: `confirm_with_stock()`.
+
 `compile_source_text()` additionally lets a caller compile an in-memory
 *candidate* source (the permuter's mutated text): it writes the text to a
 hidden temp `.c` **in the original source file's directory**, so that
@@ -84,6 +88,7 @@ class BuildBlock:
 class CompiledObject:
     obj: Path
     tmpdir: tempfile.TemporaryDirectory
+    fast: bool = False  # made by the native port, not by stock MWCC
 
 
 def _absolute_path(path: Path) -> Path:
@@ -1292,13 +1297,75 @@ def _can_bypass_sjiswrap(
     return verdict
 
 
+# --- Fast compiler -----------------------------------------------------------
+#
+# A native port of MWCC gives the same objects, messages and exit codes as stock
+# and needs no wibo, sjiswrap or object cache. It is for scoring candidates only.
+# Ninja, the shared build and runner validation never use it, and a caller must
+# take a match to `confirm_with_stock()` before it reports or applies it.
+
+FAST_COMPILERS = "build/compilers-fast"
+# MWCC accepts with 0 and rejects with 1 or 2. Everything else (98: stock depends
+# on leftover memory here; a crash; a binary for another system) is no answer.
+_FAST_ANSWERS = (0, 1, 2)
+
+
+def fast_compiler_path(mw_version: str) -> Optional[Path]:
+    """The native port of `mw_version` ("GC/1.2.5n"), or None: stock compiles."""
+    if os.environ.get("MWCC_FAST_DISABLE") == "1":
+        return None
+    path = ROOT / FAST_COMPILERS / mw_version / "mwblood"
+    return path if os.access(path, os.X_OK) and path.is_file() else None
+
+
+def is_fast_command(command: List[str]) -> bool:
+    return command[0] == "/usr/bin/env"
+
+
+def fast_command_answered(returncode: Optional[int]) -> bool:
+    return returncode in _FAST_ANSWERS
+
+
+def confirm_with_stock(obj_path: str, compiled: CompiledObject) -> Optional[bool]:
+    """Compile the TU again with stock MWCC and put the stock object in `compiled`.
+
+    True: the port's object was byte-identical. False: it was not, so score the
+    object again. None: stock does not compile the TU, so there is no match.
+    """
+    if not compiled.fast:
+        return True
+    stock = direct_compile(obj_path)
+    if stock is None:
+        return None
+    same = stock.obj.read_bytes() == compiled.obj.read_bytes()
+    if not same:
+        print(
+            f"fast compiler differs from stock MWCC for {obj_path}; stock is used",
+            file=sys.stderr,
+        )
+    compiled.tmpdir.cleanup()
+    compiled.obj, compiled.tmpdir, compiled.fast = stock.obj, stock.tmpdir, False
+    return same
+
+
 def _compiler_prefix(
     block: BuildBlock, *, obj_path: str, sources: List[str], quiet: bool,
-    compiler_override: Optional[Path] = None,
+    compiler_override: Optional[Path] = None, fast: bool = False,
 ) -> Optional[list]:
     """[runner, (sjiswrap,) mwcceppc.exe] for this TU's rule, or None if a
     prerequisite is missing. `compiler_override` replaces the stock
-    mwcceppc.exe (e.g. the traced build of the same version)."""
+    mwcceppc.exe (e.g. the traced build of the same version). `fast` gives the
+    native port when it is there (`is_fast_command`)."""
+    native = fast_compiler_path(block.mw_version) if fast and compiler_override is None else None
+    if native is not None:
+        stock = ROOT / "build" / "compilers" / block.mw_version / "mwcceppc.exe"
+        return [
+            "/usr/bin/env",
+            f"MWBLOOD_ARGV0={stock}",  # messages name the program
+            f"MWBLOOD_SJIS={int('sjis' in block.rule)}",  # reads UTF-8 like sjiswrap
+            "MWBLOOD_UNSURE=1",
+            str(native),
+        ]
     sjiswrap = ROOT / "build/tools/sjiswrap.exe"
     compiler = compiler_override or ROOT / "build" / "compilers" / block.mw_version / "mwcceppc.exe"
     runner = _runner_command()
@@ -1336,6 +1403,7 @@ def direct_compile(
     extra_env: Optional[Dict[str, str]] = None,
     timeout: Optional[float] = None,
     output_cap: Optional[int] = DEFAULT_OUTPUT_CAP,
+    fast: bool = False,
 ) -> Optional[CompiledObject]:
     """Compile one TU directly from its build.ninja MWCC settings.
 
@@ -1351,7 +1419,8 @@ def direct_compile(
     `compiler_override` swaps in another mwcceppc.exe, `extra_env` is merged
     over the environment, `timeout` kills the compile's process group after
     that many seconds (None: no deadline) and `output_cap` bounds captured
-    output (see run_bounded).
+    output (see run_bounded). `fast` tries the native port first; the result's
+    `fast` says if it made the object.
     """
     try:
         block = find_build_block(obj_path)
@@ -1368,10 +1437,11 @@ def direct_compile(
     src = src_override if src_override is not None else block.src
     cmd_prefix = _compiler_prefix(
         block, obj_path=obj_path, sources=[src], quiet=quiet,
-        compiler_override=compiler_override,
+        compiler_override=compiler_override, fast=fast,
     )
     if cmd_prefix is None:
         return None
+    used_fast = is_fast_command(cmd_prefix)
     dtk = ROOT / "build/tools/dtk"
     if "extab" in block.rule and not dtk.exists():
         if not quiet:
@@ -1409,6 +1479,16 @@ def direct_compile(
     result = run_bounded(
         cmd, cwd=ROOT, env=extra_env, timeout=timeout, output_cap=output_cap
     )
+    if used_fast and not result.timed_out and (
+        not fast_command_answered(result.returncode)
+        or (result.returncode == 0 and not tmp_obj.exists())
+    ):
+        tmpdir.cleanup()
+        left = None if timeout is None else max(0.001, timeout - (time.monotonic() - started))
+        return direct_compile(
+            obj_path, src_override=src_override, quiet=quiet, prefix=prefix,
+            extra_env=extra_env, timeout=left, output_cap=output_cap,
+        )
     if result.timed_out:
         if not quiet:
             print(f"direct compile timed out after {timeout:g}s (killed)", file=sys.stderr)
@@ -1440,7 +1520,7 @@ def direct_compile(
             tmpdir.cleanup()
             return None
 
-    return CompiledObject(obj=tmp_obj, tmpdir=tmpdir)
+    return CompiledObject(obj=tmp_obj, tmpdir=tmpdir, fast=used_fast)
 
 
 def source_dir_for(obj_path: str) -> Path:

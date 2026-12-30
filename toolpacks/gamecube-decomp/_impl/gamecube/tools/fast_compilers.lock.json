@@ -1,0 +1,11 @@
+{
+  "about": "SHA-256 of the native MWCC ports that ninja_compile.py can use to score candidates (build/compilers-fast/<version>/mwblood in a checkout). Built outside git from the CC0 MWCC decompilation (rayanht/mwcc 92f893f) translated to Blood. Each one equals stock MWCC on every Melee and Sunshine file of its version.",
+  "linux-x86_64": {
+    "GC/1.2.5": "559b4d7fc96049c3680e7ddc574403debedf6744c1d0c6bbed1a3510f90c0541",
+    "GC/1.2.5n": "7a8ee479919b7b505036248c2fb63381bf4f680477076671ec6fadda7afc1016"
+  },
+  "darwin-arm64": {
+    "GC/1.2.5": "c76ee9d3caf6143efd10be6bfcb399ef0897f67de4bda45dca13a06e00808dae",
+    "GC/1.2.5n": "62a092578e4f34ba800f834def54c7d39697987c38c44766eb4419a9063fb443"
+  }
+}
