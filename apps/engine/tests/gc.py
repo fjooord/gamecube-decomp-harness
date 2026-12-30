@@ -16,8 +16,9 @@ if op != "keep":
     symbol = args[args.index("--function") + 1]
 scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "lower": 95, "stack": 99}
 if op == "diff":
+    rows = [dict(i=0, kind="delete", target="stwu r1, -0x30(r1)", ours=None)] if value.read_text().strip() == "base" else []
     result = dict(function=symbol, unit=unit, source=source,
-                  score=scores[value.read_text().strip()], stack_only=value.read_text().strip() == "stack", rows=[], more=0)
+                  score=scores[value.read_text().strip()], stack_only=value.read_text().strip() == "stack", rows=rows, more=0)
 elif op == "why":
     result = dict(function=symbol, source=source, state="registers", differ=2, choice="register", value="the variable `x`",
                   original_needs="a higher number than the variable `y`", proved=True, edit="Declare the first one before the second one.")

@@ -6,7 +6,7 @@ import { Cause, Data, Effect, Exit, Schema } from "effect"
 import { provider, retryGateway, type ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
 import { targetArgs, type Job } from "./queue"
-import { defaultReviewer, inspection, question, type Reviewer } from "./review"
+import { defaultReviewer, diffRows, inspection, question, reviewerEffort, type Reviewer } from "./review"
 import { cliReviewer } from "./review-cli"
 import { sandbox, type SandboxConfig } from "./sandbox"
 import type { Journal } from "./store"
@@ -56,7 +56,7 @@ function prompt(session: AgentSession, text: string) {
 
 export type WorkerConfig = SandboxConfig & ModelConfig & { reviewerModel?: string }
 const diff = Schema.StructWithRest(Schema.Struct({
-  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number
+  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows
 }), [Schema.Record(Schema.String, Schema.Unknown)])
 
 export const work = Effect.fn("engine.work")(function* (
@@ -72,12 +72,13 @@ export const work = Effect.fn("engine.work")(function* (
 
   journal.event(id, "initial", { score: first.score })
   const budgetMs = (job.budget_minutes ?? 30) * 60000
-  const state: Progress = { writing: false, deadline: 0, budgetMs, repeats: 0 }
+  const state: Progress = { firstDiff: first.rows, writing: false, deadline: 0, budgetMs, repeats: 0 }
+  const reviewModel = config.reviewerModel ?? defaultReviewer
   const reviewer = script ? scriptedReviewer ?? (async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   })) : cliReviewer({
-    model: config.reviewerModel ?? defaultReviewer, effort: "low", image: config.image, game: box.dir,
+    model: reviewModel, effort: reviewerEffort(reviewModel), image: config.image, game: box.dir,
     prompt: question + "\n" + inspection
   })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable)
@@ -102,7 +103,7 @@ export const work = Effect.fn("engine.work")(function* (
   }), session => Effect.sync(() => session.dispose()))
 
   observe(session, journal, id)
-  journal.event(id, "reviewer", { model: script ? "script" : config.reviewerModel ?? defaultReviewer })
+  journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   retryGateway(session, unavailable, (attempt, ms) => journal.event(id, "retry", { attempt, ms }))
   let reminded = false
   const finish = session.agent.finishTurn

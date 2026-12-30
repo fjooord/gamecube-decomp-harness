@@ -5,7 +5,13 @@ import { dirname } from "node:path"
 import manifest from "../package.json"
 import { Effect, Redacted } from "effect"
 import { codexPayload, gateway, retryable } from "../model"
-import { review, reviewInput } from "../review"
+import { defaultReviewer, review, reviewerEffort, reviewInput } from "../review"
+
+test("the default Opus reviewer and the Astra override use their measured effort levels", () => {
+  expect(defaultReviewer).toBe("claude-opus-5-6")
+  expect(reviewerEffort(defaultReviewer)).toBe("medium")
+  expect(reviewerEffort("gpt-6.3-astra")).toBe("low")
+})
 
 test("both models retry transport failures but stop on invalid requests and aborts", async () => {
   for (const message of ["400 Bad Request", "invalid_request_error", "context_length_exceeded",

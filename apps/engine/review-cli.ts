@@ -12,12 +12,12 @@ const schema = JSON.stringify({
   }
 })
 
-type Options = { model: string; effort: "low" | "medium"; image: string; game: string; prompt: string; once?: boolean }
+type Options = { model: string; effort: "low" | "medium"; image: string; game: string; prompt: string }
 
 // The CLI gets an empty home and just the three source directories. Even the CLI process
 // has no gateway credential. Only its bounded model requests pass through the host.
 export async function command(options: Options, folder: string, url: string) {
-  const { model, effort, image, game, prompt, once } = options
+  const { model, effort, image, game, prompt } = options
   const codex = model.startsWith("gpt-")
   const cli = codex ? "codex" : "claude"
   const binary = await realpath(Bun.which(cli) ?? join(homedir(), ".local/bin", cli))
@@ -55,11 +55,11 @@ export async function command(options: Options, folder: string, url: string) {
       "-c", 'approval_policy="never"', "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
       "-c", "features.memories=false", "-")
   } else {
-    const tools = once ? "" : "Read,Grep,Glob"
+    const tools = "Read,Grep,Glob"
     args.push("-e", "ANTHROPIC_API_KEY=local", "-e", "ANTHROPIC_BASE_URL=" + url, "-e", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
       image, "-p", "--bare", "--restricted", "--model", model, "--effort", effort, "--tools", tools, "--allowedTools", tools,
       "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
-      "--setting-sources", "", "--max-turns", once ? "1" : "5", "--system-prompt-file", "/prompt/system",
+      "--setting-sources", "", "--max-turns", "5", "--system-prompt-file", "/prompt/system",
       "--json-schema", schema, "--output-format", "json")
   }
   return { args, name, version: (await new Response(version.stdout).text()).trim() }
