@@ -75,11 +75,6 @@ priv fn kind_of(l: Line, other: Line) -> str {
     }
 }
 
-/// A name that the compiler or dtk made up, so it says nothing.
-priv fn is_made_up(name: str) -> bool {
-    name.starts_with("@") || name.starts_with(".") || name.starts_with("lbl_") || name.starts_with("jumptable_") || name.contains("$")
-}
-
 /// Why two equal instructions still differ: `symbol`, `constant` or "".
 priv fn other_place(t: Line, target_names: Vec<str>, o: Line, our_names: Vec<str>, same_constant: (str, str) -> bool) -> str {
     if t.instruction is .Some(x) && o.instruction is .Some(y) && x.relocation is .Some(p) && y.relocation is .Some(q) {
@@ -133,17 +128,21 @@ pub fn read_scores(json: [u8], function: str, limit: u64, same_constant: (str, s
 /// Runs objdiff-cli on `target` (from the game) and `ours`, and compares the function word by word as well.
 pub fn score_object(target: str, ours: str, function: str, limit: u64) -> Score needs { std.sys.Process, std.sys.Fs } fails { NoScore } {
     try {
+        // Through a file: the answer can be 4 MB, and a pipe takes 20 ms longer for that.
+        let json = "$ours.json"
         // The settings of `objdiff-cli report`. With the settings of `diff`, 54 of 12,881 functions score lower than in the report.
         let args: Vec<str> = [
-            "diff", "-1", target.clone(), "-2", ours.clone(), "-o", "-", "--format", "json",
+            "diff", "-1", target.clone(), "-2", ours.clone(), "-o", json.clone(), "--format", "json",
             "-c", "functionRelocDiffs=none", "-c", "ppc.calculatePoolRelocations=false", function.clone(),
         ]
         let cmd = command("$WORK/build/tools/objdiff-cli", move args, WORK)
-        let run = std.sys.run_bytes(cmd, 1 << 30)?
+        let run = std.sys.run_bytes(cmd, 0)?
         if run.status != .Code(0) { fail NoScore { why: "objdiff-cli: ${std.text.from_utf8_lossy(run.stderr).trim()}" } }
         let a = Object.parse(std.sys.Fs.read(ours)?)?
         let b = Object.parse(std.sys.Fs.read(target)?)?
-        let (score, name) = read_scores(run.stdout, function, limit, { (x: str, y: str) -> bool => same_constant(b, x, a, y) })?
+        let text = std.sys.Fs.read(json)?
+        std.sys.Fs.remove(json)?
+        let (score, name) = read_scores(text, function, limit, { (x: str, y: str) -> bool => same_constant(b, x, a, y) })?
         if name != "" && score.score < 100.0 {
             if a.function(name) is .Some(fa) && b.function(function) is .Some(fb) {
                 score.stack_only = compare_functions(a, fa, b, fb) == .Stack

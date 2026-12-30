@@ -63,17 +63,40 @@ priv fn constant_differs(a: Object, x: Reloc, b: Object, y: Reloc) -> bool {
     rx != ry
 }
 
+/// A name that the compiler or dtk made up, so it says nothing.
+pub fn is_made_up(name: str) -> bool {
+    name.starts_with("@") || name.starts_with(".") || name.starts_with("lbl_") || name.starts_with("jumptable_") || name.contains("$")
+}
+
+priv fn same_bytes(a: Object, s: Symbol, b: Object, t: Symbol) -> bool {
+    if !holds_constant(a, s) || !holds_constant(b, t) { return true }
+    let size = std.num.min(s.size, t.size).to_i64()
+    constant_bytes(a, s.section, s.value.to_i64(), size) == constant_bytes(b, t.section, t.value.to_i64(), size)
+}
+
 /// Do two constants, named as the compiler numbers them, hold the same bytes?
 pub fn same_constant(a: Object, x: str, b: Object, y: str) -> bool {
     for s in a.symbols {
-        if s.name != x || !holds_constant(a, s) { continue }
-        for t in b.symbols {
-            if t.name != y || !holds_constant(b, t) { continue }
-            let size = std.num.min(s.size, t.size).to_i64()
-            return constant_bytes(a, s.section, s.value.to_i64(), size) == constant_bytes(b, t.section, t.value.to_i64(), size)
-        }
+        if s.name == x { for t in b.symbols { if t.name == y { return same_bytes(a, s, b, t) } } }
     }
     true
+}
+
+/// What the score cannot see in two functions with the same instructions: another symbol, or a constant with another value.
+pub fn hidden_difference(ours: Object, f: Function, target: Object, g: Function) -> str {
+    for i in 0..std.num.min(f.size, g.size) / 4 {
+        let xs = relocs_of(ours, f.section, f.start + i * 4)
+        let ys = relocs_of(target, g.section, g.start + i * 4)
+        if xs.len() != 1 || ys.len() != 1 { continue }
+        let s = ours.symbols[xs[0].sym]
+        let t = target.symbols[ys[0].sym]
+        if s.name.starts_with("@") && t.name.starts_with("@") {
+            if !same_bytes(ours, s, target, t) { return "it reads a constant with another value in instruction $i" }
+        } else if s.name != t.name && !is_made_up(s.name) && !is_made_up(t.name) {
+            return "it uses ${s.name} where the game has ${t.name}"
+        }
+    }
+    ""
 }
 
 priv fn holds_constant(o: Object, s: Symbol) -> bool {
@@ -89,12 +112,13 @@ priv fn constant_bytes(o: Object, section: u64, from: i64, size: i64) -> Vec<u8>
 
 priv fn inner_relocs(o: Object, section: u64, from: i64, size: i64) -> Vec<str> {
     let out: Vec<str> = []
-    for r in o.sections[section].relocs {
-        let at = r.at.to_i64() - from
-        if at >= 0 && at < size {
-            let t = reloc_target(o, r)
-            out.push("$at ${r.kind} ${t.place} ${t.off}")
-        }
+    let s = o.sections[section]
+    let i = s.reloc_from(std.num.max(from, 0).to_u64())
+    while i < s.relocs.len() && s.relocs[i].at.to_i64() < from + size {
+        let r = s.relocs[i]
+        let t = reloc_target(o, r)
+        out.push("${r.at.to_i64() - from} ${r.kind} ${t.place} ${t.off}")
+        i += 1
     }
     out.sort()
     out
@@ -103,7 +127,12 @@ priv fn inner_relocs(o: Object, section: u64, from: i64, size: i64) -> Vec<str> 
 /// The relocations of the word at `at`, in one order for both objects.
 priv fn relocs_of(o: Object, section: u64, at: u64) -> Vec<Reloc> {
     let out: Vec<Reloc> = []
-    for r in o.sections[section].relocs { if r.at & ~3u64 == at { out.push(r) } }
+    let s = o.sections[section]
+    let i = s.reloc_from(at)
+    while i < s.relocs.len() && s.relocs[i].at < at + 4 {
+        out.push(s.relocs[i])
+        i += 1
+    }
     out
 }
 
@@ -202,8 +231,11 @@ pub fn carry_is_read(words: Vec<u32>, index: u64, relocated: Vec<bool>) -> bool 
 
 priv fn relocated_words(o: Object, f: Function, count: u64) -> Vec<bool> {
     let out: Vec<bool> = Vec.filled(count, false)
-    for r in o.sections[f.section].relocs {
-        if r.at >= f.start && (r.at - f.start) / 4 < count { out[(r.at - f.start) / 4] = true }
+    let s = o.sections[f.section]
+    let i = s.reloc_from(f.start)
+    while i < s.relocs.len() && (s.relocs[i].at - f.start) / 4 < count {
+        out[(s.relocs[i].at - f.start) / 4] = true
+        i += 1
     }
     out
 }

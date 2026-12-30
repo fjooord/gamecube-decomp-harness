@@ -1,7 +1,7 @@
 /// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
 namespace gc
 
-const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE | gc check --function F [--unit U]"
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE | gc check --function F [--unit U] [--jobs 4]"
 
 /// The value of `--name`, or "".
 priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
@@ -24,6 +24,16 @@ priv fn number(args: Vec<str>, name: str, normal: u64) -> u64 fails { Wrong } {
     let v = option(args, name)?
     if v == "" { return normal }
     try { std.num.parse_u64(v)? } catch { _ => fail Wrong { why: "$name needs a number, not $v" } }
+}
+
+/// How many compiles run at once: 4, or the CPUs that the sandbox may use when that is less. More only slows them down.
+priv fn jobs(args: Vec<str>) -> u64 needs { std.sys.Fs } fails { Wrong } {
+    let limit = (std.sys.Fs.read_text("/sys/fs/cgroup/cpu.max") ?? "max 1").trim().split(" ")
+    let cpus = if limit[0] == "max" || limit.len() < 2 { 4 } else {
+        let period = std.num.max(std.num.parse_u64(limit[1]) ?? 100_000, 1)
+        ((std.num.parse_u64(limit[0]) ?? 4 * period) + period - 1) / period
+    }
+    std.num.max(number(args, "--jobs", std.num.min(cpus, 4))?, 1)
 }
 
 priv fn check_options(args: Vec<str>, known: Vec<str>) fails { Wrong } {
@@ -50,11 +60,19 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
                 Wrong { why } => fail Wrong { why },
             }
             let j = open_job(needed(args, "--function")?, option(args, "--unit")?, tools, scratch)?
-            std.json.encode(run_batch(j, batch, std.num.max(number(args, "--jobs", 4)?, 1)))
+            std.json.encode(run_batch(j, batch, jobs(args)?))
         }
         "keep" => {
             check_options(args, ["--patch"])?
             std.json.encode(keep(read_text(needed(args, "--patch")?)?, scratch))
+        }
+        "check" => {
+            check_options(args, ["--function", "--unit", "--jobs"])?
+            let at_once = jobs(args)?
+            try { std.json.encode(check(needed(args, "--function")?, option(args, "--unit")?, at_once, scratch)?) } catch {
+                NoCheck { why } | BadObject { why } => fail Wrong { why },
+                _ => ?,
+            }
         }
         _ => fail Wrong { why: USAGE },
     }

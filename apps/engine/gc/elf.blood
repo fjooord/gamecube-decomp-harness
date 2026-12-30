@@ -3,6 +3,7 @@ namespace gc
 
 @derive(Copy)
 pub struct Reloc { at: u64, kind: u32, sym: u64, addend: i64 }
+/// `relocs` is in order of address.
 pub struct Section { name: str, kind: u32, flags: u32, start: u64, size: u64, relocs: Vec<Reloc> = [] }
 pub struct Symbol { name: str, value: u64, size: u64, kind: u8, section: u64 }
 pub struct Function { name: str, section: u64, start: u64, size: u64 }
@@ -27,6 +28,17 @@ priv fn be16(d: [u8], at: u64) -> u32 { (d[at].to_u32() << 8) | d[at + 1].to_u32
 priv fn text_at(d: [u8], table: u64, off: u64) -> str {
     let from = table + off
     std.text.from_utf8_lossy(d[from..std.bytes.find_byte(d, from, d.len(), 0)])
+}
+
+/// The index of the first relocation at `at` or later.
+pub fn Section.reloc_from(s: Section, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = s.relocs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if s.relocs[mid].at < at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
 }
 
 pub fn Section.is_code(s: Section) -> bool { s.flags & 4 != 0 }
@@ -71,7 +83,8 @@ pub fn Object.parse(move data: Vec<u8>) -> Object fails { BadObject } {
                 relocs.push(Reloc { at: be32(data, e).to_u64(), kind: info & 255, sym: (info >> 8).to_u64(), addend: be32(data, e + 8).to_i32().to_i64() })
             }
         }
-        sections[on].relocs.append_move(move relocs)
+        relocs.sort_by({ (a: Reloc, b: Reloc) -> Ordering => a.at.cmp(b.at) })
+        sections[on].relocs = move relocs
     }
     let functions = find_functions(sections, symbols)
     Object { data, sections, symbols, functions }

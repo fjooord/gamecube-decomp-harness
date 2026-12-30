@@ -17,7 +17,7 @@ ENV PATH=/opt/blood-lang:/usr/local/bin:/usr/bin:/bin BLOOD_CC=/usr/bin/clang-16
 FROM build AS gc
 COPY gc /src/gc
 # Blood leaves link-time optimization out without a word when it finds no ld.lld.
-RUN cd /src/gc && command -v ld.lld && blood build --offline --release --lto thin -o /opt/gc.bin
+RUN cd /src/gc && command -v ld.lld && blood test --offline && blood build --offline --release --lto thin -o /opt/gc.bin
 
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git ninja-build python3 ripgrep \

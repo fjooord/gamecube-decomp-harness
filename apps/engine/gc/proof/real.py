@@ -34,15 +34,15 @@ def scores(unit, obj):
 
 def score_edit(unit, patch):
     """Scores of every function of `unit` with `patch` on a full copy of the sources, or None when it does not compile."""
-    folder = tempfile.mkdtemp(prefix="real-")
+    folder = tempfile.mkdtemp(prefix="real-", dir="/work/build")  # the same disk, so the copy shares its blocks
     try:
-        for d in ("src", "include", "libs"):
-            shutil.copytree(d, f"{folder}/{d}")
+        subprocess.run(["cp", "-a", "--reflink=auto", "src", "include", "libs", folder], check=True)
         os.makedirs(f"{folder}/build/GMSJ01")
         for d in ("tools", "compilers"):
             os.symlink(f"/work/build/{d}", f"{folder}/build/{d}")
-        shutil.copytree("build/GMSJ01/include", f"{folder}/build/GMSJ01/include")
-        subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch, text=True, cwd=folder, check=True)
+        subprocess.run(["cp", "-a", "build/GMSJ01/include", f"{folder}/build/GMSJ01/include"], check=True)
+        # Without the ceiling, git finds the repo of /work, and skips every file outside this folder without a word.
+        subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], input=patch, text=True, cwd=folder, check=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": "/work/build"})
         if "-prefix" in edge(UNITS[unit]["base_path"])[3] and not mwcc("/work/build/GMSJ01/include/SMS.mch", folder, "-o", "build/GMSJ01/include", "-precompile", "SMS.mch"):
             return None
         if not mwcc(UNITS[unit]["base_path"], folder, "-o", f"{folder}/out.o"):

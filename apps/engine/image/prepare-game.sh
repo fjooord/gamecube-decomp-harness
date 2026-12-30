@@ -8,6 +8,10 @@ out=$1 rev=$2 orig=$3 image=${IMAGE:-gc-worker}
 [ ! -e "$out" ] || { echo "$out exists" >&2; exit 1; }
 git clone -q https://github.com/doldecomp/sms.git "$out"
 git -C "$out" checkout -q --detach "$rev"
+# A copy has other inode numbers. Without this, git takes every file of a copy for changed, `git checkout -- .` writes them all again,
+# and ninja then builds everything and downloads its tools.
+git -C "$out" config core.checkStat minimal
+git -C "$out" config core.trustctime false
 cp -r "$orig/GMSJ01/." "$out/orig/GMSJ01/"
 podman run --rm -v "$out:/work" "$image" sh -euc '
   python3 configure.py

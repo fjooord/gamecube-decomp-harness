@@ -1,0 +1,79 @@
+"""Proof 2 of the contract: what `gc check` answers. Runs in a sandbox on a game prepared at 103286f4, the parent of two real improvements:
+python3 checks.py GC [CASE...]
+"""
+import json, subprocess, sys, time
+
+from real import gc
+
+tool = sys.argv[1]
+NEXT = "15ffa7ee5fa9a29f19189bc630e52a0c7d056ae4"
+CARD, CARD_H = "src/System/CardManager.cpp", "include/System/CardManager.hpp"
+INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
+git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
+
+
+def improve():
+    git("checkout", NEXT, "--", CARD, CARD_H)
+    git("reset", "-q")
+
+
+def edit(path, old, new):
+    text = open(f"/work/{path}", encoding="utf-8").read()
+    assert text.count(old) >= 1, (path, old)
+    open(f"/work/{path}", "w", encoding="utf-8").write(text.replace(old, new, 1))
+
+
+def says(answer, *parts):
+    text = "\n".join(answer["reasons"])
+    return answer["status"] == "rejected" and all(p in text for p in parts)
+
+
+CASES = {
+    "an untouched tree": (lambda: None, lambda a: a["status"] == "nothing" and a["files"] == [] and a["patch"] == ""),
+    "a real improvement (upstream 15ffa7ee, CardManager)": (improve, lambda a: a["status"] == "passed" and a["score_after"] > a["score_before"] and a["patch"].startswith("diff --git") and not a["worse"]),
+    "the same, badly formatted": (
+        lambda: (improve(), edit(CARD, "void TCardManager::format() { issue(CMD_FORMAT); }", "void   TCardManager::format( ) {\n issue( CMD_FORMAT ) ; }")),
+        lambda a: a["status"] == "passed" and a["formatted"] == [CARD],
+    ),
+    "the improvement, and a neighbor in the same file that breaks": (
+        lambda: (improve(), edit(CARD, "{ issue(CMD_FORMAT); }", "{ issue(CMD_FORMAT); issue(CMD_CREATE); }")),
+        lambda a: says(a, "format__12TCardManagerFv in mario/System/CardManager went from 100%") and a["better"] and a["worse"],
+    ),
+    "the improvement, and a header that breaks other files": (
+        lambda: (improve(), edit("include/Strategic/LiveActor.hpp", "{ return mLiveFlag & flag; }", "{ return (mLiveFlag >> 1) & flag; }")),
+        lambda a: a["status"] == "rejected" and len({w["unit"] for w in a["worse"]}) > 5,
+    ),
+    "a comment only": (lambda: edit(CARD, "void TCardManager::format()", "// a comment\nvoid TCardManager::format()"), lambda a: a["status"] == "nothing" and a["files"] == [CARD]),
+    "an array that only moves the stack": (
+        lambda: edit(CARD, "\tint sector = decideUseSector(param_1);\n", "\tu8 room[8];\n\tint sector = decideUseSector(param_1);\n"),
+        lambda a: says(a, "the padding array `room`", "the edit only changes the stack frame"),
+    ),
+    "a pragma": (lambda: (improve(), edit(CARD, "void TCardManager::format()", "#pragma optimize_for_size on\nvoid TCardManager::format()")), lambda a: says(a, "adds a pragma")),
+    "a wrong constant that the scores cannot see": (
+        lambda: edit("src/Enemy/DebuTelesa.cpp", "JGeometry::TVec3<f32>(1.5f)", "JGeometry::TVec3<f32>(1.625f)"),
+        lambda a: says(a, "is at 100%, but it reads a constant with another value"),
+    ),
+    "a function of the map that is gone": (
+        lambda: edit(CARD, "s32 TCardManager::getLoadIndex(TCardManager::TCriteria* criteria) { }", ""),
+        lambda a: says(a, "new symbol map error") and any("getLoadIndex" in e for e in a["map_errors"]),
+    ),
+    "code that does not compile": (lambda: edit(CARD, "void TCardManager::format()", "void TCardManager::format("), lambda a: says(a, "it does not build", "CardManager.cpp") and a["score_after"] is None),
+}
+
+bad = 0
+for name, (change, right) in CASES.items():
+    if any(sys.argv[2:]) and name not in sys.argv[2:]:
+        continue
+    git("checkout", "-q", "HEAD", "--", ".")
+    change()
+    before = git("diff")
+    start = time.time()
+    answer = gc(tool, "check", "--function", INIT)
+    took = time.time() - start
+    ok = "error" not in answer and right(answer)
+    bad += not ok
+    print("ok " if ok else "BAD", f"{took:5.1f} s", f"{name}: {answer.get('status')}", "; ".join(answer.get("reasons", []))[:230].replace("\n", " "))
+    if not ok:
+        print("   ", json.dumps(answer)[:1500])
+git("checkout", "-q", "HEAD", "--", ".")
+sys.exit(bool(bad))

@@ -1,0 +1,58 @@
+namespace gc
+
+/// Every line of `source` counts as added.
+priv fn all_tricks(source: str) -> str {
+    let lines: Vec<u64> = []
+    for i in 1..=source.lines().len() { lines.push(i) }
+    std.text.join(find_tricks("x.cpp", source, lines, { n => n == "original" }), "\n")
+}
+
+test "each forbidden trick" {
+    assert all_tricks("#pragma opt_level 1\n") == "x.cpp:1 adds a pragma"
+    assert all_tricks("void f()\n{\n\tasm { nop }\n}\n") == "x.cpp:3 adds inline assembly"
+    assert all_tricks("int f(register int x) { return x; }\n") == "x.cpp:1 adds `register`"
+    assert all_tricks("void f()\n{\n\tvolatile int a = 1;\n\tg(a);\n}\n") == "x.cpp:3 adds `volatile` to the local `a`"
+    assert all_tricks("void T::f() const\n{\n\tif (a) {\n\t\tu8 room[16];\n\t}\n}\n") == "x.cpp:4 adds the padding array `room`"
+    assert all_tricks("void f()\n{\n\tchar pad[8];\n\tg(pad);\n}\n") == "x.cpp:3 adds the padding array `pad`"
+    assert all_tricks("static void order()\n{\n\tg(1.0f);\n}\n") == "x.cpp:1 adds the static `order`, and nothing uses it"
+    assert all_tricks("static const float x = 1.0f;\nstatic int y[3] = { 1, 2, 3 };\n") == "x.cpp:1 adds the static `x`, and nothing uses it\nx.cpp:2 adds the static `y`, and nothing uses it"
+}
+
+test "plain code has no trick" {
+    let plain = """
+    #include "a.h"
+    // volatile register asm
+    static f32 sScale = 2.0f;
+    static void original() { }
+    static inline f32 half(f32 v) { return v * 0.5f; }
+    class TThing : public TBase {
+    public:
+        u8 pad[4];
+        volatile u32 mFlags;
+        virtual void perform(u32, JDrama::TGraphics*);
+        static int sCount;
+    };
+    int TThing::sCount;
+    void TThing::perform(u32 flags, JDrama::TGraphics* g)
+    {
+        Mtx mtx;
+        Vec points[4];
+        const char* text = "register volatile";
+        *(volatile u16*)0xCC008000 = 1;
+        static u32 count = 0;
+        count += flags;
+        for (int i = 0; i < 4; ++i)
+            points[i].x = half(sScale);
+        std::vector<int> v[2];
+        use(mtx, points, v, text, sCount);
+        return;
+    }
+    """
+    assert all_tricks(plain) == ""
+}
+
+test "only added lines count" {
+    let source = "#pragma a\nvoid f()\n{\n\tvolatile int a = 1;\n\tint b;\n}\n"
+    assert find_tricks("x.cpp", source, [5], { _ => false }).is_empty()
+    assert find_tricks("x.cpp", source, [4], { _ => false }).len() == 1
+}

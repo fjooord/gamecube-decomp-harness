@@ -1,8 +1,9 @@
 """Proof 1 of the contract: `gc test` gives the score of objdiff-cli on real MWCC output, for 200 random functions and 50 real edits.
 
-The edits are commits of the game's own history, taken back from today's code one file at a time. Runs in a sandbox: python3 scores.py GC
+The edits are commits of the game's own history, taken back from today's code one file at a time.
+Runs in a sandbox: python3 scores.py GC functions|edits
 """
-import collections, concurrent.futures, random, subprocess, sys
+import collections, concurrent.futures, itertools, os, random, subprocess, sys
 
 from real import REPORT, UNITS, gc_test, is_c, score_edit, scores
 
@@ -19,62 +20,79 @@ functions = [(u, f) for u in sources.values() for f in REPORT[u]]
 def one_function(job):
     unit, function = job
     source = UNITS[unit]["metadata"]["source_path"]
-    first = open(source, encoding="utf-8-sig", newline="").readline()
-    patch = f"--- a/{source}\n+++ b/{source}\n@@ -1 +1,2 @@\n {first}+// a comment\n"
-    if open(source, "rb").read(3) == b"\xef\xbb\xbf":
-        patch = patch.replace("\n ", "\n \ufeff", 1)
+    first = open(source, encoding="utf-8", newline="").readline()
+    patch = f"--- a/{source}\n+++ b/{source}\n@@ -1 +1,2 @@\n+// a comment\n {first}"
     got = gc_test(tool, unit, function, [patch])[0]
     return job, got, scores(unit, UNITS[unit]["base_path"])[function]
 
 
-# Real edits: the newest commits whose change to one source or header can still be taken back.
-def edits():
-    for commit in git("log", "--no-merges", "--format=%H", "-n", "4000", "--", "src", "include", "libs").split():
-        names = [n for n in git("diff", "--name-only", f"{commit}~1", commit, "--", "src", "include", "libs").split()]
-        for n in names[:2]:
-            patch = git("diff", commit, f"{commit}~1", "--", n)
-            fits = subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", "-"], input=patch, text=True, errors="surrogateescape", capture_output=True)
-            if "\n@@" not in patch or fits.returncode:
-                continue
-            if n in sources:
-                yield sources[n], n, patch
-            elif n.endswith((".h", ".hpp")):
-                users = git("grep", "-l", n.split("/", 1)[1].split("include/")[-1], "--", "src", "libs").split()
-                units = [sources[s] for s in users if s in sources]
-                if units:
-                    yield draw.choice(units), n, patch
+def take_back(change):
+    """The patch that takes one commit back from one file, when it still fits today's code."""
+    commit, name = change
+    if b"\r\n" in open(name, "rb").read():
+        return None  # eight files with Windows line ends, which text mode would lose
+    patch = git("diff", commit, f"{commit}~1", "--", name)
+    fits = subprocess.run(["git", "apply", "--check", "--whitespace=nowarn", "-"], input=patch, text=True, errors="surrogateescape", capture_output=True)
+    if "\n@@" not in patch or fits.returncode:
+        return None
+    if name in sources:
+        return sources[name], name, patch
+    users = git("grep", "-l", name.split("/", 1)[1].split("include/")[-1], "--", "src", "libs").split()
+    units = [sources[s] for s in users if s in sources]
+    return (random.Random(name).choice(units), name, patch) if units else None
 
 
-def one_edit(job):
+def changes():
+    """(commit, file), newest first, each file once."""
+    seen, commit = set(), ""
+    for line in git("log", "--no-merges", "--format=commit %H", "--name-only", "-n", "3000", "--", "src", "include", "libs").splitlines():
+        if line.startswith("commit "):
+            commit = line[7:]
+        elif line and line not in seen and os.path.exists(line) and (line in sources or line.endswith((".h", ".hpp"))):
+            seen.add(line)
+            yield commit, line
+
+
+def effect(job):
     unit, name, patch = job
     real = score_edit(unit, patch)
-    now = REPORT[unit]
+    header = ", header" if name.endswith((".h", ".hpp")) else ""
+    return job, real, "does not compile" if real is None else ("moves a score" if real != REPORT[unit] else "same scores") + header
+
+
+def one_edit(edit):
+    (unit, name, patch), real, kind = edit
+    job, now = edit[0], REPORT[unit]
     if real is None:
         got = gc_test(tool, unit, next(iter(now)), [patch])[0]
-        return job, "does not compile", bool(got["error"]) and got["score"] is None, got
+        return job, kind, bool(got["error"]) and got["score"] is None, got
     # Ask for the function that the edit moves most.
     function = max(now, key=lambda f: abs(real[f] - now[f]))
     got = gc_test(tool, unit, function, [patch])[0]
     worse = sorted((f, now[f], real[f]) for f in now if f != function and real[f] < now[f])
     good = got["score"] == real[function] and worse == sorted((w["function"], w["from"], w["to"]) for w in got["worse"]) and abs(got["delta"] - (real[function] - now[function])) < 1e-5
-    kind = "changes the score" if any(real[f] != now[f] for f in now) else "same score"
-    return job, kind + (", header" if name.endswith((".h", ".hpp")) else ""), good, got
+    return job, kind, good, got
 
 
-picked, source = [], edits()
-while len(picked) < 50:
-    picked.append(next(source))
-with concurrent.futures.ThreadPoolExecutor(12) as pool:
-    first = list(pool.map(one_function, draw.sample(functions, 200)))
-    second = list(pool.map(one_edit, picked))
-bad = [(j, g, w) for j, g, w in first if g["score"] != w]
-print("200 random functions:", 200 - len(bad), "equal", dict(collections.Counter(g["decided_by"] for _, g, _ in first)), "at 100:", sum(w == 100 for _, _, w in first))
-print("50 real edits:", sum(ok for _, _, ok, _ in second), "equal, with the same neighbors that lose", dict(collections.Counter(k for _, k, _, _ in second)))
+with concurrent.futures.ThreadPoolExecutor(16) as pool:
+    if sys.argv[2] == "functions":
+        answers = list(pool.map(one_function, draw.sample(functions, 200)))
+        bad = [a for a in answers if a[1]["score"] != a[2]]
+        print("200 random functions:", 200 - len(bad), "equal, decided by", dict(collections.Counter(g["decided_by"] for _, g, _ in answers)))
+    else:
+        # Mostly edits that move a score, because the others prove little.
+        room = {"moves a score": 32, "moves a score, header": 8, "same scores": 3, "same scores, header": 3, "does not compile": 4}
+        picked, source = [], changes()
+        while sum(room.values()) and (some := list(itertools.islice(source, 48))):
+            for edit in pool.map(effect, [t for t in pool.map(take_back, some) if t]):
+                if room[edit[2]]:
+                    room[edit[2]] -= 1
+                    picked.append(edit)
+        answers = list(pool.map(one_edit, picked))
+        bad = [a for a in answers if not a[2]]
+        print(len(answers), "real edits:", len(answers) - len(bad), "equal, with the same neighbors that lose:", dict(collections.Counter(a[1] for a in answers)))
 same = before == git("status", "--porcelain") + git("diff")
 print("/work is the same afterwards:", same)
-for j, g, w in bad[:3]:
-    print("BAD", j, g, w)
-for j, k, ok, g in second:
-    if not ok:
-        print("BAD", j[:2], k, str(g)[:600])
-sys.exit(bool(bad) or not same or not all(ok for _, _, ok, _ in second))
+for a in bad[:5]:
+    print("BAD", str(a)[:900])
+sys.exit(bool(bad) or not same)

@@ -47,10 +47,50 @@ pub fn patch_files(patch: str) -> Touched fails { Failed } {
     Touched { files: move out, level: if prefixed { 1 } else { 0 } }
 }
 
+/// Does a new hunk or a new file start at this line?
+priv fn ends_hunk(lines: Vec<str>, i: u64) -> bool {
+    lines[i].starts_with("@@ ") || lines[i].starts_with("diff --git ")
+        || (lines[i].starts_with("--- ") && i + 1 < lines.len() && lines[i + 1].starts_with("+++ "))
+}
+
+/// Writes the right counts into the `@@ -a,b +c,d @@` lines. Models often count wrong, and `git apply --recount` cannot read a
+/// second file without a `diff --git` line. Empty lines at the end of a hunk go away.
+pub fn fix_counts(patch: str) -> str {
+    let lines = patch.split("\n")
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let head = lines[i].split(" ")
+        if !lines[i].starts_with("@@ -") || head.len() < 4 || !head[2].starts_with("+") {
+            out.push(lines[i].clone())
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while end < lines.len() && !ends_hunk(lines, end) { end += 1 }
+        let next = end
+        while end > i + 1 && lines[end - 1].trim().is_empty() && !lines[end - 1].starts_with(" ") { end -= 1 }
+        let old: u64 = 0
+        let new: u64 = 0
+        for k in i + 1..end {
+            if !lines[k].starts_with("+") && !lines[k].starts_with("\\") { old += 1 }
+            if !lines[k].starts_with("-") && !lines[k].starts_with("\\") { new += 1 }
+        }
+        out.push("@@ ${head[1].split(",")[0]},$old ${head[2].split(",")[0]},$new @@")
+        for k in i + 1..end { out.push(lines[k].clone()) }
+        i = next
+    }
+    while !out.is_empty() && out[out.len() - 1] == "" { out.truncate(out.len() - 1) }
+    "${std.text.join(out, "\n")}\n"
+}
+
+/// Puts a patch into `folder`. A change may lack the lines after it.
 pub fn apply_patch(folder: str, patch: str, level: u64, scratch: str) needs { std.sys.Process, std.sys.Fs } fails { Failed } {
     try {
-        std.sys.write_text(scratch, if patch.ends_with("\n") { patch.clone() } else { "$patch\n" })?
-        let cmd = command("git", ["apply", "--recount", "--whitespace=nowarn", "-p$level", scratch.clone()], folder)
+        std.sys.write_text(scratch, fix_counts(patch))?
+        // The ceiling keeps git out of a repo above `folder`: there it would skip every file without a word.
+        let ceiling = "GIT_CEILING_DIRECTORIES=${std.path.parent(folder) ?? "/"}"
+        let cmd = command("env", [ceiling, "git", "apply", "--unidiff-zero", "--whitespace=nowarn", "-p$level", scratch.clone()], folder)
         let run = std.sys.Process.run_status(cmd)?
         if run.status != .Code(0) { fail Failed { why: "the patch does not apply: ${run.stderr.trim()}" } }
     } catch {
@@ -75,11 +115,11 @@ pub fn make_tree(tree: str, files: [str], source: str) needs { std.sys.Fs } fail
 }
 
 priv fn open_folder(tree: str, folder: str, mut real: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if real.contains(folder) || !std.sys.Fs.exists("$WORK/$folder")? { return }
-    if folder != "" {
-        open_folder(tree, std.path.parent(folder) ?? "", mut real)?
-        std.sys.Fs.remove("$tree/$folder")?
-    }
+    if real.contains(folder) { return }
+    if folder != "" { open_folder(tree, std.path.parent(folder) ?? "", mut real)? }
+    // A patch can add a folder. Then its parent is real, and git makes the rest.
+    if !std.sys.Fs.exists("$WORK/$folder")? { return }
+    if folder != "" { std.sys.Fs.remove("$tree/$folder")? }
     std.sys.Fs.make_dir_all("$tree/$folder")?
     let below = if folder == "" { "" } else { "$folder/" }
     for e in std.sys.Fs.list("$WORK/$folder")? {

@@ -53,6 +53,37 @@ pub struct TestAnswer { results: Vec<Result> }
 
 priv struct Outcome { score: Option<Score>, by_blood: bool, error: str, ms: u64 }
 
+/// The commit of `/work` and everything that differs from it, with sizes and times. Two equal answers mean equal sources.
+priv fn work_state(j: Job) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let changed = std.sys.Process.run_status(command("git", ["status", "--porcelain", "-uall", "--no-renames"], WORK))?.stdout
+    let files: Vec<str> = [".git/HEAD", ".git/logs/HEAD"]
+    for line in changed.lines() { if line.len() > 3 { files.push(line[3..].clone()) } }
+    let out = "${j.unit.name}\n$changed"
+    for f in files {
+        if std.sys.Fs.exists("$WORK/$f")? {
+            let s = std.sys.Fs.stat("$WORK/$f")?
+            out.push("$f ${s.len} ${s.modified.ns} ${s.changed.ns}\n")
+        }
+    }
+    out
+}
+
+/// The file as it is now, which every variant is compared with. Its object is kept for the next `gc test` on the same sources,
+/// under a name made from those sources.
+priv fn score_now(j: Job, limit: u64) -> (Score, bool) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    try {
+        let kept = "${std.path.parent(j.scratch) ?? "/tmp"}/gc-now-${std.text.to_hex(std.crypto.sha256(work_state(j)?).to_vec())}.o"
+        if std.sys.Fs.exists(kept)? { return (score_object("$WORK/${j.unit.target}", kept, j.function, limit)?, false) }
+        let done = try_edit(j, "v0", "", limit)?
+        std.sys.Fs.rename("${j.scratch}/v0.o", kept)?
+        move done
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        NoScore { why } => fail Failed { why },
+        Failed { why } => fail Failed { why },
+    }
+}
+
 /// Compiles and scores the file with `patch` on it, or as it is now. Also answers if Blood's object was the one that counted.
 priv fn try_edit(j: Job, name: str, patch: str, limit: u64) -> (Score, bool) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     try {
@@ -89,7 +120,7 @@ pub fn run_batch(j: Job, batch: Batch, at_once: u64) -> TestAnswer needs { std.s
     let outcomes = std.tasks.for_n_bounded(batch.variants.len() + 1, at_once, { i =>
         let start = std.perf.now_ns()
         let done = try {
-            let (s, by_blood) = try_edit(j, "v$i", if i == 0 { "" } else { batch.variants[i - 1].patch }, 8)?
+            let (s, by_blood) = if i == 0 { score_now(j, 0)? } else { try_edit(j, "v$i", batch.variants[i - 1].patch, 8)? }
             Outcome { score: .Some(move s), by_blood, error: "", ms: 0 }
         } catch { Failed { why } => Outcome { score: .None, by_blood: false, error: why, ms: 0 } }
         done.ms = (std.perf.now_ns() - start) / 1_000_000

@@ -1,0 +1,38 @@
+# gc
+
+One small Blood program that tests, keeps and checks code edits for a decompilation worker. It works on the game copy in `/work`. Each command prints one JSON object. Exit 0 is an answer, also a bad one. Exit 2 is a wrong call.
+
+| Command | What it does | Compiler |
+|---|---|---|
+| `gc diff --function F [--rows 24]` | Scores the file as it is now and shows the rows that differ | Blood |
+| `gc test --function F --batch FILE` | Scores up to many patches at once, best first. `/work` stays the same | Blood, and real MWCC again for each 100% |
+| `gc keep --patch FILE` | Puts one patch into `/work` | none |
+| `gc check --function F` | The final check against the base revision | real MWCC only |
+
+`--unit U` names the file when a function is in more than one. `--jobs N` sets how many compiles run at once. Without it: 4, or the CPUs of the sandbox when that is less.
+
+## How it works
+
+- **Scores** come from `objdiff-cli`, with the settings of `objdiff-cli report`. So a score here is the score in the game's report. `objdiff-cli diff` has other settings, and gives 54 of the 12,881 functions a lower score.
+- **Rows** have a `kind`: `insert` (only ours), `delete` (only the target), `replace`, `op`, `arg`, `symbol`, `constant`. The score does not count the last two: the instruction is the same, but it names another symbol or reads another value.
+- **A variant** gets a folder of links into `/work`, with real copies of only the files that its patch changes. The counts in the `@@` lines of a patch may be wrong. When a patch changes a header of the precompiled header, that is made again too.
+- **`stack_only`** follows the rules of `stack_compare.py` in the old harness.
+- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function of the game with the base, compares the changed objects, and runs the game's own symbol check. The base is `/work/build/gc-base`, which `prepare-game.sh` makes.
+
+## Files
+
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf` and `stack` compare objects word by word. `test` holds diff, test and keep. `check` and `tricks` hold the final check.
+
+## Build and test
+
+Blood 0.0.26 for Linux x86-64, with clang 16 and `ld.lld`. The image build does it all, unit tests included:
+
+```sh
+apps/engine/image/build.sh
+```
+
+While you work on it, use the first stage of the image: `STAGE=build IMAGE=gc-build apps/engine/image/build.sh`, then run `blood check`, `blood test` and `blood build --release --lto thin -o gc` in it. Without `ld.lld`, Blood leaves link-time optimization out and does not say so.
+
+## Proof
+
+`proof/run.sh GAME OLD_GAME` runs everything in the real image in about a minute. [proof/results.txt](proof/results.txt) is its last output. `proof/real.py` gets the expected scores with real MWCC and objdiff-cli, without gc.
