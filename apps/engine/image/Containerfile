@@ -1,6 +1,6 @@
 # The image of one worker: gc, the Blood compilers, clang-format and the usual tools.
 # build.sh makes the build context: gc/ (the sources of gc/ and why/), blood/ (the two compilers), recorder/ (the recording compiler),
-# draft/ (draft.py and the m2c decompiler).
+# draft/ (draft.py, like.py and the m2c decompiler).
 FROM docker.io/library/debian:bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang-16 lld-16 curl python3 \
  && ln -s /usr/bin/clang-16 /usr/local/bin/clang && ln -s /usr/bin/ld.lld-16 /usr/local/bin/ld.lld
@@ -29,6 +29,7 @@ COPY blood /opt/gc/blood
 COPY --from=gc /opt/gc.bin /opt/gc/gc
 COPY draft/m2c /opt/gc/m2c
 COPY draft/draft.py /opt/gc/draft
+COPY draft/like.py /opt/gc/like.py
 RUN python3 -m compileall -q /opt/gc/m2c
 COPY recorder /opt/gc/recorder
 ENV PATH=/opt/gc:/usr/local/bin:/usr/bin:/bin

@@ -16,6 +16,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import like
+
 GAME = Path(os.environ.get("GAME", "/work"))
 M2C = Path(os.environ.get("M2C", "/opt/gc/m2c"))
 VERSION = "GMSJ01"
@@ -28,7 +30,10 @@ def run(*command, cwd=GAME, timeout=60):
 
 
 def compile_ours(base, folder):
-    """The file as it is now, with real MWCC, next to the build and not into it."""
+    """The file as it is now, next to the build and not into it. The recorder also tells the line of each instruction."""
+    recorded = like.record(base, folder, folder / "notes")
+    if recorded:
+        return recorded, None
     line = run("ninja", "-t", "commands", "-s", base).stdout.split(" && ")[0]
     command = shlex.split(line)
     if "-o" not in command:
@@ -37,6 +42,12 @@ def compile_ours(base, folder):
     made = run(*command)
     out = folder / Path(base).name
     return (out, None) if out.exists() and not made.returncode else (None, (made.stdout + made.stderr)[-900:])
+
+
+def instructions(asm, function):
+    """The original's instructions as text, in order."""
+    body = re.search(rf'^\.fn "?{re.escape(function)}"?, .*\n((?:.*\n)*?)\.endfn', asm.read_text(), re.M)
+    return [" ".join(l.split("*/", 1)[1].split()) for l in (body[1].split("\n") if body else []) if l.startswith("/*")]
 
 
 def disassemble(obj, folder, name):
@@ -109,8 +120,12 @@ def draft(unit_name, function):
         if obj:
             ours, trouble = decompile(disassemble(obj, tmp, "ours"), function)
         original, failed = first.result()
+        similar = []
+        if obj and (tmp / "notes").exists():
+            similar = like.find(unit_name, function, unit["metadata"]["source_path"], GAME / unit["target_path"], obj, tmp / "notes",
+                                instructions(tmp / "original.s", function))
     if original is None:
-        return answer | {"changes": None, "draft": None, "note": f"m2c cannot read the original: {failed}"}
+        return answer | {"like": similar, "changes": None, "draft": None, "note": f"m2c cannot read the original: {failed}"}
     changes, renamed = compare(original, ours) if ours else (None, 0)
     if compiler:
         note = f"Our file does not compile, so there is nothing to compare: {compiler}"
@@ -121,6 +136,8 @@ def draft(unit_name, function):
     else:
         note = (f"Both say the same at the C level. {renamed} lines differ only in register or stack names. "
                 "Look at the order of statements, declarations, temporaries, and what is inlined.")
+    if similar:
+        note += " `like` shows matched code of this game that makes instructions the original has here and ours does not."
     more = 0
     while changes and len(changes) > 1 and sum(len(c["ours"]) + len(c["original"]) for c in changes) > MAX_LINES:
         changes.pop()
@@ -130,6 +147,8 @@ def draft(unit_name, function):
         text = None
     elif len(text) > MAX_LINES:
         text = text[:MAX_LINES] + [f"... {len(text) - MAX_LINES} more lines"]
+    if similar:
+        answer["like"] = similar
     return answer | {"changes": changes, "more_changes": more, "names_only": renamed, "note": note, "draft": "\n".join(text) if text else None}
 
 

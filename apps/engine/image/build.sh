@@ -12,7 +12,7 @@ mkdir "$context/blood" "$context/gc" "$context/draft"
 cp "$here/../gc/"*.blood "$context/gc/"
 cp "$here/../why/"*.blood "$context/gc/"
 install -D -m 755 "$recorder" "$context/recorder/blood/GC/1.2.5/mwblood"
-install -m 755 "$here/../draft/draft.py" "$context/draft/draft.py"
+install -m 755 "$here/../draft/draft.py" "$here/../draft/like.py" "$context/draft/"
 cp -r "$here/../../../toolpacks/gamecube-decomp/_impl/gamecube/m2c" "$context/draft/m2c"
 for v in 1.2.5 1.2.5n; do install -D -m 755 "$blood/GC/$v/mwblood" "$context/blood/GC/$v/mwblood"; done
 podman build -t "${IMAGE:-gc-worker}" ${STAGE:+--target "$STAGE"} -f "$here/Containerfile" \
