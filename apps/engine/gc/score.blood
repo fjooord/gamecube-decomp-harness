@@ -126,10 +126,10 @@ pub fn read_scores(json: [u8], function: str, limit: u64, same_constant: (str, s
 }
 
 /// Runs objdiff-cli on `target` (from the game) and `ours`, and compares the function word by word as well.
-pub fn score_object(target: str, ours: str, function: str, limit: u64) -> Score needs { std.sys.Process, std.sys.Fs } fails { NoScore } {
+/// `json` is a file for the answer that no other gc uses: two calls at once can score the same object.
+pub fn score_object(target: str, ours: str, json: str, function: str, limit: u64) -> Score needs { std.sys.Process, std.sys.Fs } fails { NoScore } {
     try {
         // Through a file: the answer can be 4 MB, and a pipe takes 20 ms longer for that.
-        let json = "$ours.json"
         // The settings of `objdiff-cli report`. With the settings of `diff`, 54 of 12,881 functions score lower than in the report.
         let args: Vec<str> = [
             "diff", "-1", target.clone(), "-2", ours.clone(), "-o", json.clone(), "--format", "json",

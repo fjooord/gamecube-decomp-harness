@@ -53,6 +53,10 @@ CASES = {
         lambda: edit("src/Enemy/DebuTelesa.cpp", "JGeometry::TVec3<f32>(1.5f)", "JGeometry::TVec3<f32>(1.625f)"),
         lambda a: says(a, "is at 100%, but it reads a constant with another value"),
     ),
+    "the improvement, and a named text that only the data holds": (
+        lambda: (improve(), edit(CARD, 'CardFileName[0x20] = "super_mario_sunshine', 'CardFileName[0x20] = "super_mario_sunshino')),
+        lambda a: a["status"] == "rejected" and a["better"] and len(a["reasons"]) == 1 and says(a, "the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160"),
+    ),
     "a function of the map that is gone": (
         lambda: edit(CARD, "s32 TCardManager::getLoadIndex(TCardManager::TCriteria* criteria) { }", ""),
         lambda a: says(a, "new symbol map error") and any("getLoadIndex" in e for e in a["map_errors"]),

@@ -60,18 +60,43 @@ def effect(job):
     return job, real, "does not compile" if real is None else ("moves a score" if real != REPORT[unit] else "same scores") + header
 
 
+def as_edits(name, patch):
+    """The same change as texts to replace: one for each hunk, with its context."""
+    out = []
+    for hunk in patch.split("\n@@ ")[1:]:
+        lines = hunk.rstrip("\n").split("\n")[1:]
+        out.append({"path": name, "old": "".join(l[1:] + "\n" for l in lines if l[0] in " -"), "new": "".join(l[1:] + "\n" for l in lines if l[0] in " +")})
+    return out
+
+
+def changed_lines(patch):
+    return [l for l in patch.split("\n@@ ", 1)[1].split("\n") if l[:1] in ("+", "-")]
+
+
+def same_as_text(unit, function, name, patch, got):
+    """The change as plain text must give the same answer, and both must give the diff back."""
+    edits = as_edits(name, patch)
+    text = gc_test(tool, unit, function, [{"edits": edits}])[0]
+    if text["error_kind"] == "edit":
+        content = open(name, encoding="utf-8").read()
+        if any(content.count(e["old"]) != 1 for e in edits):
+            return "not unique"
+    keys = ("score", "delta", "worse", "rows", "stack_only", "error", "error_kind", "patch")
+    return all(text[k] == got[k] for k in keys) and changed_lines(got["patch"]) == changed_lines(patch)
+
+
 def one_edit(edit):
     (unit, name, patch), real, kind = edit
     job, now = edit[0], REPORT[unit]
     if real is None:
         got = gc_test(tool, unit, next(iter(now)), [patch])[0]
-        return job, kind, bool(got["error"]) and got["score"] is None, got
+        return job, kind, got["error_kind"] == "compile" and got["score"] is None, got, same_as_text(unit, next(iter(now)), name, patch, got)
     # Ask for the function that the edit moves most.
     function = max(now, key=lambda f: abs(real[f] - now[f]))
     got = gc_test(tool, unit, function, [patch])[0]
     worse = sorted((f, now[f], real[f]) for f in now if f != function and real[f] < now[f])
     good = got["score"] == real[function] and worse == sorted((w["function"], w["from"], w["to"]) for w in got["worse"]) and abs(got["delta"] - (real[function] - now[function])) < 1e-5
-    return job, kind, good, got
+    return job, kind, good, got, same_as_text(unit, function, name, patch, got)
 
 
 with concurrent.futures.ThreadPoolExecutor(16) as pool:
@@ -89,8 +114,9 @@ with concurrent.futures.ThreadPoolExecutor(16) as pool:
                     room[edit[2]] -= 1
                     picked.append(edit)
         answers = list(pool.map(one_edit, picked))
-        bad = [a for a in answers if not a[2]]
+        bad = [a for a in answers if not a[2] or not a[4]]
         print(len(answers), "real edits:", len(answers) - len(bad), "equal, with the same neighbors that lose:", dict(collections.Counter(a[1] for a in answers)))
+        print("the same edits as plain text:", sum(a[4] is True for a in answers), "equal, and the diff comes back the same.", sum(a[4] == "not unique" for a in answers), "refused, because a text is there more than once")
 same = before == git("status", "--porcelain") + git("diff")
 print("/work is the same afterwards:", same)
 for a in bad[:5]:

@@ -18,8 +18,12 @@ priv struct Project { units: Vec<ProjectUnit> }
 @derive(std.Json)
 pub struct ReportFunction { name: str, fuzzy_match_percent: f64 = 0.0 }
 
+/// `matched_data` is the bytes of the data sections that match as a whole.
 @derive(std.Json)
-pub struct ReportUnit { name: str, functions: Vec<ReportFunction> = [] }
+pub struct Measures { matched_data: str = "0" }
+
+@derive(std.Json)
+pub struct ReportUnit { name: str, measures: Measures = Measures {}, functions: Vec<ReportFunction> = [] }
 
 @derive(std.Json)
 pub struct Report { units: Vec<ReportUnit> }

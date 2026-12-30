@@ -58,7 +58,8 @@ def gc(tool, *args):
 
 
 def gc_test(tool, unit, function, patches, *more):
+    """Each item of `patches` is a diff, or a dict with `patch` or `edits`."""
     with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
-        json.dump({"variants": [{"id": str(i), "patch": p} for i, p in enumerate(patches)]}, f)
+        json.dump({"variants": [{"id": str(i), **(p if isinstance(p, dict) else {"patch": p})} for i, p in enumerate(patches)]}, f)
         f.flush()
         return gc(tool, "test", "--unit", unit, "--function", function, "--batch", f.name, *more)["results"]
