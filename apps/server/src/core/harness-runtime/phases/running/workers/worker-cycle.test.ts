@@ -899,6 +899,16 @@ describe("workerContinuationDecision", () => {
     const meleeDecision = workerContinuationDecision(base);
     expect(meleeDecision.shouldContinue).toBe(true);
     expect(meleeDecision.continueReason).toBe("attempt_budget_available");
+
+    // Attempt 1 is done up to the frame, but attempt 0 scores higher and is the one that merges.
+    const otherSelected = workerContinuationDecision({
+      ...base,
+      attemptIndex: 1,
+      checkpoints: [...checkpoints, continuationCheckpoint(1, { hardGatesPassed: true, selectable: true, newScore: 97 })],
+      acceptedStackOnly: true,
+      selectedAttemptIndex: 0,
+    });
+    expect(otherSelected.shouldContinue).toBe(true);
   });
 });
 

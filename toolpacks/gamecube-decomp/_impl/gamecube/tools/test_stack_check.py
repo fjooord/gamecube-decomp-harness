@@ -212,6 +212,7 @@ def test_status_rank_order() -> None:
 R_PPC_ADDR32 = 1
 R_PPC_REL24 = 10
 R_PPC_REL14 = 11
+R_PPC_EMB_SDA21 = 109
 
 
 def build_elf(
@@ -220,10 +221,12 @@ def build_elf(
     data: bytes = b"\0" * 8,
     data_relocs: list[tuple[int, int, str, int]] = (),
     externs: tuple[str, ...] = ("callee",),
+    data_symbols: tuple[tuple[str, int, int], ...] = (),
 ) -> bytes:
     """ELF32 BE relocatable: .text (functions back to back), .data, symbols.
 
     relocs/data_relocs: (offset, type, symbol name, addend).
+    data_symbols: (name, offset in .data, size).
     """
     text = b"".join(struct.pack(">I", w) for _, words in functions for w in words)
     shstr = b"\0.text\0.data\0.rela.text\0.rela.data\0.symtab\0.strtab\0.shstrtab\0"
@@ -250,6 +253,8 @@ def build_elf(
         pos += 4 * len(words)
     for name in externs:
         add_sym(name, 0, 0, (1 << 4), 0)
+    for name, value, size in data_symbols:
+        add_sym(name, value, size, (1 << 4) | 1, 2)
     symtab = b"".join(syms)
 
     def rela(entries) -> bytes:
@@ -322,6 +327,40 @@ def test_objects_function_relative_offsets_and_relocs() -> None:
         [("f", call), ("g", [BLR])], relocs=[(4, R_PPC_REL24, "g", 0)]
     )
     assert {fn.name: fn.cls for fn in objects(a, other_target).functions}["f"] == "code"
+
+
+@pytest.mark.parametrize(
+    ("symbol", "addend", "frame", "loaded", "expected"),
+    [
+        ("callee", 0, 64, 5, "identical"),
+        ("callee", 0, 72, 5, "stack_only"),
+        ("other", 0, 64, 5, "code"),
+        ("callee", 4, 64, 5, "code"),
+        ("callee", 0, 64, 6, "code"),
+    ],
+)
+def test_objects_small_data_reference_position(symbol: str, addend: int, frame: int, loaded: int, expected: str) -> None:
+    # MWCC records a small-data relocation at byte 2 of the instruction, the
+    # split original at byte 0. Both name the whole instruction.
+    def small_data_fn(size: int, register: int) -> list[int]:
+        return [stwu(size), lwz(register, 0, 0), addi(1, 1, size), BLR]
+
+    externs = ("callee", "other")
+    compiled = build_elf([("f", small_data_fn(64, 5))], relocs=[(6, R_PPC_EMB_SDA21, "callee", 0)], externs=externs)
+    original = build_elf([("f", small_data_fn(frame, loaded))], relocs=[(4, R_PPC_EMB_SDA21, symbol, addend)], externs=externs)
+    assert objects(compiled, original).functions[0].cls == expected
+
+
+def test_objects_unnamed_constant_with_another_value_is_code() -> None:
+    # `@12` and `@98` sit in the same slot. Only the value tells them apart.
+    words = [stwu(64), lwz(5, 0, 0), addi(1, 1, 64), BLR]
+
+    def load(name: str, value: bytes) -> bytes:
+        return build_elf([("f", words)], relocs=[(4, R_PPC_EMB_SDA21, name, 0)], data=value, data_symbols=((name, 0, 4),))
+
+    one, two = b"\x3f\x80\0\0\0\0\0\0", b"\x40\0\0\0\0\0\0\0"
+    assert objects(load("@12", one), load("@98", one)).functions[0].cls == "identical"
+    assert objects(load("@12", one), load("@98", two)).functions[0].cls == "code"
 
 
 def test_objects_data_bytes_and_relocations() -> None:
