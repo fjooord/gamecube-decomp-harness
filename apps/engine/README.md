@@ -1,6 +1,6 @@
 # Worker engine
 
-Run at the repository root on Linux with Bun and rootless Podman.
+Run at the repository root on Linux with Bun, rootless Podman and `/usr/bin/setpriv` from util-linux.
 One engine process runs a queue and a loopback MCP server. Each active turn uses a host CLI process.
 Install Codex CLI for GPT models and Claude Code for Claude models on the host.
 The tested versions are Codex 0.180.0 and Claude Code 2.1.358.
@@ -33,6 +33,8 @@ The CLI gets only the engine's MCP tools. The file and shell tools run inside th
 The engine checks the outgoing tool list and forwards model requests to Token Gateway.
 Only the engine reads the host gateway credential. The CLI receives no gateway key.
 The engine removes the temporary home after write-up or interruption.
+If the engine dies, the kernel kills its CLIs. At startup, the engine checks each home's owner PID
+and process start time. It removes abandoned homes that belong to the current user.
 
 The engine serializes tool calls per conversation. Workers see all 16 tools throughout the job.
 A tool that belongs to the other phase returns a one-sentence refusal.
@@ -96,6 +98,7 @@ node_modules/.bin/engine export "$id" --out "$id.json"
 
 The export includes job times, token counts, ideas linked to tests, variant patches, checks, lessons, messages, calls and answers.
 Times are Unix milliseconds. Each token total separates new input, cached input and output.
+Totals include complete replies only. An interrupted stream can consume tokens that the journal cannot count.
 Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match or when out of ideas.
@@ -112,7 +115,10 @@ A nudge saves the patch and forced lines as a clue. The worker can keep coding i
 If it cannot find a natural match, the job ends as `clue` and retains its best clean partial patch, if any.
 The export distinguishes raw compiler `checks`, source `reviews`, and `clues`. Later workers receive clues in their initial history.
 The engine buffers each model response until its completion event. It retries the same request on a cut stream, 429 or outage.
-This keeps incomplete tool calls out of the CLI. A killed CLI gets one restart in the same conversation.
+Three minutes without headers or another chunk also triggers a retry. Each retry waits a random interval
+between 75% and 100% of the current backoff, which doubles up to 30 seconds.
+Buffering keeps incomplete tool calls out of the CLI. A killed CLI gets one restart in the same conversation.
+If coding fails with unchecked edits, the engine runs the final check once and applies the same review rules.
 An unfinished review can outlast the coding deadline. A malformed verdict never accepts a patch.
 
 After an early partial pass, the worker can continue if more than a third of the budget remains and the difference goes beyond the stack.
@@ -121,7 +127,9 @@ The engine keeps the best accepted patch through lower scores, resets and interr
 When the CLI stops without an accepted finish, the engine sends one reminder. A second stop triggers the final check.
 The engine also ends coding at the deadline or 75% of the configured context window.
 The remaining context leaves room for write-up without depending on the CLI's automatic compaction.
-Write-up resumes the same conversation by ID. Astra uses the fast service tier.
+The engine removes the container and game copy before it resumes the same conversation for write-up.
+Write-up has five minutes. A timeout or failure records `write-up-error` and leaves the coding outcome intact.
+Astra uses the fast service tier.
 Each command has a 120-second limit.
 
 | Setting | Default |

@@ -8,6 +8,8 @@ test.skipIf(process.platform !== "linux")("SIGKILL of the engine kills its idle 
   const cwd = dirname(import.meta.dir)
   const dir = await mkdtemp(join(tmpdir(), "engine-crash-"))
   const env = { ...process.env, TMPDIR: dir }
+  const sweep = () => Bun.spawnSync([process.execPath, "-e",
+    'import { sweepHomes } from "./agent-home"; await sweepHomes()'], { cwd, env }).exitCode
   const engine = Bun.spawn([process.execPath, "-e", `
     import { conversation } from "./agent"
     import { listen } from "./mcp"
@@ -31,12 +33,14 @@ test.skipIf(process.platform !== "linux")("SIGKILL of the engine kills its idle 
       if (!home) await Bun.sleep(10)
     }
     expect(home).not.toBe("")
+    expect(sweep()).toBe(0)
+    expect(existsSync(home)).toBe(true)
     engine.kill("SIGKILL")
     await engine.exited
     for (let n = 0; n < 100 && existsSync(`/proc/${pid}`); n++) await Bun.sleep(10)
     const alive = existsSync(`/proc/${pid}`)
-    const sweep = Bun.spawnSync([process.execPath, "-e", 'import { sweepHomes } from "./agent-home"; await sweepHomes()'], { cwd, env })
-    expect({ alive, home: existsSync(home), sweep: sweep.exitCode }).toEqual({ alive: false, home: false, sweep: 0 })
+    expect(sweep()).toBe(0)
+    expect({ alive, home: existsSync(home) }).toEqual({ alive: false, home: false })
   } finally {
     if (engine.exitCode === null) engine.kill("SIGKILL")
     await engine.exited

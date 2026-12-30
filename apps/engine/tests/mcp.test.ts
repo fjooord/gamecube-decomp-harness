@@ -10,7 +10,7 @@ test("job paths isolate capabilities and serialize concurrent calls", async () =
   }))
   const worker = mcp(tools, async t => {
     log.push("start " + t.name)
-    if (t.name === "read") await Bun.sleep(30)
+    await Bun.sleep(30)
     log.push("end " + t.name)
     return t.name
   })
@@ -22,7 +22,11 @@ test("job paths isolate capabilities and serialize concurrent calls", async () =
   try {
     expect((await send(a.url, "read", { origin: "https://example.invalid" })).status).toBe(404)
     await Promise.all([send(a.url, "read"), send(a.url, "bash")])
-    expect(log).toEqual(["start read", "end read", "start bash", "end bash"])
+    // Either request can reach the server first. The calls must not overlap.
+    expect([
+      ["start read", "end read", "start bash", "end bash"],
+      ["start bash", "end bash", "start read", "end read"]
+    ]).toContainEqual(log)
     for (const name of ["bash", "save_lesson", "new_tool"])
       expect((await (await send(b.url, name)).json()).result.isError).toBe(true)
     a.close()
