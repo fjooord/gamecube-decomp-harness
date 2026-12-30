@@ -242,6 +242,9 @@ class FixedBatchCompiler:
     that input, and submit all still-uncompiled inputs as another batch. This
     preserves candidate order without degrading the entire suffix to serial
     compiles.
+
+    The native port of MWCC compiles when it is there. main() scores the final
+    candidate again with stock MWCC before it reports or applies it.
     """
 
     def __init__(self, unit: str, slots: int) -> None:
@@ -358,6 +361,7 @@ class FixedBatchCompiler:
 
         objects: List[Optional[Path]] = [None] * count
         pending = list(range(count))
+        fast = True
         invocations = 0
         while pending:
             remaining = self._remaining(deadline)
@@ -371,6 +375,7 @@ class FixedBatchCompiler:
                 obj_path=self.unit,
                 sources=source_args,
                 quiet=True,
+                fast=fast,
             )
             if cmd_prefix is None:
                 break
@@ -394,6 +399,14 @@ class FixedBatchCompiler:
                 return BatchCompileResult(objects, timed_out=True,
                                           invocations=invocations + 1)
             invocations += 1
+            if ninja_compile.is_fast_command(cmd_prefix) and not (
+                ninja_compile.fast_command_answered(result.returncode)
+            ):
+                # No answer for one of the inputs: stock compiles them all.
+                for index in pending:
+                    self.objects[index].unlink(missing_ok=True)
+                fast = False
+                continue
 
             missing: List[int] = []
             for index in pending:
@@ -1597,6 +1610,20 @@ def main() -> int:
                   f"(baseline {base_key.describe()})"
                   + ("  -- 100% match!" if matched else ""))
             print(unified_diff(unit, base_source, best_source), end="")
+
+    # Stock MWCC decides. The search can use the native port, so stock compiles and
+    # scores the final candidate before it is saved or applied.
+    if ninja_compile.fast_compiler_path(ninja_compile.find_build_block(unit).mw_version):
+        stock_key, _ = _score_source_for_report(unit, fn, best_source)
+        if stock_key is None or stock_key >= base_key:
+            stock_desc = stock_key.describe() if stock_key is not None else "does not compile"
+            print(f"stock MWCC does not confirm the improvement (stock: {stock_desc}); "
+                  "nothing saved or applied")
+            return 1
+        print("confirmed with stock MWCC" if stock_key == best_key
+              else f"stock MWCC gives another score, which counts: {stock_key.describe()}")
+        best_key = stock_key
+        matched = best_key.raw == 0
 
     if args.save_replay is not None:
         write_replay_recipe(

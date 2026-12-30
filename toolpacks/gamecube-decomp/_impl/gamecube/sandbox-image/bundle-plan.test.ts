@@ -69,6 +69,7 @@ test("unknown game and escaping report paths fail before packaging", () => {
   expect(() => bundlePlan({ harnessRoot: root, gameId: "zelda" })).toThrow("inside the checkout");
 });
 
+const sha256 = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 const put = (path: string, content = "fixture") => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); };
 const run = (args: string[], cwd: string) => {
   const result = Bun.spawnSync(args, { cwd });
@@ -102,6 +103,8 @@ function bundleInputs(root: string, gameDir: string) {
     "compiler/mwcc_alloc/vendor/mwcc-decomp/PIN.json", "compiler/mwcc_alloc/native/validate/byte_identity.py",
     "_impl/gamecube/tools/mwcc_ref.lock.json", "_impl/gamecube/tools/refs.lock.json",
     "_impl/gamecube/tools/fetch_mwcc_ref.sh"]) put(join(toolpack, path));
+  put(join(toolpack, "_impl/gamecube/tools/fast_compilers.lock.json"), JSON.stringify({ "linux-x86_64": {
+    "GC/1.2.5": sha256("port 1.2.5"), "GC/1.2.5n": sha256("port 1.2.5n") } }));
   for (const file of ["allocator_snapshot.py", "gdb_allocator_snapshot.py", "compare_coloring_snapshots.py",
     "mwcc_alloc_capture.py", "gdb_modern_capture.py"]) put(join(toolpack, "compiler/mwcc_alloc/sandbox", file));
   const bin = join(root, "bin");
@@ -205,6 +208,20 @@ test("the asm-window index is baked with the .ready stamp provisioning compares,
   } as unknown as SandboxHandle;
   expect(await ensureSandboxToolData(sandbox, { toolId: "asm_window_search", hostRoot: dataRoot, files: [...ASM_WINDOW_INDEX_FILES] })).toBe(true);
   expect(calls).toEqual(["read /opt/tool-data/asm_window_search/.ready"]);
+}, 30_000);
+test("native MWCC ports are baked only as the pinned builds, and are optional", () => {
+  const { root, gameDir } = fixture();
+  const { bin } = bundleInputs(root, gameDir);
+  const port = (ver: string) => join(gameDir, "runtime/tools/mwblood/GC", ver, "mwblood-linux-x86_64");
+  put(port("1.2.5"), "port 1.2.5");
+  const one = bundle(root, bin);
+  expect(one.read("checkout/build/compilers-fast/GC/1.2.5/mwblood")).toBe("port 1.2.5");
+  expect(one.entries).not.toContain("compilers-fast/GC/1.2.5n/mwblood");
+  expect(one.stderr).toContain("native MWCC port not baked");
+  put(port("1.2.5n"), "another build");
+  const result = spawnBundle(root, bin);
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain("is not the build pinned");
 }, 30_000);
 test("a QA asset symlink that leaves the harness root fails the bundle", () => {
   const { root, gameDir } = fixture();
