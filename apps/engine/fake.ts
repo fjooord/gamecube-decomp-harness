@@ -1,0 +1,59 @@
+import { fauxAssistantMessage, fauxThinking, fauxToolCall, type FauxResponseStep, type TranscriptContext } from "@earendil-works/pi-ai"
+import { Schema } from "effect"
+
+export const fixture = Schema.Struct({
+  bad: Schema.String, good: Schema.String, idea: Schema.String, expect: Schema.String, lesson: Schema.String
+})
+
+export const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+  fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" })
+
+function answer(context: TranscriptContext) {
+  const message = context.messages.at(-1)
+  if (message?.role !== "toolResult" || message.isError || message.content[0]?.type !== "text")
+    throw new Error("Expected a normal tool answer.")
+  return message.content[0].text
+}
+
+export function scripted(data: typeof fixture.Type): FauxResponseStep[] {
+  const marker = "Compare both results before deciding."
+  const variants = [{ id: "control", patch: data.bad }, { id: "candidate", patch: data.good }]
+  let tests: string[] = []
+  const keep = (variant: string) => (ctx: TranscriptContext) => {
+    const results: { id: string; variant: string }[] = JSON.parse(answer(ctx)).results
+    tests = tests.concat(results.map(r => r.id))
+    return call("keep_variant", { test_id: results.find(r => r.variant === variant)!.id })
+  }
+  return [
+    fauxAssistantMessage([fauxThinking(marker), fauxToolCall("test_variants", { expect: data.expect, variants })], { stopReason: "toolUse" }),
+    ctx => {
+      if (!answer(ctx).includes("Name the idea")) throw new Error("Missing idea was accepted.")
+      return call("test_variants", { idea: data.idea, expect: data.expect, variants })
+    },
+    keep("control"),
+    () => call("finish", { reason: "Check the negative control." }),
+    ctx => {
+      if (JSON.parse(answer(ctx)).status !== "rejected") throw new Error("The negative control must be rejected.")
+      return call("bash", { command: "git restore --worktree -- ." })
+    },
+    () => call("test_variants", { idea: data.idea, expect: data.expect, variants: [variants[1]] }),
+    keep("candidate"),
+    () => call("finish", { reason: "Check the candidate." }),
+    ctx => {
+      const users = ctx.messages.filter(m => m.role === "user")
+      const retained = ctx.messages.some(m => m.role === "assistant" &&
+        m.content.some(b => b.type === "thinking" && b.thinking === marker))
+      if (!retained || users.length !== 2 || !JSON.stringify(users[1]).includes("Final check passed"))
+        throw new Error("Expected the write-up message with the original reasoning in context.")
+      return call("bash", { command: "echo SHOULD_NOT_EXECUTE" })
+    },
+    ctx => {
+      if (!answer(ctx).includes("Coding tools are off")) throw new Error("Write-up ran a coding tool.")
+      return call("save_lesson", { test_ids: tests, observation: data.lesson, reusable_when: data.idea })
+    },
+    ctx => {
+      if (JSON.parse(answer(ctx)).status !== "applied") throw new Error("Lesson was not saved.")
+      return fauxAssistantMessage("Done.")
+    }
+  ]
+}
