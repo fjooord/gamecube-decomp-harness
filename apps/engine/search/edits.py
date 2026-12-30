@@ -229,6 +229,9 @@ def low(name):
 
 def guess_names(node, kind):
     node = inner(node)
+    if kind == "MtxPtr" and node.type != "call_expression":
+        yield from (n for n in guess_names(node, "") if n)
+        yield "mtx"
     if node.type == "call_expression":
         f = field(node, "function")
         last = text(field(f, "field")) if f.type == "field_expression" else text(f).split("::")[-1]
@@ -311,7 +314,7 @@ class Inlines:
 def all_edits(f):
     """Every edit of the function, the natural ones first. Two edits with the same result count once."""
     out, seen, numbers = [], {f.data}, defaultdict(int)
-    makers = (order_edits, later_edits, other_name_edits, value_edits, variable_edits, operand_edits, pointer_edits, assign_edits, type_edits, inline_edits, vector_edits, vector_steps, loop_edits, branch_edits)
+    makers = (order_edits, later_edits, other_name_edits, value_edits, place_edits, form_edits, step_edits, operand_edits, pointer_edits, assign_edits, type_edits, inline_edits, vector_edits, vector_steps, loop_edits, branch_edits)
     for e in sorted((e for make in makers for e in make(f)), key=lambda e: e.cost):
         spans = sorted(p[:2] for p in e.patches)
         if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
@@ -409,7 +412,8 @@ def value_edits(f):
             continue
         if up.type == "call_expression" and field(up, "function") == n or is_literal(n) or any(a.type == "case_statement" and field(a, "value") == n for a in above(n)):
             continue
-        if up.type == "pointer_expression" and text(up).startswith("&") and n.type == "identifier" and "::" in text(up):
+        # The address of a variable needs no name of its own.
+        if n.type == "pointer_expression" and text(n)[0] == "&" and text(field(n, "argument")) in local:
             continue
         kind = f.types.get(squeeze(text(n)), "")
         if kind:
@@ -505,88 +509,113 @@ def is_changed(use):
     return up.type == "assignment_expression" and field(up, "left") == n or up.type == "update_expression" or (up.type == "pointer_expression" and text(up)[0] == "&")
 
 
-def variable_edits(f):
-    """Another form for a variable that is there: no name, another place, a reference, one for two uses or two for one."""
+class Local(NamedTuple):
+    """A variable of the function with its place: `kids` are the statements of its block, `at` its number there, or -1 in a loop head."""
+    v: Variable
+    base: str  # its type without const and &
+    value: str  # what it starts with, or ""
+    simple: bool  # a number, a flag or a pointer
+    kids: list
+    at: int
+    changed: bool  # is it set after its declaration?
+
+    @property
+    def free(self):
+        """Can the declaration stand apart from the value?"""
+        return self.simple and "&" not in self.v.kind and not self.v.kind.startswith("const ")
+
+    def declared(self):
+        return f"{spaced(self.v.kind)}{self.v.name};"
+
+
+def locals_of(f):
     for v in f.variables:
-        if not v.node:
-            continue
-        d, base = v.node, v.kind.replace("const ", "").rstrip("&")
-        kids = [k for k in v.scope.named_children if k.type != "comment"]
-        changed = [u for u in v.uses if is_changed(u)]
-        value = text(v.value) if v.value and v.value.type not in ("argument_list", "initializer_list") else ""
-        simple = base.endswith("*") or base in WHOLE or base in REAL
-        at = kids.index(d) if d in kids and v.scope.type != "for_statement" else -1
-        if at >= 0 and value and v.uses and not changed:
-            strength = rank(inner(v.value)) if v.value.type != "parenthesized_expression" else 16
-            plain = inner(v.value).type in ("field_expression", "identifier", "subscript_expression") or (inner(v.value).type == "call_expression" and not changes_things(v.value))
-            if len(v.uses) == 1 or plain:
-                yield Edit(1.5 + 0.3 * (len(v.uses) > 1), f"write `{short(value)}` in place of `{v.name}`", (gone(d), *(put_value(u, value, strength) for u in v.uses)))
-        if at >= 0 and value and simple and "&" not in v.kind and not v.kind.startswith("const "):
+        if v.node:
+            base = v.kind.replace("const ", "").rstrip("&")
+            value = text(v.value) if v.value and v.value.type not in ("argument_list", "initializer_list") else ""
+            kids = [k for k in v.scope.named_children if k.type != "comment"]
+            at = kids.index(v.node) if v.scope.type != "for_statement" and v.node in kids else -1
+            yield Local(v, base, value, base.endswith("*") or base in WHOLE or base in REAL, kids, at, any(is_changed(u) for u in v.uses))
+
+
+def place_edits(f):
+    """A variable that is declared in another place than the one where it gets its value, or together with it."""
+    for x in locals_of(f):
+        v, d = x.v, x.v.node
+        if x.at >= 0 and x.value and x.free:
             # C style: the variable stands at the top, and gets its value later.
-            for q in kids[: at + 1]:
-                if q.type == "declaration" or q == kids[0]:
+            for q in x.kids[: x.at + 1]:
+                if q.type == "declaration" or q == x.kids[0]:
                     where = f"before `{short(q)}`" if q != d else "in its own line"
-                    yield Edit(2.5, f"declare `{v.name}` {where} and set it later", (before(q, f"{spaced(v.kind)}{v.name};"), put(d, f"{v.name} = {value};")))
-        if at >= 0 and simple and v.scope != f.body and "&" not in v.kind and not v.kind.startswith("const "):
-            # Out of the loop or the branch that uses it.
-            outer = [a for a in above(d) if a.parent and a.parent.type == "compound_statement" and a.type != "compound_statement" and a.start_byte >= f.body.start_byte]
-            for q in [a for a in outer if a != d]:
-                yield Edit(2.3, f"declare `{v.name}` outside, before `{short(re.sub(r'[{].*', '', text(q), flags=re.S))}`", (before(q, f"{spaced(v.kind)}{v.name};"), put(d, f"{v.name} = {value};") if value else gone(d)))
-        if v.scope.type == "for_statement" and value and field(v.scope, "initializer") == d:
-            loop = v.scope
-            if loop.parent.type == "compound_statement":
-                others = [o for o in f.variables if o.name == v.name and o.node and o.scope.type == "for_statement" and o.scope.parent == loop.parent]
-                kids = [k for k in loop.parent.named_children if k.type != "comment"]
-                for q in kids[: kids.index(loop) + 1]:
-                    if q.type == "declaration" or q == loop:
-                        yield Edit(2, f"declare the counter `{v.name}` before `{short(q)}`", (before(q, f"{spaced(v.kind)}{v.name};"), put(d, f"{v.name} = {value};")))
-                        if len(others) > 1 and others[0] == v:
-                            yield Edit(2, f"use one counter `{v.name}` for {len(others)} loops, declared before `{short(q)}`",
-                                       (before(q, f"{spaced(v.kind)}{v.name};"), *(put(o.node, f"{v.name} = {text(o.value)};") for o in others)))
-        if at >= 0 and not v.value and v.uses:
-            for s in kids[at + 1:]:
-                a = assignment(s)
-                if a and text(field(a, "left")) == v.name and simple and v.name not in names_used(field(a, "right")):
-                    if v.uses[0] == field(a, "left"):
-                        yield Edit(1, f"declare `{v.name}` where it gets its value", (gone(d), put(s, f"{spaced(v.kind)}{text(a)};")))
-                    break
-                if v.name in names_used(s):
-                    break
-        if at >= 0 and v.uses and (not v.value or is_literal(v.value)):
-            home = next((a for a in above(v.uses[0]) if a.type == "compound_statement"), None) if at >= 0 else None
-            if home and home != v.scope and all(home.start_byte < u.start_byte < home.end_byte for u in v.uses):
-                yield Edit(1.5, f"declare `{v.name}` inside the block that uses it", (gone(d), (home.start_byte + 1, home.start_byte + 1, b" " + d.text + b" ")))
-        if value and not simple:
-            yield from other_form(f, v, base, value, changed)
-        if at >= 0 and simple and v.value and inner(v.value).type == "binary_expression" and "&" not in v.kind and not v.kind.startswith("const "):
-            sum_, sign = inner(v.value), text(field(inner(v.value), "operator"))
-            if sign in ("+", "-", "*", "/", "|", "&"):
-                yield Edit(1.8, f"give `{v.name}` its value in two steps", (put(d, f"{spaced(v.kind)}{v.name} = {text(inner(field(sum_, 'left')))}; {v.name} {sign}= {text(inner(field(sum_, 'right')))};"),))
-        if at >= 0 and simple and value and at + 1 < len(kids):
-            a = assignment(kids[at + 1], None)
-            if a and text(field(a, "left")) == v.name and len(text(field(a, "operator"))) == 2:
-                sign, one, two = text(field(a, "operator"))[0], v.value, field(a, "right")
-                code = f"{value if rank(one) >= RANK[sign] else f'({value})'} {sign} {text(two) if rank(two) > RANK[sign] else f'({text(two)})'}"
-                yield Edit(1.5, f"give `{v.name}` its value in one step", (put(d, f"{spaced(v.kind)}{v.name} = {code};"), gone(kids[at + 1])))
-        if value and simple and not changed:
-            if v.kind.startswith("const ") and not base.endswith("*"):
+                    yield Edit(2.5, f"declare `{v.name}` {where} and set it later", (before(q, x.declared()), put(d, f"{v.name} = {x.value};")))
+        if x.at >= 0 and x.free and v.scope != f.body:
+            for q in above(d):
+                if q.start_byte >= f.body.start_byte and q.type != "compound_statement" and q.parent.type == "compound_statement":
+                    code = short(re.sub(r"[{].*", "", text(q), flags=re.S))
+                    yield Edit(2.3, f"declare `{v.name}` outside, before `{code}`", (before(q, x.declared()), put(d, f"{v.name} = {x.value};") if x.value else gone(d)))
+        if x.at >= 0 and x.simple and not v.value and v.uses:
+            first = next((s for s in x.kids[x.at + 1:] if v.name in names_used(s)), None)
+            a = assignment(first)
+            if a and v.uses[0] == field(a, "left") and v.name not in names_used(field(a, "right")):
+                yield Edit(1, f"declare `{v.name}` where it gets its value", (gone(d), put(first, f"{spaced(v.kind)}{text(a)};")))
+        loop = v.scope
+        if loop.type == "for_statement" and x.value and field(loop, "initializer") == d and loop.parent.type == "compound_statement":
+            same = [o for o in f.variables if o.name == v.name and o.node and o.scope.type == "for_statement" and o.scope.parent == loop.parent]
+            kids = [k for k in loop.parent.named_children if k.type != "comment"]
+            for q in kids[: kids.index(loop) + 1]:
+                if q.type != "declaration" and q != loop:
+                    continue
+                yield Edit(2, f"declare the counter `{v.name}` before `{short(q)}`", (before(q, x.declared()), put(d, f"{v.name} = {x.value};")))
+                if len(same) > 1 and same[0] == v:
+                    yield Edit(2, f"use one counter `{v.name}` for {len(same)} loops, declared before `{short(q)}`", (before(q, x.declared()), *(put(o.node, f"{v.name} = {text(o.value)};") for o in same)))
+
+
+def form_edits(f):
+    """A variable that goes away, or is a copy, a reference or const."""
+    for x in locals_of(f):
+        v, d = x.v, x.v.node
+        if x.at >= 0 and x.value and v.uses and not x.changed:
+            start = inner(v.value)
+            plain = start.type in ("field_expression", "identifier", "subscript_expression") or (start.type == "call_expression" and not changes_things(start))
+            if len(v.uses) == 1 or plain:
+                strength = rank(start) if start == v.value else 16
+                yield Edit(1.5 + 0.3 * (len(v.uses) > 1), f"write `{short(x.value)}` in place of `{v.name}`", (gone(d), *(put_value(u, x.value, strength) for u in v.uses)))
+        if x.value and not x.simple:
+            yield from other_form(f, v, x.base, x.value, x.changed)
+        if x.value and x.simple and not x.changed:
+            if v.kind.startswith("const ") and not x.base.endswith("*"):
                 yield Edit(1.5, f"make `{v.name}` not const", (put(d, text(d).replace("const ", "", 1)),))
             elif "&" in v.kind:
-                yield Edit(1.5, f"make `{v.name}` a copy in place of a reference", (put(d, f"{spaced(base)}{v.name} = {value};"),))
-            elif not base.endswith("*"):
+                yield Edit(1.5, f"make `{v.name}` a copy in place of a reference", (put(d, f"{spaced(x.base)}{v.name} = {x.value};"),))
+            elif not x.base.endswith("*"):
                 yield Edit(2, f"make `{v.name}` const", (before(d, "const"),))
-        if at >= 0 and value and simple:
+
+
+def step_edits(f):
+    """A value in two steps or in one, and one variable for two values or two for one."""
+    for x in locals_of(f):
+        v, d = x.v, x.v.node
+        if x.at < 0 or not x.simple:
+            continue
+        sum_ = inner(v.value) if v.value else None
+        if sum_ and sum_.type == "binary_expression" and x.free and text(field(sum_, "operator")) in ("+", "-", "*", "/", "|", "&"):
+            one, sign, two = (text(inner(field(sum_, "left"))), text(field(sum_, "operator")), text(inner(field(sum_, "right"))))
+            yield Edit(1.8, f"give `{v.name}` its value in two steps", (put(d, f"{spaced(v.kind)}{v.name} = {one}; {v.name} {sign}= {two};"),))
+        follows = assignment(x.kids[x.at + 1], None) if x.value and x.at + 1 < len(x.kids) else None
+        if follows and text(field(follows, "left")) == v.name and len(text(field(follows, "operator"))) == 2:
+            sign, two = text(field(follows, "operator"))[0], field(follows, "right")
+            code = f"{x.value if rank(v.value) >= RANK[sign] else f'({x.value})'} {sign} {text(two) if rank(two) > RANK[sign] else f'({text(two)})'}"
+            yield Edit(1.5, f"give `{v.name}` its value in one step", (put(d, f"{spaced(v.kind)}{v.name} = {code};"), gone(x.kids[x.at + 1])))
+        if x.value:
             for o in f.variables:
-                if o is not v and o.name != v.name and o.kind == v.kind and o.node and o.scope == v.scope and o.node.start_byte < d.start_byte and all(u.start_byte < d.start_byte for u in o.uses):
-                    yield Edit(3, f"use `{o.name}` again in place of `{v.name}`", (put(d, f"{o.name} = {value};"), *(put(u, o.name) for u in v.uses)))
-        if at >= 0 and simple:
-            for s in kids[at + 1:]:
-                a = assignment(s)
-                if a and text(field(a, "left")) == v.name and v.name not in names_used(field(a, "right")) and any(u.end_byte < s.start_byte for u in v.uses):
-                    name = f.fresh(field(a, "right"))
-                    later = [u for u in v.uses if u.start_byte > s.end_byte]
-                    if name and later:
-                        yield Edit(2, f"give the second value of `{v.name}` its own variable `{name}`", (put(s, f"{spaced(v.kind)}{name} = {text(field(a, 'right'))};"), *(put(u, name) for u in later)))
+                if o.name != v.name and o.kind == v.kind and o.node and o.scope == v.scope and all(u.start_byte < d.start_byte for u in (o.node, *o.uses)):
+                    yield Edit(3, f"use `{o.name}` again in place of `{v.name}`", (put(d, f"{o.name} = {x.value};"), *(put(u, o.name) for u in v.uses)))
+        for s in x.kids[x.at + 1:]:
+            a = assignment(s)
+            if a and text(field(a, "left")) == v.name and v.name not in names_used(field(a, "right")) and any(u.end_byte < s.start_byte for u in v.uses):
+                name, later = f.fresh(field(a, "right")), [u for u in v.uses if u.start_byte > s.end_byte]
+                if name and later:
+                    yield Edit(2, f"give the second value of `{v.name}` its own variable `{name}`", (put(s, f"{spaced(v.kind)}{name} = {text(field(a, 'right'))};"), *(put(u, name) for u in later)))
 
 
 def spaced(kind):
@@ -651,8 +680,8 @@ def operand_edits(f):
             continue
         sign, left, right, up = text(field(n, "operator")), field(n, "left"), field(n, "right"), n.parent
         code = short(n)
-        if sign in FLIP and not is_literal(right) and not is_literal(left):
-            yield Edit(1.2, f"write `{code}` the other way round", (put(n, f"{fit(text(right), rank(right), left)} {FLIP[sign]} {fit(text(left), rank(left), right)}"),))
+        if sign in FLIP and not is_literal(left) and (not is_literal(right) or sign not in ("==", "!=")):
+            yield Edit(2 if is_literal(right) else 1.2, f"write `{code}` the other way round", (put(n, f"{fit(text(right), rank(right), left)} {FLIP[sign]} {fit(text(left), rank(left), right)}"),))
         if sign in ("&&", "||"):
             yield Edit(1.5, f"exchange the two sides of `{code}`", (put(left, text(right)), put(right, fit(text(left), rank(left), right))))
         for signs in (("+", "-"), ("*", "/"), ("&",), ("|",), ("^",)):
@@ -796,11 +825,12 @@ def type_edits(f):
     for v in f.variables:
         if not v.node or v.kind.replace("const ", "") not in WHOLE:
             continue
-        kind = v.kind.replace("const ", "")
-        for other in SIGNED + (("bool",) if kind == "BOOL" else ("BOOL",) if kind == "bool" else ()):
-            if WHOLE[other] != WHOLE[kind] or "BOOL" in (other, kind):
-                spot = field(v.node, "type")
-                yield Edit(1.5, f"make `{v.name}` a `{other}` in place of `{kind}`", (put(spot, other),))
+        kind, spot = v.kind.replace("const ", ""), field(v.node, "type")
+        truth = {"BOOL": "bool", "bool": "BOOL"}.get(kind)
+        for other in SIGNED + ((truth,) if truth else ()):
+            if WHOLE[other] != WHOLE[kind] or other == truth:
+                # A flag is a flag: the other kind of flag is more natural than a number.
+                yield Edit(1.5 if other == truth or not truth else 2.5, f"make `{v.name}` a `{other}` in place of `{kind}`", (put(spot, other),))
 
 
 def is_member(name):
@@ -1103,8 +1133,10 @@ def branch_edits(f):
             if no.type == "if_statement":
                 yield from chain_to_switch(n)
         else:
-            if c.type == "binary_expression" and text(field(c, "operator")) == "&&":
-                yield Edit(1.8, f"write `{code}` as two ifs", (put(n, f"if ({text(inner(field(c, 'left')))}) {{ if ({text(inner(field(c, 'right')))}) {{ {block(yes)} }} }}"),))
+            tests = [t for _, t in chain(c, ("&&",))]
+            for i in range(1, len(tests)):
+                one, two = (" && ".join(text(t) for t in part) if len(part) > 1 else text(inner(part[0])) for part in (tests[:i], tests[i:]))
+                yield Edit(1.8, f"write `{code}` as two ifs" + (f", the second one from `{short(tests[i])}` on" if len(tests) > 2 else ""), (put(n, f"if ({one}) {{ if ({two}) {{ {block(yes)} }} }}"),))
             only = yes.named_children[0] if yes.type == "compound_statement" and len(yes.named_children) == 1 else yes
             if only.type == "if_statement" and not field(only, "alternative"):
                 a, b = c, inner(field(only, "condition"))
@@ -1157,6 +1189,8 @@ def test_edits(f, c):
     if c.type in ("identifier", "field_expression", "call_expression", "subscript_expression"):
         zero = "nullptr" if kind.endswith("*") else "false" if kind == "bool" else "0"
         yield Edit(1.2 if kind.endswith("*") else 1.5, f"compare `{short(c)}` with {zero}", (put(c, f"{code} != {zero}"),))
+        if kind in WHOLE and kind not in ("bool", "BOOL"):
+            yield Edit(1.6, f"write `{short(c)}` with `> 0`", (put(c, f"{code} > 0"),))
         if kind in ("bool", "BOOL", "u8", "int"):
             yield Edit(2, f"compare `{short(c)}` with true", (put(c, f"{code} == {'true' if kind == 'bool' else 'TRUE'}"),))
     elif c.type == "unary_expression" and code.startswith("!"):
@@ -1167,7 +1201,9 @@ def test_edits(f, c):
         left = field(c, "left")
         code = text(left) if rank(left) > 14 else f"({text(left)})"
         yield Edit(1, f"test `{short(left)}` without a comparison", (put(c, code if text(field(c, "operator")) == "!=" else f"!{code}"),))
-    elif c.type == "binary_expression" and text(field(c, "right")) in ("true", "TRUE") and text(field(c, "operator")) == "==":
+    if c.type == "binary_expression" and text(field(c, "operator")) in ("<", ">", "<=", ">="):
+        yield Edit(2, f"write `{short(c)}` with `!`", (put(c, opposite(c)[1].replace(code, opposite(c)[0])),))
+    if c.type == "binary_expression" and text(field(c, "right")) in ("true", "TRUE") and text(field(c, "operator")) == "==":
         yield Edit(1, f"test `{short(field(c, 'left'))}` without a comparison", (put(c, text(field(c, "left"))),))
 
 

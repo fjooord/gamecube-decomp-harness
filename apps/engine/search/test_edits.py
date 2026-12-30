@@ -31,6 +31,7 @@ class Edits(unittest.TestCase):
             ("the parameter gives the name", "void f() { damage(2.0f * mScale, 1.0f); }", "void f() { f32 attackRadius = 2.0f * mScale; damage(attackRadius, 1.0f); }"),
             ("compound assignment", "void f() { mScale -= 1.0f; }", "void f() { mScale = mScale - 1.0f; }"),
             ("brackets where a sum moves into a product", "void f(int a) { int b = a + 1; g(b * 2); }", "void f(int a) { g((a + 1) * 2); }"),
+            ("a comparison of floats", "void f(f32 x) { if (x < mScale) g(); }", "void f(f32 x) { if (!(x >= mScale)) g(); }"),
             ("a negated sum", "void f(f32 x) { g(-(-1.0f + x)); }", "void f(f32 x) { g(1.0f - x); }"),
             ("a reference to a pointer", "void f() { TVec3& p = gpMario->mPos; g(p.x, &p); }", "void f() { TVec3* p = &gpMario->mPos; g(p->x, p); }"),
             ("cases", "int f(int x) { switch (x) { case 0: return 1; case 1: return 2; } return 3; }", "int f(int x) { switch (x) { case 1: return 2; case 0: return 1; } return 3; }"),

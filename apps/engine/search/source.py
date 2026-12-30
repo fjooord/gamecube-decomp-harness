@@ -73,10 +73,6 @@ def above(node):
         yield node
 
 
-def names_in(node):
-    return {text(x) for x in walk(node) if x.type in ("identifier", "field_identifier")}
-
-
 def apply(data, patches):
     for start, end, new in sorted(patches, key=lambda p: (p[0], p[1]), reverse=True):
         data = data[:start] + new + data[end:]

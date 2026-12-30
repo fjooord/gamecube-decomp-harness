@@ -15,7 +15,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -30,6 +29,8 @@ WORK = Path("/work")
 # The real check takes 1 to 3 seconds. That much of the time is kept for it.
 CHECK_SECONDS = 4
 DEEPEST = 5
+# One edit of this cost is as good as it gets.
+NATURAL = 1.2
 # A longer helper than this many bytes, or more of them, take the time of the function itself.
 LONGEST_HELPER = 4000
 MOST_HELPERS = 4
@@ -94,8 +95,9 @@ class Search:
         self.unit, self.function = unit, function
         with ThreadPoolExecutor(jobs) as pool:
             self.benches = list(pool.map(lambda _: Bench(unit, function), range(jobs)))
-        self.free = list(self.benches)
-        self.lock = threading.Lock()
+        self.free = queue.Queue()
+        for bench in self.benches:
+            self.free.put(bench)
         self.pool = ThreadPoolExecutor(jobs)
         self.done, self.running = queue.Queue(), 0
         self.tries, self.hits, self.seen = 0, [], set()
@@ -108,13 +110,11 @@ class Search:
         return self.end - time.monotonic()
 
     def ask(self, what, data):
-        with self.lock:
-            bench = self.free.pop()
+        bench = self.free.get()
         try:
             return bench.ask(what, data)
         finally:
-            with self.lock:
-                self.free.append(bench)
+            self.free.put(bench)
 
     def open(self):
         """Finds the function in its file, learns the types, and cuts the file down to what the function needs."""
@@ -132,7 +132,7 @@ class Search:
         self.target = mine.index(target)
         self.spans = [(d.start_byte, d.end_byte) for d in mine]
         self.names = [short_name(d) for d in mine]
-        headers = source.headers(WORK)
+        headers = source.headers(WORK) + [self.whole.decode("utf-8", "replace")]
         self.inlines = edits.Inlines(source.read_inlines(headers), source.read_params(headers))
         parts = tuple(self.whole[a:b] for a, b in self.spans)
         self.types = self.learn_types(parts)
@@ -243,9 +243,9 @@ class Search:
             if node is None:
                 continue
             if node.distance == 0:
-                if not self.hits:
-                    # A little more time for a more natural one.
-                    self.end = min(self.end, time.monotonic() + 3)
+                # A little more time for a more natural one, if there can be one.
+                if not self.hits or node.cost <= NATURAL:
+                    self.end = min(self.end, time.monotonic() + (0 if node.cost <= NATURAL else 3))
                 self.hits.append(node)
             elif node.measured["code"] not in self.seen:
                 self.seen.add(node.measured["code"])
@@ -253,7 +253,10 @@ class Search:
                     self.best = node
                 if len(node.chain) < DEEPEST:
                     nodes.append(node)
-        return sorted((self.simplify(n) for n in sorted(self.hits, key=lambda n: n.cost)[:5]), key=lambda n: n.cost)
+        # The right stack frame is worth a little.
+        def order(n):
+            return n.cost + 0.5 * (n.measured["state"] != "same")
+        return sorted((self.simplify(n) for n in sorted(self.hits, key=order)[:5]), key=order)
 
     def simplify(self, node):
         """Leaves out the edits that the match does not need: the smallest part of the chain that still matches."""

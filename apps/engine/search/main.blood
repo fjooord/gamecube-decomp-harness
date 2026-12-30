@@ -64,17 +64,23 @@ priv fn try_cut(mut b: Bench) -> Cut needs { std.sys.Fs, std.sys.Process } {
     Cut { same: code_name(rename(b, c)) == code_name(b.whole) }
 }
 
-priv fn try_file(mut b: Bench) -> Measure needs { std.sys.Fs, std.sys.Process } {
+/// Compiles and measures the file as search left it. With `look` this code becomes the one that `cut` compares with.
+priv fn try_file(mut b: Bench, look: bool) -> Measure needs { std.sys.Fs, std.sys.Process } {
+    if look {
+        b.number = .None
+        b.renamed = Map.new()
+    }
     try {
         let done = compile_recorded(b.job, b.tree, "try", b.number, [])?
         let ours = rename(b, done.code)
+        if look { b.whole = ours.clone() }
         let m = measure_code(ours, b.target)
         if m.state == "same" || m.state == "stack only" { return m }
         let record = read_record(done.text, b.job.function)
         if record is .None && b.number is .Some(_) {
             // Another function has that number now: the text has more or fewer functions than before.
             b.number = .None
-            return try_file(mut b)
+            return try_file(mut b, look)
         }
         if record is .Some(r) {
             b.number = .Some(r.number)
@@ -136,11 +142,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
                 say(std.json.encode(try_cut(mut b)))
                 continue
             }
-            if line == "look" {
-                b.number = .None
-                if (try compile_recorded(b.job, b.tree, "try", .None, [])).ok() is .Some(done) { b.whole = rename(b, done.code) }
-            }
-            say(std.json.encode(try_file(mut b)))
+            say(std.json.encode(try_file(mut b, line == "look")))
         }
         0
     } catch {
