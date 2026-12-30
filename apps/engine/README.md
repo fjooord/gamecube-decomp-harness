@@ -1,7 +1,10 @@
 # Worker engine
 
 Run at the repository root on Linux with Bun and rootless Podman.
-The engine runs many Pi sessions in one process. It leaves the dashboard and server runtime alone.
+One engine process runs a queue and a loopback MCP server. Each active turn uses a host CLI process.
+Install Codex CLI for GPT models and Claude Code for Claude models on the host.
+The tested versions are Codex 0.180.0 and Claude Code 2.1.358.
+Both workers and reviewers use the same runner. The dashboard and the old harness are independent.
 
 ## Prepare the game
 
@@ -22,10 +25,23 @@ Keep the old prepared game until its last job ends. Change `ENGINE_GAME` for new
 Each container has four CPUs, 2 GiB of RAM, no network and no gateway key.
 Ctrl-C closes all active jobs. After a crash, the next run removes stale containers and copies.
 
-## Check with a scripted model
+## CLI isolation
+
+A conversation has a private temporary home, an empty working directory and a fresh environment.
+Each turn gets a random address on 127.0.0.1. It expires when the CLI exits.
+The CLI gets only the engine's MCP tools. The file and shell tools run inside the worker container.
+The engine checks the outgoing tool list and forwards model requests to Token Gateway.
+Only the engine reads the host gateway credential. The CLI receives no gateway key.
+The engine removes the temporary home after write-up or interruption.
+
+The engine serializes tool calls per conversation. Workers see all 16 tools throughout the job.
+A tool that belongs to the other phase returns a one-sentence refusal.
+A reviewer has its own conversation and only six tools. It can call `read`, `grep`, `glob`, `diff`, `draft` and `why`.
+
+## Check with a scripted CLI
 
 The test image provides a tiny checkout and deterministic scorer.
-The scripted provider runs through the same Pi session without reading a gateway key.
+The scripted CLI talks to the real MCP server without a gateway key.
 
 ```sh
 podman build --network=none --pull=never -t gc-engine-test apps/engine/tests
@@ -38,7 +54,9 @@ ENGINE_DB=fake.sqlite node_modules/.bin/engine status
 The script takes `bad` and `good` arrays of literal edits plus `idea`, `expect` and `lesson`.
 Each edit has `path`, `old` and `new`. Use a negative control and a matching candidate for the chosen function.
 The script calls `why`, tests both, gets a rejection, restores the changed files, then tests and keeps the match.
-It checks that Pi retains the first turn's reasoning and delivers both refusals as normal tool answers.
+The resumed CLI uses the test IDs from coding to save a lesson. Both refusals are normal tool answers.
+The isolation tests use the installed CLIs with synthetic provider responses. They skip a missing CLI or test image.
+Run `bun apps/engine/tests/bench-cli.ts` on Linux to measure process counts, memory and startup without a live model.
 
 ## Choose jobs and run a batch
 
@@ -63,6 +81,7 @@ node_modules/.bin/engine run --jobs apps/engine/examples/one.json --workers 1
 ```
 
 The next free slot takes the oldest job whose file is free. A gateway outage pauses new starts during retries.
+The start event records the prepared game commit when `build/gc-base/revision` exists.
 Each completion prints one line. The final line reports outcomes, wall time and token totals.
 
 ## Read a job
@@ -81,21 +100,24 @@ Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
-At 100%, a fresh Claude Code call through Token Gateway reviews the patch and its source context.
-It has one turn, no tools and no session history. Live jobs require the Claude Code CLI on the host.
+At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
 A natural verdict accepts the match. An unsure verdict accepts it and records a reason for the lead.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
 If it cannot find a natural match, the job ends as `clue` and retains its best clean partial patch, if any.
 The export distinguishes raw compiler `checks`, source `reviews`, and `clues`. Later workers receive clues in their initial history.
-When the service drops a stream, the engine retries before Pi can execute any tools from that stream.
+The engine buffers each model response until its completion event. It retries the same request on a cut stream, 429 or outage.
+This keeps incomplete tool calls out of the CLI. A killed CLI gets one restart in the same conversation.
 An unfinished review can outlast the coding deadline. A malformed verdict never accepts a patch.
 
 After an early partial pass, the worker can continue if more than a third of the budget remains and the difference goes beyond the stack.
 Two consecutive such passes without a new best end coding. A new best resets the count.
 The engine keeps the best accepted patch through lower scores, resets and interruptions. It never merges the patch.
-The coding deadline and 75% context also end coding. Write-up uses the same Pi session with compaction and cache warming off.
+When the CLI stops without an accepted finish, the engine sends one reminder. A second stop triggers the final check.
+The engine also ends coding at the deadline or 75% of the configured context window.
+The remaining context leaves room for write-up without depending on the CLI's automatic compaction.
+Write-up resumes the same conversation by ID. Astra uses the fast service tier.
 Each command has a 120-second limit.
 
 | Setting | Default |
@@ -103,7 +125,7 @@ Each command has a 120-second limit.
 | `ENGINE_GAME` | `./game` |
 | `ENGINE_IMAGE` | `gc-worker` |
 | `ENGINE_MODEL` | `gpt-6.3-astra` |
-| `ENGINE_REVIEWER_MODEL` | `claude-opus-5-6` |
+| `ENGINE_REVIEWER_MODEL` | `gpt-6.3-astra` |
 | `ENGINE_THINKING` | `high` |
 | `ENGINE_CONTEXT` | 272000 tokens |
 | `ENGINE_DB` | `engine.sqlite` for live jobs, `fake.sqlite` for scripted jobs |
