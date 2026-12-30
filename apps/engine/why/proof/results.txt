@@ -1,19 +1,29 @@
-why at Sunshine revision 15ffa7ee, all 1,090 open functions, 8 calls at once on dev-daddy-01 (32 threads)
+why at Sunshine revision 15ffa7ee, all 1,090 open functions, 6 calls at once on dev-daddy-01 (32 threads, busy with other work)
 
 1090 functions
-   34  cannot tell                says no edit
-  241  instructions               says an edit
-  155  instructions               says no edit
-  111  order          not proved  says an edit
-   18  order          proved      says an edit
-  134  registers      proved      says an edit
-   56  registers      not proved  says an edit
-   55  registers      not proved  says no edit
-    9  registers                  says an edit
-    3  registers                  says no edit
-  274  stack only                 says no edit
-ms per call: median 110, 90% 301, most 2246
-words per answer: median 67, 90% 127, most 236
+   34  cannot tell    nothing
+  108  instructions   nothing
+   96  instructions   only a hint
+   65  instructions   a cause, not proved in full
+   62  instructions   a call that one side lacks
+   52  instructions   the cause, proved
+   13  instructions   the wrong number or name
+   58  order          only a hint
+   44  order          the cause, proved
+   27  order          a cause, not proved in full
+  150  registers      the cause, proved
+   55  registers      a cause, not proved in full
+   52  registers      nothing
+  274  stack only     nothing
+ms per call, cannot tell: median 137, 90% 194, most 224
+ms per call, instructions: median 867, 90% 3005, most 3886
+ms per call, order: median 1015, 90% 2811, most 4186
+ms per call, registers: median 310, 90% 1956, most 5530
+ms per call, stack only: median 120, 90% 218, most 357
+words per answer: median 75, 90% 149, most 260
+
+Before the steps of the optimizer were recorded, 152 functions had a proved cause: 134 with wrong registers, 18 with another order, none with
+other instructions. Now 246 have one.
 
 The first version of this tool, in Python, proved 105 functions at an older revision. 87 of them are still open here.
    79  the same values and the same proof
@@ -22,3 +32,6 @@ The first version of this tool, in Python, proved 105 functions at an older revi
     1  no proof by either
 
 The recorder made the object files of all 605 GC/1.2.5 files of the game byte for byte, with recording off and on.
+
+inside, on the 145 variants that five live workers tried: 91 fit and compile, and 40 of these give the same code as before the edit. 60 variants
+of one job take 0.33 s, with the plain compiler 0.32 s.

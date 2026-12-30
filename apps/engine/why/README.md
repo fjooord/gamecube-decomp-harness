@@ -25,7 +25,7 @@ That function matches when `getPollutionDegree` reads `layer->mCounter` in place
 | `state` | `same`, `stack only`, `registers`, `order`, `instructions` or `cannot tell` |
 | `differ` | How many instructions differ, stack offsets not counted |
 | `first` | The first place where the two part |
-| `choice` | `register`, `order of instructions`, `inline`, `instruction` or `stack slot` |
+| `choice` | `register`, `order of instructions`, `optimizer step`, `value`, `inline`, `instruction` or `stack slot` |
 | `value`, `original_needs` | The value that got the wrong choice with its source line, and what the original needs instead |
 | `proved` | True when the compiler, forced to that choice, gives the code of the original. Absent when nothing was forced |
 | `edit` | The kind of edit that changes such a choice |
@@ -49,9 +49,15 @@ It costs nearly nothing. The recorder makes the object that the score needs, so 
 1. It compiles the file with a **recorder**: the Blood build of GC/1.2.5 that also writes down its decisions. The object files are the same as those of the compiler without recording.
 2. It compares our words with the original's. Constants count by value, and static variables by name, because their place depends on the other functions of the file.
 3. **Registers:** the original's words tell which register each value of ours has there. `solve` runs the allocator's rule, highest number picks first, and looks for the fewest changes of the numbers that give those registers.
-4. **Order:** it moves one instruction before the scheduler runs, up to 32 tries in a round, and keeps the move that brings the order nearest to the original.
-5. It forces the found choice in the real compile. Only when that gives the original's code, `proved` is true.
-6. **Other instructions:** it names a call that only one side has, or what such a difference often means. It gives no proof there.
+4. **Other instructions and their order:** `force` tries every choice that the compiler made for this function, one at a time, and keeps the one that brings the code nearest to the original. Then it goes on from there. The choices are:
+   - Leave out one step of the optimizer: a shared value, a variable that it looks through, an expression that it moves, a store that it drops, a loop that it unrolls.
+   - Keep a value that a call or a store makes it forget.
+   - Paste a call in, or leave it a call.
+   - Move an instruction before scheduling, or let a value pick its register earlier or later.
+5. It forces the found choices in one real compile. Only when that gives the original's code, `proved` is true.
+6. When only a number, a text or a name differs, it says which one. When nothing explains the instructions, it names a call that only one side has, or what such a difference often means.
+
+A try takes about 1 ms. One process compiles the file up to this function and then makes a copy of itself for each choice, 4 at a time. The search stops after about 3 seconds.
 
 The recorder writes one line for each decision. `record.blood` reads these:
 
@@ -62,13 +68,16 @@ The recorder writes one line for each decision. `record.blood` reads these:
 | `G class count free`, `K`, `V`, `C class value register` | One run of the allocator: free registers, the values with their neighbours, and the registers |
 | `O offset id`, `L id line` | The instruction at an offset of the final code, and its source line |
 | `N temp how line name callee` | Where a temporary comes from: a parameter or variable of a pasted function, or an expression that occurs again |
-| `H line depth statements verdict callee` | What the inliner did with a call |
+| `H line depth statements verdict callee key` | What the inliner did with a call |
+| `A kind key line text` | A step of the optimizer. `steps.blood` names the kinds. `key` names the step for a forced compile |
+| `R kind key line killer_line text \| killer` | A value that is read again, because `killer` made the compiler forget it |
+| `W offset word addend name` | A word of the final code and what it points to. A constant is `=` and its bytes |
 
-Forced choices: `r class value rank` is the pick order, `o 0 id place` the place in the block before scheduling.
+Forced choices: `r class value rank` is the pick order, `o 0 id place` the place in the block before scheduling, `x kind key line` leaves out a step. `MWSEE_TRIES` names a file with one set of choices in each line.
 
 ## Files
 
-`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` compares words, `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `order` explains the order. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
+`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` compares words, `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `steps` and `order` say them in the words of the source. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
 
 ## Build and test
 
@@ -77,6 +86,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 ## Limits
 
 - Only files of GC/1.2.5 can be recorded. For others it says `cannot tell`.
+- `gc why` answers in 1 to 3 seconds when instructions differ, and in 0.1 to 0.5 seconds when only registers do.
 - A proof says that the choice is right. It does not say that one edit gives it: an edit can also move other values.
 
 ## Proof

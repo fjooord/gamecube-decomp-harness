@@ -107,6 +107,7 @@ priv fn describe(c: Case, g: Graph, n: u64) -> str {
             if c.record.origins.get_view(v.name) is .Some(o) {
                 if o.how == "param" { return "the parameter `${o.name}` of the pasted `${plain_name(o.function)}`${at_line(where)}" }
                 if o.how == "local" { return "the variable `${o.name}` of the pasted `${plain_name(o.function)}`${at_line(where)}" }
+                if o.how == "result" { return "the result of the pasted `${plain_name(o.function)}`${at_line(where)}" }
                 return "an expression that occurs more than once, kept by the compiler ($op${at_line(where)})"
             }
             "a temporary of the compiler ($op${at_line(where)})"

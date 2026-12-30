@@ -10,6 +10,6 @@ start=$(date +%s%N)
 /opt/gc/gc why --unit "$2" --function "$3" > "/out/$1.json" || true
 echo $(( ($(date +%s%N) - start) / 1000000 )) > "/out/$1.ms"
 X
-podman run --rm --network none -v "$game:/work" -v "$out:/out" "${IMAGE:-gc-worker}" sh -c 'xargs -P 8 -L 1 sh /out/one.sh < /out/list'
+podman run --rm --network none -v "$game:/work" -v "$out:/out" "${IMAGE:-gc-worker}" sh -c 'xargs -P 6 -L 1 sh /out/one.sh < /out/list'
 python3 "$here/count.py" "$out"
 [ -z "${KEEP:-}" ] || cp -r "$out" "$KEEP"

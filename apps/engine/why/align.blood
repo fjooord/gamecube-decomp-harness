@@ -108,3 +108,24 @@ pub fn word_text(w: u32, points_to: str) -> str {
     if a == 1 && op >= 32 { return "$name on the stack" }
     "$name $number"
 }
+
+/// How many instructions of either list have no partner in the best way to lay them side by side, or `most` + 1 when it is more than `most`.
+pub fn edit_distance(a: Vec<str>, b: Vec<str>, most: u64) -> u64 {
+    let n = a.len().to_i64()
+    let m = b.len().to_i64()
+    let width = std.num.min(most, a.len() + b.len()).to_i64() + 1
+    let best: Vec<i64> = Vec.filled((2 * width + 1).to_u64(), 0)
+    let steps: i64 = 0
+    while steps < width {
+        let k = -steps
+        while k <= steps {
+            let x = if k == -steps || (k != steps && best[(width + k - 1).to_u64()] < best[(width + k + 1).to_u64()]) { best[(width + k + 1).to_u64()] } else { best[(width + k - 1).to_u64()] + 1 }
+            while x < n && x - k < m && a[x.to_u64()] == b[(x - k).to_u64()] { x += 1 }
+            best[(width + k).to_u64()] = x
+            if x >= n && x - k >= m { return steps.to_u64() }
+            k += 2
+        }
+        steps += 1
+    }
+    most + 1
+}

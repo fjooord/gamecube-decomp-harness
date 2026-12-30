@@ -4,9 +4,9 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 blood=${MWBLOOD_DIR:-$HOME/kb-scratch/gamecube-decomp-harness-redesign/engine/gc/blood}
-recorder=${RECORDER:-$HOME/kb-scratch/see-inside-the-compiler/out/mwblood-see3}
+recorder=${RECORDER:-$HOME/kb-scratch/see-inside-the-compiler/out/mwblood-see4}
 (cd "$blood" && sha256sum -c --quiet "$here/compilers.sha256")
-echo "a87527c05b7fc8fe34a4df0e0c4391e24eda7283eafafaefd9288802c7798e4f  $recorder" | sha256sum -c --quiet
+echo "ac3b8a5cfaa9f99c5efe8dd7f6d6f412db7c10f7c9ce710e25ffb3f2b66310fe  $recorder" | sha256sum -c --quiet
 context=$(mktemp -d); trap 'rm -rf "$context"' EXIT
 mkdir "$context/blood" "$context/gc" "$context/draft"
 cp "$here/../gc/"*.blood "$context/gc/"
