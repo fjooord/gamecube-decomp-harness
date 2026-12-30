@@ -1,0 +1,158 @@
+/// measure: compiles one file as often as search asks for, and says each time how far its function is from the original.
+///
+/// It first prints where the file is that search can write. Then it answers each line of its input with one JSON line:
+/// `try` compiles the file and measures the function. `look` does the same and also names the source lines, which takes the
+/// compiler longer to write down. `cut` tells if the file, now without its other functions, still gives the code of the last
+/// `look`. `types` answers all messages of the compiler.
+namespace gc
+
+@derive(std.Json)
+priv struct Start { source: str, file: str }
+@derive(std.Json)
+priv struct Messages { text: str }
+@derive(std.Json)
+priv struct ErrorAnswer { error: str }
+
+/// `renamed` turns what a constant looks like in the cut file into what it looks like in the whole one: a text is seen
+/// together with the texts after it, and those of the other functions are gone.
+priv struct Bench { job: Job, tree: str, target: Code, number: Option<u64>, whole: Code, renamed: Map<str, str> }
+
+priv fn open_bench(function: str, unit: str, tools: str, scratch: str) -> Bench needs { std.sys.Fs, std.sys.Process } fails { Wrong, Failed, BadObject, std.sys.IoError } {
+    let j = open_job(function, unit, tools, scratch)?
+    if j.unit.compiler != RECORDED { fail Wrong { why: "$function is built with ${j.unit.compiler}. Only $RECORDED can be recorded" } }
+    let tree = "$scratch/work"
+    let real: Vec<str> = [j.unit.source.clone()]
+    if j.pch is .Some(p) && p.stale { real.push(p.object.clone()) }
+    make_tree(tree, real, j.unit.source)?
+    if j.pch is .Some(p) && p.stale { compile_pch(p, tree, tools)? }
+    let original = Object.parse(std.sys.Fs.read("$WORK/${j.unit.target}")?)?
+    let .Some(f) = original.function(function) else { fail Wrong { why: "the object of the original has no $function" } }
+    Bench { target: read_code(original, f), job: j, tree, number: .None, whole: Code { words: [], keys: [], calls: [], points_to: [] }, renamed: Map.new() }
+}
+
+/// The code with the constants named as in the whole file.
+priv fn rename(b: Bench, move c: Code) -> Code {
+    if b.renamed.len() == 0 { return c }
+    for i in 0..c.words.len() {
+        if b.renamed.lookup(c.points_to[i]) is .Some(to) {
+            c.keys[i] = key_of(c.words[i], to)
+            c.points_to[i] = to
+        }
+    }
+    move c
+}
+
+@derive(std.Json)
+priv struct Cut { same: bool }
+
+priv fn try_cut(mut b: Bench) -> Cut needs { std.sys.Fs, std.sys.Process } {
+    b.renamed = Map.new()
+    b.number = .None
+    let .Some(done) = (try compile_recorded(b.job, b.tree, "try", .None, [])).ok() else { return Cut { same: false } }
+    let c = done.code
+    if c.words.len() != b.whole.words.len() { return Cut { same: false } }
+    let names: Map<str, str> = Map.new()
+    for i in 0..c.words.len() {
+        let from = c.points_to[i]
+        let to = b.whole.points_to[i]
+        if key_of(c.words[i], "x") != key_of(b.whole.words[i], "x") || (from != to && !(from.starts_with("constant") && to.starts_with("constant"))) { return Cut { same: false } }
+        if !from.starts_with("constant") { continue }
+        if (names.lookup(from) ?? to.clone()) != to { return Cut { same: false } }
+        names.insert(from.clone(), to.clone())
+    }
+    b.renamed = move names
+    Cut { same: code_name(rename(b, c)) == code_name(b.whole) }
+}
+
+priv fn try_file(mut b: Bench) -> Measure needs { std.sys.Fs, std.sys.Process } {
+    try {
+        let done = compile_recorded(b.job, b.tree, "try", b.number, [])?
+        let ours = rename(b, done.code)
+        let m = measure_code(ours, b.target)
+        if m.state == "same" || m.state == "stack only" { return m }
+        let record = read_record(done.text, b.job.function)
+        if record is .None && b.number is .Some(_) {
+            // Another function has that number now: the text has more or fewer functions than before.
+            b.number = .None
+            return try_file(mut b)
+        }
+        if record is .Some(r) {
+            b.number = .Some(r.number)
+            if m.gap == 0 { measure_registers(r, ours, b.target, mut m) } else { m.lines = gap_lines(r, ours, b.target) }
+            m.all_lines = all_lines(r)
+            for x in r.calls { if x.verdict == "pasted" && !m.pasted.contains(x.function) { m.pasted.push(x.function.clone()) } }
+        }
+        m
+    } catch { Failed { why, .. } => Measure { why } }
+}
+
+priv fn messages(b: Bench) -> str needs { std.sys.Process } {
+    let cmd = compiler_command(b.job.unit, b.tree, false, b.job.tools)
+    for i in 1..cmd.args.len() { if cmd.args[i - 1] == "-maxerrors" { cmd.args[i] = "9999" } }
+    for a in ["-c", b.job.unit.source.clone(), "-o", "${b.job.scratch}/types.o"] { cmd.args.push(a.clone()) }
+    let .Some(run) = (try std.sys.run_bytes(cmd, 0)).ok() else { return "" }
+    "${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}"
+}
+
+priv fn option(args: Vec<str>, name: str) -> str {
+    for i in 1..args.len() { if args[i - 1] == name { return args[i].clone() } }
+    ""
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// The next line of the input, or None at its end.
+priv fn next_line(mut left: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } {
+    while true {
+        let end = std.bytes.find_byte(left.view_of(), 0, left.len(), '\n')
+        if end < left.len() {
+            let line = std.text.from_utf8_lossy(left.view_of()[0..end])
+            let rest = left.view_of()[end + 1..].to_vec()
+            left.clear()
+            left.push_bytes(rest)
+            return .Some(line)
+        }
+        if (std.sys.Stdio.read_in(mut left) ?? 0) == 0 { return .None }
+    }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let scratch = "${std.sys.temp_dir()}/measure-${std.sys.Process.pid()}"
+    defer clean(scratch)
+    try {
+        let args = std.os.args()
+        let here = std.path.parent(std.sys.Process.self_path()?) ?? "/opt/gc"
+        std.sys.Fs.make_dir_all(scratch)?
+        let b = open_bench(option(args, "--function"), option(args, "--unit"), "$here/recorder", scratch)?
+        say(std.json.encode(Start { source: b.job.unit.source.clone(), file: "${b.tree}/${b.job.unit.source}" }))
+        let left = std.bytes.Bytes.new()
+        while next_line(mut left) is .Some(line) {
+            if line == "types" {
+                say(std.json.encode(Messages { text: messages(b) }))
+                continue
+            }
+            if line == "cut" {
+                say(std.json.encode(try_cut(mut b)))
+                continue
+            }
+            if line == "look" {
+                b.number = .None
+                if (try compile_recorded(b.job, b.tree, "try", .None, [])).ok() is .Some(done) { b.whole = rename(b, done.code) }
+            }
+            say(std.json.encode(try_file(mut b)))
+        }
+        0
+    } catch {
+        Wrong { why } | BadObject { why } | Failed { why, .. } => {
+            say(std.json.encode(ErrorAnswer { error: why }))
+            2
+        }
+        std.sys.IoError { path, kind } => {
+            say(std.json.encode(ErrorAnswer { error: "$path: ${kind.message()}" }))
+            2
+        }
+    }
+}
+
+priv fn clean(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }

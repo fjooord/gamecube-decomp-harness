@@ -1,0 +1,6 @@
+Package {
+    name: "measure"
+    entry: "gc.main"
+    toolchain: "0.0.26"
+    caps: [.Fs, .Process, .Env, .Stdio, .Clock, .Scheduler]
+}

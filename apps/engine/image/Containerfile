@@ -1,6 +1,6 @@
 # The image of one worker: gc, the Blood compilers, clang-format and the usual tools.
 # build.sh makes the build context: gc/ and why/ (the sources), blood/ (the two compilers), recorder/ (the recording compiler),
-# draft/ (draft.py and the m2c decompiler).
+# draft/ (draft.py and the m2c decompiler), search/ (search.py, and measure with the modules of why).
 FROM docker.io/library/debian:bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang-16 lld-16 curl python3 \
  && ln -s /usr/bin/clang-16 /usr/local/bin/clang && ln -s /usr/bin/ld.lld-16 /usr/local/bin/ld.lld
@@ -24,6 +24,20 @@ FROM build AS why
 COPY why /src/why
 RUN cd /src/why && command -v ld.lld && blood test --offline && blood build --offline --release --lto thin -o /opt/why.bin
 
+# search reads C++ with tree-sitter. The wheels are for the Python 3.11 of this image.
+FROM build AS search
+ARG TREE_URL
+ARG TREE_SHA256
+ARG TREE_CPP_URL
+ARG TREE_CPP_SHA256
+RUN mkdir -p /opt/search/tree && cd /tmp \
+ && curl -fsSL "$TREE_URL" -o a.zip && echo "$TREE_SHA256  a.zip" | sha256sum -c && python3 -m zipfile -e a.zip /opt/search/tree \
+ && curl -fsSL "$TREE_CPP_URL" -o b.zip && echo "$TREE_CPP_SHA256  b.zip" | sha256sum -c && python3 -m zipfile -e b.zip /opt/search/tree
+COPY search /src/search
+RUN cd /src/search && command -v ld.lld && blood test --offline && blood build --offline --release --lto thin -o /opt/measure.bin \
+ && install -m 755 search.py check.sh /opt/search/ && install -m 644 edits.py source.py test_edits.py /opt/search/ \
+ && cd /opt/search && python3 -m unittest -q test_edits && rm test_edits.py && python3 -m compileall -q .
+
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git ninja-build python3 ripgrep \
  && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/locale \
@@ -36,5 +50,8 @@ COPY draft/draft.py /opt/gc/draft
 RUN python3 -m compileall -q /opt/gc/m2c
 COPY recorder /opt/gc/recorder
 COPY --from=why /opt/why.bin /opt/gc/why
+COPY --from=search /opt/measure.bin /opt/gc/measure
+COPY --from=search /opt/search /opt/gc/searcher
+RUN ln -s searcher/search.py /opt/gc/search
 ENV PATH=/opt/gc:/usr/local/bin:/usr/bin:/bin
 WORKDIR /work
