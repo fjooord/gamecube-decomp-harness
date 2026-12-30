@@ -25,7 +25,7 @@ priv fn gained(target: Code, now: Vec<i64>, was: Vec<i64>) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..now.len() {
         if now[i] < 0 || was[i] >= 0 { continue }
-        let t = "`${word_text(target.words[i], target.points_to[i])}`"
+        let t = "`${word_text(target.body.words[i], refers_to(target.body, i))}`"
         if !out.contains(t) { out.push(t) }
     }
     out
@@ -41,7 +41,7 @@ pub fn shared_too_much(c: Case, pairs: Vec<i64>) -> str {
     let shared = shared_values(c)
     for i in 0..pairs.len() {
         if pairs[i] >= 0 { continue }
-        let t = word_text(c.target.words[i], c.target.points_to[i])
+        let t = word_text(c.target.body.words[i], refers_to(c.target.body, i))
         // Without a number, two calculations are not surely the same one.
         if !t.contains(" ") { continue }
         for s in shared {
@@ -87,7 +87,7 @@ pub fn inside(before: Case, after: Case) -> str {
     let target = after.target
     let x = before.now.code
     let y = after.now.code
-    if x.words == y.words && x.points_to == y.points_to { return "The compiler makes the same code as before this edit." }
+    if x.body.words == y.body.words && x.body.points_to == y.body.points_to { return "The compiler makes the same code as before this edit." }
     let was = align(target.keys, x.keys)
     let now = align(target.keys, y.keys)
     let alone_was = count_alone(was, x.keys.len())

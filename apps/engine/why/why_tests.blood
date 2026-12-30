@@ -2,7 +2,7 @@ namespace gc
 
 priv fn code(words: Vec<u32>) -> Code {
     let none: Vec<str> = Vec.filled(words.len(), "")
-    Code { words: words.clone(), keys: words.map { w => key_of(w, "") }, calls: none.clone(), points_to: none }
+    code_of(Body { words: words.clone(), masks: Vec.filled(words.len(), 0), points_to: none.clone(), carries: none.clone(), starts: none }, [])
 }
 
 /// Two variables that live at the same time: `x` is declared before `y`, so `x` has the higher number and takes r31.

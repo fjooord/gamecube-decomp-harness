@@ -100,7 +100,7 @@ pub fn word_text(w: u32, points_to: str) -> str {
         _ => "op $op",
     }
     if op == 18 && points_to != "" { return "$name ${plain_name(points_to)}" }
-    if points_to != "" && points_to != "?" {
+    if points_to != "" && !points_to.starts_with("?") {
         let to = plain_name(points_to)
         return "$name ${if to.len() > 30 { "${to[0..to.floor_char_boundary(30)]}..." } else { to }}"
     }

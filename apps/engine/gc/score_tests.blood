@@ -4,31 +4,33 @@ const DIFF: str = """
 {"left":{"sections":[],"symbols":[
 {"name":"other","kind":"SYMBOL_FUNCTION","target_symbol":1,"match_percent":50.0,"instructions":[{"diff_kind":"DIFF_REPLACE"}]},
 {"name":"f","kind":"SYMBOL_FUNCTION","instructions":[
- {"instruction":{"formatted":"bl a","relocation":{"target_symbol":3}}},
+ {"instruction":{"formatted":"bl a","address":"64"}},
  {"diff_kind":"DIFF_INSERT"},
  {"diff_kind":"DIFF_ARG_MISMATCH","instruction":{"formatted":"li r3, 1"}},
- {"instruction":{"formatted":"lfs f1, @7@sda21","relocation":{"target_symbol":4}}}],"target_symbol":0,"match_percent":97.5},
+ {"instruction":{"formatted":"lfs f1, @7@sda21","address":"72"}}],"target_symbol":0,"match_percent":97.5},
 {"name":"gone","kind":"SYMBOL_FUNCTION","instructions":[{"instruction":{"formatted":"blr"}}]},
 {"name":"a","kind":"SYMBOL_NONE"},{"name":"@7","kind":"SYMBOL_OBJECT"}]},
 "right":{"symbols":[
 {"name":"f__Fv","kind":"SYMBOL_FUNCTION","instructions":[
- {"instruction":{"formatted":"bl b","relocation":{"target_symbol":2}}},
+ {"instruction":{"formatted":"bl b","address":"16"}},
  {"diff_kind":"DIFF_INSERT","instruction":{"formatted":"nop"}},
  {"diff_kind":"DIFF_ARG_MISMATCH","instruction":{"formatted":"li r3, 2"}},
- {"instruction":{"formatted":"lfs f1, @9@sda21","relocation":{"target_symbol":3}}}],"target_symbol":1,"match_percent":97.5},
+ {"instruction":{"formatted":"lfs f1, @9@sda21","address":"28"}}],"target_symbol":1,"match_percent":97.5},
 {"name":"other","kind":"SYMBOL_FUNCTION"},{"name":"b"},{"name":"@9"}]}}
 """
 
 test "the scores and rows of objdiff" {
-    let (s, name) = read_scores(DIFF, "f", 3, { (x: str, y: str) -> bool => x == y })?
-    assert name == "f__Fv" && s.score == 97.5 && s.functions.len() == 3 && s.functions[0].score == 50.0
-    assert s.rows.len() == 3 && s.more == 1
-    assert s.rows[0].kind == "symbol" && s.rows[0].ours == .Some("bl b")
-    assert s.rows[1].kind == "insert" && s.rows[1].i == 1 && s.rows[1].target == .None && s.rows[1].ours == .Some("nop")
+    let d = read_diff(DIFF, "f")?
+    assert d.name == "f__Fv" && d.score == 97.5 && d.functions.len() == 3 && d.functions[0].score == 50.0
+    let (rows, more) = rows_of(d, 3, { (x: u64, y: u64) -> str => if x == 64 && y == 16 { "symbol" } else if x == 72 && y == 28 { "constant" } else { "?" } })
+    assert rows.len() == 3 && more == 1
+    assert rows[0].kind == "symbol" && rows[0].ours == .Some("bl b")
+    assert rows[1].kind == "insert" && rows[1].i == 1 && rows[1].target == .None && rows[1].ours == .Some("nop")
 }
 
 test "a function that our object does not have" {
-    let (s, name) = read_scores(DIFF, "gone", 8, { (_x: str, _y: str) -> bool => true })?
-    assert name == "" && s.score == 0.0 && s.rows.len() == 1
-    assert s.rows[0].kind == "delete" && s.rows[0].target == .Some("blr") && s.rows[0].ours == .None
+    let d = read_diff(DIFF, "gone")?
+    let (rows, _) = rows_of(d, 8, { (_x: u64, _y: u64) -> str => "symbol" })
+    assert d.name == "" && d.score == 0.0 && rows.len() == 1
+    assert rows[0].kind == "delete" && rows[0].target == .Some("blr") && rows[0].ours == .None
 }

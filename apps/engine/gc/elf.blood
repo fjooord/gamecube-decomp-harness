@@ -7,7 +7,8 @@ pub struct Reloc { at: u64, kind: u32, sym: u64, addend: i64 }
 pub struct Section { name: str, kind: u32, flags: u32, start: u64, size: u64, relocs: Vec<Reloc> = [] }
 pub struct Symbol { name: str, value: u64, size: u64, kind: u8, section: u64 }
 pub struct Function { name: str, section: u64, start: u64, size: u64 }
-pub struct Object { data: Vec<u8>, sections: Vec<Section>, symbols: Vec<Symbol>, functions: Vec<Function> }
+/// `things` are the symbols of variables and constants, in order of section and address.
+pub struct Object { data: Vec<u8>, sections: Vec<Section>, symbols: Vec<Symbol>, functions: Vec<Function>, things: Vec<u64> }
 
 @derive(Show)
 pub struct BadObject { why: str }
@@ -87,7 +88,20 @@ pub fn Object.parse(move data: Vec<u8>) -> Object fails { BadObject } {
         sections[on].relocs = move relocs
     }
     let functions = find_functions(sections, symbols)
-    Object { data, sections, symbols, functions }
+    let things = find_things(sections, symbols)
+    Object { data, sections, symbols, functions, things }
+}
+
+priv fn find_things(sections: Vec<Section>, symbols: Vec<Symbol>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..symbols.len() {
+        let s = symbols[i]
+        if s.section > 0 && s.section < sections.len() && s.size > 0 && !sections[s.section].is_code() { out.push(i) }
+    }
+    out.sort_by({ (a: u64, b: u64) -> Ordering =>
+        symbols[a].section.cmp(symbols[b].section).then(symbols[a].value.cmp(symbols[b].value)).then(a.cmp(b))
+    })
+    out
 }
 
 /// Functions by section and address. One without a size ends at the next symbol.
@@ -125,6 +139,20 @@ pub fn Object.function_at(o: Object, section: u64, at: i64) -> Option<view Funct
         if f.section == section && at >= f.start.to_i64() && at < (f.start + f.size).to_i64() { return .Some(f) }
     }
     .None
+}
+
+/// The variable or constant that stands at an address of a section.
+pub fn Object.thing_at(o: Object, section: u64, at: i64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = o.things.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let s = o.symbols[o.things[mid]]
+        if s.section < section || (s.section == section && s.value.to_i64() <= at) { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return .None }
+    let s = o.symbols[o.things[lo - 1]]
+    if s.section == section && at < (s.value + s.size).to_i64() { .Some(o.things[lo - 1]) } else { .None }
 }
 
 pub fn Object.words(o: Object, f: Function) -> Vec<u32> {
