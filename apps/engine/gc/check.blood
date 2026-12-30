@@ -1,0 +1,241 @@
+/// `gc check`: the final check. Real MWCC builds everything that the edit touches, and the whole report is compared with the base.
+namespace gc
+
+@derive(std.Json)
+pub struct Change { unit: str, function: str, from: f64, to: f64 }
+
+@derive(std.Json)
+pub struct CheckAnswer {
+    status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, better: Vec<Change>, worse: Vec<Change>,
+    map_errors: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
+}
+
+@derive(Show)
+pub struct NoCheck { why: str }
+
+priv fn run_ok(move cmd: std.sys.Command) -> str needs { std.sys.Process } fails { NoCheck, std.sys.IoError } {
+    let run = std.sys.run_bytes(cmd, 0)?
+    if run.status != .Code(0) { fail NoCheck { why: "${cmd.program} ${std.text.join(cmd.args, " ")}: ${std.text.from_utf8_lossy(run.stderr).trim()}" } }
+    std.text.from_utf8_lossy(run.stdout)
+}
+
+/// The diff of `/work` against the base revision, new files included. git works on a copy of its index, so `/work` stays as it is.
+priv fn work_diff(revision: str, scratch: str, more: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } fails { NoCheck, std.sys.IoError } {
+    let index = "GIT_INDEX_FILE=$scratch/index"
+    let _ = std.sys.Fs.copy_file("$WORK/.git/index", "$scratch/index")?
+    let _ = run_ok(command("env", [index.clone(), "git", "add", "-A"], WORK))?
+    let args: Vec<str> = [index.clone(), "git", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-renames"]
+    args.append_cloned(more)
+    args.push(revision.clone())
+    run_ok(command("env", move args, WORK))?
+}
+
+/// The line numbers that a `-U0` diff adds, for each file.
+pub fn added_lines(diff: str) -> Vec<(str, Vec<u64>)> {
+    let out: Vec<(str, Vec<u64>)> = []
+    for line in diff.lines() {
+        if line.starts_with("+++ b/") {
+            let name: str = line[6..].clone()
+            out.push((name.split("\t")[0].clone(), []))
+        } else if line.starts_with("@@ ") && out.len() > 0 {
+            // `@@ -a,b +c,d @@`
+            let plus = line.split(" ")[2].split(",")
+            let first = std.num.parse_u64(plus[0][1..]) ?? 0
+            let count = if plus.len() > 1 { std.num.parse_u64(plus[1]) ?? 0 } else { 1 }
+            let last = out.len() - 1
+            for i in 0..count { out[last].1.push(first + i) }
+        }
+    }
+    out
+}
+
+pub fn is_source(name: str) -> bool {
+    for end in [".cpp", ".hpp", ".c", ".h", ".cp", ".inc"] { if name.ends_with(end) { return true } }
+    false
+}
+
+/// Every function whose score moved, the better ones and the worse ones.
+pub fn compare_reports(before: Report, after: Report) -> (Vec<Change>, Vec<Change>) {
+    let better: Vec<Change> = []
+    let worse: Vec<Change> = []
+    let units: Map<str, u64> = Map.new()
+    for i in 0..after.units.len() { units.insert(after.units[i].name.clone(), i) }
+    for u in before.units {
+        let scores: Map<str, f64> = Map.new()
+        if units.lookup(u.name) is .Some(i) {
+            for f in after.units[i].functions { scores.insert(f.name.clone(), f.fuzzy_match_percent) }
+        }
+        for f in u.functions {
+            let to = scores.lookup(f.name) ?? 0.0
+            let from = f.fuzzy_match_percent
+            if to == from { continue }
+            let c = Change { unit: u.name.clone(), function: f.name.clone(), from, to }
+            if to > from { better.push(move c) } else { worse.push(move c) }
+        }
+    }
+    (move better, move worse)
+}
+
+/// The files with fewer matched bytes of data than before.
+pub fn lost_data(before: Report, after: Report) -> Vec<str> {
+    let now: Map<str, u64> = Map.new()
+    for u in after.units { now.insert(u.name.clone(), std.num.parse_u64(u.measures.matched_data) ?? 0) }
+    let out: Vec<str> = []
+    for u in before.units {
+        let from = std.num.parse_u64(u.measures.matched_data) ?? 0
+        let to = now.lookup(u.name) ?? 0
+        if to < from { out.push("the matched data of ${u.name} falls by ${from - to} bytes, from $from to $to") }
+    }
+    out
+}
+
+/// Runs the game's clang-format on the changed sources, when the machine has it. Answers the files that it changed.
+priv fn format(files: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for f in files {
+        if !is_source(f) || f.ends_with(".inc") || !std.sys.Fs.exists("$WORK/$f")? { continue }
+        let before = std.sys.Fs.read("$WORK/$f")?
+        let run = try { std.sys.Process.run_status(command("clang-format", ["-i", "--style=file", "--fallback-style=none", f.clone()], WORK))? } catch {
+            std.sys.IoError { .. } => return out,
+        }
+        if run.status == .Code(0) && std.sys.Fs.read("$WORK/$f")? != before { out.push(f.clone()) }
+    }
+    out
+}
+
+/// Asks ninja for the whole report. Answers what the compiler said when that fails.
+priv fn build_report(report: str, at_once: u64) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let run = std.sys.run_bytes(command("ninja", ["-j$at_once", report.clone()], WORK), 0)?
+    if run.status == .Code(0) { return .None }
+    let out = ""
+    let failed = false
+    let text = "${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}"
+    for line in text.lines() {
+        if line.starts_with("FAILED: ") || line.starts_with("ninja: error") { failed = true }
+        // The command itself is one very long line that says nothing.
+        if failed && line.len() < 400 && out.len() < 1500 { out.push("$line\n") }
+    }
+    .Some(out.trim().clone())
+}
+
+/// The game's own check of the symbols of each changed file against the linker map. Answers its new errors.
+priv fn map_errors(files: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["NM=$WORK/build/binutils/powerpc-eabi-nm", "python3", "tools/check-changed-symbol-order.py", "--baseline-dir", BASE.clone()]
+    let first = args.len()
+    for f in files { if f.ends_with(".cpp") { args.push(f.clone()) } }
+    let out: Vec<str> = []
+    if args.len() == first { return out }
+    let run = std.sys.run_bytes(command("env", move args, WORK), 0)?
+    if run.status == .Code(0) { return out }
+    let text = std.text.from_utf8_lossy(run.stdout)
+    let file = ""
+    for line in text.lines() {
+        if line.starts_with("Source      : ") { file = line[14..].clone() }
+        if line.starts_with("[NEW] ") { out.push("$file: ${line[6..]}") }
+        if line.starts_with("FAIL  ") { out.push(line[6..].clone()) }
+    }
+    if out.is_empty() { out.push("check-changed-symbol-order.py stopped: ${std.text.from_utf8_lossy(run.stderr).trim()}") }
+    out
+}
+
+/// Looks into every object that the edit changed, for what the scores do not say.
+priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, BadObject } {
+    let out: Vec<str> = []
+    let all = Difference.Same
+    let code_is_better = false
+    for u in units {
+        if u.base_path == "" || !std.sys.Fs.exists("$BASE/${u.base_path}")? || !std.sys.Fs.exists("$WORK/${u.base_path}")? { continue }
+        let old = std.sys.Fs.read("$BASE/${u.base_path}")?
+        let new = std.sys.Fs.read("$WORK/${u.base_path}")?
+        if old == new { continue }
+        let a = Object.parse(move old)?
+        let b = Object.parse(move new)?
+        match compare_objects(a, b) {
+            .Code => { all = .Code }
+            .Stack => { if all == .Same { all = .Stack } }
+            .Same => {}
+        }
+        for c in better {
+            if c.unit != u.name { continue }
+            if a.function(c.function) is .Some(x) && b.function(c.function) is .Some(y) && compare_functions(a, x, b, y) == .Stack { continue }
+            code_is_better = true
+        }
+        let target = Object.parse(std.sys.Fs.read("$WORK/${u.target_path}")?)?
+        for g in target.functions {
+            if score_in(now, u.name, g.name) < 100.0 { continue }
+            let .Some(y) = b.function(g.name) else { continue }
+            let hidden = hidden_difference(b, y, target, g)
+            if hidden == "" { continue }
+            // The base can hold the same mistake already.
+            if score_in(base, u.name, g.name) == 100.0 && a.function(g.name) is .Some(x) && hidden_difference(a, x, target, g) == hidden { continue }
+            out.push("${g.name} in ${u.name} is at 100%, but $hidden")
+        }
+    }
+    if all == .Stack || (!better.is_empty() && !code_is_better) { out.push("the edit only changes the stack frame") }
+    out
+}
+
+/// The text of the original linker map, which config.yml names.
+priv fn linker_map(object: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    for line in read_text("$WORK/config/${object.split("/")[1]}/config.yml")?.lines() {
+        let parts = line.split("map: ")
+        if parts.len() == 2 && (parts[0] == "# " || parts[0] == "") { return std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${parts[1].trim()}") ?? []) }
+    }
+    ""
+}
+
+priv fn percent(x: f64) -> str { if x == x.round() { "${x.to_u64()}%" } else { "$x%" } }
+
+pub fn check(function: str, wanted: str, at_once: u64, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
+    let base = read_report("$BASE/report.json")?
+    let unit = find_unit(base, function, wanted)?
+    let revision = read_text("$BASE/revision")?.trim().clone()
+    let out = CheckAnswer {
+        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], better: [], worse: [],
+        map_errors: [], files: [], formatted: [], patch: "",
+    }
+    for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
+    if out.files.is_empty() { return out }
+    // First the format: it can move lines, and an assert holds its line number.
+    out.formatted = format(out.files)?
+    out.patch = work_diff(revision, scratch, [])?
+    let units = read_units()?
+    let map = linker_map(units[0].base_path)?
+    for (file, lines) in added_lines(work_diff(revision, scratch, ["-U0"])?) {
+        if !is_source(file) { continue }
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$file")?)
+        out.reasons.append_move(find_tricks(file, text, lines, { n => map.contains(" ${n}__") || map.contains(" $n ") }))
+    }
+    let report = "${build_folder(units[0].base_path)}/report.json"
+    if build_report(report, at_once)? is .Some(why) {
+        out.status = "rejected"
+        out.score_after = .None
+        out.reasons.push("it does not build: $why")
+        return out
+    }
+    let now = read_report("$WORK/$report")?
+    out.score_after = .Some(score_in(now, unit, function))
+    let (better, worse) = compare_reports(base, now)
+    for i in 0..worse.len() {
+        let w = worse[i]
+        if i == 10 {
+            out.reasons.push("${worse.len() - 10} more functions got worse")
+            break
+        }
+        out.reasons.push(if w.to == 0.0 { "${w.function} in ${w.unit} is gone, it was at ${percent(w.from)}" }
+            else { "${w.function} in ${w.unit} went from ${percent(w.from)} to ${percent(w.to)}" })
+    }
+    out.reasons.append_move(lost_data(base, now))
+    out.reasons.append_move(read_objects(units, base, now, better)?)
+    out.map_errors = map_errors(out.files)?
+    for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
+    out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() { "nothing" } else { "passed" }
+    out.better = move better
+    out.worse = move worse
+    out
+}
+
+priv fn score_in(r: Report, unit: str, function: str) -> f64 {
+    for u in r.units { if u.name == unit { for f in u.functions { if f.name == function { return f.fuzzy_match_percent } } } }
+    0.0
+}

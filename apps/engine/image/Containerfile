@@ -1,0 +1,30 @@
+# The image of one worker: gc, the Blood compilers, clang-format and the usual tools.
+# build.sh makes the build context: gc/ (the source), blood/ (the two compilers).
+FROM docker.io/library/debian:bookworm-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang-16 lld-16 curl python3 \
+ && ln -s /usr/bin/clang-16 /usr/local/bin/clang && ln -s /usr/bin/ld.lld-16 /usr/local/bin/ld.lld
+ARG BLOOD=0.0.26
+ARG BLOOD_SHA256
+ARG FORMAT_URL
+ARG FORMAT_SHA256
+RUN mkdir -p /opt/blood-lang /opt/format \
+ && curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-linux-x86_64.tar.gz" -o /tmp/blood.tgz \
+ && echo "$BLOOD_SHA256  /tmp/blood.tgz" | sha256sum -c && tar -xzf /tmp/blood.tgz -C /opt/blood-lang && rm /tmp/blood.tgz \
+ && curl -fsSL "$FORMAT_URL" -o /tmp/format.zip && echo "$FORMAT_SHA256  /tmp/format.zip" | sha256sum -c \
+ && python3 -m zipfile -e /tmp/format.zip /opt/format && install -m 755 /opt/format/clang_format/data/bin/clang-format /opt/clang-format
+ENV PATH=/opt/blood-lang:/usr/local/bin:/usr/bin:/bin BLOOD_CC=/usr/bin/clang-16 BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0
+
+FROM build AS gc
+COPY gc /src/gc
+# Blood leaves link-time optimization out without a word when it finds no ld.lld.
+RUN cd /src/gc && command -v ld.lld && blood test --offline && blood build --offline --release --lto thin -o /opt/gc.bin
+
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git ninja-build python3 ripgrep \
+ && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/locale \
+ && git config --system user.name worker && git config --system user.email worker@localhost && git config --system --add safe.directory '*'
+COPY --from=build /opt/clang-format /usr/local/bin/clang-format
+COPY blood /opt/gc/blood
+COPY --from=gc /opt/gc.bin /opt/gc/gc
+ENV PATH=/opt/gc:/usr/local/bin:/usr/bin:/bin
+WORKDIR /work

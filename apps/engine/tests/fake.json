@@ -1,0 +1,7 @@
+{
+  "bad": [{"path": "value.txt", "old": "base", "new": "wrong"}],
+  "good": [{"path": "value.txt", "old": "base", "new": "right"}],
+  "idea": "Try both directions.",
+  "expect": "Only the right turn improves the score.",
+  "lesson": "The right turn restores the missing instruction."
+}

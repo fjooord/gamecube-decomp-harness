@@ -1,0 +1,40 @@
+import { expect, test } from "bun:test"
+import { pick } from "../jobs"
+import { finish, type Progress } from "../tools"
+
+const start = (): Progress => ({ writing: false, deadline: 3000, budgetMs: 3000, repeats: 0 })
+const passed = (score_after: number) => ({
+  status: "passed" as const, score_before: 92, score_after, patch: String(score_after), reasons: []
+})
+
+test("only an early non-stack partial invites another attempt", () => {
+  for (const [score, now, stack, stop] of [
+    [96, 1999, false, undefined], [96, 2000, false, "passed"],
+    [96, 1, true, "passed"], [100, 1, false, "passed"]
+  ] as const) {
+    const state = start()
+    finish(state, passed(score), now, stack)
+    expect(state.stop).toBe(stop)
+    expect(state.best?.score_after).toBe(score)
+  }
+})
+
+test("a new best resets the count, a rejected patch never replaces it", () => {
+  const state = start()
+  for (const score of [94, 94, 97, 96]) finish(state, passed(score), 1, false)
+  expect(state.stop).toBeUndefined()
+  expect(state.repeats).toBe(1)
+  finish(state, { ...passed(99), status: "rejected" }, 1, false)
+  expect(state.best?.score_after).toBe(97)
+  expect(state.repeats).toBe(0)
+})
+
+test("one open symbol per source, in file order, with score and stack filters", () => {
+  const row = { symbol: "a", unit: "unit", score: 90 }
+  const chosen = pick([
+    { ...row, cls: "stack_only" }, { ...row, stack_only: true }, { ...row, score: 89 },
+    { ...row, score: 100 }, row, { ...row, symbol: "b", source: "unit.cpp" },
+    { ...row, symbol: "c", source: "other.cpp" }, { ...row, symbol: "d", source: "last.cpp" }
+  ], new Map([["unit", "unit.cpp"]]), 2, 90, 100)
+  expect(chosen.map(j => j.symbol)).toEqual(["a", "c"])
+})

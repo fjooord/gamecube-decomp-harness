@@ -1,0 +1,18 @@
+namespace gc
+
+test "words that differ only in the stack frame" {
+    assert is_stack_pair(0x9421FFC8, 0x9421FFD0) // stwu r1
+    assert is_stack_pair(0x38610008, 0x3861000C) // addi r3, r1
+    assert is_stack_pair(0xE3E10038, 0xE3E10040) // psq_l f31, N(r1)
+    assert !is_stack_pair(0x80630008, 0x8063000C) // lwz r3, N(r3)
+    assert !is_stack_pair(0x90610008, 0x9081000C) // another register
+    assert !is_stack_pair(0x9421FFC8, 0x9421FFC8)
+}
+
+test "a carry that is read makes addic code" {
+    let free: Vec<bool> = [false, false, false]
+    assert !carry_is_read([0x30610008, 0x4E800020, 0], 0, free) // addic, blr
+    assert carry_is_read([0x30610008, 0x7C630194, 0x4E800020], 0, free) // addic, addze, blr
+    assert !carry_is_read([0x30610008, 0x30610008, 0x7C630194], 0, free) // set again before it is read
+    assert carry_is_read([0x30610008, 0x48000100, 0], 0, free) // a branch out of the function
+}

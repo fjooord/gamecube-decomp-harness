@@ -1,0 +1,23 @@
+namespace gc
+
+const NINJA: str = "rule mwcc\n  command = x\nbuild $\n    build/G/src/a/b.o: mwcc_sjis $\n    src/a/b.cpp | tools\n  mw_version = GC/1.2.5\n  cflags = -i $\n      include -pragma \"cats off\" -x\nbuild build/G/src/a/b.ctx: ctx src/a/b.cpp\n"
+
+test "a build statement of build.ninja" {
+    let u = read_unit(ProjectUnit { name: "m/a/b", target_path: "t.o", base_path: "build/G/src/a/b.o" }, NINJA)?
+    assert u.source == "src/a/b.cpp" && u.compiler == "GC/1.2.5" && u.sjis
+    assert std.text.join(u.flags, "|") == "-i|include|-pragma|cats off|-x"
+    assert build_block(NINJA, "a/b.o") == ""
+}
+
+priv fn one(name: str, score: f64) -> ReportUnit {
+    ReportUnit { name: name.clone(), functions: [ReportFunction { name: "f", fuzzy_match_percent: score }] }
+}
+
+test "a function in more than one file" {
+    let report = Report { units: [one("a", 100.0), one("b", 50.0)] }
+    assert find_unit(report, "f", "")? == "b"
+    assert find_unit(report, "f", "a")? == "a"
+    assert (try find_unit(report, "g", "")).is_err()
+    report.units.push(one("c", 0.0))
+    assert (try find_unit(report, "f", "")).is_err()
+}

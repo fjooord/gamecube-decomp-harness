@@ -1,0 +1,104 @@
+#!/usr/bin/env bun
+import { parseArgs } from "node:util"
+import { resolve } from "node:path"
+import { BunRuntime } from "@effect/platform-bun"
+import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
+import { fixture, scripted } from "./fake"
+import { jobs, readJson, selectJobs, writeJson } from "./jobs"
+import { queue } from "./queue"
+import { ownerAlive, sweep } from "./sandbox"
+import { formatTokens, Store } from "./store"
+import { callbacks } from "./tools"
+import { work, WorkerError } from "./worker"
+
+// New databases and exports contain the full transcript and the candidate patch.
+process.umask(0o077)
+
+const program = Effect.gen(function* () {
+  const { values, positionals } = yield* Effect.try(() => parseArgs({
+    args: Bun.argv.slice(2), allowPositionals: true, options: {
+      jobs: { type: "string" }, workers: { type: "string", default: "1" }, fake: { type: "string" },
+      from: { type: "string" }, count: { type: "string" }, out: { type: "string" },
+      min: { type: "string", default: "0" }, max: { type: "string", default: "100" }
+    }
+  }))
+  const [command, id] = positionals
+  const game = yield* Config.String("ENGINE_GAME").pipe(Config.withDefault(resolve("game")))
+  if (command === "jobs") {
+    const count = Number(values.count), min = Number(values.min), max = Number(values.max)
+    if (!values.from || !Number.isSafeInteger(count) || count < 1 || !(0 <= min && min <= max && max <= 100))
+      return yield* new WorkerError({ message: "engine jobs --from FILE --count N [--min 0 --max 100 --out jobs.json]" })
+    const selected = yield* selectJobs(values.from, game, count, min, max)
+    const out = values.out ?? "jobs.json"
+    if (!selected.length) return yield* new WorkerError({ message: "No matching functions with source files." })
+    yield* writeJson(out, selected)
+    return console.log(`${selected.length} jobs written to ${out}`)
+  }
+  const path = yield* Config.String("ENGINE_DB").pipe(Config.withDefault(values.fake ? "fake.sqlite" : "engine.sqlite"))
+  const run = Effect.gen(function* () {
+    const journal = yield* Store
+    if (command === "status") return console.table(journal.status())
+    if (command === "export" && id) {
+      const data = journal.export(id)
+      if (!data) return yield* new WorkerError({ message: "Unknown job." })
+      const out = values.out ?? `${id}.json`
+      yield* writeJson(out, data)
+      return console.log(out)
+    }
+    if (command === "show" && id) {
+      const text = journal.show(id)
+      if (!text) return yield* new WorkerError({ message: "Unknown job." })
+      return console.log(text)
+    }
+    const workers = Number(values.workers)
+    if (command !== "run" || !values.jobs || !Number.isSafeInteger(workers) || workers < 1 || positionals.length !== 1)
+      return yield* new WorkerError({ message: "engine run --jobs FILE --workers N [--fake FILE] | jobs | show ID | export ID | status" })
+
+    const pending = yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(values.jobs))
+    const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* readJson(values.fake)) : undefined
+    const config = {
+      game, image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
+      commandSeconds: 120,
+      model: yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("gpt-6.3-astra")),
+      thinking: yield* Config.schema(Schema.Literals(["low", "medium", "high", "xhigh"]), "ENGINE_THINKING").pipe(Config.withDefault("high")),
+      contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(272000))
+    }
+    yield* sweep
+    journal.recover(ownerAlive)
+    const start = Date.now()
+    const counts = { matched: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const total = { new_input: 0, cached_input: 0, output: 0 }
+    yield* queue(pending, workers, (job, unavailable) => Effect.gen(function* () {
+      const id = journal.start(job)
+      const began = Date.now()
+      yield* work(job, id, journal, config, unavailable, fake && scripted(fake)).pipe(
+        Effect.onExit(exit => Effect.sync(() => {
+          const t = journal.usage(id)
+          total.new_input += t.new_input
+          total.cached_input += t.cached_input
+          total.output += t.output
+          const check = Exit.isSuccess(exit) ? exit.value.check : undefined
+          const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+          const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : check?.status !== "passed" ? "nothing"
+            : check.score_after === 100 ? "matched" : "better"
+          counts[outcome]++
+          const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
+            check ? `${check.score_before}% → ${check.score_after}%` : exit.value.stoppedBy
+          console.log(`${id} ${job.symbol} ${outcome} ${detail} ${((Date.now() - began) / 1000).toFixed(1)}s ${formatTokens(t)}`)
+        })),
+        Effect.catchCause(() => Effect.void)
+      )
+    })).pipe(Effect.ensuring(Effect.sync(() => {
+      const minutes = ((Date.now() - start) / 60000).toFixed(2)
+      console.log(`Matched ${counts.matched}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
+    })))
+    if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
+  })
+  yield* run.pipe(Effect.provide(Store.layer(path, command !== "run")))
+})
+
+program.pipe(
+  Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ preserveEmptyStrings: true }))),
+  Effect.ensuring(Effect.promise(() => callbacks.dispose())),
+  BunRuntime.runMain
+)

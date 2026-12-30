@@ -1,0 +1,49 @@
+import { Effect, Schema } from "effect"
+import type { Job } from "./queue"
+
+export const jobs = Schema.NonEmptyArray(Schema.Struct({
+  source: Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/)),
+  symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString,
+  budget_minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0)))
+}))
+
+const functions = Schema.Array(Schema.Struct({
+  symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString, score: Schema.Number,
+  source: Schema.optionalKey(Schema.String), cls: Schema.optionalKey(Schema.String),
+  stack_only: Schema.optionalKey(Schema.Boolean)
+}))
+const project = Schema.Struct({
+  units: Schema.Array(Schema.Struct({
+    name: Schema.String, metadata: Schema.optionalKey(Schema.Struct({ source_path: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
+  }))
+})
+
+export function pick(open: typeof functions.Type, sources: Map<string, string>, count: number, min: number, max: number) {
+  const files = new Set<string>()
+  const selected: Job[] = []
+  for (const f of open) {
+    if (f.stack_only || f.cls === "stack_only" || f.score < min || f.score > max || f.score >= 100) continue
+    const source = f.source ?? sources.get(f.unit)
+    if (!source || files.has(source)) continue
+    files.add(source)
+    selected.push({ source, symbol: f.symbol, unit: f.unit })
+    if (selected.length === count) break
+  }
+  return selected
+}
+
+export const readJson = (path: string) => Effect.tryPromise(() => Bun.file(path).json())
+export const writeJson = (path: string, data: unknown) =>
+  Effect.tryPromise(() => Bun.write(path, JSON.stringify(data, null, 2) + "\n"))
+
+export const selectJobs = Effect.fn("engine.jobs")(function* (
+  path: string, game: string, count: number, min: number, max: number
+) {
+  const open = yield* Schema.decodeUnknownEffect(functions)(yield* readJson(path))
+  const sources = new Map<string, string>()
+  if (open.some(f => !f.source)) {
+    const index = yield* Schema.decodeUnknownEffect(project)(yield* readJson(`${game}/objdiff.json`))
+    for (const u of index.units) if (u.metadata?.source_path) sources.set(u.name, u.metadata.source_path)
+  }
+  return pick(open, sources, count, min, max)
+})

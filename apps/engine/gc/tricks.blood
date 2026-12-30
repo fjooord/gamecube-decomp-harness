@@ -1,0 +1,167 @@
+/// Finds the forbidden tricks in the lines that an edit adds: code that is there for the score and not for the game.
+namespace gc
+
+@derive(Copy, Eq)
+priv enum Scope { Space, Type, Body, Values }
+
+priv struct Token { text: str, line: u64 }
+
+/// The words and signs of a C++ file, without comments and text. A `#` line becomes one token.
+priv fn tokens(source: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let d = std.bytes.of_str(source)
+    let n = d.len()
+    let line: u64 = 1
+    let fresh = true
+    let i: u64 = 0
+    while i < n {
+        let c = d[i]
+        let next = if i + 1 < n { d[i + 1] } else { 0 }
+        if c == '\n' {
+            line += 1
+            fresh = true
+            i += 1
+        } else if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+        } else if c == '/' && next == '/' {
+            i = std.bytes.find_byte(d, i, n, '\n')
+        } else if c == '/' && next == '*' {
+            let end = std.num.min(std.bytes.find(d, i + 2, n, b"*/") + 2, n)
+            for k in i..end { if d[k] == '\n' { line += 1 } }
+            i = end
+        } else if c == '#' && fresh {
+            let from = i
+            let at = line
+            i = std.bytes.find_byte(d, i, n, '\n')
+            while i < n && (d[i - 1] == '\\' || (d[i - 1] == '\r' && d[i - 2] == '\\')) {
+                line += 1
+                i = std.bytes.find_byte(d, i + 1, n, '\n')
+            }
+            out.push(Token { text: std.text.from_utf8_lossy(d[from..i]), line: at })
+        } else if c == '"' || c == '\'' {
+            i += 1
+            while i < n && d[i] != c && d[i] != '\n' { i += if d[i] == '\\' { 2 } else { 1 } }
+            i += 1
+            fresh = false
+            out.push(Token { text: "0", line })
+        } else {
+            let from = i
+            while i < n && is_word(d[i]) { i += 1 }
+            if i == from { i += 1 }
+            fresh = false
+            out.push(Token { text: std.text.from_utf8_lossy(d[from..i]), line })
+        }
+    }
+    out
+}
+
+priv fn is_word(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128 }
+
+priv fn starts_word(t: str) -> bool { t.len() > 0 && is_word(t.byte(0)) && !(t.byte(0) >= '0' && t.byte(0) <= '9') }
+
+/// `added` holds the line numbers of `source` that the edit adds. One plain sentence for each trick.
+/// `in_game` says if the original game has a function or variable of that name: then an unused static is no trick.
+pub fn find_tricks(file: str, source: str, added: Vec<u64>, in_game: str -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let new: Set<u64> = Set.new()
+    for l in added { let _ = new.insert(l) }
+    let ts = tokens(source)
+    let uses: Map<str, u64> = Map.new()
+    for t in ts {
+        if starts_word(t.text) { uses.insert(t.text.clone(), (uses.lookup(t.text) ?? 0) + 1) }
+    }
+    let scopes: Vec<Scope> = []
+    // The statement that runs from the last `;`, `{` or `}`.
+    let from: u64 = 0
+    for i in 0..ts.len() {
+        let t = ts[i].text
+        let in_body = scopes.contains(.Body)
+        if new.contains(ts[i].line) {
+            let at = "$file:${ts[i].line}"
+            if t.starts_with("#") && t[1..].trim().starts_with("pragma") { out.push("$at adds a pragma") }
+            if t == "asm" || t == "__asm" || t == "__asm__" { out.push("$at adds inline assembly") }
+            if t == "register" { out.push("$at adds `register`") }
+            if t == "_Pragma" || t == "__pragma" { out.push("$at adds a pragma") }
+        }
+        if t.starts_with("#") {
+            if from == i { from = i + 1 }
+            continue
+        }
+        if t == ";" || t == "{" {
+            let inner = if scopes.is_empty() { Scope.Space } else { scopes[scopes.len() - 1] }
+            if new.contains(ts[i].line) || (from < i && new.contains(ts[from].line)) { check_statement(file, ts, from, i, in_body, inner, uses, { n => in_game(n) }, mut out) }
+        }
+        if t == "{" {
+            scopes.push(scope_of(ts, from, i, in_body))
+            from = i + 1
+        } else if t == "}" {
+            let _ = try scopes.pop()
+            from = i + 1
+        } else if t == ";" { from = i + 1 }
+    }
+    out
+}
+
+priv fn scope_of(ts: Vec<Token>, from: u64, to: u64, in_body: bool) -> Scope {
+    let round = false
+    for i in from..to {
+        let t = ts[i].text
+        if t == "=" { return .Values }
+        if t == ")" { round = true }
+        if t == "namespace" || t == "extern" && !round { return .Space }
+    }
+    if in_body {
+        for i in from..to { let t = ts[i].text; if t == "struct" || t == "class" || t == "union" || t == "enum" { return .Type } }
+        return .Body
+    }
+    if round { .Body } else { .Type }
+}
+
+/// Looks at one declaration: `volatile` or a padding array in a function, and a static thing that nothing uses.
+priv fn check_statement(file: str, ts: Vec<Token>, from: u64, to: u64, in_body: bool, inner: Scope, uses: Map<str, u64>, in_game: str -> bool, mut out: Vec<str>) {
+    if inner == .Values || from >= to { return }
+    let at = "$file:${ts[from].line}"
+    let depth: u64 = 0
+    let is_static = false
+    let is_volatile = false
+    let name = ""
+    let array = false
+    let words: u64 = 0
+    let done = false
+    for i in from..to {
+        let t = ts[i].text
+        if t == "(" || t == "[" {
+            if depth == 0 && !done {
+                done = true
+                array = t == "["
+            }
+            depth += 1
+        } else if t == ")" || t == "]" {
+            if depth > 0 { depth -= 1 }
+        } else if depth == 0 && !done {
+            if t == "=" || t == "," || t == ":" && !(ts[i - 1].text == ":" || (i + 1 < to && ts[i + 1].text == ":")) { done = true }
+            else if t == "static" { is_static = true }
+            else if t == "volatile" { is_volatile = true }
+            else if starts_word(t) {
+                name = t.clone()
+                words += 1
+            } else if t != "*" && t != "&" && t != ":" && t != "<" && t != ">" { return }
+        }
+    }
+    // One word is a call or a plain statement, not a declaration.
+    if words < 2 || is_statement(ts[from].text) { return }
+    let used = uses.lookup(name) ?? 0
+    if in_body && inner == .Body && is_volatile { out.push("$at adds `volatile` to the local `$name`") }
+    if in_body && inner == .Body && array && (used < 2 || is_padding(name)) { out.push("$at adds the padding array `$name`") }
+    // A static member belongs to its class, and other files can use what a header holds.
+    if is_static && inner != .Type && !file.ends_with(".h") && !file.ends_with(".hpp") && used < 2 && !in_game(name) { out.push("$at adds the static `$name`, and nothing uses it") }
+}
+
+priv fn is_statement(word: str) -> bool {
+    word == "return" || word == "delete" || word == "new" || word == "else" || word == "goto" || word == "case" || word == "using" || word == "typedef" || word == "throw"
+}
+
+priv fn is_padding(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low.contains("pad") || low.contains("unused") || low.contains("dummy") || low.contains("filler")
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "unit": "mario/MoveBG/MapObjTown",
+    "symbol": "control__13TMapObjSwitchFv",
+    "source": "src/MoveBG/MapObjTown.cpp",
+    "budget_minutes": 30
+  }
+]

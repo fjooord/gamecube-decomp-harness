@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Small deterministic scorer for engine integration tests only."""
+import difflib
+import json
+import pathlib
+import subprocess
+import sys
+
+args = sys.argv
+op = args[1]
+source = "value.txt"
+value = pathlib.Path(source)
+if op != "keep":
+    unit = args[args.index("--unit") + 1]
+    assert unit == "demo"
+    symbol = args[args.index("--function") + 1]
+scores = {"base": 90, "wrong": 80, "right": 100, "near": 97, "lower": 95, "stack": 99}
+if op == "diff":
+    result = dict(function=symbol, unit=unit, source=source,
+                  score=scores[value.read_text().strip()], stack_only=value.read_text().strip() == "stack", rows=[], more=0)
+elif op == "test":
+    def score(variant):
+        old = changed = value.read_text()
+        for edit in variant["edits"]:
+            if edit["path"] != source or changed.count(edit["old"]) != 1:
+                return dict(id=variant["id"], score=None, error_kind="edit", decided_by=None,
+                            error="Expected a unique match.", patch=None, ms=1)
+            changed = changed.replace(edit["old"], edit["new"])
+        patch = "".join(difflib.unified_diff(old.splitlines(True), changed.splitlines(True), "a/value.txt", "b/value.txt"))
+        n = scores.get(changed.strip())
+        return dict(id=variant["id"], score=n, delta=n-90 if n else None, stack_only=False,
+                    decided_by="real" if n == 100 else "blood", rows=[], more=0, patch=patch,
+                    worse=[], error=None if n else "Syntax error", error_kind=None if n else "compile", ms=1)
+    result = dict(results=sorted(map(score, json.load(open(args[-1]))["variants"]),
+                                 key=lambda item: -(item["score"] or 0)))
+elif op == "keep":
+    assert args[-2] == "--edits"
+    for edit in json.load(open(args[-1]))["edits"]:
+        assert edit["path"] == source and value.read_text().count(edit["old"]) == 1
+        value.write_text(value.read_text().replace(edit["old"], edit["new"]))
+    result = dict(kept=True, files=[source])
+elif op == "check":
+    after = scores[value.read_text().strip()]
+    status = "nothing" if after == 90 else "passed" if after > 90 else "rejected"
+    result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[],
+                  reasons=["The score fell."] if after < 90 else [], files=[source],
+                  patch=subprocess.check_output(["git", "diff"], text=True))
+else:
+    print(json.dumps({"error": "unknown command"}))
+    sys.exit(2)
+print(json.dumps(result))

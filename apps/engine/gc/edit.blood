@@ -1,0 +1,140 @@
+/// Edits as plain text: replace `old` with `new` in a file. Nothing to count and no context lines to get wrong.
+namespace gc
+
+@derive(std.Json)
+pub struct Edit { path: str, old: str, new: str }
+
+/// A file as the edits leave it.
+pub struct NewFile { path: str, data: Vec<u8> }
+
+priv fn wrong_edit(why: str) -> Failed { Failed { why: why.clone(), kind: "edit" } }
+
+/// The text with `\n` at the end of every line.
+priv fn plain_lines(d: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(d.len())
+    for i in 0..d.len() { if d[i] != '\r' || i + 1 >= d.len() || d[i + 1] != '\n' { out.push(d[i]) } }
+    out
+}
+
+/// Where the byte `at` of `plain_lines(d)` is in `d`.
+priv fn own_offset(d: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < d.len() && n < at {
+        if d[i] != '\r' || i + 1 >= d.len() || d[i + 1] != '\n' { n += 1 }
+        i += 1
+    }
+    i
+}
+
+priv fn line_of(d: [u8], at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..at { if d[i] == '\n' { n += 1 } }
+    n
+}
+
+priv fn quoted(line: str) -> str {
+    let n = line.floor_char_boundary(std.num.min(line.len(), 160))
+    if n < line.len() { "`${line[0..n]}...`" } else { "`$line`" }
+}
+
+/// Replaces the one place where `old` is. Line ends count as equal, and the file keeps its own.
+pub fn replace_once(file: str, data: [u8], old: str, new: str) -> Vec<u8> fails { Failed } {
+    let text = plain_lines(data)
+    let want = plain_lines(std.bytes.of_str(old))
+    let put = plain_lines(std.bytes.of_str(new))
+    if want.is_empty() { fail wrong_edit("$file: `old` is empty. It can be empty only for a file that does not exist yet") }
+    if want == put { fail wrong_edit("$file: `old` and `new` are the same") }
+    let places: Vec<u64> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let at = std.bytes.find(text, from, text.len(), want)
+        if at >= text.len() { break }
+        places.push(at)
+        from = at + 1
+    }
+    if places.len() != 1 { fail wrong_edit("$file: `old` was found ${places.len()} times, and it must be there exactly once. ${where_else(text, places, want)}") }
+    let end = std.bytes.find_byte(data, 0, data.len(), '\n')
+    let windows = end > 0 && end < data.len() && data[end - 1] == '\r'
+    let out: Vec<u8> = data[0..own_offset(data, places[0])].to_vec()
+    for c in put {
+        if c == '\n' && windows { out.push('\r') }
+        out.push(c)
+    }
+    out.append_copy(data[own_offset(data, places[0] + want.len())..].to_vec())
+    out
+}
+
+/// Helps to repair an `old` that is not there, or is there more than once.
+priv fn where_else(text: [u8], places: Vec<u64>, want: [u8]) -> str {
+    let lines = std.text.from_utf8_lossy(text).split("\n")
+    if !places.is_empty() {
+        let at: Vec<str> = []
+        for p in places { if at.len() < 10 { at.push("${line_of(text, p)}") } }
+        return "It is at the lines ${std.text.join(at, ", ")}${if places.len() > 10 { " and more" } else { "" }}. Line ${at[0]} is ${quoted(lines[line_of(text, places[0]) - 1])}. Add lines around it to `old`"
+    }
+    let old = std.text.from_utf8_lossy(want).split("\n")
+    let best: u64 = 0
+    let best_score = -1.0
+    for s in 0..lines.len() {
+        let score = 0.0
+        for k in 0..old.len() { if s + k < lines.len() { score += likeness(old[k], lines[s + k]) } }
+        if score > best_score {
+            best_score = score
+            best = s
+        }
+    }
+    for k in 0..old.len() {
+        if best + k >= lines.len() { return "The file ends at line ${lines.len()}, and `old` goes on with ${quoted(old[k])}" }
+        let line = lines[best + k]
+        // `old` can start and stop in the middle of a line.
+        let same = if old.len() == 1 { line.contains(old[k]) } else if k == 0 { line.ends_with(old[k]) } else if k + 1 == old.len() { line.starts_with(old[k]) } else { line == old[k] }
+        if !same {
+            let space = if line.trim() == old[k].trim() { ". Only the white space differs" } else { "" }
+            return "The nearest is line ${best + k + 1}: the file has ${quoted(line)}, `old` has ${quoted(old[k])}$space"
+        }
+    }
+    "The nearest is line ${best + 1}: ${quoted(lines[best])}"
+}
+
+/// 0 to 1: how much of two lines is the same from the start and from the end. White space around them does not count.
+priv fn likeness(a: str, b: str) -> f64 {
+    let x = std.bytes.of_str(a.trim())
+    let y = std.bytes.of_str(b.trim())
+    let n = std.num.min(x.len(), y.len())
+    if n == 0 { return 0.0 }
+    let head: u64 = 0
+    while head < n && x[head] == y[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < n - head && x[x.len() - 1 - tail] == y[y.len() - 1 - tail] { tail += 1 }
+    (2 * (head + tail)).to_f64() / (x.len() + y.len()).to_f64()
+}
+
+/// All files as the edits leave them. The edits run in order, so a later one sees what an earlier one wrote. Nothing is written here.
+pub fn plan_edits(edits: Vec<Edit>) -> Vec<NewFile> needs { std.sys.Fs } fails { Failed } {
+    let out: Vec<NewFile> = []
+    for e in edits {
+        let path = file_below_work(if e.path.starts_with("$WORK/") { e.path[WORK.len() + 1..].clone() } else { e.path.clone() })?
+        let k: u64 = 0
+        while k < out.len() && out[k].path != path { k += 1 }
+        if k == out.len() {
+            let there = std.sys.Fs.exists("$WORK/$path") ?? false
+            if !there && e.old != "" { fail wrong_edit("there is no file $path") }
+            if !there {
+                out.push(NewFile { path, data: std.bytes.of_str(e.new) })
+                continue
+            }
+            let data = try { std.sys.Fs.read("$WORK/$path")? } catch { std.sys.IoError { kind, .. } => fail wrong_edit("cannot read $path: ${kind.message()}") }
+            out.push(NewFile { path: path.clone(), data })
+        }
+        out[k].data = replace_once(path, out[k].data, e.old, e.new)?
+    }
+    out
+}
+
+pub fn write_files(folder: str, files: Vec<NewFile>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files {
+        std.sys.Fs.make_dir_all(std.path.parent("$folder/${f.path}") ?? folder)?
+        std.sys.Fs.write("$folder/${f.path}", f.data)?
+    }
+}
