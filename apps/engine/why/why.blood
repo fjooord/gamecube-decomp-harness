@@ -11,7 +11,7 @@ pub struct WhyAnswer {
     differ: u64 = 0
     /// The first place where the two part.
     @std.Json(omit_empty) first: str = ""
-    /// `register`, `order of instructions`, `inline`, `instruction` or `stack slot`.
+    /// `register`, `order of instructions`, `optimizer step`, `value`, `inline`, `instruction` or `stack slot`.
     @std.Json(omit_empty) choice: str = ""
     @std.Json(omit_empty) value: str = ""
     @std.Json(omit_empty) original_needs: str = ""
@@ -170,7 +170,7 @@ priv fn explain_call(c: Case, mut a: WhyAnswer) -> bool {
         for x in c.record.calls {
             if x.function != f || x.verdict != "pasted" { continue }
             a.original_needs = "a real call. Ours pastes the function in${at_line(line_text(c, x.line))}"
-            a.edit = "A call stays a call when it is one level deeper in pasted functions, when it stands in a condition such as `a && f()` and its body has an `if` or a loop, or when its body has 16 statements or more."
+            a.edit = "A function stays a call when it stands in a condition such as `a && f()` and has an `if` or a loop, when it is not `inline` and has more than 15 statements, or when it is called from a pasted function and has more than 10 statements (7 at the second level, 3 at the third). This one has ${x.statements}, ${x.depth} levels deep."
             return true
         }
         a.original_needs = "a call that ours does not make. The original makes it at instruction $i"
@@ -184,12 +184,18 @@ priv fn explain_call(c: Case, mut a: WhyAnswer) -> bool {
         a.value = "the call of `${plain_name(f)}`${at_line(line_near(c, i))}"
         a.original_needs = "no call here: the original pasted the function in, or did not use it"
         let verdict = ""
-        for x in c.record.calls { if x.function == f && x.verdict != "pasted" { verdict = x.verdict.clone() } }
+        let size: u64 = 0
+        for x in c.record.calls {
+            if x.function == f && x.verdict != "pasted" {
+                verdict = x.verdict.clone()
+                size = x.statements
+            }
+        }
         a.edit = match verdict {
             "not-inline" => "The compiler may not paste it: it is not `inline`, or it has 16 statements or more.",
             "no-body" => "The compiler has not seen its body here. It must be defined above this function or in a header.",
             "virtual" => "It is a virtual call. A call by the class name, `T::f()`, can be pasted.",
-            "too-deep" => "It is called from a pasted function and too long for that depth: 10 statements at the first level, 7 at the second, 3 at the third. Take away one level or some statements.",
+            "too-deep" => "It is called from a pasted function and too long for that depth: at most 10 statements at the first level, 7 at the second, 3 at the third. It has $size. Take away one level or some statements.",
             "in-condition" => "It has an `if` or a loop and stands inside an expression or condition. Call it in a statement of its own.",
             _ => "Write what the original does in place of this call.",
         }
@@ -254,13 +260,57 @@ priv fn other_calls(c: Case, mut a: WhyAnswer) {
     }
 }
 
-priv fn explain_instructions(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
+/// Explains a function that differs only in what some instructions name: another number, text, variable or function.
+priv fn explain_names(c: Case, mut a: WhyAnswer) -> bool {
+    let ours = c.now.code
+    let target = c.target
+    if ours.keys.len() != target.keys.len() { return false }
+    let equal = ours.clone()
+    let found: Vec<str> = []
+    let start = false
+    for i in 0..ours.keys.len() {
+        if ours.keys[i] == target.keys[i] { continue }
+        let x = refers_to(ours.body, i)
+        let y = refers_to(target.body, i)
+        if x == "" || y == "" || key_of(ours.body.words[i], "same") != key_of(target.body.words[i], "same") { return false }
+        equal.keys[i] = target.keys[i].clone()
+        equal.body.points_to[i] = target.body.points_to[i].clone()
+        let theirs = value_text(target.body.words[i], y)
+        let own = value_text(ours.body.words[i], x)
+        if ours.body.words[i] >> 26 == 15 { start = true }
+        let text = "$theirs. Ours has $own${at_line(line_near(c, i))}"
+        if !found.contains(text) { found.push(text) }
+    }
+    if found.is_empty() { return false }
+    a.choice = "value"
+    a.value = if start { "the first thing in the data of the file" } else { "what the instruction names" }
+    a.original_needs = found[0].clone()
+    for i in 1..std.num.min(found.len(), 4) { a.also.push(found[i].clone()) }
+    a.edit = if start {
+        "The instructions of this function are right. Something above it in the file adds or drops a constant, a table or a text: a header, an unused inline function or a static object. Look there, not here."
+    } else { "Change that number, text or name in the source. The instructions are right." }
+    if compare_code(equal, target) == .Code { a.cannot_tell = "Some registers or operands differ as well." }
+    true
+}
+
+priv fn explain_instructions(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let .Some(gap) = find_gap(c.now.code, c.target) else { return }
     let original = original_text(c, gap.0, gap.1)
     let ours = our_text(c, gap.2, gap.3)
     a.first = "from instruction ${gap.0}: the original has `$original`, ours has `$ours`${at_line(line_near(c, gap.2))}"
+    if explain_names(c, mut a) { return }
+    let steps = a.clone()
+    let explained = explain_by_force(c, mut steps)
+    if explained && steps.proved == .Some(true) {
+        a = move steps
+        return
+    }
     if explain_call(c, mut a) {
         other_calls(c, mut a)
+        return
+    }
+    if explained {
+        a = move steps
         return
     }
     a.choice = "instruction"
@@ -337,7 +387,13 @@ priv fn explain(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, 
                     break
                 }
             }
-            if a.state == "order" { explain_order(c, mut a) } else { explain_registers(c, c.record, ours, c.target, [], mut a) }
+            let other = a.clone()
+            if a.state == "order" {
+                if explain_by_force(c, mut other) { a = move other } else { no_single_move(c, mut a) }
+            } else {
+                explain_registers(c, c.record, ours, c.target, [], mut a)
+                if a.proved == .Some(false) && explain_by_force(c, mut other) && other.proved == .Some(true) { a = move other }
+            }
         }
         _ => {
             if ours.keys == c.target.keys && other_branch(ours, c.target) is .Some(i) {

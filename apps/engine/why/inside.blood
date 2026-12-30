@@ -61,6 +61,24 @@ priv fn newly_pasted(was: Record, now: Record) -> Vec<str> {
     out.slice(0, std.num.min(out.len(), 2))
 }
 
+/// Two steps on expressions that `now` has and `was` does not have, by what they do and not by line: an edit moves lines.
+priv fn new_steps(was: Record, now: Record, kind: u64) -> Vec<str> {
+    let left: Vec<str> = []
+    for s in was.steps { if s.kind == kind { left.push(s.text.clone()) } }
+    let out: Vec<str> = []
+    for s in now.steps {
+        if s.kind != kind { continue }
+        if left.find_index({ x => x == s.text }) is .Some(i) {
+            let _ = try left.swap_remove(i)
+            continue
+        }
+        let text = "`${source_text(now, s.text)}`"
+        // An address with sums in it says nothing to a reader.
+        if out.len() < 2 && text.len() < 40 && !text.contains("a temporary") && !text.contains(" + ") && !text.contains("<<") && !out.contains(text) { out.push(text) }
+    }
+    out
+}
+
 priv struct Picks { wrong: u64, wrong_names: Vec<str>, next: str }
 
 /// The registers of a function whose instructions are right.
@@ -125,6 +143,12 @@ pub fn inside(before: Case, after: Case) -> str {
             let still = shared_too_much(after, now)
             if still != "" { out.push("still $still") }
         }
+    }
+    for (kind, name) in [(SHARE, "shared"), (HOIST, "taken out of the loop")] {
+        let gone = new_steps(after.record, before.record, kind)
+        let come = new_steps(before.record, after.record, kind)
+        if !gone.is_empty() { out.push("no longer $name: ${std.text.join(gone, ", ")}") }
+        if !come.is_empty() { out.push("$name now: ${std.text.join(come, ", ")}") }
     }
     "${std.text.join(out, ". ")}."
 }
