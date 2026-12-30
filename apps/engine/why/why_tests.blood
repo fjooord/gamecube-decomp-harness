@@ -51,10 +51,10 @@ test "the record of one function leaves out the others" {
 test "the registers of the original tell which variable has the higher number" {
     let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
     // mr r31,r3; mr r30,r4; add r3,r31,r30
-    let .Some(f) = find_choice(r, code(OURS), code([0x7C7F1B78, 0x7C9E2378, 0x7C7FF214]), 0) else { fail Failed { why: "nothing found" } }
+    let .Some(f) = find_choice(r, code(OURS), code([0x7C7F1B78, 0x7C9E2378, 0x7C7FF214]), 0, 60_000) else { fail Failed { why: "nothing found" } }
     assert f.wrong == 2 && f.left == 0
     assert f.pairs[0].high == 32 && f.pairs[0].low == 33
-    assert find_choice(r, code(OURS), code(OURS), 0) is .None
+    assert find_choice(r, code(OURS), code(OURS), 0, 60_000) is .None
 }
 
 test "operands the other way round are no wrong pick" {
@@ -117,4 +117,19 @@ test "names without the types of CodeWarrior" {
         ("getPoint__9TPathNodeCFv", "TPathNode::getPoint"), ("__ct__6TMarioFv", "TMario::TMario"), ("__dt__6TMarioFv", "TMario::~"),
         ("MsClamp<f>__Ffff", "MsClamp<f>"), ("memcpy", "memcpy"),
     ] { assert plain_name(name) == want }
+}
+
+test "two lists side by side keep the longest common part" {
+    for (a, b, alone) in [("a b c d", "a b c d", 0u64), ("a b c d", "a c d e", 2), ("a b c a b b a", "c b a b a c", 5), ("a", "b", 2), ("x a b y", "a b", 2), ("a b", "a x y b", 2)] {
+        let x = a.split(" ")
+        let y = b.split(" ")
+        let pairs = align(x, y)
+        assert count_alone(pairs, y.len()) == alone
+        let last: i64 = -1
+        for i in 0..pairs.len() {
+            if pairs[i] < 0 { continue }
+            assert x[i] == y[pairs[i].to_u64()] && pairs[i] > last
+            last = pairs[i]
+        }
+    }
 }

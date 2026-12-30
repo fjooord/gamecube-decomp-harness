@@ -56,7 +56,8 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
     const { events, count, library, timeline } = await run(scripted(Schema.decodeUnknownSync(fixtureSchema)(fixture)))
     expect(count).toBe(3)
     expect(events("check").map(r => r.status)).toEqual(["rejected", "passed"])
-    expect(events("answer")[0].text).toContain('"choice":"register"')
+    expect(JSON.parse(events("answer")[0].text).choice).toBe("register")
+    expect(JSON.parse(events("answer")[2].text).results[0].inside).toContain("wrong register")
     expect(events("check")[1].patch).toContain("+right")
     expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
     const tools = events("message").find(m => m.role === "system").toolsAdded

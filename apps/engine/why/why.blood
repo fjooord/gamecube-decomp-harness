@@ -31,34 +31,50 @@ priv struct Compiled { code: Code, object: Object, file: str, text: str }
 /// Everything that one answer needs.
 priv struct Case { job: Job, tree: str, original: Object, target: Code, now: Compiled, record: Record, lines: Vec<str>, millis: u64 }
 
-priv fn compile_recorded(j: Job, tree: str, name: str, number: Option<u64>, force: Vec<str>) -> Compiled needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+/// The environment that makes the recorder write what it decides for the function to `notes`. Empty when it cannot record this file.
+pub fn watching(j: Job, notes: str) -> Vec<str> {
+    if j.unit.compiler == RECORDED { ["MWSEE_OUT=$notes", "MWSEE_NAME=${j.function}"] } else { [] }
+}
+
+/// Reads one compile of the function: its code and what the recorder wrote.
+pub fn open_case(j: Job, tree: str, file: str, notes: str, millis: u64) -> Case needs { std.sys.Fs } fails { Failed } {
     try {
-        let file = "${j.scratch}/$name.o"
-        let notes = "${j.scratch}/$name.txt"
-        let cmd = compiler_command(j.unit, tree, false, j.tools)
-        let env = std.mem.take(mut cmd.env) ?? []
-        env.push("MWSEE_OUT=$notes")
-        if number is .Some(n) {
-            env.push("MWSEE_FN=$n")
-            env.push("MWSEE_FORCE=${std.text.join(force, ";")}")
-        }
-        cmd.env = .Some(move env)
-        for a in ["-c", j.unit.source.clone(), "-o", file.clone()] { cmd.args.push(a.clone()) }
-        let run = std.sys.run_bytes(cmd, 0)?
-        if run.status != .Code(0) || !std.sys.Fs.exists(file)? { fail Failed { why: compiler_message(run), kind: "compile" } }
-        let object = Object.parse(std.sys.Fs.read(file)?)?
-        let .Some(f) = object.function(j.function) else {
-            fail Failed { why: "our source makes no function ${j.function}. Write it, or stop the compiler from pasting it into every caller" }
-        }
-        let code = read_code(object, f)
-        let text = std.text.from_utf8_lossy(std.sys.Fs.read(notes)?)
-        std.sys.Fs.remove(notes)?
-        Compiled { code, object, file, text }
+        let now = read_compiled(j, file, notes)?
+        let .Some(record) = read_record(now.text, j.function) else { fail Failed { why: "the compiler wrote no record of this function" } }
+        let original = Object.parse(std.sys.Fs.read("$WORK/${j.unit.target}")?)?
+        let .Some(f) = original.function(j.function) else { fail Failed { why: "the object of the original has no such function" } }
+        let target = code_of(read_body(original, f), pools_of(now.code.body))
+        let lines = std.text.from_utf8_lossy(std.sys.Fs.read("$tree/${j.unit.source}")?).lines()
+        Case { job: j.clone(), tree: tree.clone(), original, target, now, record, lines, millis }
     } catch {
         std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
         BadObject { why } => fail Failed { why },
         Failed { why, kind } => fail Failed { why, kind },
     }
+}
+
+priv fn read_compiled(j: Job, file: str, notes: str) -> Compiled needs { std.sys.Fs } fails { Failed } {
+    try {
+        let object = Object.parse(std.sys.Fs.read(file)?)?
+        let .Some(f) = object.function(j.function) else {
+            fail Failed { why: "our source makes no function ${j.function}. Write it, or stop the compiler from pasting it into every caller" }
+        }
+        let code = read_code(object, f)
+        Compiled { code, object, file: file.clone(), text: std.text.from_utf8_lossy(std.sys.Fs.read(notes)?) }
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        BadObject { why } => fail Failed { why },
+        Failed { why, kind } => fail Failed { why, kind },
+    }
+}
+
+priv fn compile_recorded(j: Job, tree: str, name: str, force: Vec<str>) -> Compiled needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let file = "${j.scratch}/$name.o"
+    let notes = "${j.scratch}/$name.txt"
+    let watch = watching(j, notes)
+    if !force.is_empty() { watch.push("MWSEE_FORCE=${std.text.join(force, ";")}") }
+    if !compile(j.unit, tree, file, false, j.tools, watch)? { fail Failed { why: "the recorder gave no answer for this file" } }
+    read_compiled(j, file, notes)?
 }
 
 /// The text of a source line, short. A line that only closes a block says nothing.
@@ -282,69 +298,54 @@ pub fn why(j: Job) -> WhyAnswer needs { std.sys.Fs, std.sys.Process, std.sys.Clo
         let made = make_variant(j, "now", .None)?
         if made.new_pch && j.pch is .Some(p) { compile_pch(p, made.tree, j.tools)? }
         let start = std.sys.Clock.now()
-        let now = compile_recorded(j, made.tree, "base", .None, [])?
-        let millis = (std.sys.Clock.now() - start) / 1_000_000
-        let .Some(record) = read_record(now.text, j.function) else { fail Failed { why: "the compiler wrote no record of this function" } }
-        let original = Object.parse(std.sys.Fs.read("$WORK/${j.unit.target}")?)?
-        let .Some(f) = original.function(j.function) else { fail Failed { why: "the object of the original has no such function" } }
-        let target = code_of(read_body(original, f), pools_of(now.code.body))
-        let lines = std.text.from_utf8_lossy(std.sys.Fs.read("${made.tree}/${j.unit.source}")?).lines()
-        let c = Case { job: j.clone(), tree: made.tree.clone(), original, target, now, record, lines, millis }
-        answer(c, mut a)
+        let notes = "${j.scratch}/base.txt"
+        if !compile(j.unit, made.tree, "${j.scratch}/base.o", false, j.tools, watching(j, notes))? { fail Failed { why: "the recorder gave no answer for this file" } }
+        let c = open_case(j, made.tree, "${j.scratch}/base.o", notes, (std.sys.Clock.now() - start) / 1_000_000)?
+        explain(c, mut a)
     } catch {
         Failed { why, .. } => { a.cannot_tell = why }
-        BadObject { why } => { a.cannot_tell = why }
-        std.sys.IoError { path, kind } => { a.cannot_tell = "$path: ${kind.message()}" }
     }
     a
 }
 
-priv fn answer(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    let ours = c.now.code
-    a.differ = count_differences(ours, c.target)
-    match compare_code(ours, c.target) {
-        .Same => {
-            a.state = "same"
-            return
-        }
-        .Stack => {
-            a.state = "stack only"
-            explain_stack(c, mut a)
-            return
-        }
+/// How far the code is from the original: `same`, `stack only`, `registers`, `order` or `instructions`.
+pub fn state_of(ours: Code, target: Code) -> str {
+    match compare_code(ours, target) {
+        .Same => return "same",
+        .Stack => return "stack only",
         .Code => {}
     }
-    if ours.keys == c.target.keys && other_branch(ours, c.target) is .Some(i) {
-        a.state = "instructions"
-        a.first = "${both(c, i)}${at_line(line_near(c, i))}"
-        a.choice = "instruction"
-        a.original_needs = "a branch to another place. The instructions themselves are the same"
-        a.edit = CONTROL_FLOW
-        return
-    }
-    if ours.keys == c.target.keys {
-        a.state = "registers"
-        for i in 0..ours.body.words.len() {
-            if differs(ours, c.target, i) {
-                a.first = "${both(c, i)}${at_line(line_near(c, i))}"
-                break
-            }
-        }
-        explain_registers(c, c.record, ours, c.target, [], mut a)
-        return
-    }
+    if ours.keys == target.keys { return if other_branch(ours, target) is .Some(_) { "instructions" } else { "registers" } }
     let x = ours.keys.clone()
-    let y = c.target.keys.clone()
+    let y = target.keys.clone()
     x.sort()
     y.sort()
-    if x == y {
-        a.state = "order"
-        let i: u64 = 0
-        while ours.keys[i] == c.target.keys[i] { i += 1 }
-        a.first = "${both(c, i)}${at_line(line_near(c, i))}"
-        explain_order(c, mut a)
-        return
+    if x == y { "order" } else { "instructions" }
+}
+
+priv fn explain(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let ours = c.now.code
+    a.differ = count_differences(ours, c.target)
+    a.state = state_of(ours, c.target)
+    match a.state {
+        "same" => {}
+        "stack only" => explain_stack(c, mut a),
+        "registers" | "order" => {
+            for i in 0..ours.body.words.len() {
+                if differs(ours, c.target, i) {
+                    a.first = "${both(c, i)}${at_line(line_near(c, i))}"
+                    break
+                }
+            }
+            if a.state == "order" { explain_order(c, mut a) } else { explain_registers(c, c.record, ours, c.target, [], mut a) }
+        }
+        _ => {
+            if ours.keys == c.target.keys && other_branch(ours, c.target) is .Some(i) {
+                a.first = "${both(c, i)}${at_line(line_near(c, i))}"
+                a.choice = "instruction"
+                a.original_needs = "a branch to another place. The instructions themselves are the same"
+                a.edit = CONTROL_FLOW
+            } else { explain_instructions(c, mut a) }
+        }
     }
-    a.state = "instructions"
-    explain_instructions(c, mut a)
 }

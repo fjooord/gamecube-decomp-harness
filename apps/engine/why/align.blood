@@ -1,0 +1,110 @@
+/// Lays two lists of instructions side by side, and names an instruction in a few letters.
+namespace gc
+
+/// For each instruction of `a` the one of `b` that it is, or -1: the longest common part, by the method of Myers.
+pub fn align(a: Vec<str>, b: Vec<str>) -> Vec<i64> {
+    let out: Vec<i64> = Vec.filled(a.len(), -1)
+    let head: u64 = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] {
+        out[head] = head.to_i64()
+        head += 1
+    }
+    let tail: u64 = 0
+    while tail < a.len() - head && tail < b.len() - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] {
+        out[a.len() - 1 - tail] = (b.len() - 1 - tail).to_i64()
+        tail += 1
+    }
+    let n = (a.len() - head - tail).to_i64()
+    let m = (b.len() - head - tail).to_i64()
+    if n == 0 || m == 0 { return out }
+    // best[k] is how far in `a` a path with k more steps in `a` than in `b` has come. One copy for each number of steps.
+    let width = (n + m + 1).to_u64()
+    let best: Vec<i64> = Vec.filled(2 * width + 1, 0)
+    let trace: Vec<Vec<i64>> = []
+    let mid = width.to_i64()
+    let steps: i64 = 0
+    let done = false
+    while !done {
+        trace.push(best.slice((mid - steps - 1).to_u64(), (mid + steps + 2).to_u64()))
+        let k = -steps
+        while k <= steps {
+            let down = k == -steps || (k != steps && best[(mid + k - 1).to_u64()] < best[(mid + k + 1).to_u64()])
+            let x = if down { best[(mid + k + 1).to_u64()] } else { best[(mid + k - 1).to_u64()] + 1 }
+            while x < n && x - k < m && a[head + x.to_u64()] == b[head + (x - k).to_u64()] { x += 1 }
+            best[(mid + k).to_u64()] = x
+            if x >= n && x - k >= m {
+                done = true
+                break
+            }
+            k += 2
+        }
+        steps += 1
+    }
+    // Back from the end: each step tells which instructions were equal before it.
+    let x = n
+    let y = m
+    let d = steps - 1
+    while d >= 0 && (x > 0 || y > 0) {
+        let v = trace[d.to_u64()]
+        let at = d + 1
+        let k = x - y
+        let down = k == -d || (k != d && v[(at + k - 1).to_u64()] < v[(at + k + 1).to_u64()])
+        let from_k = if down { k + 1 } else { k - 1 }
+        let from_x = if d == 0 { 0 } else { v[(at + from_k).to_u64()] }
+        let from_y = from_x - from_k
+        while x > 0 && y > 0 && (d == 0 || (x > from_x && y > from_y)) && a[head + (x - 1).to_u64()] == b[head + (y - 1).to_u64()] {
+            x -= 1
+            y -= 1
+            out[head + x.to_u64()] = (head + y.to_u64()).to_i64()
+        }
+        if d > 0 {
+            x = from_x
+            y = from_y
+        }
+        d -= 1
+    }
+    out
+}
+
+/// How many instructions of either side have no partner.
+pub fn count_alone(pairs: Vec<i64>, other: u64) -> u64 {
+    let same: u64 = 0
+    for p in pairs { if p >= 0 { same += 1 } }
+    pairs.len() + other - 2 * same
+}
+
+/// The name of an instruction and the number or object that it uses, such as `lwz 20`. Registers say nothing here.
+pub fn word_text(w: u32, points_to: str) -> str {
+    let op = w >> 26
+    let a = (w >> 16) & 31
+    let number = ((w & 0xFFFF) ^ 0x8000).to_i64() - 0x8000
+    let extended = (w >> 1) & 0x3FF
+    let name = match op {
+        7 => "mulli", 8 => "subfic", 10 => "cmplwi", 11 => "cmpwi", 12 => "addic", 13 => "addic.", 14 => if a == 0 { "li" } else { "addi" }, 15 => if a == 0 { "lis" } else { "addis" },
+        16 => "branch if", 18 => if w & 1 == 1 { "bl" } else { "b" }, 20 => "rlwimi", 21 => "rlwinm", 23 => "rlwnm", 24 => "ori", 25 => "oris", 26 => "xori", 27 => "xoris", 28 => "andi.",
+        32 => "lwz", 33 => "lwzu", 34 => "lbz", 35 => "lbzu", 36 => "stw", 37 => "stwu", 38 => "stb", 39 => "stbu", 40 => "lhz", 41 => "lhzu", 42 => "lha", 43 => "lhau", 44 => "sth", 45 => "sthu",
+        46 => "lmw", 47 => "stmw", 48 => "lfs", 49 => "lfsu", 50 => "lfd", 51 => "lfdu", 52 => "stfs", 53 => "stfsu", 54 => "stfd", 55 => "stfdu", 56 => "psq_l", 60 => "psq_st",
+        19 => match extended { 16 => "blr", 528 => "bctr", _ => "cr logic" },
+        31 => match extended {
+            0 => "cmpw", 32 => "cmplw", 28 => "and", 60 => "andc", 124 => "nor", 316 => "xor", 412 => "orc", 476 => "nand", 284 => "eqv",
+            444 => if (w >> 21) & 31 == (w >> 11) & 31 { "mr" } else { "or" },
+            266 | 778 => "add", 40 | 552 => "subf", 10 => "addc", 138 => "adde", 202 => "addze", 104 => "neg", 235 => "mullw", 75 => "mulhw", 11 => "mulhwu", 491 => "divw", 459 => "divwu",
+            24 => "slw", 536 => "srw", 792 => "sraw", 824 => "srawi", 922 => "extsh", 954 => "extsb", 26 => "cntlzw", 339 => "mflr", 467 => "mtlr",
+            23 => "lwzx", 87 => "lbzx", 279 => "lhzx", 343 => "lhax", 535 => "lfsx", 599 => "lfdx", 151 => "stwx", 215 => "stbx", 407 => "sthx", 663 => "stfsx", _ => "op 31",
+        },
+        59 => match extended & 31 { 18 => "fdivs", 20 => "fsubs", 21 => "fadds", 25 => "fmuls", 24 => "fres", 28 => "fmsubs", 29 => "fmadds", 30 => "fnmsubs", 31 => "fnmadds", _ => "op 59" },
+        63 => match extended & 31 {
+            18 => "fdiv", 20 => "fsub", 21 => "fadd", 25 => "fmul", 23 => "fsel", 26 => "frsqrte", 28 => "fmsub", 29 => "fmadd", 30 => "fnmsub", 31 => "fnmadd",
+            _ => match extended { 0 => "fcmpu", 32 => "fcmpo", 72 => "fmr", 40 => "fneg", 264 => "fabs", 136 => "fnabs", 12 => "frsp", 15 => "fctiwz", 14 => "fctiw", _ => "op 63" },
+        },
+        _ => "op $op",
+    }
+    if op == 18 && points_to != "" { return "$name ${plain_name(points_to)}" }
+    if points_to != "" && !points_to.starts_with("?") {
+        let to = plain_name(points_to)
+        return "$name ${if to.len() > 30 { "${to[0..to.floor_char_boundary(30)]}..." } else { to }}"
+    }
+    if op == 31 || op == 59 || op == 63 || op == 19 || op == 16 || op == 18 || (op >= 20 && op <= 23) { return name.clone() }
+    if a == 1 && op >= 32 { return "$name on the stack" }
+    "$name $number"
+}

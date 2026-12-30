@@ -26,6 +26,7 @@ podman run --rm -v "$out:/work" "$image" sh -euc '
   cp -a build/GMSJ01/src $base/build/GMSJ01/
   cp -a build/GMSJ01/report.json $base/
   git rev-parse HEAD > $base/revision
+  python3 /opt/gc/like.py build
   test -z "$(git status --porcelain)"
 '
 cat <<END
