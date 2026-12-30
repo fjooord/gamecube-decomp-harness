@@ -1,5 +1,8 @@
 """Exercise the report boundary without a game, compiler, or live worker."""
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -38,7 +41,9 @@ class CombinedBuild(unittest.TestCase):
             if output is not None:
                 self.report.write_text(output)
             return build.subprocess.CompletedProcess(args, exit_code)
-        with patch.object(build, "run", ninja), patch.object(build, "git") as git, patch.object(build, "apply", return_value=None):
+        with (patch.object(build, "run", ninja), patch.object(build, "git") as git,
+              patch.object(build, "apply", return_value=(None, {"src/a.cpp"})),
+              patch.object(build, "used_by_build", return_value=True)):
             result = build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same"})
             if "reason" in result:
                 git.assert_not_called()
@@ -66,6 +71,75 @@ class CombinedBuild(unittest.TestCase):
         self.assertEqual(self.previous.read_text(), report(90, 85))
         self.assertEqual(self.attempt(report(100, 85))["exact"], 1)
         self.assertEqual(self.previous.read_text(), report(100, 85))
+
+
+class PatchBoundary(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(tmp.name)
+        build.git("init", "-q")
+        for directory in ("src", "libs", "include", "tools"):
+            Path(directory).mkdir()
+        Path("tools/validate.py").write_text("example\n")
+        Path("src/a.c").write_text("original\n")
+        Path("libs/unused.c").write_text("original\n")
+        Path("base.json").write_text(report(50, 100))
+        Path("updated.json").write_text(report(100, 100))
+        # A real Ninja edge and compiler-style dependency file, including an
+        # absolute header path. The other source exists but is never compiled.
+        Path("build.ninja").write_text(
+            "rule compile\n"
+            "  command = cp updated.json $out && echo '$out: $in " + str(Path.cwd()) +
+            "/include/new.h' > $out.d\n"
+            "  deps = gcc\n"
+            "  depfile = $out.d\n"
+            "build report.json: compile src/a.c\n"
+            "default report.json\n")
+        build.git("add", ".")
+        build.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base")
+        for name, value in [("previous", Path("base.json")), ("report", Path("report.json"))]:
+            mock = patch.object(build, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def candidate(self):
+        build.git("add", "-A", "--", "src", "libs", "tools", "include")
+        diff = subprocess.check_output(["git", "diff", "--cached", "--find-renames"], text=True)
+        build.git("reset", "--hard", "-q", "HEAD")
+        return diff
+
+    def test_rename_cannot_hide_removal_of_a_tool(self):
+        Path("tools/validate.py").rename("src/validation.c")
+        diff = self.candidate()
+        self.assertIn("rename from tools/validate.py", diff)
+        self.assertEqual(build.apply(diff)[0], "invalid patch")
+        self.assertIn("tools/validate.py", build.changed_files("--cached"))
+
+    @unittest.skipUnless(shutil.which("ninja"), "needs Ninja")
+    def test_every_file_must_be_used_even_if_the_target_matches(self):
+        for path in ("src/extra.cpp", "libs/unused.c"):
+            with self.subTest(path=path):
+                Path("src/a.c").write_text("changed\n")
+                Path(path).write_text("uncompiled\n")
+                diff = self.candidate()
+                result = build.measure({"mode": "add", "unit": "a", "symbol": "same", "patch": diff})
+                self.assertEqual(result, {"reason": "unused file"})
+                self.assertEqual(build.previous.read_text(), report(50, 100))
+                self.assertEqual(build.git("rev-list", "--count", "HEAD"), "1")
+                build.git("reset", "--hard", "-q", "HEAD")
+
+    @unittest.skipUnless(shutil.which("ninja"), "needs Ninja")
+    def test_accepts_an_explicit_input_and_a_new_compiler_dependency(self):
+        Path("src/a.c").write_text("changed\n")
+        Path("include/new.h").write_text("header\n")
+        diff = self.candidate()
+        with patch.dict(os.environ, {"GIT_COMMITTER_NAME": "Test", "GIT_AUTHOR_NAME": "Test",
+                                    "GIT_COMMITTER_EMAIL": "test@example.com", "GIT_AUTHOR_EMAIL": "test@example.com"}):
+            result = build.measure({"mode": "add", "unit": "a", "symbol": "same", "patch": diff})
+        self.assertEqual(result["exact"], 2)
+        self.assertEqual(build.git("rev-list", "--count", "HEAD"), "2")
 
 
 if __name__ == "__main__":

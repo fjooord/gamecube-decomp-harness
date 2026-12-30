@@ -110,7 +110,8 @@ bun apps/engine/cli.ts view --db engine.sqlite --port 4174
 Open http://127.0.0.1:4174. The server has no login. Keep the default loopback address.
 Use `--host` only on a trusted private network. Anyone who can reach it can read
 the private messages, source code and diffs in a trace. Use `--snapshot` for a
-backup to freeze the worker clock at its last event.
+backup to freeze the worker clock at its last event. If you replace the backup
+with a new file, the next poll opens it and resets the viewer's history.
 
 Harness shows the open jobs, the saved results and the changes in combined builds.
 A worker stays active until its closing event. The quiet filter includes three
@@ -143,7 +144,9 @@ collector per journal. On restart it rebuilds the baseline in a disposable copy,
 reapplies the previously measured patches and checks the last report digest.
 
 A closed job qualifies only with a saved, passed 100% check and a natural review
-on that check. A failed write-up can leave a valid saved check. Repeated successful
+on that check. A failed write-up can leave a valid saved check. Every changed
+file must be a source or header that Ninja lists as a build input or a valid
+compiler dependency. Renames and deletions are refused. Repeated successful
 unit/symbol pairs and identical patches are skipped. A conflict, failed build,
 missing or incomparable report, missed target, or any drop in a function score leaves
 the last measurement intact. History records refusals and lists each function

@@ -11,7 +11,7 @@ export const report = Schema.Struct({
   report: Schema.String, changes: Schema.Array(change), revision: Schema.optionalKey(Schema.String)
 })
 export const refusal = Schema.Struct({
-  reason: Schema.Literals(["conflict", "invalid patch", "build failed", "invalid report", "incomparable report",
+  reason: Schema.Literals(["conflict", "invalid patch", "unused file", "build failed", "invalid report", "incomparable report",
     "base mismatch", "target missed", "duplicate", "made others worse"]),
   declines: Schema.optionalKey(Schema.Array(change))
 })

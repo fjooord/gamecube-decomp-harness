@@ -1,10 +1,48 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { Journal } from "../store"
 import { Reader, outcome } from "../view/reader"
+import { viewerJournal } from "../view/server"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
 const check = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "+return a+b;" }
+
+test("the viewer reopens a replaced journal and retries after a missing or broken backup", () => {
+  const dir = mkdtempSync(join(tmpdir(), "journal-"))
+  const path = join(dir, "run.sqlite")
+  const backup = join(dir, "next.sqlite")
+  const source = viewerJournal(path, true)
+  function replace(symbol: string) {
+    const journal = new Journal(backup)
+    journal.db.run("PRAGMA journal_mode=DELETE")
+    journal.start({ ...job, symbol })
+    journal.db.close()
+    renameSync(backup, path)
+  }
+  try {
+    replace("first")
+    const first = source.open().reader.read()
+    expect(source.open().reader.read(first.cursor).rows).toEqual([])
+    replace("second")
+    const next = source.open().reader.read()
+    expect(next.instance).not.toBe(first.instance)
+    expect(next.rows.map(row => row.symbol)).toEqual(["second"])
+    expect(next.snapshot).toBe(true)
+    expect(() => source.open().journal.start(job)).toThrow()
+    renameSync(path, join(dir, "old.sqlite"))
+    expect(() => source.open()).toThrow()
+    writeFileSync(path, "not a database")
+    expect(() => source.open()).toThrow()
+    replace("third")
+    expect(source.open().reader.read().rows.map(row => row.symbol)).toEqual(["third"])
+  } finally {
+    source.close()
+    rmSync(dir, { recursive: true })
+  }
+})
 
 test("the reader sends only changed jobs and new timeline entries", () => {
   const journal = new Journal(":memory:")

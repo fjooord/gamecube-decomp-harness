@@ -38,15 +38,43 @@ def read(path):
                         report=hashlib.sha256(raw).hexdigest())
 
 
+def changed_files(*revisions):
+    # With rename detection, --name-only hides the deleted source of a rename.
+    raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", *revisions], text=True)
+    return set(raw.split("\0")) - {""}
+
+
 def apply(patch):
     if run("git", "apply", "--3way", "-", patch=patch).returncode:
-        return "conflict"
-    paths = git("diff", "--cached", "--name-only", "-z").strip("\0").split("\0")
-    if not all(p.startswith(("src/", "include/", "libs/")) and
-               p.endswith((".h", ".hpp", ".c", ".cpp", ".cp", ".inc")) and
-               Path(p).is_file() and not Path(p).is_symlink() for p in paths):
-        return "invalid patch"
-    return None
+        return "conflict", set()
+    paths = changed_files("--cached")
+    if not paths or not all(p.startswith(("src/", "include/", "libs/")) and
+                            p.endswith((".h", ".hpp", ".c", ".cpp", ".cp", ".inc")) and
+                            Path(p).is_file() and not Path(p).is_symlink() for p in paths):
+        return "invalid patch", set()
+    return None, paths
+
+
+def used_by_build(paths):
+    # Ask Ninja after compiling so newly included headers can qualify. Usually
+    # every changed source is already an explicit input of the default target.
+    root = str(Path.cwd()) + "/"
+    inputs = run("ninja", "-t", "inputs")
+    if inputs.returncode:
+        return False
+    remaining = paths.difference(line.removeprefix(root) for line in inputs.stdout.splitlines())
+    if not remaining:
+        return True
+    deps = run("ninja", "-t", "deps")
+    if deps.returncode:
+        return False
+    valid = False
+    for line in deps.stdout.splitlines():
+        if not line.startswith("    "):
+            valid = line.endswith(" (VALID)")
+        elif valid:
+            remaining.discard(line[4:].removeprefix(root))
+    return not remaining
 
 
 def measure(request):
@@ -58,7 +86,7 @@ def measure(request):
             raise RuntimeError("Use a clean prepared game")
         previous.write_bytes(Path("build/gc-base/report.json").read_bytes())
     elif mode in ("add", "restore"):
-        reason = apply(request["patch"])
+        reason, paths = apply(request["patch"])
         if reason:
             return dict(reason=reason)
         if mode == "restore":
@@ -69,6 +97,11 @@ def measure(request):
     report.unlink(missing_ok=True)
     if run("ninja", "-j", "4").returncode:
         return dict(reason="build failed")
+    # Restore replays the accepted commits first, then rebuilds the whole set once.
+    if mode == "verify":
+        paths = changed_files(Path("build/gc-base/revision").read_text().strip(), "HEAD")
+    if mode in ("add", "verify") and not used_by_build(paths):
+        return dict(reason="unused file")
     try:
         after, result = read(report)
     except (OSError, KeyError, ValueError, TypeError):

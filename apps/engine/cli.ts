@@ -38,12 +38,12 @@ const program = Effect.gen(function* () {
     return console.log(`${selected.length} jobs written to ${out}`)
   }
   const path = yield* Config.String("ENGINE_DB").pipe(Config.withDefault(values.fake ? "fake.sqlite" : "engine.sqlite"))
+  if (command === "view") {
+    const { serveViewer } = yield* Effect.tryPromise(() => import("./view/server"))
+    return yield* serveViewer(values.db ?? path, Number(values.port ?? 4174), values.host, values.snapshot)
+  }
   const run = Effect.gen(function* () {
     const journal = yield* Store
-    if (command === "view") {
-      const { serveViewer } = yield* Effect.tryPromise(() => import("./view/server"))
-      return yield* serveViewer(journal, Number(values.port ?? 4174), values.host, values.snapshot)
-    }
     if (command === "measure") {
       const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
       return yield* measure(journal.db, game, image, !!values.follow, values.from)
@@ -105,7 +105,7 @@ const program = Effect.gen(function* () {
     })))
     if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
   })
-  yield* run.pipe(Effect.provide(Store.layer(command === "view" || command === "measure" ? values.db ?? path : path, command !== "run")))
+  yield* run.pipe(Effect.provide(Store.layer(command === "measure" ? values.db ?? path : path, command !== "run")))
 })
 
 program.pipe(
