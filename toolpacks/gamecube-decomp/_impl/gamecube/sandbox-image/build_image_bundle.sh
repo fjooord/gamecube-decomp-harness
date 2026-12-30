@@ -174,6 +174,7 @@ tar -h -C "$CHECKOUT" \
   --exclude='./.pi-sessions' \
   --exclude='./.pi-agent' \
   --exclude='./build/orchestrator-direct-compile' \
+  --exclude='./build/compilers-fast' \
   --exclude='./build/mwcc-dump' \
   --exclude='./build/cargo' \
   --exclude='./.venv' \
@@ -453,7 +454,7 @@ if [ -f "$LINUX_OBJDIFF" ]; then
 fi
 # Native MWCC ports, untracked like wibo: $STATE_TOOLS/mwblood/<version>/mwblood-linux-x86_64.
 # Optional: without them ninja_compile.py scores with stock MWCC. One that is not the
-# pinned build fails the bundle.
+# pinned build fails the bundle, and the checkout's own build/compilers-fast is not copied.
 FAST_SHIPPED=()
 while read -r ver sha; do
   native="$STATE_TOOLS/mwblood/$ver/mwblood-linux-x86_64"

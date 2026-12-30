@@ -214,6 +214,8 @@ test("native MWCC ports are baked only as the pinned builds, and are optional", 
   const { bin } = bundleInputs(root, gameDir);
   const port = (ver: string) => join(gameDir, "runtime/tools/mwblood/GC", ver, "mwblood-linux-x86_64");
   put(port("1.2.5"), "port 1.2.5");
+  // A port that someone installed in the checkout is not a pinned build.
+  put(join(gameDir, "workspace/checkout/build/compilers-fast/GC/1.2.5n/mwblood"), "local build");
   const one = bundle(root, bin);
   expect(one.read("checkout/build/compilers-fast/GC/1.2.5/mwblood")).toBe("port 1.2.5");
   expect(one.entries).not.toContain("compilers-fast/GC/1.2.5n/mwblood");
