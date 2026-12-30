@@ -6,7 +6,7 @@ Shows a worker what the original does at the C level that our source does not. T
 /opt/gc/draft --unit mario/MoveBG/MapObjMare --function receiveMessage__14TCogwheelScaleFP9THitActorUl
 ```
 
-It compiles the file as it is now with real MWCC, decompiles both objects with m2c, and compares the two texts. Nothing in `/work` changes. One call takes about 1 second.
+It compiles the file as it is now with real MWCC, decompiles both objects with m2c, and compares the two texts. Nothing in `/work` changes. One call takes 1 to 1.5 seconds.
 
 | Field | Meaning |
 |---|---|
