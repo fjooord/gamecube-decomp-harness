@@ -1,0 +1,159 @@
+/// Reads what the recording compiler wrote about one function. README.md says what each line means.
+namespace gc
+
+/// One instruction inside the compiler. `id` names it in every stage. The registers in `args` are numbers of values
+/// until the allocator has run.
+pub struct Ins { id: str, op: str, args: Vec<str> }
+pub struct Stage { name: str, blocks: Vec<Vec<Ins>> }
+
+/// A value that needs a register. `kind` is `a` for an argument, `l` for a named local, `@` for a temporary and `t` for a value without a name.
+pub struct Value { kind: u8, name: str, merged: bool, near: Vec<u64> }
+
+/// What the allocator saw for one register class: 0 is r0 to r31, 1 is f0 to f31. Values start at number 32.
+pub struct Graph { class: u64, count: u64, free: u64, mask: u32, stage: u64, values: Vec<Value>, colors: Vec<i64> }
+
+/// Where a temporary comes from: `param` or `local` of a pasted function, or `repeated` for an expression that occurs more than once.
+pub struct Origin { how: str, line: i64, name: str, function: str }
+
+/// A call that the inliner looked at.
+pub struct Call { line: i64, verdict: str, function: str }
+
+pub struct Record {
+    /// The place of the function in the file, for a second compile that forces a choice.
+    number: u64
+    stages: Vec<Stage>
+    graphs: Vec<Graph>
+    /// The instruction of each word of the final code.
+    code: Vec<str>
+    lines: Map<str, i64>
+    origins: Map<str, Origin>
+    calls: Vec<Call>
+}
+
+priv fn int(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
+
+pub fn read_record(text: str, function: str) -> Option<Record> {
+    let lines = text.lines()
+    // The part of `function` starts after the function before it, and ends at its own `E` line.
+    let start: u64 = 0
+    let end: u64 = 0
+    for i in 0..lines.len() {
+        if !lines[i].starts_with("E ") { continue }
+        if lines[i].ends_with(" $function") {
+            end = i
+            break
+        }
+        start = i + 1
+    }
+    if end == 0 { return .None }
+    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [] }
+    // A temporary can be older than the function that uses it: a pasted function keeps its own.
+    for i in 0..end {
+        if !lines[i].starts_with("N ") { continue }
+        let w = lines[i].split(" ")
+        if w.len() >= 6 { r.origins.insert(w[1].clone(), Origin { how: w[2].clone(), line: int(w[3]), name: w[4].clone(), function: w[5].clone() }) }
+    }
+    for i in start..end {
+        let line = lines[i]
+        if line.len() < 2 { continue }
+        let w = line.split(" ")
+        match line.byte(0) {
+            'F' => { r.number = std.num.parse_u64(w[1]) ?? 0 }
+            'S' => r.stages.push(Stage { name: w[1].clone(), blocks: [] }),
+            'B' => { if !r.stages.is_empty() { r.stages[r.stages.len() - 1].blocks.push([]) } }
+            'I' => {
+                let s = r.stages.len() - 1
+                let b = r.stages[s].blocks.len() - 1
+                let args: Vec<str> = []
+                for k in 4..w.len() { args.push(w[k].clone()) }
+                r.stages[s].blocks[b].push(Ins { id: w[1].clone(), op: w[2].clone(), args })
+            }
+            'L' => { if !r.lines.contains(w[1].clone()) { r.lines.insert(w[1].clone(), int(w[2])) } }
+            'H' => { if w.len() >= 6 { r.calls.push(Call { line: int(w[1]), verdict: w[4].clone(), function: w[5].clone() }) } }
+            'O' => {
+                let at = (std.num.parse_u64(w[1]) ?? 0) / 4
+                while r.code.len() <= at { r.code.push("") }
+                r.code[at] = w[2].clone()
+            }
+            'G' => {
+                let count = std.num.parse_u64(w[2]) ?? 0
+                r.graphs.push(Graph {
+                    class: std.num.parse_u64(w[1]) ?? 0, count, free: std.num.parse_u64(w[3]) ?? 0, mask: 0, stage: r.stages.len() - 1,
+                    values: [], colors: Vec.filled(count, -1),
+                })
+            }
+            'K' => { r.graphs[r.graphs.len() - 1].mask = hex(w[2]).to_u32() }
+            'V' => { r.graphs[r.graphs.len() - 1].values.push(read_value(w)) }
+            'C' => {
+                let g = r.graphs.len() - 1
+                let n = std.num.parse_u64(w[2]) ?? 0
+                if n < r.graphs[g].count { r.graphs[g].colors[n] = int(w[3]) }
+            }
+            _ => {}
+        }
+    }
+    .Some(move r)
+}
+
+/// `V class number kind name usage line flags register : neighbors`
+priv fn read_value(w: Vec<str>) -> Value {
+    let colon: u64 = 0
+    while colon < w.len() && w[colon] != ":" { colon += 1 }
+    let near: Vec<u64> = []
+    for k in colon + 1..w.len() { if w[k] != "" { near.push(std.num.parse_u64(w[k]) ?? 0) } }
+    let flags = if colon >= 2 { int(w[colon - 2]) } else { 0 }
+    Value { kind: w[3].byte(0), name: w[4].clone(), merged: flags & 4 != 0, near }
+}
+
+pub fn hex(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { 0 }
+        n = (n << 4) | d.to_u64()
+    }
+    n
+}
+
+pub fn Record.stage(r: Record, name: str) -> Option<view Stage> {
+    for s in r.stages { if s.name == name { return .Some(s) } }
+    .None
+}
+
+/// The last graph of a class: after a spill the allocator starts again.
+pub fn Record.graph(r: Record, class: u64) -> Option<view Graph> {
+    let i = r.graphs.len()
+    while i > 0 {
+        i -= 1
+        if r.graphs[i].class == class { return .Some(r.graphs[i]) }
+    }
+    .None
+}
+
+pub fn Graph.value(g: Graph, n: u64) -> Option<view Value> { if n >= 32 && n - 32 < g.values.len() { .Some(g.values[n - 32]) } else { .None } }
+
+/// A register operand such as `r41.2`: its class, its number, and what the instruction does with it: 1 reads, 2 writes.
+@derive(Copy)
+pub struct Reg { class: u64, number: u64, flags: u64 }
+
+pub fn read_reg(arg: str) -> Option<Reg> {
+    if arg.len() < 4 || (arg.byte(0) != 'r' && arg.byte(0) != 'f') { return .None }
+    let .Some(dot) = (try arg.find(".")).ok() else { return .None }
+    let .Some(number) = (try std.num.parse_u64(arg[1..dot])).ok() else { return .None }
+    let .Some(flags) = (try std.num.parse_u64(arg[dot + 1..])).ok() else { return .None }
+    .Some(Reg { class: if arg.byte(0) == 'r' { 0 } else { 1 }, number, flags })
+}
+
+/// The lowest bit of the field that holds operand `i` of an instruction, by the PowerPC formats.
+pub fn field(op: str, i: u64) -> Option<u32> {
+    let places: Vec<u32> = match op {
+        "BL" | "BLRL" | "BCTRL" | "BLR" | "BCTR" | "B" | "BT" | "BF" | "BDNZ" | "BDZ" | "LMW" | "STMW" | "MTCRF" => [],
+        "MR" | "NOT" | "AND" | "ANDC" | "OR" | "ORC" | "XOR" | "NAND" | "NOR" | "EQV" | "SLW" | "SRW" | "SRAW" | "SRAWI" | "RLWINM" | "RLWIMI"
+            | "RLWNM" | "EXTSB" | "EXTSH" | "CNTLZW" | "ORI" | "ORIS" | "XORI" | "XORIS" | "ANDI" | "ANDIS" => [16, 21, 11],
+        "FMR" | "FNEG" | "FABS" | "FNABS" | "FRSP" | "FCTIW" | "FCTIWZ" | "FRES" | "FRSQRTE" => [21, 11],
+        "FMUL" | "FMULS" => [21, 16, 6],
+        "FMADD" | "FMADDS" | "FMSUB" | "FMSUBS" | "FNMADD" | "FNMADDS" | "FNMSUB" | "FNMSUBS" | "FSEL" => [21, 16, 6, 11],
+        _ => [21, 16, 11],
+    }
+    if i < places.len() { .Some(places[i]) } else { .None }
+}

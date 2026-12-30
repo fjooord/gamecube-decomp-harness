@@ -1,0 +1,120 @@
+namespace gc
+
+priv fn code(words: Vec<u32>) -> Code {
+    let none: Vec<str> = Vec.filled(words.len(), "")
+    Code { words: words.clone(), keys: words.map { w => key_of(w, "") }, calls: none.clone(), points_to: none }
+}
+
+/// Two variables that live at the same time: `x` is declared before `y`, so `x` has the higher number and takes r31.
+const RECORD: str = """
+F 1 other
+S final
+E 1 other__Fv
+N @7 param 12 v twice__Fi
+F 2 sum
+S graph-0
+B 0 1 1 0 >
+I a1 MR 0 r32.2 r3.1
+I a2 MR 0 r33.2 r4.1
+I a3 ADD 0 r3.2 r32.1 r33.1
+G 0 34 29
+K 0 0
+V 0 32 l y 1 4 0 30 : 33
+V 0 33 l x 1 5 0 31 : 32
+C 0 33 31
+C 0 32 30
+S final
+B 0 1 1 0 >
+I a1 MR 0 r30.2 r3.1
+I a2 MR 0 r31.2 r4.1
+I a3 ADD 0 r3.2 r30.1 r31.1
+O 0 a1
+O 4 a2
+O 8 a3
+L a1 4
+L a2 5
+E 2 sum__Fii
+"""
+
+// mr r30,r3; mr r31,r4; add r3,r30,r31
+const OURS: Vec<u32> = [0x7C7E1B78, 0x7C9F2378, 0x7C7EFA14]
+
+test "the record of one function leaves out the others" {
+    let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
+    assert r.number == 2
+    assert r.code == ["a1", "a2", "a3"]
+    assert r.lines.lookup("a2") == .Some(5)
+    assert r.origins.lookup("@7").is_some()
+    assert read_record(RECORD, "absent__Fv") is .None
+}
+
+test "the registers of the original tell which variable has the higher number" {
+    let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
+    // mr r31,r3; mr r30,r4; add r3,r31,r30
+    let .Some(f) = find_choice(r, code(OURS), code([0x7C7F1B78, 0x7C9E2378, 0x7C7FF214]), 0) else { fail Failed { why: "nothing found" } }
+    assert f.wrong == 2 && f.left == 0
+    assert f.pairs[0].high == 32 && f.pairs[0].low == 33
+    assert find_choice(r, code(OURS), code(OURS), 0) is .None
+}
+
+test "operands the other way round are no wrong pick" {
+    let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
+    let .Some(g) = r.graph(0) else { fail Failed { why: "no graph" } }
+    // mr r30,r3; mr r31,r4; add r3,r31,r30
+    let kept = read_registers(r, code(OURS), code([0x7C7E1B78, 0x7C9F2378, 0x7C7FF214]), g)
+    assert kept.flips.len() == 1 && kept.flips[0].at == 2
+    assert kept.wanted[32] == 30 && kept.wanted[33] == 31
+}
+
+/// Values 32 to 35 that all live at the same time, without a free register at the start.
+priv fn four(wanted: Vec<i64>) -> Puzzle {
+    let near: Vec<Vec<u64>> = Vec.filled(32, [])
+    for v in 32..36u64 {
+        let others: Vec<u64> = []
+        for w in 32..36u64 { if w != v { others.push(w) } }
+        near.push(others)
+    }
+    let all: Vec<i64> = Vec.filled(32, -1)
+    for w in wanted { all.push(w) }
+    Puzzle { count: 36, near, merged: Vec.filled(36, false), free: 29, mask: 0, wanted: all }
+}
+
+test "which moves give the registers of the original" {
+    // The highest number picks first, so the compiler gives 28, 29, 30, 31.
+    let same = four([28, 29, 30, 31])
+    assert wrong_values(same, first_order(same)) == 0
+    let moved = four([31, 28, 29, 30])
+    let singles = single_moves(moved, first_order(moved))
+    assert singles.contains(Move { value: 32, higher: true, other: 35, exchange: false })
+    for m in singles { assert wrong_values(moved, apply_move(first_order(moved), m)) == 0 }
+    let exchanged = four([31, 29, 30, 28])
+    assert single_moves(exchanged, first_order(exchanged)).is_empty()
+    assert single_exchanges(exchanged, first_order(exchanged)) == [Move { value: 32, higher: true, other: 35, exchange: true }]
+    let reversed = four([31, 30, 29, 28])
+    let (left, moves, order) = best_moves(reversed, first_order(reversed), true, 1000, 0)
+    assert left == 0 && moves.len() == 2
+    assert wrong_values(reversed, order) == 0
+}
+
+test "which words are the same code" {
+    for (ours, target, want) in [
+        (0x38600000u32, 0x38650000u32, Difference.Code),   // li r3,0 and addi r3,r5,0
+        (0x9001000C, 0x90010014, Difference.Stack),        // stw r0,12(r1) and stw r0,20(r1)
+        (0x40820024, 0x40820018, Difference.Code),         // bne to two places
+        (0x7C7E1B78, 0x7C7E1B78, Difference.Same),
+    ] { assert compare_code(code([ours]), code([target])) == want }
+}
+
+test "the first real gap comes after another number of saved registers" {
+    // stfd f31,16(r1); add r3,r30,r31; li r3,1; li r4,2; li r5,3; li r6,4; blr. Ours has no stfd and no li r5,3.
+    let target = code([0xDBE10010, 0x7C7EFA14, 0x38600001, 0x38800002, 0x38A00003, 0x38C00004, 0x4E800020])
+    let ours = code([0x7C7EFA14, 0x38600001, 0x38800002, 0x38C00004, 0x4E800020])
+    assert find_gap(ours, target) == .Some((4, 5, 3, 3))
+}
+
+test "names without the types of CodeWarrior" {
+    for (name, want) in [
+        ("getPoint__9TPathNodeCFv", "TPathNode::getPoint"), ("__ct__6TMarioFv", "TMario::TMario"), ("__dt__6TMarioFv", "TMario::~"),
+        ("MsClamp<f>__Ffff", "MsClamp<f>"), ("memcpy", "memcpy"),
+    ] { assert plain_name(name) == want }
+}

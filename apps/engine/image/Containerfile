@@ -1,5 +1,5 @@
 # The image of one worker: gc, the Blood compilers, clang-format and the usual tools.
-# build.sh makes the build context: gc/ (the source), blood/ (the two compilers).
+# build.sh makes the build context: gc/ and why/ (the sources), blood/ (the two compilers), recorder/ (the recording compiler).
 FROM docker.io/library/debian:bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang-16 lld-16 curl python3 \
  && ln -s /usr/bin/clang-16 /usr/local/bin/clang && ln -s /usr/bin/ld.lld-16 /usr/local/bin/ld.lld
@@ -19,6 +19,10 @@ COPY gc /src/gc
 # Blood leaves link-time optimization out without a word when it finds no ld.lld.
 RUN cd /src/gc && command -v ld.lld && blood test --offline && blood build --offline --release --lto thin -o /opt/gc.bin
 
+FROM build AS why
+COPY why /src/why
+RUN cd /src/why && command -v ld.lld && blood test --offline && blood build --offline --release --lto thin -o /opt/why.bin
+
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git ninja-build python3 ripgrep \
  && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/locale \
@@ -26,5 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /opt/clang-format /usr/local/bin/clang-format
 COPY blood /opt/gc/blood
 COPY --from=gc /opt/gc.bin /opt/gc/gc
+COPY recorder /opt/gc/recorder
+COPY --from=why /opt/why.bin /opt/gc/why
 ENV PATH=/opt/gc:/usr/local/bin:/usr/bin:/bin
 WORKDIR /work

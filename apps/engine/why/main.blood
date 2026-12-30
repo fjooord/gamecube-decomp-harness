@@ -1,0 +1,36 @@
+/// why: says why the code of one function differs from the original. It prints one JSON object.
+namespace gc
+
+const USAGE: str = "use: why --function F [--unit U]"
+
+@derive(std.Json)
+priv struct ErrorAnswer { error: str }
+
+priv fn option(args: Vec<str>, name: str) -> str {
+    for i in 1..args.len() { if args[i - 1] == name { return args[i].clone() } }
+    ""
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let code: u8 = 0
+    let text = provide { std.tasks.PoolTasks } {
+        try {
+            let args = std.os.args()
+            let function = option(args, "--function")
+            if function == "" { fail Wrong { why: USAGE } }
+            // The recording compiler lies next to this program, as recorder/blood/GC/<version>/mwblood.
+            let here = std.path.parent(std.sys.Process.self_path()?) ?? "/opt/gc"
+            let scratch = "${std.sys.temp_dir()}/why-${std.sys.Process.pid()}"
+            std.sys.Fs.make_dir_all(scratch)?
+            defer clean(scratch)
+            std.json.encode(why(open_job(function, option(args, "--unit"), "$here/recorder", scratch)?))
+        } catch {
+            Wrong { why } => { code = 2; std.json.encode(ErrorAnswer { error: why }) }
+            std.sys.IoError { path, kind } => { code = 2; std.json.encode(ErrorAnswer { error: "$path: ${kind.message()}" }) }
+        }
+    }
+    let _ = try std.sys.Stdio.write_out("$text\n")
+    code
+}
+
+priv fn clean(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }

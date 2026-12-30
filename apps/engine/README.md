@@ -7,7 +7,7 @@ The engine runs many Pi sessions in one process. It leaves the dashboard and ser
 
 Use the same filesystem for the prepared game and the working directory.
 It must support copy-on-write clones with `cp --reflink=always`.
-See [gc](gc/README.md) for the Blood build and compiler requirements.
+See [gc](gc/README.md) for the Blood build and compiler requirements, and [why](why/README.md) for the recording compiler.
 Set `ORIG` to the folder that contains your Sunshine `GMSJ01/sys/main.dol` and `GMSJ01/files/mario.MAP`.
 
 ```sh
@@ -37,7 +37,7 @@ ENGINE_DB=fake.sqlite node_modules/.bin/engine status
 
 The script takes `bad` and `good` arrays of literal edits plus `idea`, `expect` and `lesson`.
 Each edit has `path`, `old` and `new`. Use a negative control and a matching candidate for the chosen function.
-The script tests both, gets a rejection, restores the changed files, then tests and keeps the match.
+The script calls `why`, tests both, gets a rejection, restores the changed files, then tests and keeps the match.
 It checks that Pi retains the first turn's reasoning and delivers both refusals as normal tool answers.
 
 ## Choose jobs and run a batch
