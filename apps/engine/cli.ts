@@ -9,6 +9,7 @@ import { queue } from "./queue"
 import { ownerAlive, sweep } from "./sandbox"
 import { formatTokens, Store } from "./store"
 import { callbacks } from "./tools"
+import { serveViewer } from "./view/server"
 import { work, WorkerError } from "./worker"
 
 // New databases and exports contain the full transcript and the candidate patch.
@@ -17,6 +18,7 @@ process.umask(0o077)
 const program = Effect.gen(function* () {
   const { values, positionals } = yield* Effect.try(() => parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true, options: {
+      snapshot: { type: "boolean" }, db: { type: "string" }, port: { type: "string" }, host: { type: "string" },
       jobs: { type: "string" }, workers: { type: "string", default: "1" }, fake: { type: "string" },
       from: { type: "string" }, count: { type: "string" }, out: { type: "string" },
       min: { type: "string", default: "0" }, max: { type: "string", default: "100" }
@@ -37,6 +39,7 @@ const program = Effect.gen(function* () {
   const path = yield* Config.String("ENGINE_DB").pipe(Config.withDefault(values.fake ? "fake.sqlite" : "engine.sqlite"))
   const run = Effect.gen(function* () {
     const journal = yield* Store
+    if (command === "view") return yield* serveViewer(journal.db, Number(values.port ?? 4174), values.host, values.snapshot)
     if (command === "status") return console.table(journal.status())
     if (command === "export" && id) {
       const data = journal.export(id)
@@ -68,8 +71,8 @@ const program = Effect.gen(function* () {
     const start = Date.now()
     const counts = { matched: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
-    yield* queue(pending, workers, (job, unavailable) => Effect.gen(function* () {
-      const id = journal.start(job)
+    yield* queue(pending, workers, (job, unavailable, place, waiting) => Effect.gen(function* () {
+      const id = journal.start({ ...job, place, waiting, places: Math.min(workers, pending.length) })
       const began = Date.now()
       yield* work(job, id, journal, config, unavailable, fake && scripted(fake)).pipe(
         Effect.onExit(exit => Effect.sync(() => {
@@ -94,7 +97,7 @@ const program = Effect.gen(function* () {
     })))
     if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
   })
-  yield* run.pipe(Effect.provide(Store.layer(path, command !== "run")))
+  yield* run.pipe(Effect.provide(Store.layer(command === "view" ? values.db ?? path : path, command !== "run")))
 })
 
 program.pipe(

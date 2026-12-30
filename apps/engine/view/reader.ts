@@ -1,0 +1,232 @@
+import type { Database } from "bun:sqlite"
+
+export type Item = {
+  id: string
+  unit: string
+  symbol: string
+  source: string
+  started: number
+  ended: number | null
+  place: number
+  last: number
+  step: string
+  idea: string
+  tests: number
+  initial: number | null
+  best: number | null
+  final: number | null
+  status: string
+  reason: string
+  verdict: string
+  exact: boolean
+  revision: number
+}
+export type Entry = { seq: number; at: number; kind: string; data: string }
+type Usage = { at: number; input: number; cached: number; output: number }
+
+export function outcome(row: Item) {
+  if (row.status === "failed" || row.status === "interrupted") return "Failed"
+  if (row.status === "clue" || (row.final === 100 && row.verdict === "nudge")) return "Clue"
+  if (row.status !== "passed") return "Nothing"
+  if (row.final !== 100) return "Better"
+  return row.verdict === "natural" ? "Natural" : row.verdict === "unsure" ? "Needs review" : "Unreviewed"
+}
+
+// The event log is append-only. Retain one summary per job and small usage samples,
+// never the patches, transcripts or test payloads. Detail reads use the job index.
+export class Reader {
+  private cursor = 0
+  private last = 0
+  private rows = new Map<string, Item>()
+  private usage: Usage[] = []
+  private active = new Set<number>()
+  private places = 0
+  private waiting: number | null = null
+  private gate = false
+  private inferred = false
+  private replay: boolean
+  private generation = 0
+  instance = crypto.randomUUID()
+  constructor(
+    private db: Database,
+    private snapshot = false
+  ) {
+    this.replay = !!db.query("SELECT 1 FROM sqlite_master WHERE name='replay'").get()
+  }
+
+  private refresh() {
+    const query = this.db.query<Entry & { job: string }, [number]>(`
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','message','test','check','review','call','answer','closed','initial','retry','review-retry')
+        THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
+    for (;;) {
+      const batch = query.all(this.cursor)
+      for (const entry of batch) {
+        this.apply(entry)
+        this.cursor = entry.seq
+        this.last = entry.at
+      }
+      if (batch.length < 500) break
+    }
+  }
+
+  private apply({ job, at, kind, data, seq }: Entry & { job: string }) {
+    const d = JSON.parse(data)
+    if (kind === "start") {
+      let place = d.place ?? 1
+      while (this.active.has(place)) place++
+      this.active.add(place)
+      this.inferred ||= !d.place
+      this.places = Math.max(this.places, d.places ?? place, place)
+      this.waiting = d.waiting ?? null
+      this.rows.set(job, {
+        id: job,
+        unit: d.unit,
+        symbol: d.symbol,
+        source: d.source,
+        started: at,
+        ended: null,
+        place,
+        last: at,
+        step: "Looking",
+        idea: "",
+        tests: 0,
+        initial: null,
+        best: null,
+        final: null,
+        status: "running",
+        reason: "",
+        verdict: "",
+        exact: false,
+        revision: seq
+      })
+    }
+    const row = this.rows.get(job)
+    if (!row) return
+    row.last = at
+    row.revision = seq
+    if (kind === "reviewer" || kind === "review") this.gate = true
+    if (((kind === "message" && d.role === "assistant") || kind === "review") && d.usage) {
+      const u = d.usage
+      this.usage.push({ at, input: u.input + (u.cacheWrite ?? 0), cached: u.cacheRead ?? 0, output: u.output })
+    }
+    if (kind === "initial") row.initial = d.score
+    if (kind === "retry") row.step = "Model retry " + d.attempt
+    if (kind === "review-retry") row.step = "Review retry " + d.attempt
+    if (kind === "message" && d.role === "assistant" && row.step.startsWith("Model retry")) row.step = "Looking"
+    if (kind === "message" && d.role === "user" && row.initial === null) {
+      const first = d.content?.[0]?.text?.match(/^First diff: (.+)$/m)
+      if (first) {
+        try {
+          row.initial = JSON.parse(first[1]).score ?? null
+        } catch {
+          /* old prompt */
+        }
+      }
+    }
+    if (kind === "call" && row.step !== "Write-up") {
+      row.step = d.toolName === "finish" ? "Final check" : d.toolName === "test_variants" ? "Testing" : "Looking"
+      if (d.args?.idea) row.idea = d.args.idea
+    }
+    if (kind === "test") {
+      row.tests++
+      row.idea = d.idea
+      if (d.score != null) row.best = Math.max(row.best ?? 0, d.score)
+    }
+    if (kind === "check" && d.status === "passed" && d.score_after === 100) {
+      row.exact = true
+      if (this.gate) row.step = "Looks real?"
+    }
+    if (kind === "review") {
+      row.verdict = d.verdict
+      row.step = "Final check"
+    }
+    if (kind === "answer" && d.name === "finish") {
+      const check = this.result(job)?.check
+      if (check?.status === "passed") row.final = check.score_after
+      row.step = "Looking"
+    }
+    if (kind === "write-up") row.step = "Write-up"
+    if (kind === "closed") {
+      const record = this.result(job)
+      row.status = d.status
+      row.ended = at
+      row.final = record?.check?.status === "passed" ? record.check.score_after : null
+      row.verdict = record?.check?.review?.verdict ?? row.verdict
+      row.reason = String(
+        record?.error ??
+          record?.reason ??
+          ([record?.stoppedBy, ...(record?.check?.reasons ?? [])].filter(Boolean).join(" · ") || d.status)
+      ).split("\n")[0]
+      this.active.delete(row.place)
+    }
+  }
+
+  private result(id: string) {
+    const row = this.db.query<{ result: string | null }, [string]>("SELECT result FROM job WHERE id=?").get(id)
+    return JSON.parse(row?.result ?? "null")
+  }
+
+  read(after = 0, id = "", range = "all", midnight = 0) {
+    const replay = this.replay
+      ? this.db
+          .query<{ clock: number; finished: number; generation: number }, []>(
+            "SELECT clock,finished,generation FROM replay"
+          )
+          .get()
+      : null
+    if (replay && this.generation !== replay.generation) {
+      this.generation = replay.generation
+      this.instance = crypto.randomUUID()
+      this.rows.clear()
+      this.usage = []
+      this.active.clear()
+      this.gate = this.inferred = false
+      this.waiting = null
+      this.cursor = this.places = after = 0
+    }
+    this.refresh()
+    const now = replay?.clock ?? (this.snapshot && this.last ? this.last : Date.now())
+    const first = this.rows.values().next().value?.started ?? now
+    const since =
+      range === "today" ? midnight : range === "hour" ? now - 3600000 : range === "day" ? now - 86400000 : first
+    const tokens = { input: 0, cached: 0, output: 0 }
+    for (const u of this.usage)
+      if (u.at >= since) {
+        tokens.input += u.input
+        tokens.cached += u.cached
+        tokens.output += u.output
+      }
+    const row = this.rows.get(id)
+    const events =
+      id && row && row.revision > after
+        ? this.db
+            .query<Entry, [string, number, number]>(
+              "SELECT rowid seq,at,kind,data FROM event WHERE job=? AND rowid>? AND rowid<=? ORDER BY rowid"
+            )
+            .all(id, after, this.cursor)
+        : []
+    const tries = row
+      ? [...this.rows.values()].filter((r) => r.id !== id && r.unit === row.unit && r.symbol === row.symbol)
+      : []
+    return {
+      now,
+      since,
+      first,
+      tokens,
+      tries,
+      snapshot: this.snapshot,
+      finished: !!replay?.finished,
+      replay: !!replay,
+      instance: this.instance,
+      cursor: this.cursor,
+      places: this.places,
+      waiting: this.waiting,
+      inferred: this.inferred,
+      gate: this.gate,
+      rows: id ? (row ? [row] : []) : [...this.rows.values()].filter((r) => r.revision > after),
+      events,
+      result: events.length ? this.result(id) : undefined
+    }
+  }
+}
+export type Snapshot = ReturnType<Reader["read"]>

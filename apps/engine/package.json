@@ -7,7 +7,11 @@
     "#pi/model": "@earendil-works/pi-ai"
   },
   "bin": { "engine": "./cli.ts" },
-  "scripts": { "check": "tsc --noEmit", "test": "bun test ./" },
+  "scripts": {
+    "view:build": "sh view/build.sh",
+    "check": "tsc --noEmit",
+    "test": "bun test ./"
+  },
   "dependencies": {
     "@earendil-works/pi-ai": "1.0.4",
     "@earendil-works/pi-coding-agent": "1.0.4",

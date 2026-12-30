@@ -95,3 +95,38 @@ Each command has a 120-second limit.
 | `ENGINE_THINKING` | `high` |
 | `ENGINE_CONTEXT` | 272000 tokens |
 | `ENGINE_DB` | `engine.sqlite` for live jobs, `fake.sqlite` for scripted jobs |
+
+## Watch workers
+
+Build the browser bundle once on a machine with an installed Codecaine Core checkout.
+It uses the pinned Effect UI package and built design tokens. Set `CORE_ROOT` if Core
+is outside the usual sibling checkout. The generated `view/dist` directory can travel
+with the engine. Serving it needs only the engine dependencies.
+
+```sh
+bun run --cwd apps/engine view:build
+bun apps/engine/cli.ts view --db engine.sqlite --port 4174
+```
+
+Open http://127.0.0.1:4174. Use `--snapshot` for a recording to freeze the clock at
+the last event. The server has no login. Keep it on localhost or set `--host` to a
+trusted private address. A job includes model messages, source and diffs.
+
+Now marks three minutes without an event as quiet. Older recordings have no queue
+length or place numbers. The viewer estimates places from overlapping jobs.
+Progress counts completed jobs by end time and tokens by message time. Today
+starts at local midnight. The hourly rate uses elapsed time since the later of
+the first job and the selected start. All stops at the last finish when idle.
+A target is a unit and symbol. A job can reach 100% and still end as a clue.
+Only a saved 100% check marked natural counts as a reviewed match.
+
+To demonstrate changes without workers, take a SQLite backup and replay it.
+The output file must be new. A partial recording keeps unfinished jobs open.
+
+```sh
+sqlite3 -readonly engine.sqlite '.backup recording.sqlite'
+python3 apps/engine/view/replay.py recording.sqlite playback.sqlite --speed 20
+```
+
+Point the viewer at playback.sqlite while the script runs. Add `--loop` to repeat,
+`--places 100` to reschedule, or `--pause-at 120` to inspect the first two minutes.
