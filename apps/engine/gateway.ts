@@ -2,7 +2,7 @@ import { Redacted } from "effect"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { retryable } from "./model"
+import { retryable, retryDelay } from "./model"
 
 export type Usage = { input: number; cacheRead: number; cacheWrite: number; output: number }
 export type Block = { type: "text"; text: string } | { type: "toolCall"; id: string; name: string; arguments: unknown }
@@ -23,7 +23,7 @@ export async function gateway(): Promise<Upstream> {
 }
 
 export async function backoff(attempt: number, signal: AbortSignal, retry: Retry) {
-  const ms = Math.min(30000, 1000 * 2 ** (attempt - 1))
+  const ms = retryDelay(attempt)
   retry(attempt, ms)
   await sleep(ms, undefined, { signal })
 }
@@ -96,6 +96,7 @@ export interface ModelOptions {
   model: string
   prompt: string
   names: string[]
+  idleMs?: number
   send: Upstream
   retry: Retry
   reply: (reply: Reply) => void
@@ -126,19 +127,43 @@ export async function forward(options: ModelOptions, req: Request, signal: Abort
   for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted()
     let complete: { stream: string; message: Reply } | undefined
+    // Cover both waiting for headers and a body that never ends. Reset on
+    // every chunk so a long, active response has no total-duration limit.
+    const idle = new AbortController()
+    const active = AbortSignal.any([signal, idle.signal])
+    const watchdog = setTimeout(() => idle.abort(), options.idleMs ?? 180000)
     try {
-      const response = await send(path + new URL(req.url).search, new Headers(headers), body, signal)
+      const response = await send(path + new URL(req.url).search, new Headers(headers), body, active)
       if (!response.ok) {
         await response.body?.cancel()
         if (!retryable(String(response.status))) return bad()
       } else {
-        const stream = await response.text()
+        const reader = response.body?.getReader()
+        const cancel = () => { void reader?.cancel().catch(() => {}) }
+        active.addEventListener("abort", cancel, { once: true })
+        const decoder = new TextDecoder()
+        let stream = ""
+        try {
+          while (reader) {
+            watchdog.refresh()
+            const chunk = await reader.read()
+            if (chunk.done) break
+            stream += decoder.decode(chunk.value, { stream: true })
+          }
+          stream += decoder.decode()
+          active.throwIfAborted()
+        } finally {
+          active.removeEventListener("abort", cancel)
+          reader?.releaseLock()
+        }
         const message = readStream(stream, codex, names)
         if (message) complete = { stream, message }
       }
     } catch (e) {
       signal.throwIfAborted()
-      if (!retryable(String(e))) return bad()
+      if (!idle.signal.aborted && !retryable(String(e))) return bad()
+    } finally {
+      clearTimeout(watchdog)
     }
     if (complete) {
       signal.throwIfAborted()

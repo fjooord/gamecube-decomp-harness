@@ -11,3 +11,10 @@ export function retryable(message: string) {
   const context = /context[_ ](?:length|window).{0,30}(?:exceed|too long|limit)|(?:context|prompt|input) (?:is )?too long|too many input tokens/i
   return !request.test(message) && !context.test(message) && !/\babort(?:ed|error)?\b/i.test(message)
 }
+
+// Keep exponential backoff, but spread workers across the last quarter
+// of each interval so an outage does not synchronize the whole queue.
+export function retryDelay(attempt: number) {
+  const ceiling = Math.min(30000, 1000 * 2 ** (attempt - 1))
+  return Math.round(ceiling * (0.75 + Math.random() * 0.25))
+}

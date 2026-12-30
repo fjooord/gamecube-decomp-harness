@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect"
-import { retryable } from "./model"
+import { retryable, retryDelay } from "./model"
 import type { Job } from "./queue"
 
 export const defaultReviewer = "gpt-6.3-astra"
@@ -66,7 +66,7 @@ export const review = Effect.fn("engine.review")(function* (input: Input, reques
     } else if (!retryable(String(response.failure))) {
       return yield* Effect.fail(new Error("Reviewer request refused. The check is saved for inspection."))
     }
-    const ms = Math.min(30000, 1000 * 2 ** (attempt - 1))
+    const ms = retryDelay(attempt)
     onRetry(attempt, ms)
     yield* Effect.sleep(ms)
   }

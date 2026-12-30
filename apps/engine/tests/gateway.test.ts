@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { forward } from "../gateway"
-import { retryable } from "../model"
+import { retryable, retryDelay } from "../model"
 import { review, reviewInput } from "../review"
 
 test("both models retry transport failures but stop on invalid requests and aborts", async () => {
@@ -87,4 +87,39 @@ test("a native tool request never reaches either CLI", async () => {
     }, req, new AbortController().signal)
     expect(result.status).toBe(400)
   }
+})
+
+test("a stalled response is cancelled before the queue pause and retry", async () => {
+  let attempts = 0, cancelled = false
+  const log: string[] = []
+  const abort = new AbortController()
+  const req = new Request("http://localhost/test", { method: "POST",
+    body: JSON.stringify({ model: "gpt-test", input: [], tools: [], stream: true }) })
+  let release = () => {}
+  const stalled = new ReadableStream<Uint8Array>({
+    start(c) { release = () => c.close(); c.enqueue(new TextEncoder().encode('data: {"type":"response.created"}\n\n')) },
+    cancel() { cancelled = true }
+  })
+  const pending = forward({ model: "gpt-test", prompt: "Test.", names: [], idleMs: 60,
+    send: async () => ++attempts === 1 ? new Response(stalled) : new Response(
+      'data: {"type":"response.completed","response":{"usage":{"input_tokens":4,"output_tokens":2}}}\n\n'),
+    retry: () => log.push(cancelled ? "pause" : "still open"), reply: () => log.push("reply")
+  }, req, abort.signal)
+  try {
+    const result = await Promise.race([pending, Bun.sleep(2200).then(() => null)])
+    expect(log).toEqual(["pause", "reply"])
+    expect(result?.ok).toBe(true)
+    expect(attempts).toBe(2)
+  } finally {
+    abort.abort()
+    if (!cancelled) release()
+    await pending.catch(() => {})
+  }
+})
+
+test("backoff spreads a hundred workers even after reaching the cap", () => {
+  const delays = Array.from({ length: 100 }, () => retryDelay(10))
+  expect(new Set(delays).size).toBeGreaterThan(50)
+  expect(Math.min(...delays)).toBeGreaterThanOrEqual(22500)
+  expect(Math.max(...delays)).toBeLessThanOrEqual(30000)
 })
