@@ -136,7 +136,7 @@ export class Journal {
           if (data.data.reusable_when) log(`  Reuse when  ${data.data.reusable_when}`)
           break
         case "check":
-          log(`Check  ${data.status}  ${data.score_before}% → ${data.score_after}%  ${data.reasons.join(" ")}`)
+          log(`Check  ${data.status}  ${data.score_before}% → ${data.score_after == null ? "build failed" : data.score_after + "%"}  ${data.reasons.join(" ")}`)
           break
         case "call": log(`→ ${data.toolName} ${data.args?.reason ?? data.args?.test_id ?? ""}`); break
         case "answer": {

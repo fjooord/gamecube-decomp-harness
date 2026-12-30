@@ -34,7 +34,8 @@ export function scripted(data: typeof fixture.Type): FauxResponseStep[] {
     () => call("finish", { reason: "Check the negative control." }),
     ctx => {
       if (JSON.parse(answer(ctx)).status !== "rejected") throw new Error("The negative control must be rejected.")
-      return call("bash", { command: "git restore --worktree -- ." })
+      // Restoring every tracked path also changes Ninja's tool input timestamps.
+      return call("bash", { command: "git diff --name-only -z | xargs -0 -r git restore --worktree --" })
     },
     () => call("test_variants", { idea: data.idea, expect: data.expect, variants: [variants[1]] }),
     keep("candidate"),

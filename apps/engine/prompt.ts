@@ -13,7 +13,8 @@ Read the new diff before the next idea. You can edit directly. Keep edits small 
 A real match means the original instructions match at 100% under real MWCC and the final check passes.
 A search score alone proves nothing. A stack-only change does not count. No other function may get worse or disappear.
 Use finish with your reason when matched, when you have a useful partial gain, or when out of ideas.
-If rejected, use the reasons to fix the patch or undo it and finish again.
+If rejected, use the reasons to fix the patch or undo it and finish again. Restore only files you changed.
+Restoring the whole checkout can force Ninja to download tools in a sandbox with no network.
 Wait for the next user message before writing to the library. Never claim a merge.`
 
 export function writeUp(outcome: string) {
