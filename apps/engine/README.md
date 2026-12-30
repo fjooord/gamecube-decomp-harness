@@ -7,7 +7,7 @@ The engine runs many Pi sessions in one process. It leaves the dashboard and ser
 
 Use the same filesystem for the prepared game and the working directory.
 It must support copy-on-write clones with `cp --reflink=always`.
-See [gc](gc/README.md) for the Blood build and compiler requirements.
+See [gc](gc/README.md) for the Blood build and compiler requirements, and [draft](draft/README.md) for the decompiler that workers call.
 Set `ORIG` to the folder that contains your Sunshine `GMSJ01/sys/main.dol` and `GMSJ01/files/mario.MAP`.
 
 ```sh
