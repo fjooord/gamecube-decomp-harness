@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
 import { InMemoryCredentialStore, InMemoryModelsStore, type ModelThinkingLevel,
-  isRetryableAssistantError, retryDelayMs, type FauxResponseStep, fauxProvider } from "#pi/model"
+  retryDelayMs, type FauxResponseStep, fauxProvider } from "#pi/model"
 import { ModelRuntime, type AgentSession } from "#pi/session"
 import { Redacted } from "effect"
 import { setTimeout as delay } from "node:timers/promises"
@@ -51,6 +51,12 @@ export function codexPayload(payload: unknown) {
   return { ...payload, input, instructions: first.content }
 }
 
+// A cut stream has no response to act on. Only a permanent request error or a
+// deliberate abort should stop retries. Both clients use the same rule.
+export function retryable(message: string) {
+  return !/\b(?:400|401|403|404|413|422)\b|bad request|invalid[_ ]request|unauthorized|forbidden|invalid api key|authentication[_ ]error|permission[_ ]error|context[_ ](?:length|window).{0,30}(?:exceed|too long|limit)|(?:context|prompt|input) (?:is )?too long|too many input tokens|abort(?:ed|error)?\b/i.test(message)
+}
+
 // Retry the same request before Pi can append a failed response or repeat a tool.
 // Pi's providers return terminal errors through the stream, not a rejected promise.
 export function retryGateway(session: AgentSession, unavailable: (down: boolean) => void,
@@ -59,21 +65,27 @@ export function retryGateway(session: AgentSession, unavailable: (down: boolean)
   if (session.model?.provider === "codex-lb") session.agent.onPayload = codexPayload
   session.agent.streamFunction = async (model, context, options) => {
     for (let attempt = 1; ; attempt++) {
-      const response = await stream(model, context, { ...options, maxRetries: 0 })
-      const message = await response.result()
-      const down = isRetryableAssistantError(message) ||
-        (message.stopReason === "error" && /\b(429|5\d\d)\b|ECONNREFUSED|connection error|fetch failed/i.test(message.errorMessage ?? ""))
-      if (!down || options?.signal?.aborted) {
-        unavailable(false)
-        return response
+      try {
+        const response = await stream(model, context, { ...options, maxRetries: 0 })
+        const message = await response.result()
+        if (message.stopReason !== "error" || !retryable(message.errorMessage ?? "") || options?.signal?.aborted) {
+          unavailable(false)
+          return response
+        }
+      } catch (error) {
+        if (options?.signal?.aborted || !retryable(String(error))) {
+          unavailable(false)
+          throw error
+        }
       }
       unavailable(true)
       const ms = retryDelayMs({ baseDelayMs, maxAgentDelayMs: 30000 }, attempt)
       retry(attempt, ms)
       try {
         await delay(ms, undefined, { signal: options?.signal })
-      } catch {
-        return response
+      } catch (error) {
+        unavailable(false)
+        throw error
       }
     }
   }

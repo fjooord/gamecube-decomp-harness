@@ -6,6 +6,7 @@ import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
 import { fixture, scripted } from "./fake"
 import { jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { queue } from "./queue"
+import { defaultReviewer } from "./review"
 import { ownerAlive, sweep } from "./sandbox"
 import { formatTokens, Store } from "./store"
 import { callbacks } from "./tools"
@@ -60,13 +61,14 @@ const program = Effect.gen(function* () {
       game, image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
       commandSeconds: 120,
       model: yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("gpt-6.3-astra")),
+      reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer)),
       thinking: yield* Config.schema(Schema.Literals(["low", "medium", "high", "xhigh"]), "ENGINE_THINKING").pipe(Config.withDefault("high")),
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(272000))
     }
     yield* sweep
     journal.recover(ownerAlive)
     const start = Date.now()
-    const counts = { matched: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const counts = { matched: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
     yield* queue(pending, workers, (job, unavailable) => Effect.gen(function* () {
       const id = journal.start(job)
@@ -79,7 +81,7 @@ const program = Effect.gen(function* () {
           total.output += t.output
           const check = Exit.isSuccess(exit) ? exit.value.check : undefined
           const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-          const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : check?.status !== "passed" ? "nothing"
+          const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "clue" ? "clue" : check?.status !== "passed" ? "nothing"
             : check.score_after === 100 ? "matched" : "better"
           counts[outcome]++
           const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
@@ -90,7 +92,7 @@ const program = Effect.gen(function* () {
       )
     })).pipe(Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
-      console.log(`Matched ${counts.matched}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
+      console.log(`Matched ${counts.matched}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))
     if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
   })

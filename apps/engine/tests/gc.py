@@ -14,7 +14,7 @@ if op != "keep":
     unit = args[args.index("--unit") + 1]
     assert unit == "demo"
     symbol = args[args.index("--function") + 1]
-scores = {"base": 90, "wrong": 80, "right": 100, "near": 97, "lower": 95, "stack": 99}
+scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "lower": 95, "stack": 99}
 if op == "diff":
     result = dict(function=symbol, unit=unit, source=source,
                   score=scores[value.read_text().strip()], stack_only=value.read_text().strip() == "stack", rows=[], more=0)
