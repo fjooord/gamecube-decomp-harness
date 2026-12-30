@@ -1,57 +1,58 @@
-import {
-  createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession
-} from "#pi/session"
-import type { FauxResponseStep } from "#pi/model"
 import { Cause, Data, Effect, Exit, Schema } from "effect"
-import { provider, retryGateway, type ModelConfig } from "./model"
+import { conversation } from "./agent"
+import type { Script } from "./fake"
+import type { Block, Reply } from "./gateway"
+import { AgentHost, type Tool } from "./mcp"
+import type { ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
 import { targetArgs, type Job } from "./queue"
 import { defaultReviewer, inspection, question, type Reviewer } from "./review"
 import { cliReviewer } from "./review-cli"
 import { sandbox, type SandboxConfig } from "./sandbox"
 import type { Journal } from "./store"
-import { callbacks, tools, type Progress } from "./tools"
+import { tools, type Progress } from "./tools"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
-function observe(session: AgentSession, journal: Journal, id: string) {
-  const started = new Map<string, number>()
-  journal.event(id, "system", session.systemPrompt)
-  journal.event(id, "model", { model: session.model?.id, thinking: session.thinkingLevel })
-  session.subscribe(event => {
-    switch (event.type) {
-      case "message_end": {
-        const m = event.message
-        journal.event(id, "message", m, m.role === "assistant" ? m.usage.totalTokens : 0)
-        break
+function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool[]) {
+  const pending: Array<Extract<Block, { type: "toolCall" }>> = []
+  journal.event(id, "system", system)
+  journal.event(id, "model", { model: config.model, thinking: config.thinking })
+  journal.event(id, "message", { role: "system", content: system, timestamp: Date.now(),
+    toolsAdded: tools.map(({ name, description, inputSchema }) => ({ name, description, parameters: inputSchema })) })
+  return {
+    user(text: string) {
+      pending.length = 0
+      journal.event(id, "message", { role: "user", content: [{ type: "text", text }], timestamp: Date.now() })
+    },
+    reply({ content, usage }: Reply) {
+      const totalTokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output
+      for (const block of content) if (block.type === "toolCall") pending.push(block)
+      journal.event(id, "message", {
+        role: "assistant", content, model: config.model, timestamp: Date.now(), usage: { ...usage, totalTokens },
+        stopReason: content.some(b => b.type === "toolCall") ? "toolUse" : "stop"
+      }, totalTokens)
+    },
+    async execute(tool: Tool, args: unknown, signal: AbortSignal) {
+      const start = Date.now()
+      const index = pending.findIndex(b => b.name === tool.name)
+      const toolCallId = index < 0 ? crypto.randomUUID() : pending.splice(index, 1)[0].id
+      journal.event(id, "call", { type: "tool_execution_start", toolName: tool.name, toolCallId, args })
+      let text = "", error = false
+      try {
+        text = await tool.execute(args, signal)
+        return text
+      } catch (e) {
+        error = true
+        text = signal.aborted ? "Tool interrupted." : String(e)
+        throw e
+      } finally {
+        journal.event(id, "answer", { name: tool.name, id: toolCallId, ms: Date.now() - start, text, error })
+        journal.event(id, "message", { role: "toolResult", toolName: tool.name, toolCallId, timestamp: Date.now(),
+          content: [{ type: "text", text }], isError: error })
       }
-      case "tool_execution_start":
-        started.set(event.toolCallId, Date.now())
-        journal.event(id, "call", event)
-        break
-      case "tool_execution_end":
-        journal.event(id, "answer", {
-          name: event.toolName, id: event.toolCallId, ms: Date.now() - (started.get(event.toolCallId) ?? Date.now()),
-          text: event.result.content?.[0]?.text ?? "", error: event.isError
-        })
-        started.delete(event.toolCallId)
     }
-  })
-}
-
-function prompt(session: AgentSession, text: string) {
-  return Effect.tryPromise({
-    try: () => session.prompt(text, { expandPromptTemplates: false }),
-    catch: cause => new WorkerError({ message: "Pi prompt failed", cause })
-  }).pipe(
-    Effect.onInterrupt(() => Effect.promise(() => session.abort())),
-    Effect.andThen(() => {
-      const last = session.messages.at(-1)
-      return last?.role === "assistant" && (last.stopReason === "error" || last.stopReason === "aborted")
-        ? Effect.fail(new WorkerError({ message: last.errorMessage ?? last.stopReason }))
-        : Effect.void
-    })
-  )
+  }
 }
 
 export type WorkerConfig = SandboxConfig & ModelConfig & { reviewerModel?: string }
@@ -61,8 +62,9 @@ const diff = Schema.StructWithRest(Schema.Struct({
 
 export const work = Effect.fn("engine.work")(function* (
   job: Job, id: string, journal: Journal, config: WorkerConfig, unavailable: (down: boolean) => void,
-  script?: FauxResponseStep[], scriptedReviewer?: Reviewer
+  script?: Script, scriptedReviewer?: Reviewer
 ) {
+  const host = yield* AgentHost
   const box = yield* sandbox(config)
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
@@ -73,58 +75,48 @@ export const work = Effect.fn("engine.work")(function* (
   journal.event(id, "initial", { score: first.score })
   const budgetMs = (job.budget_minutes ?? 30) * 60000
   const state: Progress = { writing: false, deadline: 0, budgetMs, repeats: 0 }
-  const reviewer = script ? scriptedReviewer ?? (async () => ({
+  const reviewModel = config.reviewerModel ?? defaultReviewer
+  const reviewer: Reviewer = script ? scriptedReviewer ?? (async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   })) : cliReviewer({
-    model: config.reviewerModel ?? defaultReviewer, effort: "low", image: config.image, game: box.dir,
-    prompt: question + "\n" + inspection
+    model: reviewModel, effort: reviewModel.startsWith("gpt-") ? "high" : "low", host,
+    prompt: question + "\n" + inspection, tools: () => customTools,
+    retry(attempt, ms) {
+      unavailable(true)
+      journal.event(id, "review-retry", { attempt, ms })
+    }
   })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable)
   const session = yield* Effect.acquireRelease(Effect.tryPromise({
-    try: async () => {
-      const settingsManager = SettingsManager.inMemory({
-        cacheWarming: "off", compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } }
-      })
-      const resourceLoader = new DefaultResourceLoader({
-        cwd: "/work", agentDir: "/work/.pi", settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
-        noThemes: true, noContextFiles: true, systemPromptOverride: () => system, appendSystemPromptOverride: () => []
-      })
-      await resourceLoader.reload()
-      const { session } = await createAgentSession({
-        cwd: "/work", ...await provider(config, script), thinkingLevel: config.thinking,
-        sessionManager: SessionManager.inMemory("/work"), settingsManager, resourceLoader,
-        noTools: "builtin", tools: customTools.map(tool => tool.name), customTools
-      })
-      return session
-    },
-    catch: cause => new WorkerError({ message: "Cannot open Pi session", cause })
-  }), session => Effect.sync(() => session.dispose()))
-
-  observe(session, journal, id)
-  journal.event(id, "reviewer", { model: script ? "script" : config.reviewerModel ?? defaultReviewer })
-  retryGateway(session, unavailable, (attempt, ms) => journal.event(id, "retry", { attempt, ms }))
-  let reminded = false
-  const finish = session.agent.finishTurn
-  session.agent.finishTurn = async (turn, signal) => {
-    const decision = await finish?.(turn, signal)
-    if (state.writing) return decision ?? undefined
-    if (!state.stop && Date.now() >= state.deadline) state.stop = "timeout"
-    if (!state.stop && (session.getContextUsage()?.percent ?? 0) >= 75) state.stop = "context"
-    // Continuing without new input can repeat a sign-off for the rest of the budget.
-    if (!state.stop && !turn.toolResults.length && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted") {
-      if (state.clue || state.best) state.stop = state.clue ? "clue" : "passed"
-      else if (!reminded) {
-        reminded = true
-        await session.steer("Test an idea or call finish.")
-      } else {
-        const claim = turn.message.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ")
-        await callbacks.runPromise(checkFinish(claim, true), signal ? { signal } : {})
-        state.stop ??= state.best ? "passed" : "nothing"
+    try: () => conversation(host, { ...config, prompt: system, ...(script && { script }) }),
+    catch: cause => new WorkerError({ message: "Cannot open CLI session", cause })
+  }), session => Effect.promise(session.close))
+  const log = observe(journal, id, config, customTools)
+  journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
+  const prompt = (text: string) => Effect.gen(function* () {
+    log.user(text)
+    // Effect interrupts the wait immediately. Join the aborted child and all
+    // in-flight tool callbacks before changing phase or closing the sandbox.
+    const control = new AbortController()
+    const running = session.turn(text, {
+      tools: customTools, execute: log.execute, stopAtContext: !state.writing,
+      retry(attempt, ms) {
+        unavailable(true)
+        journal.event(id, "retry", { attempt, ms })
+      },
+      reply(message) {
+        unavailable(false)
+        log.reply(message)
       }
-    }
-    return { action: state.stop ? "end" : "continue" }
-  }
+    }, control.signal)
+    return yield* Effect.tryPromise({
+      try: () => running, catch: cause => new WorkerError({ message: "CLI turn failed", cause })
+    }).pipe(Effect.ensuring(Effect.promise(async () => {
+      control.abort()
+      await running.catch(() => {})
+    })))
+  })
 
   const initial = `Match ${job.symbol} in ${job.source}.
 Name your idea before testing. Keep partial gains and continue. Finish only when matched or out of ideas. Fix rejected edits and try again.
@@ -138,7 +130,19 @@ Already tried: ${JSON.stringify(journal.history(job))}`
     while (state.reviewing) yield* Effect.sleep(100)
     state.stop ??= "timeout"
   })
-  yield* Effect.raceFirst(prompt(session, initial), deadline)
+  const coding = Effect.gen(function* () {
+    for (const text of [initial, "Test an idea or call finish."]) {
+      const turn = yield* prompt(text)
+      if (state.stop) return
+      if (turn.full) { state.stop = "context"; return }
+      if (state.best || state.clue) { state.stop = state.clue ? "clue" : "passed"; return }
+      if (text !== initial) {
+        yield* checkFinish(turn.text, true)
+        state.stop ??= state.best ? "passed" : "nothing"
+      }
+    }
+  })
+  yield* Effect.raceFirst(coding, deadline)
   if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
   if (!state.stop) return yield* new WorkerError({ message: "Coding ended without a finish." })
   state.writing = true
@@ -148,7 +152,7 @@ Already tried: ${JSON.stringify(journal.history(job))}`
     : state.stop === "nothing" ? `No gain over ${first.score}%.`
     : `${state.stop === "context" ? "Context" : "Time"} limit reached. No accepted patch. ${state.check?.reasons.join(" ") ?? ""}`
   journal.event(id, "write-up", outcome)
-  yield* prompt(session, writeUp(outcome))
+  yield* prompt(writeUp(outcome))
   return { status: clue ? "clue" : state.best ? "passed" : state.stop, stoppedBy: state.stop,
     check: state.best ?? (clue ? undefined : state.check) }
 }, Effect.scoped, (task, _job, id, journal) => task.pipe(Effect.onExit(exit => Effect.sync(() => {

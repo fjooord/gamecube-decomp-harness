@@ -5,6 +5,7 @@ import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
 import { fixture, scripted } from "./fake"
 import { jobs, readJson, selectJobs, writeJson } from "./jobs"
+import { AgentHost } from "./mcp"
 import { queue } from "./queue"
 import { defaultReviewer } from "./review"
 import { ownerAlive, sweep } from "./sandbox"
@@ -90,7 +91,7 @@ const program = Effect.gen(function* () {
         })),
         Effect.catchCause(() => Effect.void)
       )
-    })).pipe(Effect.ensuring(Effect.sync(() => {
+    })).pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
       console.log(`Matched ${counts.matched}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))

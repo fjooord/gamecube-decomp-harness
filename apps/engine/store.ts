@@ -21,7 +21,7 @@ type Row = Job & { id: string; status: string; started: number; ended: number | 
 type Event = { at: number; kind: string; data: string; tokens: number }
 const tables: Entry[] = ["lesson", "fact", "link", "follow_up"]
 
-// A single Bun connection serializes the short writes from all Pi sessions.
+// A single Bun connection serializes the short writes from all CLI sessions.
 export class Store extends Context.Service<Store, Journal>()("engine/Store") {
   static layer = (path: string, readOnly = false) => Layer.effect(this, Effect.acquireRelease(
     Effect.try(() => new Journal(path, readOnly)), journal => Effect.sync(() => journal.db.close())

@@ -1,4 +1,5 @@
-import { defineTool } from "#pi/session"
+import { Value } from "typebox/value"
+import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
@@ -76,23 +77,23 @@ if s.count(args["old"]) != 1: sys.exit("Expected exactly one match.")
 path.write_text(s.replace(args["old"], args["replacement"]))
 print("Updated", path)`
 
-// Pi owns tool callbacks. Share one runtime, and propagate Pi cancellation to exec.
+// MCP callbacks share one runtime. Pass turn cancellation through to sandbox exec.
 export const callbacks = ManagedRuntime.make(Layer.empty)
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
   reviewer: Reviewer, unavailable: (down: boolean) => void) {
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
     description: string, parameters: P, action: (input: Static<P>) => Effect.Effect<unknown, unknown>) {
-    return defineTool({
-      name, label: name, description, parameters, executionMode: "sequential",
-      async execute(_, input, signal) {
-        const answer = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined })
+    return {
+      name, description, inputSchema: parameters,
+      async execute(input, signal) {
         if (phase !== "both" && (phase === "writing") !== state.writing)
-          return answer(state.writing ? "Coding tools are off during write-up." : "Save library entries during write-up.")
-        if (state.stop && !state.writing) return answer("Coding is over.")
-        const value = await callbacks.runPromise(action(input), signal ? { signal } : {})
-        return answer(typeof value === "string" ? value.slice(0, 32000) : JSON.stringify(value))
+          return state.writing ? "Coding tools are off during write-up." : "Save library entries during write-up."
+        if (state.stop && !state.writing) return "Coding is over."
+        if (!Value.Check(parameters, input)) return "Check the required fields and their types."
+        const value = await callbacks.runPromise(action(input), { signal })
+        return typeof value === "string" ? value.slice(0, 32000) : JSON.stringify(value)
       }
-    })
+    } satisfies Tool
   }
 
   const target = targetArgs(job)
