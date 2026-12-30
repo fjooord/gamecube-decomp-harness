@@ -71,11 +71,13 @@ test("recovery retains accepted work, token counts and distinct old diagnostics"
   for (const error of ["patch does not apply", "syntax error"]) {
     journal.test(id, "idea", "expected", "", { id: error, score: null, ms: 0, error })
   }
+  journal.test(id, "idea", "expected", null, { id: "tool", score: null, ms: 0, error: "io", error_kind: null })
   journal.recover(() => false)
   const data = journal.export(id)!
   expect(data.result.check.patch).toBe("accepted")
   expect(data.job.status).toBe("interrupted")
-  expect(data.tests.map(t => t.error_kind)).toEqual(["edit", "compile"])
+  expect(data.tests.map(t => t.error_kind)).toEqual(["edit", "compile", null])
+  expect(journal.show(id)).toContain("gc failed")
   expect(data.tokens).toEqual({ new_input: 50, cached_input: 1234, output: 17 })
   expect(journal.status()[0]).toMatchObject(data.tokens)
   expect(journal.show(id)).toContain("50 new input, 1234 cached input, 17 output tokens")

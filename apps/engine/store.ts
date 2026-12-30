@@ -3,7 +3,7 @@ import { Context, Effect, Layer } from "effect"
 import type { Job } from "./queue"
 
 type Entry = "lesson" | "fact" | "link" | "follow_up"
-type Test = { id: string; score: number | null; ms: number; error: string | null; edits?: unknown }
+type Test = { id: string; score: number | null; ms: number; error: string | null; error_kind?: string | null; edits?: unknown }
 type Usage = { input: number; output: number; cacheRead: number; cacheWrite: number }
 export type Tokens = { new_input: number; cached_input: number; output: number }
 export const formatTokens = (t: Tokens) => `${t.new_input} new input, ${t.cached_input} cached input, ${t.output} output tokens`
@@ -12,9 +12,10 @@ const tokens = (u: Usage): Tokens => ({
 })
 
 // Older journals have the diagnostic but predate gc's explicit error_kind.
-function errorKind(test: { error_kind?: string; error?: string }) {
+function errorKind(test: { error_kind?: string | null; error?: string }) {
+  if (test.error_kind !== undefined) return test.error_kind
   if (!test.error) return null
-  return test.error_kind ?? (/patch (does not apply|failed)|not a unified diff/i.test(test.error) ? "edit" : "compile")
+  return /patch (does not apply|failed)|not a unified diff/i.test(test.error) ? "edit" : "compile"
 }
 type Row = Job & { id: string; status: string; started: number; ended: number | null }
 type Event = { at: number; kind: string; data: string; tokens: number }
@@ -83,7 +84,7 @@ export class Journal {
     this.db.run("INSERT INTO event VALUES (?,?,?,?,?)", [job, at, kind, JSON.stringify(data), tokens])
   }
 
-  test(job: string, idea: string, expect: string, patch: string, result: Test) {
+  test(job: string, idea: string, expect: string, patch: string | null, result: Test) {
     const id = "t-" + crypto.randomUUID()
     this.db.run("INSERT INTO test VALUES (?,?,?,?,?,?,?,?,?,?)",
       [id, job, Date.now(), idea, expect, result.id, patch, result.score, result.ms, JSON.stringify(result)])
@@ -92,11 +93,11 @@ export class Journal {
   }
 
   patch(job: string, id: string) {
-    return this.db.query<{ patch: string }, [string, string]>("SELECT patch FROM test WHERE job=? AND id=?").get(job, id)?.patch
+    return this.db.query<{ patch: string | null }, [string, string]>("SELECT patch FROM test WHERE job=? AND id=?").get(job, id)?.patch
   }
 
   edits(job: string, id: string) {
-    return this.db.query<{ edits: string }, [string, string]>(`SELECT json_extract(result,'$.edits') as edits
+    return this.db.query<{ edits: string }, [string, string]>(`SELECT json_object('edits',json_extract(result,'$.edits')) as edits
       FROM test WHERE job=? AND id=? AND score IS NOT NULL`).get(job, id)?.edits
   }
 
@@ -108,7 +109,7 @@ export class Journal {
   save(job: string, table: Entry, data: object) {
     const refuse = (reason: string) => ({ status: "refused", reason, id: null, fix: null, current: null })
     if (table === "lesson" && "test_ids" in data && Array.isArray(data.test_ids) &&
-      data.test_ids.some(id => this.patch(job, id) == null)) return refuse("Use test IDs from this job.")
+      data.test_ids.some(id => this.patch(job, id) === undefined)) return refuse("Use test IDs from this job.")
     if (table === "follow_up" && this.db.query("SELECT 1 FROM follow_up WHERE job=? LIMIT 1 OFFSET 9").get(job))
       return refuse("This job already has ten follow-ups.")
     const row = this.db.run(`INSERT INTO ${table} VALUES (?,?,?)`, [job, Date.now(), JSON.stringify(data)])
@@ -150,7 +151,7 @@ export class Journal {
     const entries = this.db.query<Event, [string]>("SELECT * FROM event WHERE job=? ORDER BY rowid").all(id)
     const events = (kind: string) => entries.filter(e => e.kind === kind).map(e => ({ ...JSON.parse(e.data), at: e.at }))
     const tests = this.db.query<{
-      id: string; at: number; idea: string; expect: string; variant: string; patch: string; result: string
+      id: string; at: number; idea: string; expect: string; variant: string; patch: string | null; result: string
     }, [string]>("SELECT * FROM test WHERE job=? ORDER BY rowid").all(id).map(({ result, ...test }) => {
       const parsed = JSON.parse(result)
       return { ...parsed, ...test, error_kind: errorKind(parsed) }
@@ -195,7 +196,7 @@ export class Journal {
             expected = data.expect
             log(`Idea  ${idea}  Expected  ${expected}`)
           }
-          log(`  ${data.variant}  ${data.score == null ? (errorKind(data) === "edit" ? "edit failed" : "compile failed") : data.score + "%"}  ${data.decided_by ?? ""}  ${data.ms}ms  ${data.id}`)
+          log(`  ${data.variant}  ${data.score == null ? (errorKind(data) ?? "gc") + " failed" : data.score + "%"}  ${data.decided_by ?? ""}  ${data.ms}ms  ${data.id}`)
           break
         case "saved":
           log(`Library  ${data.id}  ${data.data.observation ?? JSON.stringify(data.data)}`)

@@ -23,7 +23,7 @@ const link = T.Object({
 const batch = T.Object({
   idea: T.Optional(T.String({ description: "Required. Name the idea before testing it." })),
   expect: text, variants: T.Array(T.Object({ id: text, edits: T.Array(T.Object({
-    path: text, old: text, new: T.String()
+    path: text, old: T.String(), new: T.String()
   }), { minItems: 1 }) }), { minItems: 1 })
 })
 
@@ -103,7 +103,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (parsed.results.length !== patches.size || new Set(parsed.results.map(r => r.id)).size !== patches.size ||
       parsed.results.some(r => !patches.has(r.id))) return "The scorer returned unexpected variant IDs."
     return { results: parsed.results.map(({ patch, ...r }) => ({
-      ...r, variant: r.id, id: journal.test(id, idea, args.expect, patch ?? "", { ...r, edits: patches.get(r.id)! })
+      ...r, variant: r.id, id: journal.test(id, idea, args.expect, patch, { ...r, edits: patches.get(r.id)! })
     })) }
   })
 

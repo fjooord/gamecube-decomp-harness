@@ -24,7 +24,7 @@ elif op == "test":
         for edit in variant["edits"]:
             if edit["path"] != source or changed.count(edit["old"]) != 1:
                 return dict(id=variant["id"], score=None, error_kind="edit", decided_by=None,
-                            error="Expected a unique match.", patch="", ms=1)
+                            error="Expected a unique match.", patch=None, ms=1)
             changed = changed.replace(edit["old"], edit["new"])
         patch = "".join(difflib.unified_diff(old.splitlines(True), changed.splitlines(True), "a/value.txt", "b/value.txt"))
         n = scores.get(changed.strip())
@@ -35,7 +35,7 @@ elif op == "test":
                                  key=lambda item: -(item["score"] or 0)))
 elif op == "keep":
     assert args[-2] == "--edits"
-    for edit in json.load(open(args[-1])):
+    for edit in json.load(open(args[-1]))["edits"]:
         assert edit["path"] == source and value.read_text().count(edit["old"]) == 1
         value.write_text(value.read_text().replace(edit["old"], edit["new"]))
     result = dict(kept=True, files=[source])

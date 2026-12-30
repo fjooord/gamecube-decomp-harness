@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { mkdtemp, rm } from "node:fs/promises"
 import { fauxAssistantMessage, type FauxResponseStep } from "#pi/model"
 import { Effect, Schema } from "effect"
 import { call, scripted, fixture as fixtureSchema } from "../fake"
@@ -28,6 +30,28 @@ async function run(script: FauxResponseStep[], options = config, budget_minutes 
 }
 
 describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
+  test("a private game copy can change its sources but cannot write the base", async () => {
+    const game = await mkdtemp("./test-game-")
+    try {
+      await Bun.write(`${game}/source`, "original")
+      await Bun.write(`${game}/build/gc-base/report`, "original")
+      const name = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const box = yield* sandbox({ ...config, game })
+        expect(existsSync(`runtime/gc-engine/${box.name}/source`)).toBe(true)
+        yield* box.exec(["sh", "-ec", "echo changed > source"])
+        const write = yield* Effect.exit(box.exec(["sh", "-ec", "echo changed > build/gc-base/report"]))
+        expect(write._tag).toBe("Failure")
+        expect(yield* box.exec(["cat", "source"])).toBe("changed\n")
+        return box.name
+      })))
+      expect(existsSync(`runtime/gc-engine/${name}`)).toBe(false)
+      expect(await Bun.file(`${game}/source`).text()).toBe("original")
+      expect(await Bun.file(`${game}/build/gc-base/report`).text()).toBe("original")
+    } finally {
+      await rm(game, { recursive: true })
+    }
+  })
+
   test("one conversation rejects, resumes, passes, refuses coding and saves a lesson", async () => {
     const { events, count, library, timeline } = await run(scripted(Schema.decodeUnknownSync(fixtureSchema)(fixture)))
     expect(count).toBe(3)
@@ -96,6 +120,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
     expect(timeline).toContain("edit failed")
     expect(timeline).toContain("compile failed")
     expect(exported.tests.map(t => t.error_kind)).toEqual(["edit", "compile"])
+    expect(exported.tests[0].patch).toBeNull()
     expect(exported.tests[1].patch).toContain("+bad-syntax")
     expect(exported.ideas[0].test_ids).toEqual(exported.tests.map(t => t.id))
     expect(exported.tokens.output).toBeGreaterThan(0)

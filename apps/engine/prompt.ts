@@ -8,6 +8,7 @@ Do not use pragmas, inline assembly, register hints, volatile locals, padding, u
 Name your idea first. State the instruction or score change you expect before each experiment.
 Use test_variants for a batch of small edits, one idea per batch.
 Each variant has an id and edits. For each edit give path, old and new. Copy the exact old text once, with enough context to match uniquely.
+Edits run in order. Empty old text creates a new file.
 If an edit fails, read the file again. If compilation fails, use the compiler message to fix the code.
 Tests leave the tree unchanged. Compare scores, rows and regressions. Use keep_variant with a returned test ID to apply the best edit.
 Read the new diff before the next idea. You can edit directly. Keep edits small and explainable.
