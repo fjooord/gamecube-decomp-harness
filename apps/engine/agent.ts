@@ -24,7 +24,7 @@ function catalog({ model, thinking, prompt, contextWindow }: Agent) {
     shell_type: "disabled", tool_mode: "direct", base_instructions: prompt, default_reasoning_summary: "none",
     supported_reasoning_levels: [{ effort: thinking, description: thinking }], support_verbosity: false,
     service_tiers: [{ id: "priority", name: "Fast", description: "Fast" }],
-    truncation_policy: { mode: "tokens", limit: 10000 }, context_window: contextWindow,
+    truncation_policy: { mode: "tokens", limit: 10000 }, context_window: Math.max(272000, contextWindow),
     experimental_supported_tools: [], input_modalities: ["text"]
   }] }
 }
@@ -160,15 +160,18 @@ export async function conversation(host: AgentHost["Service"], agent: Agent) {
                 transient = /429|stream (closed|disconnected)|502|503|504|connection reset/i.test(e.error?.message ?? e.result)
             }
           }
+        } catch (error) {
+          kill()
+          throw error
         } finally {
-          if (child.exitCode === null && !completed) kill()
           await child.exited
           active.removeEventListener("abort", kill)
         }
         signal.throwIfAborted()
         killed = child.signalCode !== null
         if (session && (full || (completed && child.exitCode === 0))) return { text: answer, usage, calls, full, session }
-        if ((!killed && !transient) || (killed && attempt > 1)) throw new Error("Invalid request: CLI turn failed")
+        if ((!killed && !transient) || (killed && attempt > 1))
+          throw new Error("Invalid request: CLI turn failed")
       } finally {
         route.close()
         control.abort()

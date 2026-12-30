@@ -19,17 +19,22 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
   journal.event(id, "system", system)
   journal.event(id, "model", { model: config.model, thinking: config.thinking })
   journal.event(id, "message", { role: "system", content: system, timestamp: Date.now(),
+    sections: { preamble: system, cwd: "/work" },
     toolsAdded: tools.map(({ name, description, inputSchema }) => ({ name, description, parameters: inputSchema })) })
   return {
     user(text: string) {
       pending.length = 0
       journal.event(id, "message", { role: "user", content: [{ type: "text", text }], timestamp: Date.now() })
     },
-    reply({ content, usage }: Reply) {
+    reply({ content, usage, responseId, rawStopReason, reasoning }: Reply) {
       const totalTokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output
       for (const block of content) if (block.type === "toolCall") pending.push(block)
+      const codex = config.model.startsWith("gpt-")
       journal.event(id, "message", {
-        role: "assistant", content, model: config.model, timestamp: Date.now(), usage: { ...usage, totalTokens },
+        role: "assistant", content, model: config.model, timestamp: Date.now(), thinkingLevel: config.thinking,
+        api: codex ? "openai-responses" : "anthropic-messages", provider: codex ? "codex-lb" : "anthropic",
+        responseId, rawStopReason, usage: { ...usage, totalTokens, reasoning: reasoning ?? 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
         stopReason: content.some(b => b.type === "toolCall") ? "toolUse" : "stop"
       }, totalTokens)
     },
@@ -135,10 +140,10 @@ Already tried: ${JSON.stringify(journal.history(job))}`
       const turn = yield* prompt(text)
       if (state.stop) return
       if (turn.full) { state.stop = "context"; return }
-      if (state.best || state.clue) { state.stop = state.clue ? "clue" : "passed"; return }
+      if (state.best && !state.clue) { state.stop = "passed"; return }
       if (text !== initial) {
         yield* checkFinish(turn.text, true)
-        state.stop ??= state.best ? "passed" : "nothing"
+        state.stop ??= state.clue ? "clue" : state.best ? "passed" : "nothing"
       }
     }
   })

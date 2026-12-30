@@ -22,7 +22,7 @@ const request = async (method: string, params = {}) => {
 await request("initialize", { protocolVersion: "2025-06-18" })
 const list = await request("tools/list")
 const reply = (content: object[]) => emit({ type: "script.reply",
-  message: { content, usage: { input: 1200, output: 10, cacheRead: 50, cacheWrite: 0 } } })
+  message: { content, responseId: "script_" + state.next, rawStopReason: "completed", usage: { input: 1200, output: 10, cacheRead: 50, cacheWrite: 0 } } })
 
 while (state.next < script.length) {
   const step = script[state.next++]

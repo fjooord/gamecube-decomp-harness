@@ -6,7 +6,9 @@ import { retryable } from "./model"
 
 export type Usage = { input: number; cacheRead: number; cacheWrite: number; output: number }
 export type Block = { type: "text"; text: string } | { type: "toolCall"; id: string; name: string; arguments: unknown }
-export type Reply = { usage: Usage; content: Block[] }
+export type Reply = {
+  usage: Usage; content: Block[]; responseId?: string; rawStopReason?: string; reasoning?: number
+}
 export type Upstream = (path: string, headers: Headers, body: string, signal: AbortSignal) => Promise<Response>
 export type Retry = (attempt: number, ms: number) => void
 
@@ -34,8 +36,9 @@ function readStream(stream: string, codex: boolean, names: string[]): Reply | un
   const content: Block[] = []
   const usage = emptyUsage()
   const args = new Map<number, string>()
+  let responseId: string | undefined, rawStopReason: string | undefined
   for (const line of stream.split(/\r?\n/)) {
-    if (!line.startsWith("data:") || line.includes("data: [DONE]")) continue
+    if (!line.startsWith("data:") || line === "data: [DONE]") continue
     const e = JSON.parse(line.slice(5))
     if (e.type === "error" || e.type === "response.failed")
       throw new Error(JSON.stringify(e.error ?? e.response?.error))
@@ -54,9 +57,12 @@ function readStream(stream: string, codex: boolean, names: string[]): Reply | un
         usage.cacheRead = u.input_tokens_details?.cached_tokens ?? 0
         usage.input = u.input_tokens - usage.cacheRead
         usage.output = u.output_tokens
-        return { content, usage }
+        return { content, usage, responseId: e.response.id, rawStopReason: e.response.status,
+          reasoning: u.output_tokens_details?.reasoning_tokens }
       }
     } else {
+      if (e.type === "message_start") responseId = e.message.id
+      if (e.type === "message_delta") rawStopReason = e.delta.stop_reason
       const u = e.message?.usage ?? e.usage
       if (u) {
         usage.input = u.input_tokens ?? usage.input
@@ -78,7 +84,7 @@ function readStream(stream: string, codex: boolean, names: string[]): Reply | un
       if (e.delta?.type === "input_json_delta") args.set(e.index, (args.get(e.index) ?? "") + e.delta.partial_json)
       if (e.type === "content_block_stop" && last?.type === "toolCall" && args.get(e.index))
         last.arguments = JSON.parse(args.get(e.index)!)
-      if (e.type === "message_stop") return { content, usage }
+      if (e.type === "message_stop") return { content, usage, ...(responseId && { responseId }), ...(rawStopReason && { rawStopReason }) }
     }
   }
 }
@@ -116,6 +122,7 @@ export async function forward(options: ModelOptions, req: Request, signal: Abort
   for (const name of ["authorization", "x-api-key", "host", "connection", "content-length", "accept-encoding"]) headers.delete(name)
   for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted()
+    let complete: { stream: string; message: Reply } | undefined
     try {
       const response = await send(path + new URL(req.url).search, new Headers(headers), body, signal)
       if (!response.ok) {
@@ -124,14 +131,16 @@ export async function forward(options: ModelOptions, req: Request, signal: Abort
       } else {
         const stream = await response.text()
         const message = readStream(stream, codex, names)
-        if (message) {
-          reply(message)
-          return new Response(stream, { headers: { "content-type": "text/event-stream" } })
-        }
+        if (message) complete = { stream, message }
       }
     } catch (e) {
       signal.throwIfAborted()
       if (!retryable(String(e))) return bad()
+    }
+    if (complete) {
+      signal.throwIfAborted()
+      reply(complete.message)
+      return new Response(complete.stream, { headers: { "content-type": "text/event-stream" } })
     }
     await backoff(attempt, signal, retry)
   }

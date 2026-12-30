@@ -206,6 +206,11 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     const { events, count, library, timeline } = await run(scripted(Schema.decodeUnknownSync(fixtureSchema)(fixture)))
     expect(count).toBe(3)
     expect(events("initial")).toEqual([{ score: 90 }])
+    expect(events("message").find(m => m.role === "assistant")).toMatchObject({
+      model: "script", thinkingLevel: "high", rawStopReason: "completed", responseId: "script_1",
+      usage: { input: 1200, cacheRead: 50, cacheWrite: 0, output: 10, totalTokens: 1260, reasoning: 0, cost: { total: 0 } }
+    })
+    expect(events("call").map(c => c.toolCallId)).toEqual(events("answer").map(a => a.id))
     expect(events("check").map(r => r.status)).toEqual(["rejected", "passed"])
     expect(JSON.parse(events("answer")[0].text).choice).toBe("register")
     expect(JSON.parse(events("answer")[2].text).results[0].inside).toContain("wrong register")
