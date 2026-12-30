@@ -24,6 +24,10 @@ export async function provider(config: ModelConfig, script?: FauxResponseStep[])
   }
   const key = Redacted.make((await Bun.file(`${homedir()}/.config/token-gateway/mini-key`).text()).trim())
   if (!Redacted.value(key)) throw new Error("The Codex gateway key is empty.")
+  return gateway(modelRuntime, config, key)
+}
+
+export async function gateway(modelRuntime: ModelRuntime, config: ModelConfig, key: Redacted.Redacted<string>) {
   modelRuntime.registerProvider("codex-lb", {
     baseUrl: "http://100.104.171.122:8793/backend-api/codex", api: "openai-responses",
     models: [{
@@ -39,11 +43,20 @@ export async function provider(config: ModelConfig, script?: FauxResponseStep[])
   return { modelRuntime, model }
 }
 
+// The Codex Responses route takes the system prompt as top-level instructions.
+export function codexPayload(payload: unknown) {
+  if (!payload || typeof payload !== "object" || !("input" in payload) || !Array.isArray(payload.input)) return payload
+  const [first, ...input] = payload.input
+  if (first?.role !== "developer" && first?.role !== "system") return payload
+  return { ...payload, input, instructions: first.content }
+}
+
 // Retry the same request before Pi can append a failed response or repeat a tool.
 // Pi's providers return terminal errors through the stream, not a rejected promise.
 export function retryGateway(session: AgentSession, unavailable: (down: boolean) => void,
   retry: (attempt: number, ms: number) => void, baseDelayMs = 1000) {
   const stream = session.agent.streamFunction
+  if (session.model?.provider === "codex-lb") session.agent.onPayload = codexPayload
   session.agent.streamFunction = async (model, context, options) => {
     for (let attempt = 1; ; attempt++) {
       const response = await stream(model, context, { ...options, maxRetries: 0 })

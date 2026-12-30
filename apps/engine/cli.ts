@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util"
-import { homedir } from "node:os"
+import { resolve } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Schema } from "effect"
 import { fixture, scripted } from "./fake"
@@ -40,7 +40,7 @@ const program = Effect.gen(function* () {
     const pending = yield* Schema.decodeUnknownEffect(jobs)(yield* file(values.jobs))
     const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* file(values.fake)) : undefined
     const config = {
-      game: yield* Config.String("ENGINE_GAME").pipe(Config.withDefault(`${homedir()}/kb-scratch/gamecube-decomp-harness-redesign/state/sms`)),
+      game: yield* Config.String("ENGINE_GAME").pipe(Config.withDefault(resolve("game"))),
       image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
       commandSeconds: 120,
       model: yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("gpt-6.3-astra")),

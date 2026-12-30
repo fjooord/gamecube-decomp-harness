@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { resolve } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
 import { Effect, Config } from "effect"
 import { sandbox, sweep } from "../sandbox"
@@ -13,7 +13,7 @@ const stats = (ms: number[]) => {
 Effect.gen(function* () {
   yield* sweep
   const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
-  const game = yield* Config.String("ENGINE_GAME").pipe(Config.withDefault(`${homedir()}/kb-scratch/gamecube-decomp-harness-redesign/state/sms`))
+  const game = yield* Config.String("ENGINE_GAME").pipe(Config.withDefault(resolve("game")))
   const available = memory()
   const t0 = Date.now()
   const boxes = yield* Effect.forEach(Array.from({ length: 100 }), () => Effect.gen(function* () {
