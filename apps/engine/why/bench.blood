@@ -1,0 +1,82 @@
+/// Lets the compare of gc read the code of a forced copy of the compiler.
+///
+/// A forced copy stops before it writes an object: it gives the words of the function, and for each relocation its kind and the name in the
+/// compiler. So the words go into a copy of the object that a full compile made, in the place of the same function.
+namespace gc
+
+pub struct Bench {
+    object: Object
+    function: Function
+    /// Where the words go: behind everything that the object holds.
+    end: u64
+    /// The relocation that each name of the compiler became in the object. `at` counts from the start of its instruction.
+    relocs: Map<str, Reloc>
+    /// The same for each kind of the compiler, for names that the full compile did not have.
+    kinds: Map<str, Reloc>
+}
+
+/// `words` are what the recorder wrote in the compile that made `o`.
+pub fn open_bench(o: Object, f: Function, words: Vec<Word>) -> Bench {
+    let b = Bench { object: o.clone(), function: f.clone(), end: o.data.len(), relocs: Map.new(), kinds: Map.new() }
+    let all = o.sections[f.section].relocs
+    let k = o.sections[f.section].reloc_from(f.start)
+    for i in 0..words.len() {
+        let from = f.start + i * 4
+        while k < all.len() && all[k].at < from { k += 1 }
+        if words[i].name == "" || k == all.len() || all[k].at >= from + 4 { continue }
+        let r = Reloc { at: all[k].at - from, kind: all[k].kind, sym: all[k].sym, addend: all[k].addend }
+        b.relocs.insert(words[i].name.clone(), r)
+        b.kinds.insert(words[i].name.split(" ")[0].clone(), r)
+    }
+    move b
+}
+
+/// The code of a forced copy, as the compare of gc reads it from an object.
+pub fn read_forced(mut b: Bench, words: Vec<Word>) -> Body {
+    let relocs: Vec<Reloc> = []
+    for i in 0..words.len() {
+        if words[i].name == "" { continue }
+        if find_reloc(mut b, words[i].name) is .Some(r) { relocs.push(Reloc { at: b.function.start + i * 4 + r.at, kind: r.kind, sym: r.sym, addend: r.addend }) }
+    }
+    while b.object.data.len() > b.end { let _ = try b.object.data.pop() }
+    for w in words { for shift in [24u32, 16, 8, 0] { b.object.data.push(((w.word >> shift) & 0xFF).to_u8()) } }
+    let f = Function { name: b.function.name.clone(), section: b.function.section, start: b.function.start, size: words.len() * 4 }
+    b.object.sections[f.section].start = b.end - f.start
+    b.object.sections[f.section].size = f.start + f.size
+    b.object.sections[f.section].relocs = move relocs
+    read_body(b.object, f)
+}
+
+/// The relocation for a name that a full compile did not have too: the same kind, on the symbol with that name or that value.
+priv fn find_reloc(mut b: Bench, name: str) -> Option<Reloc> {
+    if b.relocs.lookup(name) is .Some(r) { return .Some(r) }
+    let parts = name.split(" ")
+    let .Some(like) = b.kinds.lookup(parts[0]) else { return .None }
+    let sym = if parts[2].starts_with("=") { find_constant(mut b, parts[2][1..].clone()) } else { find_symbol(mut b, parts[2]) }
+    let r = Reloc { at: like.at, kind: like.kind, sym, addend: std.num.parse_i64(parts[1]) ?? 0 }
+    b.relocs.insert(name.clone(), r)
+    .Some(r)
+}
+
+priv fn find_symbol(mut b: Bench, name: str) -> u64 {
+    for i in 0..b.object.symbols.len() { if b.object.symbols[i].name == name { return i } }
+    b.object.symbols.push(Symbol { name: name.clone(), value: 0, size: 0, kind: 0, section: 0 })
+    b.object.symbols.len() - 1
+}
+
+/// The symbol of a constant with these bytes. One that no other code of the file uses gets a section of its own.
+priv fn find_constant(mut b: Bench, hex: str) -> u64 {
+    let bytes: Vec<u8> = []
+    for i in 0..hex.len() / 2 { bytes.push(read_bits(hex[i * 2..i * 2 + 2], 2).to_u8()) }
+    for i in b.object.things {
+        let s = b.object.symbols[i]
+        if s.size == bytes.len() && b.object.sections[s.section].name == ".sdata2" && section_bytes(b.object, s.section, s.value.to_i64(), s.size.to_i64()) == bytes { return i }
+    }
+    while b.object.data.len() > b.end { let _ = try b.object.data.pop() }
+    b.object.sections.push(Section { name: ".sdata2", kind: 1, flags: 2, start: b.end, size: bytes.len() })
+    b.object.symbols.push(Symbol { name: "@$hex", value: 0, size: bytes.len(), kind: 1, section: b.object.sections.len() - 1 })
+    b.end += bytes.len()
+    for x in bytes { b.object.data.push(x) }
+    b.object.things.push(b.object.symbols.len() - 1)
+    b.object.symbols.len() - 1
+}

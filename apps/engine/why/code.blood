@@ -113,15 +113,57 @@ pub fn goes_to(w: u32, at: u64) -> i64 {
     at.to_i64() + far / 4
 }
 
-/// The function name without the types that CodeWarrior adds: `getPoint__9TPathNodeCFv` is `TPathNode::getPoint`.
+/// The function name without the types that CodeWarrior adds: `getPoint__9TPathNodeCFv` is `TPathNode::getPoint`, and
+/// `__ct__Q26JDrama6TActorFv` is `JDrama::TActor::TActor`.
 pub fn plain_name(name: str) -> str {
     let .Some(at) = (try name.find_from("__", 1)).ok() else { return name.clone() }
-    let rest: view str = name[at + 2..]
-    let digits: u64 = 0
-    while digits < rest.len() && rest.byte(digits) >= '0' && rest.byte(digits) <= '9' { digits += 1 }
-    let size = std.num.parse_u64(rest[0..digits]) ?? 0
-    if size == 0 || digits + size > rest.len() { return name[0..at].clone() }
-    let class: view str = rest[digits..digits + size]
-    let base: view str = if name.starts_with("__ct__") { class } else if name.starts_with("__dt__") { "~" } else { name[0..at] }
-    "$class::$base"
+    let i = at + 2
+    let left: u64 = 1
+    if i + 1 < name.len() && name.byte(i) == 'Q' && is_digit(name.byte(i + 1)) {
+        left = (name.byte(i + 1) - '0').to_u64()
+        i += 2
+    }
+    let classes: Vec<str> = []
+    while left > 0 {
+        let from = i
+        while i < name.len() && is_digit(name.byte(i)) { i += 1 }
+        let size = std.num.parse_u64(name[from..i]) ?? 0
+        if size == 0 || i + size > name.len() { return name[0..at].clone() }
+        classes.push(name[i..i + size].clone())
+        i += size
+        left -= 1
+    }
+    let class = classes[classes.len() - 1].clone()
+    let base = if name.starts_with("__ct__") { class.split("<")[0].clone() } else if name.starts_with("__dt__") { "~${class.split("<")[0]}" } else { name[0..at].clone() }
+    "${std.text.join(classes, "::")}::$base"
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// What a load or an address means to a reader: a number for a float, a text in quotes, or a name.
+pub fn value_text(w: u32, points_to: str) -> str {
+    if !points_to.starts_with("constant ") { return "`${plain_name(points_to)}`" }
+    // `constant 0x3f80`, and after a space what else is in it.
+    let number = points_to.split(" ")[1].clone()
+    let hex: str = if number == "0" { "" } else { number[2..].clone() }
+    let op = w >> 26
+    if op == 48 || op == 49 { return "${std.f32.from_bits(read_bits(hex, 8).to_u32())}" }
+    if op == 50 || op == 51 { return "${std.f64.from_bits(read_bits(hex, 16))}" }
+    let text = ""
+    for k in 0..hex.len() / 2 {
+        let b = read_bits(hex[k * 2..k * 2 + 2], 2)
+        if b < 32 || b > 126 { return if hex.len() > 24 { "0x${hex[0..24]}..." } else if hex == "" { "0" } else { "0x$hex" } }
+        text.push(std.text.from_utf8_lossy([b.to_u8()]))
+    }
+    if text == "" { "0" } else { "\"$text\"" }
+}
+
+/// The number of `digits` hex digits that starts with `hex` and goes on with zeros.
+priv fn read_bits(hex: str, digits: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..digits {
+        let d = if i < hex.len() { hex.byte(i) } else { '0' }
+        n = n * 16 + (if d >= 'a' { d - 'a' + 10 } else { d - '0' }).to_u64()
+    }
+    n
 }

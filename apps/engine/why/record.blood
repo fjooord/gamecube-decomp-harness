@@ -12,11 +12,20 @@ pub struct Value { kind: u8, name: str, merged: bool, near: Vec<u64> }
 /// What the allocator saw for one register class: 0 is r0 to r31, 1 is f0 to f31. Values start at number 32.
 pub struct Graph { class: u64, count: u64, free: u64, mask: u32, stage: u64, values: Vec<Value>, colors: Vec<i64> }
 
-/// Where a temporary comes from: `param` or `local` of a pasted function, or `repeated` for an expression that occurs more than once.
+/// Where a temporary comes from: `param`, `local` or `result` of a pasted function, or `repeated` for an expression that occurs more than once.
 pub struct Origin { how: str, line: i64, name: str, function: str }
 
-/// A call that the inliner looked at.
-pub struct Call { line: i64, verdict: str, function: str }
+/// A call that the inliner looked at: how deep in pasted functions it stands, and how many statements the called one has.
+pub struct Call { line: i64, depth: u64, statements: u64, verdict: str, function: str }
+
+/// Something that an optimizer pass did, or, for `keep`, that it could not do: at `killer` it forgot the value.
+/// `key` names the step for a forced compile. It is the number of an instruction for the passes on instructions.
+/// For a call, `killer` holds how many statements the called function has, and `killer_line` how deep it stands.
+pub struct Step { kind: u64, key: u64, line: i64, text: str, killer: str = "", killer_line: i64 = 0 }
+
+/// A word of the final code. `name` is what its relocation says: the kind, the distance, and the name in the compiler or `=` and a value.
+@derive(Eq)
+pub struct Word { word: u32, name: str }
 
 pub struct Record {
     /// The place of the function in the file, for a second compile that forces a choice.
@@ -28,6 +37,8 @@ pub struct Record {
     lines: Map<str, i64>
     origins: Map<str, Origin>
     calls: Vec<Call>
+    steps: Vec<Step>
+    words: Vec<Word>
 }
 
 priv fn int(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
@@ -46,7 +57,7 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
         start = i + 1
     }
     if end == 0 { return .None }
-    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [] }
+    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [], steps: [], words: [] }
     // A temporary can be older than the function that uses it: a pasted function keeps its own.
     for i in 0..end {
         if !lines[i].starts_with("N ") { continue }
@@ -69,12 +80,31 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
                 r.stages[s].blocks[b].push(Ins { id: w[1].clone(), op: w[2].clone(), args })
             }
             'L' => { if !r.lines.contains(w[1].clone()) { r.lines.insert(w[1].clone(), int(w[2])) } }
-            'H' => { if w.len() >= 6 { r.calls.push(Call { line: int(w[1]), verdict: w[4].clone(), function: w[5].clone() }) } }
+            'H' => {
+                if w.len() < 7 { continue }
+                let call = Call { line: int(w[1]), depth: std.num.parse_u64(w[2]) ?? 0, statements: std.num.parse_u64(w[3]) ?? 0, verdict: w[4].clone(), function: w[5].clone() }
+                let kind: u64 = if call.verdict == "pasted" { PASTE } else if call.verdict == "too-deep" { CALL } else { 0 }
+                if kind != 0 { r.steps.push(Step { kind, key: std.num.parse_u64(w[6]) ?? 0, line: call.line, text: call.function.clone(), killer: "${call.statements}", killer_line: call.depth.to_i64() }) }
+                r.calls.push(call)
+            }
             'O' => {
                 let at = (std.num.parse_u64(w[1]) ?? 0) / 4
                 while r.code.len() <= at { r.code.push("") }
                 r.code[at] = w[2].clone()
             }
+            'A' => {
+                if w.len() >= 5 { r.steps.push(Step { kind: std.num.parse_u64(w[1]) ?? 0, key: std.num.parse_u64(w[2]) ?? 0, line: int(w[3]), text: from_word(line, 4) }) }
+            }
+            'R' => {
+                let parts = from_word(line, 5).split(" | ")
+                if parts.len() == 2 {
+                    r.steps.push(Step {
+                        kind: std.num.parse_u64(w[1]) ?? 0, key: std.num.parse_u64(w[2]) ?? 0, line: int(w[3]), text: parts[0].clone(),
+                        killer: parts[1].clone(), killer_line: int(w[4]),
+                    })
+                }
+            }
+            'W' => r.words.push(read_word(line)),
             'G' => {
                 let count = std.num.parse_u64(w[2]) ?? 0
                 r.graphs.push(Graph {
@@ -93,6 +123,34 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
         }
     }
     .Some(move r)
+}
+
+/// The rest of a line after its first `n` words.
+priv fn from_word(line: str, n: u64) -> str {
+    let i: u64 = 0
+    let left = n
+    while i < line.len() && left > 0 {
+        if line.byte(i) == ' ' { left -= 1 }
+        i += 1
+    }
+    line[i..].clone()
+}
+
+/// `W offset word [kind distance name]`
+priv fn read_word(line: str) -> Word {
+    let w = line.split(" ")
+    let word = if w.len() >= 3 { hex(w[2]).to_u32() } else { 0 }
+    Word { word, name: if w.len() >= 6 { "${w[3]} ${w[4]} ${w[5]}" } else { "" } }
+}
+
+/// The words that a forced copy of the compiler wrote. None when it did not finish.
+pub fn read_words(text: str) -> Option<Vec<Word>> {
+    let out: Vec<Word> = []
+    for line in text.lines() {
+        if line == "E" { return .Some(move out) }
+        if line.starts_with("W ") { out.push(read_word(line)) }
+    }
+    .None
 }
 
 /// `V class number kind name usage line flags register : neighbors`
