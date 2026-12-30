@@ -121,6 +121,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       ({ command }) => box.exec(["bash", "-c", command])),
     tool("coding", "diff", "Compare this function with its target.", T.Object({ rows: T.Optional(T.Integer({ minimum: 1 })) }),
       ({ rows = 24 }) => box.gc(["diff", ...target, "--rows", String(rows)])),
+    tool("coding", "draft", "Decompile the original and your current file, and show the lines where they say something different.", T.Object({}),
+      () => box.exec(["/opt/gc/draft", ...target])),
     tool("coding", "test_variants", "Test one idea with literal text edits against the current tree. Each result.id is a test ID.", batch, tests),
     tool("coding", "keep_variant", "Apply a tested patch.", T.Object({ test_id: text }), ({ test_id }) => {
       const edits = journal.edits(id, test_id)

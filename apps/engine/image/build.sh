@@ -6,8 +6,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 blood=${MWBLOOD_DIR:-$HOME/kb-scratch/gamecube-decomp-harness-redesign/engine/gc/blood}
 (cd "$blood" && sha256sum -c --quiet "$here/compilers.sha256")
 context=$(mktemp -d); trap 'rm -rf "$context"' EXIT
-mkdir "$context/blood" "$context/gc"
+mkdir "$context/blood" "$context/gc" "$context/draft"
 cp "$here/../gc/"*.blood "$context/gc/"
+install -m 755 "$here/../draft/draft.py" "$context/draft/draft.py"
+cp -r "$here/../../../toolpacks/gamecube-decomp/_impl/gamecube/m2c" "$context/draft/m2c"
 for v in 1.2.5 1.2.5n; do install -D -m 755 "$blood/GC/$v/mwblood" "$context/blood/GC/$v/mwblood"; done
 podman build -t "${IMAGE:-gc-worker}" ${STAGE:+--target "$STAGE"} -f "$here/Containerfile" \
   --build-arg BLOOD_SHA256=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6 \
