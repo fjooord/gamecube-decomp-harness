@@ -1,0 +1,146 @@
+"""Exercise the report boundary without a game, compiler, or live worker."""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "measure"))
+import build
+
+
+def report(first, second):
+    return json.dumps({
+        "measures": {"matched_functions": [first, second].count(100), "total_functions": 2,
+                     "matched_code": "50", "total_code": "100"},
+        "units": [{"name": unit, "functions": [{"name": "same", "fuzzy_match_percent": score}]}
+                  for unit, score in [("a", first), ("b", second)]],
+    })
+
+
+class CombinedBuild(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.previous = Path(tmp.name) / "previous.json"
+        self.report = Path(tmp.name) / "new.json"
+        self.previous.write_text(report(90, 100))
+        self.report.write_text(report(100, 100))  # a stale successful report
+        for name, value in [("previous", self.previous), ("report", self.report)]:
+            mock = patch.object(build, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def attempt(self, output=None, exit_code=0):
+        def ninja(*args):
+            self.assertFalse(self.report.exists())
+            if output is not None:
+                self.report.write_text(output)
+            return build.subprocess.CompletedProcess(args, exit_code)
+        with (patch.object(build, "run", ninja), patch.object(build, "git") as git,
+              patch.object(build, "apply", return_value=(None, {"src/a.cpp"})),
+              patch.object(build, "used_by_build", return_value=True)):
+            result = build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same"})
+            if "reason" in result:
+                git.assert_not_called()
+            else:
+                git.assert_called_once_with("commit", "-qm", "Measure natural match")
+            return result
+
+    def test_refusals_never_advance_the_baseline(self):
+        self.assertEqual(self.attempt(report(100, 100), 1)["reason"], "build failed")
+        self.assertEqual(self.attempt()["reason"], "invalid report")
+        self.assertEqual(self.attempt("broken")["reason"], "invalid report")
+        self.assertEqual(self.attempt(report(90, 100))["reason"], "target missed")
+        self.assertEqual(self.attempt(report(100, 90).replace('"b"', '"c"'))["reason"], "incomparable report")
+        self.assertEqual(self.previous.read_text(), report(90, 100))
+
+    def test_even_a_flat_total_can_hide_a_lost_match(self):
+        result = self.attempt(report(100, 85))
+        self.assertEqual(result, {"reason": "made others worse", "declines": [
+            {"unit": "b", "symbol": "same", "before": 100, "after": 85}]})
+        self.assertEqual(self.previous.read_text(), report(90, 100))
+
+    def test_even_a_partial_decline_is_refused(self):
+        self.previous.write_text(report(90, 85))
+        self.assertEqual(self.attempt(report(100, 84))["reason"], "made others worse")
+        self.assertEqual(self.previous.read_text(), report(90, 85))
+        self.assertEqual(self.attempt(report(100, 85))["exact"], 1)
+        self.assertEqual(self.previous.read_text(), report(100, 85))
+
+
+class PatchBoundary(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(tmp.name)
+        build.git("init", "-q")
+        for directory in ("src", "libs", "include", "tools"):
+            Path(directory).mkdir()
+        Path("tools/validate.py").write_text("example\n")
+        Path("src/a.c").write_text("original\n")
+        Path("libs/unused.c").write_text("original\n")
+        Path("base.json").write_text(report(50, 100))
+        Path("updated.json").write_text(report(100, 100))
+        # A real Ninja edge and compiler-style dependency file, including an
+        # absolute header path. The other source exists but is never compiled.
+        Path("build.ninja").write_text(
+            "rule compile\n"
+            "  command = cp updated.json $out && echo '$out: $in " + str(Path.cwd()) +
+            "/include/new.h' > $out.d\n"
+            "  deps = gcc\n"
+            "  depfile = $out.d\n"
+            "build report.json: compile src/a.c\n"
+            "default report.json\n")
+        build.git("add", ".")
+        build.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base")
+        for name, value in [("previous", Path("base.json")), ("report", Path("report.json"))]:
+            mock = patch.object(build, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def candidate(self):
+        build.git("add", "-A", "--", "src", "libs", "tools", "include")
+        diff = subprocess.check_output(["git", "diff", "--cached", "--find-renames"], text=True)
+        build.git("reset", "--hard", "-q", "HEAD")
+        return diff
+
+    def test_rename_cannot_hide_removal_of_a_tool(self):
+        Path("tools/validate.py").rename("src/validation.c")
+        diff = self.candidate()
+        self.assertIn("rename from tools/validate.py", diff)
+        self.assertEqual(build.apply(diff)[0], "invalid patch")
+        self.assertIn("tools/validate.py", build.changed_files("--cached"))
+
+    @unittest.skipUnless(shutil.which("ninja"), "needs Ninja")
+    def test_every_file_must_be_used_even_if_the_target_matches(self):
+        for path in ("src/extra.cpp", "libs/unused.c"):
+            with self.subTest(path=path):
+                Path("src/a.c").write_text("changed\n")
+                Path(path).write_text("uncompiled\n")
+                diff = self.candidate()
+                result = build.measure({"mode": "add", "unit": "a", "symbol": "same", "patch": diff})
+                self.assertEqual(result, {"reason": "unused file"})
+                self.assertEqual(build.previous.read_text(), report(50, 100))
+                self.assertEqual(build.git("rev-list", "--count", "HEAD"), "1")
+                build.git("reset", "--hard", "-q", "HEAD")
+
+    @unittest.skipUnless(shutil.which("ninja"), "needs Ninja")
+    def test_accepts_an_explicit_input_and_a_new_compiler_dependency(self):
+        Path("src/a.c").write_text("changed\n")
+        Path("include/new.h").write_text("header\n")
+        diff = self.candidate()
+        with patch.dict(os.environ, {"GIT_COMMITTER_NAME": "Test", "GIT_AUTHOR_NAME": "Test",
+                                    "GIT_COMMITTER_EMAIL": "test@example.com", "GIT_AUTHOR_EMAIL": "test@example.com"}):
+            result = build.measure({"mode": "add", "unit": "a", "symbol": "same", "patch": diff})
+        self.assertEqual(result["exact"], 2)
+        self.assertEqual(build.git("rev-list", "--count", "HEAD"), "2")
+
+
+if __name__ == "__main__":
+    unittest.main()
