@@ -10,6 +10,9 @@ import { Store } from "./store"
 import { callbacks } from "./tools"
 import { work, WorkerError } from "./worker"
 
+// New databases contain the full transcript and the candidate patch.
+process.umask(0o077)
+
 const jobs = Schema.NonEmptyArray(Schema.Struct({
   source: Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/)),
   symbol: Schema.NonEmptyString,
