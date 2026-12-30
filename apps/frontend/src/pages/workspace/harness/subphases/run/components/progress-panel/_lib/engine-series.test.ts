@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import type { Entry } from "../../../../../../../../../../engine/measure/history";
 import { buildDelta } from "../_components/mark-tooltip";
 import { visibleMarkLabels } from "../_components/TimelineChart";
-import { engineChartModel, engineSeries } from "./engine-series";
+import { engineChartModel, engineSeries, testSeries } from "./engine-series";
 import { tapeClass } from "./numbers";
 
 function build(seq: number, at: number, exact: number, matchedBytes: number, codeBytes = 200): Entry {
@@ -54,5 +54,13 @@ describe("combined builds", () => {
       hasLine: false, marks: [{ heading: "Carried in", diff: NaN }],
     });
     expect(engineChartModel(engineSeries(history.slice(2, 5), 0, false)).hasData).toBe(false);
+  });
+
+  it("keeps actual test numbers and lower scores without counting failures as zero", () => {
+    const chart = engineChartModel(testSeries([
+      { seq: 0, at: 1, value: 93 }, { seq: 1, at: 2, value: 99 }, { seq: 3, at: 4, value: 95 },
+    ]));
+    expect(chart.marks.map(m => m.heading)).toEqual(["Initial", "Test 1", "Test 3"]);
+    expect(chart.marks[2]).toMatchObject({ diff: -4, matched: 95, metric: "test score" });
   });
 });

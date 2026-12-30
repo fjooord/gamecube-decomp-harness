@@ -1,13 +1,14 @@
 import type { Html } from "@effect/ui/html";
-import { formatScore, type Item, type Snapshot } from "../harness/journalSummary";
+import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
+import { formatScore, stamp, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
 
 type Props = { s: Snapshot; job: Item; href: (id: string) => string };
 
 const pct = (n: unknown) => formatScore(typeof n === "number" ? n : null);
-const stamp = (at: number) => new Date(at).toISOString();
-const time = (at: number) => stamp(at).slice(11, 23);
+const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const time = (at: number) => clock.format(at);
 
 function pretty(raw: string) {
   try {
@@ -20,9 +21,9 @@ function pretty(raw: string) {
 /** The reader scopes events and attempts to the selection. Build history spans the whole run. */
 export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const build = s.builds.find((b) => b.job === job.id);
-  const integrated = !build ? (s.state === "ok" ? "No measurement" : "History " + s.state)
+  const integrated = !build ? ""
     : "reason" in build.result ? "Not integrated · " + build.result.reason
-    : `Integrated · ${build.result.exact}/${build.result.total} exact · ${time(build.at)} UTC`;
+    : `Integrated · ${build.result.exact}/${build.result.total} exact · ${stamp(build.at)}`;
   const fold = (label: string, body: string) =>
     h.details.key(label).class("min-w-0 text-soft").children(
       h.summary.class("cursor-pointer hover:text-fg").children(label),
@@ -32,14 +33,15 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   let previous = job.initial;
   let idea = "";
   let count = 0;
-  let latestCheck = "No check recorded";
+  let latestCheck = "";
+  const scores = job.initial === null ? [] : [{ seq: 0, at: job.started, value: job.initial }];
   const timeline = s.events.map(({ at, seq, kind, data }) => {
     if (kind === "message" || kind === "system" || kind === "start") return null;
     const raw: unknown = JSON.parse(data);
     const d = asObject(raw);
     const row = (label: string, note = "", tone = "text-fg", detail?: ReturnType<typeof fold>) =>
       h.li.key(String(seq)).class("flex gap-3 border-t border-line py-1.5").children(
-        h.time.class("shrink-0 text-dim").attr("datetime", stamp(at)).attr("title", stamp(at)).children(time(at)),
+        h.time.class("shrink-0 text-dim").attr("datetime", new Date(at).toISOString()).attr("title", stamp(at)).children(time(at)),
         h.div.class("min-w-0 break-words").children(
           h.strong.class(tone).children(label),
           note ? h.span.class("text-soft").children(" · " + note) : null,
@@ -58,10 +60,14 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "test": {
         const score = typeof d.score === "number" ? d.score : null;
         const declined = score !== null && previous !== null && score < previous;
-        if (score !== null) previous = score;
+        count++;
+        if (score !== null) {
+          previous = score;
+          scores.push({ at, seq: count, value: score });
+        }
         const context = idea === d.idea ? "" : [d.idea, d.expect].filter(Boolean).join(" · ");
         idea = text(d.idea);
-        return row(`Test ${++count} · ${text(d.variant)} · ${score === null ? "Failed" : pct(score)}${declined ? " ↓" : ""}`,
+        return row(`Test ${count} · ${text(d.variant)} · ${score === null ? "Failed" : pct(score)}${declined ? " ↓" : ""}`,
           [context, d.error || d.inside].filter(Boolean).join(" · "),
           score === null || declined ? "text-down" : score === 100 ? "text-up" : "text-fg");
       }
@@ -85,21 +91,31 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
     }
   });
   const check = asObject(asObject(s.result).check);
+  const rows: [string, string][] = [];
+  if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
+  if (job.best !== null) rows.push(["Best test", pct(job.best)]);
+  if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
+  if (job.verdict) rows.push(["Gate", job.verdict]);
+  if (job.final !== null) rows.push(["Saved", pct(job.final)]);
+  if (integrated) rows.push(["Full build", integrated]);
+  if (job.lastTest) rows.push(["Last test", stamp(job.lastTest)]);
+  if (job.lastCall) rows.push(["Last tool", stamp(job.lastCall)]);
+  if (job.maxReplies > 1) rows.push(["No tool calls", job.maxReplies + " consecutive replies · " +
+    Math.floor(job.gapMs / 60000) + "m " + Math.floor(job.gapMs / 1000 % 60) + "s"]);
   return PanelSection(h, {
     className: "min-w-0 font-mono text-xs",
     children: [
-      PanelTitle(h, { children: [stamp(job.started).replace("T", " "), " · ", Pill(h, { state: job.ended === null ? job.step : job.status })] }),
-      InfoRows(h, { rows: [
-        ["Initial", pct(job.initial)],
-        ["Best test", `${pct(job.best)} · ${job.tests} tests`],
-        ["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : job.final !== null ? pct(job.final) : latestCheck],
-        ["Gate", job.verdict || "No verdict"],
-        ["Last test", job.lastTest ? stamp(job.lastTest) : "No tests"],
-        ["Last tool", job.lastCall ? stamp(job.lastCall) : "No calls"],
-        ["No tool calls", job.maxReplies + " consecutive replies · " + Math.floor(job.gapMs / 60000) + "m " + Math.floor(job.gapMs / 1000 % 60) + "s"],
-        ["Measured build", integrated],
-        ["Saved", job.final === null ? "No saved gain" : pct(job.final)],
-      ] }),
+      PanelTitle(h, { children: [stamp(job.started), " · ", Pill(h, { state: job.ended === null ? job.step : job.status })] }),
+      job.idea ? h.div.class("mb-3 break-words leading-relaxed text-soft").children(
+        h.strong.class("text-fg").children(job.ended === null ? "Current idea · " : "Last idea · "), job.idea,
+      ) : null,
+      job.tests ? h.div.class("mb-2 flex flex-wrap items-baseline gap-3 text-dim").children(
+        h.strong.class("text-fg").children("Test scores · " + job.tests + (job.tests === 1 ? " test" : " tests")),
+        job.best !== null ? h.span.children("Best " + pct(job.best)) : null,
+        scores.length ? h.span.children("Latest score " + pct(scores.at(-1)?.value)) : null,
+      ) : null,
+      scores.some(score => score.seq > 0) ? h.div.class("mb-3").children(TestProgressPanel(h, scores)) : null,
+      rows.length ? InfoRows(h, { rows }) : null,
       ...(build && "reason" in build.result ? build.result.declines ?? [] : []).map((c, i) =>
         h.div.key("decline-" + i).class("break-words py-1 text-down")
           .children(c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after))),
@@ -111,7 +127,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         messages.map((e) => h.pre.key(String(e.seq)).class("overflow-auto whitespace-pre-wrap break-words border-t border-line py-2")
           .children(time(e.at) + " · " + e.kind + "\n" + pretty(e.data))),
       ),
-      PanelTitle(h, { className: "mt-3", children: "Timeline · UTC" }),
+      PanelTitle(h, { className: "mt-3", children: "Timeline · Local time" }),
       h.ol.class("m-0 list-none p-0").children(timeline),
     ],
   }).key(job.id);

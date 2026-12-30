@@ -6,7 +6,7 @@ export interface ChartMark {
   kind: "baseline" | "build" | "epoch_finish" | "pr_sync" | "legacy";
   heading: string;
   when: string;
-  metric?: "matched code" | "exact functions";
+  metric?: "matched code" | "exact functions" | "test score";
   matched: number;
   diff: number;
   measures: JsonObject;

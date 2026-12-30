@@ -1,5 +1,5 @@
 import type { Entry } from "../../../../../../../../../engine/measure/history";
-import { engineSeries } from "./_lib/engine-series";
+import { engineSeries, testSeries, type TestScore } from "./_lib/engine-series";
 import type { Html } from "@effect/ui/html";
 import type { Dashboard } from "@/lib/format";
 import { TimelineChart } from "./_components/TimelineChart";
@@ -12,3 +12,7 @@ export const EngineProgressPanel = <M>(
   h: Html.H<M>,
   { builds, since, byCode }: { builds: readonly Entry[]; since: number; byCode: boolean },
 ) => TimelineChart(h, { props: { dashboard: null, engine: engineSeries(builds, since, byCode) } });
+
+
+export const TestProgressPanel = <M>(h: Html.H<M>, scores: TestScore[]) =>
+  TimelineChart(h, { props: { dashboard: null, engine: testSeries(scores) } });

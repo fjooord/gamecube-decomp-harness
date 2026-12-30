@@ -56,7 +56,7 @@ export const MarkTooltip = <M>(h: Html.H<M>, { mark }: { readonly mark: ChartMar
           : null,
         h.span.key("label").class("ml-1.5 text-[10px] text-dim").children(mark.metric ?? "matched code"),
       ),
-      mark.metric && !Number.isFinite(mark.diff) && !mark.regressed ? null : h.div.key("measures").class("mt-1.5 grid gap-0.5 border-t border-line pt-1.5 text-[11px]").children(
+      mark.metric === "test score" || (mark.metric && !Number.isFinite(mark.diff) && !mark.regressed) ? null : h.div.key("measures").class("mt-1.5 grid gap-0.5 border-t border-line pt-1.5 text-[11px]").children(
         measureRowSpecs.map((spec) => {
           const value = strictNumber(mark.measures[spec.key]);
           return Number.isFinite(value) ? MeasureRow(h, spec.key, spec.label, pct(value), "text-soft") : null;
