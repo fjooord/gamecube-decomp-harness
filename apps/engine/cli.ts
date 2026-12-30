@@ -70,8 +70,8 @@ const program = Effect.gen(function* () {
     const start = Date.now()
     const counts = { matched: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
-    yield* queue(pending, workers, (job, unavailable) => Effect.gen(function* () {
-      const id = journal.start(job)
+    yield* queue(pending, workers, (job, unavailable, place, waiting) => Effect.gen(function* () {
+      const id = journal.start({ ...job, place, waiting, places: Math.min(workers, pending.length) })
       const began = Date.now()
       yield* work(job, id, journal, config, unavailable, fake && scripted(fake)).pipe(
         Effect.onExit(exit => Effect.sync(() => {

@@ -52,7 +52,7 @@ export class Journal {
       job TEXT REFERENCES job, at INTEGER, data TEXT)`)
   }
 
-  start(job: Job) {
+  start(job: Job & { place?: number; places?: number; waiting?: number }) {
     const id = crypto.randomUUID()
     this.db.run("INSERT INTO job VALUES (?,?,?,?,NULL,'running',NULL,?)",
       [id, job.symbol, job.source, Date.now(), process.pid])
