@@ -12,16 +12,21 @@ priv const LOST: Far = Far { other: SPILLS, order: SPILLS, words: SPILLS }
 
 priv fn nearer(a: Far, b: Far) -> bool { a.other < b.other || (a.other == b.other && (a.order < b.order || (a.order == b.order && a.words < b.words))) }
 
-/// One compile with forced choices. `names` is what each name of a relocation means there.
-priv struct Place { code: Code, record: Record, forced: Vec<str>, names: Map<str, str>, far: Far }
+/// One full compile with forced choices.
+priv struct Place { code: Code, object: Object, record: Record, forced: Vec<str>, far: Far }
 
 /// The original's code with how often each instruction occurs.
-priv struct Goal { code: Code, count: Map<str, u64> }
+priv struct Goal { code: Code, count: Map<str, u64>, rough: Map<str, u64> }
 
 priv fn open_goal(target: Code) -> Goal {
     let count: Map<str, u64> = Map.new()
+    let rough: Map<str, u64> = Map.new()
     for k in target.keys { count.insert(k.clone(), (count.lookup(k) ?? 0) + 1) }
-    Goal { code: target.clone(), count }
+    for w in target.body.words {
+        let k = rough_key(w)
+        rough.insert(k.clone(), (rough.lookup(k) ?? 0) + 1)
+    }
+    Goal { code: target.clone(), count, rough }
 }
 
 /// `best` is the nearest one so far. A code that is farther away is not measured to the end.
@@ -43,34 +48,30 @@ priv fn measure(g: Goal, ours: Code, best: Far) -> Far {
     Far { other, order: alone - other, words: if alone == 0 { count_differences(ours, g.code) } else { 0 } }
 }
 
-priv fn read_names(words: Vec<Word>, code: Code) -> Map<str, str> {
-    let out: Map<str, str> = Map.new()
-    for i in 0..std.num.min(words.len(), code.words.len()) { if words[i].name != "" { out.insert(words[i].name.clone(), code.points_to[i].clone()) } }
-    out
+/// An instruction by the least that must be equal, so `rough` never finds more differences than `measure`.
+priv fn rough_key(w: u32) -> str {
+    let op = w >> 26
+    if op == 14 || op == 15 || (op >= 32 && op <= 55) { return "$op ${(w >> 16) & 31 == 1}" }
+    if op == 18 { "18" } else { key_of(w, "") }
 }
 
-/// The code of a forced copy. It has no object file, so a constant counts by the meaning that its name has in our own object.
-priv fn code_of(words: Vec<Word>, names: Map<str, str>) -> Code {
-    let c = Code { words: [], keys: [], calls: [], points_to: [] }
+/// At least so many instructions differ.
+priv fn rough(g: Goal, words: Vec<Word>) -> u64 {
+    let left: Map<str, u64> = Map.new()
+    let common: u64 = 0
     for w in words {
-        let to = ""
-        if w.name != "" {
-            to = if w.name.starts_with("=") { constant_text(w.name[1..w.name.find("+") ?? w.name.len()]) } else { names.lookup(w.name) ?? {
-                let plus = w.name.split("+")
-                let name = plus[0].clone()
-                if is_made_up(name) { "?" } else if plus.len() > 1 && plus[1] != "0" { w.name.clone() } else { name }
-            } }
+        let k = rough_key(w.word)
+        let used = left.lookup(k) ?? 0
+        if used < (g.rough.lookup(k) ?? 0) {
+            common += 1
+            left.insert(k, used + 1)
         }
-        c.words.push(w.word)
-        c.keys.push(key_of(w.word, to))
-        c.calls.push(if w.word >> 26 == 18 && to != "" { to.clone() } else { "" })
-        c.points_to.push(move to)
     }
-    move c
+    g.code.keys.len() + words.len() - 2 * common
 }
 
 priv fn first_place(c: Case, g: Goal) -> Place {
-    Place { code: c.now.code.clone(), record: c.record.clone(), forced: [], names: read_names(c.record.words, c.now.code), far: measure(g, c.now.code, LOST) }
+    Place { code: c.now.code.clone(), object: c.now.object.clone(), record: c.record.clone(), forced: [], far: measure(g, c.now.code, LOST) }
 }
 
 /// Compiles for real with one more line of forced choices: the proof, and what the next round starts from.
@@ -79,13 +80,14 @@ priv fn go_on(c: Case, g: Goal, p: Place, line: str) -> Place needs { std.sys.Fs
     forced.push(line.clone())
     let done = compile_recorded(c.job, c.tree, "place-${forced.len()}", forced)?
     let .Some(record) = read_record(done.text, c.job.function) else { fail Failed { why: "the forced compile wrote no record" } }
-    let names = read_names(record.words, done.code)
-    let far = measure(g, done.code, LOST)
-    Place { code: done.code, record, forced, names, far }
+    Place { far: measure(g, done.code, LOST), code: done.code, object: done.object, record, forced }
 }
 
-/// The code of each line of forced choices, tried from `p`. A line that changes nothing or did not finish has none.
-priv fn try_all(c: Case, p: Place, lines: Vec<str>) -> Vec<Option<Code>> needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+/// What came of one line of forced choices: nothing else than before, code that is surely farther away, or code to measure.
+priv enum Tried { Same, Farther, Made(Code) }
+
+/// Tries each line of forced choices from `p`.
+priv fn try_all(c: Case, g: Goal, p: Place, lines: Vec<str>) -> Vec<Tried> needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     try {
         let notes = "${c.job.scratch}/tries.txt"
         let before = std.text.join(p.forced, ";")
@@ -98,19 +100,30 @@ priv fn try_all(c: Case, p: Place, lines: Vec<str>) -> Vec<Option<Code>> needs {
         cmd.env = .Some(move env)
         for a in ["-c", c.job.unit.source.clone(), "-o", "$notes.o"] { cmd.args.push(a.clone()) }
         let _ = std.sys.run_bytes(cmd, 0)?
-        let out: Vec<Option<Code>> = []
+        let .Some(f) = p.object.function(c.job.function) else { fail Failed { why: "the object has no such function" } }
+        let bench = open_bench(p.object, f, p.record.words)
+        // Without this, a try says nothing about the code.
+        if compare_bodies(read_forced(mut bench, p.record.words), p.code.body) != .Same { fail Failed { why: "the words of the recorder are not those of the object" } }
+        let pools = pools_of(c.now.code.body)
+        let out: Vec<Tried> = []
         for i in 0..lines.len() {
             let file = "$notes.$i"
             if !std.sys.Fs.exists(file)? {
-                out.push(.None)
+                out.push(.Farther)
                 continue
             }
             let words = read_words(std.text.from_utf8_lossy(std.sys.Fs.read(file)?))
             std.sys.Fs.remove(file)?
-            out.push(if words is .Some(w) && w != p.record.words { .Some(code_of(w, p.names)) } else { .None })
+            out.push(match words {
+                .None => .Farther
+                .Some(w) => if w == p.record.words { .Same } else if rough(g, w) > p.far.other { .Farther } else { .Made(code_of(read_forced(mut bench, w), pools)) }
+            })
         }
         out
-    } catch { std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }) }
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        Failed { why, kind } => fail Failed { why, kind },
+    }
 }
 
 /// Something to try: a step of the optimizer, or a move before scheduling.
@@ -207,14 +220,12 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
         // Wrong registers alone have their own search. Here a step must take away at least some of them.
         let open = open_choices(p, c.target).filter { x => !idle.contains(line_of_choice(x)) }
         if open.is_empty() { break }
-        let codes = try { try_all(c, p, open.map { x => line_of_choice(x) })? } catch { Failed { .. } => { break } }
+        let codes = try { try_all(c, g, p, open.map { x => line_of_choice(x) })? } catch { Failed { .. } => { break } }
         let best: Option<u64> = .None
         let near = p.far
         for i in 0..codes.len() {
-            let .Some(x) = codes[i] else {
-                idle.insert(line_of_choice(open[i]))
-                continue
-            }
+            if codes[i] is .Same { idle.insert(line_of_choice(open[i])) }
+            let .Made(x) = codes[i] else { continue }
             let far = measure(g, x, near)
             let same_far = best is .Some(_) && far == near
             if !nearer(far, near) && !same_far { continue }
@@ -227,7 +238,7 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
         let other = ""
         for i in 0..codes.len() {
             if i == b || other != "" || rank_of_choice(open[i]) > 2 { continue }
-            if codes[i] is .Some(x) && codes[b] is .Some(y) && x.words == y.words { other = describe_choice(c, p, open[i]).0.clone() }
+            if codes[i] is .Made(x) && codes[b] is .Made(y) && x.body.words == y.body.words { other = describe_choice(c, p, open[i]).0.clone() }
         }
         taken.push(Taken { value: d.0, needs: d.1, edit: d.2, choice: match open[b] { .Step(_) | .Strong(_) => "optimizer step", .Move(_) => "order of instructions", .Pick(_) => "register" }, other })
         p = try { go_on(c, g, p, line_of_choice(open[b]))? } catch { Failed { .. } => { break } }

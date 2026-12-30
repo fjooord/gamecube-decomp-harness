@@ -23,7 +23,7 @@ pub struct Call { line: i64, depth: u64, statements: u64, verdict: str, function
 /// For a call, `killer` holds how many statements the called function has, and `killer_line` how deep it stands.
 pub struct Step { kind: u64, key: u64, line: i64, text: str, killer: str = "", killer_line: i64 = 0 }
 
-/// A word of the final code. `name` is what its relocation points to.
+/// A word of the final code. `name` is what its relocation says: the kind, the distance, and the name in the compiler or `=` and a value.
 @derive(Eq)
 pub struct Word { word: u32, name: str }
 
@@ -136,11 +136,11 @@ priv fn from_word(line: str, n: u64) -> str {
     line[i..].clone()
 }
 
-/// `W offset word [addend name]`
+/// `W offset word [kind distance name]`
 priv fn read_word(line: str) -> Word {
     let w = line.split(" ")
     let word = if w.len() >= 3 { hex(w[2]).to_u32() } else { 0 }
-    Word { word, name: if w.len() >= 5 { "${w[4]}+${w[3]}" } else { "" } }
+    Word { word, name: if w.len() >= 6 { "${w[3]} ${w[4]} ${w[5]}" } else { "" } }
 }
 
 /// The words that a forced copy of the compiler wrote. None when it did not finish.

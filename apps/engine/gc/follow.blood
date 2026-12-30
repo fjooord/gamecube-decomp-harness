@@ -1,0 +1,182 @@
+/// Which address does each register hold before each instruction of a function?
+///
+/// The compiler can put the start of all constants of a file into one register, and read each constant at a distance from it. Such a read
+/// has no relocation, so only the register tells what it reads. This follows every way through the function until nothing changes.
+namespace gc
+
+/// A place in a section, or, with `section` 0, a distance from something in another file.
+@derive(Eq)
+pub struct Held { section: u64, name: str, at: i64 }
+
+/// No way leads to the instruction, or not yet.
+const NEVER: i64 = -3
+/// Two ways bring two different things, and at least one is an address.
+const MIXED: i64 = -2
+const NOTHING: i64 = -1
+
+/// `made[i]` is the address that instruction `i` makes. `state` has 32 numbers for each instruction: the instruction that made what the
+/// register holds, or one of the three above.
+pub struct Follow { made: Vec<Option<Held>>, state: Vec<i64> }
+
+pub fn Follow.held(t: Follow, i: u64, r: u64) -> Option<view Held> {
+    let k = t.state[i * 32 + r]
+    if k < 0 { return .None }
+    if t.made[k.to_u64()] is .Some(h) { .Some(h) } else { .None }
+}
+
+pub fn Follow.is_mixed(t: Follow, i: u64, r: u64) -> bool { t.state[i * 32 + r] == MIXED }
+pub fn Follow.is_reached(t: Follow, i: u64) -> bool { t.state[i * 32] != NEVER }
+
+pub fn follow(o: Object, f: Function, words: Vec<u32>) -> Follow {
+    let n = words.len()
+    let t = Follow { made: Vec.filled(n, .None), state: Vec.filled(n * 32, NEVER) }
+    if n == 0 { return t }
+    let s = o.sections[f.section]
+    let k = s.reloc_from(f.start)
+    while k < s.relocs.len() && s.relocs[k].at < f.start + n * 4 {
+        let r = s.relocs[k]
+        let i = (r.at - f.start) / 4
+        if (r.kind == LO16 || r.kind == SDA21) && words[i] >> 26 == 14 { t.made[i] = .Some(points_at(o, r)) }
+        k += 1
+    }
+    let tables = table_labels(o, f, n)
+    for r in 0..32u64 { t.state[r] = NOTHING }
+    let todo: Vec<u64> = [0]
+    while (try todo.pop()).ok() is .Some(i) {
+        let w = words[i]
+        let to = ((w >> 21) & 31).to_u64()
+        let from = ((w >> 16) & 31).to_u64()
+        let out: Vec<i64> = []
+        for r in 0..32u64 { out.push(t.state[i * 32 + r]) }
+        let was = out[from]
+        let copied = out[to]
+        for r in written(w) { out[r] = NOTHING }
+        if w >> 26 == 14 {
+            if is_related(o, f, i) {
+                if t.made[i] is .Some(_) { out[to] = i.to_i64() }
+            } else if from != 0 && was == MIXED {
+                out[to] = MIXED
+            } else if from != 0 && was >= 0 {
+                if t.made[was.to_u64()] is .Some(h) { t.made[i] = .Some(Held { section: h.section, name: h.name.clone(), at: h.at + sign_extend(w & 0xFFFF, 16) }) }
+                out[to] = i.to_i64()
+            }
+        } else if is_copy(w) { out[from] = copied }
+        for next in ways_on(o, f, words, i, tables) {
+            let changed = false
+            for r in 0..32u64 {
+                let old = t.state[next * 32 + r]
+                let new = meet(t, old, out[r])
+                if new != old {
+                    t.state[next * 32 + r] = new
+                    changed = true
+                }
+            }
+            if changed { todo.push(next) }
+        }
+    }
+    move t
+}
+
+priv fn meet(t: Follow, a: i64, b: i64) -> i64 {
+    if a == NEVER { return b }
+    if a == b || a == MIXED { return a }
+    if a >= 0 && b >= 0 && t.made[a.to_u64()] == t.made[b.to_u64()] { return a }
+    MIXED
+}
+
+pub fn points_at(o: Object, r: Reloc) -> Held {
+    let s = o.symbols[r.sym]
+    let is_outside = s.section == 0 || s.section >= o.sections.len()
+    Held {
+        section: if is_outside { 0 } else { s.section }, name: if is_outside { s.name.clone() } else { "" },
+        at: if is_outside { r.addend } else { s.value.to_i64() + r.addend },
+    }
+}
+
+priv fn is_related(o: Object, f: Function, i: u64) -> bool {
+    let s = o.sections[f.section]
+    let k = s.reloc_from(f.start + i * 4)
+    k < s.relocs.len() && s.relocs[k].at < f.start + i * 4 + 4
+}
+
+/// The instructions that the jump tables of the file name.
+priv fn table_labels(o: Object, f: Function, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in o.sections {
+        if s.is_code() || !s.is_loaded() { continue }
+        for r in s.relocs {
+            let t = o.symbols[r.sym]
+            let at = t.value.to_i64() + r.addend - f.start.to_i64()
+            if t.section == f.section && at > 0 && at / 4 < n.to_i64() { out.push((at / 4).to_u64()) }
+        }
+    }
+    out
+}
+
+/// The instructions that can run after `i`.
+priv fn ways_on(o: Object, f: Function, words: Vec<u32>, i: u64, tables: Vec<u64>) -> Vec<u64> {
+    let w = words[i]
+    let op = w >> 26
+    let is_call = w & 1 == 1
+    let always = op == 18 || (w >> 21) & 0x14 == 0x14
+    let out: Vec<u64> = []
+    let goes_on = !(op == 16 || op == 18 || (op == 19 && ((w >> 1) & 0x3FF == 16 || (w >> 1) & 0x3FF == 528))) || is_call || !always
+    if goes_on && i + 1 < words.len() { out.push(i + 1) }
+    if is_call { return out }
+    if op == 19 && (w >> 1) & 0x3FF == 528 { for x in tables { out.push(x) } }
+    if branch(w) is .Some(x) && !is_related(o, f, i) {
+        let to = i.to_i64() + x.0 / 4
+        if to >= 0 && to < words.len().to_i64() { out.push(to.to_u64()) }
+    }
+    out
+}
+
+/// `mr rA,rS`, which is `or rA,rS,rS`.
+priv fn is_copy(w: u32) -> bool { w >> 26 == 31 && (w >> 1) & 0x3FF == 444 && (w >> 21) & 31 == (w >> 11) & 31 }
+
+/// Does an instruction with three registers read `r`?
+pub fn reads_register(w: u32, r: u64) -> bool {
+    let d = ((w >> 21) & 31).to_u64() == r
+    let a = ((w >> 16) & 31).to_u64() == r
+    let b = ((w >> 11) & 31).to_u64() == r
+    // The logical ones and the stores read the first field, the others write it. A shift by a number has no third register.
+    if writes_second(w) { d || (b && (w >> 1) & 0x3FF != 824) } else { a || b || (d && writes_none(w)) }
+}
+
+/// The logical, shift and count instructions write the second register.
+priv fn writes_second(w: u32) -> bool {
+    match (w >> 1) & 0x3FF { 24 | 26 | 28 | 60 | 124 | 284 | 316 | 412 | 444 | 476 | 536 | 792 | 824 | 922 | 954 => true, _ => false }
+}
+
+/// The stores, the compares, the cache instructions, the moves to special registers and the float loads write no integer register.
+priv fn writes_none(w: u32) -> bool {
+    match (w >> 1) & 0x3FF {
+        0 | 4 | 32 | 54 | 86 | 144 | 146 | 151 | 183 | 215 | 246 | 247 | 278 | 407 | 439 | 467 | 470 | 535 | 567 | 598 | 599 | 631 | 661 | 662
+            | 663 | 695 | 725 | 727 | 759 | 854 | 918 | 982 | 983 | 1014 => true,
+        _ => false,
+    }
+}
+
+/// The integer registers that an instruction writes.
+priv fn written(w: u32) -> Vec<u64> {
+    let op = w >> 26
+    let d = ((w >> 21) & 31).to_u64()
+    let a = ((w >> 16) & 31).to_u64()
+    let out: Vec<u64> = []
+    if op == 46 {
+        // lmw
+        for r in d..32u64 { out.push(r) }
+    } else if op == 7 || op == 8 || (op >= 12 && op <= 15) || (op >= 32 && op <= 35) || (op >= 40 && op <= 43) {
+        out.push(d)
+        if op >= 32 && op & 1 == 1 { out.push(a) }
+    } else if (op >= 20 && op <= 29) || (op >= 32 && op <= 55 && op & 1 == 1 && op != 47) {
+        // The rotates and the logical ones, and the stores and float loads that move their base along.
+        out.push(a)
+    } else if op == 31 {
+        if writes_second(w) { out.push(a) } else if !writes_none(w) { out.push(d) }
+    } else if (op == 18 || op == 16 || op == 19) && w & 1 == 1 {
+        // A call keeps r14 to r31.
+        for r in 0..13u64 { out.push(r) }
+    }
+    out
+}

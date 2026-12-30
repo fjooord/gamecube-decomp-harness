@@ -15,11 +15,9 @@ pub struct Score { functions: Vec<FunctionScore>, score: f64, stack_only: bool, 
 pub struct NoScore { why: str }
 
 @derive(std.Json)
-priv struct Relocation { target_symbol: u64 = 0 }
+pub struct Instruction { formatted: str = "", address: str = "0" }
 @derive(std.Json)
-priv struct Instruction { formatted: str = "", relocation: Option<Relocation> = .None }
-@derive(std.Json)
-priv struct Line { diff_kind: str = "", instruction: Option<Instruction> = .None }
+pub struct Line { diff_kind: str = "", instruction: Option<Instruction> = .None }
 
 priv struct Side { names: Vec<str>, scores: Vec<Option<f64>>, pairs: Vec<Option<u64>>, is_function: Vec<bool>, found: Option<u64>, lines: Vec<Line> }
 
@@ -75,27 +73,18 @@ priv fn kind_of(l: Line, other: Line) -> str {
     }
 }
 
-/// Why two equal instructions still differ: `symbol`, `constant` or "".
-priv fn other_place(t: Line, target_names: Vec<str>, o: Line, our_names: Vec<str>, same_constant: (str, str) -> bool) -> str {
-    if t.instruction is .Some(x) && o.instruction is .Some(y) && x.relocation is .Some(p) && y.relocation is .Some(q) {
-        if p.target_symbol >= target_names.len() || q.target_symbol >= our_names.len() { return "" }
-        let a = target_names[p.target_symbol]
-        let b = our_names[q.target_symbol]
-        if a.starts_with("@") && b.starts_with("@") { return if same_constant(a, b) { "" } else { "constant" } }
-        if a != b && !is_made_up(a) && !is_made_up(b) { return "symbol" }
-    }
-    ""
+priv fn address_of(l: Line) -> Option<u64> {
+    if l.instruction is .Some(i) { (try std.num.parse_u64(i.address)).ok() } else { .None }
 }
 
-/// `limit` rows at most. A function that is missing from our object scores 0, and its rows are the target's instructions.
-/// `same_constant` compares a constant of the target with one of ours. Also answers the name of the function in our object.
-pub fn read_scores(json: [u8], function: str, limit: u64, same_constant: (str, str) -> bool) -> (Score, str) fails { std.json.Bad } {
+/// The answer of objdiff: the scores of all functions, and both sides of one of them.
+pub struct Diffed { functions: Vec<FunctionScore>, score: f64, name: str, target: Vec<Line>, ours: Vec<Line> }
+
+/// `name` is what our object calls the function, or "" when it does not have it.
+pub fn read_diff(json: [u8], function: str) -> Diffed fails { std.json.Bad } {
     let p = std.json.Pull.new(json)
-    let out = Score { functions: [], score: 0.0, stack_only: false, rows: [], more: 0 }
+    let out = Diffed { functions: [], score: 0.0, name: "", target: [], ours: [] }
     let left = Side { names: [], scores: [], pairs: [], is_function: [], found: .None, lines: [] }
-    let ours = ""
-    let ours_lines: Vec<Line> = []
-    let ours_names: Vec<str> = []
     p.enter_object()?
     while p.next_field_key()? is .Some(key) {
         if std.json.key_eq(key, "left") {
@@ -104,25 +93,34 @@ pub fn read_scores(json: [u8], function: str, limit: u64, same_constant: (str, s
             // objdiff writes `left` first. A symbol of ours without a pair must not be found by its name.
             let pair: Option<u64> = if left.found is .Some(i) { left.pairs[i] } else { .None }
             let right = read_side(mut p, "", .Some(pair ?? std.u64.MAX))?
-            if pair is .Some(i) { ours = right.names[i].clone() }
-            ours_lines = std.mem.take(mut right.lines)
-            ours_names = std.mem.take(mut right.names)
+            if pair is .Some(i) { out.name = right.names[i].clone() }
+            out.ours = std.mem.take(mut right.lines)
         } else { p.skip_value()? }
     }
     for i in 0..left.names.len() {
         if left.is_function[i] { out.functions.push(FunctionScore { name: left.names[i].clone(), score: left.scores[i] ?? 0.0 }) }
     }
-    let blank = Line {}
     if left.found is .Some(i) { out.score = left.scores[i] ?? 0.0 }
-    for i in 0..std.num.max(left.lines.len(), ours_lines.len()) {
-        let t = if i < left.lines.len() { left.lines[i] } else { blank }
-        let o = if i < ours_lines.len() { ours_lines[i] } else { blank }
-        let kind = if ours == "" { "delete" } else { kind_of(t, o) }
-        if kind == "" { kind = other_place(t, left.names, o, ours_names, { (x: str, y: str) -> bool => same_constant(x, y) }) }
+    out.target = std.mem.take(mut left.lines)
+    move out
+}
+
+/// The rows that differ, `limit` at most, and how many more there are. The rows of a function that ours does not have are the target's
+/// instructions. `hidden` gets the addresses of two instructions that are equal for objdiff, the target's first, and says why they
+/// still differ: `symbol`, `constant` or "".
+pub fn rows_of(d: Diffed, limit: u64, hidden: (u64, u64) -> str) -> (Vec<Row>, u64) {
+    let rows: Vec<Row> = []
+    let more: u64 = 0
+    let blank = Line {}
+    for i in 0..std.num.max(d.target.len(), d.ours.len()) {
+        let t = if i < d.target.len() { d.target[i] } else { blank }
+        let o = if i < d.ours.len() { d.ours[i] } else { blank }
+        let kind = if d.name == "" { "delete" } else { kind_of(t, o) }
+        if kind == "" && address_of(t) is .Some(x) && address_of(o) is .Some(y) { kind = hidden(x, y) }
         if kind == "" { continue }
-        if out.rows.len() < limit { out.rows.push(Row { i, kind, target: text_of(t), ours: text_of(o) }) } else { out.more += 1 }
+        if rows.len() < limit { rows.push(Row { i, kind, target: text_of(t), ours: text_of(o) }) } else { more += 1 }
     }
-    (move out, move ours)
+    (move rows, more)
 }
 
 /// Runs objdiff-cli on `target` (from the game) and `ours`, and compares the function word by word as well.
@@ -142,13 +140,20 @@ pub fn score_object(target: str, ours: str, json: str, function: str, limit: u64
         let b = Object.parse(std.sys.Fs.read(target)?)?
         let text = std.sys.Fs.read(json)?
         std.sys.Fs.remove(json)?
-        let (score, name) = read_scores(text, function, limit, { (x: str, y: str) -> bool => same_constant(b, x, a, y) })?
-        if name != "" && score.score < 100.0 {
-            if a.function(name) is .Some(fa) && b.function(function) is .Some(fb) {
-                score.stack_only = compare_functions(a, fa, b, fb) == .Stack
-            }
-        }
-        move score
+        let d = read_diff(text, function)?
+        let out = Score { functions: d.functions.clone(), score: d.score, stack_only: false, rows: [], more: 0 }
+        let (rows, more) = if a.function(d.name) is .Some(f) && b.function(function) is .Some(g) {
+            let ours = read_body(a, f)
+            let theirs = read_body(b, g)
+            // `Same` below 100%: the code is equal. Only the place of its constants moved, and other functions of the file decide that.
+            out.stack_only = d.score < 100.0 && compare_bodies(ours, theirs) != .Code
+            rows_of(d, limit, { (x: u64, y: u64) -> str =>
+                if x < g.start || y < f.start { "" } else { hidden_kind(ours, theirs, (y - f.start) / 4, (x - g.start) / 4) }
+            })
+        } else { rows_of(d, limit, { (_x: u64, _y: u64) -> str => "" }) }
+        out.rows = move rows
+        out.more = more
+        move out
     } catch {
         std.sys.IoError { path, kind } => fail NoScore { why: "$path: ${kind.message()}" },
         std.json.Bad { .. } => fail NoScore { why: "objdiff-cli wrote something else than its JSON" },

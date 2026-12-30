@@ -9,10 +9,190 @@ test "words that differ only in the stack frame" {
     assert !is_stack_pair(0x9421FFC8, 0x9421FFC8)
 }
 
+priv fn plain(words: Vec<u32>) -> Body { Body { words: words.clone(), masks: Vec.filled(words.len(), 0), points_to: Vec.filled(words.len(), ""), carries: Vec.filled(words.len(), ""), starts: Vec.filled(words.len(), "") } }
+
 test "a carry that is read makes addic code" {
-    let free: Vec<bool> = [false, false, false]
-    assert !carry_is_read([0x30610008, 0x4E800020, 0], 0, free) // addic, blr
-    assert carry_is_read([0x30610008, 0x7C630194, 0x4E800020], 0, free) // addic, addze, blr
-    assert !carry_is_read([0x30610008, 0x30610008, 0x7C630194], 0, free) // set again before it is read
-    assert carry_is_read([0x30610008, 0x48000100, 0], 0, free) // a branch out of the function
+    assert !carry_is_read(plain([0x30610008, 0x4E800020, 0]), 0) // addic, blr
+    assert carry_is_read(plain([0x30610008, 0x7C630194, 0x4E800020]), 0) // addic, addze, blr
+    assert !carry_is_read(plain([0x30610008, 0x30610008, 0x7C630194]), 0) // set again before it is read
+    assert carry_is_read(plain([0x30610008, 0x48000100, 0]), 0) // a branch out of the function
+}
+
+/// A thing of a made-up object. In `.bss` only the length of `bytes` counts.
+priv struct Thing { name: str, section: str, at: u64, bytes: Vec<u8> }
+/// A relocation at byte `at` of a section, to a thing or to a name of another file.
+priv struct Ref { at: u64, kind: u32, to: str, addend: i64 = 0, section: str = ".text" }
+
+const TEXTS: [str; 6] = ["", ".text", ".sdata2", ".rodata", ".bss", ".data"]
+
+priv fn section_of(name: str) -> u64 {
+    for i in 0..6u64 { if TEXTS[i] == name { return i } }
+    0
+}
+
+/// An object with one function `f` of these words.
+priv fn made_up(words: Vec<u32>, refs: Vec<Ref>, things: Vec<Thing>) -> Object {
+    let data: Vec<u8> = Vec.filled(6 * 256, 0)
+    let sections: Vec<Section> = []
+    for i in 0..6u64 {
+        let flags: u32 = if i == 0 { 0 } else if i == 1 { 6 } else { 2 }
+        sections.push(Section { name: TEXTS[i].clone(), kind: if i == 4 { 8 } else { 1 }, flags, start: i * 256, size: 256 })
+    }
+    for i in 0..words.len() { for k in 0..4u64 { data[256 + i * 4 + k] = ((words[i] >> (24 - 8 * k.to_u32())) & 255).to_u8() } }
+    let symbols: Vec<Symbol> = [Symbol { name: "f", value: 0, size: words.len() * 4, kind: 2, section: 1 }]
+    for i in 2..6u64 { symbols.push(Symbol { name: "...${TEXTS[i][1..]}.0", value: 0, size: 0, kind: 0, section: i }) }
+    for t in things {
+        let s = section_of(t.section)
+        if s != 4 { for k in 0..t.bytes.len() { data[s * 256 + t.at + k] = t.bytes[k] } }
+        symbols.push(Symbol { name: t.name.clone(), value: t.at, size: t.bytes.len(), kind: 1, section: s })
+    }
+    for r in refs {
+        let sym: Option<u64> = .None
+        for i in 0..symbols.len() { if symbols[i].name == r.to { sym = .Some(i) } }
+        if sym is .None { symbols.push(Symbol { name: r.to.clone(), value: 0, size: 0, kind: 0, section: 0 }) }
+        sections[section_of(r.section)].relocs.push(Reloc { at: r.at, kind: r.kind, sym: sym ?? symbols.len() - 1, addend: r.addend })
+    }
+    let functions = find_functions(sections, symbols)
+    let list = find_things(sections, symbols)
+    Object { data, sections, symbols, functions, things: list }
+}
+
+priv fn compare(a: Object, b: Object) -> Difference {
+    if a.function("f") is .Some(x) && b.function("f") is .Some(y) { compare_functions(a, x, b, y) } else { .Code }
+}
+
+const ONE: Vec<u8> = [0x3F, 0x80, 0, 0]
+const TWO: Vec<u8> = [0x40, 0, 0, 0]
+
+/// stwu r1,-frame(r1); lfs f1,name; blr. The constant that it reads stands after `before` other ones.
+priv fn reads_constant(frame: u32, name: str, value: Vec<u8>, before: u64) -> Object {
+    let things: Vec<Thing> = []
+    for i in 0..before { things.push(Thing { name: "@${i + 1}", section: ".sdata2", at: i * 4, bytes: [9, 9, 9, i.to_u8()] }) }
+    things.push(Thing { name: name.clone(), section: ".sdata2", at: before * 4, bytes: value.clone() })
+    made_up([0x94210000 | (0x10000 - frame), 0xC0200000, 0x4E800020], [Ref { at: 4, kind: 109, to: name.clone() }], things)
+}
+
+test "an equal constant at another place is not code, one with another value is" {
+    let ours = reads_constant(16, "@12", ONE, 0)
+    assert compare(ours, reads_constant(24, "@345", ONE, 3)) == .Stack
+    assert compare(ours, reads_constant(16, "@345", ONE, 3)) == .Same
+    assert compare(ours, reads_constant(24, "@345", TWO, 0)) == .Code
+    assert compare(ours, reads_constant(16, "@12", TWO, 0)) == .Code
+}
+
+/// lwz r3,name; blr
+priv fn reads_variable(name: str, at: u64) -> Object {
+    let other = if name == "gOther" { "gThis" } else { "gOther" }
+    made_up([0x80600000, 0x4E800020], [Ref { at: 0, kind: 109, to: name.clone() }], [
+        Thing { name: name.clone(), section: ".bss", at, bytes: [0, 0, 0, 0] }, Thing { name: other, section: ".bss", at: 64, bytes: [0, 0, 0, 0] },
+    ])
+}
+
+test "a variable counts by its name and not by its place" {
+    assert compare(reads_variable("gThis", 0), reads_variable("gThis", 32)) == .Same
+    assert compare(reads_variable("gThis", 0), reads_variable("gOther", 0)) == .Code
+    assert compare(reads_variable("counter$12", 0), reads_variable("counter$714", 32)) == .Same
+    assert compare(reads_variable("counter$12", 0), reads_variable("timer$12", 0)) == .Code
+}
+
+/// lwz r3,count; blr. Two functions of the file have a `count`.
+priv fn reads_count(second: bool) -> Object {
+    made_up([0x80600000, 0x4E800020], [Ref { at: 0, kind: 109, to: if second { "count$40" } else { "count$12" } }], [
+        Thing { name: "count$12", section: ".bss", at: 0, bytes: [0, 0, 0, 0] }, Thing { name: "count$40", section: ".bss", at: 4, bytes: [0, 0, 0, 0] },
+    ])
+}
+
+test "one of two static variables with the same name is not the other one" {
+    assert compare(reads_count(false), reads_count(false)) == .Same
+    assert compare(reads_count(false), reads_count(true)) == .Code
+}
+
+/// Two static objects with their guards. lbz r0,guard; stw r0,object, once for each of them.
+priv fn makes_objects(first: u64, second: u64, swapped: bool) -> Object {
+    let things: Vec<Thing> = []
+    for i in 0..2u64 {
+        let n = if i == 0 { first } else { second }
+        things.push(Thing { name: "instance$$$n", section: ".bss", at: i * 16, bytes: [0, 0, 0, 0] })
+        things.push(Thing { name: "@${n + 1}", section: ".bss", at: 64 + i * 16, bytes: Vec.filled(12, 0) })
+        things.push(Thing { name: "init$$${n + 2}", section: ".bss", at: i * 16 + 8, bytes: [0] })
+    }
+    let last = if swapped { first } else { second }
+    made_up([0x88000000, 0x90000000, 0x88000000, 0x90000000, 0x4E800020], [
+        Ref { at: 0, kind: 109, to: "init$$${first + 2}" }, Ref { at: 4, kind: 109, to: "instance$$$first" },
+        Ref { at: 8, kind: 109, to: "init$$${second + 2}" }, Ref { at: 12, kind: 109, to: "instance$$$last" },
+    ], things)
+}
+
+test "a static object goes with its own guard" {
+    assert compare(makes_objects(12, 20, false), makes_objects(714, 733, false)) == .Same
+    assert compare(makes_objects(12, 20, true), makes_objects(714, 733, false)) == .Code
+}
+
+/// lis r3,base; addi r31,r3,base; addi r4,r31,distance; bl g; blr. The register r31 holds the start of all texts.
+priv fn passes_text(base: str, distance: u32, things: Vec<Thing>) -> Object {
+    made_up([0x3C600000, 0x3BE30000, 0x389F0000 | distance, 0x48000001, 0x4E800020], [
+        Ref { at: 2, kind: 6, to: base.clone() }, Ref { at: 6, kind: 4, to: base.clone() }, Ref { at: 12, kind: 10, to: "g__FPCc" },
+    ], things)
+}
+
+test "a text at a distance from the start of all texts counts by its value" {
+    let ours = passes_text("...rodata.0", 4, [
+        Thing { name: "@5", section: ".rodata", at: 0, bytes: b"abc\0" }, Thing { name: "@6", section: ".rodata", at: 4, bytes: b"mario\0" },
+    ])
+    let moved: Vec<Thing> = [
+        Thing { name: "@70", section: ".rodata", at: 0, bytes: b"another\0" }, Thing { name: "@71", section: ".rodata", at: 8, bytes: b"mario\0" },
+        Thing { name: "@72", section: ".rodata", at: 16, bytes: b"luigi\0" },
+    ]
+    assert compare(ours, passes_text("@70", 8, moved)) == .Same
+    assert compare(ours, passes_text("@70", 16, moved)) == .Code
+    assert compare(ours, passes_text("@70", 4, moved)) == .Code
+}
+
+/// lis r3,name; addi r3,r3,name; bl g; blr. The first thing of the section itself goes into the call.
+priv fn passes_first(base: str, value: Vec<u8>) -> Object {
+    made_up([0x3C600000, 0x38630000, 0x48000001, 0x4E800020], [
+        Ref { at: 2, kind: 6, to: base.clone() }, Ref { at: 6, kind: 4, to: base.clone() }, Ref { at: 8, kind: 10, to: "g__FPCc" },
+    ], [Thing { name: "@5", section: ".rodata", at: 0, bytes: value.clone() }])
+}
+
+test "the first text of all is still compared when a call gets it" {
+    assert compare(passes_first("...rodata.0", b"mario\0"), passes_first("@5", b"mario\0")) == .Same
+    assert compare(passes_first("...rodata.0", b"luigi\0"), passes_first("@5", b"mario\0")) == .Code
+}
+
+/// A static table of the function, and a jump table to its own instructions.
+priv fn uses_table(name: str, flags: u8, cases: Vec<i64>) -> Object {
+    let refs: Vec<Ref> = [Ref { at: 2, kind: 6, to: name.clone() }, Ref { at: 6, kind: 4, to: name.clone() }]
+    for i in 0..cases.len() { refs.push(Ref { at: 16 + i * 4, kind: 1, to: "f", addend: cases[i], section: ".data" }) }
+    refs.push(Ref { at: 10, kind: 6, to: "@9" })
+    made_up([0x3C600000, 0x38630000, 0x3C800000, 0x4E800020, 0x4E800020], refs, [
+        Thing { name: name.clone(), section: ".data", at: 0, bytes: [0, 0, 0, flags] }, Thing { name: "@9", section: ".data", at: 16, bytes: Vec.filled(8, 0) },
+    ])
+}
+
+test "a static table and a jump table count by what they hold" {
+    let ours = uses_table("entry$5", 1, [12, 16])
+    assert compare(ours, uses_table("entry$99", 1, [12, 16])) == .Same
+    assert compare(ours, uses_table("entry$99", 2, [12, 16])) == .Code
+    assert compare(ours, uses_table("entry$99", 1, [16, 12])) == .Code
+}
+
+priv fn adds(word: u32) -> Object {
+    made_up([word, 0x4E800020], [Ref { at: 2, kind: 4, to: "gThis" }], [Thing { name: "gThis", section: ".bss", at: 0, bytes: [0, 0, 0, 0] }])
+}
+
+test "another register is code, also beside a relocation" {
+    assert compare(adds(0x38640000), adds(0x38640000)) == .Same // addi r3,r4,gThis
+    assert compare(adds(0x38640000), adds(0x38650000)) == .Code // addi r3,r5,gThis
+}
+
+priv fn hidden(ours: Object, game: Object) -> str {
+    if ours.function("f") is .Some(x) && game.function("f") is .Some(y) { hidden_difference(ours, x, game, y) } else { "no function" }
+}
+
+test "what hides behind equal instructions" {
+    let ours = reads_constant(16, "@12", ONE, 0)
+    assert hidden(ours, ours) == ""
+    assert hidden(ours, reads_constant(16, "@345", TWO, 0)) == "it reads constant 0x3f80 where the game has constant 0x40 in instruction 1"
+    assert hidden(reads_variable("gThis", 0), reads_variable("gOther", 0)) == "it uses gThis where the game has gOther in instruction 0"
 }

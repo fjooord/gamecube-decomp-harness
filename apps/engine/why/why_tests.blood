@@ -2,7 +2,7 @@ namespace gc
 
 priv fn code(words: Vec<u32>) -> Code {
     let none: Vec<str> = Vec.filled(words.len(), "")
-    Code { words: words.clone(), keys: words.map { w => key_of(w, "") }, calls: none.clone(), points_to: none }
+    code_of(Body { words: words.clone(), masks: Vec.filled(words.len(), 0), points_to: none.clone(), carries: none.clone(), starts: none }, [])
 }
 
 /// Two variables that live at the same time: `x` is declared before `y`, so `x` has the higher number and takes r31.
@@ -36,7 +36,7 @@ O 4 a2
 O 8 a3
 W 0 7c7e1b78
 W 4 7c9f2378
-W 8 7c7efa14 0 sum__Fii
+W 8 7c7efa14 10 0 sum__Fii
 L a1 4
 L a2 5
 E 2 sum__Fii
@@ -51,7 +51,7 @@ test "the record of one function leaves out the others" {
     assert r.code == ["a1", "a2", "a3"]
     assert r.lines.lookup("a2") == .Some(5)
     assert r.origins.lookup("@7").is_some()
-    assert r.words == [Word { word: 0x7C7E1B78, name: "" }, Word { word: 0x7C9F2378, name: "" }, Word { word: 0x7C7EFA14, name: "sum__Fii+0" }]
+    assert r.words == [Word { word: 0x7C7E1B78, name: "" }, Word { word: 0x7C9F2378, name: "" }, Word { word: 0x7C7EFA14, name: "10 0 sum__Fii" }]
     assert read_record(RECORD, "absent__Fv") is .None
 }
 
@@ -163,9 +163,24 @@ test "the steps of the optimizer in the words of the source" {
 
 test "a copy that did not finish has no words" {
     assert read_words("W 0 7c7e1b78\nW 4 7c9f") is .None
-    let .Some(w) = read_words("W 0 c0200000 0 =42800000\nE\n") else { fail Failed { why: "no words" } }
-    // The constant counts by its value.
-    assert code_of(w, Map.new()).points_to == ["constant 0x4280"]
+    let .Some(w) = read_words("W 0 c0200000 5 0 =42800000\nE\n") else { fail Failed { why: "no words" } }
+    assert w == [Word { word: 0xC0200000, name: "5 0 =42800000" }]
+}
+
+/// stwu r1,-16(r1); lfs f1,name; blr
+priv fn reads(name: str) -> Vec<Word> { [Word { word: 0x9421FFF0, name: "" }, Word { word: 0xC0200000, name: name.clone() }, Word { word: 0x4E800020, name: "" }] }
+
+test "the words of a forced copy compare like an object" {
+    let ours = reads_constant(16, "@7", ONE, 1)
+    let .Some(f) = ours.function("f") else { fail Failed { why: "no function" } }
+    let bench = open_bench(ours, f, reads("5 0 @7"))
+    assert compare_bodies(read_forced(mut bench, reads("5 0 @7")), read_body(ours, f)) == .Same
+    // A copy numbers its constants anew, so it gives the value. No other code of the file reads 2.0.
+    let game = reads_constant(16, "@1", TWO, 0)
+    let .Some(g) = game.function("f") else { fail Failed { why: "no function" } }
+    assert compare_bodies(read_forced(mut bench, reads("5 0 =40000000")), read_body(game, g)) == .Same
+    assert compare_bodies(read_forced(mut bench, reads("5 0 =3f800000")), read_body(ours, f)) == .Same
+    assert compare_bodies(read_forced(mut bench, reads("5 0 @7")), read_body(game, g)) == .Code
 }
 
 test "the nearest code has the right instructions first, then their order, then their registers" {

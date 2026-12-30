@@ -34,12 +34,13 @@ A variant of `gc test` has an `id` and one of two forms. `gc keep --edits` takes
 - **Scores** come from `objdiff-cli`, with the settings of `objdiff-cli report`. So a score here is the score in the game's report. `objdiff-cli diff` has other settings, and gives 54 of the 12,881 functions a lower score.
 - **Rows** have a `kind`: `insert` (only ours), `delete` (only the target), `replace`, `op`, `arg`, `symbol`, `constant`. The score does not count the last two: the instruction is the same, but it names another symbol or reads another value.
 - **A variant** gets a folder of links into `/work`, with real copies of only the files that its patch changes. The counts in the `@@` lines of a patch may be wrong. When a patch changes a header of the precompiled header, that is made again too.
-- **`stack_only`** follows the rules of `stack_compare.py` in the old harness.
+- **`stack_only`** says that the code is done: only distances from `r1` differ. Everything else is compared by what it does. A constant counts by its value and a variable or function by its name, because their places depend on the other functions of the file. A static table inside a function counts by its values too. `stack` holds the one rule, and [why](../why/README.md) uses the same.
+- **Constants without a relocation:** the compiler can keep the start of all constants in one register. `follow` finds what each register holds on every way through the function, so `lfs f0,36(r31)` also counts by the value that it reads.
 - **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, and runs the game's own symbol check. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `check` and `tricks` hold the final check.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `check` and `tricks` hold the final check.
 
 ## Build and test
 
@@ -53,4 +54,4 @@ While you work on it, use the first stage of the image: `STAGE=build IMAGE=gc-bu
 
 ## Proof
 
-`proof/run.sh GAME OLD_GAME` runs everything in the real image in about a minute. [proof/results.txt](proof/results.txt) is its last output. `proof/real.py` gets the expected scores with real MWCC and objdiff-cli, without gc.
+`proof/run.sh GAME OLD_GAME` runs everything in the real image in about a minute. [proof/results.txt](proof/results.txt) is its last output. `proof/real.py` gets the expected scores with real MWCC and objdiff-cli, without gc. `proof/meaning.py` is a second opinion on `stack_only` in Python. It also prints both sides of a function for a reader.

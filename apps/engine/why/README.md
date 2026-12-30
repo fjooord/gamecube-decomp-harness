@@ -47,7 +47,7 @@ It costs nearly nothing. The recorder makes the object that the score needs, so 
 ## How it works
 
 1. It compiles the file with a **recorder**: the Blood build of GC/1.2.5 that also writes down its decisions. The object files are the same as those of the compiler without recording.
-2. It compares our words with the original's. Constants count by value, and static variables by name, because their place depends on the other functions of the file.
+2. It compares our words with the original's. The rule is the one of [gc](../gc/README.md): constants count by value and variables by name, because their place depends on the other functions of the file.
 3. **Registers:** the original's words tell which register each value of ours has there. `solve` runs the allocator's rule, highest number picks first, and looks for the fewest changes of the numbers that give those registers.
 4. **Other instructions and their order:** `force` tries every choice that the compiler made for this function, one at a time, and keeps the one that brings the code nearest to the original. Then it goes on from there. The choices are:
    - Leave out one step of the optimizer: a shared value, a variable that it looks through, an expression that it moves, a store that it drops, a loop that it unrolls.
@@ -71,13 +71,13 @@ The recorder writes one line for each decision. `record.blood` reads these:
 | `H line depth statements verdict callee key` | What the inliner did with a call |
 | `A kind key line text` | A step of the optimizer. `steps.blood` names the kinds. `key` names the step for a forced compile |
 | `R kind key line killer_line text \| killer` | A value that is read again, because `killer` made the compiler forget it |
-| `W offset word addend name` | A word of the final code and what it points to. A constant is `=` and its bytes |
+| `W offset word kind distance name` | A word of the final code and what its relocation says. A constant is `=` and its bytes |
 
 Forced choices: `r class value rank` is the pick order, `o 0 id place` the place in the block before scheduling, `x kind key line` leaves out a step. `MWSEE_TRIES` names a file with one set of choices in each line.
 
 ## Files
 
-`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` compares words, `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `steps` and `order` say them in the words of the source. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
+`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
 
 ## Build and test
 

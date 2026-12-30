@@ -1,13 +1,12 @@
-"""count.py DIR: what why said about each function, how long a call took and how long the answers are."""
+"""count.py DIR...: what why said about each function, how long a call took and how long the answers are."""
 import collections
 import json
 import pathlib
 import sys
 
-folder = pathlib.Path(sys.argv[1])
-rows = [line.split() for line in (folder / "list").read_text().splitlines()]
-answers = [json.loads((folder / f"{i}.json").read_text()) for i, _, _ in rows]
-times = [int((folder / f"{i}.ms").read_text()) for i, _, _ in rows]
+files = [d / line.split()[0] for d in map(pathlib.Path, sys.argv[1:]) for line in (d / "list").read_text().splitlines()]
+answers = [json.loads(f.with_suffix(".json").read_text()) for f in files]
+times = [int(f.with_suffix(".ms").read_text()) for f in files]
 
 
 def says(a):

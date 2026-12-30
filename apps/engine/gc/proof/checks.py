@@ -51,7 +51,7 @@ CASES = {
     "a pragma": (lambda: (improve(), edit(CARD, "void TCardManager::format()", "#pragma optimize_for_size on\nvoid TCardManager::format()")), lambda a: says(a, "adds a pragma")),
     "a wrong constant that the scores cannot see": (
         lambda: edit("src/Enemy/DebuTelesa.cpp", "JGeometry::TVec3<f32>(1.5f)", "JGeometry::TVec3<f32>(1.625f)"),
-        lambda a: says(a, "is at 100%, but it reads a constant with another value"),
+        lambda a: says(a, "is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0"),
     ),
     "the improvement, and a named text that only the data holds": (
         lambda: (improve(), edit(CARD, 'CardFileName[0x20] = "super_mario_sunshine', 'CardFileName[0x20] = "super_mario_sunshino')),

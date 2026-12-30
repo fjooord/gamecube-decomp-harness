@@ -43,7 +43,7 @@ pub fn open_case(j: Job, tree: str, file: str, notes: str, millis: u64) -> Case 
         let .Some(record) = read_record(now.text, j.function) else { fail Failed { why: "the compiler wrote no record of this function" } }
         let original = Object.parse(std.sys.Fs.read("$WORK/${j.unit.target}")?)?
         let .Some(f) = original.function(j.function) else { fail Failed { why: "the object of the original has no such function" } }
-        let target = read_code(original, f)
+        let target = code_of(read_body(original, f), pools_of(now.code.body))
         let lines = std.text.from_utf8_lossy(std.sys.Fs.read("$tree/${j.unit.source}")?).lines()
         Case { job: j.clone(), tree: tree.clone(), original, target, now, record, lines, millis }
     } catch {
@@ -128,15 +128,15 @@ priv fn disassemble(file: str, o: Object, f: Function, code: Code, from: u64, to
         if parts.len() < 2 { continue }
         let words: Vec<str> = parts[1].replace("\t", " ").split(" ").filter { w => w != "" && !w.starts_with("<") }
         let n = from + out.len()
-        if n >= code.words.len() || words.is_empty() { continue }
-        let to = code.points_to[n]
-        let op = code.words[n] >> 26
+        if n >= code.body.words.len() || words.is_empty() { continue }
+        let to = refers_to(code.body, n)
+        let op = code.body.words[n] >> 26
         if (op == 16 || op == 18) && to == "" {
             let _ = try words.pop()
-            words.push("instruction ${goes_to(code.words[n], n)}")
+            words.push("instruction ${goes_to(code.body.words[n], n)}")
         } else if op == 18 {
             words = [words[0].clone(), plain_name(to)]
-        } else if to != "" && to != "?" {
+        } else if to != "" && !to.starts_with("?") {
             let name = plain_name(to)
             words.push(if name.len() > 40 { "[${name[0..name.floor_char_boundary(40)]}...]" } else { "[$name]" })
         }
@@ -238,8 +238,8 @@ priv fn find_gap(ours: Code, target: Code) -> Option<(u64, u64, u64, u64)> {
     let next = first
     while next is .Some(g) {
         let only_saves = true
-        for i in g.0..g.1 { if !saves_register(target.words[i]) { only_saves = false } }
-        for i in g.2..g.3 { if !saves_register(ours.words[i]) { only_saves = false } }
+        for i in g.0..g.1 { if !saves_register(target.body.words[i]) { only_saves = false } }
+        for i in g.2..g.3 { if !saves_register(ours.body.words[i]) { only_saves = false } }
         if !only_saves { return next }
         next = first_gap(target.keys, ours.keys, g.1, g.3)
     }
@@ -270,11 +270,14 @@ priv fn explain_names(c: Case, mut a: WhyAnswer) -> bool {
     let start = false
     for i in 0..ours.keys.len() {
         if ours.keys[i] == target.keys[i] { continue }
-        if ours.points_to[i] == "" || target.points_to[i] == "" || key_of(ours.words[i], "same") != key_of(target.words[i], "same") { return false }
+        let x = refers_to(ours.body, i)
+        let y = refers_to(target.body, i)
+        if x == "" || y == "" || key_of(ours.body.words[i], "same") != key_of(target.body.words[i], "same") { return false }
         equal.keys[i] = target.keys[i].clone()
-        let theirs = value_text(target.words[i], target.points_to[i])
-        let own = value_text(ours.words[i], ours.points_to[i])
-        if ours.words[i] >> 26 == 15 { start = true }
+        equal.body.points_to[i] = target.body.points_to[i].clone()
+        let theirs = value_text(target.body.words[i], y)
+        let own = value_text(ours.body.words[i], x)
+        if ours.body.words[i] >> 26 == 15 { start = true }
         let text = "$theirs. Ours has $own${at_line(line_near(c, i))}"
         if !found.contains(text) { found.push(text) }
     }
@@ -317,7 +320,7 @@ priv fn explain_instructions(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.
 }
 
 priv fn frame_of(c: Code) -> i64 {
-    for w in c.words { if w >> 16 == 0x9421 { return 0x10000 - (w & 0xFFFF).to_i64() } }
+    for w in c.body.words { if w >> 16 == 0x9421 { return 0x10000 - (w & 0xFFFF).to_i64() } }
     0
 }
 
@@ -326,8 +329,8 @@ priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
     let x = frame_of(c.now.code)
     let y = frame_of(c.target)
     a.original_needs = if x == y { "the same frame of $y bytes with its slots in another place" } else { "a frame of $y bytes. Ours has $x" }
-    for i in 0..c.now.code.words.len() {
-        if c.now.code.words[i] >> 16 != 0x9421 && is_stack_pair(c.now.code.words[i], c.target.words[i]) && c.now.code.points_to[i] == "" {
+    for i in 0..c.now.code.body.words.len() {
+        if c.now.code.body.words[i] >> 16 != 0x9421 && is_stack_pair(c.now.code.body.words[i], c.target.body.words[i]) && c.now.code.body.points_to[i] == "" {
             a.first = both(c, i)
             break
         }
@@ -378,7 +381,7 @@ priv fn explain(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, 
         "same" => {}
         "stack only" => explain_stack(c, mut a),
         "registers" | "order" => {
-            for i in 0..ours.words.len() {
+            for i in 0..ours.body.words.len() {
                 if differs(ours, c.target, i) {
                     a.first = "${both(c, i)}${at_line(line_near(c, i))}"
                     break
