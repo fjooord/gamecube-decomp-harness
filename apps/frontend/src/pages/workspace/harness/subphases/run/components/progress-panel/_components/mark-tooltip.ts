@@ -1,5 +1,5 @@
 import type { Html } from "@effect/ui/html";
-import { delta, pct, whole } from "@/lib/format";
+import { delta, pct, signedWhole, whole } from "@/lib/format";
 import { strictNumber, tapeClass } from "../_lib/numbers";
 import type { ChartMark } from "../_lib/types";
 
@@ -17,6 +17,13 @@ function countLabel(count: number, noun: string): string {
   return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
 }
 
+export function buildDelta(diff: number, exact: boolean): string {
+  if (diff === 0) return exact ? "0" : "0.000";
+  if (exact) return signedWhole(diff);
+  if (Math.abs(diff) < 0.0005) return `${diff > 0 ? "+" : ""}${diff.toPrecision(2)}`;
+  return delta(diff);
+}
+
 const MeasureRow = <M>(h: Html.H<M>, key: string, label: string, value: string, tone: string) =>
   h.div.key(key).class("flex items-baseline justify-between gap-2").children(
     h.span.key("label").class("text-dim").children(label),
@@ -25,7 +32,9 @@ const MeasureRow = <M>(h: Html.H<M>, key: string, label: string, value: string, 
 
 /** The hovered chart mark's numbers, beside its dot. */
 export const MarkTooltip = <M>(h: Html.H<M>, { mark }: { readonly mark: ChartMark }) => {
-  const showRight = mark.x < TOOLTIP_SIDE_BREAKPOINT;
+  const showRight = mark.x < (mark.metric ? 50 : TOOLTIP_SIDE_BREAKPOINT);
+  const exact = mark.metric === "exact functions";
+  const diffTone = tapeClass(mark.diff, mark.metric ? Number.MIN_VALUE : 0.00001);
   const units = strictNumber(mark.measures.complete_units);
   const unmatchedTargets = strictNumber(mark.measures.unmatched_targets ?? mark.measures.unmatchedTargets);
   return h.div
@@ -41,11 +50,13 @@ export const MarkTooltip = <M>(h: Html.H<M>, { mark }: { readonly mark: ChartMar
         h.span.key("when").class("text-[10px] text-dim").children(mark.when),
       ),
       h.div.key("matched").class("mt-0.5 text-sm").children(
-        h.strong.key("value").class("text-fg").children(pct(mark.matched)),
-        Number.isFinite(mark.diff) ? h.span.key("diff").class(`ml-1.5 text-xs ${tapeClass(mark.diff, 0.00001)}`).children(delta(mark.diff)) : null,
-        h.span.key("label").class("ml-1.5 text-[10px] text-dim").children("matched code"),
+        h.strong.key("value").class("text-fg").children(exact ? whole(mark.matched) : pct(mark.matched)),
+        Number.isFinite(mark.diff)
+          ? h.span.key("diff").class(`ml-1.5 text-xs ${diffTone}`).children(mark.metric ? buildDelta(mark.diff, exact) : delta(mark.diff))
+          : null,
+        h.span.key("label").class("ml-1.5 text-[10px] text-dim").children(mark.metric ?? "matched code"),
       ),
-      h.div.key("measures").class("mt-1.5 grid gap-0.5 border-t border-line pt-1.5 text-[11px]").children(
+      mark.metric && !Number.isFinite(mark.diff) && !mark.regressed ? null : h.div.key("measures").class("mt-1.5 grid gap-0.5 border-t border-line pt-1.5 text-[11px]").children(
         measureRowSpecs.map((spec) => {
           const value = strictNumber(mark.measures[spec.key]);
           return Number.isFinite(value) ? MeasureRow(h, spec.key, spec.label, pct(value), "text-soft") : null;
@@ -56,7 +67,8 @@ export const MarkTooltip = <M>(h: Html.H<M>, { mark }: { readonly mark: ChartMar
         Number.isFinite(unmatchedTargets)
           ? MeasureRow(h, "unmatched", "Unmatched", countLabel(unmatchedTargets, "target"), unmatchedTargets > 0 ? "text-warn" : "text-up")
           : null,
-        mark.regressed > 0 ? MeasureRow(h, "regressions", "Regressions", `${mark.regressed} fn · ${mark.requeued} readmitted`, "text-down") : null,
+        mark.metric ? MeasureRow(h, "reductions", "Reductions", countLabel(mark.regressed, "function"), mark.regressed ? "text-down" : "text-soft")
+          : mark.regressed > 0 ? MeasureRow(h, "regressions", "Regressions", `${mark.regressed} fn · ${mark.requeued} readmitted`, "text-down") : null,
       ),
     );
 };

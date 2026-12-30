@@ -31,6 +31,9 @@ window.addEventListener("vite:preloadError", () => {
 
 const props = {
   initialRoute: routeFromUrl(),
+  ...(document.querySelector('meta[name="engine-journal"]') ? {
+    journalRange: new URLSearchParams(location.search).get("range") ?? "all",
+  } : {}),
   initialForm: initialForm(),
   initialGrainSettings: loadGrainSettings(),
   initialSidebarCollapsed: loadSidebarCollapsed(),

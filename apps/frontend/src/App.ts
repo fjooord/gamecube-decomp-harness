@@ -14,6 +14,7 @@ import { GrainOverlay } from "@/components/app/_components/GrainOverlay";
 import { planAction, type ActionPlan, type ActionPost } from "@/components/app/_lib/actionPlan";
 import { clampDetailsWidth } from "@/components/app/_lib/railState";
 import { runConfigurationFormPatch, saveRunSettings, schedulingForWorkers } from "@/components/app/_lib/runSettings";
+import { JournalState, journalKey, journalStream } from "@/components/app/journal";
 import { BrowserLocation, DashboardEvents, DevReloads, dashboardQueryString, fetchDashboardEffect, type DashboardTick } from "@/components/app/browser";
 import {
   DashboardActionSchema,
@@ -44,6 +45,7 @@ import { AppRoute, type WorkspaceSection } from "@/routing";
 // ---------------------------------------------------------------------------
 
 const OverviewPage = Component.lazy("OverviewPage", () => import("@/pages/workspace/overview/OverviewPage").then((m) => m.OverviewPage));
+const JournalPage = Component.lazy("JournalPage", () => import("@/pages/workspace/harness/JournalPage").then((m) => m.JournalPage));
 const HarnessPage = Component.lazy("HarnessPage", () => import("@/pages/workspace/harness/HarnessPage").then((m) => m.HarnessPage));
 const ReviewsPage = Component.lazy("ReviewsPage", () => import("@/pages/workspace/reviews/ReviewsPage").then((m) => m.ReviewsPage));
 const StandardsPage = Component.lazy("StandardsPage", () => import("@/pages/workspace/standards/StandardsPage").then((m) => m.StandardsPage));
@@ -61,6 +63,7 @@ const DetailsRail = Component.lazy("DetailsRail", () => import("@/components/det
 /** What the entry read from the browser before the first paint. */
 const AppProps = Schema.Struct({
   initialRoute: AppRoute,
+  journalRange: Schema.optionalKey(Schema.String),
   initialForm: FormState,
   initialGrainSettings: GrainSettings,
   initialSidebarCollapsed: Schema.Boolean,
@@ -75,6 +78,7 @@ const ActionPlanValue = Schema.declare(
 );
 
 const AppModel = Schema.Struct({
+  journal: Schema.optionalKey(JournalState),
   route: AppRoute,
   form: FormState,
   config: Schema.NullOr(UiConfigValue),
@@ -104,6 +108,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   LoadedConfig: { config: UiConfigValue },
   FailedLoadConfig: { reason: Schema.String },
   ReceivedDashboard: { dashboard: DashboardValue },
+  ReceivedJournal: { journal: JournalState },
+  RequestedRange: { range: Schema.String },
   ReceivedDashboardTick: { elapsedMs: Schema.optionalKey(Schema.Number), lastWorkerStateAgeMs: Schema.optionalKey(Schema.NullOr(Schema.Number)) },
   FailedDashboardStream: { reason: Schema.String },
   ChangedLocation: { route: AppRoute },
@@ -375,6 +381,7 @@ const navigate = ($: Up, route: AppRoute): Out => {
  * reload saves a request and a "Loading selected game" paint.
  */
 const needsConfig = (model: AppModel, route: AppRoute): boolean => {
+  if (model.journal) return false;
   const gameId = routeGameId(route);
   if (gameId === routeGameId(model.route)) return false;
   return !(gameId !== undefined && model.config !== null && model.config.defaultGameId === gameId && model.form.gameId === gameId);
@@ -413,8 +420,10 @@ const withForm = ($: Up, form: FormState, extra: Partial<AppModel> = {}): Out =>
   $.evolve({ ...extra, form }).run(SaveRunSettings.make({ form }));
 
 export const AppNoDeps = AppDef.make({
-  init: ($) =>
-    $.set({
+  init: ($) => {
+    const range = $.props.journalRange;
+    const initial = $.set({
+      ...(range === undefined ? {} : { journal: { range, key: journalKey($.props.initialRoute), snapshot: null, offline: false } }),
       route: $.props.initialRoute,
       form: $.props.initialForm,
       config: null,
@@ -434,10 +443,16 @@ export const AppNoDeps = AppDef.make({
       grainSettings: $.props.initialGrainSettings,
       pendingConfirm: null,
       appliedConfigSignature: "",
-    }).run(LoadConfig.make(gameIdArgs($.props.initialRoute))).run(PreloadOverviewPage.make({})),
+    });
+    return range === undefined ? initial.run(LoadConfig.make(gameIdArgs($.props.initialRoute))).run(PreloadOverviewPage.make({})) : initial;
+  },
   update: {
     LoadedConfig: ($, { config }) => withForm($, formAfterConfig($.model.form, config), { config }),
     FailedLoadConfig: ($, { reason }) => $.evolve({ errorMessage: reason }),
+    ReceivedJournal: ($, { journal }) => journal.key === journalKey($.model.route) && journal.range === $.model.journal?.range
+      ? $.evolve({ journal }) : $.model,
+    RequestedRange: ($, { range }) => $.model.journal
+      ? $.evolve({ journal: { ...$.model.journal, range, snapshot: null } }) : $.model,
     ReceivedDashboard: ($, { dashboard }) => {
       const forGame = currentDashboard({ ...$.model, dashboard });
       const run = forGame?.status.run;
@@ -511,6 +526,9 @@ export const AppNoDeps = AppDef.make({
     const enabled = model.config !== null && Boolean(model.form.gameId || (model.form.repoRoot && model.form.stateDir));
     const intervalMs = model.config?.dashboardStreamIntervalMs || 2500;
     return [
+      model.journal !== undefined &&
+      Subscription.make("journal", [journalKey(model.route), model.journal.range], ([key, range]) =>
+        journalStream(key, range).pipe(Stream.map((journal) => AppMessage.ReceivedJournal({ journal })))),
       enabled &&
       Subscription.make("dashboard", `${dashboardSearch(model.form)}|${intervalMs}`, (key) => {
         const [search = "", interval = "2500"] = key.split("|");
@@ -560,7 +578,7 @@ export const AppNoDeps = AppDef.make({
       GrainOverlay(h, { settings: model.grainSettings }),
     ];
 
-    if (route.kind === "workspace" && (!config || model.form.gameId !== gameId || !dashboard)) {
+    if (!model.journal && route.kind === "workspace" && (!config || model.form.gameId !== gameId || !dashboard)) {
       return h.main.class("p-4").children(h.p.attr("role", "status").children(model.errorMessage || "Loading selected game…"));
     }
 
@@ -588,7 +606,10 @@ export const AppNoDeps = AppDef.make({
     const sidebarTrack = model.sidebarCollapsed ? "52px" : railWidth;
     // The details track yields before the center track drops below 480px.
     const detailsRailWidth = `min(${model.detailsWidth}px, 56vw, calc(100vw - ${sidebarTrack} - 480px))`;
+    const journal = model.journal && model.journal.key !== journalKey(route)
+      ? { ...model.journal, snapshot: null } : model.journal;
     const pageProps: WorkspacePageProps = {
+      ...(journal ? { journal } : {}),
       route,
       form: model.form,
       config,
@@ -613,6 +634,7 @@ export const AppNoDeps = AppDef.make({
       })
       .children(
         WorkspaceSidebar(h, {
+          journal: Boolean(journal),
           collapsed: model.sidebarCollapsed,
           route,
           onCollapsedChange: (collapsed) => AppMessage.ClickedSidebarToggle({ collapsed }),
@@ -620,7 +642,7 @@ export const AppNoDeps = AppDef.make({
           onDashboard: AppMessage.ClickedAllGames(),
         }),
         h.section.class("flex min-w-0 flex-col overflow-hidden bg-panel").children(
-          ErrorStrip(h, { error: model.errorMessage, onDismiss: AppMessage.ClickedDismissError() }),
+          ErrorStrip(h, { error: journal?.offline ? "Connection lost. Showing the last reading. Retrying…" : model.errorMessage, onDismiss: AppMessage.ClickedDismissError() }),
           SectionPage(h, route, pageProps),
         ),
         DetailsRail(h, {
@@ -657,6 +679,7 @@ const reviewBody = (model: AppModel): JsonObject => {
 };
 
 const pageOnEmit = {
+  RequestedRange: ({ range }: { readonly range: string }) => AppMessage.RequestedRange({ range }),
   RequestedNavigate: ({ route }: { readonly route: AppRoute }) => AppMessage.RequestedNavigate({ route }),
   RequestedAction: ({ action, payload }: { readonly action: typeof DashboardActionSchema.Type; readonly payload?: JsonObject }) =>
     AppMessage.RequestedAction(payload === undefined ? { action } : { action, payload }),
@@ -675,6 +698,7 @@ const PageFallback = <M>(h: Html.H<M>) => (result: { readonly _tag: string }) =>
 
 const SectionPage = (h: Html.H<AppMessage>, route: WorkspaceRoute, props: WorkspacePageProps) => {
   const child = { key: route.section, props, onEmit: pageOnEmit, fallback: PageFallback(h) };
+  if (props.journal && route.section !== "style") return JournalPage(h, child);
   switch (route.section) {
     case "standards": return StandardsPage(h, child);
     case "agents": return AgentsPage(h, child);

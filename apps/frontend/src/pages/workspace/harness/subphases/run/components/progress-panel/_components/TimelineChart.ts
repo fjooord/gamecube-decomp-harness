@@ -1,5 +1,5 @@
 /**
- * The harness score history: the matched-code line over the epochs, a dot
+ * The harness score history: the score line over epochs or builds, a dot
  * per mark, and the hovered mark's tooltip. A component: it owns the hover.
  */
 import { UiSchema } from "@effect/ui";
@@ -7,10 +7,11 @@ import { Html } from "@effect/ui/html";
 import { Schema } from "effect";
 import { DashboardValue } from "@/domain/values";
 import { chartModel } from "../_lib/chart-model";
+import { engineChartModel, EngineSeries } from "../_lib/engine-series";
 import type { ChartMark } from "../_lib/types";
 import { MarkTooltip } from "./mark-tooltip";
 
-const TimelineChartProps = Schema.Struct({ dashboard: Schema.NullOr(DashboardValue) });
+const TimelineChartProps = Schema.Struct({ dashboard: Schema.NullOr(DashboardValue), engine: Schema.optionalKey(EngineSeries) });
 type TimelineChartProps = typeof TimelineChartProps.Type;
 
 const TimelineChartModel = Schema.Struct({ hovered: Schema.NullOr(Schema.Number) });
@@ -34,7 +35,7 @@ const AREA_GRADIENT_ID = "harness-timeline-area";
 
 function markerClass(mark: ChartMark): string {
   if (mark.kind === "baseline") return "rounded-full border border-ink bg-fg";
-  if (mark.kind === "epoch_finish") return "rounded-full border border-ink bg-up";
+  if (mark.kind === "epoch_finish" || mark.kind === "build") return "rounded-full border border-ink bg-up";
   if (mark.kind === "pr_sync") return "border border-up bg-card";
   return "rotate-45 border border-soft bg-card";
 }
@@ -45,12 +46,14 @@ function markLabelTransform(mark: ChartMark): string {
   return "translateX(-50%)";
 }
 
-/** Which mark labels show: a label repeats only 8% or more from the last shown one. */
+/** Dense build timestamps need space even when adjacent values differ. */
 export function visibleMarkLabels(marks: ReadonlyArray<ChartMark>): ReadonlyArray<boolean> {
   let last: { x: number; text: string } | null = null;
   return marks.map((mark) => {
     const text = mark.matched.toFixed(3);
-    const visible = last === null || mark.x - last.x >= 8 || text !== last.text;
+    const visible = last === null || (mark.metric
+      ? mark.x - last.x >= 20
+      : mark.x - last.x >= 8 || text !== last.text);
     if (visible) last = { x: mark.x, text };
     return visible;
   });
@@ -59,7 +62,7 @@ export function visibleMarkLabels(marks: ReadonlyArray<ChartMark>): ReadonlyArra
 const STEM_MASK = "linear-gradient(to bottom, rgb(0 0 0 / 0.55), rgb(0 0 0 / 0.22) 60%, transparent 100%)";
 
 const timelineChartView = TimelineChartDef.view((h, model) => {
-  const chart = chartModel(h.props.dashboard);
+  const chart = h.props.engine ? engineChartModel(h.props.engine) : chartModel(h.props.dashboard);
   const showLabel = visibleMarkLabels(chart.marks);
   const hoveredMark = model.hovered === null ? undefined : chart.marks[model.hovered];
   return h.div.class("relative h-[230px] border border-line bg-card").children(
@@ -112,13 +115,20 @@ const timelineChartView = TimelineChartDef.view((h, model) => {
           ? h.span
             .key(`${key}:label`)
             .class(`pointer-events-none absolute whitespace-nowrap text-[10px] ${model.hovered === index ? "text-fg" : "text-soft"}`)
-            .style({ left: `${mark.x}%`, top: `calc(${mark.y}% - 22px)`, transform: markLabelTransform(mark) })
-            .children(mark.matched.toFixed(3))
+            .style({ left: `${mark.x}%`, top: `calc(${mark.y}% - 22px)`, transform: mark.metric ? "translateX(-50%)" : markLabelTransform(mark),
+              ...(mark.metric ? { maxWidth: "12%", overflow: "hidden", textOverflow: "ellipsis" } : {}),
+            })
+            .children(mark.metric === "exact functions" ? String(mark.matched) : mark.matched.toFixed(3))
           : null,
       ];
     }),
     hoveredMark ? MarkTooltip(h, { mark: hoveredMark }).key("tooltip") : null,
-    !chart.hasData
+    h.props.engine && chart.hasData
+      ? h.div.key("times").class("pointer-events-none absolute inset-x-[6%] bottom-1 flex justify-between gap-2 text-[10px] text-dim").children(
+        chart.timeLabels.map((label, index) => h.span.key(String(index)).class("truncate").children(label)),
+      )
+      : null,
+    !h.props.engine && !chart.hasData
       ? h.span.key("empty").class("absolute inset-0 flex items-center justify-center text-xs text-dim").children("No harness score history yet.")
       : null,
   );

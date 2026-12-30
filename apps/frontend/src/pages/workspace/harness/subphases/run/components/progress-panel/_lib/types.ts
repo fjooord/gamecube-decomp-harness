@@ -3,9 +3,10 @@ import type { JsonObject } from "@/lib/format";
 export interface ChartMark {
   x: number;
   y: number;
-  kind: "baseline" | "epoch_finish" | "pr_sync" | "legacy";
+  kind: "baseline" | "build" | "epoch_finish" | "pr_sync" | "legacy";
   heading: string;
   when: string;
+  metric?: "matched code" | "exact functions";
   matched: number;
   diff: number;
   measures: JsonObject;
