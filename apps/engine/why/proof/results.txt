@@ -1,19 +1,20 @@
-why at Sunshine revision 15ffa7ee, all 1,090 open functions, 8 calls at once on dev-daddy-01 (32 threads)
+why at Sunshine revision 15ffa7ee, all 1,090 open functions, 8 calls at once on dev-daddy-01 (32 threads). Another job used the box at the same time.
 
 1090 functions
    34  cannot tell                says no edit
-  241  instructions               says an edit
-  155  instructions               says no edit
-  111  order          not proved  says an edit
+  238  instructions               says an edit
+  145  instructions               says no edit
+  110  order          not proved  says an edit
    18  order          proved      says an edit
   134  registers      proved      says an edit
    56  registers      not proved  says an edit
    55  registers      not proved  says no edit
     9  registers                  says an edit
     3  registers                  says no edit
-  274  stack only                 says no edit
-ms per call: median 110, 90% 301, most 2246
-words per answer: median 67, 90% 127, most 236
+    5  same                       says no edit
+  283  stack only                 says no edit
+ms per call: median 139, 90% 459, most 2531
+words per answer: median 66, 90% 127, most 236
 
 The first version of this tool, in Python, proved 105 functions at an older revision. 87 of them are still open here.
    79  the same values and the same proof
