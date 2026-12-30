@@ -1,11 +1,11 @@
 import {
   createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession
-} from "@earendil-works/pi-coding-agent"
-import type { FauxResponseStep } from "@earendil-works/pi-ai"
-import { Data, Effect, Option, Schema } from "effect"
+} from "#pi/session"
+import type { FauxResponseStep } from "#pi/model"
+import { Cause, Data, Effect, Exit, Option, Schema } from "effect"
 import { provider, retryGateway, type ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
-import type { Job } from "./queue"
+import { targetArgs, type Job } from "./queue"
 import { sandbox, type SandboxConfig } from "./sandbox"
 import type { Journal } from "./store"
 import { tools, type Progress } from "./tools"
@@ -63,7 +63,7 @@ export const work = Effect.fn("engine.work")(function* (
 ) {
   const box = yield* sandbox(config)
   journal.event(id, "container", { name: box.name })
-  const raw = yield* box.gc(["diff", "--function", job.symbol])
+  const raw = yield* box.gc(["diff", ...targetArgs(job)])
   const first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
   if (first.source !== job.source || first.function !== job.symbol)
     return yield* new WorkerError({ message: `Wrong target. Scorer found ${first.function} in ${first.source}.` })
@@ -104,7 +104,7 @@ export const work = Effect.fn("engine.work")(function* (
 Name your idea before testing. Use finish for a real check. Fix rejected edits and try again.
 First diff: ${JSON.stringify(first)}
 Library: ${JSON.stringify(journal.library(job.symbol))}
-Already tried: ${JSON.stringify(journal.history(job.symbol))}`
+Already tried: ${JSON.stringify(journal.history(job))}`
   const coding = yield* prompt(session, initial).pipe(Effect.timeoutOption((job.budget_minutes ?? 30) * 60000))
   if (Option.isNone(coding)) state.stop ??= "timeout"
   if (!state.stop) return yield* new WorkerError({ message: "Coding ended without a finish." })
@@ -115,4 +115,11 @@ Already tried: ${JSON.stringify(journal.history(job.symbol))}`
   journal.event(id, "write-up", outcome)
   yield* prompt(session, writeUp(outcome))
   return { status: state.stop, check: state.check }
-}, Effect.scoped)
+}, Effect.scoped, (task, _job, id, journal) => task.pipe(Effect.onExit(exit => Effect.sync(() => {
+  if (Exit.isSuccess(exit)) journal.end(id, exit.value.status, exit.value)
+  else {
+    const error = Cause.pretty(exit.cause)
+    journal.event(id, "error", error)
+    journal.end(id, Cause.hasInterruptsOnly(exit.cause) ? "interrupted" : "failed", { error })
+  }
+}))))

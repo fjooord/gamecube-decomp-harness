@@ -1,4 +1,4 @@
-import { fauxAssistantMessage, fauxThinking, fauxToolCall, type FauxResponseStep, type TranscriptContext } from "@earendil-works/pi-ai"
+import { fauxAssistantMessage, fauxThinking, fauxToolCall, type FauxResponseStep, type TranscriptContext } from "#pi/model"
 import { Schema } from "effect"
 
 export const fixture = Schema.Struct({

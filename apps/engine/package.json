@@ -2,6 +2,10 @@
   "name": "@decomp-orchestrator/engine",
   "private": true,
   "type": "module",
+  "imports": {
+    "#pi/session": "@earendil-works/pi-coding-agent",
+    "#pi/model": "@earendil-works/pi-ai"
+  },
   "bin": { "engine": "./cli.ts" },
   "scripts": { "check": "tsc --noEmit", "test": "bun test ./" },
   "dependencies": {

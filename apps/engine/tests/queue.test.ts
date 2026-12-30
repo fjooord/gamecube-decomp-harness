@@ -42,7 +42,7 @@ test("tests belong to one run, cleared facts disappear from search and retain hi
   journal.save(b, "fact", { ...fact, value: "", op: "clear" })
   expect(journal.library("test")).toHaveLength(0)
   expect(journal.db.query("select * from fact").all()).toHaveLength(2)
-  expect(journal.history("demo")).toHaveLength(1)
+  expect(journal.history(job)).toHaveLength(1)
   journal.db.close()
 })
 

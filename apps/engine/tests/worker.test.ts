@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { fauxAssistantMessage, type FauxResponseStep } from "@earendil-works/pi-ai"
+import { fauxAssistantMessage, type FauxResponseStep } from "#pi/model"
 import { Effect } from "effect"
 import { call, scripted } from "../fake"
 import { Journal } from "../store"
@@ -16,11 +16,10 @@ async function run(script: FauxResponseStep[], options = config, budget_minutes 
   const id = journal.start(job)
   const paused: boolean[] = []
   const result = await Effect.runPromise(work({ ...job, budget_minutes }, id, journal, options, b => paused.push(b), script))
-  journal.end(id, result.status, result)
   const rows = journal.db.query<{ kind: string; data: string }, []>("select * from event order by rowid").all()
   const events = (kind: string) => rows.filter(r => r.kind === kind).map(r => JSON.parse(r.data))
   const timeline = journal.show(id)!
-  const count = journal.history(job.symbol).length
+  const count = journal.history(job).length
   const library = journal.library(job.symbol)
   journal.db.close()
   expect(Bun.spawnSync(["podman", "container", "exists", events("container")[0].name]).exitCode).toBe(1)
@@ -34,6 +33,11 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
     expect(events("check").map(r => r.status)).toEqual(["rejected", "passed"])
     expect(events("check")[1].patch).toContain("+right")
     expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+    const tools = events("message").find(m => m.role === "system").toolsAdded
+    expect(tools.map((t: { name: string }) => t.name).sort()).toEqual([
+      "read", "edit", "grep", "glob", "bash", "diff", "test_variants", "keep_variant", "finish",
+      "library", "save_lesson", "set_fact", "link_subjects", "request_follow_up"
+    ].sort())
     expect(events("closed")).toEqual([{ status: "passed" }])
     expect(events("answer").filter(r => r.text.includes("Name the idea") || r.text.includes("Coding tools are off"))
       .map(r => r.error)).toEqual([false, false])
@@ -92,6 +96,19 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
     expect(answers[5]).toContain("during write-up")
     expect(answers[8]).toContain("follow_up-1")
     expect(library).toHaveLength(1)
+  })
+
+  test("concurrent sessions have independent files and transcripts", async () => {
+    const worker = (value: string) => run([
+      call("edit", { path: "value.txt", old: "base", replacement: value }),
+      call("read", { path: "value.txt" }),
+      call("bash", { command: "git restore value.txt" }), call("finish", { reason: "Done" }),
+      fauxAssistantMessage("Done")
+    ])
+    const [one, two] = await Promise.all([worker("one"), worker("two")])
+    expect(one.events("answer")[1].text).toBe("one\n")
+    expect(two.events("answer")[1].text).toBe("two\n")
+    expect(one.events("container")[0].name).not.toBe(two.events("container")[0].name)
   })
 
   test("a timed-out command leaves a usable sandbox and sweep keeps active owners", async () => {

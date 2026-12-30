@@ -46,6 +46,13 @@ export class Journal {
     return id
   }
 
+  recover(alive: (owner: number) => boolean) {
+    for (const job of this.db.query<{ id: string; owner: number }, []>(
+      "SELECT id,owner FROM job WHERE status='running'").all()) {
+      if (!alive(job.owner)) this.end(job.id, "interrupted", { reason: "Engine process ended." })
+    }
+  }
+
   end(id: string, status: string, result: unknown) {
     this.db.run("UPDATE job SET status=?, result=?, ended=? WHERE id=?",
       [status, JSON.stringify(result), Date.now(), id])
@@ -68,9 +75,9 @@ export class Journal {
     return this.db.query<{ patch: string }, [string, string]>("SELECT patch FROM test WHERE job=? AND id=?").get(job, id)?.patch
   }
 
-  history(symbol: string) {
+  history({ symbol, source }: Job) {
     return this.db.query(`SELECT idea, expect, score, test.id FROM test JOIN job ON job.id=test.job
-      WHERE symbol=? ORDER BY test.rowid DESC LIMIT 40`).all(symbol)
+      WHERE symbol=? AND source=? ORDER BY test.rowid DESC LIMIT 40`).all(symbol, source)
   }
 
   save(job: string, table: Entry, data: object) {
@@ -99,14 +106,17 @@ export class Journal {
   }
 
   status() {
-    return this.db.query("SELECT id,symbol,source,status,started,ended FROM job ORDER BY rowid DESC LIMIT 50").all()
+    return this.db.query(`SELECT id,symbol,source,status,datetime(started/1000,'unixepoch') as started_utc,
+      round((coalesce(ended,unixepoch('subsec')*1000)-started)/1000.0,2) as seconds FROM job
+      WHERE ended IS NULL OR rowid IN (SELECT rowid FROM job ORDER BY rowid DESC LIMIT 50)
+      ORDER BY ended IS NULL DESC,rowid DESC`).all()
   }
 
   show(id: string) {
     const job = this.db.query<Row, [string]>("SELECT * FROM job WHERE id=?").get(id)
     if (!job) return undefined
     const lines = [`${id}  ${job.symbol}  ${job.source}  ${job.status}`, new Date(job.started).toISOString()]
-    let tokens = 0, idea = ""
+    let tokens = 0, idea = "", expected = ""
     const time = (at: number) => ((at - job.started) / 1000).toFixed(2).padStart(8) + "s"
     for (const row of this.db.query<Event, [string]>("SELECT * FROM event WHERE job=? ORDER BY rowid").all(id)) {
       const data = JSON.parse(row.data)
@@ -114,16 +124,36 @@ export class Journal {
       tokens += row.tokens
       switch (row.kind) {
         case "test":
-          if (data.idea !== idea) log(`Idea  ${idea = data.idea}  Expected  ${data.expect}`)
-          log(`  ${data.variant}  ${data.score ?? "build failed"}${data.score == null ? "" : "%"}  ${data.decided_by}  ${data.ms}ms  ${data.id}`)
+          if (data.idea !== idea || data.expect !== expected) {
+            idea = data.idea
+            expected = data.expect
+            log(`Idea  ${idea}  Expected  ${expected}`)
+          }
+          log(`  ${data.variant}  ${data.score == null ? "build failed" : data.score + "%"}  ${data.decided_by ?? ""}  ${data.ms}ms  ${data.id}`)
           break
-        case "saved": log(`Library  ${data.id}  ${JSON.stringify(data.data)}`); break
-        case "call": log(`→ ${data.toolName} ${data.args.reason ?? data.args.test_id ?? ""}`); break
-        case "answer": log(`← ${data.name}  ${data.ms}ms  ${data.text.slice(0, 150).replaceAll("\n", " ")}`); break
-        case "message":
-          if (data.role === "assistant") log(`Model  ${row.tokens} tokens  ${data.content.filter((b: { type: string }) => b.type === "text").map((b: { text: string }) => b.text).join(" ").slice(0, 180)}`)
+        case "saved":
+          log(`Library  ${data.id}  ${data.data.observation ?? JSON.stringify(data.data)}`)
+          if (data.data.reusable_when) log(`  Reuse when  ${data.data.reusable_when}`)
           break
-        case "system": break
+        case "check":
+          log(`Check  ${data.status}  ${data.score_before}% → ${data.score_after}%  ${data.reasons.join(" ")}`)
+          break
+        case "call": log(`→ ${data.toolName} ${data.args?.reason ?? data.args?.test_id ?? ""}`); break
+        case "answer": {
+          const detail = data.text.startsWith("{") && !data.error ? "" : data.text.slice(0, 140).replaceAll("\n", " ")
+          log(`← ${data.name}  ${data.ms}ms  ${detail}`)
+          break
+        }
+        case "message": {
+          if (data.role !== "assistant") break
+          const blocks: { type: string; text: string }[] = data.content
+          const speech = blocks.filter(b => b.type === "text").map(b => b.text).join(" ")
+          log(`Model  ${row.tokens} tokens  ${speech.slice(0, 180)}`)
+          break
+        }
+        case "system": case "start": break
+        case "write-up": log(`Write-up  ${data}`); break
+        case "closed": log(`Closed  ${data.status}`); break
         default: log(`${row.kind}  ${row.data.slice(0, 300)}`)
       }
     }

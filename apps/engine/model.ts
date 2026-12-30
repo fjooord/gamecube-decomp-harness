@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
 import { InMemoryCredentialStore, InMemoryModelsStore, type ModelThinkingLevel,
-  isRetryableAssistantError, retryDelayMs, type FauxResponseStep, fauxProvider } from "@earendil-works/pi-ai"
-import { ModelRuntime, type AgentSession } from "@earendil-works/pi-coding-agent"
+  isRetryableAssistantError, retryDelayMs, type FauxResponseStep, fauxProvider } from "#pi/model"
+import { ModelRuntime, type AgentSession } from "#pi/session"
 import { Redacted } from "effect"
 import { setTimeout as delay } from "node:timers/promises"
 

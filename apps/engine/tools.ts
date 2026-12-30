@@ -1,7 +1,7 @@
-import { defineTool } from "@earendil-works/pi-coding-agent"
+import { defineTool } from "#pi/session"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
-import type { Job } from "./queue"
+import { targetArgs, type Job } from "./queue"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 
@@ -29,7 +29,7 @@ const extra = [Schema.Record(Schema.String, Schema.Unknown)] as const
 const results = Schema.Struct({
   results: Schema.Array(Schema.StructWithRest(Schema.Struct({
     id: Schema.String, score: Schema.NullOr(Schema.Number), error: Schema.NullOr(Schema.String), ms: Schema.Number,
-    decided_by: Schema.Literals(["blood", "real"])
+    decided_by: Schema.NullOr(Schema.Literals(["blood", "real"]))
   }), extra))
 })
 const check = Schema.StructWithRest(Schema.Struct({
@@ -65,7 +65,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     })
   }
 
-  const target = ["--function", job.symbol]
+  const target = targetArgs(job)
   const tests = (args: Static<typeof batch>) => Effect.gen(function* () {
     const idea = args.idea?.trim()
     if (!idea) return "Name the idea before testing variants."

@@ -30,11 +30,13 @@ function podman(args: string[], input = "", timeout = 90_000) {
 
 const remove = (name: string) => podman(["rm", "--force", "--time=0", "--ignore", name]).pipe(Effect.retry({ times: 2 }))
 
+export const ownerAlive = (pid: string | number) => existsSync(`/proc/${pid}`)
+
 export const sweep = Effect.gen(function* () {
   const lines = yield* podman(["ps", "-a", "--filter", `label=${label}`, "--format", `{{.ID}} {{.Label "${label}"}}`])
   for (const line of lines.trim().split("\n")) {
     const [id, pid] = line.split(" ")
-    if (id && /^\d+$/.test(pid) && !existsSync(`/proc/${pid}`)) yield* remove(id)
+    if (id && /^\d+$/.test(pid) && !ownerAlive(pid)) yield* remove(id)
   }
 })
 

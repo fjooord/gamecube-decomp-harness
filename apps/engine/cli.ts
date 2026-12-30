@@ -5,7 +5,7 @@ import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Schema } from "effect"
 import { fixture, scripted } from "./fake"
 import { queue } from "./queue"
-import { sweep } from "./sandbox"
+import { ownerAlive, sweep } from "./sandbox"
 import { Store } from "./store"
 import { callbacks } from "./tools"
 import { work, WorkerError } from "./worker"
@@ -13,6 +13,7 @@ import { work, WorkerError } from "./worker"
 const jobs = Schema.NonEmptyArray(Schema.Struct({
   source: Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/)),
   symbol: Schema.NonEmptyString,
+  unit: Schema.optionalKey(Schema.NonEmptyString),
   budget_minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0)))
 }))
 
@@ -48,21 +49,16 @@ const program = Effect.gen(function* () {
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(272000))
     }
     yield* sweep
+    journal.recover(ownerAlive)
     let failures = 0
     yield* queue(pending, workers, (job, unavailable) => Effect.gen(function* () {
       const id = journal.start(job)
       console.log(id, job.symbol, "started")
       yield* work(job, id, journal, config, unavailable, fake && scripted(fake)).pipe(
         Effect.matchCause({
-          onSuccess: result => {
-            journal.end(id, result.status, result)
-            console.log(id, result.status)
-          },
+          onSuccess: result => console.log(id, result.status),
           onFailure: cause => {
-            const error = Cause.pretty(cause)
-            journal.event(id, "error", error)
-            journal.end(id, "failed", { error })
-            console.error(id, error)
+            console.error(id, Cause.pretty(cause))
             failures++
           }
         })
@@ -73,4 +69,8 @@ const program = Effect.gen(function* () {
   yield* run.pipe(Effect.provide(Store.layer(path)))
 })
 
-program.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ preserveEmptyStrings: true }))), Effect.ensuring(Effect.promise(() => callbacks.dispose())), BunRuntime.runMain)
+program.pipe(
+  Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ preserveEmptyStrings: true }))),
+  Effect.ensuring(Effect.promise(() => callbacks.dispose())),
+  BunRuntime.runMain
+)
