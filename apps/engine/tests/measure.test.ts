@@ -1,0 +1,96 @@
+import { Database } from "bun:sqlite"
+import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { candidates, recorder } from "../measure"
+import { entries, historyPath, readBuilds, type Entry, type Measurement } from "../measure/history"
+import { progress } from "../measure/progress"
+import { Journal } from "../store"
+
+const target = { symbol: "add", unit: "demo", source: "src/demo.c" }
+const saved = { status: "passed", score_after: 100, review: { verdict: "natural" }, patch: "patch" }
+const base: Measurement = { report: "initial", exact: 10, total: 20, matchedBytes: 200, codeBytes: 400, changes: [] }
+const candidate = { ...target, job: "id", patch: "diff" }
+
+test("only closed, saved, exact natural checks enter the build, including failed write-ups", () => {
+  const j = new Journal(":memory:")
+  for (const check of [{ ...saved, review: null }, { ...saved, status: "rejected" },
+    { ...saved, score_after: 99 }, { ...saved, patch: "" }, { ...saved, review: { verdict: "unsure" } },
+    { ...saved, review: { verdict: "nudge" } }]) {
+    const id = j.start(target)
+    j.event(id, "review", { verdict: "natural" })
+    j.end(id, "passed", { check })
+  }
+  const one = j.start(target)
+  j.end(one, "passed", { check: saved })
+  const two = j.start(target)
+  j.accept(two, saved)
+  const at = j.db.query<{ n: number }, []>("SELECT max(rowid) n FROM event").get()!.n
+  expect(candidates(j.db).map(c => c.job)).toEqual([one])
+  j.end(two, "interrupted", {})
+  expect(candidates(j.db, at)).toEqual([{ job: two, unit: target.unit, symbol: target.symbol, patch: saved.patch }])
+  j.db.close()
+})
+
+test("same patch or target is a duplicate only after a successful build", () => {
+  const db = new Database(":memory:")
+  const log = recorder(db, "first")
+  log.record(null, base)
+  log.record(candidate, { reason: "conflict" })
+  const retry = { ...candidate, job: "retry" }
+  expect(log.duplicate(retry)).toBe(false)
+  log.record(retry, base)
+  expect(log.duplicate({ ...retry, patch: "other" })).toBe(true)
+  expect(log.duplicate({ ...retry, unit: "other" })).toBe(true)
+  expect(log.duplicate({ ...retry, unit: "other", patch: "other" })).toBe(false)
+  expect(recorder(db, "first").seen(retry)).toBe(true)
+  expect(entries(db, "first", 2)).toHaveLength(1)
+  expect(() => entries(db, "elsewhere")).toThrow("different journal")
+  db.close()
+})
+
+test("a live viewer discovers measurements without worker events or leaking patches", () => {
+  const dir = mkdtempSync(join(tmpdir(), "engine-history-"))
+  const j = new Journal(join(dir, "run.db"))
+  try {
+    const first = j.start(target)
+    expect(readBuilds(j.db, 0).state).toBe("missing")
+    const db = new Database(historyPath(j.db), { create: true })
+    const log = recorder(db, first)
+    log.record(null, base)
+    expect(readBuilds(j.db, 0).builds).toHaveLength(1)
+    log.record({ ...candidate, patch: "private patch" }, { reason: "build failed" })
+    const added = readBuilds(j.db, 1)
+    expect(added.builds).toHaveLength(1)
+    expect(JSON.stringify(added)).not.toContain("private patch")
+    db.close()
+    expect(readBuilds(j.db, 0).builds).toHaveLength(2)
+    const changed = new Database(historyPath(j.db))
+    changed.run("UPDATE build SET result='invalid'")
+    expect(readBuilds(j.db, 0).state).toBe("unavailable")
+    changed.run("UPDATE build SET journal='unrelated'")
+    expect(readBuilds(j.db, 2).state).toBe("unavailable")
+    changed.close()
+  } finally {
+    j.db.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test("time spacing, range baseline, loss of an exact function and refusals are visible", () => {
+  const entry = (at: number, result: Entry["result"]) => ({ seq: at, job: String(at), at, hash: "", result })
+  const builds = [entry(10,base),entry(20,{ ...base, exact: 12 }),entry(30,{ reason:"conflict" }),
+    entry(50,{ ...base, exact: 11, matchedBytes: 199, changes: [{ ...target, before: 100, after: 94 }] }),
+    entry(60,{ reason:"build failed" }),entry(70,{ reason:"duplicate" })]
+  expect(progress([], 0)).toBeNull()
+  const all = progress(builds, 0)!
+  expect(all.points.map(p => p.at)).toEqual([10, 20, 50])
+  expect(all.latest.at).toBe(50)
+  expect(all.drops).toHaveLength(1)
+  expect(all.duplicates).toHaveLength(1)
+  expect(all.refused).toHaveLength(2)
+  expect(progress(builds, 21)).toMatchObject({ exact:-1, code:-0.25 })
+  expect(progress(builds, 51)?.points).toHaveLength(0)
+  expect(progress(builds, 51)?.latest.at).toBe(50)
+})

@@ -95,3 +95,76 @@ Each command has a 120-second limit.
 | `ENGINE_THINKING` | `high` |
 | `ENGINE_CONTEXT` | 272000 tokens |
 | `ENGINE_DB` | `engine.sqlite` for live jobs, `fake.sqlite` for scripted jobs |
+
+## Watch workers in the dashboard
+
+Build the existing frontend from the repository root with the linked Codecaine Core checkout.
+The engine serves that bundle from `apps/frontend/dist` with a read-only data source.
+The regular dashboard server keeps its current workflows.
+
+```sh
+bun run ui:build
+bun apps/engine/cli.ts view --db engine.sqlite --port 4174
+```
+
+Open http://127.0.0.1:4174. The server has no login. Keep the default loopback address.
+Use `--host` only on a trusted private network. Anyone who can reach it can read
+the private messages, source code and diffs in a trace. Use `--snapshot` for a
+backup to freeze the worker clock at its last event.
+
+Harness shows the open jobs, the saved results and the changes in combined builds.
+A worker stays active until its closing event. The quiet filter includes three
+minutes without an event or three minutes without a tool while replies continue.
+Open a function for every test, compiler check, gate decision, saved patch and
+other attempts on the same unit and symbol. Older journals may lack initial scores,
+queue depth, slot numbers or a gate. Inferred slots are never worker identities.
+
+The period selects finished jobs by closing time and builds by measurement time.
+Tokens use message time. Today starts at local midnight. Open jobs remain visible.
+A test can reach 100% more than once. A compiler check can pass and still yield a
+nudge or an uncertain review. Only the build report moves the chart.
+
+## Measure combined progress
+
+On a Linux engine host, point `ENGINE_GAME` at the clean prepared Sunshine game
+and `ENGINE_IMAGE` at the installed worker image. Start after the first job starts.
+
+```sh
+bun apps/engine/cli.ts measure --db engine.sqlite --follow
+```
+
+Omit `--follow` for a single pass. The optional `--from open.json` verifies the
+input scores against the original report and records the initial non-stack target
+count. This is a historical selector input, separate from the report denominator.
+
+The collector reads the journal without writing to it. It creates a private
+`engine.sqlite.builds.sqlite` beside it. Keep these files together. Use one
+collector per journal. On restart it rebuilds the baseline in a disposable copy,
+reapplies the previously measured patches and checks the last report digest.
+
+A closed job qualifies only with a saved, passed 100% check and a natural review
+on that check. A failed write-up can leave a valid saved check. Repeated successful
+unit/symbol pairs and identical patches are skipped. A conflict, failed build,
+missing or incomparable report, or missed target leaves the last measurement intact.
+History records refusals. A new job can retry a refused patch.
+
+Each step applies one more qualifying patch in the same private game copy, runs
+the default Ninja build and regenerates the whole GMSJ01 objdiff report. Exact
+counts functions scored at 100%. Matched code divides matched code bytes by total
+code bytes. Neither metric is a fuzzy average, a count of selected jobs or proof
+of a byte-identical game image. The report includes collateral changes and can go
+down. Measurements reflect the combined copy at build time, independent of the
+worker timestamps and the upstream repository.
+
+## Replay a recording
+
+Take a SQLite backup. The output file must be new. A partial recording keeps
+unfinished jobs open. Replay does not run workers or show future build measurements.
+
+```sh
+sqlite3 -readonly engine.sqlite '.backup recording.sqlite'
+python3 apps/engine/view/replay.py recording.sqlite playback.sqlite --speed 20
+```
+
+Point the dashboard at playback.sqlite while the script runs. Add `--loop` to repeat,
+`--places 100` to reschedule, or `--pause-at 120` to inspect the first two minutes.
