@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
+import { existsSync, readFileSync } from "node:fs"
+import { mkdtemp, readlink, rm } from "node:fs/promises"
 import type { Script } from "../fake"
 import { AgentHost } from "../mcp"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 import { call, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
@@ -120,6 +123,62 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(events("retry")).toHaveLength(1)
     expect(events("check")).toHaveLength(1)
   }, 10000)
+
+  test("a killed child resumes without repeating an edit", async () => {
+    const { events, result } = await run([edit("base", "right"), { kill: true }, finish(), done()])
+    expect(result.check?.score_after).toBe(100)
+    expect(events("retry")).toHaveLength(1)
+    expect(events("call").map(c => c.toolName)).toEqual(["edit", "finish"])
+    expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+  }, 10000)
+
+  test("two empty turns get one reminder and a final check", async () => {
+    const { events, result } = await run([{ text: "" }, { text: "" }, done()])
+    expect(result.status).toBe("nothing")
+    expect(events("check")).toHaveLength(1)
+    expect(events("message").filter(m => m.role === "user").map(m => m.content[0].text)).toMatchObject([
+      expect.stringContaining("Match demo"), "Test an idea or call finish.", expect.stringContaining("Coding is over")
+    ])
+  })
+
+  test("Ctrl-C reaps the active CLI, removes its home and container, and closes the journal", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gc-interrupt-"))
+    const file = join(dir, "jobs.sqlite")
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../cli.ts"), "run",
+      "--jobs", join(import.meta.dir, "jobs.json"), "--fake", join(import.meta.dir, "fake.json")], {
+      cwd: dir, env: { ...process.env, ENGINE_DB: file, ENGINE_IMAGE: config.image, ENGINE_GAME: "" },
+      stderr: "pipe", stdout: "pipe"
+    })
+    try {
+      const limit = Date.now() + 10000
+      let pid: number | undefined
+      while (Date.now() < limit && child.exitCode === null && !pid) {
+        const children = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8")
+        for (const p of children.trim().split(" ").filter(Boolean)) {
+          try {
+            if (readFileSync(`/proc/${p}/cmdline`, "utf8").includes("fake-cli.ts")) pid = Number(p)
+          } catch { /* short-lived Podman child */ }
+        }
+        if (!pid) await Bun.sleep(5)
+      }
+      expect(pid).toBeDefined()
+      const cwd = await readlink(`/proc/${pid}/cwd`)
+      child.kill("SIGINT")
+      await child.exited
+      expect(existsSync(`/proc/${pid}`)).toBe(false)
+      expect(existsSync(join(cwd, ".."))).toBe(false)
+      const db = new Database(file, { readonly: true })
+      try {
+        const row = db.query<{ data: string }, []>("select data from event where kind='container'").get()!
+        expect(Bun.spawnSync(["podman", "container", "exists", JSON.parse(row.data).name]).exitCode).toBe(1)
+        expect(db.query("select status from job").get()).toEqual({ status: "interrupted" })
+      } finally { db.close() }
+    } finally {
+      if (child.exitCode === null) child.kill("SIGINT")
+      await child.exited
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 20000)
 
   test("a private game copy can change its sources but cannot write the base", async () => {
     const game = await mkdtemp("./test-game-")
