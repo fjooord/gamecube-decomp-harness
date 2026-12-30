@@ -28,7 +28,6 @@ while (state.next < script.length) {
   const step = script[state.next++]
   await Bun.write(saved, JSON.stringify(state))
   if ("kill" in step) process.kill(process.pid, "SIGKILL")
-  else if ("wait" in step) await Bun.sleep(step.wait)
   else if ("error" in step) {
     emit({ type: "turn.failed", error: { message: step.error } })
     process.exitCode = 1

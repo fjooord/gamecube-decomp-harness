@@ -139,6 +139,9 @@ Already tried: ${JSON.stringify(journal.history(job))}`
     for (const text of [initial, "Test an idea or call finish."]) {
       const turn = yield* prompt(text)
       if (state.stop) return
+      // A reviewer can finish between deadline checks. Never give a late
+      // verdict another coding turn or run the final check a second time.
+      if (Date.now() >= state.deadline) { state.stop = "timeout"; return }
       if (turn.full) { state.stop = "context"; return }
       if (state.best && !state.clue) { state.stop = "passed"; return }
       if (text !== initial) {

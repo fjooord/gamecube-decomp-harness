@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
+import { forward } from "../gateway"
 import { retryable } from "../model"
 import { review, reviewInput } from "../review"
 
@@ -23,4 +24,67 @@ test("review context selects the requested class even when the first hunk change
   expect(input.before).toContain("move()")
   expect(input.after).toContain("turn()")
   expect(input.after).not.toContain("A::control()")
+})
+
+test("a partial stream with a tool call is discarded and retried with identical input", async () => {
+  const attempts: number[] = []
+  const requests: string[] = []
+  const replies: unknown[] = []
+  const call = { type: "function_call", namespace: "mcp__engine", name: "read", call_id: "a", arguments: "{}" }
+  const item = `data: ${JSON.stringify({ type: "response.output_item.done", item: call })}\n\n`
+  const end = 'data: {"type":"response.completed","response":{"usage":{"input_tokens":150,"input_tokens_details":{"cached_tokens":120},"output_tokens":8}}}\n\n'
+  const req = new Request("http://localhost/abc", { method: "POST", body: JSON.stringify({
+    model: "gpt-test", stream: true, input: [{ role: "developer", content: "host" }],
+    tools: [{ name: "exec" }, { name: "mcp__engine", tools: [{ name: "read" }] }]
+  }) })
+  await forward({ model: "gpt-test", prompt: "Test.", names: ["read"], reply: m => replies.push(m),
+    retry: attempt => attempts.push(attempt), send: async (_, __, body) => {
+      requests.push(body)
+      return new Response(requests.length === 1 ? item : item + end)
+    } }, req, new AbortController().signal)
+  expect(requests).toHaveLength(2)
+  expect(requests[0]).toBe(requests[1])
+  expect(JSON.parse(requests[0])).toMatchObject({ instructions: "Test.", input: [], tools: [{ name: "mcp__engine" }] })
+  expect(attempts).toEqual([1])
+  expect(replies).toEqual([{ usage: { input: 30, cacheRead: 120, output: 8, cacheWrite: 0 },
+    content: [{ type: "toolCall", name: "read", id: "a", arguments: {} }] }])
+})
+
+test("a 429 and an outage pause new work until the same request succeeds", async () => {
+  const attempts: number[] = []
+  const bodies = new Set<string>()
+  const replies: unknown[] = []
+  const req = new Request("http://localhost/abc", { method: "POST", body: JSON.stringify({
+    model: "claude-test", stream: true, tools: [{ name: "mcp__engine__read" }]
+  }) })
+  const result = await forward({ model: "claude-test", prompt: "Test.", names: ["read"], reply: m => replies.push(m),
+    retry: n => attempts.push(n), send: async (_, __, body) => {
+      bodies.add(body)
+      if (!attempts.length) return new Response(null, { status: 429 })
+      if (attempts.length === 1) return new Response(null, { status: 503 })
+      return new Response([
+        'data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":2,"cache_creation_input_tokens":10,"cache_read_input_tokens":55}}}',
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}',
+        'data: {"type":"message_stop"}'
+      ].join("\n\n"))
+    } }, req, new AbortController().signal)
+  expect(result.ok).toBe(true)
+  expect(attempts).toEqual([1, 2])
+  expect(bodies.size).toBe(1)
+  expect(replies).toEqual([{ content: [], responseId: "m", rawStopReason: "end_turn",
+    usage: { input: 2, output: 4, cacheRead: 55, cacheWrite: 10 } }])
+}, 8000)
+
+test("a native tool request never reaches either CLI", async () => {
+  for (const model of ["gpt-test", "claude-test"]) {
+    const req = new Request("http://localhost/abc", { method: "POST",
+      body: JSON.stringify({ model, input: [], tools: [], stream: true }) })
+    const item = model.startsWith("gpt") ?
+      { type: "response.output_item.done", item: { type: "custom_tool_call", name: "exec", namespace: "functions" } } :
+      { type: "content_block_start", content_block: { type: "tool_use", name: "WebFetch" } }
+    const result = await forward({ model, prompt: "Test.", names: [], reply: () => { throw new Error("unexpected reply") },
+      retry: () => { throw new Error("unexpected retry") }, send: async () => new Response("data: " + JSON.stringify(item))
+    }, req, new AbortController().signal)
+    expect(result.status).toBe(400)
+  }
 })

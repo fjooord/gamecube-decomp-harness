@@ -108,6 +108,8 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(attempts).toBe(3)
     expect(exported.checks).toHaveLength(1)
     expect(exported.reviews[0].attempt).toBe(3)
+    expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+    expect(result.stoppedBy).toBe("timeout")
     expect(events("review-retry")).toHaveLength(2)
     expect(result.status).toBe("clue")
     expect(result.check).toBeUndefined()

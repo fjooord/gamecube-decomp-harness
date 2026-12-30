@@ -43,14 +43,17 @@ function readStream(stream: string, codex: boolean, names: string[]): Reply | un
     if (e.type === "error" || e.type === "response.failed")
       throw new Error(JSON.stringify(e.error ?? e.response?.error))
     if (codex) {
-      if (e.type === "response.output_item.done") {
+      if (e.type === "response.output_item.added" || e.type === "response.output_item.done") {
         const item = e.item
+        if (item.type === "function_call") {
+          if (item.namespace !== "mcp__engine" || !names.includes(item.name)) throw new Error("Forbidden tool")
+        } else if (item.type !== "message" && item.type !== "reasoning") throw new Error("Forbidden tool")
+        if (e.type !== "response.output_item.done") continue
         if (item.type === "message") {
           for (const b of item.content) if (b.type === "output_text") content.push({ type: "text", text: b.text })
         } else if (item.type === "function_call") {
-          if (item.namespace !== "mcp__engine" || !names.includes(item.name)) throw new Error("Forbidden tool")
           content.push({ type: "toolCall", name: item.name, id: item.call_id, arguments: JSON.parse(item.arguments) })
-        } else if (item.type !== "reasoning") throw new Error("Forbidden tool")
+        }
       }
       if (e.type === "response.completed") {
         const u = e.response.usage
@@ -115,7 +118,7 @@ export async function forward(options: ModelOptions, req: Request, signal: Abort
     payload.parallel_tool_calls = false
   }
   const offered: string[] = codex ? payload.tools.flatMap((t: { tools: { name: string }[] }) => t.tools.map(f => f.name))
-    : (payload.tools ?? []).map((t: { name: string }) => t.name.replace(/^mcp__engine__/, ""))
+    : (payload.tools ?? []).map((t: { name: string }) => t.name.startsWith("mcp__engine__") ? t.name.slice("mcp__engine__".length) : "")
   if (offered.length !== names.length || !names.every(name => offered.includes(name))) return bad()
   const body = JSON.stringify(payload)
   const headers = new Headers(req.headers)
