@@ -64,7 +64,7 @@ priv struct Tried { wrong: u64, code: Code, text: str }
 
 priv fn run_try(c: Case, name: str, move lines: Vec<str>) -> Tried needs { std.sys.Fs, std.sys.Process } {
     try {
-        let done = compile_recorded(c.job, c.tree, name, .Some(c.record.number), lines)?
+        let done = compile_recorded(c.job, c.tree, name, lines)?
         Tried { wrong: wrong_places(done.code, c.target), code: done.code, text: done.text }
     } catch { Failed { .. } => Tried { wrong: SPILLS, code: Code { words: [], keys: [], calls: [], points_to: [] }, text: "" } }
 }

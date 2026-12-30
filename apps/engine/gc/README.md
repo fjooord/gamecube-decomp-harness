@@ -6,6 +6,7 @@ One small Blood program that tests, keeps and checks code edits for a decompilat
 |---|---|---|
 | `gc diff --function F [--rows 24]` | Scores the file as it is now and shows the rows that differ | Blood |
 | `gc test --function F --batch FILE` | Scores up to many patches at once, best first. `/work` stays the same | Blood, and real MWCC again for each 100% |
+| `gc why --function F` | Says which choice of the compiler makes the code differ, and what kind of edit changes it. See [why](../why/README.md) | the recorder |
 | `gc keep --patch FILE` or `--edits FILE` | Puts one change into `/work`, all of it or nothing | none |
 | `gc check --function F` | The final check against the base revision | real MWCC only |
 
@@ -25,6 +26,7 @@ A variant of `gc test` has an `id` and one of two forms. `gc keep --edits` takes
 - Windows and normal line ends count as equal, and the file keeps its own.
 - Every variant answers with `patch`, the diff from `/work`, also when it does not compile. It is null when the edit does not fit.
 - `error_kind` is `edit` when the edit does not fit the file and `compile` when the compiler refuses the code. It is null when `gc` itself could not go on.
+- `inside` says in one line what the edit changed in the compiler, seen from the original. See [why](../why/README.md). It is null when the file cannot be recorded or real MWCC made the object.
 - `delta` is null and `worse` is empty when the file as it is now does not compile.
 
 ## How it works
