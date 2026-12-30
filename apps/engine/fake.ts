@@ -9,7 +9,7 @@ export const fixture = Schema.Union([
 ])
 
 export const call = (name: string, args: object) => ({ name, args })
-export type Script = Array<ReturnType<typeof call> | { text: string } | { error: string } | { kill: true }>
+export type Script = Array<ReturnType<typeof call> | { text: string } | { error: string } | { kill: true } | { waitMs: number }>
 
 export function scripted(data: typeof fixture.Type): Script {
   if ("finish" in data) return [

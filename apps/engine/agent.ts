@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
-import { homedir, tmpdir } from "node:os"
+import { mkdir, rm, writeFile } from "node:fs/promises"
+import { homedir } from "node:os"
 import { join } from "node:path"
+import { newHome } from "./agent-home"
 import { backoff, emptyUsage, forward, gateway, type Reply, type Retry, type Upstream } from "./gateway"
 import { mcp, type AgentHost, type Tool } from "./mcp"
 import type { ModelConfig } from "./model"
@@ -75,8 +76,17 @@ function binary(name: string) {
   return Bun.which(name) ?? join(homedir(), ".local/bin", name)
 }
 
+// setpriv execs the CLI in place. Check the parent after installing the
+// death signal to cover the race where the engine died before setpriv ran.
+function owned(cmd: string[]) {
+  return process.platform === "linux" ? [
+    "/usr/bin/setpriv", "--pdeathsig", "KILL", "--", "/bin/sh", "-c",
+    'test "$PPID" = "$0" || exit 1; exec "$@"', String(process.pid), ...cmd
+  ] : cmd
+}
+
 export async function version(model: string) {
-  const proc = Bun.spawn([binary(model.startsWith("gpt-") ? "codex" : "claude"), "--version"], {
+  const proc = Bun.spawn(owned([binary(model.startsWith("gpt-") ? "codex" : "claude"), "--version"]), {
     env: { PATH: "/usr/bin:/bin" }, stdout: "pipe", stderr: "ignore"
   })
   if (await proc.exited) throw new Error("Invalid request: unavailable CLI")
@@ -85,7 +95,7 @@ export async function version(model: string) {
 
 export async function conversation(host: AgentHost["Service"], agent: Agent) {
   const send = agent.send ?? (agent.script ? undefined : await gateway())
-  const home = await mkdtemp(join(tmpdir(), "gc-agent-"))
+  const home = await newHome()
   const cwd = join(home, "empty")
   const close = () => rm(home, { recursive: true, force: true })
   try {
@@ -131,7 +141,7 @@ export async function conversation(host: AgentHost["Service"], agent: Agent) {
       try {
         const { cmd, env } = await command(agent, home, route.url, session)
         active.throwIfAborted()
-        const child = Bun.spawn(cmd, { cwd, env, detached: true, stdin: new Blob([text]), stdout: "pipe", stderr: "ignore" })
+        const child = Bun.spawn(owned(cmd), { cwd, env, detached: true, stdin: new Blob([text]), stdout: "pipe", stderr: "ignore" })
         const kill = () => {
           try { process.kill(-child.pid, "SIGKILL") } catch { child.kill("SIGKILL") }
         }

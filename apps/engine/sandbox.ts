@@ -3,6 +3,7 @@ import { existsSync } from "node:fs"
 import { mkdir, readdir, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import { Data, Effect } from "effect"
+import { sweepHomes } from "./agent-home"
 
 export class SandboxError extends Data.TaggedError("SandboxError")<{
   message: string
@@ -37,6 +38,7 @@ const remove = (name: string) => host("podman", ["rm", "--force", "--time=0", "-
 export const ownerAlive = (pid: string | number) => existsSync(`/proc/${pid}`)
 
 export const sweep = Effect.gen(function* () {
+  yield* Effect.tryPromise(sweepHomes)
   const lines = yield* host("podman", ["ps", "-a", "--filter", `label=${label}`, "--format", `{{.ID}} {{.Label "${label}"}}`])
   for (const line of lines.trim().split("\n")) {
     const [id, pid] = line.split(" ")
