@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "module": "Preserve",
+    "target": "ESNext",
+    "types": ["bun-types"],
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["*.ts", "tests/*.ts"]
+}
