@@ -81,6 +81,18 @@ It speaks only when an instruction that both sides have uses a slot. How often i
 
 The other answers point below a temporary without a name (30) or say that two variables stand the other way round (2). A room below a temporary was not checked, because the finished text has no name to look for. The words after the colon say what can stand there, not what does.
 
+When no gap shows, but the frame has another size, `value` gives the size of the room as a range, because a frame is a multiple of 8:
+
+- `` the original has 1 to 8 bytes more above `below`: most often a variable that the function declares before it ``. The code uses `below` at the same place in both, so all of the room is above it. `real_code` is empty then, because the cause was a declared variable in each case that could be checked.
+- `the original has 21 to 28 bytes more for variables and temporaries. No instruction shows where`. One pasted call takes 4 to 12 bytes most often, so with more than 16 bytes `edit` says to look for more than one.
+
+| Cases without a gap | Gives the size | Also names a place | Checked with the finished text | Right |
+|---|---|---|---|---|
+| Code of live workers (72 states of 45 functions) | 67 | 8 | 53 | 53 |
+| Hidden cases (160) | 148 | 1 | 148 | 148 |
+
+The place is right in the 8 cases that could be checked: a declared variable more, or one less. In the other cases the frame has the same size, or the compiler wrote no slots.
+
 ## The line in `gc test`
 
 `inside` says what an edit changed in the compiler, seen from the original. For example:

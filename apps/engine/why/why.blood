@@ -347,6 +347,14 @@ priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
     let changes = slot_changes(c.record, c.now.code, c.target)
     for i in 0..changes.len() { if i == 0 { a.value = changes[i].clone() } else if i < 4 { a.also.push(changes[i].clone()) } }
     if x < y { a.edit = "Most often the original calls an inline function that ours writes out, or it has `x += y` where ours has `x = x + y`. Each takes 8 bytes or more of the frame, also when the code stays equal." }
+    if changes.is_empty() && x > 0 && y > 0 {
+        let (least, room) = frame_room(c.record, c.now.code, c.target, y - x)
+        a.value = room
+        if a.value.contains(MORE_ABOVE) {
+            a.edit = if x < y { "Give a name to a value that ours calculates in place. A declared variable takes room also when the code stays equal." }
+                else { "Take away a declared variable: write its value where it is used." }
+        } else if least > 16 { a.edit = "${a.edit} One pasted call takes 4 to 12 bytes most often, so look for more than one." }
+    }
     a.cannot_tell = "Which variable or temporary takes the space. All other code is equal."
 }
 
@@ -355,7 +363,7 @@ priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
 priv fn can_be_real_code(a: WhyAnswer) -> bool {
     match a.choice {
         "" | "value" => false,
-        "stack slot" => a.edit != "",
+        "stack slot" => a.edit != "" && !a.value.contains(MORE_ABOVE),
         _ => !a.value.contains(READS_AGAIN) && !a.value.contains(STAYS_CALL),
     }
 }

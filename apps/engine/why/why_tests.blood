@@ -284,3 +284,20 @@ test "where the original has more room in the frame" {
     ]
     for (a, b, x, y, text) in cases { assert std.text.join(slot_changes(record, uses(a, b), uses(x, y)), "|") == text }
 }
+
+test "how much room the original has when no gap shows it" {
+    let .Some(record) = read_record(FRAME, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    // The variables of ours end at 80, so a frame of 8 bytes more has room for 1 to 8.
+    let cases: Vec<(u32, u32, i64, i64, str)> = [
+        (20, 20, 8, 1, "the original has 1 to 8 bytes more above `pos`: most often a variable that the function declares before it"),
+        (20, 20, -8, -15, "ours has 8 to 15 bytes more above `pos`: most often a variable that the function declares before it"),
+        (12, 12, 8, 1, "the original has 1 to 8 bytes more above the variables of the pasted `TActor::getPosition`: most often a variable that the function declares"),
+        // `this` is an argument, and `@8` has no name.
+        (8, 16, 24, 17, "the original has 17 to 24 bytes more for variables and temporaries. No instruction shows where"),
+        (20, 20, 0, 0, ""),
+    ]
+    for (a, b, more, least, text) in cases {
+        let (from, room) = frame_room(record, uses(a, b), uses(a, b), more)
+        assert from == least && room == text
+    }
+}
