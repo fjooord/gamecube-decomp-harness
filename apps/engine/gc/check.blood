@@ -6,7 +6,7 @@ pub struct Change { unit: str, function: str, from: f64, to: f64 }
 
 @derive(std.Json)
 pub struct CheckAnswer {
-    status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, better: Vec<Change>, worse: Vec<Change>,
+    status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, warnings: Vec<str>, better: Vec<Change>, worse: Vec<Change>,
     map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
 }
 
@@ -229,7 +229,7 @@ pub fn check(function: str, wanted: str, at_once: u64, tools: str, scratch: str)
     let unit = find_unit(base, function, wanted)?
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
-        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], better: [], worse: [],
+        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [],
         map_errors: [], evidence: [], files: [], formatted: [], patch: "",
     }
     for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
@@ -239,7 +239,11 @@ pub fn check(function: str, wanted: str, at_once: u64, tools: str, scratch: str)
     out.patch = work_diff(revision, scratch, [])?
     let units = read_units()?
     let map = linker_map(units[0].base_path)?
-    for (file, lines) in added_lines(work_diff(revision, scratch, ["-U0"])?) {
+    let changes = added_lines(work_diff(revision, scratch, ["-U0"])?)
+    let fakes = look_for_fakes(changes)?
+    out.reasons.append_move(fakes.reasons)
+    out.warnings = fakes.warnings
+    for (file, lines) in changes {
         if !is_source(file) { continue }
         let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$file")?)
         out.reasons.append_move(find_tricks(file, text, lines, { n => map.contains(" ${n}__") || map.contains(" $n ") }))

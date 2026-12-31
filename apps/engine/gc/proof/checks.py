@@ -11,6 +11,8 @@ CARD, CARD_H = "src/System/CardManager.cpp", "include/System/CardManager.hpp"
 JUMP, SLIP = "src/Player/MarioJump.cpp", "\tif (mStatusTimer > 120 && mPosition.y - mGroundHeight > 500.0f)\n"
 GUIDE, SHOW = "src/GC2D/Guide.cpp", "\tunk128[0]->getPane()->show();\n\tunk128[1]->getPane()->show();\n"
 PHYSICS, FLOOR, GROUND = "src/Player/MarioPhysics.cpp", "\t\tf32 floorY;\n", "\t\tconst TBGCheckData* ground;\n"
+WANWAN, TARGET, CLAMP = "src/Enemy/bosswanwan.cpp", "\tJGeometry::TVec3<f32> pos = mCurrentTarget.getPoint();\n\n\tpos.sub(mPosition);\n", "diff = (diff > -turnSpeed) ? diff : -turnSpeed;"
+FRAME, OWN = "only the stack frame supports this edit", "calls `getPosition()` for `mPosition`, a field of its own class"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
@@ -33,7 +35,7 @@ def says(answer, *parts):
 
 CASES = {
     "an untouched tree": (lambda: None, lambda a: a["status"] == "nothing" and a["files"] == [] and a["patch"] == ""),
-    "a real improvement (upstream 15ffa7ee, CardManager)": (improve, lambda a: a["status"] == "passed" and a["score_after"] > a["score_before"] and a["patch"].startswith("diff --git") and not a["worse"]),
+    "a real improvement (upstream 15ffa7ee, CardManager)": (improve, lambda a: a["status"] == "passed" and a["score_after"] > a["score_before"] and a["patch"].startswith("diff --git") and not a["worse"] and not a["warnings"]),
     "the same, badly formatted": (
         lambda: (improve(), edit(CARD, "void TCardManager::format() { issue(CMD_FORMAT); }", "void   TCardManager::format( ) {\n issue( CMD_FORMAT ) ; }")),
         lambda a: a["status"] == "passed" and a["formatted"] == [CARD],
@@ -53,7 +55,7 @@ CASES = {
     ),
     "an inline getter that only moves the stack, to 100%": (
         lambda: edit(JUMP, SLIP, SLIP.replace("mPosition", "getPosition()")),
-        lambda a: a["reasons"] == ["only the stack frame supports this edit"] and [b["function"] for b in a["better"]] == ["slipFalling__6TMarioFv"] and a["better"][0]["to"] == 100,
+        lambda a: says(a, OWN, FRAME) and len(a["reasons"]) == 2 and [b["function"] for b in a["better"]] == ["slipFalling__6TMarioFv"] and a["better"][0]["to"] == 100,
     ),
     "a new variable that moves the stack the same way, to 100%": (
         lambda: edit(JUMP, SLIP, "\tu32 room = 0;\n" + SLIP),
@@ -69,11 +71,23 @@ CASES = {
     ),
     "the same, and a getter": (
         lambda: (edit(PHYSICS, FLOOR + GROUND, GROUND + FLOOR), edit(JUMP, SLIP, SLIP.replace("mPosition", "getPosition()"))),
-        lambda a: a["reasons"] == ["only the stack frame supports this edit"] and len(a["better"]) == 2 and a["evidence"] == [],
+        lambda a: says(a, OWN, FRAME) and len(a["reasons"]) == 2 and len(a["better"]) == 2 and a["evidence"] == [],
     ),
     "an inline getter that only moves the stack, and no function is at 100%": (
         lambda: edit("src/Player/MarioRun.cpp", "&& mWaterGun->isEmitting()", "&& getWaterGun()->isEmitting()"),
-        lambda a: a["reasons"] == ["only the stack frame supports this edit"] and a["status"] == "rejected",
+        lambda a: says(a, "MarioRun.cpp:", "calls `getWaterGun()` for `mWaterGun`, a field of its own class", FRAME) and len(a["reasons"]) == 2,
+    ),
+    "a getter that people really call in its own class, and a clamp that the code shows, to 100%": (
+        lambda: (edit(WANWAN, TARGET, TARGET.replace("mCurrentTarget", "getCurrentTarget()")), edit(WANWAN, CLAMP, "diff = MsMax(diff, -turnSpeed);")),
+        lambda a: a["status"] == "passed" and a["better"][0]["to"] == 100 and len(a["warnings"]) == 1 and "calls `getCurrentTarget()` for `mCurrentTarget`" in a["warnings"][0],
+    ),
+    "an own getter of a class that the source itself declares": (
+        lambda: edit(CARD, "s32 writeCount   = mWriteCount;", "s32 writeCount   = getWriteCount();"),
+        lambda a: says(a, "CardManager.cpp:87 calls `getWriteCount()` for `mWriteCount`, a field of its own class"),
+    ),
+    "an accessor that the docs of the game refute": (
+        lambda: edit(PHYSICS, "\t\tif (!gpMap->isTouchedWallsAndMoveXZ(&rec))", "\t\tif (!SMSGetMap()->isTouchedWallsAndMoveXZ(&rec))"),
+        lambda a: says(a, "MarioPhysics.cpp:102 calls `SMSGetMap()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor refuted"),
     ),
     "a pragma": (lambda: (improve(), edit(CARD, "void TCardManager::format()", "#pragma optimize_for_size on\nvoid TCardManager::format()")), lambda a: says(a, "adds a pragma")),
     "a wrong constant that the scores cannot see": (

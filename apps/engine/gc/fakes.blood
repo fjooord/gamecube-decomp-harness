@@ -1,0 +1,405 @@
+/// Finds accessors that an edit adds for the stack frame and not for the game: a getter for a field of the own class, and an accessor
+/// that the game's docs refute. It reads words and signs, and the classes of the headers.
+namespace gc
+
+/// A class of the headers. `getters` has the plain ones, `T getX() const { return mX; }`, with their member. `fields` has the class of each field.
+priv struct Class { bases: Vec<str>, getters: Map<str, str>, methods: Set<str>, fields: Map<str, str> }
+
+pub struct Classes { all: Vec<Class>, names: Map<str, u64> }
+
+/// What the game's docs say about an accessor: `Fake` or `Refuted`.
+pub struct Verdict { class: str, name: str, word: str }
+
+/// How people treat a getter in methods of its own class: in how many functions they call it, and in how many they read the member.
+pub struct Custom { calls: u64, reads: u64 }
+
+@derive(Copy, Eq)
+priv enum Kind { Own, Known }
+
+/// `key` is what the edit must have more of than the base: a line that only moved is not new.
+priv struct Hit { kind: Kind, key: str, line: u64, class: str, name: str, member: str, on: str }
+
+/// From `{` to `}`. `from` is where the words before it start, `class` the class directly around it, and `name` its own name when it is a class.
+priv struct Block { from: u64, open: u64, close: u64, scope: Scope, whole: bool, class: str, name: str }
+
+priv struct Method { class: str, name: str, block: Block }
+
+pub fn no_classes() -> Classes { Classes { all: [], names: Map.new() } }
+
+priv fn blocks(ts: Vec<Token>) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let open: Vec<u64> = []
+    let from: u64 = 0
+    for i in 0..ts.len() {
+        let t = ts[i].text
+        if t.starts_with("#") {
+            if from == i { from = i + 1 }
+            continue
+        }
+        if t == "{" {
+            let in_body = open.any({ k => out[k].scope == .Body })
+            let scope = scope_of(ts, from, i, in_body)
+            let class = if open.is_empty() { "" } else { out[open[open.len() - 1]].name.clone() }
+            let name = if scope == .Type { class_name(ts, from, i) } else { "" }
+            open.push(out.len())
+            out.push(Block { from, open: i, close: ts.len(), scope, whole: scope == .Body && !in_body, class, name })
+        } else if t == "}" {
+            if (try open.pop()).ok() is .Some(k) { out[k].close = i }
+        }
+        if t == "{" || t == "}" || t == ";" { from = i + 1 }
+    }
+    out
+}
+
+/// Where the last `class`, `struct` or `union` before a `{` stands. `to` when there is none.
+priv fn class_word(ts: Vec<Token>, from: u64, to: u64) -> u64 {
+    let at = to
+    for i in from..to { let t = ts[i].text; if t == "class" || t == "struct" || t == "union" { at = i } }
+    at
+}
+
+priv fn class_name(ts: Vec<Token>, from: u64, to: u64) -> str {
+    let at = class_word(ts, from, to) + 1
+    if at < to && starts_word(ts[at].text) { ts[at].text.clone() } else { "" }
+}
+
+/// The last name of each base class: `TPlacement` for `public JDrama::TPlacement`.
+priv fn base_names(ts: Vec<Token>, from: u64, to: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let depth: u64 = 0
+    let last = ""
+    let started = false
+    for i in class_word(ts, from, to) + 2..to {
+        let t = ts[i].text
+        if t == ":" { started = true }
+        else if t == "<" { depth += 1 }
+        else if t == ">" { if depth > 0 { depth -= 1 } }
+        else if t == "," && depth == 0 {
+            out.push(last.clone())
+            last = ""
+        } else if started && depth == 0 && starts_word(t) { last = t.clone() }
+    }
+    if last != "" { out.push(last) }
+    out
+}
+
+/// Adds the classes of one header.
+pub fn read_classes(source: str, mut into: Classes) {
+    let ts = tokens(source)
+    for b in blocks(ts) {
+        if b.scope == .Type && b.name != "" {
+            let k = class_place(b.name, mut into)
+            for n in base_names(ts, b.from, b.open) { if !into.all[k].bases.contains(n) { into.all[k].bases.push(n.clone()) } }
+            let from = b.open + 1
+            let depth: u64 = 0
+            for i in b.open + 1..b.close {
+                let t = ts[i].text
+                if t == "{" { depth += 1 }
+                if t == "}" { depth -= 1 }
+                if depth == 0 && t == ";" { read_member(ts, from, i, mut into.all[k]) }
+                if depth == 0 && (t == ";" || t == "}") { from = i + 1 }
+            }
+        }
+        if b.whole && b.class != "" {
+            let k = class_place(b.class, mut into)
+            let round = find_word(ts, b.from, b.open, "(")
+            if round == b.open || round == b.from { continue }
+            let name = ts[round - 1].text.clone()
+            let _ = into.all[k].methods.insert(name.clone())
+            // `{ return mX; }`, also `&mX`, `mX.y` and `mX[0]`. A virtual call is real code.
+            if sign_at(ts, round + 1) != ")" || find_word(ts, b.from, b.open, "virtual") != b.open || sign_at(ts, b.open + 1) != "return" { continue }
+            let first = if sign_at(ts, b.open + 2) == "&" { b.open + 3 } else { b.open + 2 }
+            if first + 1 >= b.close || ts[b.close - 1].text != ";" || !starts_word(ts[first].text) { continue }
+            let plain = true
+            for i in first..b.close - 1 { let t = ts[i].text; if !is_word(t.byte(0)) && t != "." && t != "[" && t != "]" { plain = false } }
+            if plain { into.all[k].getters.insert(name, ts[first].text.clone()) }
+        }
+    }
+}
+
+priv fn class_place(name: str, mut into: Classes) -> u64 {
+    if into.names.lookup(name) is .Some(k) { return k }
+    into.names.insert(name.clone(), into.all.len())
+    into.all.push(Class { bases: [], getters: Map.new(), methods: Set.new(), fields: Map.new() })
+    into.all.len() - 1
+}
+
+/// `T mX;` or `T f(int);` in a class.
+priv fn read_member(ts: Vec<Token>, from: u64, to: u64, mut into: Class) {
+    let round = find_word(ts, from, to, "(")
+    if round < to {
+        if round > from { let _ = into.methods.insert(ts[round - 1].text.clone()) }
+        return
+    }
+    let end = std.num.min(find_word(ts, from, to, "["), to)
+    if end < from + 2 || !starts_word(ts[end - 1].text) { return }
+    into.fields.insert(ts[end - 1].text.clone(), type_before(ts, from, end - 1))
+}
+
+/// The class in `const T* x`, where `at` is the place of `x`. Empty when it is no plain name.
+priv fn type_before(ts: Vec<Token>, from: u64, at: u64) -> str {
+    let i = at
+    while i > from && (ts[i - 1].text == "*" || ts[i - 1].text == "&") { i -= 1 }
+    if i > from && starts_word(ts[i - 1].text) { ts[i - 1].text.clone() } else { "" }
+}
+
+priv fn find_word(ts: Vec<Token>, from: u64, to: u64, word: str) -> u64 {
+    for i in from..to { if ts[i].text == word { return i } }
+    to
+}
+
+priv fn sign_at(ts: Vec<Token>, i: u64) -> str { if i < ts.len() { ts[i].text.clone() } else { "" } }
+
+/// The class and all that it comes from, the nearest first.
+priv fn family(c: Classes, class: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let next: Vec<str> = [class.clone()]
+    let i: u64 = 0
+    while i < next.len() {
+        let name = next[i].clone()
+        i += 1
+        if out.contains(name) { continue }
+        let .Some(k) = c.names.lookup(name) else { continue }
+        for b in c.all[k].bases { next.push(b.clone()) }
+        out.push(name)
+    }
+    out
+}
+
+/// The class that gives `family` the method. Empty when none does.
+priv fn giver(c: Classes, family: Vec<str>, method: str) -> str {
+    for f in family { if c.names.lookup(f) is .Some(k) && c.all[k].methods.contains(method) { return f.clone() } }
+    ""
+}
+
+/// The member that a plain getter of this class answers. Empty when it is no plain getter.
+priv fn answer_of(c: Classes, class: str, getter: str) -> str {
+    let .Some(k) = c.names.lookup(class) else { return "" }
+    c.all[k].getters.lookup(getter) ?? ""
+}
+
+/// Every function with a body, and its class.
+priv fn methods(ts: Vec<Token>) -> Vec<Method> {
+    let out: Vec<Method> = []
+    for b in blocks(ts) {
+        if !b.whole { continue }
+        let round = find_word(ts, b.from, b.open, "(")
+        if round <= b.from || round == b.open { continue }
+        let name = ts[round - 1].text.clone()
+        // `T::f(` and `T::~T(`.
+        let i = if ts[round - 2].text == "~" { round - 2 } else { round - 1 }
+        let class = if i >= b.from + 3 && ts[i - 1].text == ":" && ts[i - 2].text == ":" { ts[i - 3].text.clone() } else { b.class.clone() }
+        out.push(Method { class, name, block: b.clone() })
+    }
+    out
+}
+
+/// The object in front of the member at `at`, and where it starts: `a->b.` for `a->b.c`, empty for an own member. None when it is no plain chain.
+priv fn object_of(ts: Vec<Token>, at: u64) -> Option<(str, u64)> {
+    let i = at
+    loop {
+        if i >= 2 && ts[i - 1].text == ">" && ts[i - 2].text == "-" { i -= 2 }
+        else if i >= 1 && ts[i - 1].text == "." { i -= 1 }
+        else if i >= 2 && ts[i - 1].text == ":" && ts[i - 2].text == ":" { return .None }
+        else { break }
+        let depth: u64 = 0
+        loop {
+            if i == 0 { return .None }
+            i -= 1
+            let t = ts[i].text
+            if t == ")" || t == "]" { depth += 1 }
+            else if t == "(" || t == "[" {
+                if depth == 0 { return .None }
+                depth -= 1
+            } else if depth == 0 { break }
+        }
+        if !starts_word(ts[i].text) { return .None }
+    }
+    let first = if ts[i].text == "this" && at > i { i + 3 } else { i }
+    let text = ""
+    for k in first..at { text.push(ts[k].text) }
+    .Some((text, i))
+}
+
+/// True when the code writes the member at `at` or takes its address. `start` is where its object starts.
+priv fn is_written(ts: Vec<Token>, start: u64, at: u64) -> bool {
+    if start >= 1 && ts[start - 1].text == "&" { return true }
+    if start >= 2 && ts[start - 1].text == ts[start - 2].text && (ts[start - 1].text == "+" || ts[start - 1].text == "-") { return true }
+    let i = at + 1
+    while sign_at(ts, i) == "." || sign_at(ts, i) == "[" {
+        if ts[i].text == "." {
+            i += 2
+            continue
+        }
+        let depth: u64 = 0
+        while i < ts.len() {
+            if ts[i].text == "[" { depth += 1 }
+            if ts[i].text == "]" { depth -= 1 }
+            i += 1
+            if depth == 0 { break }
+        }
+    }
+    let a = sign_at(ts, i)
+    let b = sign_at(ts, i + 1)
+    // `mX.set(` can write.
+    if a == "(" { return true }
+    if a == "=" { return b != "=" }
+    let sign = a == "+" || a == "-" || a == "*" || a == "/" || a == "|" || a == "&" || a == "^"
+    sign && b == "=" || a == b && (a == "+" || a == "-")
+}
+
+/// The rows of the table "Known accessor verdicts" that say `Fake` or `Refuted` about one accessor.
+pub fn read_verdicts(docs: str) -> Vec<Verdict> {
+    let out: Vec<Verdict> = []
+    let parts = docs.split("## Known accessor verdicts")
+    if parts.len() < 2 { return out }
+    for line in parts[1].lines() {
+        let cells = line.trim().split("|")
+        if cells.len() < 4 { continue }
+        let word = if cells[2].trim().starts_with("Fake") { "fake" } else if cells[2].trim().starts_with("Refuted") { "refuted" } else { continue }
+        // `T::f()` alone. "`T` destructor" is no call.
+        let marks = cells[1].trim().split("`")
+        if marks.len() != 3 || marks[0] != "" || marks[2] != "" { continue }
+        let names = marks[1].split("(")[0].split("::")
+        if names.len() > 2 || names[names.len() - 1] == "" { continue }
+        out.push(Verdict { class: if names.len() == 2 { names[0].clone() } else { "" }, name: names[names.len() - 1].clone(), word: word.clone() })
+    }
+    out
+}
+
+/// True when the call at `at` is the accessor of the verdict. The class of the object comes from its declaration in the function, or from the fields of that name.
+priv fn is_accessor(c: Classes, v: Verdict, ts: Vec<Token>, m: Method, on: str, at: u64) -> bool {
+    if ts[at].text != v.name { return false }
+    if v.class == "" { return on == "" }
+    if on == "" { return m.class != "" && giver(c, family(c, m.class), v.name) == v.class }
+    // `a->b[i].` ends in `b`. A call has no name to look up.
+    let i = at - (if ts[at - 1].text == "." { 1 } else { 2 })
+    while i > 1 && ts[i - 1].text == "]" {
+        while i > 1 && ts[i - 1].text != "[" { i -= 1 }
+        i -= 1
+    }
+    let name = sign_at(ts, i - 1)
+    if !starts_word(name) { return false }
+    let start = object_of(ts, i - 1)
+    if start is .Some((before, _)) && before == "" {
+        for k in m.block.from + 1..m.block.close {
+            if ts[k].text != name { continue }
+            let t = type_before(ts, m.block.from, k)
+            if c.names.lookup(t) is .Some(_) { return giver(c, family(c, t), v.name) == v.class }
+        }
+    }
+    let found = false
+    for x in c.all {
+        let .Some(t) = x.fields.lookup(name) else { continue }
+        if giver(c, family(c, t), v.name) != v.class { return false }
+        found = true
+    }
+    found
+}
+
+/// Everything in one file that can be a fake, new or old.
+priv fn all_hits(c: Classes, verdicts: Vec<Verdict>, source: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let ts = tokens(source)
+    for m in methods(ts) {
+        let kin = if m.class == "" { [] } else { family(c, m.class) }
+        for i in m.block.open..m.block.close {
+            let t = ts[i].text
+            if !starts_word(t) { continue }
+            let .Some((on, _)) = object_of(ts, i) else { continue }
+            if sign_at(ts, i + 1) != "(" { continue }
+            let line = ts[i].line
+            let own = if on == "" && sign_at(ts, i + 2) == ")" { giver(c, kin, t) } else { "" }
+            let member = answer_of(c, own, t)
+            if member != "" {
+                out.push(Hit { kind: .Own, key: "own $own $t", line, class: own, name: t.clone(), member, on: "" })
+                continue
+            }
+            for v in verdicts {
+                if is_accessor(c, v, ts, m, on, i) { out.push(Hit { kind: .Known, key: "known ${v.class} $t $on", line, class: v.class.clone(), name: t.clone(), member: v.word.clone(), on: on.clone() }) }
+            }
+        }
+    }
+    out
+}
+
+/// Counts in one source how the methods of a class treat one of its getters.
+pub fn count_custom(c: Classes, source: str, class: str, getter: str, mut into: Custom) {
+    let member = answer_of(c, class, getter)
+    // Most files do not name it at all.
+    if !source.contains(member) && !source.contains(getter) { return }
+    let ts = tokens(source)
+    for m in methods(ts) {
+        if m.class == "" || giver(c, family(c, m.class), getter) != class { continue }
+        let called = false
+        let read = false
+        for i in m.block.open..m.block.close {
+            let t = ts[i].text
+            if t != member && t != getter { continue }
+            let .Some((on, start)) = object_of(ts, i) else { continue }
+            if on != "" { continue }
+            if sign_at(ts, i + 1) == "(" { if t == getter { called = true } } else if t == member && !is_written(ts, start, i) { read = true }
+        }
+        if called { into.calls += 1 }
+        if read { into.reads += 1 }
+    }
+}
+
+/// What to say about the lines that an edit adds: the reasons to refuse it, and the warnings for the judge.
+pub struct Fakes { reasons: Vec<str>, warnings: Vec<str> }
+
+/// `before` is the file in the base, and `people` holds all sources of the base.
+pub fn find_fakes(c: Classes, verdicts: Vec<Verdict>, people: Vec<str>, file: str, before: str, after: str, added: Vec<u64>, mut out: Fakes) {
+    let left: Map<str, u64> = Map.new()
+    for h in all_hits(c, verdicts, before) { left.insert(h.key.clone(), (left.lookup(h.key) ?? 0) + 1) }
+    let now = all_hits(c, verdicts, after)
+    let more: Map<str, u64> = Map.new()
+    for h in now { more.insert(h.key.clone(), (more.lookup(h.key) ?? 0) + 1) }
+    let said: Set<str> = Set.new()
+    for h in now {
+        if !added.contains(h.line) || (more.lookup(h.key) ?? 0) <= (left.lookup(h.key) ?? 0) { continue }
+        // One sentence for each getter and object.
+        if !said.insert(h.key.clone()) { continue }
+        let at = "$file:${h.line}"
+        match h.kind {
+            .Own => {
+                let n = Custom { calls: 0, reads: 0 }
+                for source in people { count_custom(c, source, h.class, h.name, mut n) }
+                let text = "$at calls `${h.name}()` for `${h.member}`, a field of its own class. In the base the field itself is read in ${n.reads} methods, and the getter is called in ${n.calls}"
+                if is_rare(n) { out.reasons.push(text) } else { out.warnings.push(text) }
+            }
+            .Known => {
+                let text = "$at calls `${h.on}${h.name}()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor ${h.member}"
+                // On another object a fake getter can explain a real instruction. The judge sees that.
+                if h.member == "fake" && h.on != "" { out.warnings.push(text) } else { out.reasons.push(text) }
+            }
+        }
+    }
+}
+
+/// People read this field themselves in more than four of five methods.
+priv fn is_rare(p: Custom) -> bool { p.reads > 0 && p.calls * 5 < p.calls + p.reads }
+
+/// Runs `find_fakes` on every source that the edit changes. `changes` has the added lines of each file.
+pub fn look_for_fakes(changes: Vec<(str, Vec<u64>)>) -> Fakes needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let out = Fakes { reasons: [], warnings: [] }
+    if !changes.any({ x => is_source(x.0) && !x.1.is_empty() }) { return out }
+    let classes = no_classes()
+    let people: Vec<str> = []
+    let list = std.sys.run_bytes(command("git", ["ls-files", "-co", "--exclude-standard", "--", "include", "libs/*/include/*", "src"], WORK), 0)?
+    for f in std.text.from_utf8_lossy(list.stdout).lines() {
+        if !is_source(f) { continue }
+        if f.starts_with("src/") { if std.sys.Fs.exists("$BASE/$f")? { people.push(std.text.from_utf8_lossy(std.sys.Fs.read("$BASE/$f")?)) } }
+        else if std.sys.Fs.exists("$WORK/$f")? { read_classes(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f")?), mut classes) }
+    }
+    // A source can declare classes of its own.
+    for (file, _) in changes { if is_source(file) && std.sys.Fs.exists("$WORK/$file")? { read_classes(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$file")?), mut classes) } }
+    let docs = "$WORK/docs/AGENT_MATCHING_TIPS.md"
+    let verdicts = if std.sys.Fs.exists(docs)? { read_verdicts(std.text.from_utf8_lossy(std.sys.Fs.read(docs)?)) } else { [] }
+    for (file, lines) in changes {
+        if !is_source(file) || lines.is_empty() { continue }
+        let before = if std.sys.Fs.exists("$BASE/$file")? { std.text.from_utf8_lossy(std.sys.Fs.read("$BASE/$file")?) } else { "" }
+        find_fakes(classes, verdicts, people, file, before, std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$file")?), lines, mut out)
+    }
+    out
+}
