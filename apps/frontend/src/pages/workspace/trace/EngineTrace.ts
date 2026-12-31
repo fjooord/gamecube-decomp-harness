@@ -19,6 +19,25 @@ export function compilerDeclines(falls: unknown) {
   });
 }
 
+export function editEvidence(raw: unknown) {
+  const report = asObject(raw);
+  const edits = asObject(report.edits);
+  const rows = asArray(edits.rows).map(asObject).map((e, i) => {
+    const location = [text(e.file), asArray(e.lines).join("–")].filter(Boolean).join(" ");
+    const name = [location, text(e.text)].filter(Boolean).join(" · ") || "Edit " + (i + 1);
+    const effect = e.without === "other functions" && e.target
+      ? text(e.target) + " on target · other functions got worse" : text(e.without, "not measured");
+    return name + "\n" + (e.group ? "Without these edits" : "Without this edit") + " · " + effect;
+  });
+  if (edits.complete === false) rows.push("Some edits were not measured.");
+  const forms = asArray(report.forms).map(asObject).flatMap(f => {
+    if (!text(f.form)) return [];
+    if (f.onlyThisRun === true) return [f.form + " · made in this run, no support"];
+    return typeof f.people === "number" ? [f.form + " · " + f.people + " in earlier human code"] : [];
+  });
+  return [...rows, ...forms].join("\n\n");
+}
+
 export function measurementSummary(raw: unknown) {
   const report = asObject(raw);
   const probes = (raw: unknown, noun: string) => {
@@ -89,9 +108,14 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         if (withdrawn) return row("Earlier build #" + d.seq + " · withdrawn", "", "text-warn");
         return row(label + " integrated", decision.exact + "/" + decision.total + " exact", "text-up");
       }
-      case "facts": return d.failed || !d.report
-        ? row("Judge measurements unavailable", text(d.failed), "text-warn")
-        : row("Judge measurements", measurementSummary(d.report), "text-soft", fold("Measured facts", pretty(JSON.stringify(d.report))));
+      case "facts": {
+        if (d.failed || !d.report) return row("Judge measurements unavailable", text(d.failed), "text-warn");
+        const evidence = editEvidence(d.report);
+        return row("Judge measurements", measurementSummary(d.report), "text-soft", h.div.children(
+          evidence ? fold("Edit effects and earlier examples", evidence) : null,
+          fold("Measured facts", pretty(JSON.stringify(d.report))),
+        ));
+      }
       case "call": {
         const args = asObject(d.args);
         if (d.toolName === "finish") return row("Final check requested", text(args.reason));

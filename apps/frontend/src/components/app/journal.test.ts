@@ -5,7 +5,7 @@ import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
 import { awayFromTools, buildQueue, confirmedChanges, correctionLabel, displayClass, finishedLabel, judgeLabel, lastHour,
   originLabel, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
-import { compilerDeclines, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
+import { compilerDeclines, editEvidence, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
@@ -22,6 +22,20 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("shows measured edit effects and never treats worker examples as independent support", () => {
+    const evidence = editEvidence({ edits: { complete: false, rows: [
+      { text: "local", without: "stack only" }, { text: "swap", without: "registers" },
+      { group: "dependent", without: "other functions", target: "instructions" },
+    ] }, forms: [{ form: "call()", onlyThisRun: true, game: 99 }, { form: "read()", people: 4 }] });
+    expect(evidence).toContain("local\nWithout this edit · stack only");
+    expect(evidence).toContain("Without this edit · registers");
+    expect(evidence).toContain("Without these edits · instructions on target · other functions got worse");
+    expect(evidence).toContain("Some edits were not measured");
+    expect(evidence).toContain("call() · made in this run, no support");
+    expect(evidence).toContain("read() · 4 in earlier human code");
+    expect(editEvidence({ forms: [{ form: "legacy", game: 99 }] })).toBe("");
+  });
+
   it("keeps code and stack changes separate and leaves older compiler declines unclassified", () => {
     const fall = { unit: "game", function: "frame", from: 98.3, to: 98.2, bytes: 4 };
     expect(compilerDeclines([{ ...fall, change: "code" }, { ...fall, change: "frame" }, fall])).toEqual([
