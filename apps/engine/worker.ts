@@ -225,7 +225,7 @@ Already tried: ${JSON.stringify(journal.history(job))}${earlier && earlier.score
       // verdict another coding turn or run the final check a second time.
       if (Date.now() >= state.deadline) { state.stop = "timeout"; return }
       if (turn.full) { state.stop = "context"; return }
-      if (state.best && !state.clue && !state.refused && !state.unchecked) { state.stop = "passed"; return }
+      if (state.best && !state.frameLeft && !state.clue && !state.refused && !state.unchecked) { state.stop = "passed"; return }
       if (text !== initial) {
         yield* checkFinish(turn.text, true, true)
         state.stop ??= state.clue ? "clue" : state.best ? "passed" : "nothing"

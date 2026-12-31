@@ -273,7 +273,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
   })
 
   test("write-up timeout ends a hung child and keeps a partial gain", async () => {
-    const { events, result } = await run([edit("base", "stack"), finish(), { waitMs: 1800 }],
+    const { events, result } = await run([edit("base", "stack"), call("finish", { reason: "Done", out_of_ideas: true }), { waitMs: 1800 }],
       { ...config, writeUpMs: 150 })
     expect(result.status).toBe("passed")
     expect(result.check?.score_after).toBe(99)
@@ -460,12 +460,13 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(exported.checks.map(c => c.status)).toEqual(["passed", "nothing"])
   })
 
-  test("a stack-only remainder ends coding immediately", async () => {
-    const { result } = await run([
-      call("edit", { path: "value.txt", old: "base", replacement: "stack" }),
-      call("finish", { reason: "Stack only" }), done()
+  test("a stack-only remainder points to why and resumes coding until exact", async () => {
+    const { result, events } = await run([
+      edit("base", "stack"), finish(), done(), call("why", {}), edit("stack", "right"), finish(), done()
     ])
-    expect(result.check?.score_after).toBe(99)
+    expect(events("answer")[1].text).toContain("Use why")
+    expect(events("check").map(c => c.score_after)).toEqual([99, 100])
+    expect(result.check?.score_after).toBe(100)
   })
 
   test("edit and compile failures are distinct in show and export", async () => {

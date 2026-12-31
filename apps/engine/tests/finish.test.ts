@@ -7,10 +7,10 @@ const passed = (score_after: number) => ({
   status: "passed" as const, score_before: 92, score_after, patch: String(score_after), reasons: []
 })
 
-test("only an early non-stack partial invites another attempt", () => {
+test("a remaining frame difference still gets a chance late in the budget", () => {
   for (const [score, now, stack, stop] of [
     [96, 1999, false, undefined], [96, 2000, false, "passed"],
-    [96, 1, true, "passed"], [100, 1, false, "passed"]
+    [96, 1, true, undefined], [99, 2999, true, undefined], [100, 1, false, "passed"]
   ] as const) {
     const state = start()
     finish(state, passed(score), now, stack)

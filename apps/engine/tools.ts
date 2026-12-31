@@ -46,14 +46,15 @@ const check = Schema.StructWithRest(Schema.Struct({
 export type Check = typeof check.Type
 export type Progress = {
   firstDiff: Input["firstDiff"]; commit?: string; refused?: boolean
-  writing: boolean; unchecked?: boolean; check?: Check; best?: Check; stop?: string
+  writing: boolean; unchecked?: boolean; frameLeft?: boolean; check?: Check; best?: Check; stop?: string
   reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
   budgetMs: number; deadline: number; repeats: number
 }
 
 // Only a real accepted check can replace the patch delivered to the lead.
-export function finish(state: Progress, result: Check, now: number, stackOnly: boolean) {
+export function finish(state: Progress, result: Check, now: number, stackOnly: boolean, exhausted = false) {
   state.check = result
+  state.frameLeft = false
   if (result.status === "rejected") {
     state.repeats = 0
     return result
@@ -62,7 +63,12 @@ export function finish(state: Progress, result: Check, now: number, stackOnly: b
     const improved = result.score_after > (state.best?.score_after ?? -1)
     if (improved) state.best = result
     state.repeats = improved ? 0 : state.repeats + 1
-    if (result.score_after < 100 && !stackOnly && state.deadline - now > state.budgetMs / 3 && state.repeats < 2) {
+    if (result.score_after < 100 && stackOnly && !exhausted && now < state.deadline) {
+      state.frameLeft = true
+      return { ...result, best_score: state.best?.score_after,
+        message: "Only the stack frame differs. Use why to see where the original has more room. You can continue toward 100% without adding a local variable." }
+    }
+    if (result.score_after < 100 && !exhausted && state.deadline - now > state.budgetMs / 3 && state.repeats < 2) {
       return { ...result, best_score: state.best?.score_after,
         message: "Your best accepted patch is saved. You can continue working toward 100%." }
     }
@@ -185,21 +191,19 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         unavailable(false)
       }
     }
-    const answer = finish(state, result, Date.now(), result.stack_only === true)
-    if (state.best === result) journal.accept(id, result)
-    if (state.clue && out_of_ideas && result.score_after !== 100) {
-      state.stop = "clue"
-      return { ...result, message: "Coding is over. The clue and any clean gain are saved." }
-    }
-    if (!state.stop && result.status === "passed" && result.stack_only === undefined) {
+    let stackOnly = result.stack_only === true
+    if (!out_of_ideas && result.status === "passed" && result.score_after !== 100 && result.stack_only === undefined) {
       const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ stack_only: Schema.Boolean })))),
         Effect.orElseSucceed(() => ({ stack_only: false }))
       )
-      if (remaining.stack_only) {
-        state.stop = "passed"
-        return result
-      }
+      stackOnly = remaining.stack_only
+    }
+    const answer = finish(state, result, Date.now(), stackOnly, out_of_ideas)
+    if (state.best === result) journal.accept(id, result)
+    if (state.clue && out_of_ideas && result.score_after !== 100) {
+      state.stop = "clue"
+      return { ...result, message: "Coding is over. The clue and any clean gain are saved." }
     }
     return answer
   })
