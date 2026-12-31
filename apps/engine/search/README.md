@@ -30,7 +30,7 @@ Matches a function with small source edits, with no model, in about a minute. Or
 | `state` | `same` or `stack only`. A difference of the stack frame counts as finished |
 | `before` | What was wrong: `gap` instructions that only one side has, `moves` that the registers need, `differ` instructions with other registers |
 | `best` | When nothing is found: the nearest try with its patch and `distance`, next to the distance at the start (`from`). It is a hint, not a result |
-| `refused` | Matches that the real check did not accept, with its reasons |
+| `refused` | Matches that are not good enough, each with `reasons`, `labels` and `patch`. Either the real check said no, or the edits together cost more than 9 and nobody would write them. They are good hints for a worker |
 | `tries`, `ms`, `cut` | Compiles, time, and if the short form of the file could be used |
 
 Exit 0 is an answer. Exit 2 is a wrong call or a function that needs nothing, with `error`.
@@ -38,7 +38,7 @@ Exit 0 is an answer. Exit 2 is a wrong call or a function that needs nothing, wi
 ## How it works
 
 1. It compiles the file once with the recorder of [why](../why/README.md). The source lines of the instructions tell which definition made the function, and which helpers of the same file the compiler pasted into it. Those helpers can be edited too.
-2. It cuts the file down: the other functions go, their lines stay. When the function still gives the same code, all tries use the short file. That is about twice as fast. 87% of the files can be cut.
+2. It cuts the file down: the other functions go, their lines stay. When the function still gives the same code, all tries use the short file. That is about twice as fast. It works for 85% of the functions.
 3. It asks the compiler for the type of every expression with one wrong compile: `SearchProbe& p = (expression);` makes it name the type in its error. So a new variable gets the right type, and a getter is only used where it exists.
 4. `edits.py` makes the edits from the syntax tree, about 20 to 1,000 for a function. All are tried once.
 5. Then it goes on from the tries that came nearest, with a second, third, up to a fifth edit. Edits that made the first text better come first. Those near a wrong line or on a variable that must move come before others.
@@ -64,4 +64,5 @@ A new edit is one generator in `edits.py`: it yields `Edit(cost, label, patches)
 - An inline function in a header is never changed. When its body is wrong, all functions that use it stay open.
 - Only files of GC/1.2.5, as for `why`.
 - The real check needs user namespaces in the sandbox (`unshare --user --mount`). Podman allows them by default.
+- `gc check` counts stack offsets in the score. A match that trades two wrong registers for a wrong stack frame can score the same or less, and is then refused.
 - A match proves that the code is the same. It does not prove that the authors wrote it so: often two forms give the same code.
