@@ -96,7 +96,7 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
       const reader = new Reader(j.db)
       reader.read()
       expect(reader.workerPrompt).toBe(prompt.content)
-      expect(facts).toEqual([enabled ? { falls: [], evidence } : undefined])
+      expect(facts).toEqual([{ missing: expect.stringContaining("facts tool disabled"), ...(enabled && { falls: [], evidence }) }])
       if (enabled) {
         expect(data.checks[0]).not.toHaveProperty("fresh")
         expect(data.result.check).toMatchObject({ falls: [], evidence })
@@ -209,7 +209,7 @@ test("only a fresh check of the same patch can authorize falls or supply review 
         expect(saved.checks[0].status).toBe("rejected")
         expect(inputs).toEqual([])
       } else {
-        expect(inputs).toEqual([{ falls, evidence }])
+        expect(inputs).toEqual([{ falls, evidence, missing: expect.stringContaining("facts tool disabled") }])
         expect(saved.checks[0]).toMatchObject({ falls, evidence, fresh: true })
         expect(saved.result.check).toMatchObject({ falls, evidence, fresh: true })
       }
@@ -233,7 +233,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
         seen.push(input.facts)
         return decision(input.after.includes("forced") ? "nudge" : "natural")
       })
-    expect(seen).toEqual([{ warnings, evidence }, { warnings, evidence }])
+    expect(seen).toEqual(Array(2).fill({ warnings, evidence, missing: expect.stringContaining("facts tool disabled") }))
     const answers = exported.answers.filter(a => a.name === "finish").map(a => JSON.parse(a.text))
     expect(answers).toMatchObject([{ status: "clue", warnings }, { status: "passed", warnings }])
     expect(exported.checks).toMatchObject([{ warnings, evidence }, { warnings, evidence }])

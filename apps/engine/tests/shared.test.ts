@@ -413,16 +413,18 @@ test.skipIf(!ready)("a broken or disabled facts kit cannot block review, and par
     const patch = fixture(game)
     const kit = factsKit(dir)
     for (const [factsTool, value, failed] of [
-      [kit, "right", "measurement"], [kit, "right", "report"], ["false", "right", undefined], [kit, "near", undefined]
+      [kit, "right", "measurement"], [kit, "right", "report"], [kit, "right", "timeout"],
+      [resolve(dir, "missing"), "right", "installation"], ["false", "right", undefined], [kit, "near", undefined]
     ] as const) {
-      writeFileSync(resolve(kit, "facts.py"), failed === "report" ? 'print("{}")' : "raise RuntimeError('failed')")
+      writeFileSync(resolve(kit, "facts.py"), failed === "report" ? 'print("{}")'
+        : failed === "timeout" ? "raise SystemExit(124)" : "raise RuntimeError('failed')")
       const id = j.start(job)
       const imported = { patch: patch("src/value.c", value), note: "test" }
       let count = 0
       const result = await Effect.runPromise(work(job, id, j, { ...config, game, factsTool, imported },
         () => {}, [], async input => {
           count++
-          expect(input).not.toHaveProperty("facts")
+          expect(input.facts?.missing).toBe(`The measurements are missing: ${failed ?? "facts tool disabled"}. Judge every edit without them and pass nothing that you cannot support.`)
           return { text: JSON.stringify({ verdict: "natural", lines: [], why: "clean" }),
             usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
         }).pipe(Effect.provide(AgentHost.layer)))

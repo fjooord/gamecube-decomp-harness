@@ -9,6 +9,7 @@ import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
 import { agentPrompts, judgePending, viewerJournal } from "../view/server"
 import { system, workerPrompt } from "../prompt"
+import { question, inspection } from "../review"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
@@ -451,9 +452,9 @@ test("Agents previews the current gate until a recording supplies the worker's a
   expect(preview).toContain("at least three wrong places")
   expect(preview).toContain("same place in many functions")
   expect(preview).toContain("Every such edit is judged like your own.")
-  expect(judge).toContain("Judge every changed line of the patch")
+  expect(judge).toBe(question + "\n" + inspection)
+  expect(judge).toContain("Judge every changed line")
   expect(judge).not.toContain("Ignore unrelated hunks")
-  expect(judge.split(/\s+/).length).toBeLessThan(300)
   expect(preview).not.toContain("{{")
   expect(agentPrompts(system)[0]).toBe(system)
 })

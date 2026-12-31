@@ -49,7 +49,43 @@ function editRows(r: Report) {
 
 function invented(row: Record<string, unknown>) {
   const made = Array.isArray(row.made) ? row.made.filter(record) : []
-  return made.find(x => x.map === false && typeof x.form === "string")?.form
+  return made.flatMap(x => x.map === false && typeof x.form === "string" ? [x.form] : [])
+}
+
+// A form can be unnecessary in one caller and change instructions in another.
+// Keep the source order, including measurements beyond the detailed rows.
+function formSites(rows: Record<string, unknown>[], source: string) {
+  type Sites = { dead: string[]; registers?: string[]; instructions?: string[] }
+  const sites = new Map<string, Sites>()
+  for (const row of rows) {
+    const effects = [row.target ?? row.without, ...others(row).map(o => o.without)]
+    const effect = row.dead ? "dead" : effects.includes("instructions") ? "instructions"
+      : effects.includes("registers") ? "registers" : undefined
+    if (!effect) continue
+    const line = Array.isArray(row.lines) ? row.lines[0] : "?"
+    const site = `${row.file ?? source}:${line}${row.group ? " (group)" : ""}`
+    for (const form of invented(row)) {
+      const item: Sites = sites.get(form) ?? { dead: [] }
+      const places = item[effect] ??= []
+      if (!places.includes(site)) places.push(site)
+      sites.set(form, item)
+    }
+  }
+  return Object.fromEntries([...sites].filter(([, item]) => item.dead.length))
+}
+
+function localWarnings(row: Record<string, unknown>, symbol: string) {
+  if (!Array.isArray(row.oneUseLocal) || !stack(row)) return []
+  const rest = others(row)
+  const target = (row.target ?? row.without) === "stack only"
+  const all = target && rest.every(o => o.without === "stack only") &&
+    !row.unmeasuredUsers && Number(row.othersCount ?? rest.length) === rest.length
+  const affected = rest.flatMap(o => o.without === "stack only" && typeof o.function === "string" ? [o.function] : [])
+  if (target) affected.unshift(symbol)
+  if (!affected.length) return []
+  const where = all ? "" : " in " + affected.join(", ")
+  return row.oneUseLocal.filter(name => typeof name === "string")
+    .map(name => `${name} is read once, and without it only the stack differs${where}.`)
 }
 
 function location(row: Record<string, unknown>, fallback: string) {
@@ -83,20 +119,20 @@ export function ruleNudge(r: Report, check: Check) {
   // Prefer a single measured edit to a group that also undoes unrelated lines.
   const rows = editRows(r).filter(x => x.complete === true && !x.unmeasuredUsers)
     .sort((a, b) => Number(!!a.group) - Number(!!b.group))
-  const row = rows.find(x => x.clearFake === true) ?? rows.find(x => x.dead === true && !x.cosmetic && invented(x))
+  const row = rows.find(x => x.clearFake === true)
   if (!row) return
-  const name = invented(row) ?? "this function"
+  const name = invented(row)[0] ?? "this function"
   const places = Array.isArray(row.places) && row.places.length ? row.places.filter(record) : [row]
   const lines = places.map(p => location(p, r.source))
   const affected = others(row)[0]?.function ?? r.symbol
-  const reason = row.dead && !row.clearFake
-    ? { why: `No function changes without this edit, and neither the original source nor the linker map names ${name}.`,
-        hint: `Nothing needs ${name}. Take it out.` }
-    : { why: `Without this edit only the stack differs, and nobody but our workers wrote ${name}.`,
-        hint: row.side ? `Take out ${name} in ${affected}. Keep the other edits.` : "Take this edit out. Keep the others." }
   return { verdict: "nudge" as const, class: "trick" as const, by: "rule" as const, lines,
-    ...reason, usage: emptyUsage(), ms: 0, attempt: 0 }
+    why: `Without this edit only the stack differs, and nobody but our workers wrote ${name}.`,
+    hint: row.side ? `Take out ${name} in ${affected}. Keep the other edits.` : "Take this edit out. Keep the others.",
+    usage: emptyUsage(), ms: 0, attempt: 0 }
 }
+
+export const missing = (reason: string) =>
+  `The measurements are missing: ${reason}. Judge every edit without them and pass nothing that you cannot support.`
 
 // Keep the full measurements in the journal. Only this projection is model-facing.
 export function forJudge(r: Report) {
@@ -107,18 +143,18 @@ export function forJudge(r: Report) {
   }
   const measured = record(r.edits) ? r.edits : {}
   const rows = editRows(r)
-  const locals = new Set(rows.filter(stack).flatMap(row =>
-    Array.isArray(row.oneUseLocal) ? row.oneUseLocal.filter(name => typeof name === "string") : []))
-  const warnings = [...locals].slice(0, 12).map(name => `${name} is read once, and without it only the stack differs.`)
+  const sites = formSites(rows, r.source)
+  const warnings = [...new Set(rows.flatMap(row => localWarnings(row, r.symbol)))].slice(0, 12)
   rows.sort((a, b) => priority(a) - priority(b))
   const summaries = rows.slice(12).sort((a, b) => Number(stack(b)) - Number(stack(a))).map(x => editSummary(r, x))
-  const edits = { complete: measured.complete === true, omitted: summaries.length, rows: rows.slice(0, 12),
-    ...(warnings.length && { warnings }), ...(summaries.length && { summaries }) }
+  const edits = { complete: rows.length > 0 && measured.complete === true, omitted: summaries.length, rows: rows.slice(0, 12),
+    ...(warnings.length && { warnings }), ...(summaries.length && { summaries }), ...(Object.keys(sites).length && { sites }) }
   // Never use counts from a worker's tree, even when reading an older journal.
   const forms = r.forms.filter(record).slice(0, 12).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
     ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))
   const calls = r.calls.filter(record).slice(0, 8).map(({ candidates, ...call }) => call)
-  return { guide: {
+  const reason = typeof measured.reason === "string" ? measured.reason : rows.length ? "incomplete report" : "empty edit report"
+  return { ...(!edits.complete && { missing: missing(reason) }), guide: {
       edits: "What goes wrong when only this edit is taken away.",
       made: "Functions missing from this owner's original source. map means the linker names the function.",
       others: "Up to 12 affected functions, worst first. othersCount includes those omitted.",
@@ -179,7 +215,10 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
     if (r.scoreAfter !== score) return
     if (score < 100 && !Array.isArray(r.nearer)) return
     return r
-  }).pipe(Effect.scoped, Effect.timeout(120000), Effect.catchCause(() => Effect.succeed(undefined)))
+  }).pipe(Effect.scoped, Effect.timeout(120000), Effect.tapError(error => Effect.sync(() => {
+    if (error._tag === "TimeoutError" || (error._tag === "SandboxError" && (error.cause as { code?: number })?.code === 124))
+      stage = "timeout"
+  })), Effect.catchCause(() => Effect.succeed(undefined)))
   for (let attempt = 1; attempt <= 2; attempt++) {
     const start = Date.now()
     const measured = yield* measure
@@ -192,6 +231,6 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
       continue
     }
     journal.event(id, "facts", { ...timing, ...(measured ? { report: measured } : { failed: stage }) })
-    return measured
+    return measured ?? { failed: stage }
   }
 })

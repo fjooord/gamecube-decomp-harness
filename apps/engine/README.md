@@ -125,7 +125,8 @@ Workers keep partial gains in the tree and call `finish` for a match, a frame-on
 Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, the engine first checks every measured edit in a complete facts report, including changes in other functions.
 It returns a `clearFake` edit as a trick with `by: "rule"` and records a zero-token nudge without a model call.
-A `dead` edit goes to the judge unless it introduces a function absent from both the original source and the linker map.
+A `dead` edit goes to the judge. For each new function absent from the linker map, `edits.sites` lists where
+the edit does nothing and where the same function changes instructions or registers.
 Supported imports, shared repairs and confirmed by-place proofs always go to the judge.
 A local read once with only a stack difference adds a warning to the judge's edit facts.
 For all cases left to the judge, an independent CLI session reviews the patch and its source context through Token Gateway.
@@ -135,7 +136,7 @@ Each test may start on a different intermediate tree. Changes over 1,200 charact
 `exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
 When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
 The judge also gets the full `falls` list, including the `frame` or `code` change when available.
-For a shared cause the first evidence entry reports counts, tries and chance.
+When an import provides support, its claim precedes the scorer's counts in the evidence.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
 Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
@@ -163,7 +164,8 @@ The shell returns raw output because an arbitrary command can combine or transfo
 Draft and compiler examples use the prepared game’s original sources in `build/gc-base/people`.
 The local game and private Daytona image must both contain that directory. The shared update leaves it untouched.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
-A missing kit, timeout or invalid result leaves out its measurements. Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
+For missing, empty or incomplete measurements the judge sees the reason and must check every edit without the missing evidence.
+Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
 
 A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.

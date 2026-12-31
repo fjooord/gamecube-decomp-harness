@@ -1,4 +1,4 @@
-import { byPlace, checkFacts, forJudge, ruleNudge, type Report } from "./facts"
+import { byPlace, checkFacts, forJudge, missing, ruleNudge, type Report } from "./facts"
 import { Value } from "typebox/value"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
@@ -134,7 +134,7 @@ function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepai
 type CheckOptions = {
   shared?: Pick<SharedGame, "latest" | "integrate" | "origin">
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
-  facts?: (patch: string, score: number, falls: Check["falls"]) => Effect.Effect<Report | undefined>
+  facts?: (patch: string, score: number, falls: Check["falls"]) => Effect.Effect<Report | { failed: string } | undefined>
   recheckPatch?: Recheck
   importSupport?: string
   repair?: boolean
@@ -256,7 +256,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const report = facts && (yield* facts(patch, result.score_after, result.falls))
+        const measurement = facts && (yield* facts(patch, result.score_after, result.falls))
+        const report = measurement && "scoreAfter" in measurement ? measurement : undefined
         if (proof && !report) {
           state.stop = "review-error"
           state.reviewerError = missingRepairFacts
@@ -264,8 +265,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           return state.check
         }
         const rule = report && ruleNudge(report, result)
-        const measured = report && forJudge(report)
-        const evidence = result.warnings || result.evidence || result.falls ? { ...measured, ...checkFacts(result) } : measured
+        const measured = report ? forJudge(report) : { missing: missing(String(measurement?.failed ?? "facts tool disabled")) }
+        const evidence = { ...measured, ...checkFacts(result) }
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }

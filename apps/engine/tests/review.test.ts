@@ -73,13 +73,23 @@ test("a sound target cannot hide an invented stack helper in another file", asyn
   expect(reviewed.requests[0].facts?.edits?.rows.slice(0, 2)).toEqual([group, side])
 })
 
-test("only an invented function can turn an unused edit into an automatic refusal", async () => {
+test("the judge sees every dead site beside uses of the same form that affect code", async () => {
   const dead = { file: "timer.cpp", lines: [5, 5], without: "nothing changes", side: true, dead: true, complete: true }
   const invented = { ...dead, made: fake.made }
-  const { answer, requests } = await assess(report(invented))
-  expect(requests).toHaveLength(0)
-  expect(answer).toMatchObject({ by: "rule", verdict: "nudge", hint: "Nothing needs Clock::getTicks. Take it out." })
+  const registers = { ...invented, dead: false, file: "b.cpp", without: "registers" }
+  const group = { ...registers, file: "a.cpp", lines: [2, 4], group: "repeated", target: "registers",
+    others: [{ function: "start", without: "instructions" }] }
+  const { requests } = await assess(report(registers, invented, ...Array(12).fill(dead), group, registers,
+    { ...invented, lines: [29, 29] }))
+  expect(requests).toHaveLength(1)
+  expect(requests[0].facts?.edits?.sites).toEqual({
+    "Clock::getTicks": { dead: ["timer.cpp:5", "timer.cpp:29"], instructions: ["a.cpp:2 (group)"], registers: ["b.cpp:5"] }
+  })
+  expect((await assess(report(invented))).requests[0].facts?.edits?.sites).toEqual({
+    "Clock::getTicks": { dead: ["timer.cpp:5"] }
+  })
   const cleanup = await assess(report(dead))
+  expect(cleanup.requests[0].facts?.edits).not.toHaveProperty("sites")
   expect(cleanup.requests[0].facts?.edits?.rows).toEqual([dead])
   expect(cleanup.requests[0].facts?.guide?.dead).toContain("That alone is no fake.")
   for (const facts of [report({ ...dead, made: [{ form: "Clock::reset", map: true }] }),
@@ -125,9 +135,26 @@ test("a single read warns the judge only for a stack difference", async () => {
   expect(requests[0].facts?.edits?.warnings).toEqual(["ticks is read once, and without it only the stack differs."])
 })
 
-test("missing, failed or older facts leave the verdict to the judge", async () => {
-  for (const facts of [undefined, report({ without: "stack only" })])
-    expect((await assess(facts)).requests).toHaveLength(1)
+test("a single read warning names the affected function when only one effect is stack-only", () => {
+  const row = { without: "other functions", target: "instructions", oneUseLocal: ["ticks"],
+    others: [{ function: "Clock::start", without: "stack only" }] }
+  expect(forJudge(report(row)).edits.warnings).toEqual(["ticks is read once, and without it only the stack differs in Clock::start."])
+  expect(forJudge(report({ ...row, target: "stack only" })).edits.warnings)
+    .toEqual(["ticks is read once, and without it only the stack differs."])
+  expect(forJudge(report({ ...row, target: "stack only", others: [{ function: "start", without: "instructions" }] })).edits.warnings)
+    .toEqual(["ticks is read once, and without it only the stack differs in tick."])
+})
+
+test("missing, empty or incomplete measurements require an explicit independent review", async () => {
+  for (const [facts, reason] of [[undefined, "facts tool disabled"], [report(), "empty edit report"],
+    [{ ...report(), edits: { complete: false, reason: "time limit", rows: [fake] } }, "time limit"]] as const) {
+    const { requests } = await assess(facts, { evidence: ["Keep the scorer's evidence."] })
+    expect(requests).toHaveLength(1)
+    expect(requests[0].facts?.missing).toBe(`The measurements are missing: ${reason}. Judge every edit without them and pass nothing that you cannot support.`)
+    expect(requests[0].facts?.evidence).toEqual(["Keep the scorer's evidence."])
+    if (facts) expect(requests[0].facts?.edits?.complete).toBe(false)
+  }
+  expect((await assess(report({ without: "stack only" }))).requests[0].facts).not.toHaveProperty("missing")
 })
 
 test("a class determines the verdict, and only a trick supplies forced lines and a hint", () => {
