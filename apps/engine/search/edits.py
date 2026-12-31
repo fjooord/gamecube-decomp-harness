@@ -292,8 +292,9 @@ class Inlines:
         for many in found.values():
             for one in many:
                 words = [text(x) for x in walk(one.body) if x.type in ("identifier", "field_identifier") and text(x) not in one.params]
-                if words:
-                    self.by_shape[one.body.type, max(words, key=len)].append(one)
+                # `a > b ? a : b` has only its parameters.
+                if words or one.body.type == "conditional_expression":
+                    self.by_shape[one.body.type, max(words, key=len, default="")].append(one)
         # What a getter gives after all: `SMS_GetMarioX()` and `SMS_GetMarioPos().x` are both `gpMarioPos->x`.
         self.by_end = defaultdict(set)
         for many in found.values():
@@ -333,7 +334,7 @@ def all_edits(f, frame=False):
     With `frame` only the kinds that say something about the stack frame: the calls and the variables of the source. Many other edits,
     such as `if (isDead() != false)`, also take room there. They would match, and nobody wrote them."""
     out, seen, numbers = [], {f.data}, defaultdict(int)
-    makers = (declaration_edits, later_edits, form_edits, inline_edits, block_edits, vector_edits, vector_steps, assign_edits) if frame else (
+    makers = (declaration_edits, later_edits, form_edits, inline_edits, block_edits, pointer_tests, vector_edits, vector_steps, assign_edits) if frame else (
         declaration_edits, statement_edits, later_edits, other_name_edits, value_edits, place_edits, form_edits, step_edits, operand_edits, pointer_edits, assign_edits,
         constant_edits, chain_edits, type_edits, inline_edits, block_edits, vector_edits, vector_steps, loop_edits, choice_edits, branch_edits)
     for e in sorted((e for make in makers for e in make(f)), key=lambda e: e.cost):
@@ -921,7 +922,7 @@ def parts_of(call):
 def unfold(call, one):
     """What an inline function does, written in place of its call. "" when that is not simple."""
     owner, _, args = parts_of(call)
-    if len(args) != len(one.params) or one.more:
+    if len(args) != len(one.params) or one.more or one.body.type == "if_statement":
         return ""
     given, patches, start = dict(zip(one.params, args)), [], one.body.start_byte
     for x in walk(one.body):
@@ -938,10 +939,16 @@ def unfold(call, one):
     return source.apply(one.body.text, patches).decode("utf-8", "replace")
 
 
+def bare(node):
+    """A block of one statement is that statement."""
+    while node.type == "compound_statement" and len(node.named_children) == 1:
+        node = node.named_children[0]
+    return node
+
+
 def same_shape(want, node, params, bound):
     """Is `node` what the inline body `want` does? Fills `bound` with the parameters, and with the object under ""."""
-    node = inner(node)
-    want = inner(want)
+    node, want = bare(inner(node)), bare(inner(want))
     if want.type == "identifier":
         name = text(want)
         if name in params:
@@ -984,7 +991,7 @@ def inline_forms(f, n):
                 code = f"{whole[:cut]}{name}()"
                 if code != squeeze(text(n)):
                     yield 1.1, f"call `{name}()` in place of `{short(n)}`", code, True
-    for word in {text(x) for x in walk(n) if x.type in ("identifier", "field_identifier")}:
+    for word in {text(x) for x in walk(n) if x.type in ("identifier", "field_identifier")} | {""}:
         kinds = ("identifier",) if n.type == "field_expression" else (n.type,)
         for one in [o for kind in {n.type, *kinds} for o in f.inlines.by_shape.get((kind, word), ()) if not o.more]:
             bound = {}
@@ -998,20 +1005,20 @@ def inline_forms(f, n):
 
 def block_edits(f):
     """The call of an inline function in place of the statements that it stands for."""
+    def does(s):
+        return s if s.type == "if_statement" else s.named_children[0] if s.type == "expression_statement" and s.named_children else None
     for _, kids in f.blocks():
         for i, s in enumerate(kids):
-            first = s.named_children[0] if s.type == "expression_statement" and s.named_children else None
-            if first is None:
-                continue
-            for word in {text(x) for x in walk(first) if x.type in ("identifier", "field_identifier")}:
+            first = does(s)
+            for word in {text(x) for x in walk(first) if x.type in ("identifier", "field_identifier")} if first else ():
                 for one in f.inlines.by_shape.get((first.type, word), ()):
-                    after = kids[i + 1 : i + 1 + len(one.more)]
-                    if not one.more or len(after) < len(one.more) or any(k.type != "expression_statement" or not k.named_children for k in after):
+                    count, bound = len(one.more) + 1, {}
+                    mine = [does(k) for k in kids[i : i + count]]
+                    if count == 1 and first.type != "if_statement" or len(mine) < count or not all(mine):
                         continue
-                    bound = {}
-                    if all(same_shape(a, b, one.params, bound) for a, b in zip((one.body, *one.more), (first, *(k.named_children[0] for k in after)))) and all(p in bound for p in one.params):
+                    if all(same_shape(a, b, one.params, bound) for a, b in zip((one.body, *one.more), mine)) and all(p in bound for p in one.params):
                         code = f"{bound.get('', '')}{one.name}({', '.join(text(bound[p]) for p in one.params)});"
-                        yield Edit(1 + 0.2 * len(one.params), f"call `{one.name}()` in place of the {len(one.more) + 1} statements from `{short(s)}` on", (put(s, code), *(gone(k) for k in after)))
+                        yield Edit(1 + 0.2 * len(one.params), f"call `{one.name}()` in place of the {count} statements from `{short(s)}` on", (put(s, code), *(gone(k) for k in kids[i + 1 : i + count])))
 
 
 def inline_edits(f):
@@ -1341,6 +1348,22 @@ def test_edits(f, c):
         yield Edit(2, f"write `{short(c)}` with `!`", (put(c, opposite(c)[1].replace(code, opposite(c)[0])),))
     if c.type == "binary_expression" and text(field(c, "right")) in ("true", "TRUE") and text(field(c, "operator")) == "==":
         yield Edit(1, f"test `{short(field(c, 'left'))}` without a comparison", (put(c, text(field(c, "left"))),))
+
+
+def pointer_tests(f):
+    """`if (find())` against `if (find() != nullptr)`, only for pointers and numbers. Nobody writes `isDead() != false`."""
+    for n in f.nodes:
+        c = inner(field(n, "condition")) if n.type in ("if_statement", "while_statement") else None
+        for e in test_edits(f, c) if c else ():
+            code = e.patches[0][2].decode()
+            if "without a comparison" in e.label:
+                bool_like = ("false", "true", "FALSE", "TRUE")
+                if not any(f.data[e.patches[0][0] : e.patches[0][1]].decode().endswith(w) for w in bool_like):
+                    yield e
+            elif code.endswith("nullptr"):
+                yield e
+            elif code.endswith(("!= 0", "== 0")) and re.sub(r" [!=]= 0$", "", code).endswith(")"):
+                yield e._replace(cost=2)
 
 
 def switch_edits(n):

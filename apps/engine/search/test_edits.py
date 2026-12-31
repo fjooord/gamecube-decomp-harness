@@ -6,8 +6,9 @@ import source
 import search
 
 HEADERS = [
-    "struct TActor { void startGoal(T* goal) { mGoal = goal; mTime = 3; } f32 getScale() const { return mScale; } void setSpeed(f32 speed) { mSpeed = speed; } bool checkFlag(u32 flag) const { return mFlags & flag; } };",
-    "inline TVec3& SMS_GetMarioPos() { return *gpMarioPos; } inline f32 SMS_GetMarioX() { return gpMarioPos->x; } void damage(f32 attackRadius, f32 height);",
+    "void broken() { MACRO(( }",
+    "struct TActor { void wake() { if (mSleeps) { mSleeps = false; start(3); } } void startGoal(T* goal) { mGoal = goal; mTime = 3; } f32 getScale() const { return mScale; } void setSpeed(f32 speed) { mSpeed = speed; } bool checkFlag(u32 flag) const { return mFlags & flag; } };",
+    "template <class T> inline T MsMax(T a, T b) { return a > b ? a : b; } inline TVec3& SMS_GetMarioPos() { return *gpMarioPos; } inline f32 SMS_GetMarioX() { return gpMarioPos->x; } void damage(f32 attackRadius, f32 height);",
     "void damage(f32, f32); void set(f32 radius, f32 height); void set(f32 width, f32 depth);",
 ]
 
@@ -32,6 +33,8 @@ class Edits(unittest.TestCase):
             ("a getter for a member", "void f() { g(owner->mScale); }", "void f() { g(owner->getScale()); }"),
             ("a getter in all places", "void f() { g(owner->mScale); h(owner->mScale); }", "void f() { g(owner->getScale()); h(owner->getScale()); }"),
             ("a function in place of its statements", "void f() { owner->mGoal = p; owner->mTime = 3; h(); }", "void f() { owner->startGoal(p); h(); }"),
+            ("a function with an if", "void f() { if (owner->mSleeps) { owner->mSleeps = false; owner->start(3); } h(); }", "void f() { owner->wake(); h(); }"),
+            ("the larger one", "void f() { g(a.x > b.y ? a.x : b.y); }", "void f() { g(MsMax(a.x, b.y)); }"),
             ("a getter behind a getter", "void f() { g(SMS_GetMarioPos().x); }", "void f() { g(SMS_GetMarioX()); }"),
             ("the parameter gives the name", "void f() { damage(2.0f * mScale, 1.0f); }", "void f() { f32 attackRadius = 2.0f * mScale; damage(attackRadius, 1.0f); }"),
             ("compound assignment", "void f() { mScale -= 1.0f; }", "void f() { mScale = mScale - 1.0f; }"),
@@ -46,7 +49,7 @@ class Edits(unittest.TestCase):
         ]:
             with self.subTest(name):
                 types = dict(actor)
-                types.update({"2.0f * mScale": "f32", "a.x - b.x": "f32"})
+                types.update({"MsMax(a.x, b.y)": "f32", "2.0f * mScale": "f32", "a.x - b.x": "f32"})
                 self.assertMakes(code, wanted, types)
 
     def test_a_statement_never_passes_one_that_it_needs(self):

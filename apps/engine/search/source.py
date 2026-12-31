@@ -14,8 +14,11 @@ LANGUAGE = tree_sitter.Language(tree_sitter_cpp.language())
 GONE = b"\f"
 
 
+PARSER = tree_sitter.Parser(LANGUAGE)
+
+
 def parse(data):
-    return tree_sitter.Parser(LANGUAGE).parse(data).root_node
+    return PARSER.parse(data).root_node
 
 
 def mask(data, known=("VERSION_GMSJ01", "GEKKO", "__cplusplus", "__MWERKS__")):
@@ -208,29 +211,28 @@ class Inline(NamedTuple):
     params: tuple
     gives: bool
     body: object  # the expression, as a tree
-    more: tuple = ()  # the expressions of the statements after the first one
+    more: tuple = ()  # what the statements after the first one do
 
 
 def read_inlines(texts):
     """The small inline functions of the headers, by name."""
-    form = re.compile(r"\b([a-zA-Z_]\w*)\s*\(([^(){};]*)\)\s*(?:const)?\s*\{\s*(return\b)?\s*([^{}]+);\s*\}")
+    form = re.compile(r"\b([a-zA-Z_]\w*)\s*\(([^(){};]*)\)\s*(?:const)?\s*\{\s*(return\b)?\s*([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}")
     found = {}
     for source in texts:
         for name, params, gives, body in form.findall(re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)):
             params = [p for p in params.split(",") if p.strip() not in ("", "void")]
             names = tuple(re.sub(r"=.*", "", p, flags=re.S).split()[-1].lstrip("*&") for p in params)
+            body = body.strip()
             if len(params) < 4 and all(re.fullmatch(r"\w+", n) for n in names) and len(body) < 200 and "delete" not in body and "new " not in body:
                 found[name, names, bool(gives), squeeze(body.replace("this->", ""))] = body.replace("this->", "")
-    if not found:
-        return {}
-    # One parse for all of them.
-    root = parse("\n".join(f"void f() {{ {' '.join(b.split())}; }}" for b in found.values()).encode())
     out = defaultdict(list)
-    for (name, names, gives, _), node in zip(found, root.children):
+    for (name, names, gives, _), code in found.items():
+        # Each one alone: what the parser cannot read would swallow its neighbours.
+        node = parse(f"void f() {{ {' '.join(code.split())} }}".encode()).children[0]
         body = node.child_by_field_name("body")
         inside = body.named_children if body and not node.has_error else []
-        if inside and all(x.type == "expression_statement" and x.named_children for x in inside) and not (gives and len(inside) > 1):
-            first, *more = (x.named_children[0] for x in inside)
+        if inside and all(x.type in ("expression_statement", "if_statement") and x.named_children for x in inside) and not (gives and len(inside) > 1) and "return" not in text(body):
+            first, *more = (x if x.type == "if_statement" else x.named_children[0] for x in inside)
             out[name].append(Inline(name, names, gives, first, tuple(more)))
     return out
 
