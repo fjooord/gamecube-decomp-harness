@@ -43,6 +43,9 @@ const results = Schema.Struct({
 const check = Schema.StructWithRest(Schema.Struct({
   status: Schema.Literals(["nothing", "passed", "rejected"]), reasons: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)), evidence: Schema.optionalKey(Schema.Array(Schema.String)),
+  falls: Schema.optionalKey(Schema.Array(Schema.Struct({
+    unit: Schema.String, function: Schema.String, from: Schema.Number, to: Schema.Number, bytes: Schema.Number
+  }))),
   score_before: Schema.NullOr(Schema.Number), score_after: Schema.NullOr(Schema.Number), patch: Schema.String
 }), extra)
 export type Check = typeof check.Type
@@ -149,7 +152,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
         const measured = facts && (yield* facts(patch))
-        const evidence = result.warnings || result.evidence ? { ...measured, ...checkFacts(result) } : measured
+        const evidence = result.warnings || result.evidence || result.falls ? { ...measured, ...checkFacts(result) } : measured
         const input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         const response = yield* review(input, reviewer, (attempt, ms, outage) => {

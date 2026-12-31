@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 import shutil
 import subprocess
@@ -98,6 +99,28 @@ def compare_clean(expected, actual):
             for key in sorted(expected.keys() | actual.keys()) if expected.get(key) != actual.get(key)]
 
 
+def unexpected_declines(changes, falls):
+    # Other commits can change the starting score after gc check. Preserve
+    # both its floor and its maximum loss, with no rounding allowance.
+    limits = {}
+    for f in falls:
+        key = f["unit"], f["function"]
+        start, end = f["from"], f["to"]
+        if key in limits or not 0 <= end < start < 100:
+            limits[key] = None
+        else:
+            limits[key] = end, Decimal(str(start)) - Decimal(str(end))
+    refused = []
+    for c in changes:
+        start, end = c["before"], c["after"]
+        if end >= start:
+            continue
+        limit = limits.get((c["unit"], c["symbol"]))
+        if start == 100 or not limit or end < limit[0] or Decimal(str(start)) - Decimal(str(end)) > limit[1]:
+            refused.append(c)
+    return refused
+
+
 def clean(request):
     # Reconstruct the pinned source tree independently of the running engine.
     # Read expected scores from the baseline and the recorded deltas, never
@@ -106,6 +129,8 @@ def clean(request):
     if git("rev-parse", "HEAD") != request["baseline"] or git("status", "--porcelain"):
         raise ValueError("Wrong prepared game")
     for item in request["patches"]:
+        if unexpected_declines(item["changes"], item.get("falls", [])):
+            raise ValueError("Unapproved decline in score history")
         if hashlib.sha256(item["patch"].encode()).hexdigest() != item["hash"] or apply(item["patch"])[0]:
             raise ValueError("Cannot restore the measured patch set")
         commit(item)
@@ -200,7 +225,7 @@ def measure(request):
     result["changes"] = [dict(unit=u, symbol=f, before=v, after=after[u, f])
                          for (u, f), v in before.items() if v != after[u, f]]
     if mode in ("add", "replay"):
-        declines = [c for c in result["changes"] if c["after"] < c["before"]]
+        declines = unexpected_declines(result["changes"], request.get("falls", []))
         if declines:
             return dict(reason="made others worse", declines=declines)
         if after.get((request["unit"], request["symbol"])) != 100:
@@ -222,6 +247,8 @@ def replay(patches, prefix):
     last = None
     for item, result in zip(patches, prefix):
         if "report" in result:
+            if unexpected_declines(result["changes"], item.get("falls", [])):
+                raise ValueError("Unapproved decline in prepared matches")
             if measure(dict(item, mode="restore")):
                 raise ValueError("Cannot restore the prepared matches")
             seen.add((item["unit"], item["symbol"]))

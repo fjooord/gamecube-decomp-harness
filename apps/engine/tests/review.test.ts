@@ -80,3 +80,11 @@ test("scorer facts omit whole messages, count each omission and preserve earlier
   expect(checkFacts({})).toEqual({})
   expect(reviewInput(job, "", "", "", "")).not.toHaveProperty("facts")
 })
+
+test("the judge sees every listed fall beside the counts and chance, even without a facts kit", () => {
+  const falls = Array.from({ length: 14 }, (_, i) =>
+    ({ unit: "game", function: "frame" + i, from: 99.9, to: 99.8, bytes: 4 }))
+  const evidence = ["11 exact, 5 nearer, 14 farther. Chance after 120 tries is 0.01."]
+  const facts = checkFacts({ falls, evidence })
+  expect(reviewInput(job, "", "", "", "", [], facts).facts).toEqual({ falls, evidence })
+})

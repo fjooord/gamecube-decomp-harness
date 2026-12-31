@@ -18,7 +18,7 @@ const prepared = Schema.Struct({
 })
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
 type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
-  integrated: string | null; review: string | null }
+  integrated: string | null; review: string | null; falls: string | null }
 
 // Read the same snapshot as the old measurement loop, including saved checks
 // from interrupted write-ups. Only an explicit correction changes a verdict.
@@ -33,7 +33,7 @@ function plan(db: Database, file: string) {
     const exact = db.query<Patch, []>(`
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
         j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
-        j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review
+        j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,j.result->>'$.check.falls' falls
       FROM job j JOIN event e ON j.id=e.job AND e.kind='start'
       WHERE (j.ended IS NOT NULL OR integrated IS NOT NULL) AND j.result->>'$.check.status'='passed'
         AND j.result->>'$.check.score_after'=100 AND length(j.result->>'$.check.patch')>0
@@ -85,7 +85,8 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started }) => ({ job, symbol, unit, patch, started })), prefix }), 1800)
+      patches: patches.map(({ job, symbol, unit, patch, started, falls }) =>
+        ({ job, symbol, unit, patch, started, falls: JSON.parse(falls ?? "[]") })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
     return patches.map(({ job, patch, symbol }, i) => {

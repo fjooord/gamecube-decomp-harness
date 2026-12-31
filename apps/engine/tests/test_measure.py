@@ -44,7 +44,7 @@ class CombinedBuild(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def attempt(self, output=None, exit_code=0):
+    def attempt(self, output=None, exit_code=0, **options):
         def ninja(*args):
             self.assertFalse(self.report.exists())
             if output is not None:
@@ -54,7 +54,7 @@ class CombinedBuild(unittest.TestCase):
               patch.object(build, "prepare", return_value="revision"),
               patch.object(build, "apply", return_value=(None, {"src/a.cpp"})),
               patch.object(build, "used_by_build", return_value=True)):
-            result = build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same"})
+            result = build.measure({"mode": "add", "patch": "example", "unit": "a", "symbol": "same", **options})
             if "reason" in result:
                 commit.assert_not_called()
             else:
@@ -81,6 +81,25 @@ class CombinedBuild(unittest.TestCase):
         self.assertEqual(self.previous.read_text(), report(90, 85))
         self.assertEqual(self.attempt(report(100, 85))["exact"], 1)
         self.assertEqual(self.previous.read_text(), report(100, 85))
+
+    def test_listed_falls_obey_both_bounds_after_other_commits(self):
+        fall = {"unit": "b", "function": "same", "from": 98.3, "to": 98.2, "bytes": 4}
+        for start, end, falls in [
+            (98.3, 98.2, [dict(fall, unit="a")]),
+            (98.3, 98.2, [dict(fall, function="another")]),
+            (98.3, 98.2, [fall, fall]),
+            (98.3, 98.2, [dict(fall, **{"from": 100})]),
+            (98.28, 98.19999999, [fall]),
+            (98.4, 98.29999999, [fall]),
+            (100, 99.99, [fall]),
+        ]:
+            with self.subTest(start=start, end=end, falls=falls):
+                self.previous.write_text(report(90, start))
+                self.assertEqual(self.attempt(report(100, end), falls=falls)["reason"], "made others worse")
+                self.assertEqual(self.previous.read_text(), report(90, start))
+        for start, end in [(98.3, 98.2), (98.4, 98.3), (98.4, 98.35)]:
+            self.previous.write_text(report(90, start))
+            self.assertEqual(self.attempt(report(100, end), falls=[fall])["exact"], 1)
 
 
 class PatchBoundary(unittest.TestCase):

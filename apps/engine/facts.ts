@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect"
 import type { Job } from "./queue"
 import { sandbox } from "./sandbox"
 import type { Journal } from "./store"
+import type { Check } from "./tools"
 
 // The standalone tool compares a commit to its parent. Make that pair in a
 // disposable local copy of the pinned base, without moving even the copy's HEAD.
@@ -47,7 +48,7 @@ export function forJudge(r: typeof report.Type) {
 }
 // Scorer facts are independent of the optional evidence kit. Keep entire
 // messages, including any file, line, and count at the end of a warning.
-export function checkFacts(check: { warnings?: readonly string[]; evidence?: readonly string[] }) {
+export function checkFacts(check: Pick<Check, "warnings" | "evidence" | "falls">) {
   function take(items: readonly string[]) {
     let left = 2400
     const kept: string[] = []
@@ -64,7 +65,7 @@ export function checkFacts(check: { warnings?: readonly string[]; evidence?: rea
   const evidence = check.evidence && take(check.evidence)
   const warningsOmitted = check.warnings && warnings && check.warnings.length - warnings.length
   const evidenceOmitted = check.evidence && evidence && check.evidence.length - evidence.length
-  return { ...(warnings && { warnings }), ...(evidence && { evidence }),
+  return { ...(warnings && { warnings }), ...(evidence && { evidence }), ...(check.falls && { falls: check.falls }),
     ...(warningsOmitted && { warningsOmitted }), ...(evidenceOmitted && { evidenceOmitted }) }
 }
 export type Facts = Partial<ReturnType<typeof forJudge>> & ReturnType<typeof checkFacts>

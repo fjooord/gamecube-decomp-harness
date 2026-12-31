@@ -136,13 +136,13 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   let checks = log && verifications(history)
   const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/build.py").text())
   const targets = from ? yield* Effect.tryPromise(() => Bun.file(from).json()) : undefined
-  const run = (box: Sandbox, mode: string, c?: Candidate) => {
+  const run = (box: Sandbox, mode: string, c?: Candidate, falls?: Check["falls"]) => {
     const started = c && db.query<{ started: number }, [string]>("SELECT started FROM job WHERE id=?").get(c.job)!.started
-    return box.exec(["python3", "-c", script], JSON.stringify({ mode, ...c, started, targets: mode === "start" ? targets : undefined }))
+    return box.exec(["python3", "-c", script], JSON.stringify({ mode, ...c, started, falls, targets: mode === "start" ? targets : undefined }))
       .pipe(Effect.flatMap(s => Effect.try(() => JSON.parse(s))))
   }
-  const build = (box: Sandbox, mode: string, c?: Candidate) =>
-    run(box, mode, c).pipe(Effect.flatMap(Schema.decodeUnknownEffect(outcome)))
+  const build = (box: Sandbox, mode: string, c?: Candidate, falls?: Check["falls"]) =>
+    run(box, mode, c, falls).pipe(Effect.flatMap(Schema.decodeUnknownEffect(outcome)))
   const initial = yield* Scope.fork(owner)
   const { base, version } = yield* Effect.scoped(Effect.gen(function* () {
     const box = yield* sandbox({ game, image, commandSeconds: 300 }, initial)
@@ -216,7 +216,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
         log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
         yield* Effect.scoped(Effect.gen(function* () {
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
-          return { result: yield* build(box, "add", c), dir: box.dir }
+          return { result: yield* build(box, "add", c, check.falls), dir: box.dir }
         }))
       const bundle = yield* Effect.cached(versionBundle(game, built.dir))
       const parent = current
