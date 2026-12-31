@@ -36,3 +36,96 @@ test "source review only takes questions on a complete exact check without losse
     assert !can_review_source(Claim { no_parts: true, ..c.clone() }, .Some(100.0), 0)
     assert !can_review_source(Claim { allow: "approved", ..c.clone() }, .Some(100.0), 0)
 }
+
+/// A header changes a caller without touching its definition. Its score rises even as more code is wrong.
+priv fn indirect_gain() -> Moved {
+    Moved { errors_before: 52, errors_after: 54, ..new_code("caller", 76.44, 78.69) }
+}
+
+priv fn header_edit() -> Edits {
+    count_edits(a_diff([("include/Node.hpp", 5, 5, "\t\treturn unk0->getPosition();\n", "\t\treturn unk0->mPosition;\n")]), { file => NODE.clone() }, { code => 1 })
+}
+
+priv fn proved_size() -> SizeRow {
+    SizeRow { unit: "u", function: "helper__3TFoFv", map: 80, before: .Some(88), now: .Some(80), state: "repaired", callers: ["shows__3TFoFv"] }
+}
+
+test "only data movement in a table's own object borrows the table proof" {
+    let load = Change { unit: "u", function: "load", from: 99.95, to: 100.0 }
+    let t = Seen { frames_only: true, real: [Trick { text: "table", values: TWO.clone() }], table_units: ["u"] }
+    assert repair_proof(t, [], [load.clone()], false) == (false, true)
+    assert repair_proof(t, [], [load.clone()], true) == (false, false)
+    assert repair_proof(t, [], [load.clone(), Change { unit: "other", ..load.clone() }], false) == (false, false)
+    let frame = Moved { from: 99.0, to: 100.0, ..put_right("caller") }
+    assert repair_proof(Seen { moved: [frame.clone()], ..t.clone() }, [], [load, row_of(frame)], false) == (false, false)
+}
+
+test "an unproved gain through a header cannot ride with a real table, a repaired size or a repaired value" {
+    let m = indirect_gain()
+    let e = header_edit()
+    assert !is_edited(e, m.function) && find_causes(e)[0].sure
+    let change = ErrorRow { unit: m.unit.clone(), function: m.function.clone(), code_errors_before: m.errors_before, code_errors_after: m.errors_after }
+    let seen = Seen { frames_only: true, moved: [m.clone()], changed: [change] }
+    let table = Seen { real: [Trick { text: "table", values: TWO.clone() }], table_units: ["u"], ..seen.clone() }
+    let value = ValueRow { unit: "u", function: "reader", original: "1", before: .Some("2"), now: "1", state: "repaired" }
+    let size = proved_size()
+    let better: Vec<Change> = [row_of(m)]
+    assert repair_proof(table, [], better, false) == (false, false)
+    assert repair_proof(seen, [size.clone()], better, false) == (false, false)
+    assert repair_proof(Seen { values: [value.clone()], ..seen.clone() }, [], better, false) == (false, false)
+    assert repair_proof(table, [size], better, false) == (false, false)
+    for support in ["", "the size is in the map"] {
+        let claim = Claim { tries: .Some(20), support: support.clone(), allow: "", source_review: true }
+        let worse: Vec<Change> = []
+        assert !frame_proof(seen.moved, better, mut worse, e, claim, Ballot {}).proved
+    }
+}
+
+test "a repaired size or value still proves its own witnesses, including later callers, only in their object" {
+    let m = new_code("shows", 91.0, 93.0)
+    let changed = ErrorRow { unit: m.unit.clone(), function: m.function.clone(), code_errors_before: 2, code_errors_after: 2 }
+    let seen = Seen { changed: [changed], frames_only: true }
+    let size = proved_size()
+    assert repair_proof(Seen {}, [size.clone()], [], false) == (true, false)
+    assert repair_proof(seen, [size.clone()], [row_of(m)], false) == (true, false)
+    assert repair_proof(seen, [SizeRow { callers: ["a", "b", "c", "d", "e", m.function.clone()], ..size.clone() }], [row_of(m)], false) == (true, false)
+    assert repair_proof(seen, [SizeRow { unit: "other", ..size.clone() }], [row_of(m)], false) == (false, false)
+    let value = ValueRow { unit: "u", function: m.function.clone(), original: "1", before: .Some("2"), now: "1", state: "repaired" }
+    assert repair_proof(Seen { values: [value.clone()], ..seen.clone() }, [], [], false) == (true, false)
+    assert repair_proof(Seen { values: [ValueRow { unit: "other", ..value.clone() }], ..seen.clone() }, [], [], false) == (false, false)
+}
+
+test "a frame gain through a header needs its own witness or a vote for that caller" {
+    let m = Moved { from: 99.0, to: 100.0, ..put_right("caller") }
+    let e = header_edit()
+    let seen = Seen { moved: [m.clone()], frames_only: true }
+    let size = proved_size()
+    let vote = Vote { cause: a_cause("getPoint", [0], [0]), effects: [an_effect(m)], support: .Frame }
+    assert own_frames(seen, e, [size.clone()], [], 20) == [m.function.clone()]
+    // A vote can pass with --support even though it has no evidence.
+    assert own_frames(seen, e, [size.clone()], [vote.clone()], 20) == [m.function.clone()]
+    assert own_frames(seen, e, [size.clone()], [Vote { support: .Size, effects: [.None], ..vote.clone() }], 20) == [m.function.clone()]
+    assert own_frames(seen, e, [size.clone()], [Vote { right: [m.function.clone()], ..vote.clone() }], 20).is_empty()
+    assert own_frames(seen, e, [SizeRow { callers: [m.function.clone()], ..size.clone() }], [], 20).is_empty()
+}
+
+test "support for a repair cannot relax the frame vote of another header, including in source review" {
+    // An existing template method gets exact in four copies. A single supported vote can count those copies,
+    // but they are one family and the header has no independent proof.
+    let m = Moved { from: 99.8, to: 100.0, ..put_right("load") }
+    let edits = Edits { count: 2, heads: ["void TFo::load()"] }
+    assert is_edited(edits, m.function)
+    let size = Seen { sizes: [proved_size()] }
+    let table = Seen { real: [Trick { text: "table", values: TWO.clone() }], table_units: ["tables"] }
+    let value = Seen { values: [ValueRow { unit: "u", function: "reader", original: "1", before: .Some("2"), now: "1", state: "repaired" }] }
+    for review in [false, true] {
+        let claim = Claim { tries: .Some(20), support: "the original has both tables", allow: "", source_review: review }
+        let worse: Vec<Change> = []
+        assert frame_proof([m.clone()], [row_of(m)], mut worse, edits, frame_claim(claim, Seen {}), Ballot {}).proved
+        for repair in [table.clone(), size.clone(), value.clone()] {
+            let scoped = frame_claim(claim, repair)
+            assert !frame_proof([m.clone()], [row_of(m)], mut worse, edits, scoped, Ballot {}).proved
+            assert can_review_source(scoped, .Some(100.0), 0) == review
+        }
+    }
+}

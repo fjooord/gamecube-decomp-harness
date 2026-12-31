@@ -73,3 +73,14 @@ test "the sentence about a table starts where it differs" {
     let (good, _, _) = value_texts([row])
     assert good == ["f__Fv uses ... 8:+24 40:+99 now, as the game. Before the edit it was ... 8:+32 40:+99"]
 }
+
+test "a table can move an address, but cannot change a frame, a value, a call or an instruction" {
+    let old = body("constant 0x42c8", "name", 8)
+    let shifted = old.clone()
+    shifted.words[0] |= 32
+    assert is_same_but_data(old, shifted)
+    assert !is_same_but_data(old, body("constant 0x42c8", "name", 12))
+    assert !is_same_but_data(old, body("constant 0x4348", "name", 8))
+    assert !is_same_but_data(unfinished(true, "a", "load"), unfinished(true, "a", "store"))
+    assert !is_same_but_data(unfinished(true, "a", "load"), unfinished(false, "a", "load"))
+}
