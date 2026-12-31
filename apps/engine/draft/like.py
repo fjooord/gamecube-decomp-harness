@@ -244,7 +244,8 @@ def build():
     PEOPLE.mkdir()
     for name in ("src", "include", "libs"):
         shutil.copytree(BASE / name, PEOPLE / name, symlinks=True)
-    shutil.copy2(BASE / "revision", PEOPLE)
+    for name in ("revision", "report.json"):
+        shutil.copy2(BASE / name, PEOPLE)
     units = {u["name"]: u for u in json.loads((BASE / "objdiff.json").read_text())["units"]}
     jobs = []
     for u in json.loads((BASE / "report.json").read_text())["units"]:

@@ -79,10 +79,10 @@ A getter or setter that the authors wrote holds at every place where the game us
 | `better`, `worse` | The functions that move against the game as it is, with their scores. `frame_only`: the code is the same and only the stack frame differs |
 | `reached_100`, `lost_100` | Those of them that reach or lose 100% |
 | `for`, `against` | The functions that decide the verdict |
-| `left_out` | How many more would be in `for` or `against`, but their code changed since people wrote it. Null when the game has no `build/gc-base/people` to compare with, and then all count |
+| `left_out` | How many more would be in `for` or `against`, but they or a header that they use changed since people wrote them. Null when the game has no `build/gc-base/people` to compare with, and then all count |
 | `patch` | The change, for `git apply` |
 
-**The verdict** compares two games: one with the accessor at every place, one with the member at every place. So it is the same for an accessor that the game already uses. A function speaks for the accessor when its code is nearer to the original with it. It speaks against it when its code is nearer with the member, or when it is at 100% with the member and only its frame gets worse. Other frames count for nothing, because many edits move them. A function that this run changed counts for nothing too, or a worker's fake would speak for its own accessor. It stays in `better` and `worse`.
+**The verdict** compares two games: one with the accessor at every place, one with the member at every place. So it is the same for an accessor that the game already uses. A function speaks for the accessor when its code is nearer to the original with it. It speaks against it when its code is nearer with the member, or when it is at 100% with the member and only its frame gets worse. Other frames count for nothing, because many edits move them. A function that this run changed counts for nothing too, or a worker's fake would speak for its own accessor. That is one with other lines than people wrote, or with another score than it had then. It stays in `better` and `worse`.
 
 `holds` means that no function speaks against it, `refuted` that one does. A class sometimes reads a member itself although a real accessor exists. With 10 functions for it on each one against it, the verdict is `exceptions`. `SMSGetMarDirector()` is such a case, with 28 against 2. Read `against` before you use one like that.
 
