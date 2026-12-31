@@ -9,6 +9,8 @@ import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 import { call, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
+import { candidates } from "../measure"
+import { Reader, outcome } from "../view/reader"
 import { sandbox, sweep } from "../sandbox"
 import { work, type WorkerConfig } from "../worker"
 import type { Reviewer, Verdict } from "../review"
@@ -110,20 +112,48 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(exported.clues).toBeEmpty()
   })
 
+  test("three unreadable answers keep the patch for review and count each reply once", async () => {
+    const journal = new Journal(":memory:")
+    const id = journal.start(job)
+    const replies = ["Unreadable verdict.", '{"verdict":"natural"}', " "]
+    let attempts = 0
+    try {
+      const result = await Effect.runPromise(work({ ...job, budget_minutes: 0.02 }, id, journal, config, () => {},
+        [edit("base", "right"), finish(), done()], async () => {
+          const text = replies[attempts++]
+          return text === undefined ? decision("natural") : { text, usage }
+        }).pipe(Effect.provide(AgentHost.layer)))
+      expect(attempts).toBe(3)
+      expect(result.status).toBe("passed")
+      expect(result.check?.patch).toContain("+right")
+      expect(result.check?.review).toEqual({ verdict: "unsure", lines: [], why: "no readable verdict" })
+      const data = journal.export(id)!
+      expect(data.reviews).toHaveLength(1)
+      expect(data.unreadableReviews).toMatchObject(replies.map((text, i) => ({ attempt: i + 1, text, usage })))
+      expect(candidates(journal.db)).toBeEmpty()
+      const view = new Reader(journal.db).read()
+      expect(outcome(view.rows[0])).toBe("Needs review")
+      // Three scripted worker messages plus three reviewer replies.
+      expect(data.tokens).toEqual({ new_input: 3705, cached_input: 150, output: 75 })
+      expect(view.tokens).toEqual({ input: 3705, cached: 150, output: 75 })
+    } finally { journal.db.close() }
+  }, 12000)
+
   test("a cut reviewer stream and malformed reply retry past the deadline without accepting early", async () => {
     let attempts = 0
     const { exported, paused, result, events } = await run([edit("base", "forced"), finish(), done()],
       config, 0.02, async () => {
         if (++attempts === 1) throw new Error(cut)
-        if (attempts === 2) return { text: '{"verdict":"natural"}', usage }
+        if (attempts <= 3) return { text: '{"verdict":"natural"}', usage }
         return decision("nudge")
       })
-    expect(attempts).toBe(3)
+    expect(attempts).toBe(4)
     expect(exported.checks).toHaveLength(1)
-    expect(exported.reviews[0].attempt).toBe(3)
+    expect(exported.reviews[0].attempt).toBe(4)
+    expect(exported.unreadableReviews).toHaveLength(2)
     expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
     expect(result.stoppedBy).toBe("timeout")
-    expect(events("review-retry")).toHaveLength(2)
+    expect(events("review-retry")).toHaveLength(3)
     expect(result.status).toBe("clue")
     expect(result.check).toBeUndefined()
     expect(paused).toContain(true)
@@ -137,6 +167,17 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(result.status).toBe("nothing")
     expect(events("retry")).toHaveLength(1)
     expect(events("check")).toHaveLength(1)
+  }, 10000)
+
+  test("gateway retries longer than the coding budget leave time to finish", async () => {
+    const { result, events, paused } = await run([
+      { error: cut }, { error: cut }, edit("base", "right"), finish(), done()
+    ], config, 0.02)
+    expect(result.status).toBe("passed")
+    expect(events("retry")).toHaveLength(2)
+    expect(events("check")).toHaveLength(1)
+    expect(paused).toContain(true)
+    expect(paused.at(-1)).toBe(false)
   }, 10000)
 
   test("a killed child resumes without repeating an edit", async () => {
@@ -258,6 +299,15 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(result.check).toBeUndefined()
     expect(events("check")).toHaveLength(1)
     expect(events("review")).toHaveLength(1)
+  })
+
+  test("a failed shell command can leave a match that needs a final check", async () => {
+    const { result, events } = await run([call("bash", { command: "printf 'right\\n' > value.txt; exit 1" }), done()])
+    expect(events("answer")[0].error).toBe(true)
+    expect(events("check")).toHaveLength(1)
+    expect(events("review")).toHaveLength(1)
+    expect(result.check?.patch).toContain("+right")
+    expect(result.status).toBe("passed")
   })
 
   test("a private game copy can change its sources but cannot write the base", async () => {

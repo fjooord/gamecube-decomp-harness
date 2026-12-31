@@ -83,6 +83,7 @@ node_modules/.bin/engine run --jobs apps/engine/examples/one.json --workers 1
 ```
 
 The next free slot takes the oldest job whose file is free. A gateway outage pauses new starts during retries.
+The worker gets back the time from its first retry until the next complete reply. The write-up limit stays fixed.
 The start event records the prepared game commit when `build/gc-base/revision` exists.
 Each completion prints one line. The final line reports outcomes, wall time and token totals.
 
@@ -119,7 +120,10 @@ Three minutes without headers or another chunk also triggers a retry. Each retry
 between 75% and 100% of the current backoff, which doubles up to 30 seconds.
 Buffering keeps incomplete tool calls out of the CLI. A killed CLI gets one restart in the same conversation.
 If coding fails with unchecked edits, the engine runs the final check once and applies the same review rules.
-An unfinished review can outlast the coding deadline. A malformed verdict never accepts a patch.
+An unfinished review can outlast the coding deadline.
+After three unreadable answers, the engine keeps the patch as `unsure` with reason `no readable verdict`.
+It stays out of combined builds. The journal records each raw answer and its usage as `review-unreadable`.
+The export includes them in `unreadableReviews`. Gateway errors do not count toward the three answers.
 
 After an early partial pass, the worker can continue if more than a third of the budget remains and the difference goes beyond the stack.
 Two consecutive such passes without a new best end coding. A new best resets the count.

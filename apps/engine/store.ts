@@ -137,7 +137,7 @@ export class Journal {
 
   usage(id: string): Tokens {
     const rows = this.db.query<{ usage: string }, [string]>(`SELECT json_extract(data,'$.usage') AS usage
-      FROM event WHERE job=? AND (kind='review' OR (kind='message' AND json_extract(data,'$.role')='assistant'))`).all(id)
+      FROM event WHERE job=? AND (kind IN ('review','review-unreadable') OR (kind='message' AND json_extract(data,'$.role')='assistant'))`).all(id)
     const total = { new_input: 0, cached_input: 0, output: 0 }
     for (const row of rows) {
       if (!row.usage) continue
@@ -174,6 +174,7 @@ export class Journal {
         model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
       reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
+      unreadableReviews: events("review-unreadable"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),
       messages: events("message"), calls: events("call"), answers: events("answer")
     }

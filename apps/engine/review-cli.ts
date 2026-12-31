@@ -12,7 +12,7 @@ const schema = JSON.stringify({
 
 type Options = {
   model: string; effort: "low" | "medium" | "high"; prompt: string; host: AgentHost["Service"]
-  tools: () => Tool[]; retry: (attempt: number, ms: number) => void
+  tools: () => Tool[]; retry: (attempt: number, ms: number) => void; reply: () => void
 }
 
 export const cliReviewer = (options: Options): Reviewer => async (input, signal) => {
@@ -21,7 +21,7 @@ export const cliReviewer = (options: Options): Reviewer => async (input, signal)
   const session = await conversation(host, { model, thinking: effort, prompt, schema, contextWindow: 272000 })
   try {
     const { text, calls, usage } = await session.turn(JSON.stringify(input), {
-      tools: inspectionTools(options.tools()), retry, maxCalls: 6
+      tools: inspectionTools(options.tools()), retry, reply: options.reply, maxCalls: 6
     }, signal)
     return { text, usage, model, version: cli, effort, calls }
   } finally {

@@ -91,8 +91,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           return state.writing ? "Coding tools are off during write-up." : "Save library entries during write-up."
         if (state.stop && !state.writing) return "Coding is over."
         if (!Value.Check(parameters, input)) return "Check the required fields and their types."
-        const value = await callbacks.runPromise(action(input), { signal })
         if (name === "edit" || name === "bash" || name === "keep_variant") state.unchecked = true
+        const value = await callbacks.runPromise(action(input), { signal })
         return typeof value === "string" ? value.slice(0, 32000) : JSON.stringify(value)
       }
     } satisfies Tool
@@ -133,9 +133,11 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
         const input = reviewInput(job, patch, reason, before, after, state.firstDiff)
-        const response = yield* review(input, reviewer, (attempt, ms) => {
-          unavailable(true)
+        const response = yield* review(input, reviewer, (attempt, ms, outage) => {
+          unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })
+        }, (attempt, reply) => {
+          journal.event(id, "review-unreadable", { attempt, ...reply })
         }).pipe(Effect.result)
         if (response._tag === "Failure") {
           state.stop = "review-error"

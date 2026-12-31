@@ -66,7 +66,7 @@ const diff = Schema.StructWithRest(Schema.Struct({
 }), [Schema.Record(Schema.String, Schema.Unknown)])
 
 export const work = Effect.fn("engine.work")(function* (
-  job: Job, id: string, journal: Journal, config: WorkerConfig, unavailable: (down: boolean) => void,
+  job: Job, id: string, journal: Journal, config: WorkerConfig, pauseQueue: (down: boolean) => void,
   script?: Script, scriptedReviewer?: Reviewer
 ) {
   const host = yield* AgentHost
@@ -81,6 +81,16 @@ export const work = Effect.fn("engine.work")(function* (
   journal.event(id, "initial", { score: first.score })
   const budgetMs = (job.budget_minutes ?? 30) * 60000
   const state: Progress = { firstDiff: first.rows, writing: false, deadline: 0, budgetMs, repeats: 0 }
+  // Repeated retries belong to the same outage until the first complete reply.
+  let waitingSince: number | undefined
+  function unavailable(down: boolean) {
+    if (down) waitingSince ??= Date.now()
+    else if (waitingSince !== undefined) {
+      state.deadline += Date.now() - waitingSince
+      waitingSince = undefined
+    }
+    pauseQueue(down)
+  }
   const reviewModel = config.reviewerModel ?? defaultReviewer
   const reviewer: Reviewer = script ? scriptedReviewer ?? (async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
@@ -88,6 +98,7 @@ export const work = Effect.fn("engine.work")(function* (
   })) : cliReviewer({
     model: reviewModel, effort: reviewerEffort(reviewModel), host,
     prompt: question + "\n" + inspection, tools: () => customTools,
+    reply: () => unavailable(false),
     retry(attempt, ms) {
       unavailable(true)
       journal.event(id, "review-retry", { attempt, ms })
@@ -121,6 +132,7 @@ export const work = Effect.fn("engine.work")(function* (
     }).pipe(Effect.ensuring(Effect.promise(async () => {
       control.abort()
       await running.catch(() => {})
+      unavailable(false)
     })))
   })
 
@@ -132,8 +144,12 @@ Already tried: ${JSON.stringify(journal.history(job))}`
   state.deadline = Date.now() + budgetMs
   // A check that reached 100% before the deadline gets a verdict even during an outage.
   const deadline = Effect.gen(function* () {
-    yield* Effect.sleep(budgetMs)
-    while (state.reviewing) yield* Effect.sleep(100)
+    for (;;) {
+      const remaining = state.deadline - Date.now()
+      if (remaining > 0) yield* Effect.sleep(remaining)
+      else if (state.reviewing || waitingSince !== undefined) yield* Effect.sleep(100)
+      else break
+    }
     state.stop ??= "timeout"
   })
   const coding = Effect.gen(function* () {
