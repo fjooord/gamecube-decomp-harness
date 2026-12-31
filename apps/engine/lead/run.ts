@@ -153,9 +153,14 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
       const ended = slot.fiber.pollUnsafe()
       if (!ended) continue
       if (Exit.isFailure(ended) && !Cause.hasInterruptsOnly(ended.cause)) return yield* Effect.failCause(ended.cause)
-      const closed = db.run(`UPDATE lead_target SET state='done' WHERE id=? AND EXISTS
-        (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL)`, [slot.target])
-      if (!closed.changes) throw new Error("Worker exited without closing its job. Restart the engine to recover it.")
+      const done = () => db.run(`UPDATE lead_target SET state='done' WHERE id=? AND EXISTS
+        (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL)`, [slot.target]).changes
+      if (!done()) {
+        // One job that could not close must not stop the other workers.
+        const open = db.query<{ job: string | null }, [number]>("SELECT job FROM lead_target WHERE id=?").get(slot.target)
+        if (open?.job) new Journal(db).end(open.job, "failed", { reason: "Worker exited without closing its job." })
+        if (!done()) throw new Error("Worker exited without closing its job. Restart the engine to recover it.")
+      }
       busy.delete(place)
       paused.delete(place)
     }
