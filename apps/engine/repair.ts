@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import type { Check } from "./tools"
 
 const movement = Schema.Struct({
@@ -39,16 +39,40 @@ export function repairProof(check: Check) {
   if (countGains(rows) >= 3) return rows
 }
 
-// Preserve Git's file order, index lines and byte content. A worker's target
-// implementation stays in its private checkout, even if a caller shares it.
-export function* repairParts(patch: string, source: string) {
-  const files = parts(patch)
-  const shared = new Set(files.filter(f => pathOf(f) !== source && header.test(pathOf(f))))
-  if (!shared.size) return
-  const callers = files.filter(f => !shared.has(f) && pathOf(f) !== source && /\.(?:cp|cpp|c)$/.test(pathOf(f)))
-  for (let i = 0; ; i++) {
-    yield { patch: files.filter(f => shared.has(f)).join(""), rest: files.filter(f => !shared.has(f)).join("") }
-    if (i === callers.length) break
-    shared.add(callers[i])
-  }
+// Preserve the worker's target file. Only add callers after a regression or
+// a failed build. The compiler can name a source file or its Ninja object.
+const maxChecks = 4
+export function repairSearch(source: string) {
+  const tried = new Map<string, Check | undefined>()
+  return (changes: string, latest: () => string,
+    run: (patch: string) => Effect.Effect<{ job: string; check: Check | undefined }, unknown>) => Effect.gen(function* () {
+    const files = parts(changes)
+    const shared = new Set(files.filter(f => pathOf(f) !== source && header.test(pathOf(f))))
+    if (!shared.size) return
+    let checks = 0
+    for (;;) {
+      const patch = files.filter(f => shared.has(f)).join("")
+      const key = latest() + patch
+      if (!tried.has(key)) {
+        if (++checks > maxChecks) return
+        const { job, check } = yield* run(patch)
+        if (check?.integrated) return { job, rest: files.filter(f => !shared.has(f)).join("") }
+        tried.set(key, check)
+      }
+      const check = tried.get(key)
+      const callers = files.filter(f => !shared.has(f) && pathOf(f) !== source && /\.(?:cp|cpp|c)$/.test(pathOf(f)))
+      if (!check || !callers.length) return
+      if (check.status === "rejected" && check.score_after === null) {
+        const errors = check.reasons.join("\n")
+        const needed = callers.filter(f => {
+          const path = pathOf(f)
+          return errors.includes(path) || errors.includes(path.replace(/\.[^.]+$/, ".o"))
+        })
+        // Some build failures have no usable path. Try the whole caller set once.
+        for (const f of needed.length ? needed : callers) shared.add(f)
+      } else if (check.falls?.length || (Array.isArray(check.worse) && check.worse.length)) {
+        shared.add(callers[0])
+      } else return
+    }
+  })
 }

@@ -14,7 +14,7 @@ import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./
 import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
 import { tools, type Progress } from "./tools"
-import { repairParts } from "./repair"
+import { repairSearch } from "./repair"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
@@ -175,26 +175,22 @@ export const work = Effect.fn("engine.work")(function* (
       journal.event(id, "review-retry", { attempt, ms })
     }
   })
-  const tried = new Set<string>()
+  const extract = repairSearch(job.source)
   // Keep each publication under its own job. The worker still owns its
   // original session, reservation, private edits and coding deadline.
   const tryRepair = (changes: string, note: string): Effect.Effect<{ job: string; rest: string } | undefined, unknown> =>
     Effect.gen(function* () {
       if (!config.shared || config.imported) return
       const target = { unit: job.unit, symbol: job.symbol, source: job.source }
-      for (const { patch, rest } of repairParts(changes, job.source)) {
-        const key = config.shared.latest() + patch
-        if (tried.has(key)) return
-        tried.add(key)
-        const { id: child, snapshot } = yield* config.shared.dispatch({ ...target, origin: "shared repair", from: id, note })
+      const shared = config.shared
+      return yield* extract(changes, shared.latest, patch => Effect.gen(function* () {
+        const { id: child, snapshot } = yield* shared.dispatch({ ...target, origin: "shared repair", from: id, note })
         const candidate = { ...config, ...snapshot, imported: { patch, note, repair: true, extracted: features.tries } }
         const result = yield* work(target, child, journal, candidate, unavailable, script && [], scriptedReviewer)
           .pipe(Effect.provideService(AgentHost, host))
-        if (result.check?.integrated) return { job: child, rest }
-        const check = result.check
-        if (!check || (!check.falls?.length && !(Array.isArray(check.worse) && check.worse.length))) return
-      }
-    }).pipe(Effect.scoped)
+        return { job: child, check: result.check }
+      }).pipe(Effect.scoped))
+    })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, {
     ...(config.shared && { shared: config.shared, refresh }),
     ...(config.imported?.support && { importSupport: config.imported.support }),
