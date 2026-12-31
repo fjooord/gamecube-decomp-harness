@@ -141,14 +141,23 @@ def still_approved(request, check, changes, paths):
             or check.get("formatted") or check.get("worse") != [] or check["score_after"] >= 100):
         return False
     better, falls = check["better"], check["falls"]
+    if not repair_scores(request, changes, better, falls):
+        return False
+    gains = {(r["unit"], r["function"]) for r in better if r.get("change") == "code" and r["to"] > r["from"]}
+    if all(p.endswith(".cpp") for p in paths) and (falls or len(gains) != len(better)):
+        return False
+    # A correction can remove the patch that made one of the original gains possible.
+    return request.get("mode") == "replay" or all(
+        (r["unit"], r["function"]) in gains for r in request["repair"])
+
+
+def repair_scores(request, changes, better, falls):
+    if any(r["to"] <= r["from"] for r in better) or any(r["to"] >= r["from"] for r in falls):
+        return False
     if {(r["unit"], r["function"], r["from"], r["to"]) for r in better + falls} != {
             (c["unit"], c["symbol"], c["before"], c["after"]) for c in changes}:
         return False
-    gains = {(r["unit"], r["function"]) for r in better if r.get("change") == "code" and r["to"] > r["from"]}
-    if (not enough_gains(changes, better) or
-            any((r["unit"], r["function"]) not in gains for r in request["repair"])):
-        return False
-    if all(p.endswith(".cpp") for p in paths) and (falls or len(gains) != len(better)):
+    if not enough_gains(changes, better):
         return False
     approved = {(r["unit"], r["function"]): r for r in request.get("falls", [])}
     matches = {r.get("family") or (r["unit"], r["function"]) for r in better if r["from"] < r["to"] == 100}
@@ -168,7 +177,12 @@ def replay_scores(expected, changes, item):
     repair = item.get("repair")
     if unexpected_declines(changes, item.get("falls", [])):
         raise ValueError("Unapproved decline in score history")
-    if repair is not None and not enough_gains(changes, repair):
+    measured = item.get("rechecked")
+    if measured:
+        if (not repair or measured["parent"] != git("rev-parse", "HEAD")
+                or not repair_scores(item, changes, measured["better"], measured["falls"])):
+            raise ValueError("Unverified corrected repair")
+    elif repair is not None and not enough_gains(changes, repair):
         raise ValueError("Unverified shared repair")
     seen = set()
     for change in changes:
@@ -255,7 +269,7 @@ def measure(request):
         return dict(reason="build failed")
     # Restore replays the accepted commits first, then rebuilds the whole set once.
     if mode == "verify":
-        paths = changed_files(Path("build/gc-base/revision").read_text().strip(), "HEAD")
+        paths = changed_files(request.get("baseline") or Path("build/gc-base/revision").read_text().strip(), "HEAD")
     if mode in ("add", "verify", "replay") and not used_by_build(paths):
         return dict(reason="unused file")
     try:
@@ -286,8 +300,14 @@ def measure(request):
             # in this private copy without releasing the writer between checks.
             gate = run("/opt/gc/gc", "check", "--function", request["symbol"], "--unit", request["unit"],
                        *request["recheck"])
-            if gate.returncode or not still_approved(request, json.loads(gate.stdout), result["changes"], paths):
-                return dict(reason="review changed patch")
+            if gate.returncode and mode == "replay":
+                raise ValueError("Could not run the repair gate during correction")
+            check = json.loads(gate.stdout) if not gate.returncode else {}
+            if not still_approved(request, check, result["changes"], paths):
+                return dict(reason="repair gate failed" if mode == "replay" else "review changed patch")
+            if mode == "replay":
+                repair = check["better"]
+                result["rechecked"] = dict(parent=git("rev-parse", "HEAD"), better=repair, falls=check["falls"])
         declines = unexpected_declines(result["changes"], request.get("falls", []))
         if declines:
             return dict(reason="made others worse", declines=declines)
@@ -308,28 +328,41 @@ def measure(request):
 
 
 def replay(patches, prefix):
-    # A private checkout has no readers during the switch. Keep the previous
-    # accepted report in this container and prepare the worker base only once.
-    results = list(prefix)
+    # Only moved repairs need an intermediate copy of the parent objects.
+    results = []
     seen = set()
     last = None
     if prefix:
         expected, _ = read(previous)
     for item, result in zip(patches, prefix):
         if "report" in result:
-            replay_scores(expected, result["changes"], item)
+            # Older plans could accept moved repairs without running the gate.
+            # Rebuild from the first such entry instead of trusting its scores.
+            if item.get("repair") and not result.get("rechecked") and item.get("parent") != git("rev-parse", "HEAD"):
+                break
+            replay_scores(expected, result["changes"], dict(item, rechecked=result.get("rechecked")))
             if measure(dict(item, mode="restore")):
                 raise ValueError("Cannot restore the prepared matches")
             if not item.get("repair"):
                 seen.add((item["unit"], item["symbol"]))
             last = result
+        results.append(result)
     if last:
         rebuilt = measure(dict(mode="prefix"))
         if (rebuilt.get("report") != last["report"] or git("rev-parse", "HEAD") != last["revision"]
                 or read(previous)[0] != expected):
             raise ValueError("Prepared matches did not reproduce their measured game")
-    for item in patches[len(prefix):]:
+    for item in patches[len(results):]:
         target = item["unit"], item["symbol"]
+        if item.get("repair") and item.get("parent") != git("rev-parse", "HEAD"):
+            # A refused predecessor may have left its objects behind. Restore
+            # the parent before gc compares code and frames with those objects.
+            if results and "reason" in results[-1]:
+                digest = hashlib.sha256(previous.read_bytes()).hexdigest()
+                if measure(dict(mode="prefix")).get("report") != digest:
+                    raise ValueError("Cannot reproduce the repair parent")
+            prepare()
+            item = dict(item, recheck=["--support", item["support"]] if item.get("support") else [])
         result = dict(reason="duplicate") if target in seen else measure(dict(item, mode="replay"))
         if "reason" in result:
             git("reset", "--hard", "-q", "HEAD")

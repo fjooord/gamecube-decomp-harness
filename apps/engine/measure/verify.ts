@@ -120,7 +120,8 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
   const patches = builds.slice(1).map(({ job, hash, result }) => {
     const item = lookup.get(job)
     if (!!result.repair !== !!item?.repair) throw new Error("Missing or inconsistent shared repair proof")
-    return { ...item, falls: JSON.parse(item?.falls ?? "[]"), repair: item?.repair && JSON.parse(item.repair), hash, changes: result.changes }
+    return { ...item, falls: JSON.parse(item?.falls ?? "[]"), repair: item?.repair && JSON.parse(item.repair),
+      hash, changes: result.changes, rechecked: result.rechecked }
   })
   const input = JSON.stringify({ mode: "clean", baseline: builds[0].result.revision,
     revision: latest.result.revision, totals: latest.result, patches })

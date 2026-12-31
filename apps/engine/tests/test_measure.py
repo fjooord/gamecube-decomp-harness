@@ -145,6 +145,26 @@ class CombinedBuild(unittest.TestCase):
         request["falls"] = [row("loss", 89.4)]
         self.assertFalse(fits(falls=[row("loss", 89.49)]))
 
+    def test_corrected_score_history_checks_the_new_parent_without_rejudging_older_builds(self):
+        def row(name, end):
+            return {"unit": "u", "function": name, "from": 90, "to": end, "change": "code"}
+        gains = [row("target", 99), row("a", 100), row("b", 100), row("c", 100)]
+        item = dict(repair=gains, falls=[row("loss", 89.5)])
+
+        def replay(better, end, parent=None):
+            falls = [row("loss", end)]
+            changes = [dict(unit="u", symbol=r["function"], before=90, after=r["to"]) for r in better + falls]
+            scores = {("u", c["symbol"]): 90 for c in changes}
+            checked = dict(parent=parent, better=better, falls=falls) if parent else None
+            with patch.object(build, "git", return_value="corrected"):
+                build.replay_scores(scores, changes, dict(item, rechecked=checked))
+
+        replay(gains[:-1], 89.49)  # An unchanged historical build keeps its original tolerance.
+        replay([gains[1], gains[2], row("new", 100)], 89.5, "corrected")
+        for better, end, parent in [(gains[:-1], 89.5, "corrected"), (gains, 89.49, "corrected"), (gains, 89.5, "wrong")]:
+            with self.assertRaisesRegex(ValueError, "Unverified corrected repair"):
+                replay(better, end, parent)
+
     def test_prepared_results_cannot_hide_a_fall_or_reuse_an_approval(self):
         self.previous.write_text(report(90, 85))
         item = {"unit": "a", "symbol": "same"}

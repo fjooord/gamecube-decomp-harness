@@ -18,7 +18,8 @@ const prepared = Schema.Struct({
 })
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
 type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
-  integrated: string | null; review: string | null; falls: string | null; repair: string | null }
+  integrated: string | null; review: string | null; falls: string | null; repair: string | null
+  parent: string | null; support: string | null }
 
 // Read the same snapshot as the old measurement loop, including saved checks
 // from interrupted write-ups. Only an explicit correction changes a verdict.
@@ -34,6 +35,7 @@ function plan(db: Database, file: string) {
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
         j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
         j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
+        j.result->>'$.check.commit' parent,j.result->>'$.check.support' support,
         CASE WHEN j.result->>'$.check.fresh'=1 AND
           (j.result->>'$.check.score_after'=100 OR (j.result->>'$.check.repair'=1 AND length(j.result->>'$.check.support')>0))
           THEN j.result->>'$.check.falls' END falls,
@@ -57,14 +59,14 @@ function plan(db: Database, file: string) {
           AND data->>'$.result.report' IS NOT NULL ORDER BY rowid`).all(prior.seq)
       let unchanged = true
       for (const { data } of published) {
-        const row: Entry = JSON.parse(data)
+        const row: Entry & { parent: string } = JSON.parse(data)
         const p = accepted.get(row.job)
         if (!p || hash(p.patch) !== row.hash || !("report" in row.result) || p.integrated !== row.result.revision)
           return yield* Effect.fail(new Error("Published patch and saved check disagree"))
         accepted.delete(row.job)
         previousMatches.push(...row.result.changes.filter(c => c.before < 100 && c.after === 100))
         if (!natural(p)) { unchanged = false; continue }
-        patches.push({ ...p, ended: row.at })
+        patches.push({ ...p, ended: row.at, parent: row.parent })
         if (unchanged) prefix.push(row.result)
       }
       if (accepted.size) return yield* Effect.fail(new Error("Missing publication in the journal"))
@@ -91,8 +93,8 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair }) =>
-        ({ job, symbol, unit, patch, started, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair) })), prefix }), 1800)
+      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, parent, support }) =>
+        ({ job, symbol, unit, patch, started, parent, support, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair) })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
     return patches.map(({ job, patch, symbol }, i) => {
@@ -108,7 +110,9 @@ export const prepareSwitch = Effect.fn("engine.prepareSwitch")(function* (
 ) {
   const start = Date.now()
   const work = yield* plan(journal.db, verdicts)
-  const box = yield* sandbox({ game, image, commandSeconds: 300 })
+  // The compiler compares a moved repair against its actual replay parent.
+  // Only the disposable builder's own copy of gc-base can be refreshed.
+  const box = yield* sandbox({ game, image, commandSeconds: 300 }, yield* Effect.scope)
   const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/build.py").text())
   const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "start" }))
   const base = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
@@ -179,7 +183,7 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
   const last = rows.findLast(r => "report" in r.result)?.result
   const latest = last && "report" in last ? last : base
   if (last) {
-    const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "verify" }))
+    const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "verify", baseline: base.revision }))
     const verified = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
     if (verified.report !== latest.report || verified.revision !== latest.revision)
       return yield* Effect.fail(new Error("Cannot reproduce the switched game"))

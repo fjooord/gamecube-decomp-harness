@@ -49,7 +49,10 @@ if Path("include/repair.h").exists():
     concurrent = Path("src/concurrent.cpp").read_text().strip()
     names.append("concurrent")
     scores.append(100 if concurrent != "base" else 90)
-    if concurrent == "void": scores[names.index("match3")] = 100
+    if v == "base":
+        if concurrent == "void": scores[names.index("match3")] = 100
+        if concurrent == "two": scores[6:8] = [90, 90]
+    if shared and concurrent == "deep": scores[names.index("fall0")] = 89.49 if v == "base" else 89.5
     if concurrent == "fall" and shared: scores[names.index("fourth")] = 89.91
 if ${causes ? "True" : "False"}:
     names += ["sibling", "frame", "extra", "exact"]
@@ -886,6 +889,65 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
+
+for (const change of ["void", "two", "deep"]) test.skipIf(!ready)(
+  "correction checks a repair against its new parent: " + change, async () => {
+    const dir = mkdtempSync("./test-correct-repair-")
+    const game = mkdtempSync(resolve(dir, "game-"))
+    const j = new Journal(resolve(dir, "test.db"))
+    const file = resolve(dir, "audit.json"), plan = resolve(dir, "plan.json")
+    try {
+      const patch = fixture(game, false, true)
+      prepare(j.db, game)
+      j.end(j.start(job), "nothing", {})
+      writeFileSync(file, "[]")
+      const { first, repair } = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const shared = yield* sharedGame(j, game, image, undefined, file)
+        const publish = (symbol: string, patch: string, details = {}) => Effect.gen(function* () {
+          const id = j.start({ ...job, symbol })
+          const result = yield* shared.integrate({ ...job, symbol, job: id, patch }, {
+            status: "passed", patch, commit: shared.latest(), score_before: 90, score_after: 100,
+            reasons: [], review: { verdict: "natural" }, ...details
+          })
+          expect(result).toHaveProperty("report")
+          j.end(id, "passed", {})
+          return id
+        })
+        const first = yield* publish("demo", patch("src/value.c", "right"))
+        yield* publish("concurrent", patch("src/concurrent.cpp", change))
+        const row = (name: string, to: number) => ({ unit: job.unit, function: name, change: "code", from: 90, to })
+        const repair = yield* publish("other", patch("include/repair.h", "shared") + patch("src/other.c", "supported"), {
+          repair: true, fresh: true, support: "Compare the four callers.", score_after: 95, worse: [],
+          better: [row("other", 95), row("third", 95), ...[0, 1, 2, 3].map(i => row("match" + i, 100))],
+          falls: [0, 1, 2].map(i => ({ ...row("fall" + i, !i && change === "deep" ? 89.5 : 89.91), bytes: 0 }))
+        })
+        return { first, repair }
+      })))
+      writeFileSync(file, JSON.stringify([{ job: first, verdict: "nudge", why: "Withdraw the prerequisite." }]))
+      await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
+      const prepared = JSON.parse(readFileSync(plan, "utf8"))
+      const [parent, corrected] = prepared.rows
+      expect(corrected.job).toBe(repair)
+      if (change === "void") {
+        expect(corrected.result.rechecked.parent).toBe(parent.result.revision)
+        expect(corrected.result.rechecked.better.map((r: { function: string }) => r.function)).not.toContain("match3")
+      } else {
+        expect(corrected.result.reason).toBe("repair gate failed")
+        // A plan made before the new gate must not bypass it at restart.
+        corrected.result = j.export(repair)!.integrations[0].result
+        writeFileSync(plan, JSON.stringify(prepared))
+      }
+      await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
+      const record = j.export(repair)!
+      if (change === "void") expect(record.result.check.integrated).toBe(corrected.result.revision)
+      else {
+        expect(record.result.check.integrated).toBeUndefined()
+        expect(record.result.stoppedBy).toBe("repair gate failed")
+        expect(record.integrations.at(-1)?.result.reason).toBe("repair gate failed")
+      }
+      await Effect.runPromise(verify(j.db, game, image, true))
+    } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+  }, 60000)
 
 test.skipIf(!ready)("an audit measures later dependencies again and reports a lost match before publication", async () => {
   const dir = mkdtempSync("./test-dependency-")

@@ -319,6 +319,8 @@ Use the same commands with a fresh backup and the updated verdicts file.
 An audit can withdraw integrated matches. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
 A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
+On a different parent, a repair must pass the compiler gate again and keep three independent code gains.
+An earlier gain can disappear when its prerequisite is withdrawn. The same limits on losses still apply.
 The file can include `class`, `evidence` and `hint` in each verdict. Use `supported` or `plausible` with `natural`,
 and `trick` with `nudge`. Only a nudge can have a hint.
 
@@ -347,6 +349,7 @@ The judge must verify the lead's claim in the tree. Workers cannot set this fiel
 Use `"repair": true` for a shared header and its callers that improve the game while the target stays below 100%.
 This import requires `support`. Supply the target's source or an edited header. The engine looks up the target unit in `objdiff.json`.
 An import can also change only `.cpp` files if every changed function improves by code and no score falls.
+The compiler report omits functions whose score stays the same, so inspect those edits when preparing the import.
 The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
 Copies of a template count once. Frame changes and gains without a change type do not count.
 The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.

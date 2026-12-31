@@ -66,8 +66,14 @@ elif op == "check":
             result["falls"] = [{"unit": "demo", "function": "fall" + str(i), "from": 90,
                                 "to": 89.91, "change": "code", "bytes": 0} for i in range(3)]
             concurrent = pathlib.Path("src/concurrent.cpp").read_text().strip()
+            assert pathlib.Path("build/gc-base/revision").read_text().strip() == subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], text=True).strip()
             if concurrent == "void":
                 result["better"].pop()
+            if concurrent == "two":
+                del result["better"][-2:]
+            if concurrent == "deep":
+                result["falls"][0]["to"] = 89.49
             if concurrent == "fall":
                 result["falls"].append(dict(result["falls"][0], function="fourth"))
             if concurrent == "frame":
