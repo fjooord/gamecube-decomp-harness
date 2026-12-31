@@ -45,6 +45,9 @@ test "which changes are one part" {
         ([("f", "\tint a;\n\ts32 z;\n\tint y;\n", "\ts32 a;\n\ts32 z;\n\tint y;\n"), ("g", "\tint a;\n", "\ts32 a;\n")], ["0", "1"]),
         // A local with a name that the file has elsewhere joins only the uses in its function.
         ([("f", "\ta(x.y);\n", "\tint pos = x.y;\n\ta(pos);\n"), ("g", "\tpos = 1;\n\tb();\n", "\tpos = 1;\n\tb(pos);\n")], ["0 0", "1"]),
+        // A call around an expression, and a second one in it. The number beside them is another change.
+        ([("f", "\tg(a.x, 1);\n", "\tg(f32(a.x), 2);\n")], ["0 0", "0"]),
+        ([("f", "\tb = x;\n", "\tb = f(g(x));\n")], ["0 0"]),
         // What the patch takes away.
         ([("f", "\tint old = b();\n", ""), ("f", "\tc(old);\n", "\tc(b());\n")], ["0 1"]),
     ]
@@ -55,6 +58,17 @@ test "which changes are one part" {
 }
 
 priv fn part_hunk(to: u64, old: str, new: str) -> Hunk { Hunk { file: "a.cpp", at: to, to, old: old.clone(), new: new.clone() } }
+
+priv fn words_in(all: str) -> Vec<str> { texts_of(pieces_of(all).0) }
+
+test "the word inline goes with the declaration" {
+    let atom = Atom { hunk: 0, step: 0, old: [], new: words_in("inline void draw();"), place: "a.hpp" }
+    let mark = Atom { hunk: 1, step: 0, old: [], new: words_in("inline"), place: "a.cpp 3", marks: "draw" }
+    let known: Set<str> = Set.new()
+    for w in words_in("inline void draw calc") { let _ = known.insert(w.clone()) }
+    assert join_atoms([atom.clone(), mark.clone()], known, known).len() == 1
+    assert join_atoms([atom, Atom { marks: "calc", ..mark }], known, known).len() == 2
+}
 
 test "how a part is shown" {
     let (text, line) = diff_of_part([part_hunk(5, "one\ntwo\nthree\nfour\n", "one\ntwo\nTHREE\nfour\n"), part_hunk(20, "", "new\n")])
