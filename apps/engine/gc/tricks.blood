@@ -113,10 +113,16 @@ priv fn statements(ts: Vec<Token>) -> Vec<Statement> {
 
 priv fn scope_of(ts: Vec<Token>, from: u64, to: u64, in_body: bool) -> Scope {
     let round = false
+    let depth: u64 = 0
     for i in from..to {
         let t = ts[i].text
-        if t == "=" { return .Values }
-        if t == ")" { round = true }
+        // `if (a == b) {` starts a block, `int a[] = {` a list of values.
+        if t == "=" && depth == 0 { return .Values }
+        if t == "(" { depth += 1 }
+        if t == ")" {
+            round = true
+            if depth > 0 { depth -= 1 }
+        }
         if t == "namespace" || t == "extern" && !round { return .Space }
     }
     if in_body {
@@ -167,84 +173,100 @@ priv fn check_statement(file: str, ts: Vec<Token>, s: Statement, uses: Map<str, 
     if is_static && inner != .Type && !file.ends_with(".h") && !file.ends_with(".hpp") && used < 2 && !in_game(name) { out.push("$at adds the static `$name`, and nothing uses it") }
 }
 
-/// What the functions of a file declare. Parameters do not count. `counters` are the local variables that count the passes of a loop.
-pub struct Locals { all: i64, counters: i64, statements: i64 }
-
-/// True when an edit declares more local variables than before. The counter of a loop is free when the loop replaces repeated statements.
-pub fn adds_local(before: Locals, after: Locals) -> bool {
-    let loops = std.num.min(after.counters - before.counters, before.statements - after.statements)
-    after.all - before.all > std.num.max(loops, 0)
-}
-
-pub fn local_variables(source: str) -> Locals {
-    let ts = tokens(source)
-    let all: i64 = 0
-    let counters: i64 = 0
-    let count: i64 = 0
-    for s in statements(ts) {
-        // The head of a `for` holds two `;` and is no statement.
-        if s.in_body && ts[s.to].text == ";" { count += if ts[s.from..s.to].any({ t => t.text == "for" }) { -1 } else { 1 } }
-        if s.inner != .Body || s.from >= s.to || is_statement(ts[s.from].text) { continue }
-        // `for (int i = 0;`
-        let from = if ts[s.from].text == "for" { s.from + 2 } else { s.from }
-        let words: u64 = 0
-        let depth: u64 = 0
-        let names: i64 = 0
-        for i in from..s.to {
-            let t = ts[i].text
-            if names == 0 && depth == 0 && (t == "=" || t == "(" || t == "[" || t == ",") {
-                // One word is a call or a plain statement, not a declaration.
-                if words < 2 { break }
-                names = 1
-            }
-            // `i < a->b` is no template.
-            if names == 0 && t == "-" && word_at(ts, i + 1) == ">" {
-                words = 0
-                break
-            }
-            if t == "(" || t == "[" || t == "<" { depth += 1 }
-            else if t == ")" || t == "]" || t == ">" { if depth > 0 { depth -= 1 } }
-            else if depth > 0 { continue }
-            else if t == "," { names += 1 }
-            else if names == 0 && starts_word(t) { if i == from || ts[i - 1].text != ":" { words += 1 } }
-            else if names == 0 && t != "*" && t != "&" && t != ":" {
-                words = 0
-                break
-            }
-        }
-        if names == 0 && words >= 2 && ts[s.to].text == ";" { names = 1 }
-        all += names
-        if names == 1 && ts[s.from].text == "for" && counts_passes(ts, s) { counters += 1 }
-    }
-    Locals { all, counters, statements: count }
-}
-
-/// `for (int i = 0; i < n; ++i)` with `i` in its body. Not when the numbers say that it runs once.
-priv fn counts_passes(ts: Vec<Token>, head: Statement) -> bool {
-    if word_at(ts, head.to - 2) != "=" { return false }
-    let name = word_at(ts, head.to - 3)
-    let end = head.to + 1
-    while end < ts.len() && word_at(ts, end) != ";" { end += 1 }
-    let step = "${word_at(ts, end + 1)}${word_at(ts, end + 2)}${word_at(ts, end + 3)}"
-    if word_at(ts, head.to + 1) != name || word_at(ts, end + 4) != ")" || (step != "++$name" && step != "$name++" && step != "--$name" && step != "$name--") { return false }
-    let equal = word_at(ts, head.to + 3) == "="
-    let first: Option<i64> = try std.num.parse_i64(word_at(ts, head.to - 1))
-    let last: Option<i64> = try std.num.parse_i64(word_at(ts, end - 1))
-    if end == head.to + (if equal { 5 } else { 4 }) && first is .Some(a) && last is .Some(b) {
-        let passes = std.num.max(a - b, b - a) + (if equal && word_at(ts, head.to + 2) != "!" { 1 } else { 0 })
-        if passes < 2 { return false }
-    }
+/// The names that a statement of a function declares, or none when it is no declaration.
+priv fn declared_names(ts: Vec<Token>, s: Statement) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.inner != .Body || s.from >= s.to || is_statement(ts[s.from].text) || ts[s.from].text == "for" { return out }
+    let words: u64 = 0
     let depth: u64 = 0
-    for i in end + 5..ts.len() {
+    let last = ""
+    let open = true
+    for i in s.from..s.to + 1 {
         let t = ts[i].text
-        if t == name { return true }
-        if t == "(" || t == "{" { depth += 1 } else if (t == ")" || t == "}") && depth > 0 { depth -= 1 }
-        if depth == 0 && (t == ";" || t == "}") { return false }
+        // The end of one declared name.
+        if depth == 0 && open && (t == "=" || t == "(" || t == "[" || t == "," || i == s.to) {
+            // One word is a call or a plain statement, not a declaration.
+            if words < 2 { return [] }
+            out.push(last.clone())
+            open = false
+        }
+        // `a->b` is no template.
+        if t == "-" && i + 1 < s.to && ts[i + 1].text == ">" && open { return [] }
+        if t == "(" || t == "[" || t == "<" { depth += 1 }
+        else if t == ")" || t == "]" || t == ">" { if depth > 0 { depth -= 1 } }
+        else if depth > 0 { continue }
+        else if t == "," {
+            open = true
+            words = 2
+        }
+        else if open && starts_word(t) {
+            if i == s.from || ts[i - 1].text != ":" { words += 1 }
+            last = t.clone()
+        }
+        else if open && t != "*" && t != "&" && t != ":" && i != s.to { return [] }
     }
-    false
+    out
 }
 
-priv fn word_at(ts: Vec<Token>, i: u64) -> str { if i < ts.len() { ts[i].text.clone() } else { "" } }
+/// A declaration of a function: the block that it stands in, and how many other statements stand before it.
+priv struct Declared { text: str, block: u64, after: u64, names: Vec<str> }
+
+/// The code without its declarations, and the declarations in their order.
+priv fn split_declarations(source: str) -> (Vec<str>, Vec<Declared>) {
+    let ts = tokens(source)
+    let rest: Vec<str> = []
+    let out: Vec<Declared> = []
+    let blocks: Vec<u64> = [0]
+    let after: u64 = 0
+    let next: u64 = 0
+    for s in statements(ts) {
+        if s.from < next { continue }
+        let names = if ts[s.to].text == ";" { declared_names(ts, s) } else { [] }
+        if names.is_empty() { continue }
+        for i in next..s.from { after += take_token(ts[i].text, mut rest, mut blocks) }
+        let words: Vec<str> = []
+        for i in s.from..s.to { words.push(ts[i].text.clone()) }
+        out.push(Declared { text: std.text.join(words, " "), block: blocks[blocks.len() - 1], after, names })
+        next = s.to + 1
+    }
+    for i in next..ts.len() { let _ = take_token(ts[i].text, mut rest, mut blocks) }
+    (rest, out)
+}
+
+/// Adds a token to the rest of the code. Answers 1 for the end of a statement.
+priv fn take_token(t: str, mut rest: Vec<str>, mut blocks: Vec<u64>) -> u64 {
+    if t == "}" && blocks.len() > 1 { let _ = try blocks.pop() }
+    rest.push(t.clone())
+    if t == "{" { blocks.push(rest.len()) }
+    if t == ";" { 1 } else { 0 }
+}
+
+/// How many statements a declaration can pass. Farther away, a reader would ask why it stands there.
+const NEAR: u64 = 3
+
+/// The names that changed their order, each with the one that is declared first now. None when the edit changes more than the order of
+/// the declarations inside of a block.
+pub fn exchanged_declarations(before: str, after: str) -> Option<Vec<(str, str)>> {
+    // git stores a file without its Windows line ends.
+    let (code, old) = split_declarations(before.replace("\r\n", "\n"))
+    let (new_code, new) = split_declarations(after.replace("\r\n", "\n"))
+    if code != new_code || old.len() != new.len() { return .None }
+    // The place of each new declaration in the old order.
+    let places: Vec<u64> = []
+    for d in new {
+        let k: u64 = 0
+        while k < old.len() && (places.contains(k) || old[k].block != d.block || old[k].text != d.text) { k += 1 }
+        if k == old.len() { return .None }
+        if std.num.max(old[k].after, d.after) - std.num.min(old[k].after, d.after) > NEAR { return .None }
+        places.push(k)
+    }
+    let out: Vec<(str, str)> = []
+    for i in 0..new.len() { for j in i + 1..new.len() {
+        if places[i] < places[j] { continue }
+        for a in new[i].names { for b in new[j].names { out.push((a.clone(), b.clone())) } }
+    } }
+    .Some(out)
+}
 
 priv fn is_statement(word: str) -> bool {
     word == "return" || word == "delete" || word == "new" || word == "else" || word == "goto" || word == "case" || word == "using" || word == "typedef" || word == "throw"
