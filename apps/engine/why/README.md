@@ -88,6 +88,10 @@ The other answers point below a temporary without a name (30) or say that two va
 - `The compiler makes the same code as before this edit.` More than a third of the variants that workers try are like this.
 - `2 instructions differ, 5 before. like the original now: \`lwzx\`. lost: \`lwz 0\`. still the original does \`lwz 260\` again, ours keeps the value at line 484 ...`
 - `3 values in a wrong register, 5 before. right now: \`gridX\`. next: the variable \`i\` needs a higher number than ...`
+- `All code is that of the original, only the stack frame differs: 192 bytes now, 152 before, the original has 280. next: the original has 8 bytes more below \`pos\``
+- `... the right size of 312 bytes, but places in it differ. right now: \`mtx\`. wrong now: \`buffer\`. next, as before: ...`
+
+When only the frame differs, the score often stays the same. So the line says if the frame moved: its size, the places that are right or wrong now and were not before, and the first room that is still wrong, as in the section above. A size is a multiple of 8. When it stays the same, the line says how far a place is from the one of the original. `as before` means that the edit did not change the first wrong room, also when the frame grew.
 
 It costs nearly nothing. The recorder makes the object that the score needs, so there is no second compile.
 

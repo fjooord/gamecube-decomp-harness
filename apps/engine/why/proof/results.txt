@@ -47,6 +47,17 @@ The recorder made the object files of all 605 GC/1.2.5 files of the game byte fo
 inside, on the 145 variants that five live workers tried: 92 fit and compile, and 36 of these give the same code as before the edit. 60 variants
 of one job take 0.33 s on a free machine, with the plain compiler 0.32 s.
 
+inside where only the frame differs: 489 variants of 197 real jobs, tried again on the files that the worker had. Before, all 489 got the
+same sentence. Each line was compared with the words of both objects, by a script that does not use the recorder.
+  149 the frame is nearer in size, 113 farther, 46 have the right size now, 18 had it before too, 147 kept the same wrong size, 16 are as
+      far as before on the other side. All sizes are right.
+  336 name the first room or order that is still wrong: 312 with a number of bytes that is right, 24 with two places that stand the other way round
+  148 name a place that the edit moved. Where the code before the edit also differed only in the frame, that is 81 times, all are right. The
+      others were not checked
+   44 say only that the size is still the same
+271 other variants of 271 jobs have the same line and score as before.
+8 variants at once with 1 CPU and 512 MB, CPU for each, before and after: 130.4 and 130.9 ms, 713.3 and 713.9 ms. Memory is the same.
+
 real_code, the finished tool on cases with a known answer, 0.1 to 0.5 s for each:
 
   An inline function taken out of a finished function

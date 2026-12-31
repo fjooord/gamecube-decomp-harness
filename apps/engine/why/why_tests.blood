@@ -284,3 +284,24 @@ test "where the original has more room in the frame" {
     ]
     for (a, b, x, y, text) in cases { assert std.text.join(slot_changes(record, uses(a, b), uses(x, y)), "|") == text }
 }
+
+/// The same with a frame of `size` bytes.
+priv fn framed(size: u32, a: u32, b: u32) -> Code { code([0x94210000 | (0x10000 - size), 0x38610000 | a, 0x38610000 | b, 0x4E800020]) }
+
+test "what an edit did to the frame" {
+    let .Some(r) = read_record(FRAME, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    // The edit puts a temporary of 8 bytes below `pos`.
+    let .Some(more) = read_record(FRAME.replace("D 12 12 pos", "D 12 8 @9\nD 20 12 pos").replace("D 24 48 mtx", "D 32 48 mtx"), "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    let small = framed(80, 20, 32)
+    let large = framed(88, 28, 40)
+    let last = "between `pos` and `mtx`"
+    assert frame_text(r, small, more, large, framed(104, 28, 56)) == "88 bytes now, 80 before, the original has 104. right now: `pos`. next: the original has 16 bytes more $last"
+    assert frame_text(r, small, more, large, framed(96, 36, 48)) == "88 bytes now, 80 before, the original has 96. next: the original has 8 bytes more below `pos`"
+    // The same size, with places that move away or nearer.
+    assert frame_text(r, framed(88, 20, 32), more, large, framed(88, 20, 40)) == "the right size of 88 bytes, but places in it differ. right now: `mtx`. wrong now: `pos`. next: ours has 8 bytes more below `pos`"
+    assert frame_text(r, framed(88, 20, 32), more, large, framed(96, 36, 48)) == "still 88 bytes, the original has 96. `pos` is 8 bytes from its place, 16 before. next: the original has 8 bytes more below `pos`"
+    // The frame grew, but not where the original has more room.
+    assert frame_text(r, small, r, framed(88, 20, 32), framed(96, 36, 48)) == "88 bytes now, 80 before, the original has 96. next, as before: the original has 16 bytes more below `pos`"
+    // All was right before.
+    assert frame_text(r, small, more, large, small) == "88 bytes now, 80 before, the original has 80. wrong now: `pos`, `mtx`. next: ours has 8 bytes more below `pos`"
+}

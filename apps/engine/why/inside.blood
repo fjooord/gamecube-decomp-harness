@@ -100,6 +100,56 @@ priv fn look_at_picks(c: Case) -> Picks {
 
 priv fn values(n: u64) -> str { if n == 1 { "1 value" } else { "$n values" } }
 
+/// Places in the frame, the ones with a name first. A temporary has none that a reader knows.
+priv fn list_places(names: Vec<str>) -> str {
+    let known: Vec<str> = []
+    let others: u64 = 0
+    for n in names { if n == "" || n.starts_with("`@") { others += 1 } else if !known.contains(n) { known.push(n.clone()) } }
+    let out = if known.is_empty() { "" } else { list_some(known, 3) }
+    if others == 0 { return out }
+    "$out${if out == "" { "" } else { ", " }}${if others == 1 { "a temporary" } else { "$others temporaries" }}"
+}
+
+/// The frame of a function whose code is right: its size, the places that the edit moved, and what the original has at the first wrong one.
+/// `r` is the record of `ours`, `old` the one of `before`.
+pub fn frame_text(old: Record, before: Code, r: Record, ours: Code, target: Code) -> str {
+    let x = frame_of(before)
+    let y = frame_of(ours)
+    let z = frame_of(target)
+    let was = if x == y { "" } else { " now, $x before" }
+    let out: Vec<str> = [if y == z { "the right size of $z bytes$was, but places in it differ" } else if x == y { "still $y bytes, the original has $z" } else { "$y bytes$was, the original has $z" }]
+    let theirs = places(r, ours, target)
+    let theirs_before = places(old, before, target)
+    let right: Vec<str> = []
+    let lost: Vec<str> = []
+    let moved = ""
+    for k in 0..theirs.len() {
+        let .Some(place) = theirs[k] else { continue }
+        // The same place in the original is the same variable, also when the edit gave it another name.
+        let .Some(j) = theirs_before.find_index({ p => p == .Some(place) }) else { continue }
+        let far = (place - r.slots[k].at).abs()
+        let far_before = (place - old.slots[j].at).abs()
+        if far == far_before { continue }
+        let name = slot_name(r, r.slots[k])
+        // The new size already says that a place moved, but not when the place went the other way.
+        let says_more = x == y || (far < far_before) != ((y - z).abs() < (x - z).abs())
+        if far == 0 { right.push(name) } else if far_before == 0 { lost.push(name) } else if says_more && moved == "" {
+            moved = "${list_places([name])} is $far bytes from its place, $far_before before"
+        }
+    }
+    if !right.is_empty() { out.push("right now: ${list_places(right)}") }
+    if !lost.is_empty() { out.push("wrong now: ${list_places(lost)}") }
+    if right.is_empty() && lost.is_empty() && moved != "" { out.push(moved) }
+    let next = slot_changes(r, ours, target)
+    if !next.is_empty() {
+        let earlier = slot_changes(old, before, target)
+        let same = !earlier.is_empty() && earlier[0] == next[0]
+        // What can stand there is in the answer of `why`.
+        out.push("next${if same { ", as before" } else { "" }}: ${next[0].split(": ")[0]}")
+    }
+    std.text.join(out, ". ")
+}
+
 /// What is different inside after an edit. `before` is the file as it is now, `after` the edited one.
 pub fn inside(before: Case, after: Case) -> str {
     let target = after.target
@@ -116,7 +166,7 @@ pub fn inside(before: Case, after: Case) -> str {
     let state = state_of(y, target)
     match state {
         "same" => { return "All code is that of the original." }
-        "stack only" => { return "All code is that of the original, only the stack frame differs." }
+        "stack only" => { return "All code is that of the original, only the stack frame differs: ${frame_text(before.record, x, after.record, y, target)}." }
         "registers" => {
             let a = look_at_picks(after)
             if state_of(x, target) == "registers" {
