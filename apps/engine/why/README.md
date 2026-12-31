@@ -70,7 +70,7 @@ For `stack slot`, `value` says where the original has more or less room than our
 - `` the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them, or a larger type of `pos` in the original ``
 - `` the original has `pos` above `mtx`, ours below it. A variable that is declared later stands lower ``
 
-The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact but for the padding in front of a slot, and the size of the frame is only a multiple of 8.
+The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. In a pasted function it is the other way round: a variable that is declared later stands higher. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact but for the padding in front of a slot, and the size of the frame is only a multiple of 8.
 
 A wrong type looks like a missing variable. In `calcRootMatrix` of `TBossTelesa` the original has 16 bytes more above `lightMtx`, because `lightMtx` itself has 64 bytes there and 48 in ours.
 
@@ -123,6 +123,8 @@ It costs nearly nothing. The recorder makes the object that the score needs, so 
    - Keep a value that a call or a store makes it forget.
    - Paste a call in, or leave it a call.
    - Move an instruction before scheduling, or let a value pick its register earlier or later.
+
+   When the instructions are right and no choice brings their order near, it forces the original's order on each wrong block as a whole. The answer then names the first instruction that comes too late, with its source line, and what it stands before in the original. When more than two instructions of one block moved, the first one says little, so it names no line.
 5. It forces the found choices in one real compile. Only when that gives the original's code, `proved` is true.
 6. When only a number, a text or a name differs, it says which one. When nothing explains the instructions, it names a call that only one side has. Then `forms` looks at the instructions alone, and `hint` says what such a difference often means.
 
@@ -158,7 +160,7 @@ The recorder writes one line for each decision. `record.blood` reads these:
 | `D offset size name`, `D start 0 -` | A variable in the stack frame, and where the variables start. The offset counts from that start |
 | `W offset word kind distance name` | A word of the final code and what its relocation says. A constant is `=` and its bytes |
 
-Forced choices: `r class value rank` is the pick order, `o 0 id place` the place in the block before scheduling, `x kind key line` leaves out a step. `MWSEE_TRIES` names a file with one set of choices in each line.
+Forced choices: `r class value rank` is the pick order, `o 0 id place` the place in the block before scheduling, `p 0 id place` the order in which the scheduler picks a block, `x kind key line` leaves out a step. `MWSEE_TRIES` names a file with one set of choices in each line.
 
 ## Files
 
@@ -173,6 +175,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 - Only files of GC/1.2.5 can be recorded. For others it says `cannot tell`.
 - `gc why` answers in 1 to 3 seconds when instructions differ, and in 0.1 to 0.5 seconds when only registers do.
 - `real_code` needs `inlines.tsv`. A game that was prepared before this file existed gives no `real_code`.
+- For a whole block in the original's order, a proof says that only this order is wrong. It does not say which source makes it, and `cannot_tell` says so.
 - A proof says that the choice is right. It does not say that one edit gives it: an edit can also move other values.
 
 ## Proof
