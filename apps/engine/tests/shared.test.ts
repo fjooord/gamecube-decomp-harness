@@ -42,7 +42,9 @@ if Path("include/repair.h").exists():
     shared = Path("include/repair.h").read_text().strip() == "shared"
     names += ["third", "fourth"]
     scores = [100 if v == "right" else 95 if shared else 90, 95 if shared else 90, 95 if shared else 90,
-              85 if shared and other != "caller" else 90]
+              85 if shared and other not in ("caller", "supported") else 90]
+    names += ["match" + str(i) for i in range(4)] + ["fall" + str(i) for i in range(3)]
+    scores += [100] * 4 + [89.91] * 3 if shared and other == "supported" else [90] * 7
 if ${causes ? "True" : "False"}:
     names += ["sibling", "frame", "extra", "exact"]
     scores += [100 if v != 'base' else 95, 98.2 if v != 'base' else 98.3,
@@ -251,10 +253,12 @@ current = git("show", r["rev"] + ":src/value.c")
 if r.get("repair"):
     assert current == "base"
     assert git("show", r["rev"] + ":include/repair.h") == "shared"
-    assert git("show", r["rev"] + ":src/other.c") == "caller"
+    caller = git("show", r["rev"] + ":src/other.c")
+    assert caller in ("caller", "supported")
+    farther = [{"unit":"demo", "function":"fall"+str(i), "from":90, "to":89.91} for i in range(3)] if caller == "supported" else []
     print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
         scoreAfter=95, nearer=[dict(unit="demo", function=name, to=95) for name in ("demo","other","third")],
-        farther=[], state="code", stackOnly=False, frameOnly=False, exactByPlace=False, orderOnly=False,
+        farther=farther, state="code", stackOnly=False, frameOnly=False, exactByPlace=False, orderOnly=False,
         wrongSlots=[], forms=[], calls=[], alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
     sys.exit(0)
 if current == "forced":
@@ -282,9 +286,10 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
     prepare(j.db, game)
     j.end(j.start(target), "nothing", {})
     writeFileSync(file, "[]")
-    const whole = patch("include/repair.h", "shared") + patch("src/other.c", "caller")
+    const whole = patch("include/repair.h", "shared") + patch("src/other.c", mode === "import" ? "supported" : "caller")
     const incoming = resolve(dir, "incoming.json")
-    writeFileSync(incoming, JSON.stringify([{ ...target, source: "include/repair.h", patch: whole, repair: true, note: "shared edit" }]))
+    const support = "Compare the four callers."
+    writeFileSync(incoming, JSON.stringify([{ ...target, source: "include/repair.h", patch: whole, repair: true, support, note: "shared edit" }]))
     const [row] = await Effect.runPromise(importJobs(incoming, game))
     expect(row.source).toBe(target.source)
     const factsTool = factsKit(dir)
@@ -301,7 +306,9 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
       ], async input => {
         review.push(input.repair ? "repair" : "match")
         if (input.repair) {
-          expect(input.repair).toMatchObject({ functions: 3, scoreAfter: 95 })
+          expect(input.repair).toMatchObject({ functions: mode === "import" ? 7 : 3, scoreAfter: 95 })
+          expect(input.support?.claim).toBe(mode === "import" ? support : undefined)
+          expect(input.facts?.farther).toHaveLength(mode === "import" ? 3 : 0)
           expect(input.facts?.nearer).toHaveLength(3)
           expect(input.patch).toBe(whole)
         }
@@ -316,14 +323,22 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
         expect(data.answers.find(a => a.name === "finish")?.text).toContain("shared repair")
         expect(data.result.check.score_after).toBe(100)
       } else {
-        expect(data.result.check).toMatchObject({ repair: true, fresh: true, score_after: 95 })
+        expect(data.result.check).toMatchObject({ repair: true, fresh: true, score_after: 95, support })
+        expect(data.result.check.falls).toHaveLength(3)
         expect(data.messages).toBeEmpty()
       }
       expect(review).toEqual(mode === "worker" ? ["repair", "match"] : ["repair"])
       return { head: shared.latest(), id }
     })).pipe(Effect.provide(AgentHost.layer)))
     const catalog = new Catalog(j.db, game)
-    expect(status(j.db, catalog).lastHour.scores).toMatchObject({ repairs: 1, exact: mode === "worker" ? 1 : 0 })
+    const counts = status(j.db, catalog)
+    expect(counts.lastHour.scores).toMatchObject({ repairs: 1, exact: mode === "worker" ? 1 : 0, gained: mode === "worker" ? 1 : 4 })
+    if (mode === "import") {
+      expect(counts.game.exact).toBe(4)
+      expect(inspect(j.db, id)).toMatchObject({ gained: 4, savedScore: 95 })
+      expect(catalog.open(target)?.score).toBe(95)
+      expect(catalog.open({ ...target, symbol: "match3" })).toBeUndefined()
+    }
     await Effect.runPromise(verify(j.db, game, image, true))
     await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const shared = yield* sharedGame(j, game, image)
@@ -331,7 +346,7 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
     })))
     if (mode === "worker") writeFileSync(file, JSON.stringify([{ job: id, verdict: "nudge", why: "Remove the body" }]))
     await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
-    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { repair: true, exact: 0 } }])
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { repair: true, exact: mode === "import" ? 4 : 0 } }])
     await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
     await Effect.runPromise(verify(j.db, game, image, true))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
+import { imports } from "../jobs"
 import { codeGains, countGains, repairSearch, repairProof } from "../repair"
 import type { Check } from "../tools"
 
@@ -50,7 +51,22 @@ test("one finish runs at most four new extraction checks", async () => {
   expect(tried).toHaveLength(4)
 })
 
-test("require three separate code gains without a single decline", () => {
+test("only a supported import can use a fresh, passed repair check with falls", () => {
+  const row = { source: "src/target.cpp", unit: "demo", symbol: "target", patch: header, note: "repair", repair: true }
+  const support = "Independent proof."
+  expect(Schema.decodeUnknownOption(imports)([row])._tag).toBe("None")
+  expect(Schema.decodeUnknownOption(imports)([{ ...row, support }])._tag).toBe("Some")
+  const movement = { unit: "demo", change: "code" as const, from: 90 }
+  const better = ["a", "b", "c", "d"].map(name => ({ ...movement, function: name, to: 100 }))
+  const falls = ["e", "f", "g"].map(name => ({ ...movement, function: name, to: 89.91, bytes: 0 }))
+  const check = { ...row, support, status: "passed" as const, score_before: 90, score_after: 95,
+    reasons: [], fresh: true, better, worse: [], falls }
+  expect(repairProof(check)).toEqual(better)
+  for (const change of [{ support: undefined }, { fresh: false }, { status: "rejected" as const }])
+    expect(repairProof({ ...check, ...change })).toBeUndefined()
+})
+
+test("require three separate code gains without an unapproved decline", () => {
   const gain = { unit: "a", function: "read", from: 90, to: 95, change: "code" as const, family: null }
   const better = [gain, { ...gain, function: "copy", family: "template" }, { ...gain, function: "other" }]
   const check = { status: "passed" as const, score_before: 90, score_after: 95, patch: header, reasons: [], better, worse: [] }

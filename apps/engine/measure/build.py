@@ -135,9 +135,9 @@ def enough_gains(changes, proof):
 
 def replay_scores(expected, changes, item):
     repair = item.get("repair")
-    if unexpected_declines(changes, [] if repair is not None else item.get("falls", [])):
+    if unexpected_declines(changes, item.get("falls", [])):
         raise ValueError("Unapproved decline in score history")
-    if repair is not None and (item.get("falls") or not enough_gains(changes, repair)):
+    if repair is not None and not enough_gains(changes, repair):
         raise ValueError("Unverified shared repair")
     seen = set()
     for change in changes:
@@ -250,13 +250,12 @@ def measure(request):
                          for (u, f), v in before.items() if v != after[u, f]]
     if mode in ("add", "replay"):
         repair = request.get("repair")
-        declines = unexpected_declines(result["changes"], [] if repair is not None else request.get("falls", []))
+        declines = unexpected_declines(result["changes"], request.get("falls", []))
         if declines:
             return dict(reason="made others worse", declines=declines)
         score = after.get((request["unit"], request["symbol"]))
         if repair is not None:
-            if (score is None or score >= 100 or request.get("falls") or
-                    not enough_gains(result["changes"], repair)):
+            if score is None or score >= 100 or not enough_gains(result["changes"], repair):
                 return dict(reason="insufficient code gains")
             result["repair"] = True
         elif score != 100:

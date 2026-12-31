@@ -113,9 +113,11 @@ type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
 // A worker can replace its own scorer. Only the engine can grant permission
 // for a decline, and only for the exact patch it checked in isolation.
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
-function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
+function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepair = false) {
   return Effect.gen(function* () {
     const { fresh, integrated, review, support, repair, origin, ...worker } = yield* decodeCheck(yield* box.gc(args))
+    // Extraction and repair imports already run the isolated checker on the staged patch.
+    if (privateRepair) return { ...worker, fresh: true }
     if (!worker.falls?.length) return worker
     const verified = recheck && (yield* recheck(worker.patch, args).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
     if (!verified || verified.patch !== worker.patch) return {
@@ -129,7 +131,7 @@ function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
 type CheckOptions = {
   shared?: SharedGame
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
-  facts?: (patch: string, score: number) => Effect.Effect<Input["facts"]>
+  facts?: (patch: string, score: number, falls: Check["falls"]) => Effect.Effect<Input["facts"]>
   recheckPatch?: Recheck
   importSupport?: string
   repair?: boolean
@@ -200,7 +202,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // Imports always have a private engine sandbox. The worker's tool
     // arguments and the scorer response cannot set the lead's claim.
     const support = importSupport ? ["--support", importSupport] : []
-    const scored = yield* confirmed(box, ["check", ...target, ...tries, ...support], recheckPatch)
+    const scored = yield* confirmed(box, ["check", ...target, ...tries, ...support], recheckPatch, options.repair)
     let result: Check = { ...scored, ...version(), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     state.unchecked = false
     state.refused = false
@@ -210,7 +212,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (options.repair) {
       result = proof ? { ...result, fresh: true, repair: true }
         : { ...result, status: "rejected", reasons: [...result.reasons,
-          "A shared repair needs three independent code gains, no losses and an unfinished target."] }
+          "A shared repair needs three independent code gains, no unapproved losses and an unfinished target."] }
     }
     journal.event(id, "check", { reason, ...result })
     if (!origin && !options.repair && options.tryRepair && refresh && result.score_after !== 100 &&
@@ -238,7 +240,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const measured = facts && (yield* facts(patch, result.score_after))
+        const measured = facts && (yield* facts(patch, result.score_after, result.falls))
         if (proof && !measured) {
           state.check = { ...result, status: "rejected", reasons: ["Missing or inconsistent shared repair facts."] }
           return state.check

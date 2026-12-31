@@ -34,7 +34,9 @@ function plan(db: Database, file: string) {
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
         j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
         j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
-        CASE WHEN j.result->>'$.check.fresh'=1 THEN j.result->>'$.check.falls' END falls,
+        CASE WHEN j.result->>'$.check.fresh'=1 AND
+          (j.result->>'$.check.score_after'=100 OR (j.result->>'$.check.repair'=1 AND length(j.result->>'$.check.support')>0))
+          THEN j.result->>'$.check.falls' END falls,
         CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.repair'=1
           THEN j.result->>'$.check.better' END repair
       FROM job j JOIN event e ON j.id=e.job AND e.kind='start'

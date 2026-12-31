@@ -13,7 +13,7 @@ export const imports = Schema.NonEmptyArray(Schema.Struct({
   ...job, patch: Schema.NonEmptyString, note: Schema.String,
   repair: Schema.optionalKey(Schema.Boolean),
   support: Schema.optionalKey(Schema.String.check(Schema.isPattern(/\S/), Schema.isPattern(/^[^\0]*$/), Schema.isMaxCodePoints(1500)))
-}))
+}).check(Schema.makeFilter(row => !row.repair || !!row.support || "A shared repair import needs support.")))
 
 const functions = Schema.Array(Schema.Struct({
   symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString, score: Schema.Number,

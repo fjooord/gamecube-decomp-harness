@@ -33,7 +33,8 @@ const parts = (patch: string) => patch.split(/(?=^diff --git )/m)
 
 export function repairProof(check: Check) {
   if (check.status !== "passed" || check.score_after === null || check.score_after >= 100 ||
-      check.falls?.length || !Array.isArray(check.worse) || check.worse.length ||
+      (check.falls?.length && (!check.support || check.fresh !== true)) ||
+      !Array.isArray(check.worse) || check.worse.length ||
       !parts(check.patch).some(part => header.test(pathOf(part)))) return
   const rows = codeGains(check.better)
   if (countGains(rows) >= 3) return rows

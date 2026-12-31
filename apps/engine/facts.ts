@@ -87,7 +87,8 @@ export function checkFacts(check: Pick<Check, "warnings" | "evidence" | "falls">
 export type Facts = Partial<ReturnType<typeof forJudge>> & ReturnType<typeof checkFacts>
 
 export const measureFacts = Effect.fn("engine.measureFacts")(function* (
-  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string, score = 100
+  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string, score = 100,
+  falls: Check["falls"] = []
 ) {
   const start = Date.now()
   const dir = resolve(kit)
@@ -104,7 +105,10 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
     stage = "report"
     const r = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
     if (r.job !== id || r.symbol !== job.symbol || r.source !== job.source || r.revision !== JSON.parse(request).rev) return
-    if (r.scoreAfter !== score || (score < 100 && (!Array.isArray(r.nearer) || !Array.isArray(r.farther) || r.farther.length))) return
+    if (r.scoreAfter !== score) return
+    if (score < 100 && (!Array.isArray(r.nearer) || !Array.isArray(r.farther) ||
+        r.farther.some(row => !falls.some(f => f.unit === row.unit && f.function === row.function &&
+          f.from === row.from && f.to === row.to)))) return
     return r
   }).pipe(Effect.scoped, Effect.timeout(120000), Effect.catchCause(() => Effect.succeed(undefined)))
   journal.event(id, "facts", { commit, ms: Date.now() - start, ...(measured ? { report: measured } : { failed: stage }) })

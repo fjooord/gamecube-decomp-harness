@@ -81,6 +81,8 @@ export const work = Effect.fn("engine.work")(function* (
   script?: Script, scriptedReviewer?: Reviewer
 ) {
   const host = yield* AgentHost
+  if (config.imported?.repair && config.imported.extracted === undefined && !config.imported.support)
+    return yield* new WorkerError({ message: "A shared repair import needs support." })
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
@@ -197,8 +199,8 @@ export const work = Effect.fn("engine.work")(function* (
     ...(config.imported?.repair && { repair: true }),
     ...(!config.imported && config.shared && { tryRepair }),
     recheckPatch: recheck,
-    facts: (patch, score) => base && config.factsTool && config.factsTool !== "false"
-      ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit, score)
+    facts: (patch, score, falls) => base && config.factsTool && config.factsTool !== "false"
+      ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit, score, falls)
       : Effect.succeed(undefined)
   })
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })

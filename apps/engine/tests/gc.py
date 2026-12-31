@@ -58,7 +58,14 @@ elif op == "check":
         result.update(status="passed", score_after=95, falls=[], better=[
             {"unit": "demo", "function": name, "from": 90, "to": 95, "change": "code", "family": None}
             for name in ("demo", "other", "third")])
-        if pathlib.Path("src/other.c").read_text().strip() != "caller":
+        other = pathlib.Path("src/other.c").read_text().strip()
+        if other == "supported":
+            assert args[-2:] == ["--support", "Compare the four callers."]
+            for i in range(4):
+                result["better"].append({"unit": "demo", "function": "match" + str(i), "from": 90, "to": 100, "change": "code"})
+            result["falls"] = [{"unit": "demo", "function": "fall" + str(i), "from": 90,
+                                "to": 89.91, "change": "code", "bytes": 0} for i in range(3)]
+        elif other != "caller":
             result.update(status="rejected", worse=[{"function": "fourth"}])
 else:
     print(json.dumps({"error": "unknown command"}))
