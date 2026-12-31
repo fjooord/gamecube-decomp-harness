@@ -42,7 +42,7 @@ export function verifications(history: Database) {
         covered = Math.max(covered, row.build)
         failures = 0
         if (row.manual && row.build >= blockedAt) blockedAt = 0
-      } else if ((answer.equal === false && !answer.error) || ++failures >= 3) {
+      } else if (answer.equal === false || ++failures >= 3) {
         blockedAt = Math.max(blockedAt, row.build)
       }
     }
@@ -62,7 +62,7 @@ export function verifications(history: Database) {
       const id = history.run("INSERT INTO verification(build,revision,at,ms,manual,result) VALUES (?,?,?,?,?,?)",
         [build, revision, Date.now(), 0, +manual, JSON.stringify(owner)]).lastInsertRowid
       return (data: Result | { error: string }) => {
-        if (complete.run(Date.now(), JSON.stringify(data), id).changes && data.error)
+        if (complete.run(Date.now(), JSON.stringify(data), id).changes && !("equal" in data))
           console.error("CLEAN VERIFICATION ERROR.", data.error, blocked()
             ? "Integration stopped. Run engine verify." : "Retry due in 30 seconds.")
       }
@@ -93,7 +93,6 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
   const output = yield* box.exec(["python3", "-c", script], input)
   const data = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(result))(output)
   complete(data)
-  if (data.error) return yield* Effect.fail(new Error(data.error))
   if (!data.equal) {
     console.error("CLEAN BUILD MISMATCH. Integration stopped.", data.revision, data.error ?? data.differences.slice(0, 8))
     return yield* Effect.fail(new Error("Clean build differs from the recorded game. Inspect the verification history."))

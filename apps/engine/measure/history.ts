@@ -52,7 +52,7 @@ export function readVerification(history: Database) {
   const checks = history.query<CleanCheck, []>(`SELECT id,build,revision,at,ms,manual,
     CASE WHEN result->>'$.running' IS NOT NULL THEN 'started'
       WHEN result->>'$.equal'=1 THEN 'verified'
-      WHEN result->>'$.equal'=0 AND NOT coalesce(length(result->>'$.error'),0) THEN 'mismatch'
+      WHEN result->>'$.equal'=0 THEN 'mismatch'
       ELSE 'error' END status,
     coalesce(json_array_length(result,'$.differences'),0) differences
     FROM verification ORDER BY id`).all()
