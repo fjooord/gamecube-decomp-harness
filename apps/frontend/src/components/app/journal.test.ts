@@ -4,7 +4,7 @@ import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
 import { awayFromTools, buildQueue, summary, uniqueTargets } from "@/pages/workspace/harness/journalSummary";
-import { journalKey, journalStream, mergeJournal, type JournalState } from "./journal";
+import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
 const item = (id: string, ended: number | null): Item => ({
@@ -16,10 +16,36 @@ const item = (id: string, ended: number | null): Item => ({
 const blank = (): Snapshot => ({
   instance: "01234567-0000-0000-0000-000000000000", cursor: 1, state: "ok", builds: [], now: 182000,
   last: 179000, since: 0, first: 0, rows: [], tries: [], events: [], tokens: { input: 0, cached: 0, output: 0 },
-  snapshot: false, finished: false, replay: false, afterRun: false, recorded: 0, places: 1, waiting: null, inferred: false, gate: true, result: undefined,
+  snapshot: false, finished: false, replay: false, afterRun: false, recorded: 0, activeCount: 0, places: 1, waiting: null, inferred: false, gate: true, result: undefined,
 });
 
 describe("the dashboard journal", () => {
+  it("labels the journal source independently of the selected trace and earlier recorded jobs", () => {
+    const s = { ...blank(), afterRun: true, recorded: 100, activeCount: 84, rows: [item("old", 1)] };
+    const state = { key: "job=old", range: "hour", snapshot: s, offline: false };
+    expect(journalStatus(state).label).toBe("LIVE · 84 workers");
+    expect(journalStatus({ ...state, offline: true }).label).toMatch(/^OFFLINE/);
+    expect(journalStatus({ ...state, snapshot: null }).label).not.toContain("LIVE");
+    s.activeCount = 1;
+    expect(journalStatus(state).label).toBe("LIVE · 1 worker");
+    s.activeCount = 0;
+    expect(journalStatus(state).label).toBe("LIVE · 0 workers");
+  });
+
+  it("distinguishes a finished recording, a partial snapshot and a replay", () => {
+    const last = new Date(2026, 11, 30, 17, 21, 15);
+    const time = last.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const s = { ...blank(), snapshot: true, last: last.getTime() };
+    const state = { key: "", range: "all", snapshot: s, offline: false };
+    expect(journalStatus(state).label).toBe("RECORDING · ended " + time);
+    s.activeCount = 2;
+    expect(journalStatus(state).label).toBe("RECORDING · recorded " + time);
+    s.replay = true;
+    expect(journalStatus(state).label).toBe("REPLAY · 2 workers");
+    s.finished = true;
+    expect(journalStatus(state).label).toBe("REPLAY · ended " + time);
+  });
+
   it("keeps historical worker models out of the current run label", () => {
     const s = blank();
     s.rows = [
