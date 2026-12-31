@@ -4,12 +4,12 @@ import { forward } from "../gateway"
 import { contextFor, retryable, retryDelay } from "../model"
 import { defaultReviewer, review, reviewerEffort, reviewInput } from "../review"
 
-test("Opus and Astra use their own context limits and use Opus medium for review", () => {
+test("Opus and Astra use their own context limits and use Opus xhigh for review", () => {
   expect(contextFor("claude-opus-5-6")).toBe(1_000_000)
   expect(contextFor("gpt-6.3-astra")).toBe(272_000)
   expect(defaultReviewer).toBe("claude-opus-5-6")
-  expect(reviewerEffort(defaultReviewer)).toBe("medium")
-  expect(reviewerEffort("gpt-6.3-astra")).toBe("low")
+  expect(reviewerEffort(defaultReviewer)).toBe("xhigh")
+  expect(reviewerEffort("gpt-6.3-astra")).toBe("high")
 })
 
 test("both models retry transport failures but stop on invalid requests and aborts", async () => {

@@ -122,9 +122,9 @@ Workers keep partial gains in the tree and call `finish` for a match or when out
 Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the original instruction differences, the worker's claim and both versions of the function.
-It can inspect the finished game source read-only. Each attempt allows up to six model calls and 90 seconds.
+It can inspect the finished game source read-only. Each attempt allows up to 20 model calls and five minutes.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
-Both workers use a separate Opus 5.6 session at medium effort for review.
+Both workers use a separate Opus 5.6 session at xhigh effort for review.
 `ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
 Each review records the CLI version, model, effort, time, tokens and verdict.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
