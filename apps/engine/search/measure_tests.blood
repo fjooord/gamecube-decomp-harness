@@ -15,3 +15,11 @@ test "a missing instruction is a gap, and another register is not" {
     assert m.differ == 2
     assert measure_code(ours, small_code([0x38A00001], ["li"])).gap == 1
 }
+
+test "the frame says how much our function lacks" {
+    // stwu r1,-32(r1); stw r31,28(r1) against a frame of 48
+    let m = measure_code(small_code([0x9421FFE0, 0x93E1001C], ["stwu", "stw"]), small_code([0x9421FFD0, 0x93E1002C], ["stwu", "stw"]))
+    assert m.state == "stack only"
+    assert m.frame == 16
+    assert m.slots == 2
+}

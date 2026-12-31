@@ -35,7 +35,8 @@ A match can leave a difference in the stack frame. `after` says so. Exit 0 is an
 4. `edits.py` makes the edits from the syntax tree, about 20 to 1,000 for a function. All are tried once.
 5. Then it goes on from the tries that came nearest, with a second, third, up to a fifth edit. Edits that made the first text better come first. Those near a wrong line or on a variable that must move come before others.
 6. After the first match it looks 3 more seconds for a more natural one, and leaves out every edit that the match does not need.
-7. It formats the new code, and runs `gc check` on a second `/work` that lies over the first one in a mount namespace. The changes of the check stay in memory.
+7. When only the stack frame is still wrong, it goes on for up to 15 seconds with the frame in the distance. A function that starts there gets the whole time for it. This step is not measured yet.
+8. It formats the new code, and runs `gc check` on a second `/work` that lies over the first one in a mount namespace. The changes of the check stay in memory.
 
 **The distance** is what the search makes smaller. While instructions differ, it counts them. When only registers differ, it uses the analysis of `why`: how many values must pick their register earlier or later.
 
@@ -57,7 +58,6 @@ A new edit is one generator in `edits.py`: it yields `Edit(cost, label, patches)
 
 ## Limits
 
-- A function where only the stack frame differs is left alone. `text` says so.
 - An inline function in a header is never changed. When its body is wrong, all functions that use it stay open.
 - Only files of GC/1.2.5, as for `why`.
 - The real check needs user namespaces in the sandbox (`unshare --user --mount`). Podman allows them by default.

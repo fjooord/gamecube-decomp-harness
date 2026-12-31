@@ -39,6 +39,8 @@ MOST_ALONE = 8
 # A longer helper than this many bytes, or more of them, take the time of the function itself.
 LONGEST_HELPER = 4000
 MOST_HELPERS = 4
+# So long it looks for the right stack frame after the rest matches.
+FRAME_SECONDS = 15
 # So many tries wait for each compiler.
 READY = 10
 
@@ -78,21 +80,26 @@ class Bench:
         self.process.wait()
 
 
-def distance(m):
-    """How far a try is from the original, as one number. 0 is a match."""
-    if m["state"] in ("same", "stack only"):
+def distance(m, frame):
+    """How far a try is from the original, as one number. 0 is a match. With `frame`, the stack frame must be right too."""
+    if m["state"] == "same" or m["state"] == "stack only" and not frame:
         return 0
+    if m["state"] == "stack only":
+        return 1 + abs(m["frame"]) / 8 + 0.02 * min(m["slots"], 100)
+    far = 40 * frame
     if m["gap"]:
-        return 20 + (2 if m["state"] == "order" else 4) * m["gap"] + 0.2 * min(m["differ"], 50)
-    return 2 + 2 * m["moves"] + 0.2 * min(m["wrong"], 50) + 0.02 * min(m["differ"], 50)
+        return far + 20 + (2 if m["state"] == "order" else 4) * m["gap"] + 0.2 * min(m["differ"], 50)
+    return far + 2 + 2 * m["moves"] + 0.2 * min(m["wrong"], 50) + 0.02 * min(m["differ"], 50)
 
 
 class Node:
     """The code after some edits, with what the compiler made of it. `parts` holds the function and its helpers, in the order of the file."""
 
-    def __init__(self, parts, chain, measured):
+    def __init__(self, parts, chain, measured, frame):
         self.parts, self.chain, self.measured = parts, chain, measured
-        self.distance = distance(measured)
+        self.distance = distance(measured, frame)
+        # What the compiler made. The frame is a part of it when it must be right.
+        self.code = (measured["code"], measured["frame"], measured["slots"]) if frame else measured["code"]
         self.cost = sum(e.cost for e in chain) + len(chain) - 1
         self.todo, self.rounds = None, 0
 
@@ -100,7 +107,7 @@ class Node:
 class Search:
     def __init__(self, unit, function, seconds, cores):
         self.start = time.monotonic()
-        self.end = self.start + seconds
+        self.end = self.last = self.start + seconds
         self.unit, self.function = unit, function
         with ThreadPoolExecutor(cores) as pool:
             self.benches = list(pool.map(lambda _: Bench(unit, function), range(cores)))
@@ -131,8 +138,10 @@ class Search:
         first = self.benches[0].ask("look", self.whole)
         if first.get("why"):
             raise Cannot(first["why"])
-        if distance(first) == 0:
-            raise Cannot(f"nothing to do: {self.function} is already the same, apart from the stack frame" if first["state"] != "same" else f"nothing to do: {self.function} is already the same")
+        if first["state"] == "same":
+            raise Cannot(f"nothing to do: {self.function} is already the same")
+        # When only the stack frame is wrong, that is what the search is for.
+        self.frame_too = first["state"] == "stack only"
         root = source.parse(source.mask(self.whole))
         target = source.find_function(root, self.function, first["all_lines"])
         if target is None:
@@ -148,9 +157,9 @@ class Search:
         self.types = self.learn_types(parts)
         small = source.cut(self.whole, root, [target, *used])
         self.is_cut = all(list(self.pool.map(lambda b: b.ask("look", self.whole) and b.ask("cut", small)["same"], self.benches)))
-        self.frame = self.split(small, parts) if self.is_cut else self.split(self.whole, parts)
-        self.root = Node(parts, (), first)
-        self.seen.add(first["code"])
+        self.around = self.split(small, parts) if self.is_cut else self.split(self.whole, parts)
+        self.root = Node(parts, (), first, self.frame_too)
+        self.seen.add(self.root.code)
 
     def split(self, data, parts):
         """What stands around the parts in the file."""
@@ -162,7 +171,7 @@ class Search:
         return out + [data[at:]]
 
     def join(self, parts):
-        return b"".join(x for pair in zip(self.frame, parts) for x in pair) + self.frame[-1]
+        return b"".join(x for pair in zip(self.around, parts) for x in pair) + self.around[-1]
 
     def learn_types(self, parts):
         """The type of every expression that an edit can name, for each part, from one compile with wrong code in it."""
@@ -177,7 +186,7 @@ class Search:
             places.append({line + n: code for n, code in lines.items()})
             line += code.count(b"\n")
             asked.append(code)
-        self.frame = around
+        self.around = around
         messages = self.ask("types", self.join(asked))["text"]
         return [source.read_probes(messages, lines) for lines in places]
 
@@ -185,7 +194,7 @@ class Search:
         """Measures one try on the next free process. The answer comes through `self.done`."""
         def one():
             m = self.ask("try", self.join(data)) if self.left() > 0 else None
-            self.done.put((edit, parent, m and (Node(data, parent.chain + (edit,), m) if m["state"] else None), m is None))
+            self.done.put((edit, parent, m and (Node(data, parent.chain + (edit,), m, self.frame_too) if m["state"] else None), m is None))
         self.running += 1
         self.pool.submit(one)
 
@@ -209,8 +218,8 @@ class Search:
             if known is None:
                 continue
             points = edit.cost
-            if node.chain:
-                points += 12 if known == float("inf") else 0 if known == 0.0 else min(max(known - self.root.distance, -8), 8)
+            if node is not self.base:
+                points += 12 if known == float("inf") else 0 if known == 0.0 else min(max(known - self.base.distance, -8), 8)
             if near and near & {starts[edit.where] + node.parts[edit.where][: p[0]].count(b"\n") for p in edit.patches}:
                 points -= 2
             if names and any(re.search(rf"\b{re.escape(x)}\b", edit.label) for x in names):
@@ -219,10 +228,19 @@ class Search:
         out.sort(key=lambda x: x[0])
         return [(edit, parts) for _, edit, parts in out]
 
-    def run(self):
-        """Tries every single edit, and then goes on from the best tries. Answers the matches, the most natural one first."""
-        nodes = [self.root]
-        self.best = self.root
+    def finish_frame(self, node):
+        """Goes on from a match whose stack frame is still wrong."""
+        self.frame_too, best = True, self.best
+        self.hits, self.seen, self.effect = [], set(), {}
+        self.end = min(self.last, time.monotonic() + FRAME_SECONDS)
+        out = self.run(Node(node.parts, node.chain, node.measured, True))
+        self.best = best
+        return out
+
+    def run(self, base):
+        """Tries every single edit of `base`, and then goes on from the best tries. Answers the matches, the most natural one first."""
+        self.base = self.best = base
+        nodes = [base]
         while self.left() > 0:
             # Work is ready before the compilers need it: to make the edits of a long function takes a while.
             while self.running < self.ready and nodes and self.left() > 0:
@@ -230,7 +248,7 @@ class Search:
                 node = min(nodes, key=lambda n: n.distance + 1.5 * n.rounds + len(n.chain))
                 if node.todo is None:
                     node.todo = self.edits_of(node)
-                size = len(node.todo) if node is self.root else self.ready
+                size = len(node.todo) if node is base else self.ready
                 turn, node.todo = node.todo[:size], node.todo[size:]
                 node.rounds += 1
                 if not node.todo:
@@ -238,7 +256,7 @@ class Search:
                 for edit, data in turn:
                     if not self.hits or node.cost + edit.cost < min(h.cost for h in self.hits):
                         self.submit(edit, data, node)
-                if node is self.root:
+                if node is base:
                     break
             if not self.running:
                 break
@@ -247,8 +265,8 @@ class Search:
             if late:
                 continue
             self.tries += 1
-            if parent is self.root:
-                self.effect[edit.label] = None if node is None else float("inf") if node.measured["code"] == self.root.measured["code"] else node.distance
+            if parent is base:
+                self.effect[edit.label] = None if node is None else float("inf") if node.code == base.code else node.distance
             if node is None:
                 continue
             if parent is self.root and 0 < node.distance < self.root.distance:
@@ -258,12 +276,16 @@ class Search:
                 if not self.hits or node.cost <= NATURAL:
                     self.end = min(self.end, time.monotonic() + (0 if node.cost <= NATURAL else 3))
                 self.hits.append(node)
-            elif node.measured["code"] not in self.seen:
-                self.seen.add(node.measured["code"])
+            elif node.code not in self.seen:
+                self.seen.add(node.code)
                 if node.distance < self.best.distance:
                     self.best = node
-                if len(node.chain) < DEEPEST:
+                if len(node.chain) < len(base.chain) + DEEPEST:
                     nodes.append(node)
+        # The time is over. What still waits comes back at once and unmeasured.
+        while self.running:
+            self.done.get()
+            self.running -= 1
         # The right stack frame is worth a little.
         def order(n):
             return n.cost + 0.5 * (n.measured["state"] != "same")
@@ -278,8 +300,8 @@ class Search:
                     continue
                 m = self.ask("try", self.join(data))
                 self.tries += 1
-                if m["state"] in ("same", "stack only"):
-                    return Node(data, part, m)
+                if m["state"] and distance(m, self.frame_too) == 0:
+                    return Node(data, part, m, self.frame_too)
         return node
 
     def replay(self, chain):
@@ -428,12 +450,15 @@ def answer(s, out, started, with_check):
 
     s.open()
     out["before"] = say(s.root.measured)
-    for node in s.run()[:3]:
+    hits = s.run(s.root)
+    if hits and not s.frame_too and hits[0].measured["state"] != "same" and hits[0].cost < TOO_FAR:
+        hits = [n for n in s.finish_frame(hits[0]) if n.cost <= TOO_FAR][:2] + hits
+    for node in hits[:4]:
         new = tidy(s.whole, s.spans, s.root.parts, node.parts)
         reasons, said = [f"too many edits for one that a person would make: cost {node.cost:.1f}"] if node.cost > TOO_FAR else [], {}
         if not reasons:
             m = s.ask("look", new)
-            if m["state"] not in ("same", "stack only"):
+            if not m["state"] or distance(m, node.measured["state"] == "same"):
                 reasons = ["the whole file does not match: " + (m["state"] or m["why"])]
         if not reasons and with_check:
             said = check(s.unit, s.function, s.path, new, len(s.benches))

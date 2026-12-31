@@ -48,9 +48,9 @@ priv fn try_file(mut b: Trial, look: bool) -> Measure needs { std.sys.Fs, std.sy
         }
         if look { b.whole = .Some(done.code.body.clone()) }
         let m = measure_code(done.code, b.target)
-        if m.state == "same" || m.state == "stack only" { return m }
+        if m.state == "same" { return m }
         if read_record(done.text, b.job.function) is .Some(r) {
-            if m.gap == 0 { measure_registers(r, done.code, b.target, mut m) } else { m.lines = gap_lines(r, done.code, b.target) }
+            if m.state == "registers" { measure_registers(r, done.code, b.target, mut m) } else if m.gap > 0 { m.lines = gap_lines(r, done.code, b.target) }
             m.all_lines = all_lines(r)
             for x in r.calls { if x.verdict == "pasted" && !m.pasted.contains(x.function) { m.pasted.push(x.function.clone()) } }
         }

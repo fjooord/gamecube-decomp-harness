@@ -15,6 +15,10 @@ pub struct Measure {
     wrong: u64 = 0
     /// Instructions that both have, with other registers.
     differ: u64 = 0
+    /// Bytes that the stack frame of the original has more than ours. A function that is pasted in leaves its variables there.
+    frame: i64 = 0
+    /// Instructions that use another place in the frame. Only when the rest is right.
+    slots: u64 = 0
     /// The variables that must pick their register earlier or later.
     names: Vec<str> = []
     /// Source lines of the instructions that only we have, or next to a missing one.
@@ -32,7 +36,10 @@ pub fn measure_code(ours: Code, target: Code) -> Measure {
     let m = Measure {}
     match compare_code(ours, target) {
         .Same => { m.state = "same" }
-        .Stack => { m.state = "stack only" }
+        .Stack => {
+            m.state = "stack only"
+            for i in 0..ours.keys.len() { if compare_word(ours.body, target.body, i) == .Stack { m.slots += 1 } }
+        }
         .Code => {
             let places = align(ours.keys, target.keys)
             for i in 0..places.len() {
@@ -54,6 +61,7 @@ pub fn measure_code(ours: Code, target: Code) -> Measure {
             }
         }
     }
+    m.frame = frame_of(target) - frame_of(ours)
     m.code = code_name(ours)
     move m
 }
