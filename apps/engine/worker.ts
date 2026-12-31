@@ -179,7 +179,7 @@ export const work = Effect.fn("engine.work")(function* (
   const extract = repairSearch(job.source)
   // Keep each publication under its own job. The worker still owns its
   // original session, reservation, private edits and coding deadline.
-  const tryRepair = (changes: string, note: string): Effect.Effect<{ job: string; rest: string } | undefined, unknown> =>
+  const tryRepair = (changes: string, note: string, whole?: boolean): Effect.Effect<{ job: string; rest: string } | undefined, unknown> =>
     Effect.gen(function* () {
       if (!config.shared || config.imported) return
       const target = { unit: job.unit, symbol: job.symbol, source: job.source }
@@ -192,7 +192,7 @@ export const work = Effect.fn("engine.work")(function* (
             // The child journal owns this fault. Keep the parent worker's own result.
             Effect.catchIf(e => e instanceof WorkerError && e.message === missingRepairFacts, () => Effect.succeed(undefined)))
         return { job: child, check: result?.check }
-      }).pipe(Effect.scoped))
+      }).pipe(Effect.scoped), whole)
     })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, {
     ...(config.shared && { shared: config.shared, refresh }),

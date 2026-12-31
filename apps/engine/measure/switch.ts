@@ -19,7 +19,7 @@ const prepared = Schema.Struct({
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
 type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
   integrated: string | null; review: string | null; falls: string | null; repair: string | null
-  parent: string | null; support: string | null }
+  parent: string | null; support: string | null; sizes: string | null }
 
 // Read the same snapshot as the old measurement loop, including saved checks
 // from interrupted write-ups. Only an explicit correction changes a verdict.
@@ -35,7 +35,7 @@ function plan(db: Database, file: string) {
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
         j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
         j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
-        j.result->>'$.check.commit' parent,j.result->>'$.check.support' support,
+        j.result->>'$.check.commit' parent,j.result->>'$.check.support' support,j.result->>'$.check.sizes' sizes,
         CASE WHEN j.result->>'$.check.fresh'=1 AND
           (j.result->>'$.check.score_after'=100 OR (j.result->>'$.check.repair'=1 AND length(j.result->>'$.check.support')>0))
           THEN j.result->>'$.check.falls' END falls,
@@ -93,8 +93,9 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, parent, support }) =>
-        ({ job, symbol, unit, patch, started, parent, support, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair) })), prefix }), 1800)
+      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, parent, support, sizes }) =>
+        ({ job, symbol, unit, patch, started, parent, support, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
+          sizes: JSON.parse(sizes ?? "[]") })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
     return patches.map(({ job, patch, symbol }, i) => {

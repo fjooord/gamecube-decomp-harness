@@ -106,7 +106,8 @@ export function reviewInput(job: Job, patch: string, claim: string, before: stri
 export type Input = ReturnType<typeof reviewInput> & {
   support?: { claim: string; instructions: string }
   madeInThisRun?: ShownOrigin
-  repair?: { description: string; functions: number; scoreAfter: number }
+  // `sizes` counts functions of the linker map that have their size only since this patch. The evidence names them.
+  repair?: { description: string; functions: number; sizes?: number; scoreAfter: number }
 }
 export type ReviewResponse = {
   text: string; usage: { input: number; output: number; cacheRead: number; cacheWrite: number }

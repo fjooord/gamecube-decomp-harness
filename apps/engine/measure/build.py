@@ -134,14 +134,30 @@ def enough_gains(changes, proof):
     return len(families) >= 3
 
 
+def repaired(sizes):
+    # gc says so when a function that the linker took out has the size of the map
+    # only since this patch, and a caller of the original shows its code.
+    return {(s["unit"], s["function"]) for s in sizes or [] if s["state"] == "repaired"}
+
+
+def proved(changes, proof, sizes, falls):
+    return enough_gains(changes, proof) or bool(repaired(sizes)) and not falls
+
+
 def still_approved(request, check, changes, paths):
     # Only gc can distinguish a change to instructions from a frame movement.
     # The report from the full link must agree with its measurement.
     if (check.get("status") != "passed" or check.get("patch") != request["patch"]
             or check.get("formatted") or check.get("worse") != [] or check["score_after"] >= 100):
         return False
-    better, falls = check["better"], check["falls"]
-    if not repair_scores(request, changes, better, falls):
+    better, falls, sizes = check["better"], check["falls"], repaired(check.get("sizes"))
+    if not repair_scores(request, changes, better, falls, check.get("sizes")):
+        return False
+    # The reviewed sizes are a proof of their own when all of them are still repaired here.
+    reviewed = repaired(request.get("sizes"))
+    if sizes and not falls and (request.get("mode") == "replay" or reviewed and reviewed <= sizes):
+        return True
+    if not enough_gains(changes, better):
         return False
     gains = {(r["unit"], r["function"]) for r in better if r.get("change") == "code" and r["to"] > r["from"]}
     if all(p.endswith(".cpp") for p in paths) and (falls or len(gains) != len(better)):
@@ -151,13 +167,13 @@ def still_approved(request, check, changes, paths):
         (r["unit"], r["function"]) in gains for r in request["repair"])
 
 
-def repair_scores(request, changes, better, falls):
+def repair_scores(request, changes, better, falls, sizes=None):
     if any(r["to"] <= r["from"] for r in better) or any(r["to"] >= r["from"] for r in falls):
         return False
     if {(r["unit"], r["function"], r["from"], r["to"]) for r in better + falls} != {
             (c["unit"], c["symbol"], c["before"], c["after"]) for c in changes}:
         return False
-    if not enough_gains(changes, better):
+    if not proved(changes, better, sizes, falls):
         return False
     approved = {(r["unit"], r["function"]): r for r in request.get("falls", [])}
     matches = {r.get("family") or (r["unit"], r["function"]) for r in better if r["from"] < r["to"] == 100}
@@ -179,10 +195,10 @@ def replay_scores(expected, changes, item):
         raise ValueError("Unapproved decline in score history")
     measured = item.get("rechecked")
     if measured:
-        if (not repair or measured["parent"] != git("rev-parse", "HEAD")
-                or not repair_scores(item, changes, measured["better"], measured["falls"])):
+        if (repair is None or measured["parent"] != git("rev-parse", "HEAD")
+                or not repair_scores(item, changes, measured["better"], measured["falls"], measured.get("sizes"))):
             raise ValueError("Unverified corrected repair")
-    elif repair is not None and not enough_gains(changes, repair):
+    elif repair is not None and not proved(changes, repair, item.get("sizes"), item.get("falls")):
         raise ValueError("Unverified shared repair")
     seen = set()
     for change in changes:
@@ -294,7 +310,7 @@ def measure(request):
     result["changes"] = [dict(unit=u, symbol=f, before=v, after=after[u, f])
                          for (u, f), v in before.items() if v != after[u, f]]
     if mode in ("add", "replay"):
-        repair = request.get("repair")
+        repair, sizes = request.get("repair"), request.get("sizes")
         if "recheck" in request:
             # The normal build already made the objects and report. Reuse them
             # in this private copy without releasing the writer between checks.
@@ -306,14 +322,15 @@ def measure(request):
             if not still_approved(request, check, result["changes"], paths):
                 return dict(reason="repair gate failed" if mode == "replay" else "review changed patch")
             if mode == "replay":
-                repair = check["better"]
-                result["rechecked"] = dict(parent=git("rev-parse", "HEAD"), better=repair, falls=check["falls"])
+                repair, sizes = check["better"], check.get("sizes")
+                result["rechecked"] = dict(parent=git("rev-parse", "HEAD"), better=repair, falls=check["falls"],
+                                           **({"sizes": sizes} if sizes else {}))
         declines = unexpected_declines(result["changes"], request.get("falls", []))
         if declines:
             return dict(reason="made others worse", declines=declines)
         score = after.get((request["unit"], request["symbol"]))
         if repair is not None:
-            if score is None or score >= 100 or not enough_gains(result["changes"], repair):
+            if score is None or score >= 100 or not proved(result["changes"], repair, sizes, request.get("falls")):
                 return dict(reason="insufficient code gains")
             result["repair"] = True
         elif score != 100:
@@ -338,12 +355,12 @@ def replay(patches, prefix):
         if "report" in result:
             # Older plans could accept moved repairs without running the gate.
             # Rebuild from the first such entry instead of trusting its scores.
-            if item.get("repair") and not result.get("rechecked") and item.get("parent") != git("rev-parse", "HEAD"):
+            if item.get("repair") is not None and not result.get("rechecked") and item.get("parent") != git("rev-parse", "HEAD"):
                 break
             replay_scores(expected, result["changes"], dict(item, rechecked=result.get("rechecked")))
             if measure(dict(item, mode="restore")):
                 raise ValueError("Cannot restore the prepared matches")
-            if not item.get("repair"):
+            if item.get("repair") is None:
                 seen.add((item["unit"], item["symbol"]))
             last = result
         results.append(result)
@@ -354,7 +371,7 @@ def replay(patches, prefix):
             raise ValueError("Prepared matches did not reproduce their measured game")
     for item in patches[len(results):]:
         target = item["unit"], item["symbol"]
-        if item.get("repair") and item.get("parent") != git("rev-parse", "HEAD"):
+        if item.get("repair") is not None and item.get("parent") != git("rev-parse", "HEAD"):
             # A refused predecessor may have left its objects behind. Restore
             # the parent before gc compares code and frames with those objects.
             if results and "reason" in results[-1]:
@@ -366,7 +383,7 @@ def replay(patches, prefix):
         result = dict(reason="duplicate") if target in seen else measure(dict(item, mode="replay"))
         if "reason" in result:
             git("reset", "--hard", "-q", "HEAD")
-        elif not item.get("repair"):
+        elif item.get("repair") is None:
             seen.add(target)
         results.append(result)
     return results

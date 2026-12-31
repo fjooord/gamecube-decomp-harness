@@ -80,6 +80,12 @@ elif op == "check":
                 result["better"][1]["change"] = "frame"
         elif other != "caller":
             result.update(status="rejected", worse=[{"function": "fourth"}])
+    # The size of a helper in the linker map gets right, and no score moves.
+    if header.exists() and pathlib.Path("src/other.c").read_text().strip() == "sized" and "+++ b/src/other.c" in result["patch"]:
+        lost = pathlib.Path("src/concurrent.cpp").read_text().strip() == "lost" and after == 90
+        result.update(status="nothing" if lost and after == 90 else "passed", falls=[], sizes=[
+            dict(unit="demo", function="helper", map=80, before=88, now=84 if lost else 80,
+                 state="wrong" if lost else "repaired", callers=[] if lost else ["other"])])
 else:
     print(json.dumps({"error": "unknown command"}))
     sys.exit(2)

@@ -5,7 +5,7 @@ import { Journal } from "../store"
 import { tools } from "../tools"
 import type { Input } from "../review"
 import { emptyUsage } from "../gateway"
-import { assessRepair, codeGains, countGains, differentFalls, repairSearch, repairProof } from "../repair"
+import { assessRepair, codeGains, countGains, differentFalls, repairedSizes, repairSearch, repairProof } from "../repair"
 import type { Check } from "../tools"
 
 const part = (path: string) => `diff --git a/${path} b/${path}
@@ -30,14 +30,14 @@ test("facts and fresh checks agree on both endpoints of every code fall within 0
   expect(differentFalls([a], [{ ...fact, to: 89.8499 }], true)).toEqual(["u / a"])
 })
 
-function trial(score: (patch: string) => Partial<Check>) {
+function trial(score: (patch: string) => Partial<Check>, whole = false) {
   const extract = repairSearch("src/target.cpp")
   const tried: string[] = []
   const run = (changes: string, base = "base") => Effect.runPromise(extract(changes, () => base, patch => {
     tried.push(patch)
     return Effect.succeed({ job: "child", check: { patch, status: "rejected" as const, score_before: 90,
       score_after: null, reasons: [], ...score(patch) } })
-  }))
+  }, whole))
   return { tried, run }
 }
 
@@ -106,6 +106,28 @@ test("require three separate code gains without an unapproved decline", () => {
   for (const extra of [{ patch: body }, { status: "rejected" as const }, { score_after: 100 }, { worse: [gain] },
     { falls: [{ ...gain, change: "frame" as const, from: 95, to: 94, bytes: 4 }] }])
     expect(repairProof({ ...check, ...extra })).toBeUndefined()
+})
+
+test("a repaired size proves a patch that moves no score, but never one with a fall", () => {
+  const row = { unit: "demo", function: "helper", map: 80, before: 88, now: 80, state: "repaired", callers: ["read"] }
+  const check = { status: "passed" as const, patch: body, score_before: 90, score_after: 90,
+    reasons: [], better: [], worse: [], falls: [], sizes: [row] }
+  expect(repairProof(check)).toEqual([])
+  expect(repairedSizes([row, { ...row, state: "unproved" }, null])).toEqual([{ unit: "demo", function: "helper", state: "repaired" }])
+  const fall = { unit: "demo", function: "other", from: 90, to: 89.99, bytes: 0 }
+  for (const change of [{ sizes: [] }, { sizes: undefined }, ...["unproved", "wrong", "lost", "new"].map(state => ({ sizes: [{ ...row, state }] })),
+    { falls: [fall] }, { worse: [fall] }, { status: "nothing" as const }, { score_after: 100 }])
+    expect(repairProof({ ...check, ...change })).toBeUndefined()
+  expect(repairProof({ ...check, falls: [fall], fresh: true, support: "The map." })).toBeUndefined()
+})
+
+test("a patch with a repaired size goes out whole, and once for each revision", async () => {
+  const { tried, run } = trial(() => ({}), true)
+  expect(await run(body + caller)).toBeUndefined()
+  expect(await run(body + caller)).toBeUndefined()
+  expect(await run(body + caller, "new")).toBeUndefined()
+  expect(tried).toEqual([body + caller, body + caller])
+  expect(await trial(() => ({ integrated: "rev" }), true).run(body)).toEqual({ job: "child", rest: "" })
 })
 
 test("a supported repair import that finishes the target gets ordinary whole-patch match review", async () => {

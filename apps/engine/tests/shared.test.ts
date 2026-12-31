@@ -261,6 +261,11 @@ assert git("show", r["rev"] + "^:src/value.c") == "base"
 current = git("show", r["rev"] + ":src/value.c")
 if r.get("repair"):
     assert current == "base"
+    if git("show", r["rev"] + ":src/other.c") == "sized":
+        print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
+            scoreAfter=90, nearer=[], farther=[], state="code", stackOnly=False, frameOnly=False, exactByPlace=False,
+            orderOnly=False, wrongSlots=[], forms=[], calls=[], alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
+        sys.exit(0)
     assert git("show", r["rev"] + ":include/repair.h") == "shared"
     caller = git("show", r["rev"] + ":src/other.c")
     assert caller in ("caller", "supported")
@@ -410,7 +415,8 @@ for (const change of ["unrelated", "void", "fall", "frame"]) test.skipIf(!ready)
     } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
   }, 60000)
 
-for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via " + mode + " survives replay, restart and a clean check", async () => {
+for (const [mode, sized] of [["worker", false], ["import", false], ["worker", true], ["import", true]] as const) test.skipIf(!ready)(
+  (sized ? "a repaired size" : "shared repair") + " via " + mode + " survives replay, restart and a clean check", async () => {
   const dir = mkdtempSync("./test-repair-")
   const game = mkdtempSync(resolve(dir, "game-"))
   const j = new Journal(resolve(dir, "test.db"))
@@ -421,10 +427,12 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
     prepare(j.db, game)
     j.end(j.start(target), "nothing", {})
     writeFileSync(file, "[]")
-    const whole = patch("include/repair.h", "shared") + patch("src/other.c", mode === "import" ? "supported" : "caller")
+    const whole = sized ? patch("src/other.c", "sized") :
+      patch("include/repair.h", "shared") + patch("src/other.c", mode === "import" ? "supported" : "caller")
+    const score = sized ? 90 : 95
     const incoming = resolve(dir, "incoming.json")
     const support = "Compare the four callers."
-    writeFileSync(incoming, JSON.stringify([{ ...target, source: "include/repair.h", patch: whole, repair: true, support, note: "shared edit" }]))
+    writeFileSync(incoming, JSON.stringify([{ ...target, source: sized ? "src/other.c" : "include/repair.h", patch: whole, repair: true, support, note: "shared edit" }]))
     const [row] = await Effect.runPromise(importJobs(incoming, game))
     expect(row.source).toBe(target.source)
     const factsTool = factsKit(dir)
@@ -435,16 +443,17 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
       const { id, snapshot } = yield* shared.dispatch(target)
       const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool, search: false,
         ...(mode === "import" && { imported: row.imported }) }, () => {}, mode === "import" ? [] : [
-        edit("include/repair.h", "old", "shared"), edit("src/other.c", "base", "caller"),
-        edit(target.source, "base", "near"), finish, call("read", { path: target.source }),
-        edit(target.source, "near", "right"), finish, { text: "Done" }
+        ...sized ? [edit("src/other.c", "base", "sized"), finish, call("read", { path: target.source }), edit(target.source, "base", "right")]
+          : [edit("include/repair.h", "old", "shared"), edit("src/other.c", "base", "caller"),
+            edit(target.source, "base", "near"), finish, call("read", { path: target.source }), edit(target.source, "near", "right")],
+        finish, { text: "Done" }
       ], async input => {
         review.push(input.repair ? "repair" : "match")
         if (input.repair) {
-          expect(input.repair).toMatchObject({ functions: mode === "import" ? 7 : 3, scoreAfter: 95 })
+          expect(input.repair).toMatchObject({ functions: sized ? 0 : mode === "import" ? 7 : 3, scoreAfter: score, ...(sized && { sizes: 1 }) })
           expect(input.support?.claim).toBe(mode === "import" ? support : undefined)
-          expect(input.facts?.farther).toHaveLength(mode === "import" ? 3 : 0)
-          expect(input.facts?.nearer).toHaveLength(3)
+          expect(input.facts?.farther).toHaveLength(mode === "import" && !sized ? 3 : 0)
+          expect(input.facts?.nearer).toHaveLength(sized ? 0 : 3)
           expect(input.patch).toBe(whole)
         }
         return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Same operation across callers" }),
@@ -454,12 +463,12 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
       const data = j.export(id)!
       if (mode === "worker") {
         expect(data.versions).toHaveLength(1)
-        expect(data.answers.find(a => a.name === "read")?.text).toBe("near\n")
+        expect(data.answers.find(a => a.name === "read")?.text).toBe(sized ? "base\n" : "near\n")
         expect(data.answers.find(a => a.name === "finish")?.text).toContain("shared repair")
         expect(data.result.check.score_after).toBe(100)
       } else {
-        expect(data.result.check).toMatchObject({ repair: true, fresh: true, score_after: 95, support })
-        expect(data.result.check.falls).toHaveLength(3)
+        expect(data.result.check).toMatchObject({ repair: true, fresh: true, score_after: score, support })
+        expect(data.result.check.falls).toHaveLength(sized ? 0 : 3)
         expect(data.messages).toBeEmpty()
       }
       expect(review).toEqual(mode === "worker" ? ["repair", "match"] : ["repair"])
@@ -467,8 +476,9 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
     })).pipe(Effect.provide(AgentHost.layer)))
     const catalog = new Catalog(j.db, game)
     const counts = status(j.db, catalog)
-    expect(counts.lastHour.scores).toMatchObject({ repairs: 1, exact: mode === "worker" ? 1 : 0, gained: mode === "worker" ? 1 : 4 })
-    if (mode === "import") {
+    expect(counts.lastHour.scores).toMatchObject({ repairs: 1, exact: mode === "worker" ? 1 : 0, gained: mode === "worker" ? 1 : sized ? 0 : 4 })
+    if (mode === "import" && sized) expect(catalog.open(target)?.score).toBe(90)
+    else if (mode === "import") {
       expect(counts.game.exact).toBe(4)
       expect(inspect(j.db, id)).toMatchObject({ gained: 4, savedScore: 95 })
       expect(catalog.open(target)?.score).toBe(95)
@@ -481,7 +491,7 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via 
     })))
     if (mode === "worker") writeFileSync(file, JSON.stringify([{ job: id, verdict: "nudge", why: "Remove the body" }]))
     await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
-    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { repair: true, exact: mode === "import" ? 4 : 0 } }])
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { repair: true, exact: mode === "import" && !sized ? 4 : 0 } }])
     await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
     await Effect.runPromise(verify(j.db, game, image, true))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
@@ -948,6 +958,48 @@ for (const change of ["void", "two", "deep"]) test.skipIf(!ready)(
       await Effect.runPromise(verify(j.db, game, image, true))
     } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
   }, 60000)
+
+for (const change of ["kept", "lost"]) test.skipIf(!ready)("correction measures a repaired size on its new parent: " + change, async () => {
+  const dir = mkdtempSync("./test-correct-size-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const file = resolve(dir, "audit.json"), plan = resolve(dir, "plan.json")
+  try {
+    const patch = fixture(game, false, true)
+    prepare(j.db, game)
+    j.end(j.start(job), "nothing", {})
+    writeFileSync(file, "[]")
+    const { first, repair } = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image, undefined, file)
+      const publish = (symbol: string, patch: string, details = {}) => Effect.gen(function* () {
+        const id = j.start({ ...job, symbol })
+        const result = yield* shared.integrate({ ...job, symbol, job: id, patch }, {
+          status: "passed", patch, commit: shared.latest(), score_before: 90, score_after: 100,
+          reasons: [], review: { verdict: "natural" }, ...details
+        })
+        expect(result).toHaveProperty("report")
+        j.end(id, "passed", {})
+        return id
+      })
+      const first = yield* publish("demo", patch("src/value.c", "right"))
+      yield* publish("concurrent", patch("src/concurrent.cpp", change))
+      const repair = yield* publish("other", patch("src/other.c", "sized"), {
+        repair: true, fresh: true, support: "The linker map.", score_after: 90, worse: [], better: [], falls: [],
+        sizes: [{ unit: job.unit, function: "helper", map: 80, before: 88, now: 80, state: "repaired", callers: ["other"] }]
+      })
+      return { first, repair }
+    })))
+    writeFileSync(file, JSON.stringify([{ job: first, verdict: "nudge", why: "Withdraw the prerequisite." }]))
+    await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
+    const corrected = JSON.parse(readFileSync(plan, "utf8")).rows.at(-1)
+    expect(corrected.job).toBe(repair)
+    if (change === "kept") expect(corrected.result.rechecked.sizes).toMatchObject([{ function: "helper", state: "repaired" }])
+    else expect(corrected.result.reason).toBe("repair gate failed")
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
+    expect(!!j.export(repair)!.result.check.integrated).toBe(change === "kept")
+    await Effect.runPromise(verify(j.db, game, image, true))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 60000)
 
 test.skipIf(!ready)("an audit measures later dependencies again and reports a lost match before publication", async () => {
   const dir = mkdtempSync("./test-dependency-")

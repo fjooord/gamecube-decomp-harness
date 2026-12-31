@@ -145,6 +145,31 @@ class CombinedBuild(unittest.TestCase):
         request["falls"] = [row("loss", 89.4)]
         self.assertFalse(fits(falls=[row("loss", 89.49)]))
 
+    def test_a_repaired_size_needs_no_gain_but_no_fall_either(self):
+        def size(name="helper", state="repaired"):
+            return dict(unit="u", function=name, map=80, before=88, now=80, state=state, callers=["read"])
+        frame = {"unit": "u", "function": "target", "from": 90, "to": 91, "change": "frame"}
+        fall = {"unit": "u", "function": "loss", "from": 90, "to": 89.99, "change": "frame"}
+        request = dict(patch="reviewed", repair=[], sizes=[size(), size("other", "unproved")], falls=[])
+
+        def fits(better=(), falls=(), sizes=(size(),), files=("src/a.cpp",), **overrides):
+            check = dict(status="passed", patch="reviewed", score_after=91, worse=[], better=list(better), falls=list(falls), sizes=list(sizes))
+            changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"]) for r in [*better, *falls]]
+            return build.still_approved({**request, **overrides}, check, changes, files)
+
+        self.assertTrue(fits())
+        self.assertTrue(fits(better=[frame]))
+        self.assertFalse(fits(sizes=[size(state="wrong")]))
+        self.assertFalse(fits(sizes=[size("other")]))  # Another size than the reviewed one.
+        self.assertTrue(fits(sizes=[size("other")], mode="replay"))
+        self.assertFalse(fits(sizes=[]))
+        self.assertFalse(fits(falls=[fall], **{"mode": "replay"}))
+        item = dict(repair=[], sizes=[size()])
+        build.replay_scores({}, [], item)
+        for change in (dict(sizes=[]), dict(sizes=[size(state="unproved")]), dict(falls=[fall])):
+            with self.assertRaisesRegex(ValueError, "Unverified shared repair"):
+                build.replay_scores({}, [], {**item, **change})
+
     def test_corrected_score_history_checks_the_new_parent_without_rejudging_older_builds(self):
         def row(name, end):
             return {"unit": "u", "function": name, "from": 90, "to": end, "change": "code"}

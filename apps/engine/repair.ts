@@ -25,6 +25,19 @@ export function codeGains(better: unknown) {
   return rows
 }
 
+const size = Schema.decodeUnknownOption(Schema.Struct({
+  unit: Schema.NonEmptyString, function: Schema.NonEmptyString, state: Schema.Literal("repaired")
+}))
+export type RepairedSize = { unit: string; function: string; state: "repaired" }
+
+// The linker map keeps the size of each function that the linker took out. gc
+// calls a size repaired when it is right now and a caller of the original shows the code.
+export const repairedSizes = (sizes: unknown): RepairedSize[] =>
+  Array.isArray(sizes) ? sizes.flatMap(row => {
+    const decoded = size(row)
+    return decoded._tag === "Some" ? [decoded.value] : []
+  }) : []
+
 export const countGains = (rows: readonly Gain[]) =>
   new Set(rows.map(r => r.family ? "template:" + r.family : JSON.stringify([r.unit, r.function]))).size
 
@@ -72,6 +85,8 @@ export function assessRepair(check: Check) {
   // Only the engine supplies support, and only for a prepared import.
   const prepared = !!check.support && check.fresh === true
   if (check.falls?.length && !prepared) return { reason: "A worker repair cannot lower any score." }
+  // A repaired size is a proof outside of the scores, so none has to move.
+  if (!check.falls?.length && repairedSizes(check.sizes).length) return { proof: codeGains(check.better) }
   const paths = parts(check.patch).map(pathOf)
   const rows = codeGains(check.better)
   if (!paths.some(path => header.test(path))) {
@@ -93,7 +108,16 @@ const maxChecks = 4
 export function repairSearch(source: string) {
   const tried = new Map<string, Check | undefined>()
   return (changes: string, latest: () => string,
-    run: (patch: string) => Effect.Effect<{ job: string; check: Check | undefined }, unknown>) => Effect.gen(function* () {
+    run: (patch: string) => Effect.Effect<{ job: string; check: Check | undefined }, unknown>, whole = false) => Effect.gen(function* () {
+    // A repaired size proves the patch as it is. Its body often stands in the target's own file.
+    if (whole) {
+      const key = latest() + changes
+      if (tried.has(key)) return
+      const { job, check } = yield* run(changes)
+      if (check?.integrated) return { job, rest: "" }
+      tried.set(key, check)
+      return
+    }
     const files = parts(changes)
     const shared = new Set(files.filter(f => pathOf(f) !== source && header.test(pathOf(f))))
     if (!shared.size) return

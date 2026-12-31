@@ -5,14 +5,15 @@ import { sandbox, type Sandbox } from "../sandbox"
 import { completeTargets } from "../lead/schema"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
-import { repairProof, type Gain } from "../repair"
+import { repairedSizes, repairProof, type Gain, type RepairedSize } from "../repair"
 import { versionBundle } from "./bundle"
 import { anchor, entries, historyPath, outcome, needsProjection, type Entry, type Measurement, type Outcome } from "./history"
 import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
-type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; recheck?: string[] }
+type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; sizes?: readonly RepairedSize[]
+  recheck?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
@@ -226,7 +227,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
         yield* Effect.scoped(Effect.gen(function* () {
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
           const { job, unit, symbol, patch } = c
-          const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair }) }
+          const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, sizes: repairedSizes(check.sizes) }) }
           if (repair && check.commit !== current.commit)
             candidate.recheck = typeof check.support === "string" ? ["--support", check.support] : tries
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }

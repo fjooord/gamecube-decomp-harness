@@ -320,7 +320,7 @@ Use the same commands with a fresh backup and the updated verdicts file.
 An audit can withdraw integrated matches. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
 A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
-On a different parent, a repair must pass the compiler gate again and keep three independent code gains.
+On a different parent, a repair must pass the compiler gate again and keep three independent code gains or a repaired size.
 An earlier gain can disappear when its prerequisite is withdrawn. The same limits on losses still apply.
 The file can include `class`, `evidence` and `hint` in each verdict. Use `supported` or `plausible` with `natural`,
 and `trick` with `nudge`. Only a nudge can have a hint.
@@ -350,12 +350,14 @@ The judge must verify the lead's claim in the tree. Workers cannot set this fiel
 Use `"repair": true` for a shared header and its callers that improve the game while the target stays below 100%.
 This import requires `support`. Supply the target's source or an edited header. The engine looks up the target unit in `objdiff.json`.
 An import can also change only `.cpp` files if every changed function improves by code and no score falls.
+A repaired size also proves a repair, without any gain in score and in any file: `gc check` passes, `sizes` has a row with the state
+`repaired`, and nothing falls. See [the size in the linker map](gc/README.md#the-size-in-the-linker-map).
 The compiler report omits functions whose score stays the same, so inspect those edits when preparing the import.
 The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
 Copies of a template count once. Frame changes and gains without a change type do not count.
 The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.
 If the game moves after review, the publisher runs `gc check` on the new build.
-It reuses the review only for the identical patch, with every reviewed code gain still present.
+It reuses the review only for the identical patch, with every reviewed code gain or every reviewed size still present.
 No new or deeper fall is allowed. A code fall must cost at most 0.5 points and requires three independent new matches.
 Otherwise the engine sends the patch back for a fresh check and review.
 The engine compares code falls by unit and function. Both scores must agree within 0.05 points.
@@ -365,6 +367,7 @@ The journal counts a repair separately. Each function that reaches 100% counts i
 If the import finishes its own target, the engine reviews the whole patch as a normal match with its support and permitted falls.
 
 For a mixed worker patch the engine tests the shared header in a separate job. No worker repair can lower a score.
+A worker patch with a repaired size goes out whole, as one such job. The worker then goes on from the new base.
 After a loss it adds one changed caller file at a time. After a compile error it adds the named callers,
 or tries all caller files once if the error names none. The target file always stays private.
 Each finish runs at most four new extraction checks and reuses earlier results on the same revision.
