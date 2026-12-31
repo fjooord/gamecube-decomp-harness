@@ -102,7 +102,8 @@ def find_function(root, symbol, lines):
     name = symbol.split("__")[0]
     owner = re.match(r"(?:.*?__)?(?:Q\d)?\d+([A-Za-z_]\w*)", symbol)
     owner = owner[1] if owner else ""
-    best, most = None, 0
+    # The name or the class must be there. A function of a header has line numbers too, and here they are lines of another function.
+    best, most = None, 1
     for node in definitions(root):
         first = head(node).decode("utf-8", "replace")
         inside = sum(node.start_point[0] < n <= node.end_point[0] + 1 for n in lines)
