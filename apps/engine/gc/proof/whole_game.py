@@ -22,14 +22,17 @@ for line in open(os.path.join(os.path.dirname(__file__), "whole_game.jsonl"), en
     open(file, "w", encoding="utf-8").write(text.replace(edit["old"], edit["new"]))
     with open("/tmp/log.jsonl", "w", encoding="utf-8") as f:
         f.writelines(json.dumps(dict(path=row["path"], name=row["name"], **b)) + "\n" for b in row["log"][-row.get("tries", 0) :])
-    start = time.time()
-    answer = gc(tool, "check", "--function", row["function"], "--unit", row["unit"], "--tries", "20", "--log", "/tmp/log.jsonl")
-    said = " ".join(answer.get("reasons", []) + answer.get("evidence", []))
-    counts = re.search(r"(?:proof by|proved by) the whole game[^:]*: (.*?)\. After", said)
-    lacks = re.search(r"No proof by the whole game.*?Missing: (.*?)(?:\.|$| [a-zA-Z]+ of )", said)
-    proved = "is proved by the whole game" in said
-    good = proved == row["right"] and (proved or lacks is not None)
-    bad += not good
-    print("ok " if good else "BAD", f"{time.time() - start:5.1f} s", f"{row['class']}::{row['name']}", "proved" if proved else "no proof", "|", counts[1] if counts else said[:300], "|", lacks[1] if lacks else "", flush=True)
+    # The same once more beside a named fact, which stands in the linker map and has nothing to do with the wrong texts.
+    for more, right in (([], row["right"]), (["--support", "a fact", "--fact", "setBckFromIndex__6MActorFi"], row["right_beside_fact"])):
+        start = time.time()
+        answer = gc(tool, "check", "--function", row["function"], "--unit", row["unit"], "--tries", "20", "--log", "/tmp/log.jsonl", *more)
+        said = " ".join(answer.get("reasons", []) + answer.get("evidence", []))
+        counts = re.search(r"by the whole game[^:]*: (\d.*?)\. After", said)
+        lacks = re.search(r"No proof by the whole game.*?Missing: (.*?)(?:\.|$| [a-zA-Z]+ of )", said)
+        proved = "is proved by the whole game" in said or "is supported by the whole game" in said
+        # A wrong text can also break another rule first.
+        good = proved == right and (proved or lacks is not None or answer["status"] == "rejected")
+        bad += not good
+        print("ok " if good else "BAD", f"{time.time() - start:5.1f} s", f"{row['class']}::{row['name']}", "beside a fact:" if more else "alone:", "proved" if proved else "no proof", "|", counts[1] if counts else said[:300], "|", lacks[1] if lacks else "", flush=True)
 subprocess.run(["git", "checkout", "-q", "HEAD", "--", "."], cwd="/work", check=True)
 sys.exit(bool(bad))

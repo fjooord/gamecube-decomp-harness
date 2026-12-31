@@ -9,7 +9,8 @@ pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = 
 /// What the caller knows about the edit. `tries` is how many edits were tested on this function before, by all workers. `support` says what
 /// speaks for the edit outside of the stack frame, or "". `allow` is the file with the falls that a person allowed, or "".
 /// `parts` asks for all parts of the patch, and `log` has the bodies that tools tried for shared texts.
-pub struct Claim { tries: Option<u64>, support: str, allow: str, parts: bool = false, log: Vec<LoggedBody> = [] }
+/// `fact` names what gc can look up for the edit: a symbol of the linker map, or a file and line that people wrote.
+pub struct Claim { tries: Option<u64>, support: str, allow: str, fact: str = "", parts: bool = false, log: Vec<LoggedBody> = [] }
 
 @derive(std.Json)
 pub struct CheckAnswer {
@@ -376,7 +377,7 @@ priv struct Ballot { votes: Vec<Vote> = [], texts: Vec<str> = [] }
 
 /// Judges each shared cause of the patch alone, when there are at least `least`.
 priv fn ask_votes(moved: Vec<Moved>, sizes: Vec<SizeRow>, edits: Edits, claim: Claim, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> Ballot needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, NoCheck, std.sys.IoError } {
-    let (votes, notes) = try { count_votes(moved, sizes, edits, claim.tries ?? TRIES, claim.support != "", claim.log, least, units, at_once, tools, scratch)? } catch {
+    let (votes, notes) = try { count_votes(moved, sizes, edits, claim.tries ?? TRIES, claim.support != "", claim.log, claim.fact != "", least, units, at_once, tools, scratch)? } catch {
         Failed { why, .. } => fail NoCheck { why },
         _ => ?,
     }
@@ -451,6 +452,13 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     out.patch = work_diff(revision, scratch, [])?
     let units = read_units()?
     let map = linker_map(units[0].base_path)?
+    let fact = if claim.fact == "" { "" } else {
+        look_up_fact(claim.fact, map, { (file: str, line: u64) -> str =>
+            let text = try { std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$PEOPLE:$file"], WORK), 0)?.stdout) } catch { _ => "" }
+            let lines = text.lines()
+            if line == 0 || line > lines.len() { "" } else { lines[line - 1].clone() }
+        })?
+    }
     let changes = added_lines(work_diff(revision, scratch, ["-U0"])?)
     let fakes = prove_getters(look_for_fakes(changes, scratch)?, function, unit, tools, scratch)?
     out.reasons.append_move(fakes.reasons)
@@ -475,6 +483,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let (better, worse) = compare_reports(base, now)
     let seen = read_objects(units, base, now, better, tables, map, tools, scratch)?
     if claim.support != "" { out.evidence.push(claim.support.clone()) }
+    if fact != "" { out.evidence.push(fact) }
     for t in tables { if seen.real.contains(t) { out.evidence.push("${t.text.split(" adds ")[0]}: the original has the values of `${t.text.split("`")[1]}` at the same place of its data") } else { out.reasons.push(t.text.clone()) } }
     let order = order_evidence(out.files, revision, better, tools, scratch)?
     // A size of the linker map that is right now is a proof outside of the frames, when nothing speaks against it.
@@ -562,7 +571,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         out.frame_parts = frames
         out.parts_measured = true
         if claim.parts { out.parts = all }
-        let first = part_texts(out.frame_parts)
+        let first = part_texts(out.frame_parts, claim.fact != "")
         first.append_cloned(out.evidence)
         if !only_frames { out.evidence = first }
     }

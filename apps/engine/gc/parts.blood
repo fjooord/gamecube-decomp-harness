@@ -655,13 +655,14 @@ priv fn find_parts(e: Edits, moved: Vec<Moved>, quiet: u64, proved: Vec<u64>, tr
 }
 
 /// The sentences for the judges. They read only 2,400 bytes of evidence, so a long list ends with the ids.
-pub fn part_texts(parts: Vec<FramePart>) -> Vec<str> {
+/// gc has looked up the named fact, and only a reader can tell if it speaks for a part.
+pub fn part_texts(parts: Vec<FramePart>, fact: bool) -> Vec<str> {
     let out: Vec<str> = []
     let used: u64 = 0
     for i in 0..parts.len() {
         let p = parts[i]
         let lines = p.hunk.lines().filter({ l => (l.starts_with("+") || l.starts_with("-")) && !l.starts_with("+++") && !l.starts_with("---") }).map({ l => "${l[0..1]} ${l[1..].trim()}" })
-        let text = "Only the stack frame supports this, no other fact is given: part ${p.id}, ${p.file}:${p.line}: `${first_lines(std.text.join(lines, "\n"), 240).trim().replace("\n", " ")}`"
+        let text = "Only the stack frame supports this, ${if fact { "unless the named fact speaks for it" } else { "no other fact is given" }}: part ${p.id}, ${p.file}:${p.line}: `${first_lines(std.text.join(lines, "\n"), 240).trim().replace("\n", " ")}`"
         if used + text.len() > 1200 && i > 0 {
             out.push("Only the stack frame supports ${parts.len() - i} more parts: ${std.text.join(parts[i..].to_vec().map({ q => q.id.clone() }), ", ")}")
             break

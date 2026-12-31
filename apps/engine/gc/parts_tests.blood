@@ -76,9 +76,9 @@ test "how a part is shown" {
     let (text, line) = diff_of_part([part_hunk(5, "one\ntwo\nthree\nfour\n", "one\ntwo\nTHREE\nfour\n"), part_hunk(20, "", "new\n")])
     assert line == 7 && text == "--- a/a.cpp\n+++ b/a.cpp\n@@ -5,4 +5,4 @@\n two\n-three\n+THREE\n four\n@@ -20,0 +20,1 @@\n+new\n"
     let p = FramePart { id: "0a1b2c3d", file: "a.cpp", line: 7, hunk: text, exact: [], moves: 1 }
-    assert part_texts([p.clone()]) == ["Only the stack frame supports this, no other fact is given: part 0a1b2c3d, a.cpp:7: `- three + THREE + new`"]
+    assert part_texts([p.clone()], false) == ["Only the stack frame supports this, no other fact is given: part 0a1b2c3d, a.cpp:7: `- three + THREE + new`"]
     // A long list ends with the ids.
-    let many = part_texts(Vec.filled(30, p))
+    let many = part_texts(Vec.filled(30, p), false)
     assert many.len() < 15 && many[many.len() - 1].contains("more parts: 0a1b2c3d, ")
 }
 

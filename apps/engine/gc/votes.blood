@@ -370,8 +370,8 @@ priv fn pasted_into(m: Moved, b: Workshop) -> Option<Vec<str>> needs { std.sys.P
     if seen is .Some(c) { .Some(c.record.calls.filter({ f => f.verdict == "pasted" }).map({ f => f.function.clone() })) } else { .None }
 }
 
-/// Gives a cause that failed its vote the proof by the whole game, when the counts are enough for it. Without a log nobody knows the tries.
-priv fn judge_by_game(mut v: Vote, s: Counts, e: Edits, log: Vec<LoggedBody>, b: Workshop) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+/// Gives a cause that its vote does not prove the proof by the whole game, when the counts are enough for it. Without a log nobody knows the tries.
+priv fn judge_by_game(mut v: Vote, s: Counts, e: Edits, log: Vec<LoggedBody>, fact: bool, b: Workshop) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
     let bodies = tried_for(v.cause, e, log)
     if bodies.is_empty() { return }
     let texts = v.cause.hunks.map({ i => std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${e.hunks[i].file}") ?? []) })
@@ -394,6 +394,12 @@ priv fn judge_by_game(mut v: Vote, s: Counts, e: Edits, log: Vec<LoggedBody>, b:
         v.by_frame = true
         v.by_game = true
         v.text = "${v.cause.title} is proved by the whole game, which shows that something is missing in this text: $text. ${tried_text(bodies)}"
+    } else if fact && beside_a_fact(g).is_empty() {
+        // The frame alone does not prove it, so the judges still have to look at the part.
+        v.passed = true
+        v.by_frame = false
+        v.by_game = true
+        v.text = "${v.cause.title} is supported by the whole game beside the named fact: $text. ${tried_text(bodies)}"
     } else { v.text = "${v.text}. No proof by the whole game: $text. Missing: ${std.text.join(lacks, ", ")}" }
 }
 
@@ -675,8 +681,8 @@ priv fn remove_cause(name: str, cause: Cause, e: Edits, g: Groups, moved: Vec<Mo
 priv fn row_for_size(r: SizeRow) -> Moved { Moved { unit: r.unit.clone(), function: r.function.clone(), code: true, from: 0.0, to: 100.0, before: NO_FRAME, after: NO_FRAME, keys: [] } }
 
 /// Judges each shared cause of the patch alone. With `least` causes or more it builds, and the notes say which ones count as one. `sizes` are
-/// the functions that have the size of the linker map only since this patch, and `log` has the bodies that tools tried.
-pub fn count_votes(all: Vec<Moved>, sizes: Vec<SizeRow>, e: Edits, tries: u64, supported: bool, log: Vec<LoggedBody>, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> (Vec<Vote>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
+/// the functions that have the size of the linker map only since this patch, and `log` has the bodies that tools tried. `fact`: gc has looked up a fact outside of the frames.
+pub fn count_votes(all: Vec<Moved>, sizes: Vec<SizeRow>, e: Edits, tries: u64, supported: bool, log: Vec<LoggedBody>, fact: bool, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> (Vec<Vote>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
     let notes: Vec<str> = []
     let out: Vec<Vote> = []
     let found = find_causes(e)
@@ -771,7 +777,8 @@ pub fn count_votes(all: Vec<Moved>, sizes: Vec<SizeRow>, e: Edits, tries: u64, s
             let proved = Vec.from_fn(out.len(), { k => (out[k].support == .Code || out[k].support == .Size) && k != c && is_within(causes[k].hunks, causes[c].hunks) })
             let (shared, own) = votes_of(c, effects, others, proved, chosen_for(c, causes, e))
             out[c] = Vote { effects: effects[c].clone(), sized: shared.sized.len() + own.sized.len(), ..vote_for(causes[c], e, shared, own, tries, supported) }
-            if !out[c].passed { judge_by_game(mut out[c], shared, e, log, b)? }
+            // With support a vote can pass although the frames prove nothing. The judges need the counts then too.
+            if !out[c].by_frame || !out[c].passed { judge_by_game(mut out[c], shared, e, log, fact, b)? }
             if out[c].passed { more = true } else if doubts[c] != "" { out[c].text = "${out[c].text}. ${doubts[c]}" }
         }
     }

@@ -9,7 +9,7 @@ One small Blood program that tests, keeps and checks code edits for a decompilat
 | `gc form --batch FILE --unit U ...` | Says [which text of one inline function](#which-text-of-an-inline-function-is-right) fits the files that paste it | Blood |
 | `gc why --function F` | Says which choice of the compiler makes the code differ, and what kind of edit changes it. See [why](../why/README.md) | the recorder |
 | `gc keep --patch FILE` or `--edits FILE` | Puts one change into `/work`, all of it or nothing | none |
-| `gc check --function F [--tries N] [--support TEXT] [--allow FILE] [--log FILE] [--parts]` | The final check against the base revision | real MWCC only |
+| `gc check --function F [--tries N] [--support TEXT] [--allow FILE] [--log FILE] [--fact NAME] [--parts]` | The final check against the base revision | real MWCC only |
 
 `gc --help` prints all options and ends with 0. A wrong call ends with 2. `--unit U` names the file when a function is in more than one. `--jobs N` sets how many compiles run at once. Without it: 4, or the CPUs of the sandbox when that is less.
 
@@ -275,6 +275,14 @@ A table with plain numbers is allowed when the edit puts its bytes at a place in
 - Everything else stays: finished functions, lints, the symbol check.
 
 **Only the engine passes it, for an import.** A worker is root in its sandbox, so a worker's own answer with `--support` proves nothing.
+
+**A named fact.** `--fact` goes with `--support` and names something outside of the patch that `gc` can look up: a symbol of the linker map, such as `setBckFromIndex__6MActorFi`, or a place in the people's revision, such as `include/Enemy/PathNode.hpp:50`. Free words, a part of a name and an empty line are a wrong call. `evidence` then quotes the fact.
+
+Beside such a fact, a shared text needs only 3 [families](#4-one-text-counted-over-the-whole-game) over the whole game, and no second file. The other conditions stay: none falls, no frame gets too big, and at least 3 finished functions could have fallen. The limit for the tries does not hold here. None of the 441 wrong texts with 3 families passes this. For a text whose finished users cannot fall, about 1 in 30 would, so that condition must stay.
+
+- The fact and the frames are two different things, and the judges must see that the fact speaks for this text. A name of the map says `int` or `long` for one parameter. In 10 of 171 cases the text beside it uses the other type for the same value, and in 1 of 7 where finished functions decide. `evidence` says so.
+- The frame alone does not prove such a change, so it also stands in `frame_parts`, and the sentence in `evidence` ends with "unless the named fact speaks for it".
+- `MActorAnmBase::getCurAnmIdx()` was known when this rule was made. It returns `s32`, and three names of the map take the index as `int`. With `int`, 7 functions of one file become exact, 3 families.
 
 ### Falls that a person allowed
 

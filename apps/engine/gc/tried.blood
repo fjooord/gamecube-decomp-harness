@@ -15,7 +15,7 @@ const GAME_ONE_IN: f64 = 100.0
 /// So often one wrong body puts at least `families` right and makes no frame too big, in games with the missing bytes dealt out anew.
 priv fn game_luck(families: u64) -> f64 {
     match families {
-        0 | 1 | 2 | 3 | 4 | 5 => 1.0, 6 => 0.0036, 7 => 0.00178, 8 => 0.00091, 9 => 0.00044, 10 => 0.00024, 11 => 0.00013,
+        0 | 1 | 2 => 1.0, 3 => 0.032, 4 => 0.016, 5 => 0.0079, 6 => 0.0036, 7 => 0.00178, 8 => 0.00091, 9 => 0.00044, 10 => 0.00024, 11 => 0.00013,
         _ => 0.00008,
     }
 }
@@ -55,6 +55,16 @@ pub fn count_families(all: Vec<Moved>, pasted: Vec<Option<Vec<str>>>) -> u64 {
 /// had a right place and lost it. `witnesses` are the finished functions that another body of the text moves.
 pub struct WholeGame { exact: Vec<Moved>, families: u64, open: u64, too_big: Vec<str>, finished: u64, against: u64, witnesses: u64, tries: u64 }
 
+/// So many families are enough beside a fact outside of the frames that gc has looked up.
+const FACT_FAMILIES: u64 = 3
+
+/// What the counts lack beside such a fact. Of 441 wrong texts none passes this, as long as finished functions can speak against it.
+pub fn beside_a_fact(g: WholeGame) -> Vec<str> {
+    let lacks: Vec<str> = if g.families < FACT_FAMILIES { ["$FACT_FAMILIES families"] } else { [] }
+    lacks.append_move(spoiled(g))
+    lacks
+}
+
 /// The sentence with the counts, and what is missing for a proof.
 pub fn by_whole_game(g: WholeGame) -> (str, Vec<str>) {
     let files: Vec<str> = []
@@ -64,7 +74,7 @@ pub fn by_whole_game(g: WholeGame) -> (str, Vec<str>) {
     if g.families < GAME_FAMILIES { lacks.push("$GAME_FAMILIES families") } else if chance * GAME_ONE_IN >= 1.0 { lacks.push("the limit is once in ${GAME_ONE_IN.to_u64()} after all tries") }
     if files.len() < GAME_FILES { lacks.push("$GAME_FILES files") }
     lacks.append_move(spoiled(g))
-    let text = "${one_or(g.exact.len(), "open function becomes", "open functions become")} exact in ${one_or(files.len(), "file", "files")} (${one_or(g.families, "family", "families")}), ${g.finished} of ${g.witnesses + g.finished} finished users that can move fall, and ${g.too_big.len()} of ${g.open} open ones that move get a frame that is too big${if g.too_big.is_empty() { "" } else { " (${some_names(g.too_big, 120)})" }}. After ${one_or(g.tries, "body", "bodies")} tried for this text a wrong one does as well ${one_in(chance)}"
+    let text = "${one_or(g.exact.len(), "open function becomes", "open functions become")} exact in ${one_or(files.len(), "file", "files")} (${one_or(g.families, "family", "families")}), ${g.finished} of ${g.witnesses + g.finished} finished users that can move fall, and ${g.too_big.len()} of ${g.open} open ones that move get a frame that is too big${if g.too_big.is_empty() { "" } else { " (${some_names(g.too_big, 120)})" }}. After ${one_or(g.tries, "body", "bodies")} tried for this text a wrong one does as well ${if chance >= 1.0 || chance < 0.1 { one_in(chance) } else { "in ${(chance * 100.0).round().to_u64()} of 100 cases" }}"
     (text, lacks)
 }
 
@@ -76,6 +86,20 @@ priv fn spoiled(g: WholeGame) -> Vec<str> {
     if g.families < FOR_EACH_AGAINST * g.against { lacks.push("$FOR_EACH_AGAINST families for each function against it") }
     if g.witnesses < GAME_WITNESSES { lacks.push("$GAME_WITNESSES finished users that another body moves") }
     lacks
+}
+
+/// Looks up the fact of `--fact`: a symbol of the linker map, or `file:line` in the people's revision. Answers a sentence for the judges.
+pub fn look_up_fact(fact: str, map: str, line_of: (str, u64) -> str) -> str fails { Wrong } {
+    let parts = fact.split(":")
+    if parts.len() == 2 && parts[0].contains("/") {
+        let text = line_of(parts[0], std.num.parse_u64(parts[1]) ?? 0).trim().clone()
+        if text == "" { fail Wrong { why: "the people's revision has no text at $fact" } }
+        return "Named fact: people wrote at $fact `$text`"
+    }
+    for line in map.lines() {
+        for word in line.split(" ") { if word.trim() == fact { return "Named fact: the linker map has `$fact`. A type in a name of the map is another one than in the text beside it in 6 to 14 of 100 cases" } }
+    }
+    fail Wrong { why: "the linker map has no symbol $fact. --fact needs a symbol of it, or a file and line of the people's revision" }
 }
 
 /// Every body that was tried, the best first. The judges must know how many other words do as well.
