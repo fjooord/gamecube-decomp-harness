@@ -20,12 +20,15 @@ export function enqueueImports(db: Database, jobs: readonly Pending[], scripted:
       "SELECT * FROM lead_settings").get()
     if (!owner || !sameOwner(owner.owner, owner.owner_start)) return false
     if (+scripted !== owner.scripted) throw new Error("Match the running engine's --fake setting.")
+    let added = 0
     for (const { unit, symbol, source, imported } of jobs) {
       if (!imported) throw new Error("An import needs a patch.")
-      db.run("INSERT INTO lead_target(unit,symbol,source,note,imported) VALUES(?,?,?,?,?)",
-        [unit, symbol, source, imported.note, JSON.stringify(imported)])
+      added += db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)
+        SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target
+          WHERE state IN ('waiting','active') AND unit=? AND symbol=? AND imported->>'$.patch'=?)`,
+        [unit, symbol, source, imported.note, JSON.stringify(imported), unit, symbol, imported.patch]).changes
     }
-    return true
+    return { added }
   }).immediate()
 }
 
@@ -41,7 +44,8 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
       const row = db.query<Reservation, []>(`
         SELECT id targetId,unit,symbol,source,note,budget,imported FROM lead_target q WHERE state='waiting'
           AND NOT EXISTS (SELECT 1 FROM lead_target WHERE source=q.source AND state='active')
-        ORDER BY id LIMIT 1`).get()
+          AND (imported IS NULL OR (SELECT count(*) FROM lead_target WHERE state='active' AND imported IS NOT NULL)<4)
+        ORDER BY imported IS NULL,id LIMIT 1`).get()
       if (!row) return
       const { targetId, budget, note, imported, ...target } = row
       if (catalog.open(target)?.source !== target.source) {

@@ -94,8 +94,10 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
         ({ ...job, imported: { patch, note, from: basename(file) } }))
       : yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(file))
     const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* readJson(values.fake)) : undefined
-    if (command === "import" && pending && (yield* Effect.try(() => enqueueImports(journal.db, pending, !!fake))))
-      return console.log(`Queued ${pending.length} imports on the running engine.`)
+    if (command === "import" && pending) {
+      const online = yield* Effect.try(() => enqueueImports(journal.db, pending, !!fake))
+      if (online) return console.log(`Queued ${online.added} imports on the running engine. Skipped ${pending.length - online.added} duplicates.`)
+    }
     if (!game && (!fake || !pending || command === "import"))
       return yield* new WorkerError({ message: "A prepared game is required for live work and imports." })
     const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("claude-opus-5-6"))

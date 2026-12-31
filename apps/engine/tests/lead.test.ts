@@ -234,11 +234,11 @@ test.skipIf(process.platform !== "linux")("online imports use the owner's queue 
     const leads = client(db)
     for (let n = 0; n < 100 && !(await leads("status")).online; n++) await Bun.sleep(10)
     expect(() => enqueueImports(db, pending, false)).toThrow("--fake")
-    expect(() => enqueueImports(db, [...pending, ...pending], true)).toThrow()
-    expect((await leads("status")).waiting).toBe(0)
-    expect(enqueueImports(db, pending, true)).toBe(true)
-    for (let n = 0; n < 100 && !seen.length; n++) await Bun.sleep(20)
-    expect(seen).toEqual([imported])
+    const second = { ...imported, patch: "a different change" }
+    await leads("add_targets", { names: ["alpha"] })
+    expect(enqueueImports(db, [...pending, ...pending, { ...first, imported: second }], true)).toEqual({ added: 2 })
+    for (let n = 0; n < 100 && seen.length < 3; n++) await Bun.sleep(20)
+    expect(seen).toEqual([imported, second, undefined])
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 

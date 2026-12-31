@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Schema } from "effect"
 import { readJson, writeJson } from "../jobs"
+import { upgradeQueue } from "../lead/schema"
 import { sandbox, type Sandbox } from "../sandbox"
 import type { Journal } from "../store"
 import { anchor, outcome, report, type Entry, type Measurement, type Outcome } from "./history"
@@ -124,6 +125,7 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
     const at = db.query<{ started: number }, [string]>("SELECT started FROM job WHERE id=?").get(first)!.started
     journal.event(first, "switch", { digest: work.digest, base: { seq: 1, at, job: "", hash: "", result: base } })
     db.run("UPDATE lead_settings SET game=?", [resolve(game)])
+    upgradeQueue(db)
     for (const { job, symbol, patch } of work.exact) {
       const correction = work.changes.get(job)
       if (!correction) continue
@@ -139,6 +141,11 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
       if ("report" in row.result) {
         parent = row.result.revision!
         db.run("UPDATE job SET result=json_set(result,'$.check.integrated',?) WHERE id=?", [parent, row.job])
+      } else if (row.result.reason === "review changed patch") {
+        const note = "Check and review the remaining changes after merging onto the shared game."
+        db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)
+          SELECT ?,symbol,source,?,? FROM job WHERE id=?`, [work.patches[i].unit, note,
+          JSON.stringify({ patch: work.patches[i].patch, note, from: row.job }), row.job])
       }
     })
   }).immediate())
