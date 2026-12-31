@@ -18,7 +18,7 @@ const prepared = Schema.Struct({
 })
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
 type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
-  integrated: string | null; review: string | null; falls: string | null }
+  integrated: string | null; review: string | null; falls: string | null; repair: string | null }
 
 // Read the same snapshot as the old measurement loop, including saved checks
 // from interrupted write-ups. Only an explicit correction changes a verdict.
@@ -34,13 +34,15 @@ function plan(db: Database, file: string) {
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
         j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
         j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
-        CASE WHEN j.result->>'$.check.fresh'=1 THEN j.result->>'$.check.falls' END falls
+        CASE WHEN j.result->>'$.check.fresh'=1 THEN j.result->>'$.check.falls' END falls,
+        CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.repair'=1
+          THEN j.result->>'$.check.better' END repair
       FROM job j JOIN event e ON j.id=e.job AND e.kind='start'
       WHERE (j.ended IS NOT NULL OR integrated IS NOT NULL) AND j.result->>'$.check.status'='passed'
-        AND j.result->>'$.check.score_after'=100 AND length(j.result->>'$.check.patch')>0
+        AND (j.result->>'$.check.score_after'=100 OR repair IS NOT NULL) AND length(j.result->>'$.check.patch')>0
       ORDER BY j.ended,j.rowid`).all()
     if (changes.size !== edits.length || exact.filter(p => changes.has(p.job)).length !== edits.length)
-      return yield* Effect.fail(new Error("Each correction must name a different saved exact check in this journal"))
+      return yield* Effect.fail(new Error("Each correction must name a different saved match or repair in this journal"))
     const natural = (p: Patch) => (changes.get(p.job)?.verdict ?? p.verdict) === "natural"
     const patches: Patch[] = [], prefix: Outcome[] = [], previousMatches: Measurement["changes"][number][] = []
     if (!prior) patches.push(...exact.filter(natural))
@@ -87,8 +89,8 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, falls }) =>
-        ({ job, symbol, unit, patch, started, falls: JSON.parse(falls ?? "[]") })), prefix }), 1800)
+      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair }) =>
+        ({ job, symbol, unit, patch, started, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair) })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
     return patches.map(({ job, patch, symbol }, i) => {
@@ -110,7 +112,7 @@ export const prepareSwitch = Effect.fn("engine.prepareSwitch")(function* (
   const base = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
   const rows = yield* replay(box, script, work, base, previous)
   yield* writeJson(out, { first: work.first, base, rows })
-  console.log(`Prepared ${rows.filter(r => "report" in r.result).length} matches in ${(Date.now() - start) / 1000}s`)
+  console.log(`Prepared ${rows.filter(r => "report" in r.result).length} patches in ${(Date.now() - start) / 1000}s`)
 }, Effect.scoped)
 
 export function switched(db: Database) {
@@ -213,6 +215,6 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
     for (const row of rows) if ("report" in row.result) completeTargets(db, row.result)
   }).immediate
   yield* Effect.try({ try: () => publish(commit), catch: cause => cause instanceof Error ? cause : new Error(String(cause)) })
-  console.log(`Switched to ${latest.exact}/${latest.total}. Integrated ${rows.filter(r => "report" in r.result).length} of ${work.exact.length} exact checks.`)
+  console.log(`Switched to ${latest.exact}/${latest.total}. Integrated ${rows.filter(r => "report" in r.result).length} of ${work.exact.length} checked patches.`)
   return latest
 })

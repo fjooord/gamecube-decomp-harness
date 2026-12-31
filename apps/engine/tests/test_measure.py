@@ -102,6 +102,21 @@ class CombinedBuild(unittest.TestCase):
             self.previous.write_text(report(90, start))
             self.assertEqual(self.attempt(report(100, end), falls=[fall])["exact"], 1)
 
+    def test_shared_repair_recounts_distinct_code_gains_and_refuses_every_loss(self):
+        proof = [dict(unit="a", function=str(i), change="code", family=None, **{"from": 90, "to": 95})
+                 for i in range(4)]
+        changes = [dict(unit="a", symbol=str(i), before=90, after=95) for i in range(4)]
+        proof[0]["family"] = proof[1]["family"] = "same"
+        self.assertTrue(build.enough_gains(changes, proof))
+        self.assertFalse(build.enough_gains(changes[:3], proof))
+        self.assertFalse(build.enough_gains(changes, [*proof[:3], dict(proof[-1], change="frame")]))
+        scores = {("a", str(i)): 90 for i in range(4)}
+        build.replay_scores(scores.copy(), changes, {"repair": proof})
+        with self.assertRaisesRegex(ValueError, "Unverified shared repair"):
+            build.replay_scores(scores, changes[:3], {"repair": proof})
+        with self.assertRaisesRegex(ValueError, "Unapproved decline"):
+            build.replay_scores(scores, [*changes, dict(unit="b", symbol="other", before=97, after=96.999)], {"repair": proof})
+
     def test_prepared_results_cannot_hide_a_fall_or_reuse_an_approval(self):
         self.previous.write_text(report(90, 85))
         item = {"unit": "a", "symbol": "same"}
