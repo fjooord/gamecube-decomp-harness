@@ -195,6 +195,13 @@ incomparable reports, missed targets and any drop in another score. A refusal le
 The worker receives the reason and a fresh checkout with its changes applied where possible. It keeps its remaining coding time.
 A successful build updates the baseline sources, objects and report. The engine refreshes the similarity index at most once per ten minutes.
 
+For a worker on another machine, the pinned checkout offers a lazy `bundle` effect shared by workers on that revision.
+It returns `bytes` and an `install` command. Run the command with those bytes on standard input in a fresh, writable copy
+of the original prepared snapshot. Keep the snapshot's file timestamps. Check that the printed commit matches the pinned
+commit before making `build/gc-base` read-only and starting the worker. Discard the copy if installation fails.
+The archive carries the Git commits and changed objects, report, Ninja state and hint files. The next check can relink
+the game without recompiling the original sources. Local Podman, imports and verification do not need this transfer.
+
 Keep the journal and its `.builds.sqlite` history together. The writer uses an adjacent `.writer.sqlite` lock.
 Restart replays successful commits in order and checks the final revision and report digest.
 The journal saves the decision and accepted patch together. Startup repairs a missing trailing history entry after a crash.
