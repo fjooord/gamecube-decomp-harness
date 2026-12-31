@@ -1,7 +1,7 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { displayClass, finished, finishedLabel, formatScore, judgeLabel, nearer, originLabel, repairLabel, sharedRepair, stamp, withdrawalReason,
+import { finished, finishedLabel, formatScore, gateLabel, nearer, originLabel, repairLabel, reviewLabel, sharedRepair, stamp, withdrawalReason,
   workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
@@ -163,7 +163,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "review":
         if (job.judgeClass && d.class === job.judgeClass) judgeReason = text(d.why);
         if (d.withdrawn && !d.class) return row("Withdrawn · fake", text(d.why, "Judge reason not recorded"), "text-warn");
-        return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, judgeLabel(d.class)].filter(Boolean).join(" · "),
+        return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, reviewLabel(d.class, d.by)].filter(Boolean).join(" · "),
           [d.why, ...asArray(d.lines), d.hint && "Hint · " + d.hint].filter(Boolean).join(" "),
           d.verdict === "natural" && !withdrawn ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "retry":
@@ -177,6 +177,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
     }
   });
   const check = asObject(asObject(s.result).check);
+  const gateReason = withdrawn ? withdrawalReason(job) : job.fakeReason || judgeReason;
+  const gateTitle = withdrawn ? "Withdrawn" : job.judgeClass === "trick" ? "" : "Judge";
   const rows: [string, string][] = [];
   rows.push(["Origin", originLabel(job)]);
   if (job.commit) rows.push(["Checkout", job.commit.slice(0, 12)]);
@@ -186,7 +188,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
   if (s.repairGains !== undefined) rows.push(["Independent code gains",
     s.repairGains + " at compiler check · template copies count once"]);
-  if (job.verdict) rows.push(["Gate", withdrawn ? judgeLabel(displayClass(job)) : job.verdict]);
+  if (job.verdict) rows.push(["Gate", withdrawn || job.judgeClass === "trick" ? gateLabel(job) : job.verdict]);
   if (job.final !== null) rows.push(["Saved", pct(job.final)]);
   if (integrated && !withdrawn) rows.push(["Full build", integrated]);
   if (job.lastTest) rows.push(["Last test", stamp(job.lastTest)]);
@@ -203,8 +205,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       ) : null,
       withdrawn || job.judgeClass || job.hint ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
         h.strong.class(withdrawn ? "text-warn" : "text-fg").children(
-          [withdrawn ? "Withdrawn" : "Judge", judgeLabel(displayClass(job))].filter(Boolean).join(" · ")),
-        withdrawn ? " · " + withdrawalReason(job) : judgeReason ? " · " + judgeReason : null,
+          [gateTitle, gateLabel(job)].filter(Boolean).join(" · ")),
+        gateReason ? " · " + gateReason : null,
         job.hint ? h.div.class("text-soft").children("Hint · " + job.hint) : null,
       ) : null,
       job.idea ? h.div.class("mb-3 break-words leading-relaxed text-soft").children(

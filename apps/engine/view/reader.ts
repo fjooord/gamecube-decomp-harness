@@ -35,6 +35,8 @@ export type Item = {
   reason: string
   verdict: string
   judgeClass?: "supported" | "plausible" | "trick"
+  reviewBy?: "rule"
+  fakeReason?: string
   hint?: string
   exact: boolean
   savedNatural: boolean
@@ -45,6 +47,22 @@ export type Entry = { seq: number; at: number; kind: string; data: string }
 type Usage = { at: number; input: number; cached: number; output: number }
 type Target = { id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null; importFile: string | null }
 type Batch = { origin: string; total: number; waiting: number; active: number; done: number; obsolete: number; removed: number }
+
+// A worker can fix a nudge and try again. Replace the whole decision together,
+// keeping quoted lines and patches in the job's private event stream.
+function applyReview(row: Item, decision: {
+  verdict: string; class?: Item["judgeClass"] | null; by?: string; why?: string; hint?: string | null
+}) {
+  row.verdict = decision.verdict
+  if (decision.class) row.judgeClass = decision.class
+  else delete row.judgeClass
+  if (decision.hint) row.hint = decision.hint
+  else delete row.hint
+  if (decision.by === "rule") row.reviewBy = "rule"
+  else delete row.reviewBy
+  if (decision.class === "trick" && decision.why) row.fakeReason = decision.why
+  else delete row.fakeReason
+}
 
 // switchGame uses the import queue to recheck a changed patch. Its source
 // is the rejected job, not a file. Resolve the actual decision, not an ID pattern.
@@ -272,9 +290,7 @@ export class Reader {
       if (this.gate) row.step = "Code review"
     }
     if (kind === "review") {
-      row.verdict = d.verdict
-      row.judgeClass = d.class ?? undefined
-      row.hint = d.hint || undefined
+      applyReview(row, d)
       row.step = row.commit && d.verdict === "natural" ? "Shared build" : "Final check"
       if (d.correction && this.correction) {
         if (d.verdict !== "natural") {
@@ -326,11 +342,7 @@ export class Reader {
       row.ended = at
       row.final = record?.check?.status === "passed" ? record.check.score_after : null
       row.savedNatural = row.final === 100 && record?.check?.review?.verdict === "natural" && !!record.check.patch
-      row.verdict = record?.check?.review?.verdict ?? row.verdict
-      if (record?.check?.review) {
-        row.judgeClass = record.check.review.class ?? undefined
-        row.hint = record.check.review.hint || undefined
-      }
+      if (record?.check?.review) applyReview(row, record.check.review)
       this.gate ||= !!row.verdict
       row.reason = String(
         record?.error ??

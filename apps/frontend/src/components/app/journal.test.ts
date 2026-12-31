@@ -3,8 +3,8 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, confirmedChanges, correctionLabel, displayClass, finishedLabel, judgeLabel, lastHour,
-  originLabel, publishedRepairs, repairLabel, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
+import { awayFromTools, buildQueue, confirmedChanges, correctionLabel, displayClass, finishedLabel, gateLabel, judgeLabel, lastHour,
+  originLabel, publishedRepairs, repairLabel, reviewGroups, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
 import { compilerDeclines, editEvidence, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
@@ -112,6 +112,18 @@ describe("the dashboard journal", () => {
     expect(confirmedChanges({ ...s, since: 3 }, () => true).count).toBe(0);
     const replaced = mergeJournal(s, { ...blank(), instance: crypto.randomUUID(), generation: 10 });
     expect(confirmedChanges(replaced, () => true).count).toBe(0);
+  });
+
+  it("separates rule and reviewer fakes by current job, leaving unclassified nudges unattributed", () => {
+    const clue = { ...item("old", 1), verdict: "nudge", status: "clue", final: null, savedNatural: false };
+    const reviewer: Item = { ...clue, id: "review", judgeClass: "trick" };
+    const rule: Item = { ...reviewer, id: "rule", reviewBy: "rule" };
+    const rows = [rule, reviewer, clue, { ...clue, id: "unknown", status: "withdrawn" }];
+    expect(rows.map(gateLabel)).toEqual(["Fake · fixed rule", "Fake · reviewer", "", "fake"]);
+    expect(reviewGroups(rows)).toEqual({ all: rows, rule: [rule], reviewer: [reviewer] });
+    const updated = mergeJournal({ ...blank(), rows }, { ...blank(), rows: [item("rule", 2)] });
+    expect(reviewGroups(updated.rows)).toMatchObject({ rule: [], reviewer: [reviewer] });
+    expect(updated.rows).toHaveLength(4);
   });
 
   it("labels only withdrawn legacy nudges as fake and retains the original review note", () => {

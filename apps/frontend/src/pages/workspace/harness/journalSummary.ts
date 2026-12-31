@@ -24,6 +24,25 @@ export const judgeLabel = (grade: unknown) =>
 // The first withdrawals predate judge classes. Keep the original note and
 // verdict in the journal, and apply the display fallback only to withdrawals.
 export const displayClass = (row: Item) => row.judgeClass ?? (row.status === "withdrawn" ? "trick" : undefined);
+export const reviewLabels = { all: "All", rule: "Fake · fixed rule", reviewer: "Fake · reviewer" };
+const fakeSource = (grade: unknown, by: unknown) =>
+  grade === "trick" ? by === "rule" ? "rule" : "reviewer" : undefined;
+export function reviewLabel(grade: unknown, by: unknown) {
+  const source = fakeSource(grade, by);
+  return source ? reviewLabels[source] : judgeLabel(grade);
+}
+export const gateLabel = (row: Item) => row.judgeClass
+  ? reviewLabel(row.judgeClass, row.reviewBy) : judgeLabel(displayClass(row));
+// Only recorded verdicts can identify who caught a fake. Legacy withdrawals
+// still appear in All, without guessing a source from the display fallback.
+export function reviewGroups(all: Item[]) {
+  const groups: Record<keyof typeof reviewLabels, Item[]> = { all, rule: [], reviewer: [] };
+  for (const r of all) {
+    const source = fakeSource(r.judgeClass, r.reviewBy);
+    if (source) groups[source].push(r);
+  }
+  return groups;
+}
 export const withdrawalReason = (row: Item) => row.judgeClass && row.reason ? row.reason
   : "Judge reason not recorded" + (row.reason ? " · Earlier withdrawal · " + row.reason : "");
 export const originLabel = (row: Item) => row.repairOf ? "Worker repair" : row.recheckOf ? "Patch recheck"

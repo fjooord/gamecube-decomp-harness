@@ -191,6 +191,42 @@ test("a switch replaces both cursors, corrects old natural verdicts and separate
   journal.db.close()
 })
 
+test("a rule nudge survives a clue, but a later decision replaces its attribution and explanation", () => {
+  const j = new Journal(":memory:")
+  try {
+    const reader = new Reader(j.db)
+    const rule = { verdict: "nudge", class: "trick", by: "rule", why: "Only the stack differs.",
+      lines: ["private-line"], patch: "private-patch", hint: "Take this edit out." }
+    const id = j.start(job)
+    j.event(id, "check", check)
+    j.event(id, "review", rule)
+    const first = reader.read()
+    expect(first.rows[0]).toMatchObject({ reviewBy: "rule", judgeClass: "trick", fakeReason: rule.why, hint: rule.hint })
+    j.event(id, "review", rule)
+    j.end(id, "clue", { stoppedBy: "clue" })
+    const closed = reader.read(first.cursor)
+    expect(closed.rows).toHaveLength(1)
+    expect(closed.rows[0]).toMatchObject({ reviewBy: "rule", reason: "clue", exact: true, savedNatural: false, final: null })
+    expect(JSON.stringify(closed)).not.toContain("private")
+    expect(reader.read(0, id).events.some(e => e.data.includes("private-line"))).toBe(true)
+
+    const retry = j.start(job)
+    j.event(retry, "review", rule)
+    j.event(retry, "review", { verdict: "nudge", class: "trick", why: "Unused alias" })
+    const next = reader.read(closed.cursor)
+    expect(next.rows[0].reviewBy).toBeUndefined()
+    expect(next.rows[0].hint).toBeUndefined()
+    expect(next.rows[0].fakeReason).toBe("Unused alias")
+    j.event(retry, "review", rule)
+    j.end(retry, "passed", { check: { ...check, review: { verdict: "natural", class: "supported" } } })
+    const [saved] = reader.read(next.cursor).rows
+    expect(saved).toMatchObject({ judgeClass: "supported", savedNatural: true })
+    expect(saved.reviewBy).toBeUndefined()
+    expect(saved.fakeReason).toBeUndefined()
+    expect(saved.hint).toBeUndefined()
+  } finally { j.db.close() }
+})
+
 test("a withdrawal replaces a saved result but preserves the compiler check and judge explanation", () => {
   const j = new Journal(":memory:")
   const reader = new Reader(j.db)
