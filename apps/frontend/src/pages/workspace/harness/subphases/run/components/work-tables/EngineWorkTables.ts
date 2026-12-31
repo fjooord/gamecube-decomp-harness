@@ -1,6 +1,6 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
-import { activeWorker, awayFromTools, confirmedChanges, displayClass, finished, finishedLabel, formatScore as score,
+import { activeWorker, awayFromTools, codeRightLabel, codeRightResults, confirmedChanges, displayClass, finished, finishedLabel, formatScore as score,
   judgeLabel, nearer, originLabel, publishedRepairs, repairLabel, withdrawalReason, type Item, type Snapshot } from "../../../../journalSummary";
 import { num } from "@/lib/format";
 import { improvedPageSize } from "./_lib/constants";
@@ -18,11 +18,12 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
   const query = text.trim().toLowerCase();
   const found = (...fields: string[]) => !query || fields.join(" ").toLowerCase().includes(query);
   const repairs = publishedRepairs(s);
-  const result = (r: Item) => r.status === "withdrawn" ? r.status : repairs.has(r.id) ? "repair"
+  const { jobs } = codeRightResults(s);
+  const result = (r: Item) => r.status === "withdrawn" ? r.status : jobs.has(r.id) ? "code right" : repairs.has(r.id) ? "repair"
     : r.status === "failed" || r.status === "interrupted" ? r.status : r.integration?.reason ? "refused"
     : r.verdict || (r.final === null ? r.status : r.final === 100 ? "No gate" : "better");
   const rows = s.rows.filter(r => found(r.symbol, r.unit, r.source, r.id, r.reason, r.verdict, r.step, r.status, r.judgeClass ?? "",
-    judgeLabel(displayClass(r)), r.note ?? "", originLabel(r), r.integration?.reason ?? "", repairs.has(r.id) ? "shared repair" : ""));
+    judgeLabel(displayClass(r)), r.note ?? "", originLabel(r), r.integration?.reason ?? "", repairs.has(r.id) ? "shared repair" : jobs.has(r.id) ? codeRightLabel : ""));
   const active = rows.filter(activeWorker).sort((a, b) => a.place - b.place);
   const done = rows.filter(r => r.ended !== null && r.ended >= s.since).sort((a, b) => b.ended! - a.ended!);
   const quiet = (r: Item) => s.now - r.last >= 180000 || awayFromTools(s, r);
@@ -73,7 +74,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
                 label === "Result" ? h.select.class("min-h-0 max-w-full border-0 bg-transparent p-0 text-inherit")
                   .attr("aria-label", "Filter worker verdict").value(verdict)
                   .on("change", ({ value }) => change("All", 0, value)).children(
-                    ["", "natural", "nudge", "unsure", "withdrawn", "supported", "plausible", "trick", "repair", "refused", "interrupted", "No gate"].map(v =>
+                    ["", "natural", "nudge", "unsure", "withdrawn", "supported", "plausible", "trick", "repair", "code right", "refused", "interrupted", "No gate"].map(v =>
                       h.option.key(v || "all").attr("value", v).children(judgeLabel(v) || v || label))) : label)))),
             h.tbody.children(
               visible.map(render),
@@ -89,6 +90,8 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
 
   const symbol = (label: string, unit: string, job?: Item) => h.div.attr("title", label + " · " + unit).class("min-w-0 truncate").children(
     job ? h.a.class("block truncate text-fg hover:underline").attr("href", href(job.id)).children(label) : label,
+    job && jobs.has(job.id) && job.unit === unit && job.symbol === label
+      ? h.div.class("whitespace-normal text-[10px] text-soft").children(codeRightLabel) : null,
     job?.importFile || job?.recheckOf || job?.repairOf || job?.searchSolved ? h.div.class("truncate text-[10px] text-dim").attr("title", originLabel(job)).children(originLabel(job)) : null,
     job && displayClass(job) && job.unit === unit && job.symbol === label ? h.div.class("truncate text-[10px] text-dim")
       .attr("title", job.hint || judgeLabel(displayClass(job))).children(judgeLabel(displayClass(job))) : null);
@@ -121,7 +124,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
     { Matches: count, Gains: gainCount }),
     table("results", "Results", done.length, {
       All: verdict ? done.filter(r => result(r) === verdict || displayClass(r) === verdict ||
-        (verdict === "natural" && repairs.has(r.id) && r.verdict === verdict)) : done,
+        (verdict === "natural" && r.verdict === verdict)) : done,
       Saved: done.filter(r => r.final !== null),
       Failed: done.filter(r => r.status === "failed"),
     }, ["Symbol", "Saved", "Result"], r =>
