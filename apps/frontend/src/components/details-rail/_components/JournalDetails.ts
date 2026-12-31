@@ -22,8 +22,10 @@ export function JournalDetails<M>(h: Html.H<M>, journal: JournalState) {
       ["Journal", activity(s)], ["Last event", s.last ? stamp(s.last) : "None"],
       ["Active", num(active.length)], ["Quiet ≥3m", num(active.filter(r => s.now - r.last >= 180_000).length)],
       ["No tools ≥3m", num(active.filter(r => awayFromTools(s, r)).length)],
-      ["Slots", s.inferred ? "Inferred from overlap" : num(s.places)],
-      ["Last queue", s.waiting === null ? "Not recorded" : num(s.waiting) + " at last start"],
+      ["Slots", s.lead ? num(s.lead.workers) : s.inferred ? "Inferred from overlap" : num(s.places)],
+      [s.lead ? "Targets waiting" : "Last queue", s.lead ? num(s.lead.waiting) : s.waiting === null ? "Not recorded" : num(s.waiting) + " at last start"],
+      ["Waiting for box", num(active.filter(r => r.wait === "box").length)],
+      ["Gateway retry", num(active.filter(r => r.wait === "gateway").length)],
     ]),
     !job ? section("Finished jobs · " + journal.range, [
       ["Jobs", num(finished.length)], ["Functions", num(uniqueTargets(finished))],

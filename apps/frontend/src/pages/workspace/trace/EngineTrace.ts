@@ -50,6 +50,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       );
     switch (kind) {
       case "initial": return row("Initial " + pct(d.score));
+      case "sandbox-wait": return row("Waiting for box", [d.reason, d.retryMs ? "Retry in " + d.retryMs + " ms" : ""].filter(Boolean).join(" · "), "text-warn");
+      case "container": return row("Box ready");
       case "call": {
         const args = asObject(d.args);
         if (d.toolName === "finish") return row("Final check requested", text(args.reason));
@@ -83,7 +85,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         return row("Gate · " + d.verdict, [d.why, ...asArray(d.lines)].filter(Boolean).join(" "),
           d.verdict === "natural" ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "retry":
-      case "review-retry": return row(kind === "retry" ? "Model retry" : "Gate retry", "Attempt " + d.attempt);
+      case "review-retry": return row(kind === "retry" ? "Model gateway retry" : "Review gateway retry",
+        "Attempt " + d.attempt + (d.ms ? " · " + d.ms + " ms" : ""), "text-warn");
       case "write-up": return row("Write-up", text(raw));
       case "write-up-error": return row("Write-up failed", text(raw, data), "text-down");
       case "error": return row("Error", text(raw, data), "text-down");
@@ -93,6 +96,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   });
   const check = asObject(asObject(s.result).check);
   const rows: [string, string][] = [];
+  if (job.note) rows.push(["Lead note", job.note]);
   if (job.model) rows.push(["Worker model", workerModel(job)]);
   if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
   if (job.best !== null) rows.push(["Best test", pct(job.best)]);

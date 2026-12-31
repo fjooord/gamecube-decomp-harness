@@ -9,7 +9,7 @@ import { WORKSPACE_SECTIONS, WorkspaceSection } from "@/routing";
 import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
-import { activity, buildQueue, codePercent, formatScore, signed, stamp, summary, uniqueTargets, type Snapshot } from "./journalSummary";
+import { activity, buildQueue, codePercent, formatScore, lastHour, signed, stamp, summary, uniqueTargets, type Snapshot } from "./journalSummary";
 
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
@@ -24,6 +24,40 @@ const definition = Html.component({
 });
 
 type Link = (id: string) => string;
+
+function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
+  if (!s.lead) return null;
+  const { latest, queued, waiting } = s.lead;
+  const hour = lastHour(s);
+  const targets = (title: string, rows: typeof latest, total?: number) => h.details.key(title).class("min-w-0").children(
+    h.summary.class("cursor-pointer text-soft hover:text-fg").children(
+      title + " (" + rows.length + (total === undefined ? "" : " of " + num(total)) + ")"),
+    h.div.class("mt-2 max-h-64 overflow-auto").children(rows.map(t =>
+      h.div.key(String(t.id)).class("border-t border-line py-1.5 wrap-anywhere").children(
+        h.span.class("text-dim").children("#" + t.id + " · " + t.state + " · "),
+        t.job ? h.a.class("underline").attr("href", href(t.job)).children(t.symbol) : h.strong.children(t.symbol),
+        h.span.class("text-dim").children(" · " + t.unit),
+        h.div.class("text-soft").children(t.note || "No note"),
+      ))),
+  );
+  return h.div.key("lead").class("grid gap-2 border-b border-line px-3 py-2 text-xs").children(
+    h.div.class("flex flex-wrap items-baseline gap-x-3 gap-y-1 text-soft").children(
+      h.strong.class("text-fg").children("Last hour"),
+      h.span.class(hour.rate === null ? "text-dim" : hour.rate < 0 ? "text-down" : "text-up")
+        .attr("title", "Net change in exact functions in full builds over the last 60 minutes")
+        .children(hour.rate === null ? "Full-build rate unavailable" : signed(hour.rate) + " exact functions/h"),
+      h.span.children(num(hour.jobs) + " finished"),
+      h.span.children(num(hour.natural) + " natural functions"),
+      h.span.children(num(hour.nudges) + " nudges"),
+      h.span.children(num(hour.failed) + " failed or interrupted"),
+    ),
+    latest.length ? h.div.class("grid gap-2 @min-[650px]:grid-cols-2").children(
+      targets("Latest lead additions", latest),
+      waiting ? targets("Waiting targets", queued, waiting) : null,
+    ) : null,
+  );
+}
+
 function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   const jobs = new Map(s.rows.map(r => [r.id, r]));
   const rows = s.builds.filter(b => b.at >= s.since).reverse();
@@ -161,6 +195,7 @@ export const JournalPage = definition.make({
       return [
         chart(),
         h.div.key("work").class("min-w-0 border border-line bg-panel").children(
+          leadSummary(h, s, href),
           h.div.class("flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs text-soft").children(
             h.div.class("flex flex-wrap items-center gap-3").children(
               h.strong.class("text-up").children(num(active.length) + " active"),
