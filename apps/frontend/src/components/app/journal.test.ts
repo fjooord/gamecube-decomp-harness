@@ -20,9 +20,30 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("counts every function below 100% in the latest full report, independent of targets and jobs", () => {
+    const s = blank();
+    expect(summary(s).below100).toBeNull();
+    const base = { report: "base", changes: [], exact: 7, total: 10, matchedBytes: 70, codeBytes: 100 };
+    s.builds.push({ seq: 1, at: 1, job: "", hash: "", result: { ...base, targets: 1 } });
+    s.rows.push(item("one", 2), item("retry", 3));
+    expect(summary(s).below100).toBe(3);
+    s.builds.push({ seq: 2, at: 4, job: "one", hash: "", result: { ...base, exact: 8 } },
+      { seq: 3, at: 5, job: "retry", hash: "", result: { reason: "duplicate" } });
+    expect(summary({ ...s, since: 6 }).below100).toBe(2);
+    s.builds.push({ seq: 4, at: 7, job: "later", hash: "", result: { ...base, exact: 6 } });
+    expect(summary(s).below100).toBe(4);
+  });
+
   it("shows current lead capacity independently of historical places and the chart period", () => {
     const s = { ...blank(), activeCount: 90, lead: { workers: 100, waiting: 40, waitingImports: 0, latest: [], queued: [] } };
-    expect(journalStatus({ key: "", range: "all", snapshot: s, offline: false }).label).toBe("LIVE · 90/100 busy · 40 waiting");
+    const label = () => journalStatus({ key: "", range: "all", snapshot: s, offline: false }).label;
+    expect(label()).toBe("LIVE · 90/100 busy · 40 waiting");
+    s.lead.workers = 20;
+    expect(label()).toBe("LIVE · 90 active · limit 20 · 40 waiting");
+    s.lead.workers = 0;
+    expect(label()).toBe("DRAINING · 90 active · 40 waiting");
+    s.activeCount = 0;
+    expect(label()).toBe("PAUSED · 0 active · 40 waiting");
   });
 
   it("shows which build passed a clean check and when that result no longer covers the latest build", () => {

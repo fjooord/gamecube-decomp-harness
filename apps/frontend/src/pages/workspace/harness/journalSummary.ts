@@ -95,7 +95,10 @@ export function summary(s: Snapshot) {
   const saved = finished.filter(r => r.savedNatural);
   const checked = finished.filter(r => r.exact);
   const measured = progress(s.builds, s.since);
+  // The selector's historical targets omit stack-only differences. This is
+  // the whole report, including functions with no source to queue.
+  const below100 = measured ? measured.latest.result.total - measured.latest.result.exact : null;
   const workers = active.length ? active : finished.filter(row => s.afterRun || !row.afterRun);
   const models = [...new Set(workers.map(workerModel).filter(Boolean))].join(", ");
-  return { active, finished, saved, checked, measured, models };
+  return { active, finished, saved, checked, measured, below100, models };
 }

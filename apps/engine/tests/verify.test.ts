@@ -58,7 +58,18 @@ test("only a new match after the cooldown can trigger a clean verification", () 
   history.close()
 })
 
-test("clean errors retry the same build, a dead verifier counts, and the third failure locks admission", () => {
+test("a completed failed clean build blocks immediately even with an error diagnostic", () => {
+  const db = new Database(":memory:")
+  recorder(db, "first")
+  const checks = verifications(db)
+  checks.begin(2, "abc", false)({ revision: "abc", equal: false, differences: [], error: "clean build failed" })
+  expect(checks.blocked()).toBe(true)
+  expect(checks.due(Date.now() + 3600000)).toBe(false)
+  expect(readVerification(db)).toMatchObject({ blockedAt: 2, failures: 0, recent: [{ status: "mismatch" }] })
+  db.close()
+})
+
+test("incomplete checks retry the same build, a dead verifier counts, and the third failure locks admission", () => {
   const db = new Database(":memory:")
   const log = recorder(db, "first")
   const base = { exact: 0, total: 1, matchedBytes: 0, codeBytes: 20, report: "digest", changes: [] }
@@ -73,7 +84,7 @@ test("clean errors retry the same build, a dead verifier counts, and the third f
   db.run(`UPDATE verification SET result='{"running":999999999}' WHERE id=2`)
   expect(checks.due(Date.now() + 31000)).toBe(true)
   expect(checks.blocked()).toBe(false)
-  checks.begin(2, ok.revision, false)({ ...ok, equal: false, error: "clean build failed" })
+  checks.begin(2, ok.revision, false)({ error: "verification interrupted" })
   expect(verifications(db).blocked()).toBe(true)
   expect(checks.due(Date.now() + 3600000)).toBe(false)
   checks.begin(2, ok.revision, false)(ok)
