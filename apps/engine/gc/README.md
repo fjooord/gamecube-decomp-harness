@@ -52,19 +52,22 @@ One thing: the order of two declarations. In all 144 pairs of 96 finished functi
 
 For variables of a pasted function the order is the other way round, and the edit moves the frame of every caller. Such an edit is refused here.
 
-## Accessors that `gc check` refuses
+## Fakes that `gc check` finds
 
-The rules of the game, in its `AGENTS.md`, call some accessors fake on sight. `fakes` looks for them in the lines that the edit adds. An accessor that the base has just as often, for example in a line that moved, is not new.
+The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes` looks for it in the lines that the edit adds. What the base has just as often, for example in a line that moved, is not new.
 
 | Lint | In `reasons`, so the edit is refused | In `warnings`, a fact for the judge |
 |---|---|---|
 | A getter for a field of the own class or of a base class, on `this` | People read the field itself in more than 4 of 5 methods | People call this getter more often, such as `getMActor()` |
 | An accessor that the table "Known accessor verdicts" of `docs/AGENT_MATCHING_TIPS.md` calls fake or refuted | On `this`, and each refuted one | A fake one on another object, such as `actor->getPosition()`: it can explain a real instruction |
+| A getter where the same function still reads that member of that object itself | never | always |
+| A local that nothing reads, or a last store to a local that nothing reads after it | The value has no call | The value has a call, which the game can need |
+| `const MtxPtr& m = ...`, a reference to a value that fits a register | always | never |
 
 - Each sentence has the file and the line. For an own getter it also says in how many methods of the base people read the field, and in how many they call the getter.
 - `warnings` never changes `status`.
 - A getter is a method in a class with the body `return mX;`, `return &mX;`, `return mX.y;` or `return mX[0];`. A virtual one does not count.
-- There is no type check. The class of an object comes from its declaration in the function, or from the fields of that name. When it stays unknown, there is no warning.
+- There is no type check. The class of an object comes from its declaration in the function, or from the fields of that name. When it stays unknown, there is no warning. A store before a loop, in a loop or to a variable whose address is taken is never called dead.
 - The counts come from the sources of the base. When the base takes in matches of workers, their getters count too.
 
 [proof/results.txt](proof/results.txt) has how often each lint hits code that people wrote.
