@@ -201,8 +201,9 @@ priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64
 }
 
 /// What the objects say. `frames_only`: nothing but stack frames supports the edit. `errors` has each function whose score or code moved.
-/// `no_gain` are functions with other code and a better score that have as much wrong code as before.
-priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], warnings: Vec<str> = [], real: Vec<Trick> = [], errors: Vec<ErrorRow> = [], no_gain: Vec<str> = [] }
+/// `no_gain` are functions with other code and a better score that have as much wrong code as before. `changed` are all functions of the original
+/// that differ in more than the addresses of their data.
+priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], warnings: Vec<str> = [], real: Vec<Trick> = [], errors: Vec<ErrorRow> = [], no_gain: Vec<str> = [], changed: Vec<str> = [] }
 
 /// What an edit did to one function: `x` in the object `a`, `y` in `b`, and `g` in the original.
 pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object, g: Function, code: bool) -> Moved {
@@ -248,9 +249,11 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
         let by_frame: Vec<str> = []
         for g in target.functions {
             let row = ErrorRow { unit: u.name.clone(), function: g.name.clone(), code_errors_before: errors_in(a, target, g), code_errors_after: errors_in(b, target, g) }
+            if a.function(g.name).is_some() != b.function(g.name).is_some() { out.changed.push(g.name.clone()) }
             if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) {
                 let (old, new, theirs) = (read_body(a, x), read_body(b, y), read_body(target, g))
                 let how = compare_bodies(old, new)
+                if how != .Same && !is_same_but_data(old, new) { out.changed.push(g.name.clone()) }
                 if how != .Same { out.warnings.append_move(place_warnings(u.name, g.name, mixed_places(code_of(old.clone(), []), code_of(theirs.clone(), [])), mixed_places(code_of(new.clone(), []), code_of(theirs.clone(), [])))) }
                 if how == .Code {
                     let (was, now) = (wrong_operands(old, theirs), wrong_operands(new, theirs))
@@ -530,9 +533,9 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     if is_harmful { repaired = [] }
     // A thing outside of the frames that is right now: a size of the map, or a value that a function reads.
     let by_fact = !repaired.is_empty() || (!is_harmful && seen.values.any({ r => r.state == "repaired" }))
-    // A table at its place in the data is a fact too. The functions that read the data behind it get a better score from it, with the same code.
-    let by_table = !by_fact && !is_harmful && !seen.real.is_empty()
-    let own_scores: Vec<str> = if by_table && claim.support == "" { seen.no_gain.filter({ f => is_edited(edits, f) }).map({ f => f.clone() }) } else { [] }
+    // A table at its place in the data proves itself, and the scores that rise because the data behind it moves. It proves nothing about a
+    // function that changes in another way, also when only a header of it was edited. With one of these the patch is judged as without the table.
+    let by_table = !is_harmful && !seen.real.is_empty() && seen.changed.is_empty()
     let (good, bad) = size_texts(seen.sizes)
     let (good_values, bad_values, value_warnings) = value_texts(seen.values)
     out.warnings.append_move(value_warnings)
@@ -543,15 +546,14 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let lacks = ""
     // The hunks that a rule for frames proves. The others must show that something else needs them.
     let framed: Vec<u64> = if !is_ordered { [] } else { Vec.from_fn(edits.hunks.len(), { i => i }) }
-    let ask = (!seen.frames_only && frames_matter(seen.moved)) || ((by_fact || by_table) && seen.moved.any({ m => !m.code })) || !own_scores.is_empty()
+    let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_fact && seen.moved.any({ m => !m.code }))
     if !proved || !worse.is_empty() || ask {
         let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved || !claim.log.is_empty() { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
         if !proved || ask {
             let by_code = proved
             let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, claim, ballot) }
             proved = proof.proved
-            let own = if (by_fact || by_table) && seen.frames_only && proved && claim.support == "" { own_frames(seen.moved, edits, repaired, claim.tries ?? TRIES) } else { [] }
-            add_new(mut own, own_scores)
+            let own = if by_fact && seen.frames_only && proved && claim.support == "" { own_frames(seen.moved, edits, repaired, claim.tries ?? TRIES) } else { [] }
             if !own.is_empty() {
                 proved = false
                 proof.lacks = "the edit also changes ${some_names(own, 200)}, and that change has no proof of its own"
