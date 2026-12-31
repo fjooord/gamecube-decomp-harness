@@ -41,7 +41,7 @@ const DOCS: str = """
 """
 
 /// People read `mHealth` and `mPosition` themselves, and mostly call `getState()`.
-const PEOPLE: str = """
+const PEOPLE_CODE: str = """
 void TActor::a() { use(mHealth, mPosition.x); }
 void TActor::b() { use(mHealth, getState()); }
 void TBoss::c() { use(mHealth); }
@@ -49,8 +49,16 @@ void TBoss::c() { use(mHealth); }
 
 /// The reasons and the warnings for the lines of `after`. A `+` starts a line that the edit adds.
 priv fn fakes_of(before: str, after: str) -> str {
+    fakes_with(HEADER, before, after, true)
+}
+
+/// `header` is what the worker has. People have `HEADER`.
+priv fn fakes_with(header: str, before: str, after: str, has_people: bool) -> str {
     let classes = no_classes()
-    read_classes(HEADER, mut classes)
+    read_classes(header, mut classes)
+    let theirs = no_classes()
+    read_classes(HEADER, mut theirs)
+    let people: Option<People> = if has_people { Option.Some(People { classes: theirs, sources: [PEOPLE_CODE.clone()] }) } else { Option.None }
     let added: Vec<u64> = []
     let text = ""
     let line: u64 = 0
@@ -61,10 +69,11 @@ priv fn fakes_of(before: str, after: str) -> str {
             text.push("${l[1..]}\n")
         } else { text.push("$l\n") }
     }
-    let out = Fakes { reasons: [], warnings: [] }
-    find_fakes(classes, read_verdicts(DOCS), [PEOPLE.clone()], "x.cpp", before, text, added, mut out)
+    let out = Fakes {}
+    find_fakes(classes, read_verdicts(DOCS), people, "x.cpp", before, text, added, mut out)
     let all: Vec<str> = []
     for r in out.reasons { all.push("refused $r") }
+    for o in out.own { all.push("refused ${o.text}") }
     for w in out.warnings { all.push("warned $w") }
     std.text.join(all, "\n")
 }
@@ -128,4 +137,12 @@ test "code that the base has already is not new" {
     assert fakes_of(call, "void TActor::f() {\ng();\n+use(getHealth());\n}") == ""
     assert fakes_of(call, "void TActor::f() {\nuse(getHealth());\n+use(getHealth());\n}").starts_with("refused x.cpp:3 calls `getHealth()`")
     assert fakes_of("void f() {\nint a = 1;\n}", "void f() {\n+int b = 1;\n}") == ""
+}
+
+test "the counts come from the people's own code" {
+    let call = "void TActor::f() {\n+use(getHealth());\n}"
+    // A worker gave the field another name.
+    let renamed = HEADER.replace("mHealth", "mLife")
+    assert fakes_with(renamed, "", call, true) == "refused x.cpp:2 calls `getHealth()` for `mLife`, a field of its own class. People read the field itself in 3 methods, and call the getter in 0"
+    assert fakes_with(HEADER, "", call, false) == "warned x.cpp:2 calls `getHealth()` for `mHealth`, a field of its own class"
 }

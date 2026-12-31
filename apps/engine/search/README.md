@@ -54,9 +54,69 @@ Never: casts that do nothing, `volatile`, `register`, pragmas, a copy of a param
 
 A new edit is one generator in `edits.py`: it yields `Edit(cost, label, patches)`.
 
+## Is an accessor real?
+
+A getter or setter that the authors wrote holds at every place where the game uses it. One that brings a single function nearer can be made up. `accessor` puts it at every place in `src`, `include` and `libs`, builds the whole game with real MWCC and says what became of all functions. It changes nothing in `/work`.
+
+```sh
+/opt/gc/accessor --member gpMarDirector --with SMSGetMarDirector
+/opt/gc/accessor --member gpMap --with SMSGetMap --body 'TMap* SMSGetMap() { return gpMap; }'
+```
+
+| Option | Meaning |
+|---|---|
+| `--member TFoo::mBar` | The member, or a global variable |
+| `--with getBar` | The getter or setter. It must only give or set the member |
+| `--body '...'` | Its code, when the game does not have it. The answer then says `invented` |
+| `--reverse` | Put the member in the place of the accessor |
+| `--own` | Also change the methods of the class itself. Without it they stay, because a class reads its own members as they are |
+| `--jobs 4` | Compiles at once |
+
+| Field | Meaning |
+|---|---|
+| `verdict` | `holds`, `exceptions`, `refuted` or `no evidence`. `text` says it in words |
+| `sites` | Every place, whether it `changed`, and `why` not |
+| `better`, `worse` | The functions that move against the game as it is, with their scores. `frame_only`: the code is the same and only the stack frame differs |
+| `reached_100`, `lost_100` | Those of them that reach or lose 100% |
+| `for`, `against` | The functions that decide the verdict |
+| `left_out` | How many more would be in `for` or `against`, but they or a header that they use changed since people wrote them. Null when the game has no `build/gc-base/people` to compare with, and then all count |
+| `patch` | The change, for `git apply` |
+
+**The verdict** compares two games: one with the accessor at every place, one with the member at every place. So it is the same for an accessor that the game already uses. A function speaks for the accessor when its code is nearer to the original with it. It speaks against it when its code is nearer with the member, or when it is at 100% with the member and only its frame gets worse. Other frames count for nothing, because many edits move them. A function that this run changed counts for nothing too, or a worker's fake would speak for its own accessor. That is one with other lines than people wrote, or with another score than it had then. It stays in `better` and `worse`.
+
+`holds` means that no function speaks against it, `refuted` that one does. A class sometimes reads a member itself although a real accessor exists. With 10 functions for it on each one against it, the verdict is `exceptions`. `SMSGetMarDirector()` is such a case, with 28 against 2. Read `against` before you use one like that.
+
+Known accessors, on the game of December 2026:
+
+| Accessor | Better, worse | For, against | Verdict |
+|---|---|---|---|
+| `SMSGetMap()`, made up | 7, 58 | 4, 57 | `refuted` |
+| `SMSGetMarioParticleManager()`, made up | 6, 80 | 6, 80 | `refuted` |
+| `TPlacement::getPosition()` | 31, 236 | 6, 215 | `refuted` |
+| `TLiveActor::setVelocity()` | 0, 1 | 0, 1 | `refuted` |
+| `SMSGetMarDirector()` | 3, 2 | 28, 2 | `exceptions` |
+| `TFlagManager::getInstance()` | 0, 0 | 30, 2 | `exceptions` |
+| `TLiveActor::getGroundPlane()` | 0, 0 | 13, 1 | `exceptions` |
+| `TMarDirector::getConsole()` | 0, 0 | 3, 0 | `holds` |
+| `TLiveActor::getVelocity()` | 2, 1 | 0, 0 | `no evidence` |
+
+It took 6 to 47 s for these with 3 jobs, and up to 2 minutes for a member of a template that most files use. The compiler decides which places are of the class: the command gives the member another name in its declaration and reads the errors. A private member is opened for all, because every class of the original may have read it. Then the patch holds that change too.
+
+**Accessors do not explain the wrong frames.** In 1,365 functions only the frame differs from the original, and 869 of them have a place that the code uses at a wrong distance. These become exact when an accessor stands at every place:
+
+| Accessors | Change a place in the game | Exact by place | Exact by the frame size only |
+|---|---|---|---|
+| `holds` | 37 of 241 | 2 | 5 |
+| `exceptions` | 6 of 14 | 0 | 4 |
+| `refuted`, as a control | 121 of 145 | 10 | 6 |
+
+The wrong accessors do better than the true ones, so a frame that comes right with an accessor is no sign that the authors wrote it.
+
+Not covered: accessors that convert the value or take an index. `accessor` says so.
+
 ## Files
 
-`search.py` is the command and the search. `edits.py` makes the edits. `source.py` finds the function, cuts the file and reads types and inline functions. `check.sh` starts the real check on the second `/work`. `test_edits.py` and `test_command.py` are the tests, and run in the image build. `measure.blood` and `main.blood` are the program `measure`, which compiles and compares. It uses the modules of [gc](../gc/README.md) and [why](../why/README.md): `image/build.sh` copies them next to it.
+`search.py` is the command and the search. `edits.py` makes the edits. `source.py` finds the function, cuts the file and reads types and inline functions. `accessor.py` is the command of the next section. `twin.sh` lays the second `/work` over the first one, and `check.sh` starts the real check in it. The files `test_*.py` are the tests, and run in the image build. `measure.blood` and `main.blood` are the program `measure`, which compiles and compares. It uses the modules of [gc](../gc/README.md) and [why](../why/README.md): `image/build.sh` copies them next to it.
 
 ## Proof
 

@@ -90,7 +90,7 @@ priv fn describe_step(c: Case, r: Record, s: Step) -> (str, str, str) {
         SHARE => (
             "`$text`$at: ours takes the value from the first time that it is read or calculated",
             "to read or calculate it again here",
-            "In finished code the second read is most often a change in place: `x |= y` or `++x` in place of `x = x | y`. Next, one of the two goes through a pointer, a reference or an inline function. Or a call or a store that can change the value stands between them.",
+            "In finished code the second read is most often a change in place: `x |= y` or `++x` in place of `x = x | y`. Next, one of the two goes through a pointer, a reference or an accessor of another object. Or a call or a store that can change the value stands between them.",
         ),
         KEEP => (
             "`$text`$at: $READS_AGAIN `${source_text(r, s.killer)}`${at_line(line_text(c.lines, s.killer_line))} can change it",
@@ -115,7 +115,9 @@ priv fn describe_step(c: Case, r: Record, s: Step) -> (str, str, str) {
         FORWARD => (
             "${assignment(text)}: ours calculates it only where it is used$at",
             "to calculate it where the variable is set",
-            "The compiler keeps the place when the variable is used more than once, or when a call or a store stands between the two. A variable of a pasted function counts too: the original can call a bigger inline function that uses the object more than once.",
+            if only_a_name(s.text) { edit_of_name(c.lines, r, s.text) } else {
+                "The compiler keeps the place when the variable is used more than once, or when a call or a store stands between the two. A variable of a pasted function counts too: the original can call a bigger inline function that uses the object more than once."
+            },
         ),
         DEAD => ("${assignment(text)}$at: ours drops it, because nothing reads it", "to keep it", "Something reads that variable later in the original, or it is no variable of its own but a member or a global."),
         INCDEC => ("`$text`$at: ours adds it into the next use", "to change the variable first", "Use the changed variable in more than one way, or in another block."),
@@ -137,4 +139,40 @@ priv fn describe_step(c: Case, r: Record, s: Step) -> (str, str, str) {
         COUNT_DOWN => ("a loop: ours ${if s.text == "unroll" { "writes it out more than once" } else { "counts it down in the count register" }}", "a normal loop", "The loop has a call, another way out, or a limit that can change in the original."),
         _ => ("${step_instruction(c, r, s.key)}: ours joins it with the instruction before it", "both instructions", "The value of the first one is used once more in the original, or has another type."),
     }
+}
+
+/// `x = y`, where the right side is a name and no calculation: another variable, or an array or an object that stands for its address.
+priv fn only_a_name(text: str) -> bool {
+    let parts = text.split(" = ")
+    parts.len() == 2 && parts[1] != "" && std.bytes.of_str(parts[1]).all { b => is_name_byte(b) }
+}
+
+/// A `Mtx`, and the start of the linker name of `operator MtxPtr()`.
+const MATRIX_SIZE: i64 = 48
+const TO_MATRIX: str = "__opPA4_f__"
+
+/// The source that keeps a variable that only stands for another name. The compiler puts that name in at each use, and does not count the uses.
+///
+/// A cast on the way stops it for a matrix. That was seen in 10 states of live workers and in 3 finished functions, 6 functions in all.
+/// Nothing like it was tried for smaller objects, so they get no such advice.
+priv fn edit_of_name(lines: Vec<str>, r: Record, text: str) -> str {
+    let parts = text.split(" = ")
+    let object = parts[1].clone()
+    let shown = source_text(r, text).split(" = ")
+    let who = if shown[0] == TEMPORARY { "That temporary" } else { "The variable `${shown[0]}`" }
+    if !r.slots.any({ x => x.name == object && x.size == MATRIX_SIZE }) || object.starts_with("@") {
+        let what = if shown[1] == TEMPORARY { "another temporary" } else { "`${shown[1]}`" }
+        return "$who only stands for $what, and the compiler puts that in at each use. More uses do not change this. A call or a store that can change it does, for the uses after it."
+    }
+    let class = ""
+    for x in r.calls {
+        if x.verdict == "pasted" && x.function.starts_with(TO_MATRIX) && has_word(line_text(lines, x.line), object) {
+            let name = plain_name(x.function)
+            class = name[0..name.len() - "::__opPA4_f".len()].clone()
+        }
+    }
+    let own = !parts[0].starts_with("@")
+    let cast = if own { "`${parts[0]} = (MtxPtr)&$object`" } else { "`MtxPtr p = (MtxPtr)&$object;`, with `p` at each use" }
+    let operator = if class != "" { "the conversion operator of `$class` with a cast in it, `return (ArrType*)mMtx;` and not `return mMtx;`" } else { "a matrix class in place of the `Mtx`, when its conversion operator has a cast, `return (ArrType*)mMtx;` and not `return mMtx;`" }
+    "$who only stands for the address of `$object`, and the compiler puts that in at each use. More uses do not change this. A cast on the way does: ${if class != "" { "$operator. Or $cast" } else { "$cast. Or $operator" }}."
 }

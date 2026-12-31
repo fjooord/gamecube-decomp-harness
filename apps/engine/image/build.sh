@@ -14,7 +14,7 @@ cp "$here/../why/"*.blood "$context/gc/"
 # measure is a second program over the same modules, without the main program and the tests of gc.
 cp "$context/gc/"*.blood "$context/search/"
 rm "$context/search/main.blood" "$context/search/package.blood" "$context/search/"*_tests.blood
-cp "$here/../search/"*.blood "$here/../search/"*.py "$here/../search/check.sh" "$context/search/"
+cp "$here/../search/"*.blood "$here/../search/"*.py "$here/../search/"*.sh "$context/search/"
 install -D -m 755 "$recorder" "$context/recorder/blood/GC/1.2.5/mwblood"
 install -m 755 "$here/../draft/draft.py" "$here/../draft/like.py" "$context/draft/"
 cp -r "$here/../../../toolpacks/gamecube-decomp/_impl/gamecube/m2c" "$context/draft/m2c"
