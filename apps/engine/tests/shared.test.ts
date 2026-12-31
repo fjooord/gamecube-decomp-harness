@@ -376,7 +376,8 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     verifications(history).begin(4, initial, false)({ revision: initial, equal: true, differences: [] })
     history.close()
     cpSync(historyPath(j.db), old)
-    const audit = [{ job: first, verdict: "nudge", why: "Remove the forced alias" }]
+    const audit = [{ job: first, verdict: "nudge", why: "Remove the forced alias", class: "trick",
+      evidence: "Two names for one address", hint: "Check the getter" }]
     writeFileSync(file, JSON.stringify(audit))
     await Effect.runPromise(prepareSwitch(j, original, image, file, plan))
     expect(j.export(first)?.result.check.integrated).toBeDefined()
@@ -397,13 +398,13 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     expect(readBuilds(j.db, 0).builds.map(b => b.job)).toEqual(["", kept])
     expect(await open(file, plan)).toBe(corrected)
     expect(j.export(first)?.clues).toHaveLength(1)
-    const pending = j.db.query<{ note: string }, []>("SELECT note FROM lead_target").all()
-    expect(pending).toHaveLength(1)
-    expect(pending[0].note).toContain(audit[0].why)
+    expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 0 })
+    expect(j.export(first)?.result.check.review).toMatchObject({ class: "trick", hint: "Check the getter" })
+    expect(j.status().find(r => r.id === first)).toMatchObject({ class: "trick" })
     writeFileSync(file, JSON.stringify([...audit, { job: kept, verdict: "nudge", why: "Forced register" }]))
     expect(await open(file)).toBe(readFileSync(resolve(original, "build/gc-base/revision"), "utf8").trim())
     expect(readBuilds(j.db, 0).builds).toHaveLength(1)
-    expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 2 })
+    expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 0 })
     expect(j.export(first)?.clues).toHaveLength(1)
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)

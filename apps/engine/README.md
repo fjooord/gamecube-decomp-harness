@@ -127,6 +127,8 @@ By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-a
 Both workers use a separate Opus 5.6 session at xhigh effort for review.
 `ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
 Each review records the CLI version, model, effort, time, tokens and verdict.
+The judge can also give a class and evidence. Supported and plausible both mean natural.
+A trick is a nudge. Its optional hint goes to the worker. The lead can see the classes in `status` and the evidence in `job`.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
 A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
@@ -260,8 +262,13 @@ On later restarts, omit `--verdicts` and `--prepared`.
 Use the same commands with a fresh backup and the updated verdicts file.
 An audit can withdraw integrated matches. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
-A new nudge becomes a clue and gets one queued attempt with the reviewer's reason and the old patch as text.
-Repeating an audit or restarting without a verdicts file leaves those decisions and reservations unchanged.
+A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
+The file can include `class`, `evidence` and `hint` in each verdict. Use `supported` or `plausible` with `natural`,
+and `trick` with `nudge`. Only a nudge can have a hint.
+
+Audit retries are off by default. Add `--requeue-nudges` to this run or a later persistent restart
+to queue withdrawn nudges and dependent refusals once. Workers receive the reason, any hint and the old patch
+as text. Already solved, reserved or retried targets stay out of the queue.
 
 To reduce downtime, refresh the plan while the engine runs. Use a new backup and a new output path.
 
@@ -270,8 +277,8 @@ node_modules/.bin/engine prepare-switch --db newer.sqlite --verdicts audit.json 
 ```
 
 Pass `--prepared newer.json` with `--verdicts audit.json` at restart.
-The engine checks the common prefix, then measures later changes. If a retained match no longer fits,
-the audit stops before publication. Inspect the refused jobs before retrying.
+The engine checks the common prefix and measures later changes. Inspect any refusals in the plan
+before restarting. A clean check in progress or a blocked game prevents the switch.
 The previous build series stays in `before_switch`. Old verification results cannot cover the new game.
 
 ## Import outside patches

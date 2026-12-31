@@ -31,11 +31,14 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       snapshot: { type: "boolean" }, db: { type: "string" }, port: { type: "string" }, host: { type: "string" },
       jobs: { type: "string" }, workers: { type: "string" }, fake: { type: "string" },
       verdicts: { type: "string" }, prepared: { type: "string" },
+      "requeue-nudges": { type: "boolean" },
       from: { type: "string" }, count: { type: "string" }, out: { type: "string" },
       min: { type: "string", default: "0" }, max: { type: "string", default: "100" }
     }
   }))
   const [command, id] = positionals
+  if (values["requeue-nudges"] && (command !== "run" || values.jobs))
+    return yield* new WorkerError({ message: "Use run --requeue-nudges on a persistent journal." })
   const game = yield* Config.String("ENGINE_GAME").pipe(Config.withDefault(resolve("game")))
   if (command === "jobs") {
     const count = Number(values.count), min = Number(values.min), max = Number(values.max)
@@ -172,7 +175,8 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       )
     }).pipe(Effect.scoped)
     const task = pending ? queue(pending, workers, dispatch)
-      : runContinuously(journal.db, resolve(game), values.workers === undefined ? undefined : workers, dispatch, !!fake)
+      : runContinuously(journal.db, resolve(game), values.workers === undefined ? undefined : workers, dispatch, !!fake,
+          values["requeue-nudges"])
     yield* task.pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
       console.log(`Matched ${counts.matched}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)

@@ -276,6 +276,11 @@ export class Reader {
       // Only rebuilt jobs have already closed when this event arrives.
       if (this.correction && row.ended !== null) this.correction.through = d.seq
       row.integration = { seq: d.seq, ...(d.result.reason && { reason: d.result.reason }) }
+      if (d.audit && d.result.reason) {
+        row.status = "rejected"
+        row.reason = d.result.reason
+        delete row.searchSolved
+      }
       row.step = d.result.reason ? "Build refused" : "Integrated"
     }
     if (kind === "version") row.commit = d.commit

@@ -346,3 +346,36 @@ test("switch conflicts and regressions get one retry with the old patch and no d
   }
   expect(started.sort()).toEqual(["a", "b"])
 })
+
+test("audited tricks and dependent failures wait for an explicit retry, keep the hint, then stay removed", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  const a = journal.start(first)
+  const b = journal.start({ unit: "b", symbol: "beta", source: "b.cpp" })
+  const review = { class: "trick", evidence: "Duplicate alias", hint: "Check the field", verdict: "nudge", why: "Forced" }
+  journal.end(a, "clue", { check: { review, patch: "+old" } })
+  journal.end(b, "rejected", {})
+  journal.event(a, "switch", {})
+  journal.event(a, "review", { ...review, correction: true, withdrawn: true })
+  journal.event(b, "integration", { audit: true, result: { reason: "conflict" } })
+  const start = async (requeue: boolean, count: number) => {
+    const fiber = Effect.runFork(runContinuously(db, dir, 0, () => Effect.die("Unexpected worker"), false, requeue))
+    try {
+      for (let i = 0; i < 100 && !db.query("SELECT 1 FROM lead_settings WHERE owner=?").get(process.pid); i++)
+        await Bun.sleep(20)
+      expect(db.query("SELECT owner FROM lead_settings").get()).toEqual({ owner: process.pid })
+      const status = await call("status")
+      expect(status.waiting).toBe(count)
+      expect(status.lastHour.classes).toEqual([{ class: "trick", jobs: 1 }])
+      expect(status.latest.find((row: { id: string }) => row.id === a).class).toBe("trick")
+      expect((await call("job", { id: a })).checks[0]).toMatchObject({ class: "trick", evidence: review.evidence, hint: review.hint })
+    } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+  }
+  await start(false, 0)
+  await start(true, 2)
+  expect(db.query<{ note: string }, [string]>("SELECT note FROM lead_target WHERE retry_of=?").get(a)?.note)
+    .toContain("Forced Check the field")
+  await call("remove_targets", { names: ["alpha", "beta"] })
+  await start(true, 0)
+})
