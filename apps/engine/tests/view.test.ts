@@ -577,6 +577,8 @@ test("Agents previews the current gate until a recording supplies the worker's a
   expect(preview).toContain("Try only forms a person would write. Never cast f32 to f32.")
   expect(preview).toContain("Keep the change only if code improves.")
   expect(judge).toBe(question + "\n" + inspection + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide)
+  expect(judge).toContain("Checks:\nBefore calling work dead, check whether the original performs that same operation on the same values. Keep it if removing it loses that operation, even when its result is unused or a test repeats.\n1. Trace")
+  expect(judge).toContain("At most 40 inspections.")
   expect(judge).toContain("Judge every changed line")
   expect(judge).toContain("only the stack frame supports this, no other fact is given")
   expect(judge).toContain("Answer every id exactly once")

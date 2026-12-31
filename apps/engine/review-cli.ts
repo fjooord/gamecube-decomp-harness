@@ -1,7 +1,7 @@
 import { conversation, version } from "./agent"
 import { inspectionTools, type AgentHost, type Tool } from "./mcp"
 import { contextFor } from "./model"
-import type { Reviewer } from "./review"
+import { inspectionLimit, type Reviewer } from "./review"
 
 export function verdictSchema(ids: readonly string[] = []) {
   const id = { type: "string", enum: ids }
@@ -23,17 +23,27 @@ type Options = {
   tools: () => Tool[]; retry: (attempt: number, ms: number) => void; reply: () => void
 }
 
+// Per attempt. Leave calls for the verdict even after one model request per inspection.
+export function inspectionBudget() {
+  let used = 0
+  return {
+    maxCalls: inspectionLimit + 10,
+    async execute(tool: Tool, args: unknown, signal: AbortSignal) {
+      if (++used > inspectionLimit) return "Inspection limit reached. Return your decision."
+      const result = await tool.execute(args, signal)
+      return used === 30 ? result + "\nYou have made 30 inspections. Return your decision now." : result
+    }
+  }
+}
+
 export const cliReviewer = (options: Options): Reviewer => async (input, signal) => {
   const { model, effort, host, prompt, retry } = options
   const cli = await version(model)
   const schema = verdictSchema(input.frame_parts?.map(p => p.id))
   const session = await conversation(host, { model, thinking: effort, prompt, schema, contextWindow: contextFor(model) })
   try {
-    let inspections = 0
     const { text, calls, usage } = await session.turn(JSON.stringify(input), {
-      tools: inspectionTools(options.tools()), retry, reply: options.reply, maxCalls: 40,
-      execute: (tool, args, signal) => ++inspections <= 20
-        ? tool.execute(args, signal) : Promise.resolve("Inspection limit reached. Return your decision.")
+      tools: inspectionTools(options.tools()), retry, reply: options.reply, ...inspectionBudget()
     }, signal)
     return { text, classified: true, usage, model, version: cli, effort, calls }
   } finally {
