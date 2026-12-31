@@ -26,6 +26,7 @@ Checks:
 Choose supported when independent evidence names the form, plausible when every edit does real work or has an outside fact but the exact spelling is unproven. In why, name the outside fact of each stack-only edit that you pass.`
 export const inspection = `Use read-only tools when a concrete lookup could change the decision. Stop once decisive. At most 20 inspections.
 Return only JSON {"class":"supported"|"plausible"|"trick","why":"one sentence of decisive evidence","lines":[],"hint":""}. For tricks quote the forced added lines and suggest one source check that preserves good work. Otherwise leave lines and hint empty.`
+export const precedentGuide = "Check each finished example against the isolated edit for the same receiver role, operation and value use, and treat an empty search as inconclusive."
 export const reviewPrompt = question + "\n" + inspection
 
 const text = Schema.String.check(Schema.isPattern(/\S/))

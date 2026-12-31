@@ -9,7 +9,7 @@ import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
 import { agentPrompts, judgePending, viewerJournal } from "../view/server"
 import { system, workerPrompt } from "../prompt"
-import { question, inspection } from "../review"
+import { question, inspection, precedentGuide } from "../review"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
@@ -508,7 +508,7 @@ test("Agents previews the current gate until a recording supplies the worker's a
   expect(preview).toContain("at least three wrong places")
   expect(preview).toContain("same place in many functions")
   expect(preview).toContain("Every such edit is judged like your own.")
-  expect(judge).toBe(question + "\n" + inspection)
+  expect(judge).toBe(question + "\n" + inspection + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide)
   expect(judge).toContain("Judge every changed line")
   expect(judge).toContain("Compare the same isolated edit across the target and others.")
   expect(judge).toContain("name the outside fact of each stack-only edit that you pass")

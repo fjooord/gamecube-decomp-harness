@@ -6,6 +6,7 @@ import { sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { Check } from "./tools"
 import { emptyUsage } from "./gateway"
+import { precedentGuide } from "./review"
 import { differentFalls } from "./repair"
 
 // The standalone tool compares a commit to its parent. Make that pair in a
@@ -39,12 +40,40 @@ const report = Schema.StructWithRest(Schema.Struct({
 
 export type Report = typeof report.Type
 const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
+// A missing or malformed optional search must leave the measured edit intact.
+const form = {
+  form: Schema.String, receiver: Schema.Literals(["self", "other", "qualified", "free", "statement"]),
+  access: Schema.Literals(["read", "write"]), operation: Schema.String, useCount: Schema.NullOr(Schema.Int)
+}
+const precedent = Schema.Struct({
+  ...form, file: Schema.String, line: Schema.Int, function: Schema.String, percent: Schema.Literal(100),
+  start: Schema.Int, source: Schema.String
+})
+const search = Schema.Struct({
+  revision: Schema.optionalKey(Schema.String), unavailable: Schema.optionalKey(Schema.String),
+  queries: Schema.optionalKey(Schema.Array(Schema.Struct({
+    ...form, finished: Schema.Int, unfinished: Schema.Int, unscored: Schema.Int,
+    useMatch: Schema.optionalKey(Schema.Literal("multiple"))
+  })))
+})
+const validExamples = Schema.is(Schema.Array(precedent).check(Schema.isMaxLength(5)))
+const validSearch = Schema.is(search)
+export type EditRow = Record<string, unknown> & {
+  precedents?: readonly (typeof precedent.Type)[]
+  searched?: typeof search.Type
+}
+function checkedRow(row: Record<string, unknown>): EditRow {
+  if (!("precedents" in row || "searched" in row)) return row
+  const { precedents, searched, ...edit } = row
+  if (!validExamples(precedents) || !validSearch(searched)) return edit
+  return { ...edit, precedents, searched }
+}
 const others = (x: Record<string, unknown>) => Array.isArray(x.others) ? x.others.filter(record) : []
 const stack = (x: Record<string, unknown>) => x.without === "stack only" || x.target === "stack only" ||
   others(x).some(o => o.without === "stack only")
 const priority = (x: Record<string, unknown>) => x.clearFake ? 0 : x.side || x.dead ? 1 : stack(x) ? 2 : 3
 function editRows(r: Report) {
-  return record(r.edits) && Array.isArray(r.edits.rows) ? r.edits.rows.filter(record) : []
+  return record(r.edits) && Array.isArray(r.edits.rows) ? r.edits.rows.filter(record).map(checkedRow) : []
 }
 
 function invented(row: Record<string, unknown>) {
@@ -159,6 +188,9 @@ export function forJudge(r: Report) {
   const reason = typeof measured.reason === "string" ? measured.reason : rows.length ? "incomplete report" : "empty edit report"
   return { ...(!edits.complete && { missing: missing(reason) }), guide: {
       edits: "What goes wrong when only this edit is taken away.",
+      ...(edits.rows.some(row => Array.isArray(row.precedents)) && {
+        precedents: precedentGuide
+      }),
       made: "Functions missing from this owner's original source. map means the linker names the function.",
       others: "Up to 12 affected functions, worst first. othersCount includes those omitted.",
       ...(hasDirection && { helps: "When helps is false, the function is nearer to the original without this edit. That result is no support for the edit." }),

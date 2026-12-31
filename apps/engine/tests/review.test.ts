@@ -270,3 +270,23 @@ test("the judge sees every listed fall beside the counts and chance, even withou
   const facts = checkFacts({ falls, evidence })
   expect(reviewInput(job, "", "", "", "", [], facts).facts).toEqual({ falls, evidence })
 })
+
+test("finished examples reach the judge with the edit and do not determine the verdict", async () => {
+  const form = { form: "getTicks()", receiver: "self", access: "read", operation: "return", useCount: 1 } as const
+  const hit = { ...form, file: "timer.cpp", line: 21, function: "Clock::step", percent: 100 as const, start: 20,
+    source: "{\n  return getTicks();\n}" }
+  const edit = { without: "stack only", complete: true, precedents: [hit], searched: { queries: [{ ...form, finished: 1, unfinished: 0, unscored: 0 }] } }
+  const absent = { ...edit, precedents: [], searched: { queries: [{ ...form, finished: 0, unfinished: 2, unscored: 1 }] } }
+  const { requests } = await assess(report(edit, absent))
+  expect(requests).toHaveLength(1)
+  expect(requests[0].facts?.edits?.rows).toEqual([edit, absent])
+  expect(requests[0].facts?.guide?.precedents).toContain("inconclusive")
+  const bad = { ...edit, precedents: [{ ...hit, percent: 99.9 }] }
+  const over = { ...edit, precedents: Array(6).fill(hit) }
+  for (const row of [bad, over, { ...edit, searched: { queries: ["unreadable"] } }]) {
+    const shown = forJudge(report(row))
+    expect(shown.edits.rows).toEqual([{ without: "stack only", complete: true }])
+    expect(shown.guide).not.toHaveProperty("precedents")
+  }
+  expect(forJudge(report({ without: "instructions" })).guide).not.toHaveProperty("precedents")
+})
