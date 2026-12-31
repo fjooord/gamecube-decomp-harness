@@ -343,6 +343,10 @@ export class Reader {
       if (this.correction && row.ended !== null) this.correction.through = d.seq
       const reason = d.result.detail ?? d.result.reason
       row.integration = { seq: d.seq, ...(reason && { reason }) }
+      if (d.result.auditProof) {
+        row.initial = d.result.auditProof.before
+        row.final = d.result.auditProof.after
+      }
       if (d.audit && d.result.reason) {
         row.status = "rejected"
         row.reason = reason
@@ -380,6 +384,12 @@ export class Reader {
           record?.reason ??
           ([record?.stoppedBy, ...(record?.check?.reasons ?? [])].filter(Boolean).join(" · ") || d.status)
       ).split("\n")[0] ?? ""
+      if (record?.check?.takeout && record.check.integrated) {
+        const scores = record.check.falls.map((f: { function: string; from: number; to: number }) =>
+          `${f.function} ${f.from}% → ${f.to}%`)
+        row.reason = ["taken out by the audit", ...scores, record.check.takeout.reason].join(" · ")
+        row.savedNatural = false
+      }
       if (row.step === "Write-up failed") row.reason += " · Write-up failed"
       if (!row.repairOf) this.active.delete(row.place)
     }

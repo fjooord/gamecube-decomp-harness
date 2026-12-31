@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Schema } from "effect"
-import { importApproval, readJson, writeJson, type Approval } from "../jobs"
+import { importApproval, importTakeout, readJson, writeJson, type Approval, type Takeout } from "../jobs"
 import { completeTargets, upgradeQueue } from "../lead/schema"
 import { consistent, decisionFields, reviewFields, type Verdict } from "../review"
 import { sandbox, type Sandbox } from "../sandbox"
@@ -9,6 +9,7 @@ import type { Journal } from "../store"
 import { anchor, outcome, report, type Entry, type Measurement, type Outcome } from "./history"
 
 const corrections = Schema.Array(Schema.Struct({
+  takeout: Schema.optionalKey(Schema.Never),
   job: Schema.NonEmptyString, verdict: Schema.Literals(["natural", "nudge", "unsure"]), why: Schema.NonEmptyString,
   lines: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)), ...reviewFields
 }))
@@ -18,6 +19,7 @@ const prepared = Schema.Struct({
 })
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
 type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
+  audit: string | null; takeout?: Takeout
   integrated: string | null; review: string | null; falls: string | null; repair: string | null
   permit: string | null; allow?: Approval; codeRight: number | null; parent: string | null; support: string | null; sizes: string | null; gameValues: string | null }
 
@@ -38,7 +40,7 @@ function plan(db: Database, file: string) {
         CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.stack_only'=1
           AND j.result->>'$.check.code_right'=1 AND j.result->>'$.check.integrated' IS NOT NULL THEN 1 END codeRight,
         j.result->>'$.check.allow' permit, j.result->>'$.check.commit' parent,j.result->>'$.check.support' support,j.result->>'$.check.sizes' sizes,
-        j.result->>'$.check.values' gameValues,
+        j.result->>'$.check.values' gameValues, j.result->>'$.check.takeout' audit,
         CASE WHEN j.result->>'$.check.fresh'=1 AND
           (j.result->>'$.check.score_after'=100 OR (j.result->>'$.check.repair'=1 AND length(j.result->>'$.check.support')>0))
           THEN j.result->>'$.check.falls' END falls,
@@ -46,8 +48,9 @@ function plan(db: Database, file: string) {
           THEN j.result->>'$.check.better' END repair
       FROM job j JOIN event e ON j.id=e.job AND e.kind='start'
       WHERE (j.ended IS NOT NULL OR integrated IS NOT NULL) AND j.result->>'$.check.status'='passed'
-        AND (j.result->>'$.check.score_after'=100 OR repair IS NOT NULL OR codeRight=1) AND length(j.result->>'$.check.patch')>0
+        AND (j.result->>'$.check.score_after'=100 OR repair IS NOT NULL OR codeRight=1 OR audit IS NOT NULL) AND length(j.result->>'$.check.patch')>0
       ORDER BY j.ended,j.rowid`).all()
+    for (const p of exact) if (p.audit) p.takeout = importTakeout(db, p.job, p.patch, p.audit)
     for (const p of exact) if (p.permit) {
       const allow = importApproval(db, p.job, p.permit)
       if (!allow) return yield* Effect.fail(new Error("Missing or inconsistent import approval"))
@@ -70,7 +73,7 @@ function plan(db: Database, file: string) {
         const row: Entry & { parent: string } = JSON.parse(data)
         const p = accepted.get(row.job)
         if (!p || hash(p.patch) !== row.hash || !("report" in row.result) || p.integrated !== row.result.revision
-            || !!p.codeRight !== !!row.result.codeRight)
+            || !!p.codeRight !== !!row.result.codeRight || !!p.takeout !== !!row.result.auditProof)
           return yield* Effect.fail(new Error("Published patch and saved check disagree"))
         accepted.delete(row.job)
         previousMatches.push(...row.result.changes.filter(c => c.before < 100 && c.after === 100))
@@ -102,17 +105,17 @@ function replay(box: Sandbox, script: string, { patches, first, prefix, prior }:
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, codeRight, parent, support, allow, sizes, gameValues }) =>
-        ({ job, symbol, unit, patch, started, codeRight, parent, support, allow, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
+      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, codeRight, parent, support, allow, takeout, sizes, gameValues }) =>
+        ({ job, symbol, unit, patch, started, codeRight, parent, support, allow, takeout, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
           facts: [...JSON.parse(sizes ?? "[]"), ...JSON.parse(gameValues ?? "[]")] })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
     let parent = base.revision, unchecked = 0
-    const rows = patches.map(({ job, patch, symbol, repair, codeRight, allow, parent: original }, i) => {
+    const rows = patches.map(({ job, patch, symbol, repair, codeRight, allow, takeout, parent: original }, i) => {
       const result = results[i]
       if ("reason" in result) console.warn("Not integrated", job, symbol, result.reason)
       else {
-        if (!repair && !codeRight && !allow && original !== parent) unchecked++
+        if (!repair && !codeRight && !allow && !takeout && original !== parent) unchecked++
         parent = result.revision
       }
       return { job, hash: hash(patch), result }
@@ -223,7 +226,7 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
       } else if (prior) {
         db.run(`UPDATE job SET status='rejected',result=json_set(json_remove(result,'$.check.integrated','$.origin'),
           '$.stoppedBy',?) WHERE id=?`, [row.result.reason, row.job])
-      } else if (row.result.reason === "review changed patch") {
+      } else if (row.result.reason === "review changed patch" && !work.patches[i].takeout) {
         const note = "Check and review the remaining changes after merging onto the shared game."
         const { unit, patch, codeRight, allow, support, repair } = work.patches[i]
         db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)

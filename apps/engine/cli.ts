@@ -150,7 +150,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       }
     }))
     const start = Date.now()
-    const counts = { held: 0, matched: 0, "shared repair": 0, "code right": 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const counts = { held: 0, matched: 0, "shared repair": 0, "code right": 0, "taken out by the audit": 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
     const dispatch = (job: Pending, unavailable: (down: boolean) => void, place: number, waiting: number,
       places = Math.min(workers, pending?.length ?? 0)) => Effect.gen(function* () {
@@ -173,13 +173,14 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
           const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
           const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "held" ? "held" : exit.value.status === "clue" ? "clue"
             : exit.value.status === "rejected" ? "rejected" : check?.status !== "passed" ? "nothing"
+            : check.takeout ? "taken out by the audit"
             : check.code_right ? check.integrated ? "code right" : "unsure"
             : check.repair ? check.integrated ? "shared repair" : "unsure"
             : check.score_after === 100 ? check.integrated || !shared ? "matched" : "unsure" : "better"
           counts[outcome]++
           const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
             check ? `${check.score_before}% → ${check.score_after}%` : exit.value.stoppedBy
-          if (imported?.code_right && check?.status === "rejected") console.log(id, check.reasons.join(" "))
+          if ((imported?.code_right || imported?.takeout) && check?.status === "rejected") console.log(id, check.reasons.join(" "))
           console.log(`${id} ${job.symbol} ${outcome} ${detail} ${((Date.now() - began) / 1000).toFixed(1)}s ${formatTokens(t)}`)
         })),
         Effect.catchCause(() => Effect.void)

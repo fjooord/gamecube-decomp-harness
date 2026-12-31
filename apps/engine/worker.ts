@@ -1,7 +1,7 @@
 import { Cause, Data, Effect, Exit, Schema, Scope } from "effect"
 import { conversation } from "./agent"
 import { measureFacts } from "./facts"
-import type { Approval } from "./jobs"
+import type { Approval, Takeout } from "./jobs"
 import type { Script } from "./fake"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
@@ -15,7 +15,7 @@ import { cliReviewer } from "./review-cli"
 import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./sandbox"
 import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
-import { tools, type Progress } from "./tools"
+import { tools, type Check, type Progress } from "./tools"
 import { missingRepairFacts, repairSearch } from "./repair"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
@@ -72,7 +72,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; allow?: Approval; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; settledJob?: string }
+  imported?: { patch: string; note: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; settledJob?: string }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -88,6 +88,24 @@ export const work = Effect.fn("engine.work")(function* (
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
+  if (config.imported?.takeout) {
+    const { takeout, patch, note } = config.imported
+    if (!config.shared) return yield* new WorkerError({ message: "Audit removals need the shared game." })
+    journal.event(id, "import", { note, patch, takeout })
+    const check = { status: "passed" as const, reasons: [], patch, score_before: null, score_after: null, takeout,
+      review: { verdict: "natural", by: "audit", why: takeout.reason, lines: [] } }
+    const built = yield* config.shared.integrate({ job: id, unit: job.unit, symbol: job.symbol, patch }, check)
+    if ("reason" in built) {
+      const refused: Check = { ...check, status: "rejected", reasons: [built.detail ?? built.reason] }
+      journal.event(id, "check", refused)
+      return { status: "rejected", stoppedBy: built.reason, check: refused }
+    }
+    if (!built.auditProof) return yield* new WorkerError({ message: "Missing audit proof." })
+    const { before, after, falls, parent } = built.auditProof
+    const saved: Check = { ...check, fresh: true, integrated: built.revision,
+      commit: parent, score_before: before, score_after: after, falls }
+    return { status: "passed", stoppedBy: "taken out by the audit", check: saved }
+  }
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
     config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
       : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" })
