@@ -4,6 +4,7 @@ import { sandbox, type Sandbox } from "../sandbox"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
 import { anchor, entries, historyPath, outcome, type Entry, type Outcome } from "./history"
+import { verifications } from "./verify"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
@@ -104,6 +105,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
     Effect.try(() => new Database(historyPath(db), { create: true })), h => Effect.sync(() => h.close()))
   const first = anchor(db)
   let log = first ? yield* Effect.try(() => openHistory(journal, history, first)) : undefined
+  let checks = log && verifications(history)
   const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/build.py").text())
   const targets = from ? yield* Effect.tryPromise(() => Bun.file(from).json()) : undefined
   const run = (box: Sandbox, mode: string, c?: Candidate) => {
@@ -143,6 +145,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
   // A new journal gets its anchor from its first real job.
   function started() {
     log ??= openHistory(journal, history, anchor(db)!)
+    checks ??= verifications(history)
     if (log.empty()) log.record(null, base)
   }
   if (first) started()
@@ -167,23 +170,30 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
     if (check.status !== "passed" || check.score_after !== 100 || check.patch !== c.patch || !review ||
         typeof review !== "object" || !("verdict" in review) || review.verdict !== "natural")
       return yield* Effect.fail(new Error("Integration requires the exact, naturally reviewed patch"))
-    if (broken || !log) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))
+    if (broken || !log || !checks) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))
+    const gate = checks, recorder = log
     const next = yield* Scope.fork(owner)
     let published = false
     try {
-      const built = log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
+      const built = checks.blocked() ? { result: { reason: "verification failed" as const }, dir: "" } :
+        log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
         yield* Effect.scoped(Effect.gen(function* () {
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
           return { result: yield* build(box, "add", c), dir: box.dir }
         }))
-      const result = built.result
       const parent = current
-      // No yield between the durable decision and publication.
+      // A concurrent clean build can fail during Ninja. Serialize only
+      // the final decision with its history insert, never either build.
+      let result: Outcome
       try {
-        log.record(c, result, entry => db.transaction(() => {
-          journal.event(c.job, "integration", { ...entry, parent: parent.commit })
-          if ("report" in result) journal.accept(c.job, { ...check, integrated: result.revision })
-        })())
+        result = history.transaction(() => {
+          const decision = gate.blocked() ? { reason: "verification failed" as const } : built.result
+          recorder.record(c, decision, entry => db.transaction(() => {
+            journal.event(c.job, "integration", { ...entry, parent: parent.commit })
+            if ("report" in decision) journal.accept(c.job, { ...check, integrated: decision.revision })
+          })())
+          return decision
+        }).immediate()
       } catch (error) {
         broken = true
         return yield* Effect.fail(error)
@@ -198,7 +208,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
       if (!published) yield* Effect.uninterruptible(Scope.close(next, Exit.void))
     }
   }))
-  return { checkout, dispatch, integrate, latest: () => current.commit }
+  return { checkout, dispatch, integrate, latest: () => current.commit,
+    verificationDue: () => checks?.due(Date.now()) ?? false, blocked: () => checks?.blocked() ?? false }
 })
 
 export type SharedGame = Effect.Success<ReturnType<typeof sharedGame>>

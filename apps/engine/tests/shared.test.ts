@@ -7,6 +7,7 @@ import { call } from "../fake"
 import { AgentHost } from "../mcp"
 import { sharedGame, writerLock } from "../measure"
 import { historyPath, readBuilds } from "../measure/history"
+import { verify } from "../measure/verify"
 import { Journal } from "../store"
 import { work } from "../worker"
 
@@ -28,6 +29,7 @@ from pathlib import Path
 v = Path('src/value.c').read_text().strip()
 other = Path('src/other.c').read_text().strip()
 scores = [100 if v != 'base' else 90, 100 if other == 'right' and v != 'forced' else 90]
+if Path('build/simulate-bug').exists() and not Path('build/GMSJ01/src').exists(): scores[0] = 80
 print(json.dumps(dict(measures=dict(matched_functions=scores.count(100), total_functions=2,
     matched_code=sum(scores), total_code=200), units=[dict(name="demo", functions=[
     dict(name=name, fuzzy_match_percent=n) for name,n in zip(["demo","other"],scores)])])))
@@ -131,6 +133,44 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
     })))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 30000)
+
+test.skipIf(!ready)("a clean mismatch blocks admission across restarts until a successful manual check", async () => {
+  const dir = mkdtempSync("./test-clean-")
+  const base = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(base)("src/value.c", "right")
+    const check = { patch, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+      review: { verdict: "natural" } }
+    const head = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id } = yield* shared.dispatch(job)
+      yield* shared.integrate({ ...job, job: id, patch }, check)
+      j.end(id, "passed", {})
+      expect(shared.verificationDue()).toBe(true)
+      const marker = resolve(base, "build/simulate-bug")
+      writeFileSync(marker, "break only the clean build")
+      expect((yield* Effect.exit(verify(j.db, base, image, false)))._tag).toBe("Failure")
+      expect(shared.blocked()).toBe(true)
+      rmSync(marker)
+      return shared.latest()
+    })))
+    const history = new Database(historyPath(j.db), { readonly: true })
+    const row = history.query<{ result: string }, []>("SELECT result FROM verification").get()!
+    history.close()
+    expect(JSON.parse(row.result)).toMatchObject({ revision: head, equal: false,
+      differences: [{ unit: "demo", symbol: "demo", before: 100, after: 80 }] })
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id } = yield* shared.dispatch(job)
+      expect(yield* shared.integrate({ ...job, job: id, patch }, check)).toEqual({ reason: "verification failed" })
+      expect(shared.latest()).toBe(head)
+      yield* verify(j.db, base, image, true)
+      expect(shared.blocked()).toBe(false)
+      expect(shared.verificationDue()).toBe(false)
+    })))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 180000)
 
 test.skipIf(!ready)("import uses no worker session, keeps clues and gates unchecked work at the context limit", async () => {
   const dir = mkdtempSync("./test-import-")

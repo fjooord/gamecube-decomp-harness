@@ -55,6 +55,7 @@ export interface SandboxConfig {
   image: string
   game?: string
   commandSeconds: number
+  cpus?: number
 }
 
 // Only the private builder gets a writable base. Its copy can outlive the
@@ -76,7 +77,7 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
   // Register this before run. Podman can create a container even when run fails.
   yield* Effect.addFinalizer(() => remove(name).pipe(Effect.orDie))
   yield* Effect.uninterruptible(host("podman", ["run", "-d", "--name", name, "--label", `${label}=${process.pid}`,
-    "--pull=never", "--http-proxy=false", "--network=none", "--cpus=4", "--memory=2g",
+    "--pull=never", "--http-proxy=false", "--network=none", "--cpus=" + (config.cpus ?? 4), "--memory=2g",
     ...volumes,
     "--workdir=/work", "--entrypoint=sleep", config.image, "infinity"]))
 

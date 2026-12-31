@@ -84,6 +84,42 @@ def prepare():
     return revision
 
 
+def compare_clean(expected, actual):
+    return [dict(unit=key[0], symbol=key[1], before=expected.get(key), after=actual.get(key))
+            for key in sorted(expected.keys() | actual.keys()) if expected.get(key) != actual.get(key)]
+
+
+def clean(request):
+    # Reconstruct the pinned source tree independently of the running engine.
+    # Read expected scores from the baseline and the recorded deltas, never
+    # from a second incremental build which could hide the same error.
+    expected, _ = read(Path("build/gc-base/report.json"))
+    if git("rev-parse", "HEAD") != request["baseline"] or git("status", "--porcelain"):
+        raise ValueError("Wrong prepared game")
+    for item in request["patches"]:
+        if hashlib.sha256(item["patch"].encode()).hexdigest() != item["hash"] or apply(item["patch"])[0]:
+            raise ValueError("Cannot restore the measured patch set")
+        commit(item)
+        for change in item["changes"]:
+            key = change["unit"], change["symbol"]
+            if expected[key] != change["before"]:
+                raise ValueError("Inconsistent score history")
+            expected[key] = change["after"]
+    revision = git("rev-parse", "HEAD")
+    if request.get("revision") and revision != request["revision"]:
+        raise ValueError("Unexpected commit after replay")
+    shutil.rmtree("build/GMSJ01")
+    if run("ninja", "-j", "6").returncode:
+        return dict(revision=revision, equal=False, error="clean build failed", differences=[])
+    try:
+        actual, totals = read(report)
+    except (OSError, KeyError, ValueError, TypeError):
+        return dict(revision=revision, equal=False, error="invalid clean report", differences=[])
+    differences = compare_clean(expected, actual)
+    same = all(totals[k] == request["totals"][k] for k in ("exact", "total", "matchedBytes", "codeBytes"))
+    return dict(revision=revision, equal=same and not differences, differences=differences, totals=totals)
+
+
 def used_by_build(paths):
     # Ask Ninja after compiling so newly included headers can qualify. Usually
     # every changed source is already an explicit input of the default target.
@@ -108,6 +144,8 @@ def used_by_build(paths):
 
 def measure(request):
     mode = request["mode"]
+    if mode == "clean":
+        return clean(request)
     if mode == "start":
         git("update-index", "-q", "--refresh")
         revision = git("rev-parse", "HEAD")
