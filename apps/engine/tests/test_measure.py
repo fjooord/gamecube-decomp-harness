@@ -82,22 +82,23 @@ class CombinedBuild(unittest.TestCase):
         self.assertEqual(self.attempt(report(100, 85))["exact"], 1)
         self.assertEqual(self.previous.read_text(), report(100, 85))
 
-    def test_listed_falls_obey_both_bounds_after_other_commits(self):
+    def test_listed_falls_allow_five_hundredths_of_drift_on_either_bound(self):
         fall = {"unit": "b", "function": "same", "from": 98.3, "to": 98.2, "bytes": 4}
         for start, end, falls in [
             (98.3, 98.2, [dict(fall, unit="a")]),
             (98.3, 98.2, [dict(fall, function="another")]),
             (98.3, 98.2, [fall, fall]),
             (98.3, 98.2, [dict(fall, **{"from": 100})]),
-            (98.28, 98.19999999, [fall]),
-            (98.4, 98.29999999, [fall]),
+            (98.3, 98.14999999, [fall]),
+            (98.25, 98.09999999, [fall]),
             (100, 99.99, [fall]),
         ]:
             with self.subTest(start=start, end=end, falls=falls):
                 self.previous.write_text(report(90, start))
                 self.assertEqual(self.attempt(report(100, end), falls=falls)["reason"], "made others worse")
                 self.assertEqual(self.previous.read_text(), report(90, start))
-        for start, end in [(98.3, 98.2), (98.4, 98.3), (98.4, 98.35)]:
+        for start, end in [(98.3, 98.2), (98.4, 98.29999999), (98.28, 98.19999999),
+                           (98.4, 98.15), (98.25, 98.1), (98.2, 98.15)]:
             self.previous.write_text(report(90, start))
             self.assertEqual(self.attempt(report(100, end), falls=[fall])["exact"], 1)
 
@@ -110,7 +111,7 @@ class CombinedBuild(unittest.TestCase):
             build.replay([item], [saved])
         item["falls"] = [{"unit": "b", "function": "same", "from": 85, "to": 84, "bytes": 4}]
         saved["changes"].append(dict(change, before=84, after=83))
-        with self.assertRaisesRegex(ValueError, "Unapproved decline"):
+        with self.assertRaisesRegex(ValueError, "Inconsistent score history"):
             build.replay([item], [saved])
         saved["changes"] = [dict(unit="a", symbol="same", before=90, after=100)]
 
@@ -167,6 +168,22 @@ class PatchBoundary(unittest.TestCase):
         self.assertIn("rename from tools/validate.py", diff)
         self.assertEqual(build.apply(diff)[0], "invalid patch")
         self.assertIn("tools/validate.py", build.changed_files("--cached"))
+
+    def test_shared_versions_keep_only_the_original_examples(self):
+        base = Path("build/gc-base")
+        for path in ("src", "libs", "include", "build/GMSJ01/src"):
+            (base / path).mkdir(parents=True)
+        Path("objdiff.json").write_text("{}")
+        build.report.write_text(report(100, 100))
+        for name in ("like.pickle", "inlines.tsv"):
+            (base / name).write_text("original")
+            os.utime(base / name, (1, 1))
+        with patch.object(build.shutil, "rmtree"), patch.object(build, "git", return_value="next"), \
+                patch.object(build.subprocess, "run") as command:
+            build.prepare()
+            self.assertEqual([call.args[0][0] for call in command.call_args_list], ["cp"] * 4)
+        for name in ("like.pickle", "inlines.tsv"):
+            self.assertEqual((base / name).read_text(), "original")
 
     @unittest.skipUnless(shutil.which("ninja"), "needs Ninja")
     def test_every_file_must_be_used_even_if_the_target_matches(self):

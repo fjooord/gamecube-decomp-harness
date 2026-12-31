@@ -33,7 +33,8 @@ function plan(db: Database, file: string) {
     const exact = db.query<Patch, []>(`
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
         j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
-        j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,j.result->>'$.check.falls' falls
+        j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
+        CASE WHEN j.result->>'$.check.fresh'=1 THEN j.result->>'$.check.falls' END falls
       FROM job j JOIN event e ON j.id=e.job AND e.kind='start'
       WHERE (j.ended IS NOT NULL OR integrated IS NOT NULL) AND j.result->>'$.check.status'='passed'
         AND j.result->>'$.check.score_after'=100 AND length(j.result->>'$.check.patch')>0
@@ -41,7 +42,7 @@ function plan(db: Database, file: string) {
     if (changes.size !== edits.length || exact.filter(p => changes.has(p.job)).length !== edits.length)
       return yield* Effect.fail(new Error("Each correction must name a different saved exact check in this journal"))
     const natural = (p: Patch) => (changes.get(p.job)?.verdict ?? p.verdict) === "natural"
-    const patches: Patch[] = [], prefix: Outcome[] = []
+    const patches: Patch[] = [], prefix: Outcome[] = [], previousMatches: Measurement["changes"][number][] = []
     if (!prior) patches.push(...exact.filter(natural))
     else {
       // Publication can precede the end of a write-up, and two write-ups can
@@ -57,13 +58,14 @@ function plan(db: Database, file: string) {
         if (!p || hash(p.patch) !== row.hash || !("report" in row.result) || p.integrated !== row.result.revision)
           return yield* Effect.fail(new Error("Published patch and saved check disagree"))
         accepted.delete(row.job)
+        previousMatches.push(...row.result.changes.filter(c => c.before < 100 && c.after === 100))
         if (!natural(p)) { unchanged = false; continue }
         patches.push({ ...p, ended: row.at })
         if (unchanged) prefix.push(row.result)
       }
       if (accepted.size) return yield* Effect.fail(new Error("Missing publication in the journal"))
     }
-    return { first, exact, patches, prefix, prior, changes, digest: hash(JSON.stringify(edits)) }
+    return { first, exact, patches, prefix, prior, previousMatches, changes, digest: hash(JSON.stringify(edits)) }
   })
 }
 
@@ -203,6 +205,11 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
           JSON.stringify({ patch: work.patches[i].patch, note, from: row.job }), row.job])
       }
     })
+    // A retired waiting entry never had a worker job. Restore its original
+    // note, budget and position, unless a later reservation already exists.
+    const reopen = db.query(`UPDATE OR IGNORE lead_target SET state='waiting'
+      WHERE unit=? AND symbol=? AND state='done' AND job IS NULL`)
+    for (const c of work.previousMatches) reopen.run(c.unit, c.symbol)
     for (const row of rows) if ("report" in row.result) completeTargets(db, row.result)
   }).immediate
   yield* Effect.try({ try: () => publish(commit), catch: cause => cause instanceof Error ? cause : new Error(String(cause)) })

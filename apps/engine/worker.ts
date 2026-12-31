@@ -148,6 +148,16 @@ export const work = Effect.fn("engine.work")(function* (
     pauseQueue(down)
   }
   const reviewModel = config.reviewerModel ?? defaultReviewer
+  const recheck = (patch: string, args: string[]) => Effect.gen(function* () {
+    if (!base) return yield* new WorkerError({ message: "Missing pinned game" })
+    const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: 300 })
+    const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/measure/build.py").text())
+    const staged = yield* clean.exec(["python3", "-IS", "-c", script], JSON.stringify({ mode: "stage", patch }))
+    const { reason } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(
+      Schema.Struct({ reason: Schema.optionalKey(Schema.String) })))(staged)
+    if (reason) return yield* new WorkerError({ message: reason })
+    return yield* clean.gc(args)
+  }).pipe(Effect.scoped)
   const reviewer: Reviewer = script ? scriptedReviewer ?? (async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
@@ -163,7 +173,7 @@ export const work = Effect.fn("engine.work")(function* (
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, config.shared,
     config.shared ? refresh : undefined, patch => base && config.factsTool && config.factsTool !== "false"
       ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit)
-      : Effect.succeed(undefined))
+      : Effect.succeed(undefined), recheck)
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   if (config.imported) {
     const { patch, note } = config.imported

@@ -111,7 +111,7 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
   yield* Effect.addFinalizer(() => Effect.sync(() => { complete({ error: "Verification did not complete" }) }))
   const lookup = db.query<{ unit: string; symbol: string; started: number; patch: string; falls: string | null }, [string]>(`
     SELECT e.data->>'$.unit' unit, j.symbol, j.started, j.result->>'$.check.patch' patch,
-      CASE WHEN j.result->>'$.check.status'='passed' AND j.result->>'$.check.score_after'=100
+      CASE WHEN j.result->>'$.check.status'='passed' AND j.result->>'$.check.score_after'=100 AND j.result->>'$.check.fresh'=1
         THEN j.result->>'$.check.falls' END falls
     FROM job j JOIN event e ON j.id=e.job AND e.kind='start' WHERE j.id=?`)
   const patches = builds.slice(1).map(({ job, hash, result }) => {

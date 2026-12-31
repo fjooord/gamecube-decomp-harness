@@ -206,7 +206,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   let broken = false
   const integrate = (c: Candidate, check: Check) => writer.withPermit(Effect.gen(function* () {
     const review = check.review
-    if (check.status !== "passed" || check.score_after !== 100 || check.patch !== c.patch || !review ||
+    if (check.status !== "passed" || check.score_after !== 100 || check.patch !== c.patch ||
+        (check.falls?.length && check.fresh !== true) || !review ||
         typeof review !== "object" || !("verdict" in review) || review.verdict !== "natural")
       return yield* Effect.fail(new Error("Integration requires the exact, naturally reviewed patch"))
     if (broken || !log || !checks) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))

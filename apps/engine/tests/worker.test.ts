@@ -9,6 +9,7 @@ import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 import { call, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
+import { tools } from "../tools"
 import { candidates } from "../measure"
 import { Reader, outcome } from "../view/reader"
 import { sandbox, sweep } from "../sandbox"
@@ -55,8 +56,6 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
     }
     expect(j.tries(job)).toBe(2)
     const member = "TPoint::mValue", accessor = "getValue"
-    const falls = Array.from({ length: 19 }, (_, i) => ({ unit: "demo", function: "frame" + i,
-      from: 98.3, to: 98.2, bytes: 4, lost_right_place: i < 3 }))
     const evidence = ["8 nearer, 5 farther, 3 against because a right place is wrong now. Chance 0.01 after three tries."]
     const checks: string[][] = [], probes: unknown[] = []
     for (const enabled of [false, true]) {
@@ -67,7 +66,7 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
           if (args[0] === "diff") return Effect.succeed(JSON.stringify({ ...job, function: job.symbol, score: 90, rows: [] }))
           checks.push(args)
           return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, patch: "edited", reasons: [],
-            ...(enabled && { falls, evidence }) }))
+            ...(enabled && { falls: [], evidence, fresh: true }) }))
         },
         exec: (argv: string[], input?: string, seconds?: number) => {
           if (argv[0] === "sh") return Effect.succeed(enabled ? 'accessor\n{"error":"use: gc check [--tries N]"}' : '{"error":"use: gc check"}')
@@ -94,10 +93,10 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
       const reader = new Reader(j.db)
       reader.read()
       expect(reader.workerPrompt).toBe(prompt.content)
-      expect(facts).toEqual([enabled ? { falls, evidence } : undefined])
+      expect(facts).toEqual([enabled ? { falls: [], evidence } : undefined])
       if (enabled) {
-        expect(data.checks[0]).toMatchObject({ falls, evidence })
-        expect(data.result.check).toMatchObject({ falls, evidence })
+        expect(data.checks[0]).not.toHaveProperty("fresh")
+        expect(data.result.check).toMatchObject({ falls: [], evidence })
         expect(data.tests).toMatchObject([{ member, accessor, score: 96, verdict: "holds", patch: "getter" }])
         expect(j.edits(id, data.tests[0].id)).toBeUndefined()
         expect(data.answers.at(-1)?.text).toContain("Coding tools are off")
@@ -106,6 +105,47 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
     expect(probes).toEqual([[["/opt/gc/accessor", "--member", member, "--with", accessor], "", 300]])
     const target = ["check", "--function", job.symbol, "--unit", job.unit]
     expect(checks).toEqual([target, [...target, "--tries", "3"]])
+  } finally { j.db.close() }
+})
+
+test("only a fresh check of the same patch can authorize falls or supply review evidence", async () => {
+  const j = new Journal(":memory:")
+  try {
+    const falls = Array.from({ length: 19 }, (_, i) => ({ unit: "demo", function: "frame" + i,
+      from: 98.3, to: 98.2, bytes: 4, lost_right_place: i < 3, change: i % 2 ? "frame" : "code" }))
+    const evidence = ["The fresh check confirmed the shared cause."]
+    const worker = { status: "passed", score_before: 90, score_after: 100, reasons: [], fresh: true,
+      patch: "edited", falls: [falls[0]], evidence: ["forged"] }
+    for (const change of [{}, { patch: "different" }, { status: "rejected" }]) {
+      const id = j.start(job)
+      j.test(id, "one", "two", null, { id: "x", score: 95, error: null, ms: 1 })
+      const calls: string[][] = [], inputs: unknown[] = []
+      const box = { name: "worker", exec: () => Effect.succeed("source"),
+        gc: (args: string[]) => { calls.push(args); return Effect.succeed(JSON.stringify(worker)) } }
+      const { checkFinish } = tools(job, id, j, box, {
+        features: { tries: true, accessor: false }, firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0
+      }, async input => {
+        inputs.push(input.facts)
+        return decision("natural")
+      }, () => {}, undefined, undefined, undefined, (patch, args) => {
+        expect(patch).toBe("edited")
+        calls.push(args)
+        return Effect.succeed(JSON.stringify({ ...worker, falls, evidence, ...change }))
+      })
+      await Effect.runPromise(checkFinish("test"))
+      expect(calls).toEqual([calls[0], calls[0]])
+      expect(calls[0].slice(-2)).toEqual(["--tries", String(j.tries(job))])
+      const saved = j.export(id)!
+      if ("patch" in change || "status" in change) {
+        expect(saved.checks[0].status).toBe("rejected")
+        expect(inputs).toEqual([])
+      } else {
+        expect(inputs).toEqual([{ falls, evidence }])
+        expect(saved.checks[0]).toMatchObject({ falls, evidence, fresh: true })
+        expect(saved.result.check).toMatchObject({ falls, evidence, fresh: true })
+      }
+      expect(JSON.stringify(saved.checks)).not.toContain("forged")
+    }
   } finally { j.db.close() }
 })
 

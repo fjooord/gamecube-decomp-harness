@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
 
 report = Path("build/GMSJ01/report.json")
 previous = Path("/tmp/engine-previous.json")
@@ -88,9 +87,8 @@ def prepare():
         shutil.copy2(path, base / path.name)
     revision = git("rev-parse", "HEAD")
     (base / "revision").write_text(revision + "\n")
-    index = base / "like.pickle"
-    if not index.exists() or not (base / "inlines.tsv").exists() or time.time() - index.stat().st_mtime >= 600:
-        subprocess.run(["python3", "/opt/gc/like.py", "build"], check=True, stdout=sys.stderr)
+    # Keep like.pickle and inlines.tsv from the original prepared game.
+    # Rebuilding here would let a worker's match become evidence for another.
     return revision
 
 
@@ -100,8 +98,9 @@ def compare_clean(expected, actual):
 
 
 def unexpected_declines(changes, falls):
-    # Other commits can change the starting score after gc check. Preserve
-    # both its floor and its maximum loss, with no rounding allowance.
+    # A concurrent change can move either endpoint. The fresh check permits
+    # 0.05 points of drift on the new score or on the size of the loss.
+    drift = Decimal("0.05")
     limits = {}
     for f in falls:
         key = f["unit"], f["function"]
@@ -109,14 +108,14 @@ def unexpected_declines(changes, falls):
         if key in limits or not 0 <= end < start < 100:
             limits[key] = None
         else:
-            limits[key] = end, Decimal(str(start)) - Decimal(str(end))
+            limits[key] = Decimal(str(end)) - drift, Decimal(str(start)) - Decimal(str(end)) + drift
     refused = []
     for c in changes:
         start, end = c["before"], c["after"]
         if end >= start:
             continue
         limit = limits.get((c["unit"], c["symbol"]))
-        if start == 100 or not limit or end < limit[0] or Decimal(str(start)) - Decimal(str(end)) > limit[1]:
+        if start == 100 or not limit or (Decimal(str(end)) < limit[0] and Decimal(str(start)) - Decimal(str(end)) > limit[1]):
             refused.append(c)
     return refused
 
@@ -192,10 +191,13 @@ def measure(request):
         if revision != Path("build/gc-base/revision").read_text().strip() or git("status", "--porcelain"):
             raise RuntimeError("Use a clean prepared game")
         previous.write_bytes(Path("build/gc-base/report.json").read_bytes())
-    elif mode in ("add", "restore", "replay"):
+    elif mode in ("add", "restore", "replay", "stage"):
         reason, paths = apply(request["patch"])
         if reason:
             return dict(reason=reason)
+        if mode == "stage":
+            git("reset", "-q")
+            return {}
         if mode == "restore":
             commit(request)
             return {}

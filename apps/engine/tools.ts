@@ -55,7 +55,8 @@ const check = Schema.StructWithRest(Schema.Struct({
   status: Schema.Literals(["nothing", "passed", "rejected"]), reasons: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)), evidence: Schema.optionalKey(Schema.Array(Schema.String)),
   falls: Schema.optionalKey(Schema.Array(Schema.StructWithRest(Schema.Struct({
-    unit: Schema.String, function: Schema.String, from: Schema.Number, to: Schema.Number, bytes: Schema.Number
+    unit: Schema.String, function: Schema.String, from: Schema.Number, to: Schema.Number, bytes: Schema.Number,
+    change: Schema.optionalKey(Schema.Literals(["frame", "code"]))
   }), extra))),
   score_before: Schema.NullOr(Schema.Number), score_after: Schema.NullOr(Schema.Number), patch: Schema.String
 }), extra)
@@ -105,10 +106,28 @@ print("Updated", path)`
 
 // MCP callbacks share one runtime. Pass turn cancellation through to sandbox exec.
 export const callbacks = ManagedRuntime.make(Layer.empty)
+type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
+
+// A worker can replace its own scorer. Only the engine can grant permission
+// for a decline, and only for the exact patch it checked in isolation.
+const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
+function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
+  return Effect.gen(function* () {
+    const { fresh, integrated, review, ...worker } = yield* decodeCheck(yield* box.gc(args))
+    if (!worker.falls?.length) return worker
+    const verified = recheck && (yield* recheck(worker.patch, args).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
+    if (!verified || verified.patch !== worker.patch) return {
+      status: "rejected" as const, score_before: null, score_after: null, patch: worker.patch,
+      reasons: ["Could not confirm this patch in a clean checkout."]
+    }
+    return { ...verified, fresh: true }
+  })
+}
+
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
   reviewer: Reviewer, unavailable: (down: boolean) => void, shared?: SharedGame,
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>,
-  facts?: (patch: string) => Effect.Effect<Input["facts"]>) {
+  facts?: (patch: string) => Effect.Effect<Input["facts"]>, recheckPatch?: Recheck) {
   const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
     description: string, parameters: P, action: (input: Static<P>) => Effect.Effect<unknown, unknown>) {
@@ -162,8 +181,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   const recheck = Symbol("recheck")
   const checkOnce = (reason: string, out_of_ideas: boolean, terminal: boolean, retry: boolean, origin?: "search") => Effect.gen(function* () {
     const tries = state.features?.tries ? ["--tries", String(journal.tries(job))] : []
-    const raw = yield* box.gc(["check", ...target, ...tries])
-    let result: Check = { ...yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw), ...version(), ...(origin && { origin }) }
+    const scored = yield* confirmed(box, ["check", ...target, ...tries], recheckPatch)
+    let result: Check = { ...scored, ...version(), ...(origin && { origin }) }
     state.unchecked = false
     state.refused = false
     journal.event(id, "check", { reason, ...result })

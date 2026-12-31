@@ -129,7 +129,8 @@ It gets up to eight distinct sets of changed lines from exact tests on the same 
 Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.
 `exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
 When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
-The judge also gets the full `falls` list. For a shared cause the first evidence entry reports counts, tries and chance.
+The judge also gets the full `falls` list, including the `frame` or `code` change when available.
+For a shared cause the first evidence entry reports counts, tries and chance.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
 Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
@@ -241,11 +242,15 @@ If a clean merge changes the added or removed lines, the engine checks and revie
 Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
 incomparable reports and missed targets. An exact function can never lose its match.
 An unfinished function may lose points only if the passed check for this patch lists its unit and symbol in `falls`.
-The score must remain at least `to` and the drop must be at most `from - to`. Clean builds and corrections enforce the same bounds.
+When the worker reports any falls, the engine checks the same patch and try count in a fresh sandbox on its pinned game.
+Only the fresh result supplies the decision, evidence and permitted falls. A different patch or a failed recheck cannot authorize a loss.
+The new score must reach `to - 0.05` or the drop must be at most `from - to + 0.05` points.
+Clean builds and corrections enforce the same limits.
 A refusal leaves the latest version intact.
 The worker receives the reason and a fresh checkout with its changes applied where possible. It keeps its remaining coding time.
-A successful build updates the baseline sources, objects and report. The engine refreshes the similarity index at most once per ten minutes.
-Every waiting target that reaches 100% becomes done. The lead's `status` and `job` show how many functions
+A successful build updates the baseline sources, objects and report. Similarity and inline examples keep the original prepared game's indices.
+Every waiting target that reaches 100% becomes done. A correction that removes that match reopens the waiting entry.
+The lead's `status` and `job` show how many functions
 the published job made exact in `gained`, including functions that were never queued.
 
 For a worker on another machine, the pinned checkout offers a lazy `bundle` effect shared by workers on that revision.

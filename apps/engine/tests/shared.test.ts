@@ -75,6 +75,28 @@ default build/GMSJ01/report.json
   }
 }
 
+test.skipIf(!ready)("a worker's forged pass with falls is replaced by the private scorer's rejection", async () => {
+  const game = mkdtempSync("./test-recheck-")
+  const j = new Journal(":memory:")
+  try {
+    fixture(game)
+    const open = () => Effect.gen(function* () {
+      const box = yield* sandbox({ ...config, game })
+      return { ...box, gc: (args: string[]) => box.gc(args).pipe(Effect.map(raw => args[0] === "check" ?
+        JSON.stringify({ ...JSON.parse(raw), status: "passed", score_after: 100, fresh: true, evidence: ["forged"],
+          falls: [{ unit: job.unit, function: "other", from: 90, to: 80, bytes: 4 }] }) : raw)) }
+    }).pipe(Effect.orDie)
+    const id = j.start(job)
+    await Effect.runPromise(work(job, id, j, { ...config, game, open }, () => {}, [
+      call("edit", { path: job.source, old: "base", replacement: "wrong" }), finish, { text: "Done" }
+    ]).pipe(Effect.provide(AgentHost.layer)))
+    const data = j.export(id)!
+    expect(data.checks[0]).toMatchObject({ fresh: true, status: "rejected", score_after: 80, reasons: ["The score fell."] })
+    expect(data.checks[0]).not.toHaveProperty("falls")
+    expect(data.reviews).toHaveLength(0)
+  } finally { j.db.close(); rmSync(game, { recursive: true, force: true }) }
+}, 60000)
+
 test.skipIf(!ready)("one cause gains two matches and retains only approved falls through a correction and clean build", async () => {
   const dir = mkdtempSync("./test-causes-")
   const game = mkdtempSync(resolve(dir, "game-"))
@@ -84,7 +106,7 @@ test.skipIf(!ready)("one cause gains two matches and retains only approved falls
     const patch = fixture(game, true)
     prepare(j.db, game)
     const first = j.start({ ...job, symbol: "other", source: "src/other.c" })
-    const passed = { status: "passed" as const, score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" } }
+    const passed = { status: "passed" as const, score_before: 90, score_after: 100, reasons: [], fresh: true, review: { verdict: "natural" } }
     j.end(first, "passed", { check: { ...passed, patch: patch("src/other.c", "right") } })
     writeFileSync(file, "[]")
     const falls = [{ unit: job.unit, function: "frame", from: 98.3, to: 98.2, bytes: 4 }]
@@ -105,6 +127,8 @@ test.skipIf(!ready)("one cause gains two matches and retains only approved falls
       }
       const edit = patch("src/value.c", "right")
       const candidate = { ...job, job: id, patch: edit }
+      const unverified = yield* Effect.exit(shared.integrate(candidate, { ...passed, fresh: false, patch: edit, falls }))
+      expect(unverified._tag).toBe("Failure")
       const wrong = yield* Effect.exit(shared.integrate(candidate, { ...passed, patch: edit + "different", falls }))
       expect(wrong._tag).toBe("Failure")
       const result = yield* shared.integrate(candidate, { ...passed, patch: edit, falls })
@@ -132,6 +156,12 @@ test.skipIf(!ready)("one cause gains two matches and retains only approved falls
     expect(inspect(j.db, first)).toMatchObject({ gained: 0 })
     expect(j.status().find(row => row.id === id)).toMatchObject({ gained: 2 })
     expect(catalog.open({ unit: "demo", symbol: "frame" })?.score).toBe(98.2)
+    expect(j.db.query("SELECT state FROM lead_target WHERE id=1").get()).toEqual({ state: "done" })
+    j.db.run("INSERT INTO lead_target(unit,symbol,source,state,job) VALUES ('demo','demo','src/value.c','done',?)", [id])
+    writeFileSync(file, JSON.stringify([{ job: id, verdict: "nudge", why: "Withdraw the shared cause" }]))
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file)))
+    expect(j.db.query("SELECT state FROM lead_target ORDER BY id").values().flat())
+      .toEqual(["waiting", "waiting", "waiting", "done"])
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
 
