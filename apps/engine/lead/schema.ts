@@ -30,6 +30,8 @@ function project(db: Database, name: string, when: string, sql: string) {
 export function upgradeQueue(db: Database) {
   if (!db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='imported'").get())
     db.run("ALTER TABLE lead_target ADD COLUMN imported TEXT")
+  if (!db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='retry_of'").get())
+    db.run("ALTER TABLE lead_target ADD COLUMN retry_of TEXT")
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_pending' AND sql LIKE '%imported IS NULL%'").get())
     db.run(`DROP INDEX IF EXISTS lead_pending;
       CREATE UNIQUE INDEX lead_pending ON lead_target(unit,symbol) WHERE state IN ('waiting','active') AND imported IS NULL`)
@@ -54,7 +56,8 @@ export function prepare(db: Database, game: string) {
     db.run(`
       CREATE TABLE lead_target (
         id INTEGER PRIMARY KEY, unit TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL,
-        note TEXT, budget REAL, state TEXT NOT NULL DEFAULT 'waiting', job TEXT, stop INTEGER DEFAULT 0, imported TEXT
+        note TEXT, budget REAL, state TEXT NOT NULL DEFAULT 'waiting', job TEXT, stop INTEGER DEFAULT 0, imported TEXT,
+        retry_of TEXT
       );
       CREATE UNIQUE INDEX lead_pending ON lead_target(unit,symbol) WHERE state IN ('waiting','active') AND imported IS NULL;
       CREATE UNIQUE INDEX lead_file ON lead_target(source) WHERE state='active';

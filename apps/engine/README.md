@@ -228,6 +228,33 @@ The journal saves the decision and accepted patch together. Startup repairs a mi
 The dashboard reads the same build sequence as before. Each row records one attempt, so a job can appear more than once.
 Pass `--from open.json` to the first batch to record the optional initial target count.
 
+## Switch a persistent journal to the shared game
+
+Use this once for a journal that ran with a separate measurement process.
+Set `ENGINE_GAME` and `ENGINE_IMAGE` to the new prepared game and image.
+The starting revision and baseline report must match the old game.
+Supply a JSON array of review corrections in `verdicts.json`. Each entry has `job`, `verdict` and `why`.
+Use `natural`, `nudge` or `unsure`. Use `[]` to keep every existing verdict.
+
+While the old engine runs, take a snapshot and build a plan from its natural exact matches.
+
+```sh
+sqlite3 -readonly run.sqlite '.backup snapshot.sqlite'
+node_modules/.bin/engine prepare-switch --db snapshot.sqlite --verdicts verdicts.json --out plan.json
+```
+
+Stop the old engine and its measurement process. Back up the journal and build history together.
+Start the new engine on the original journal. This example keeps workers paused until the lead raises the count.
+
+```sh
+bun apps/engine/launch.ts run --db run.sqlite --verdicts verdicts.json --prepared plan.json --workers 0
+```
+
+The engine verifies the shared prefix of the plan, then builds the remaining patches in completion order.
+It queues changed diffs for a fresh check and review. It gives each conflict or score regression one new attempt
+with the earlier patch as text, leaving the checkout clean. It skips solved, reserved and already retried targets.
+On later restarts, omit `--verdicts` and `--prepared`.
+
 ## Import outside patches
 
 Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
@@ -264,8 +291,9 @@ with the recorded history. Workers and integrations can continue while it builds
 The engine runs this check automatically after a new match, at most once per hour.
 It checks for new matches every 30 seconds and once at the end of a batch.
 The `verification` table in `.builds.sqlite` stores the build number, revision, start time, duration and result.
-A score difference blocks new matches immediately. An error or interruption retries after 30 seconds.
-Three consecutive errors block integration across restarts. Inspect the recorded differences,
+A failed clean build or a score difference blocks new matches immediately.
+An incomplete check retries after 30 seconds. Three consecutive incomplete checks block integration across restarts.
+Inspect the recorded differences,
 correct the cause and run `engine verify` again. Only an explicit successful check at the same or a later
 version clears the block. Existing accepted patches stay in the history.
 

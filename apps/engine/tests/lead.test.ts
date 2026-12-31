@@ -303,3 +303,46 @@ test("the lead counts only published search matches, including one interrupted a
   expect(journal.searchCount()).toBe(1)
   expect(journal.status().find(row => row.id === id)).toMatchObject({ origin: "search" })
 })
+
+test("switch conflicts and regressions get one retry with the old patch and no duplicate reservations", async () => {
+  const { db, journal, dir, report } = setup(3)
+  prepare(db, dir)
+  const work = ["a", "b", "c", "unit0", "unit1", "unit2"].map((unit, i) => {
+    const target = { unit, symbol: ["alpha", "beta", "gamma"][i] ?? unit, source: unit + ".cpp" }
+    const job = journal.start(target)
+    journal.end(job, "passed", { check: { status: "passed", score_after: 100, patch: "+old " + unit } })
+    return { job, ...target }
+  })
+  journal.event(work[0].job, "switch", {})
+  for (const [i, row] of work.entries())
+    journal.event(row.job, "integration", { result: { reason: i === 1 ? "made others worse" : i === 2 ? "duplicate" : "conflict" } })
+  const later = journal.start(work[3])
+  journal.end(later, "nothing", {})
+  db.run("INSERT INTO lead_target(unit,symbol,source) VALUES ('unit1','unit1','unit1.cpp')")
+  const history = new Database(historyPath(db))
+  clean.push(() => history.close())
+  const log = recorder(history, work[0].job)
+  const base = { exact: 0, total: 12, matchedBytes: 0, codeBytes: 168, changes: [], report }
+  log.record(null, base)
+  log.record({ ...work[5], patch: "solved" }, { ...base, exact: 1, report: "next",
+    changes: [{ unit: "unit2", symbol: "unit2", before: 91, after: 100 }] })
+  const started: string[] = []
+  for (const workers of [0, 3, 0]) {
+    const fiber = Effect.runFork(runContinuously(db, dir, workers, job => Effect.sync(() => {
+      if (job.retryOf) {
+        expect(journal.history(job)).toContainEqual({ unappliedPatch: "+old " + job.unit })
+        started.push(job.unit)
+      }
+      journal.end(journal.start(job), "nothing", {})
+    })))
+    try {
+      const ready = () => db.query(`SELECT 1 FROM lead_settings WHERE owner=? AND workers=?
+        AND (?=0 OR (SELECT count(*) FROM lead_target WHERE state='done')=3)`).get(process.pid, workers, workers)
+      for (let i = 0; i < 100 && !ready(); i++)
+        await Bun.sleep(20)
+      expect(ready()).toBeTruthy()
+      expect(db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 3 })
+    } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+  }
+  expect(started.sort()).toEqual(["a", "b"])
+})

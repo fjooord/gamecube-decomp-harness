@@ -7,7 +7,9 @@ import { started } from "../agent-home"
 import { Journal } from "../store"
 
 export type Pending = Job & { imported?: { patch: string; note: string; from: string } }
-type Reservation = Omit<Job, "note"> & { targetId: number; note: string | null; budget: number | null; imported: string | null }
+type Reservation = Omit<Job, "note" | "retryOf"> & {
+  targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
+}
 type Slot = { target: number; fiber: Fiber.Fiber<void> }
 const workers = (db: Database) => db.query<{ workers: number }, []>("SELECT workers FROM lead_settings").get()!.workers
 
@@ -32,6 +34,30 @@ export function enqueueImports(db: Database, jobs: readonly Pending[], scripted:
   }).immediate()
 }
 
+// The switch measures already closed jobs. Normal workers integrate before
+// closing and handle a refusal themselves. Never schedule those a second time.
+function retrySwitched(db: Database, catalog: Catalog) {
+  const change = db.query<{ seq: number }, []>("SELECT rowid seq FROM event WHERE kind='switch' LIMIT 1").get()
+  if (!change) return
+  const refused = db.query<{ job: string; unit: string; symbol: string; reason: string }, [number]>(`
+    SELECT e.job,a.unit,j.symbol,e.data->>'$.result.reason' reason
+    FROM event e JOIN job j ON j.id=e.job JOIN lead_attempt a ON a.job=j.id
+    WHERE e.rowid>? AND e.kind='integration' AND reason IN ('conflict','made others worse')
+      AND EXISTS (SELECT 1 FROM event WHERE job=j.id AND kind='closed' AND rowid<e.rowid)
+      AND NOT EXISTS (SELECT 1 FROM job later JOIN lead_attempt b ON b.job=later.id
+        WHERE later.symbol=j.symbol AND b.unit=a.unit AND later.started>=e.at)
+    ORDER BY e.rowid DESC`).all(change.seq)
+  for (const row of refused) {
+    const open = catalog.open(row)
+    if (!open) continue
+    db.run(`INSERT INTO lead_target(unit,symbol,source,note,retry_of)
+      SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target
+        WHERE unit=? AND symbol=? AND (state IN ('waiting','active') OR retry_of IS NOT NULL))`,
+      [row.unit, row.symbol, open.source, `Shared build refusal: ${row.reason}. Adapt the earlier patch to the current game.`,
+        row.job, row.unit, row.symbol])
+  }
+}
+
 // Only the engine claims work. Serialize claims with lead edits, not with
 // sandbox startup or cleanup. A target stays reserved until its fiber exits.
 function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
@@ -42,12 +68,12 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
     while (busy.has(place)) place++
     for (;;) {
       const row = db.query<Reservation, []>(`
-        SELECT id targetId,unit,symbol,source,note,budget,imported FROM lead_target q WHERE state='waiting'
+        SELECT id targetId,unit,symbol,source,note,budget,imported,retry_of retryOf FROM lead_target q WHERE state='waiting'
           AND NOT EXISTS (SELECT 1 FROM lead_target WHERE source=q.source AND state='active')
           AND (imported IS NULL OR (SELECT count(*) FROM lead_target WHERE state='active' AND imported IS NOT NULL)<4)
         ORDER BY imported IS NULL,id LIMIT 1`).get()
       if (!row) return
-      const { targetId, budget, note, imported, ...target } = row
+      const { targetId, budget, note, imported, retryOf, ...target } = row
       if (catalog.open(target)?.source !== target.source) {
         db.run("UPDATE lead_target SET state='obsolete' WHERE id=?", [targetId])
         continue
@@ -55,7 +81,7 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
       db.run("UPDATE lead_target SET state='active' WHERE id=?", [targetId])
       const waiting = db.query<{ n: number }, []>("SELECT count(*) n FROM lead_target WHERE state='waiting'").get()!.n
       return { job: { ...target, targetId, ...(note && { note }), ...(budget && { budget_minutes: budget }),
-          ...(imported && { imported: JSON.parse(imported) }) },
+          ...(retryOf && { retryOf }), ...(imported && { imported: JSON.parse(imported) }) },
         place, places, waiting }
     }
   }).immediate()
@@ -80,6 +106,7 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
       db.run(`UPDATE lead_target SET state='done' WHERE state='active' AND EXISTS
         (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL AND (status!='interrupted' OR lead_target.stop=1))`)
       db.run("UPDATE lead_target SET state='waiting', job=NULL WHERE state='active'")
+      retrySwitched(db, catalog)
       if (db.query("SELECT 1 FROM lead_target,lead_settings WHERE state='waiting' AND imported IS NOT NULL AND scripted!=?").get(+scripted))
         throw new Error("Restart with the same --fake setting to finish queued imports.")
       db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers), scripted=?",

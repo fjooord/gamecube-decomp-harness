@@ -112,13 +112,16 @@ export class Journal {
       FROM test WHERE job=? AND id=? AND score IS NOT NULL`).get(job, id)?.edits
   }
 
-  history({ symbol, source, note }: Job) {
+  history({ symbol, source, note, retryOf }: Job) {
     const tests = this.db.query(`SELECT idea, expect, score, test.id FROM test JOIN job ON job.id=test.job
       WHERE symbol=? AND source=? ORDER BY test.rowid DESC LIMIT 40`).all(symbol, source)
     const clues = this.db.query<{ data: string }, [string, string]>(`SELECT data FROM event JOIN job ON job.id=event.job
       WHERE symbol=? AND source=? AND kind='review' AND json_extract(data,'$.verdict')='nudge'
       ORDER BY event.rowid DESC LIMIT 5`).all(symbol, source)
-    return [...(note ? [{ leadNote: note }] : []), ...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
+    const retry = retryOf && this.db.query<{ patch: string }, [string, string]>(
+      "SELECT result->>'$.check.patch' patch FROM job WHERE id=? AND symbol=?").get(retryOf, symbol)
+    return [...(note ? [{ leadNote: note }] : []), ...(retry ? [{ unappliedPatch: retry.patch }] : []),
+      ...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
   }
 
   earlier({ symbol, unit }: Job) {
