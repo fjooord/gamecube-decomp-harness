@@ -32,9 +32,16 @@ GESSO, CONTAINER, CALL = "src/Enemy/bossgesso.cpp", "void TBossGesso::performInC
 LINK, HANACHAN = "linkSelect__6TGuideFv", "src/Enemy/BossHanachanAnm.cpp"
 JGEOMETRY = "libs/JSystem/include/JSystem/JGeometry"
 VEC3, MATRIX, PLUS = f"{JGEOMETRY}/JGVec3.hpp", f"{JGEOMETRY}/JGMatrix44.hpp", "\tTVec3 operator+(const TVec3& other) const\n\t{\n\t\tTVec3 result = *this;\n"
+TURTLE, FIRE, MOVE = "src/Enemy/tamaNoko.cpp", "src/Enemy/hinokuri2.cpp", "isCollidMove__9TTamaNokoFP9THitActor"
+WRONG_STATE = "\t\treturn true;\n\n\tif (mSpine->getCurrentNerve() == &TNerveTamaNokoSleep::theNerve()) {\n"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
+
+
+def ask_for_the_right_state():
+    """The report has this function at 100%, because it does not compare the names that an instruction uses."""
+    edit(TURTLE, WRONG_STATE, WRONG_STATE.replace("Sleep", "Down"))
 
 
 def improve():
@@ -279,6 +286,26 @@ CASES = {
         lambda: fill_the_container(False),
         lambda a: a["status"] == "nothing" and sizes(a) == [("performInContainer", "unproved", 4, 256, 256)] and "no function of the original shows its code" in a["evidence"][0],
         ["--function", "perform__10TBossGessoFUlPQ26JDrama9TGraphics", "--tries", "100"],
+    ),
+    "a finished function that asks for the wrong state": (
+        ask_for_the_right_state,
+        lambda a: a["status"] == "passed" and a["better"] == [] and {(v["function"], v["state"]) for v in a["values"]} == {(MOVE, "repaired")} and any("TNerveTamaNokoDown now, as the game" in e for e in a["evidence"]),
+        ["--function", MOVE],
+    ),
+    "the same, and a number of a finished function that gets wrong": (
+        lambda: (ask_for_the_right_state(), edit(FIRE, "mSLBodyHitR, 175.0f", "mSLBodyHitR, 170.0f")),
+        lambda a: says(a, "uses 170.0 now, and the game has 175.0. Before the edit it was right"),
+        ["--function", MOVE],
+    ),
+    "the right state, and a layer that rides along": (
+        lambda: (ask_for_the_right_state(), add_a_layer()),
+        lambda a: says(a, "only the stack frame supports a shared change of this edit", f"{LAYER} fails alone"),
+        ["--function", MOVE, "--tries", "100"],
+    ),
+    "the right state, and an edit of another function that moves its frame": (
+        lambda: (ask_for_the_right_state(), edit(JUMP, SLIP, SLIP.replace("mPosition.y", "getPosition().y"))),
+        lambda a: says(a, "the edit also changes slipFalling__6TMarioFv, and that change has no proof of its own"),
+        ["--function", MOVE, "--tries", "100"],
     ),
     "with support, and a finished function falls": (
         read_the_field,

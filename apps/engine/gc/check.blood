@@ -17,6 +17,8 @@ pub struct CheckAnswer {
     better: Vec<Change>, worse: Vec<Change>, falls: Vec<Fall>,
     /// The functions that the linker took out and that have another size than in the base.
     sizes: Vec<SizeRow>,
+    /// What functions with the right instructions use from outside, where the edit changed it.
+    values: Vec<ValueRow>,
     map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
 }
 
@@ -188,7 +190,7 @@ priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64
 }
 
 /// What the objects say. `frames_only`: nothing but stack frames supports the edit.
-priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [] }
+priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [] }
 
 /// What an edit did to one function: `x` in the object `a`, `y` in `b`, and `g` in the original.
 pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object, g: Function, code: bool) -> Moved {
@@ -222,11 +224,6 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             .Stack => { if all == .Same { all = .Stack } }
             .Same => {}
         }
-        for c in better {
-            if c.unit != u.name { continue }
-            if a.function(c.function) is .Some(x) && b.function(c.function) is .Some(y) && compare_functions(a, x, b, y) == .Stack { continue }
-            code_is_better = true
-        }
         let target = Object.parse(std.sys.Fs.read("$WORK/${u.target_path}")?)?
         let sizes = compare_sizes(u.name, unused.lookup(stem_of(u.base_path)) ?? [], a, b, target)
         try { prove_sizes(read_unit(u, ninja)?, mut sizes, a, b, target, tools, scratch)? } catch {
@@ -234,9 +231,19 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             _ => ?,
         }
         out.sizes.append_move(sizes)
+        // The functions whose frame moved and nothing else that a score can see.
+        let by_frame: Vec<str> = []
         for g in target.functions {
             if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) {
-                let how = compare_functions(a, x, b, y)
+                let (old, new, theirs) = (read_body(a, x), read_body(b, y), read_body(target, g))
+                let how = compare_bodies(old, new)
+                if how == .Code {
+                    let (was, now) = (wrong_operands(old, theirs), wrong_operands(new, theirs))
+                    // The instructions were right and still are, so the code did not move.
+                    if was is .Some(_) && now is .Some(_) { how = if moves_frame(old, new) { .Stack } else { .Same } }
+                    out.values.append_move(if was is .None && now is .None { lost_values(u.name, g.name, code_of(old, []), code_of(new, []), code_of(theirs, [])) } else { compare_values(u.name, g.name, was, now) })
+                }
+                if how == .Stack { by_frame.push(g.name.clone()) }
                 if how != .Same {
                     let m = read_move(a, x, b, y, target, g, how == .Code)
                     out.moved.push(Moved { unit: u.name.clone(), from: score_in(base, u.name, g.name), to: score_in(now, u.name, g.name), ..m })
@@ -248,8 +255,11 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             if hidden == "" { continue }
             // The base can hold the same mistake already.
             if score_in(base, u.name, g.name) == 100.0 && a.function(g.name) is .Some(x) && hidden_difference(a, x, target, g) == hidden { continue }
+            // A lost value has its own sentence.
+            if out.values.any({ r => r.unit == u.name && r.function == g.name && r.state == "lost" }) { continue }
             out.reasons.push("${g.name} in ${u.name} is at 100%, but $hidden")
         }
+        for c in better { if c.unit == u.name && !by_frame.contains(c.function) { code_is_better = true } }
     }
     out.frames_only = all == .Stack || (!better.is_empty() && !code_is_better)
     out
@@ -405,7 +415,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
         status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [], falls: [],
-        sizes: [], map_errors: [], evidence: [], files: [], formatted: [], patch: "",
+        sizes: [], values: [], map_errors: [], evidence: [], files: [], formatted: [], patch: "",
     }
     for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
     if out.files.is_empty() { return out }
@@ -447,20 +457,24 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         if r.before is .None && r.now is .Some(_) && !is_edited(edits, r.function) { seen.sizes[i] = SizeRow { state: "new", ..r.clone() } }
     }
     let repaired = seen.sizes.filter({ r => r.state == "repaired" })
-    if seen.sizes.any({ r => r.state == "lost" }) || seen.moved.any({ m => m.code && m.to < m.from }) || worse.any({ w => w.from == 100.0 }) { repaired = [] }
-    let by_size = !repaired.is_empty()
+    let is_harmful = seen.sizes.any({ r => r.state == "lost" }) || seen.values.any({ r => r.state == "lost" }) || seen.moved.any({ m => m.code && m.to < m.from }) || worse.any({ w => w.from == 100.0 })
+    if is_harmful { repaired = [] }
+    // A thing outside of the frames that is right now: a size of the map, or a value that a function reads.
+    let by_fact = !repaired.is_empty() || (!is_harmful && seen.values.any({ r => r.state == "repaired" }))
     let (good, bad) = size_texts(seen.sizes)
-    let proved = !seen.frames_only || !order.is_empty() || by_size
+    let (good_values, bad_values, value_warnings) = value_texts(seen.values)
+    out.warnings.append_move(value_warnings)
+    let proved = !seen.frames_only || !order.is_empty() || by_fact
     out.evidence.append_move(order)
     let lacks = ""
-    let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_size && seen.moved.any({ m => !m.code }))
+    let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_fact && seen.moved.any({ m => !m.code }))
     if !proved || !worse.is_empty() || ask {
         let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
         if !proved || ask {
             let by_code = proved
             let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, claim, ballot) }
             proved = proof.proved
-            let own = if by_size && seen.frames_only && proved && claim.support == "" { own_frames(seen.moved, edits, repaired, claim.tries ?? TRIES) } else { [] }
+            let own = if by_fact && seen.frames_only && proved && claim.support == "" { own_frames(seen.moved, edits, repaired, claim.tries ?? TRIES) } else { [] }
             if !own.is_empty() {
                 proved = false
                 proof.lacks = "the edit also changes ${some_names(own, 200)}, and that change has no proof of its own"
@@ -486,16 +500,19 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
             else { "${w.function} in ${w.unit} went from ${percent(w.from)} to ${percent(w.to)}" })
     }
     out.reasons.append_move(bad)
+    out.reasons.append_move(bad_values)
     out.evidence.append_move(good)
+    out.evidence.append_move(good_values)
     out.reasons.append_move(lost_data(base, now))
     out.reasons.append_move(seen.reasons)
     if !proved { out.reasons.push(lacks) }
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
-    out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() && !by_size { "nothing" } else { "passed" }
+    out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() && !by_fact { "nothing" } else { "passed" }
     out.better = move better
     out.worse = move worse
     out.sizes = seen.sizes
+    out.values = seen.values
     out
 }
 

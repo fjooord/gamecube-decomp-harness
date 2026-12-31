@@ -9,7 +9,7 @@ import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
 import { annotate, summarize } from "./measure/origin"
-import { assessRepair, codeGains, countGains, differentFalls, missingRepairFacts, repairedSizes } from "./repair"
+import { assessRepair, codeGains, countGains, differentFalls, missingRepairFacts, allRepaired, repairedFacts } from "./repair"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -231,10 +231,10 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       state.check = result
       return result
     }
-    const sized = result.status === "passed" && !result.falls?.length && repairedSizes(result.sizes).length > 0
+    const whole = result.status === "passed" && !result.falls?.length && allRepaired(result).length > 0
     if (!origin && !options.repair && options.tryRepair && refresh && result.score_after !== 100 &&
-        (sized || codeGains(result.better).length) && result.patch) {
-      const saved = yield* options.tryRepair(result.patch, reason, sized)
+        (whole || codeGains(result.better).length) && result.patch) {
+      const saved = yield* options.tryRepair(result.patch, reason, whole)
       if (saved) {
         const moved = yield* refresh(saved.rest)
         box = moved.box
@@ -270,9 +270,10 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
-        const sizes = repairedSizes(result.sizes).length
+        const { sizes, values } = repairedFacts(result)
         if (proof) input.repair = { description: "Shared repair below 100%. Judge the whole patch by the same strict rules.",
-          functions: countGains(proof), ...(sizes && { sizes }), scoreAfter: result.score_after }
+          functions: countGains(proof), ...(sizes.length && { sizes: sizes.length }),
+          ...(values.length && { values: values.length }), scoreAfter: result.score_after }
         const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
           [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior

@@ -1,0 +1,120 @@
+/// The report compares instructions and not what they read. A function can be at 100% and read 200 where the game has 100, or ask for another
+/// state of an enemy. This looks at the functions whose instructions are all right, and at each thing outside of the function that they use.
+namespace gc
+
+/// One thing that is not the one of the original. `kind` is `constant` for a value without a name, and `symbol` for a name.
+@derive(Eq, Show)
+pub struct Operand { at: u64, kind: str, ours: str, original: str }
+
+/// The wrong operands of a function whose instructions are right, or nothing when an instruction is wrong. Places in the stack do not count.
+pub fn wrong_operands(ours: Body, target: Body) -> Option<Vec<Operand>> {
+    let out: Vec<Operand> = []
+    if ours.words.len() != target.words.len() { return .None }
+    for i in 0..ours.words.len() {
+        let (x, y, mask) = (ours.words[i], target.words[i], ours.masks[i] | target.masks[i])
+        if x & ~mask != y & ~mask && !(mask == 0 && is_stack_pair(x, y)) || (ours.points_to[i] == "") != (target.points_to[i] == "") { return .None }
+        let kind = hidden_kind(ours, target, i, i)
+        if kind != "" { out.push(Operand { at: i, kind, ours: readable(refers_to(ours, i), x), original: readable(refers_to(target, i), x) }) }
+    }
+    .Some(out)
+}
+
+/// Does any place in the stack differ?
+pub fn moves_frame(x: Body, y: Body) -> bool {
+    for i in 0..std.num.min(x.words.len(), y.words.len()) { if x.masks[i] | y.masks[i] == 0 && is_stack_pair(x.words[i], y.words[i]) { return true } }
+    false
+}
+
+/// The number that `lfs` or `lfd` reads, or the text with its strings as letters.
+priv fn readable(text: str, word: u32) -> str {
+    let digits: u64 = match word >> 26 { 48 | 49 => 8, 50 | 51 => 16, _ => 0 }
+    let parts = text.split(" ")
+    if digits > 0 && parts.len() == 2 && parts[0] == "constant" && parts[1].len() <= digits + 2 {
+        // The zeros at the end are left out.
+        let n: u64 = 0
+        for i in 0..digits { n = n * 16 + (if i + 2 < parts[1].len() { hex_number(parts[1][i + 2..i + 3]) } else { 0 }) }
+        return if digits == 8 { "${f32.from_bits(n.to_u32())}" } else { "${f64.from_bits(n)}" }
+    }
+    let words: Vec<str> = []
+    for p in parts { words.push(letters_of(p) ?? p.clone()) }
+    std.text.join(words, " ")
+}
+
+/// `0x6d6172696f` as `"mario"`, when all bytes are letters or signs.
+priv fn letters_of(hex: str) -> Option<str> {
+    if !hex.starts_with("0x") || hex.len() < 8 { return .None }
+    let bytes: Vec<u8> = []
+    for i in 1..hex.len() / 2 {
+        let c = hex_number(hex[i * 2..i * 2 + 2])
+        if c < 32 || c > 126 { return .None }
+        bytes.push(c.to_u8())
+    }
+    .Some("\"${std.text.from_utf8_lossy(bytes)}\"")
+}
+
+/// What an edit did to one operand of a function. `state` is
+/// `repaired`: it is the one of the original now, and it was not before,
+/// `lost`: it was the one of the original before,
+/// `wrong`: the edit made the instructions right, or put in something else, but not what the original has.
+/// `before` is null when an instruction of the function was wrong.
+@derive(Eq, Show, std.Json)
+pub struct ValueRow { unit: str, function: str, original: str, before: Option<str>, now: str, state: str }
+
+/// Compares what `wrong_operands` says before and after the edit.
+pub fn compare_values(unit: str, function: str, before: Option<Vec<Operand>>, now: Option<Vec<Operand>>) -> Vec<ValueRow> {
+    let out: Vec<ValueRow> = []
+    let .Some(bad) = now else { return out }
+    let was = before ?? []
+    let was_right = before is .Some(_)
+    for w in was {
+        let (is, state) = match bad.find_index({ b => b.at == w.at }) {
+            .None => (w.original.clone(), "repaired"),
+            .Some(k) => (bad[k].ours.clone(), "wrong"),
+        }
+        if is != w.ours { add_row(mut out, ValueRow { unit: unit.clone(), function: function.clone(), original: w.original.clone(), before: .Some(w.ours.clone()), now: is, state }) }
+    }
+    for b in bad {
+        if was.any({ w => w.at == b.at }) { continue }
+        let before: Option<str> = if was_right { .Some(b.original.clone()) } else { .None }
+        add_row(mut out, ValueRow { unit: unit.clone(), function: function.clone(), original: b.original.clone(), before, now: b.ours.clone(), state: if was_right { "lost" } else { "wrong" } })
+    }
+    out
+}
+
+/// The same for a function that has a wrong instruction somewhere. When the edit changed only what the instructions use, each one that had its
+/// partner in the original before and has none now is lost. Two that changed places are not: then as many have a partner as before.
+pub fn lost_values(unit: str, function: str, before: Code, now: Code, target: Code) -> Vec<ValueRow> {
+    let out: Vec<ValueRow> = []
+    let changed = wrong_operands(now.body, before.body) ?? []
+    if changed.is_empty() { return out }
+    let (was, is) = (align(before.keys, target.keys), align(now.keys, target.keys))
+    if is.filter({ j => j >= 0 }).len() >= was.filter({ j => j >= 0 }).len() { return out }
+    for c in changed {
+        if was[c.at] < 0 || is[c.at] >= 0 { continue }
+        add_row(mut out, ValueRow { unit: unit.clone(), function: function.clone(), original: c.original.clone(), before: .Some(c.original.clone()), now: c.ours.clone(), state: "lost" })
+    }
+    out
+}
+
+/// Two instructions can make one address.
+priv fn add_row(mut to: Vec<ValueRow>, move row: ValueRow) { if !to.contains(row) { to.push(move row) } }
+
+/// The sentences about the values: what speaks for the edit, the reasons to refuse it, and what the worker should know.
+pub fn value_texts(rows: Vec<ValueRow>) -> (Vec<str>, Vec<str>, Vec<str>) {
+    let good: Vec<str> = []
+    let bad: Vec<str> = []
+    let warnings: Vec<str> = []
+    let more: Vec<str> = []
+    for r in rows {
+        match r.state {
+            "repaired" => {
+                if good.len() < 8 { good.push("${r.function} uses ${short(r.original)} now, as the game. Before the edit it was ${short(r.before ?? "")}") }
+                else if !more.contains(r.function) { more.push(r.function.clone()) }
+            }
+            "lost" => bad.push("${r.function} in ${r.unit} uses ${short(r.now)} now, and the game has ${short(r.original)}. Before the edit it was right"),
+            _ => warnings.push("${r.function} in ${r.unit} has the right instructions, but it uses ${short(r.now)} where the game has ${short(r.original)}"),
+        }
+    }
+    if !more.is_empty() { good.push("More values are right now in ${some_names(more, 300)}") }
+    (good, bad, warnings)
+}

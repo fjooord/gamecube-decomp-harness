@@ -150,10 +150,13 @@ class CombinedBuild(unittest.TestCase):
             return dict(unit="u", function=name, map=80, before=88, now=80, state=state, callers=["read"])
         frame = {"unit": "u", "function": "target", "from": 90, "to": 91, "change": "frame"}
         fall = {"unit": "u", "function": "loss", "from": 90, "to": 89.99, "change": "frame"}
-        request = dict(patch="reviewed", repair=[], sizes=[size(), size("other", "unproved")], falls=[])
+        def value(original="1.0", state="repaired"):
+            return dict(unit="u", function="helper", original=original, before="2.0", now="1.0", state=state)
+        request = dict(patch="reviewed", repair=[], facts=[size(), size("other", "unproved")], falls=[])
 
-        def fits(better=(), falls=(), sizes=(size(),), files=("src/a.cpp",), **overrides):
-            check = dict(status="passed", patch="reviewed", score_after=91, worse=[], better=list(better), falls=list(falls), sizes=list(sizes))
+        def fits(better=(), falls=(), sizes=(size(),), values=(), files=("src/a.cpp",), **overrides):
+            check = dict(status="passed", patch="reviewed", score_after=91, worse=[], better=list(better), falls=list(falls),
+                         sizes=list(sizes), values=list(values))
             changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"]) for r in [*better, *falls]]
             return build.still_approved({**request, **overrides}, check, changes, files)
 
@@ -163,10 +166,13 @@ class CombinedBuild(unittest.TestCase):
         self.assertFalse(fits(sizes=[size("other")]))  # Another size than the reviewed one.
         self.assertTrue(fits(sizes=[size("other")], mode="replay"))
         self.assertFalse(fits(sizes=[]))
+        self.assertTrue(fits(sizes=[], values=[value()], facts=[value()]))
+        self.assertFalse(fits(sizes=[], values=[value()]))  # The reviewed size is gone.
+        self.assertFalse(fits(values=[value("5.0")], facts=[size(), value()]))
         self.assertFalse(fits(falls=[fall], **{"mode": "replay"}))
-        item = dict(repair=[], sizes=[size()])
+        item = dict(repair=[], facts=[size()])
         build.replay_scores({}, [], item)
-        for change in (dict(sizes=[]), dict(sizes=[size(state="unproved")]), dict(falls=[fall])):
+        for change in (dict(facts=[]), dict(facts=[size(state="unproved")]), dict(falls=[fall])):
             with self.assertRaisesRegex(ValueError, "Unverified shared repair"):
                 build.replay_scores({}, [], {**item, **change})
 

@@ -37,8 +37,8 @@ pub fn is_made_up(name: str) -> bool {
 }
 
 /// What stands at an address of a section. The text is equal in two objects only when it is the same thing: a name, or the value of
-/// a constant. A text that starts with `?` says that nobody can tell, and it holds the place.
-priv fn meaning_at(o: Object, section: u64, at: i64, depth: u64) -> str {
+/// a constant. A text that starts with `?` says that nobody can tell, and it holds the place. Of a value only the first `most` bytes count.
+priv fn meaning_at(o: Object, section: u64, at: i64, most: i64, depth: u64) -> str {
     let sec = o.sections[section]
     if sec.is_code() {
         return if o.function_at(section, at) is .Some(f) { with_offset(f.name, at - f.start.to_i64()) } else { "?${sec.name}+$at" }
@@ -49,7 +49,7 @@ priv fn meaning_at(o: Object, section: u64, at: i64, depth: u64) -> str {
     let name = static_name(o, i)
     if name != "" { return with_offset(name, inside) }
     if !sec.has_bytes() || depth > 8 { return "?${sec.name}+$at" }
-    let size = s.size.to_i64() - inside
+    let size = std.num.min(s.size.to_i64() - inside, most)
     let bytes = section_bytes(o, section, at, size)
     // Some sizes in the object of the game hold the padding too.
     while !bytes.is_empty() && bytes[bytes.len() - 1] == 0 { let _ = try bytes.pop() }
@@ -66,11 +66,24 @@ priv fn meaning_at(o: Object, section: u64, at: i64, depth: u64) -> str {
     out
 }
 
+const WHOLE: i64 = 1 << 40
+
+/// How many bytes a load reads. Another instruction can use all of the thing.
+priv fn read_size(w: u32) -> i64 {
+    match w >> 26 {
+        34 | 35 => 1,
+        40 | 41 | 42 | 43 => 2,
+        32 | 33 | 48 | 49 => 4,
+        50 | 51 => 8,
+        _ => WHOLE,
+    }
+}
+
 /// What a relocation points to.
 priv fn meaning(o: Object, r: Reloc, depth: u64) -> str {
     let s = o.symbols[r.sym]
     if s.section == 0 || s.section >= o.sections.len() { return with_offset(s.name, r.addend) }
-    meaning_at(o, s.section, s.value.to_i64() + r.addend, depth)
+    meaning_at(o, s.section, s.value.to_i64() + r.addend, WHOLE, depth)
 }
 
 priv fn with_offset(name: str, offset: i64) -> str { if offset == 0 { name.clone() } else { "$name+$offset" } }
@@ -134,7 +147,7 @@ pub fn read_body(o: Object, f: Function) -> Body {
             let h = points_at(o, r)
             b.masks[i] |= reloc_mask(r.kind)
             // The kind of the relocation and its byte belong to the instruction.
-            b.points_to[i] = "${b.points_to[i]}${address_here(o, h, 0, mut seen)}|${r.kind}.${reloc_at(r) - f.start - i * 4}"
+            b.points_to[i] = "${b.points_to[i]}${address_here(o, h, 0, read_size(w), mut seen)}|${r.kind}.${reloc_at(r) - f.start - i * 4}"
             // Only `lis` and `addi` make an address. A load or store reads the thing itself.
             if h.section > 0 && h.at == 0 && (op == 14 || op == 15) { b.starts[i] = "${if o.symbols[r.sym].name.starts_with(START) { START } else { "" }}${o.sections[h.section].name}" }
             k += 1
@@ -144,14 +157,14 @@ pub fn read_body(o: Object, f: Function) -> Body {
             // A branch out of the function.
             if at < f.start.to_i64() || at >= (f.start + f.size).to_i64() {
                 b.masks[i] = x.1
-                b.points_to[i] = "${meaning_at(o, f.section, at, 0)}|"
+                b.points_to[i] = "${meaning_at(o, f.section, at, WHOLE, 0)}|"
             }
         }
         // A read at a distance from an address: what counts is the thing that stands there.
         let at_distance = !related && ((op == 14 && from != 0) || (op >= 32 && op <= 55))
         if at_distance && t.held(i, from) is .Some(h) {
             b.masks[i] = 0xFFFF
-            b.points_to[i] = "${address_here(o, h, sign_extend(w & 0xFFFF, 16), mut seen)}|"
+            b.points_to[i] = "${address_here(o, h, sign_extend(w & 0xFFFF, 16), read_size(w), mut seen)}|"
         }
         if at_distance && (t.is_mixed(i, from) || !t.is_reached(i)) { all_known = false }
         // The other ways to use an address: calculate with it, store it, give it to a function or give it back.
@@ -160,7 +173,7 @@ pub fn read_body(o: Object, f: Function) -> Body {
                 else if op == 10 || op == 11 { r == from } else if op >= 20 && op <= 29 { r == to }
                 else if (op == 18 || op == 19) && (w & 1 == 1 || w == BLR) { r >= 3 && r <= (if w == BLR { 3 } else { 10 }) } else { false }
             if !uses { continue }
-            if t.held(i, r) is .Some(h) { b.carries[i] = "${b.carries[i]}r$r is ${address_here(o, h, 0, mut seen)}|" }
+            if t.held(i, r) is .Some(h) { b.carries[i] = "${b.carries[i]}r$r is ${address_here(o, h, 0, WHOLE, mut seen)}|" }
             if t.is_mixed(i, r) { all_known = false }
         }
     }
@@ -217,14 +230,14 @@ priv fn has_symbol(o: Object, label: str, n: u64) -> bool {
 }
 
 /// What an address is, in the words of one function.
-priv fn address_here(o: Object, h: Held, more: i64, mut seen: Vec<str>) -> str {
+priv fn address_here(o: Object, h: Held, more: i64, most: i64, mut seen: Vec<str>) -> str {
     let at = h.at + more
     if h.section == 0 { return with_offset(static_object(o, h.name, mut seen) ?? h.name.clone(), at) }
     if !o.sections[h.section].has_bytes() && o.thing_at(h.section, at) is .Some(i) {
         let s = o.symbols[i]
         if static_object(o, s.name, mut seen) is .Some(x) { return with_offset(x, at - s.value.to_i64()) }
     }
-    meaning_at(o, h.section, at, 0)
+    meaning_at(o, h.section, at, most, 0)
 }
 
 /// Do two texts name the same thing? A static object with a full name on one side only is told by its number.
@@ -368,7 +381,7 @@ pub fn hidden_difference(ours: Object, f: Function, target: Object, g: Function)
     ""
 }
 
-priv fn short(x: str) -> str { if x.len() > 90 { "${x[0..x.floor_char_boundary(90)]}..." } else { x.clone() } }
+pub fn short(x: str) -> str { if x.len() > 90 { "${x[0..x.floor_char_boundary(90)]}..." } else { x.clone() } }
 
 /// What a word refers to, as text for a reader, or "".
 pub fn refers_to(b: Body, i: u64) -> str { b.points_to[i].split("|")[0].clone() }

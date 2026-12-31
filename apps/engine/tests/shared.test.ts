@@ -416,7 +416,7 @@ for (const change of ["unrelated", "void", "fall", "frame"]) test.skipIf(!ready)
   }, 60000)
 
 for (const [mode, sized] of [["worker", false], ["import", false], ["worker", true], ["import", true]] as const) test.skipIf(!ready)(
-  (sized ? "a repaired size" : "shared repair") + " via " + mode + " survives replay, restart and a clean check", async () => {
+  (sized ? "a repaired size and value" : "shared repair") + " via " + mode + " survives replay, restart and a clean check", async () => {
   const dir = mkdtempSync("./test-repair-")
   const game = mkdtempSync(resolve(dir, "game-"))
   const j = new Journal(resolve(dir, "test.db"))
@@ -450,7 +450,7 @@ for (const [mode, sized] of [["worker", false], ["import", false], ["worker", tr
       ], async input => {
         review.push(input.repair ? "repair" : "match")
         if (input.repair) {
-          expect(input.repair).toMatchObject({ functions: sized ? 0 : mode === "import" ? 7 : 3, scoreAfter: score, ...(sized && { sizes: 1 }) })
+          expect(input.repair).toMatchObject({ functions: sized ? 0 : mode === "import" ? 7 : 3, scoreAfter: score, ...(sized && { sizes: 1, values: 1 }) })
           expect(input.support?.claim).toBe(mode === "import" ? support : undefined)
           expect(input.facts?.farther).toHaveLength(mode === "import" && !sized ? 3 : 0)
           expect(input.facts?.nearer).toHaveLength(sized ? 0 : 3)
@@ -959,7 +959,7 @@ for (const change of ["void", "two", "deep"]) test.skipIf(!ready)(
     } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
   }, 60000)
 
-for (const change of ["kept", "lost"]) test.skipIf(!ready)("correction measures a repaired size on its new parent: " + change, async () => {
+for (const change of ["kept", "lost"]) test.skipIf(!ready)("correction measures a repaired size and value on their new parent: " + change, async () => {
   const dir = mkdtempSync("./test-correct-size-")
   const game = mkdtempSync(resolve(dir, "game-"))
   const j = new Journal(resolve(dir, "test.db"))
@@ -985,7 +985,8 @@ for (const change of ["kept", "lost"]) test.skipIf(!ready)("correction measures 
       yield* publish("concurrent", patch("src/concurrent.cpp", change))
       const repair = yield* publish("other", patch("src/other.c", "sized"), {
         repair: true, fresh: true, support: "The linker map.", score_after: 90, worse: [], better: [], falls: [],
-        sizes: [{ unit: job.unit, function: "helper", map: 80, before: 88, now: 80, state: "repaired", callers: ["other"] }]
+        sizes: [{ unit: job.unit, function: "helper", map: 80, before: 88, now: 80, state: "repaired", callers: ["other"] }],
+        values: [{ unit: job.unit, function: "reader", original: "1.0", before: "2.0", now: "1.0", state: "repaired" }]
       })
       return { first, repair }
     })))
@@ -993,7 +994,8 @@ for (const change of ["kept", "lost"]) test.skipIf(!ready)("correction measures 
     await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
     const corrected = JSON.parse(readFileSync(plan, "utf8")).rows.at(-1)
     expect(corrected.job).toBe(repair)
-    if (change === "kept") expect(corrected.result.rechecked.sizes).toMatchObject([{ function: "helper", state: "repaired" }])
+    if (change === "kept") expect(corrected.result.rechecked.facts).toMatchObject([
+      { function: "helper", state: "repaired" }, { function: "reader", state: "repaired" }])
     else expect(corrected.result.reason).toBe("repair gate failed")
     await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
     expect(!!j.export(repair)!.result.check.integrated).toBe(change === "kept")

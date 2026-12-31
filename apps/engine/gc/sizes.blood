@@ -19,7 +19,7 @@ pub fn stem_of(path: str) -> str {
     parts[parts.len() - 1].split(".")[0].clone()
 }
 
-priv fn hex_number(text: str) -> u64 {
+pub fn hex_number(text: str) -> u64 {
     let n: u64 = 0
     for i in 0..text.len() {
         let c = text.byte(i)

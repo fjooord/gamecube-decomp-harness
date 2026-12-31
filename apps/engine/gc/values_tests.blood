@@ -1,0 +1,38 @@
+namespace gc
+
+/// `lfs f1,value; addi r3,name; addi r4,r1,place`, with what the first two use.
+priv fn body(value: str, name: str, place: u32) -> Body {
+    Body { words: [0xC0200000, 0x38600000, 0x38810000 | place], masks: [0x1FFFFF, 0x1FFFFF, 0], points_to: ["$value|109.0", "$name|109.0", ""], carries: ["", "", ""], starts: ["", "", ""] }
+}
+
+test "what a function with right instructions uses" {
+    let game = body("constant 0x42c8", "@5 constant 0x6d6172696f", 8)
+    assert wrong_operands(body("constant 0x42c8", "@5 constant 0x6d6172696f", 16), game) == .Some([])
+    let number = Operand { at: 0, kind: "constant", ours: "200.0", original: "100.0" }
+    assert wrong_operands(body("constant 0x4348", "@5 constant 0x6d6172696f", 16), game) == .Some([number])
+    let text = Operand { at: 1, kind: "symbol", ours: "sName", original: "@5 constant \"mario\"" }
+    assert wrong_operands(body("constant 0x42c8", "sName", 8), game) == .Some([text])
+    // `lfs f2` in place of `lfs f1`: the instruction is wrong, so nobody can say what it should read.
+    let other = body("constant 0x4348", "sName", 8)
+    other.words[0] = 0xC0400000
+    assert wrong_operands(other, game) == .None
+}
+
+priv fn is(at: u64, ours: str) -> Operand { Operand { at, kind: "constant", ours: ours.clone(), original: "1.0" } }
+
+test "what an edit did to a value" {
+    let cases: Vec<(Option<Vec<Operand>>, Option<Vec<Operand>>, str)> = [
+        (.Some([is(4, "2.0")]), .Some([]), "repaired 2.0 1.0"),
+        (.Some([]), .Some([is(4, "2.0")]), "lost 1.0 2.0"),
+        (.Some([is(4, "2.0")]), .Some([is(4, "3.0")]), "wrong 2.0 3.0"),
+        (.None, .Some([is(4, "2.0")]), "wrong none 2.0"),
+        (.Some([is(4, "2.0")]), .Some([is(8, "2.0")]), "repaired 2.0 1.0, lost 1.0 2.0"),
+        // Two instructions make one address.
+        (.Some([is(4, "2.0"), is(5, "2.0")]), .Some([]), "repaired 2.0 1.0"),
+        // Nothing changed, or an instruction is wrong now.
+        (.Some([is(4, "2.0")]), .Some([is(4, "2.0")]), ""), (.Some([is(4, "2.0")]), .None, ""),
+    ]
+    for (before, now, wanted) in cases {
+        assert std.text.join(compare_values("u", "f", before, now).map({ r => "${r.state} ${r.before ?? "none"} ${r.now}" }), ", ") == wanted
+    }
+}

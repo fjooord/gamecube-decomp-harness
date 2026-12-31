@@ -11,7 +11,7 @@ export const report = Schema.Struct({
   repair: Schema.optionalKey(Schema.Boolean),
   rechecked: Schema.optionalKey(Schema.Struct({
     parent: Schema.String, better: Schema.Array(Schema.Unknown), falls: Schema.Array(Schema.Unknown),
-    sizes: Schema.optionalKey(Schema.Array(Schema.Unknown))
+    facts: Schema.optionalKey(Schema.Array(Schema.Unknown))
   })),
   report: Schema.String, changes: Schema.Array(change), revision: Schema.optionalKey(Schema.String)
 })

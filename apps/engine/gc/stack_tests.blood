@@ -78,6 +78,8 @@ test "an equal constant at another place is not code, one with another value is"
     assert compare(ours, reads_constant(16, "@345", ONE, 3)) == .Same
     assert compare(ours, reads_constant(24, "@345", TWO, 0)) == .Code
     assert compare(ours, reads_constant(16, "@12", TWO, 0)) == .Code
+    // The game can have two constants in one place of its list. The instruction reads the first one.
+    assert compare(ours, reads_constant(16, "@345", [0x3F, 0x80, 0, 0, 0x40, 0, 0, 0], 0)) == .Same
 }
 
 /// lwz r3,name; blr

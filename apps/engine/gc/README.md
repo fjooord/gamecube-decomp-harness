@@ -168,6 +168,25 @@ The 18 are two statements in the other order, `mMActor` against `getMActor()`, o
 
 **What it cannot see:** two changes inside one body. When one gives the size and the other only moves frames, both pass.
 
+### What a function uses
+
+The report compares instructions and skips what they point to. So a function at 100% can load 200 where the game has 100, or ask for the wrong state of an enemy: `TTamaNoko::isCollidMove()` had `TNerveTamaNokoSleep` where the game has `TNerveTamaNokoDown`.
+
+`gc check` reads the objects for this. It takes each function whose instructions are all right, places in the stack aside, and compares every number, string, table, variable and call with the original. A constant counts by the bytes that the instruction reads, so its place in the pool and its made-up name do not count. `values` has a row for each one that the edit changed:
+
+| `state` | Meaning | Then |
+|---|---|---|
+| `repaired` | It is the one of the original now | It speaks for the edit like better code. `status` is `passed`, also when no score moves |
+| `lost` | It was the one of the original before | The edit is refused |
+| `wrong` | The edit made the instructions right, or put in something else, and it is still not the one of the original | A warning. At 100% the edit is refused |
+
+A row has `unit`, `function`, `original`, `before`, `now` and `state`. `before` is null when an instruction of the function was wrong before the edit.
+
+- A repaired value proves only itself. When the frame of the same function moves too, or another function gets exact by its frame, that needs [its own proof](#what-a-stack-frame-can-prove).
+- `lost` also works in a function with wrong instructions, as long as the edit changes only what its instructions use. When the edit changes the instructions of an unfinished function as well, `gc check` cannot tell which value belongs where and says nothing.
+
+In the game at a100887be, 12,458 functions have the right instructions and 11,063 of them are at 100%. 6 of those used something wrong that changes how the game plays, all in text that people wrote. Of 88 wrong numbers, names and strings put into functions at 99.6% or more, the check refuses all 86 that change the object.
+
 ### With support from outside the frame
 
 `--support TEXT` is for an edit with a proof that `gc` cannot see. The text must name it: a symbol of the linker map, a file and line of the people's revision 15ffa7ee, or the fillers that go out. An empty text is a wrong call.

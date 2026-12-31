@@ -5,7 +5,7 @@ import { Journal } from "../store"
 import { tools } from "../tools"
 import type { Input } from "../review"
 import { emptyUsage } from "../gateway"
-import { assessRepair, codeGains, countGains, differentFalls, repairedSizes, repairSearch, repairProof } from "../repair"
+import { assessRepair, codeGains, countGains, differentFalls, allRepaired, repairSearch, repairProof } from "../repair"
 import type { Check } from "../tools"
 
 const part = (path: string) => `diff --git a/${path} b/${path}
@@ -108,12 +108,16 @@ test("require three separate code gains without an unapproved decline", () => {
     expect(repairProof({ ...check, ...extra })).toBeUndefined()
 })
 
-test("a repaired size proves a patch that moves no score, but never one with a fall", () => {
+test("a repaired size or value proves a patch that moves no score, but never one with a fall", () => {
   const row = { unit: "demo", function: "helper", map: 80, before: 88, now: 80, state: "repaired", callers: ["read"] }
+  const value = { unit: "demo", function: "reader", original: "1.0", before: "2.0", now: "1.0", state: "repaired" }
   const check = { status: "passed" as const, patch: body, score_before: 90, score_after: 90,
     reasons: [], better: [], worse: [], falls: [], sizes: [row] }
   expect(repairProof(check)).toEqual([])
-  expect(repairedSizes([row, { ...row, state: "unproved" }, null])).toEqual([{ unit: "demo", function: "helper", state: "repaired" }])
+  expect(repairProof({ ...check, sizes: [], values: [value] })).toEqual([])
+  expect(repairProof({ ...check, sizes: [], values: [{ ...value, state: "wrong" }] })).toBeUndefined()
+  expect(allRepaired({ sizes: [row, { ...row, state: "unproved" }, null], values: [value] })).toEqual([
+    { unit: "demo", function: "helper", state: "repaired" }, { unit: "demo", function: "reader", original: "1.0", state: "repaired" }])
   const fall = { unit: "demo", function: "other", from: 90, to: 89.99, bytes: 0 }
   for (const change of [{ sizes: [] }, { sizes: undefined }, ...["unproved", "wrong", "lost", "new"].map(state => ({ sizes: [{ ...row, state }] })),
     { falls: [fall] }, { worse: [fall] }, { status: "nothing" as const }, { score_after: 100 }])
