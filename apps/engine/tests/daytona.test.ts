@@ -2,8 +2,9 @@ import { expect, test } from "bun:test"
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Fiber } from "effect"
+import { Effect, Fiber, type Scope } from "effect"
 import { daytonaRun, type DaytonaV2 } from "../daytona"
+import type { Sandbox, SandboxError } from "../sandbox"
 import { base } from "../game-version"
 
 type Options = Parameters<DaytonaV2["create"]>[1]
@@ -18,22 +19,15 @@ function fake() {
       id: crypto.randomUUID(), labels, state: "started",
       fs: { async writeBytes() {} },
       process: {
-        async start({ argv }) {
-          calls.push(argv)
-          return {
-            async wait() { return argv.at(-1) === "missing" ? {} : { exitCode: 0 } },
-            async logs() {
-              return { items: [{ channel: "stdout", data: "answer" }], eof: true, nextCursor: "", truncatedHead: false }
-            }
-          }
-        },
+        async list() { return { items: [] } },
+        connect() { throw new Error("unexpected reconnect") },
         async killAll() { return [] }
       },
       async delete() { active.delete(box) },
       async start() {}, async refreshData() {},
-      async exec({ argv }) {
+      async exec({ argv }, { tag }) {
         calls.push(argv)
-        return { stdout: "answer", stderr: "", ...(argv.at(-1) !== "missing" && { exitCode: 0 }) }
+        return { stdout: "answer", stderr: tag ?? "", ...(argv.at(-1) !== "missing" && { exitCode: 0 }) }
       }
     }
     active.add(box)
@@ -147,98 +141,141 @@ test("a pinned checkout installs the builder bundle before protecting the base",
   expect(active.size).toBe(0)
 }))
 
-for (const mode of ["interrupt", "normal exit"]) {
-  test(`a command cannot write after ${mode}, even from a detached child`, () => checkout(game => {
+function scenario(run: (guest: Box, box: Sandbox) => Effect.Effect<void, SandboxError, Scope.Scope>) {
+  return checkout(game => {
     const { client, active } = fake()
     return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const open = yield* daytonaRun(client, "cleanup")
       const box = yield* open(game, () => {})
-      const guest = [...active][0].process
-      const start = guest.start
-      const children = new Map<string, ReturnType<typeof setTimeout>>()
-      const waiting = Promise.withResolvers<void>()
-      const cleaning = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
-      const events: string[] = []
-      guest.start = async (command, options) => {
-        const name = command.argv.at(-1)!
-        events.push(name)
-        const handle = await start(command, options)
-        if (name === "edit") {
-          children.set(options.tag, setTimeout(() => events.push("late write"), 100))
-          handle.wait = async ({ signal }) => {
-            waiting.resolve()
-            if (mode === "interrupt")
-              await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))
-            return { exitCode: 0 }
-          }
-        }
-        return handle
-      }
-      guest.killAll = async ({ tag }) => {
-        if (children.has(tag)) {
-          cleaning.resolve()
-          await release.promise
-          clearTimeout(children.get(tag))
-          children.delete(tag)
-          events.push("reaped")
-        }
-        return []
-      }
-      const command = yield* Effect.forkChild(box.exec(["edit"]))
-      yield* Effect.promise(() => waiting.promise)
-      if (mode === "interrupt") command.interruptUnsafe()
-      yield* Effect.promise(() => cleaning.promise)
-      const check = yield* Effect.forkChild(box.exec(["check"]))
-      yield* Effect.yieldNow
-      expect(command.pollUnsafe()).toBeUndefined()
-      expect(events).toEqual(["edit"])
-      release.resolve()
-      expect(yield* Fiber.join(check)).toBe("answer")
-      yield* Effect.sleep(120)
-      expect(events).toEqual(["edit", "reaped", "check"])
+      yield* run([...active][0], box)
     })))
-  }))
+  })
 }
 
-test("a failed cleanup prevents the final check on the same tree", () => checkout(game => {
-  const { client, active, calls } = fake()
-  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    const open = yield* daytonaRun(client, "uncertain")
-    const box = yield* open(game, () => {})
-    const guest = [...active][0].process
-    guest.killAll = async () => { throw new Error("unconfirmed") }
-    expect((yield* Effect.exit(box.exec(["edit"])))._tag).toBe("Failure")
-    expect((yield* Effect.exit(box.exec(["check"])))._tag).toBe("Failure")
-    expect(calls.at(-1)?.at(-1)).toBe("edit")
-  })))
-}))
-
-test("an interrupt during start waits for the acknowledgement before killing the tag", () => checkout(game => {
-  const { client, active } = fake()
-  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    const open = yield* daytonaRun(client, "launch")
-    const box = yield* open(game, () => {})
-    const guest = [...active][0].process
-    const start = guest.start
-    const sent = Promise.withResolvers<void>()
-    const ack = Promise.withResolvers<void>()
-    const events: string[] = []
-    guest.start = async (command, options) => {
-      sent.resolve()
-      await ack.promise
-      events.push("started " + options.tag)
-      return start(command, options)
+test("an interrupted command is fenced and reaped before the final check", () => scenario((guest, box) => Effect.gen(function* () {
+  const started = Promise.withResolvers<void>()
+  const cleaning = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const events: string[] = []
+  let commandTag: string | undefined
+  let child: ReturnType<typeof setTimeout>
+  const exec = guest.exec
+  guest.exec = async (command, options) => {
+    const name = command.argv.at(-1)!
+    events.push(name)
+    if (name === "edit") {
+      commandTag = options.tag
+      child = setTimeout(() => events.push("late write"), 500)
+      started.resolve()
+      await new Promise<void>(resolve => options.signal!.addEventListener("abort", () => resolve(), { once: true }))
+      throw { statusCode: 499 }
     }
-    guest.killAll = async ({ tag }) => { events.push("killed " + tag); return [] }
-    const command = yield* Effect.forkChild(box.exec(["edit"]))
-    yield* Effect.promise(() => sent.promise)
-    command.interruptUnsafe()
-    yield* Effect.yieldNow
-    expect(events).toEqual([])
-    ack.resolve()
-    yield* Fiber.await(command)
-    const tag = events[0].split(" ")[1]
-    expect(events).toEqual(["started " + tag, "killed " + tag])
+    return exec(command, options)
+  }
+  guest.fs.writeBytes = async file => { events.push(file) }
+  let attempts = 0
+  guest.process.killAll = async ({ tag }) => {
+    if (++attempts === 1) throw { statusCode: 503 }
+    cleaning.resolve()
+    await release.promise
+    if (tag === commandTag) clearTimeout(child)
+    events.push("reaped")
+    return []
+  }
+  const command = yield* Effect.forkChild(box.exec(["edit"]))
+  yield* Effect.promise(() => started.promise)
+  command.interruptUnsafe()
+  yield* Effect.promise(() => cleaning.promise)
+  const check = yield* Effect.forkChild(box.exec(["check"]))
+  yield* Effect.yieldNow
+  expect(command.pollUnsafe()).toBeUndefined()
+  expect(events.at(-1)).toBe("/tmp/gc-exec-" + commandTag)
+  release.resolve()
+  expect(yield* Fiber.join(check)).toBe("answer")
+  yield* Effect.sleep(510)
+  expect(events.slice(-2)).toEqual(["reaped", "check"])
+})))
+
+test("normal exit uses the subreaper in one request", () => scenario((guest, box) => Effect.gen(function* () {
+  let calls = 0
+  const exec = guest.exec
+  guest.exec = async (command, options) => {
+    calls++
+    return exec(command, options)
+  }
+  guest.process.killAll = async () => { throw { statusCode: 403 } }
+  expect(yield* box.exec(["bash", "-c", "sleep 1 &"])).toBe("answer")
+  expect(calls).toBe(1)
+})))
+
+test("an unconfirmed cleanup prevents the final check from starting", () => scenario((guest, box) => Effect.gen(function* () {
+  let calls = 0
+  guest.exec = async () => { calls++; return { stdout: "", stderr: "" } }
+  guest.process.killAll = async () => { throw { statusCode: 403 } }
+  expect((yield* Effect.exit(box.exec(["edit"])))._tag).toBe("Failure")
+  expect((yield* Effect.exit(box.exec(["check"])))._tag).toBe("Failure")
+  expect(calls).toBe(1)
+})))
+
+test("a failed fence still stops active writers and prevents reuse", () => scenario((guest, box) => Effect.gen(function* () {
+  const events: string[] = []
+  guest.exec = async ({ argv }) => { events.push(argv.at(-1)!); return { stdout: "", stderr: "" } }
+  guest.fs.writeBytes = async () => { throw { statusCode: 403 } }
+  guest.process.killAll = async () => { events.push("kill"); return [] }
+  expect((yield* Effect.exit(box.exec(["edit"])))._tag).toBe("Failure")
+  expect((yield* Effect.exit(box.exec(["check"])))._tag).toBe("Failure")
+  expect(events).toEqual(["edit", "kill"])
+})))
+
+test("a refused start backs off before retrying the same tag", () => scenario((guest, box) => Effect.gen(function* () {
+  const exec = guest.exec
+  const tags: string[] = []
+  guest.exec = async (cmd, options) => {
+    tags.push(options.tag!)
+    if (tags.length === 1) throw { statusCode: 429, retryAfterSeconds: 0.22 }
+    return exec(cmd, options)
+  }
+  const before = Date.now()
+  expect(yield* box.exec(["edit"])).toBe("answer")
+  expect(Date.now() - before).toBeGreaterThanOrEqual(210)
+  expect(tags).toEqual([tags[0], tags[0]])
+})))
+
+test("recover retained output after a dropped response without replaying edits", () => scenario((guest, box) => Effect.gen(function* () {
+  let starts = 0, reads = 0, tag = ""
+  guest.exec = async (_, options) => { starts++; tag = options.tag!; throw new Error("connection lost") }
+  guest.process.list = async () => ({ items: [{ id: "previous" }] })
+  guest.process.connect = () => ({
+    async wait() { return { exitCode: 0 } },
+    async logs({ cursor }) {
+      if (++reads === 1) throw { statusCode: 502 }
+      const items = cursor ? [{ channel: "stderr", data: tag }] : [{ channel: "stdout", data: "retained tail" }]
+      return { items, eof: !!cursor, nextCursor: "page2", truncatedHead: true }
+    }
+  })
+  expect(yield* box.exec(["edit"])).toBe("retained tail")
+  expect(starts).toBe(1)
+  expect(reads).toBe(3)
+})))
+
+test.skipIf(process.platform !== "linux")("a real detached child cannot write after a successful shell", () =>
+  scenario((guest, box) => Effect.gen(function* () {
+    const dir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "worker-child-")))
+    guest.exec = async ({ argv }, { tag }) => {
+      // Run the guest supervisor without the VM's root-only setpriv flags.
+      const process = Bun.spawn(argv.slice(argv.indexOf("python3")), { cwd: dir, stdout: "pipe", stderr: "pipe" })
+      const [exitCode, stdout, stderr] = await Promise.all([
+        process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()
+      ])
+      await rm("/tmp/gc-exec-" + tag, { force: true })
+      return { exitCode, stdout, stderr }
+    }
+    yield* box.exec(["sh", "-c", `
+      setsid sh -c 'touch started; sleep 0.2; touch late' </dev/null >/dev/null 2>&1 &
+      until test -f started; do sleep 0.01; done
+    `], "", 3).pipe(
+      Effect.andThen(Effect.sleep(300)),
+      Effect.andThen(Effect.promise(async () => { expect(await Bun.file(join(dir, "late")).exists()).toBe(false) })),
+      Effect.ensuring(Effect.promise(() => rm(dir, { recursive: true })))
+    )
   })))
-}))

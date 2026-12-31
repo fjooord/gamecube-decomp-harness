@@ -1,6 +1,7 @@
+import { setTimeout as sleep } from "node:timers/promises"
 import { Effect, Queue, Semaphore } from "effect"
 import { type VersionBundle, version } from "./game-version"
-import { commands, SandboxError, type Execute } from "./sandbox"
+import { commands, reap, SandboxError, type Execute } from "./sandbox"
 
 // Inject the agent's @daytona/sdk 2.12.0 client.v2. The engine never loads credentials.
 // The image is private to the project. Pin the immutable ID, never a registry tag.
@@ -44,9 +45,8 @@ interface ProcessHandle {
 
 interface Box {
   process: {
-    start(command: { argv: string[] }, options: {
-      cwd: string, tag: string, executionTimeoutSeconds: number
-    }): Promise<ProcessHandle>
+    list(options: { tag: string }): Promise<{ items: readonly { id: string }[] }>
+    connect(id: string): ProcessHandle
     killAll(options: { tag: string, timeoutSeconds: number }): Promise<readonly string[]>
   }
   readonly id: string
@@ -57,7 +57,7 @@ interface Box {
   start(options: { timeoutSeconds: number }): Promise<void>
   delete(options: { timeoutSeconds: number }): Promise<void>
   exec(command: { argv: string[] }, options: {
-    cwd: string, executionTimeoutSeconds: number, timeoutSeconds: number
+    cwd: string, executionTimeoutSeconds: number, timeoutSeconds: number, tag?: string, signal?: AbortSignal
   }): Promise<{ exitCode?: number, stdout: string, stderr: string }>
 }
 
@@ -85,26 +85,69 @@ function request<A>(operation: string, run: (signal: AbortSignal) => Promise<A>)
   })
 }
 
-function output(handle: ProcessHandle, exitCode: number | undefined) {
-  return request("output", async signal => {
-    let stdout = "", stderr = "", cursor: string | undefined
-    for (;;) {
-      const page = await handle.logs({ signal, ...(cursor && { cursor }) })
-      if (page.truncatedHead) throw new SandboxError({ message: "Daytona output truncated" })
-      for (const frame of page.items) {
-        if (frame.channel === "stdout") stdout += frame.data
-        if (frame.channel === "stderr") stderr += frame.data
-      }
-      if (page.eof) break
-      if (!page.nextCursor || page.nextCursor === cursor)
-        throw new SandboxError({ message: "Incomplete Daytona output" })
-      cursor = page.nextCursor
+// A late or duplicate delivery cannot start the user command after cleanup.
+// The supervisor confirms it has reaped even detached children via stderr.
+const supervise = `import sys
+tag = sys.argv.pop(1)
+open("/tmp/gc-exec-" + tag, "x").close()
+${reap("sys.stderr.write(tag)")}`
+
+async function retry<A>(attempt: () => Promise<A>, signal?: AbortSignal) {
+  const until = Date.now() + 60000
+  for (let i = 0; ; i++) {
+    signal?.throwIfAborted()
+    try { return await attempt() }
+    catch (e) {
+      if (!transient(e)) throw e
+      const after = e && typeof e === "object" && "retryAfterSeconds" in e ? Number(e.retryAfterSeconds) * 1000 : 0
+      const ms = Math.max(after || 0, 0) + Math.min(5000, 200 * 2 ** i) * (0.5 + Math.random() / 2)
+      if (Date.now() + ms >= until) throw e
+      await sleep(ms, undefined, { signal })
     }
-    if (exitCode !== 0) throw new SandboxError({
-      message: (stderr || stdout || "Daytona command failed").slice(0, 4000)
-    })
-    return stdout
-  })
+  }
+}
+
+function transient(e: unknown) {
+  if (e instanceof SandboxError) return false
+  const code = status(e)
+  return code === undefined || [429, 502, 503, 504].includes(code) ||
+    (!!e && typeof e === "object" && "code" in e && e.code === "PROCESS_KILL_INCOMPLETE")
+}
+
+// One round trip normally. On a lost reply, look up the original tag and
+// read its result. Only a refused start with no process may be sent again.
+async function runCommand(box: Box, argv: string[], tag: string, seconds: number, signal: AbortSignal) {
+  const timeoutSeconds = Math.ceil(seconds) + 13
+  let failure: unknown
+  return retry(async () => {
+    if (failure) {
+      const { items } = await box.process.list({ tag })
+      signal.throwIfAborted()
+      if (items.length) {
+        const handle = box.process.connect(items[0].id)
+        const result = await handle.wait({ timeoutSeconds, signal })
+        let stdout = "", stderr = "", cursor: string | undefined
+        for (;;) {
+          const page = await handle.logs({ signal, ...(cursor && { cursor }) })
+          // Like SDK exec, keep the newest retained frames (up to 8 MiB).
+          for (const frame of page.items) {
+            if (frame.channel === "stdout") stdout += frame.data
+            if (frame.channel === "stderr") stderr += frame.data
+          }
+          if (page.eof) return { ...result, stdout, stderr }
+          if (!page.nextCursor || page.nextCursor === cursor)
+            throw new SandboxError({ message: "Incomplete Daytona output" })
+          cursor = page.nextCursor
+        }
+      }
+      if (status(failure) !== 429) throw failure
+    }
+    try {
+      return await box.exec({ argv }, {
+        cwd: "/work", tag, signal, executionTimeoutSeconds: Math.ceil(seconds) + 3, timeoutSeconds
+      })
+    } catch (e) { failure = e; throw e }
+  }, signal)
 }
 
 function status(e: unknown) {
@@ -247,7 +290,7 @@ export const daytonaRun = Effect.fn("engine.daytonaRun")(function* (
     let last = Date.now()
     const serial = yield* Semaphore.make(1)
     let usable = true
-    const prepare = (argv: string[], input: string, seconds: number) => request("command", async () => {
+    const prepare = (argv: string[], input: string, seconds: number, tag: string) => request("command", async signal => {
       if (!usable) throw new SandboxError({ message: "Cannot run a command after uncertain Daytona cleanup" })
       if (!Number.isFinite(seconds) || seconds <= 0 || closed || Date.now() >= deadline)
         throw new SandboxError({ message: "Invalid command timeout or expired Daytona run" })
@@ -257,40 +300,45 @@ export const daytonaRun = Effect.fn("engine.daytonaRun")(function* (
       }
       // Pass input as data, never interpolated shell source. Do not replay a
       // command on a transport error: it may have already changed the tree.
-      const command = ["setpriv", "--bounding-set=-all", "--no-new-privs", "timeout", "--kill-after=2", String(seconds), ...argv]
+      const command = ["setpriv", "--bounding-set=-all", "--no-new-privs", "python3", "-IS", "-c", supervise, tag,
+        "timeout", "--kill-after=2", String(seconds), ...argv]
       const large = Buffer.byteLength(input) > 64000
       const file = "/tmp/" + crypto.randomUUID()
-      if (large) await box.fs.writeBytes(file, Buffer.from(input))
+      if (large) await retry(() => box.fs.writeBytes(file, Buffer.from(input)), signal)
       return large ? ["sh", "-ec", 'exec 0<"$1"; rm "$1"; shift; exec "$@"', "stdin", file, ...command] : input ? ["sh", "-ec", 'printf %s "$1" | base64 -d | (shift; exec "$@")', "stdin",
         Buffer.from(input).toString("base64"), ...command] : command
     })
 
     const exec: Execute = (argv, input = "", seconds = commandSeconds) => serial.withPermit(Effect.gen(function* () {
-      const args = yield* prepare(argv, input, seconds)
       const tag = crypto.randomUUID()
-      // Wait for the start acknowledgement before allowing an interrupt. A
-      // kill sent before the process exists could miss a delayed start.
-      const start = request("start command", async () => {
-        const handle = await box.process.start({ argv: args }, {
-          cwd: "/work", tag, executionTimeoutSeconds: Math.ceil(seconds) + 3
-        })
-        usable = true
-        return handle
-      })
-      // killAll waits for detached descendants too, even after shell exit.
-      // An uncertain start or failed cleanup makes this checkout unsafe.
-      usable = false
-      const { handle, result } = yield* Effect.gen(function* () {
-        const handle = yield* Effect.uninterruptible(start)
-        const result = yield* request("wait", signal => handle.wait({ timeoutSeconds: Math.ceil(seconds) + 13, signal }))
-        return { handle, result }
+      const args = yield* prepare(argv, input, seconds, tag)
+      let reaped = false
+      const result = yield* request("command", async signal => {
+        const r = await runCommand(box, args, tag, seconds, signal)
+        reaped = r.stderr.endsWith(tag)
+        return { ...r, stderr: reaped ? r.stderr.slice(0, -tag.length) : r.stderr }
       }).pipe(Effect.ensuring(Effect.promise(async () => {
-        try { await box.process.killAll({ tag, timeoutSeconds: 10 }) }
-        catch { usable = false }
+        if (!reaped) {
+          // Block a delayed start, then wait for the entire tag to stop.
+          // If either fails we cannot safely check or edit this tree again.
+          try {
+            await retry(async () => {
+              try {
+                await box.fs.writeBytes("/tmp/gc-exec-" + tag, new Uint8Array([1]))
+              } finally {
+                // Even if the file API is down, stop any running writer.
+                await box.process.killAll({ tag, timeoutSeconds: 10 })
+              }
+            })
+          } catch { usable = false }
+        }
         last = Date.now()
       })))
       if (!usable) return yield* new SandboxError({ message: "Daytona command cleanup failed" })
-      return yield* output(handle, result.exitCode)
+      if (result.exitCode !== 0) return yield* new SandboxError({
+        message: (result.stderr || result.stdout || "Daytona command failed").slice(0, 4000)
+      })
+      return result.stdout
     }))
     return commands(box.id, exec, commandSeconds)
   })
