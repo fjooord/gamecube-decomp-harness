@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { resolve } from "node:path"
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
 import { sandbox, type Sandbox } from "../sandbox"
 import type { Journal } from "../store"
@@ -168,6 +169,10 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
         return yield* Effect.fail(new Error("Cannot reproduce the last combined report"))
       last = restored
     }
+    // A repeat audit without withdrawals keeps the existing build history.
+    // Adopt the new folder only after its baseline and restored report agree.
+    if (verdicts && original && !migrated)
+      yield* Effect.try(() => db.run("UPDATE lead_settings SET game=? WHERE game<>?", [resolve(game), resolve(game)]))
     const bundle = yield* Effect.cached(versionBundle(game, box.dir))
     return { base, version: { game: box.dir, commit: last.revision!, scope: initial, users: 1, bundle } }
   }))

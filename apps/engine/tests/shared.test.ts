@@ -413,6 +413,28 @@ test.skipIf(!ready)("the switch reuses a measured prefix, applies corrections an
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
 
+test.skipIf(!ready)("an empty repeat audit accepts a new folder without republishing matches", async () => {
+  const dir = mkdtempSync("./test-relocate-")
+  const j = new Journal(resolve(dir, "test.db"))
+  const old = mkdtempSync(resolve(dir, "game-")), next = resolve(dir, "new")
+  const file = resolve(dir, "empty.json")
+  try {
+    const patch = fixture(old)("src/value.c", "right")
+    cpSync(old, next, { recursive: true, verbatimSymlinks: true })
+    prepare(j.db, old)
+    const id = j.start(job)
+    j.end(id, "passed", { check: { status: "passed", score_after: 100, patch, review: { verdict: "natural" } } })
+    writeFileSync(file, "[]")
+    const open = (game: string) => Effect.runPromise(Effect.scoped(
+      sharedGame(j, game, image, undefined, file).pipe(Effect.map(shared => shared.latest()))))
+    const first = await open(old)
+    expect(() => prepare(j.db, next)).toThrow("Use the original ENGINE_GAME")
+    expect(await open(next)).toBe(first)
+    prepare(j.db, next)
+    expect(j.export(id)?.integrations).toHaveLength(1)
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
 test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a stale projection after a kill", async () => {
   const dir = mkdtempSync("./test-audit-")
   const j = new Journal(resolve(dir, "test.db"))
