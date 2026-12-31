@@ -9,6 +9,7 @@ Work in libs/ is allowed and wanted, JSystem headers included. Ignore the ban in
 Do not use pragmas, inline assembly, register hints, volatile locals, padding, unused static code or data to manipulate code generation.
 
 Call why before experimenting and after each kept edit. It locates the value, call or optimizer step and suggests edits. Proved means that choice alone produces the original instructions. Find its cause. Read the function in real_code first. About one in three suggestions fits.
+When operations match and only saved registers (r14 to r31, f14 to f31) are swapped, check declaration order first. MWCC assigns r31 or f31 first and counts down. For two locals, declare the one with the higher original register first. Values from inlined functions come before locals. Parameters follow locals and 'this' comes last. The number of uses does not matter. A value whose lifetime overlaps 29 or more other values (32 for floats) comes before all others. Move a declaration only where a person would write it. Never add a dead variable or a needless copy.
 When operations match and only registers differ, check in-place updates. MWCC keeps one value for v=v*s (v*=s) and both v=v+a and v=a+v (v+=a). But v=s*v reverses the factors and creates two values. A cast or separate result can also split v and shift later registers. Try only forms a person would write. Never cast f32 to f32. Keep the change only if code improves.
 Before each experiment, name your idea and expected instruction or score change.
 Use test_variants, one idea per batch.
