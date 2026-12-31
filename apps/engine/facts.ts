@@ -46,6 +46,11 @@ function editRows(r: Report) {
   return record(r.edits) && Array.isArray(r.edits.rows) ? r.edits.rows.filter(record) : []
 }
 
+function invented(row: Record<string, unknown>) {
+  const made = Array.isArray(row.made) ? row.made.filter(record) : []
+  return made.find(x => x.map === false && typeof x.form === "string")?.form
+}
+
 function location(row: Record<string, unknown>, fallback: string) {
   return typeof row.file === "string" && Array.isArray(row.lines)
     ? row.file + ":" + [...new Set(row.lines)].join("-") : String(row.file ?? fallback)
@@ -77,15 +82,15 @@ export function ruleNudge(r: Report, check: Check) {
   // Prefer a single measured edit to a group that also undoes unrelated lines.
   const rows = editRows(r).filter(x => x.complete === true && !x.unmeasuredUsers)
     .sort((a, b) => Number(!!a.group) - Number(!!b.group))
-  const row = rows.find(x => x.clearFake === true) ?? rows.find(x => x.dead === true && !x.cosmetic)
+  const row = rows.find(x => x.clearFake === true) ?? rows.find(x => x.dead === true && !x.cosmetic && invented(x))
   if (!row) return
-  const made = Array.isArray(row.made) ? row.made.filter(record) : []
-  const name = made.find(x => x.map === false && typeof x.form === "string")?.form ?? "this function"
+  const name = invented(row) ?? "this function"
   const places = Array.isArray(row.places) && row.places.length ? row.places.filter(record) : [row]
   const lines = places.map(p => location(p, r.source))
   const affected = others(row)[0]?.function ?? r.symbol
-  const reason = row.dead
-    ? { why: "Removing this edit changes no function.", hint: "This edit changes nothing. Take it out." }
+  const reason = row.dead && !row.clearFake
+    ? { why: `No function changes without this edit, and neither the original source nor the linker map names ${name}.`,
+        hint: `Nothing needs ${name}. Take it out.` }
     : { why: `Without this edit only the stack differs, and nobody but our workers wrote ${name}.`,
         hint: row.side ? `Take out ${name} in ${affected}. Keep the other edits.` : "Take this edit out. Keep the others." }
   return { verdict: "nudge" as const, class: "trick" as const, by: "rule" as const, lines,
@@ -117,7 +122,7 @@ export function forJudge(r: Report) {
       made: "Functions missing from this owner's original source. map means the linker names the function.",
       others: "Up to 12 affected functions, worst first. othersCount includes those omitted.",
       side: "The edit lies outside the target or leaves it unchanged. Judge it where it occurs.",
-      dead: "No measured function needs this change. Excludes comments, spacing and renames.",
+      dead: "No function changes without this edit. That alone is no fake. Ask only whether the authors could have written it.",
       unmeasuredUsers: "Some users of this header were outside the measurement.",
       oneUseLocal: "A new local read once. This alone proves nothing.",
       people: "Count in code that people finished before this run.",

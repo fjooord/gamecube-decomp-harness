@@ -124,7 +124,8 @@ Keep databases and exports private. Both contain transcripts and source code.
 Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, the engine first checks every measured edit in a complete facts report, including changes in other functions.
-It returns a `clearFake` edit or a noncosmetic `dead` edit as a trick with `by: "rule"` and records a zero-token nudge without a model call.
+It returns a `clearFake` edit as a trick with `by: "rule"` and records a zero-token nudge without a model call.
+A `dead` edit goes to the judge unless it introduces a function absent from both the original source and the linker map.
 Supported imports, shared repairs and confirmed by-place proofs always go to the judge.
 A local read once with only a stack difference adds a warning to the judge's edit facts.
 For all cases left to the judge, an independent CLI session reviews the patch and its source context through Token Gateway.

@@ -73,12 +73,17 @@ test("a sound target cannot hide an invented stack helper in another file", asyn
   expect(reviewed.requests[0].facts?.edits?.rows.slice(0, 2)).toEqual([group, side])
 })
 
-test("an unused edit is refused, while cosmetic and incomplete evidence stay with the judge", async () => {
+test("only an invented function can turn an unused edit into an automatic refusal", async () => {
   const dead = { file: "timer.cpp", lines: [5, 5], without: "nothing changes", side: true, dead: true, complete: true }
-  const { answer, requests } = await assess(report(dead))
+  const invented = { ...dead, made: fake.made }
+  const { answer, requests } = await assess(report(invented))
   expect(requests).toHaveLength(0)
-  expect(answer).toMatchObject({ by: "rule", verdict: "nudge", hint: "This edit changes nothing. Take it out." })
-  for (const facts of [report({ ...dead, cosmetic: true }), report({ ...dead, complete: false }),
+  expect(answer).toMatchObject({ by: "rule", verdict: "nudge", hint: "Nothing needs Clock::getTicks. Take it out." })
+  const cleanup = await assess(report(dead))
+  expect(cleanup.requests[0].facts?.edits?.rows).toEqual([dead])
+  expect(cleanup.requests[0].facts?.guide?.dead).toContain("That alone is no fake.")
+  for (const facts of [report({ ...dead, made: [{ form: "Clock::reset", map: true }] }),
+    report({ ...invented, cosmetic: true }), report({ ...invented, complete: false }),
     report({ ...fake, unmeasuredUsers: true }), { ...report(), edits: { complete: false, rows: [fake, dead] } }])
     expect((await assess(facts)).requests).toHaveLength(1)
 })
