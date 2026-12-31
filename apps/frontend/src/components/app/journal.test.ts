@@ -3,7 +3,8 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, correctionLabel, lastHour, originLabel, summary, uniqueTargets, verificationLabel } from "@/pages/workspace/harness/journalSummary";
+import { awayFromTools, buildQueue, correctionLabel, judgeLabel, lastHour, originLabel, summary, uniqueTargets, verificationLabel } from "@/pages/workspace/harness/journalSummary";
+import { measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
@@ -20,6 +21,16 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("labels only recorded judge classes and summarizes measured alternatives separately from placements", () => {
+    expect(["supported", "plausible", "trick", "natural", undefined].map(judgeLabel))
+      .toEqual(["proven", "looks real", "fake", "", ""]);
+    expect(measurementSummary({ alternatives: { tried: 12, exact: [] }, relocations: { tried: 0, exact: [] } }))
+      .toBe("0 of 12 alternative edits matched");
+    expect(measurementSummary({ alternatives: { tried: 3, exact: [{}] }, relocations: { tried: 1, exact: [] } }))
+      .toBe("1 of 3 alternative edits matched · 0 of 1 relocation matched");
+    expect(measurementSummary({ state: "cannot tell" })).toBe("cannot tell");
+  });
+
   it("counts every function below 100% in the latest full report, independent of targets and jobs", () => {
     const s = blank();
     expect(summary(s).below100).toBeNull();

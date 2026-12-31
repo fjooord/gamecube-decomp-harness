@@ -18,6 +18,8 @@ export const awayFromTools = (s: Snapshot, r: Item) =>
   r.replies >= 2 && s.now - (r.lastCall ?? r.started) >= 180_000;
 export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.stringify([r.unit, r.symbol]))).size;
 export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
+export const judgeLabel = (grade: unknown) =>
+  grade === "supported" ? "proven" : grade === "plausible" ? "looks real" : grade === "trick" ? "fake" : "";
 export const originLabel = (row: Item) => row.recheckOf ? "Patch recheck"
   : row.importFile ? "Import · " + row.importFile : row.searchSolved ? "Search" : "Worker";
 

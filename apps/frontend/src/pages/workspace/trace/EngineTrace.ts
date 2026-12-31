@@ -1,6 +1,6 @@
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { formatScore, originLabel, stamp, workerModel, type Item, type Snapshot } from "../harness/journalSummary";
+import { formatScore, judgeLabel, originLabel, stamp, workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
 
@@ -9,6 +9,17 @@ type Props = { s: Snapshot; job: Item; href: (id: string) => string };
 const pct = (n: unknown) => formatScore(typeof n === "number" ? n : null);
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const time = (at: number) => clock.format(at);
+
+export function measurementSummary(raw: unknown) {
+  const report = asObject(raw);
+  const probes = (raw: unknown, noun: string) => {
+    const { tried, exact } = asObject(raw);
+    return typeof tried === "number" && tried > 0 && Array.isArray(exact)
+      ? exact.length + " of " + tried + " " + noun + (tried === 1 ? "" : "s") + " matched" : "";
+  };
+  return [probes(report.alternatives, "alternative edit"), probes(report.relocations, "relocation")]
+    .filter(Boolean).join(" · ") || text(report.state);
+}
 
 function pretty(raw: string) {
   try {
@@ -35,6 +46,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   let idea = "";
   let count = 0;
   let latestCheck = "";
+  let judgeReason = "";
   const scores = job.initial === null ? [] : [{ seq: 0, at: job.started, value: job.initial }];
   const timeline = s.events.map(({ at, seq, kind, data }) => {
     if (kind === "message" || kind === "system" || kind === "start") return null;
@@ -68,7 +80,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       }
       case "facts": return d.failed || !d.report
         ? row("Judge measurements unavailable", text(d.failed), "text-warn")
-        : row("Judge measurements", text(asObject(d.report).state), "text-soft", fold("Measured facts", pretty(JSON.stringify(d.report))));
+        : row("Judge measurements", measurementSummary(d.report), "text-soft", fold("Measured facts", pretty(JSON.stringify(d.report))));
       case "call": {
         const args = asObject(d.args);
         if (d.toolName === "finish") return row("Final check requested", text(args.reason));
@@ -99,7 +111,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
           asArray(d.reasons).join(" "), d.status === "passed" ? "text-up" : "text-down",
           d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "review":
-        return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, d.class].filter(Boolean).join(" · "),
+        if (job.judgeClass && d.class === job.judgeClass) judgeReason = text(d.why);
+        return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, judgeLabel(d.class)].filter(Boolean).join(" · "),
           [d.why, ...asArray(d.lines), d.hint && "Hint · " + d.hint].filter(Boolean).join(" "),
           d.verdict === "natural" && !withdrawn ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "retry":
@@ -134,8 +147,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       PanelTitle(h, { children: [stamp(job.started), " · ", Pill(h, { state: job.ended === null ? job.step : job.status })] }),
       withdrawn || job.judgeClass || job.hint ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
         h.strong.class(withdrawn ? "text-warn" : "text-fg").children(
-          [withdrawn ? "Withdrawn" : "Judge", job.judgeClass].filter(Boolean).join(" · ")),
-        withdrawn ? " · " + job.reason : null,
+          [withdrawn ? "Withdrawn" : "Judge", judgeLabel(job.judgeClass)].filter(Boolean).join(" · ")),
+        withdrawn ? " · " + job.reason : judgeReason ? " · " + judgeReason : null,
         job.hint ? h.div.class("text-soft").children("Hint · " + job.hint) : null,
       ) : null,
       job.idea ? h.div.class("mb-3 break-words leading-relaxed text-soft").children(

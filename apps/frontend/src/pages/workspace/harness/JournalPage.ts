@@ -9,7 +9,7 @@ import { WORKSPACE_SECTIONS, WorkspaceSection } from "@/routing";
 import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
-import { activity, buildQueue, codePercent, correctionLabel, formatScore, lastHour, originLabel, signed, stamp, summary, uniqueTargets, verificationLabel, type Snapshot } from "./journalSummary";
+import { activity, buildQueue, codePercent, correctionLabel, formatScore, judgeLabel, lastHour, originLabel, signed, stamp, summary, uniqueTargets, verificationLabel, type Snapshot } from "./journalSummary";
 
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
@@ -119,8 +119,18 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 }
 
 function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, reviews: boolean) {
+  const gate = (r: Snapshot["rows"][number]) => {
+    const label = judgeLabel(r.judgeClass) || r.verdict || (r.exact ? "No verdict" : "–");
+    if (r.status !== "withdrawn" && !r.hint) return label;
+    return h.details.children(
+      h.summary.class("cursor-pointer text-warn").children(label),
+      r.status === "withdrawn" ? h.div.class("mt-1 text-soft").children(r.reason) : null,
+      r.hint ? h.div.class("mt-1 text-soft").children("Hint · " + r.hint) : null,
+    );
+  };
   const rows = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
-    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, originLabel(r)].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, judgeLabel(r.judgeClass), originLabel(r)]
+      .join(" ").toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.last - a.last);
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
     h.table.class("min-w-[800px]").children(
@@ -130,10 +140,7 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, revie
         h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol),
           r.importFile || r.recheckOf || r.searchSolved ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
-        h.td.class("whitespace-normal wrap-anywhere").children(
-          [r.verdict, r.judgeClass].filter(Boolean).join(" · ") || (r.exact ? "No verdict" : "–"),
-          r.status === "withdrawn" ? h.div.class("text-warn").children(r.reason) : null,
-          r.hint ? h.div.class("text-soft").children("Hint · " + r.hint) : null),
+        h.td.class("whitespace-normal wrap-anywhere").children(gate(r)),
         h.td.class(r.status === "withdrawn" ? "text-warn" : "").children(r.ended === null ? r.step : r.status),
       ))),
     ),

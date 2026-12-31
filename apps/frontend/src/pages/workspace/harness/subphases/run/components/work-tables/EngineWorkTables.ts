@@ -1,6 +1,6 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
-import { awayFromTools, formatScore as score, originLabel, type Item, type Snapshot } from "../../../../journalSummary";
+import { awayFromTools, formatScore as score, judgeLabel, originLabel, type Item, type Snapshot } from "../../../../journalSummary";
 import { num } from "@/lib/format";
 import { improvedPageSize } from "./_lib/constants";
 import { heading, Pager, panel, PlaceholderRows, TabButton, tableHead } from "./WorkTables";
@@ -20,14 +20,15 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
   const found = (...fields: string[]) => !query || fields.join(" ").toLowerCase().includes(query);
   const jobs = new Map(s.rows.map(r => [r.id, r]));
   const rows = s.rows.filter(r => found(r.symbol, r.unit, r.source, r.id, r.reason, r.verdict, r.step, r.status, r.judgeClass ?? "",
-    r.note ?? "", originLabel(r), r.integration?.reason ?? ""));
+    judgeLabel(r.judgeClass), r.note ?? "", originLabel(r), r.integration?.reason ?? ""));
   const active = rows.filter(r => r.ended === null).sort((a, b) => a.place - b.place);
   const done = rows.filter(r => r.ended !== null && r.ended >= s.since).sort((a, b) => b.ended! - a.ended!);
   const quiet = (r: Item) => s.now - r.last >= 180000 || awayFromTools(s, r);
   const changes = s.builds.toReversed().flatMap(b => {
     if (b.at < s.since || !("changes" in b.result)) return [];
     const job = jobs.get(b.job);
-    return b.result.changes.filter(c => c.after !== c.before && found(c.symbol, c.unit, b.job, job?.symbol ?? "", job ? originLabel(job) : "", job?.judgeClass ?? ""))
+    return b.result.changes.filter(c => c.after !== c.before && found(c.symbol, c.unit, b.job, job?.symbol ?? "",
+      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass)))
       .map(c => ({ ...c, job, seq: b.seq }));
   });
 
@@ -63,7 +64,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
       h.div.class("overflow-hidden border border-line bg-inset").children(
         h.div.class("grid min-h-9 border-b border-line bg-inset " + (running ? "grid-cols-4" : "grid-cols-3")).attrs({ role: "tablist", "aria-label": title }).children(
           Object.entries(groups).map(([key, values]) => TabButton(h, {
-            label: (name === "results" && key === "All" && verdict || key) + " (" + num(values.length) + ")", active: selected === key, onClick: change(key),
+            label: (name === "results" && key === "All" && (judgeLabel(verdict) || verdict) || key) + " (" + num(values.length) + ")", active: selected === key, onClick: change(key),
             className: "min-w-0 border-0 border-r border-line last:border-r-0 wrap-anywhere" +
               (key === "Breakages" || key === "Failed" ? " text-down" : ""),
           }).key(key)),
@@ -76,7 +77,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
                   .attr("aria-label", "Filter worker verdict").value(verdict)
                   .on("change", ({ value }) => change("All", 0, value)).children(
                     ["", "natural", "nudge", "unsure", "withdrawn", "supported", "plausible", "trick", "refused", "interrupted", "No gate"].map(v =>
-                      h.option.key(v || "all").attr("value", v).children(v || label))) : label)))),
+                      h.option.key(v || "all").attr("value", v).children(judgeLabel(v) || v || label))) : label)))),
             h.tbody.children(
               visible.map(render),
               visible.length ? null : h.tr.key("empty").class("row-rhythm-1").children(
@@ -93,7 +94,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
     job ? h.a.class("block truncate text-fg hover:underline").attr("href", href(job.id)).children(label) : label,
     job?.importFile || job?.recheckOf || job?.searchSolved ? h.div.class("truncate text-[10px] text-dim").attr("title", originLabel(job)).children(originLabel(job)) : null,
     job?.judgeClass && job.unit === unit && job.symbol === label ? h.div.class("truncate text-[10px] text-dim")
-      .attr("title", job.hint || job.judgeClass).children(job.judgeClass) : null);
+      .attr("title", job.hint || judgeLabel(job.judgeClass)).children(judgeLabel(job.judgeClass)) : null);
   const cell = (value: string, tone = "text-soft", hint = value) =>
     h.td.class("text-right tabular-nums " + tone).attr("title", hint).children(value);
   return h.div.class("grid items-start border-b border-line @min-[940px]:grid-cols-3").children(
