@@ -259,6 +259,10 @@ export class Reader {
       row.verdict = d.verdict
       row.step = row.commit && d.verdict === "natural" ? "Shared build" : "Final check"
       if (d.correction && this.correction) {
+        if (d.verdict !== "natural") {
+          delete row.integration
+          delete row.searchSolved
+        }
         if (d.verdict === "nudge") {
           this.correction.nudges++
           row.status = "clue"

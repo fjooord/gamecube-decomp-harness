@@ -59,7 +59,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       if (!values.db || !values.out || !values.verdicts || resolve(values.out) === resolve(values.db))
         return yield* new WorkerError({ message: "engine prepare-switch --db BACKUP --verdicts FILE --out FILE" })
       const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
-      return yield* prepareSwitch(journal, game, image, values.verdicts, values.out)
+      return yield* prepareSwitch(journal, game, image, values.verdicts, values.out, values.prepared)
     }
     if ((values.verdicts || values.prepared) && (!values.verdicts || command !== "run" || values.jobs))
       return yield* new WorkerError({ message: "Use run --verdicts FILE [--prepared FILE] on a persistent journal." })

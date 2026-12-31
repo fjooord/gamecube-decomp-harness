@@ -23,6 +23,10 @@ const entry = Schema.Struct({
 })
 export type Entry = typeof entry.Type
 export const historyPath = (db: Database) => db.filename + ".builds.sqlite"
+export function projection(history: Database) {
+  return history.query("SELECT 1 FROM sqlite_master WHERE name='build_switch'").get()
+    ? history.query<{ event: number }, []>("SELECT event FROM build_switch").get()?.event : undefined
+}
 export function anchor(db: Database) {
   return db.query<{ id: string }, []>("SELECT id FROM job ORDER BY rowid LIMIT 1").get()?.id
 }
@@ -73,6 +77,7 @@ export function readVerification(history: Database) {
 // A new measurement is independent of worker events. Keep its own cursor.
 export function readBuilds(db: Database, after: number, through?: number, correctedThrough?: number): {
   state: "ok" | "missing" | "unavailable"; builds: Entry[]; beforeCorrection?: number
+  generation?: number
   verification?: ReturnType<typeof readVerification> | null
 } {
   const path = historyPath(db)
@@ -84,6 +89,7 @@ export function readBuilds(db: Database, after: number, through?: number, correc
       if (!first && through !== undefined) return { state: "ok", builds: [] }
       const head = history.query<{ journal: string }, []>("SELECT journal FROM build WHERE seq=1").get()
       if (!first || (head && head.journal !== first)) throw new Error("Unrelated journal")
+      const generation = projection(history)
       let before: { exact: number } | null = null
       if (correctedThrough !== undefined) {
         // The switch commits before the corrected build rows are copied.
@@ -100,7 +106,8 @@ export function readBuilds(db: Database, after: number, through?: number, correc
       if (through === undefined) {
         try { verification = readVerification(history) } catch { verification = null }
       }
-      return { state: "ok" as const, builds, verification, ...(before && { beforeCorrection: before.exact }) }
+      return { state: "ok" as const, builds, verification, ...(generation && { generation }),
+        ...(before && { beforeCorrection: before.exact }) }
     } finally { history.close() }
   } catch {
     return { state: "unavailable" as const, builds: [] }

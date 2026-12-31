@@ -51,6 +51,10 @@ export function verifications(history: Database) {
   const blocked = () => state().blockedAt > 0
   return {
     blocked,
+    canReplace() {
+      const s = state()
+      return !s.running && !s.blockedAt
+    },
     due(now: number) {
       const s = state()
       if (s.blockedAt || s.running) return false

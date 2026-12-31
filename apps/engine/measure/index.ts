@@ -4,7 +4,7 @@ import { sandbox, type Sandbox } from "../sandbox"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
 import { versionBundle } from "./bundle"
-import { anchor, entries, historyPath, outcome, type Entry, type Outcome } from "./history"
+import { anchor, entries, historyPath, outcome, projection, type Entry, type Outcome } from "./history"
 import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
 
@@ -78,16 +78,31 @@ const release = (version: Version) => Effect.suspend(() =>
 function openHistory(journal: Journal, history: Database, first: string) {
   let log = recorder(history, first)
   const change = switched(journal.db)
-  if (change && !history.query("SELECT 1 FROM sqlite_master WHERE name='before_switch'").get()) {
+  const rows = journal.db.query<{ data: string }, [number]>(
+    "SELECT data FROM event WHERE rowid>? AND kind='integration' ORDER BY rowid").all(change?.seq ?? 0)
+  // An older first switch has before_switch but no marker. A subsequent
+  // switch always needs its own projection, even when it has fewer rows.
+  if (change && (change.previous ? projection(history) !== change.seq :
+    !history.query("SELECT 1 FROM sqlite_master WHERE name='before_switch'").get())) {
     history.transaction(() => {
-      history.run("CREATE TABLE before_switch AS SELECT * FROM build; DELETE FROM build")
+      history.run(`DROP TABLE IF EXISTS before_switch;
+        CREATE TABLE before_switch AS SELECT * FROM build; DELETE FROM build;
+        CREATE TABLE IF NOT EXISTS build_switch (event INTEGER PRIMARY KEY); DELETE FROM build_switch`)
+      history.run("INSERT INTO build_switch VALUES (?)", [change.seq])
+      if (change.previous && history.query("SELECT 1 FROM sqlite_master WHERE name='verification'").get()) {
+        history.run(`CREATE TABLE IF NOT EXISTS previous_verification AS SELECT 0 AS superseded,* FROM verification WHERE 0`)
+        history.run("INSERT INTO previous_verification SELECT ?,* FROM verification", [change.seq])
+        history.run("DELETE FROM verification")
+      }
       history.run("INSERT INTO build VALUES (1,?,?, '', '',?)",
         [first, change.base.at, JSON.stringify(change.base.result)])
+      for (const row of rows) {
+        const e: Entry = JSON.parse(row.data)
+        history.run("INSERT INTO build VALUES (?,?,?,?,?,?)", [e.seq, first, e.at, e.job, e.hash, JSON.stringify(e.result)])
+      }
     }).immediate()
-    log = recorder(history, first)
+    return recorder(history, first)
   }
-  const rows = journal.db.query<{ data: string }, []>(
-    "SELECT data FROM event WHERE kind='integration' ORDER BY rowid").all()
   for (const row of rows) {
     const entry: Entry = JSON.parse(row.data)
     const saved = log.saved[entry.seq - 1]
@@ -127,7 +142,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     const original = log?.saved[0]?.result
     if (original && (!("report" in original) || original.report !== base.report || original.revision !== base.revision))
       return yield* Effect.fail(new Error("Prepared game differs from the recorded baseline"))
-    const migrated = verdicts && (yield* switchGame(journal, game, box, script, base, !!original, verdicts, prepared))
+    const migrated = verdicts && (yield* switchGame(journal, game, box, script, base, !!original, verdicts, prepared,
+      checks?.canReplace))
     if (migrated) log = openHistory(journal, history, first!)
     const byJob = new Map(candidates(db).map(c => [c.job, c]))
     let last = base

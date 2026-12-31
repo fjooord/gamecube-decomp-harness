@@ -15,7 +15,7 @@ const prepared = Schema.Struct({
   rows: Schema.Array(Schema.Struct({ job: Schema.String, hash: Schema.String, result: outcome }))
 })
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
-type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number }
+type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number; integrated: string | null }
 
 // Read the same snapshot as the old measurement loop, including saved checks
 // from interrupted write-ups. Only an explicit correction changes a verdict.
@@ -25,34 +25,59 @@ function plan(db: Database, file: string) {
     if (!first) return yield* Effect.fail(new Error("The journal has no jobs"))
     const edits = yield* Schema.decodeUnknownEffect(corrections)(yield* readJson(file))
     const changes = new Map(edits.map(e => [e.job, e]))
+    const prior = switched(db)
     const exact = db.query<Patch, []>(`
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
-        j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict
+        j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
+        j.result->>'$.check.integrated' integrated
       FROM job j JOIN event e ON j.id=e.job AND e.kind='start'
-      WHERE j.ended IS NOT NULL AND j.result->>'$.check.status'='passed'
+      WHERE (j.ended IS NOT NULL OR integrated IS NOT NULL) AND j.result->>'$.check.status'='passed'
         AND j.result->>'$.check.score_after'=100 AND length(j.result->>'$.check.patch')>0
       ORDER BY j.ended,j.rowid`).all()
     if (changes.size !== edits.length || exact.filter(p => changes.has(p.job)).length !== edits.length)
       return yield* Effect.fail(new Error("Each correction must name a different saved exact check in this journal"))
-    const patches = exact.filter(p => (changes.get(p.job)?.verdict ?? p.verdict) === "natural")
-    return { first, exact, patches, changes, digest: hash(JSON.stringify(edits)) }
+    const natural = (p: Patch) => (changes.get(p.job)?.verdict ?? p.verdict) === "natural"
+    const patches: Patch[] = [], prefix: Outcome[] = []
+    if (!prior) patches.push(...exact.filter(natural))
+    else {
+      // Publication can precede the end of a write-up, and two write-ups can
+      // finish out of order. Never resurrect an earlier refused candidate.
+      const accepted = new Map(exact.filter(p => p.integrated).map(p => [p.job, p]))
+      const published = db.query<{ data: string }, [number]>(`
+        SELECT data FROM event WHERE rowid>? AND kind='integration'
+          AND data->>'$.result.report' IS NOT NULL ORDER BY rowid`).all(prior.seq)
+      let unchanged = true
+      for (const { data } of published) {
+        const row: Entry = JSON.parse(data)
+        const p = accepted.get(row.job)
+        if (!p || hash(p.patch) !== row.hash || !("report" in row.result) || p.integrated !== row.result.revision)
+          return yield* Effect.fail(new Error("Published patch and saved check disagree"))
+        accepted.delete(row.job)
+        if (!natural(p)) { unchanged = false; continue }
+        patches.push({ ...p, ended: row.at })
+        if (unchanged) prefix.push(row.result)
+      }
+      if (accepted.size) return yield* Effect.fail(new Error("Missing publication in the journal"))
+    }
+    return { first, exact, patches, prefix, prior, changes, digest: hash(JSON.stringify(edits)) }
   })
 }
 
 type Plan = Effect.Success<ReturnType<typeof plan>>
 
-function replay(box: Sandbox, script: string, { patches, first }: Plan, base: Measurement, file?: string) {
+function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, base: Measurement, file?: string) {
   return Effect.gen(function* () {
-    const prefix: Outcome[] = []
     if (file) {
       const prior = yield* Schema.decodeUnknownEffect(prepared)(yield* readJson(file))
       if (prior.first !== first || prior.base.report !== base.report || prior.base.revision !== base.revision)
         return yield* Effect.fail(new Error("Prepare from the same journal and game"))
+      const saved: Outcome[] = []
       for (const p of patches) {
-        const row = prior.rows[prefix.length]
+        const row = prior.rows[saved.length]
         if (!row || row.job !== p.job || row.hash !== hash(p.patch)) break
-        prefix.push(row.result)
+        saved.push(row.result)
       }
+      if (saved.length > prefix.length) prefix = saved
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch", patches, prefix }), 1800)
@@ -67,7 +92,7 @@ function replay(box: Sandbox, script: string, { patches, first }: Plan, base: Me
 }
 
 export const prepareSwitch = Effect.fn("engine.prepareSwitch")(function* (
-  journal: Journal, game: string, image: string, verdicts: string, out: string
+  journal: Journal, game: string, image: string, verdicts: string, out: string, previous?: string
 ) {
   const start = Date.now()
   const work = yield* plan(journal.db, verdicts)
@@ -75,30 +100,32 @@ export const prepareSwitch = Effect.fn("engine.prepareSwitch")(function* (
   const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/build.py").text())
   const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "start" }))
   const base = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
-  const rows = yield* replay(box, script, work, base)
+  const rows = yield* replay(box, script, work, base, previous)
   yield* writeJson(out, { first: work.first, base, rows })
   console.log(`Prepared ${rows.filter(r => "report" in r.result).length} matches in ${(Date.now() - start) / 1000}s`)
 }, Effect.scoped)
 
 export function switched(db: Database) {
-  const row = db.query<{ data: string }, []>("SELECT data FROM event WHERE kind='switch' LIMIT 1").get()
-  return row && JSON.parse(row.data) as { digest: string; base: Entry }
+  const row = db.query<{ seq: number; data: string }, []>(
+    "SELECT rowid seq,data FROM event WHERE kind='switch' ORDER BY rowid DESC LIMIT 1").get()
+  return row && { ...JSON.parse(row.data) as { digest: string; base: Entry; previous?: number }, seq: row.seq }
 }
 
 // The writer lock spans the replay. Hold a journal transaction only for the
 // final decision. A kill after it can recreate the projection from events.
 export const switchGame = Effect.fn("engine.switchGame")(function* (
   journal: Journal, game: string, box: Sandbox, script: string, base: Measurement,
-  hasBaseline: boolean, verdicts: string, file?: string
+  hasBaseline: boolean, verdicts: string, file?: string, canReplace?: () => boolean
 ) {
   const db = journal.db
   const work = yield* plan(db, verdicts)
-  const prior = switched(db)
-  if (prior) {
-    if (prior.digest !== work.digest) return yield* Effect.fail(new Error("This journal already switched with other verdicts"))
-    return
-  }
-  if (db.query("SELECT 1 FROM event WHERE kind='integration' LIMIT 1").get())
+  const { prior } = work
+  // A subsequent audit can withdraw an acceptance. It cannot approve an
+  // excluded patch or turn an earlier conflict into a new candidate.
+  const affected = work.exact.filter(p => work.changes.has(p.job) &&
+    (!prior || (p.integrated && work.changes.get(p.job)!.verdict !== "natural")))
+  if (prior && !affected.length) return
+  if (!prior && db.query("SELECT 1 FROM event WHERE kind='integration' LIMIT 1").get())
     return yield* Effect.fail(new Error("Cannot replace an existing shared game"))
   const old = db.query<{ game: string }, []>("SELECT game FROM lead_settings").get()
   if (!old) return yield* Effect.fail(new Error("Switch requires a persistent engine journal"))
@@ -112,6 +139,8 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
       return yield* Effect.fail(new Error("Prepared game differs from the original game"))
   }
   const rows = yield* replay(box, script, work, base, file)
+  if (prior && rows.some(row => "reason" in row.result))
+    return yield* Effect.fail(new Error("A retained match failed replay. Check the refused jobs before changing the shared game."))
   const last = rows.findLast(r => "report" in r.result)?.result
   const latest = last && "report" in last ? last : base
   if (last) {
@@ -121,19 +150,29 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
       return yield* Effect.fail(new Error("Cannot reproduce the switched game"))
   }
   yield* Effect.try(() => db.transaction(() => {
+    if (prior && canReplace && !canReplace())
+      throw new Error("Finish clean verification and resolve any mismatch before correcting the game")
     const first = work.first
     const at = db.query<{ started: number }, [string]>("SELECT started FROM job WHERE id=?").get(first)!.started
-    journal.event(first, "switch", { digest: work.digest, base: { seq: 1, at, job: "", hash: "", result: base } })
+    journal.event(first, "switch", { digest: work.digest, ...(prior && { previous: prior.seq }),
+      base: { seq: 1, at, job: "", hash: "", result: base } })
     db.run("UPDATE lead_settings SET game=?", [resolve(game)])
     upgradeQueue(db)
-    for (const { job, symbol, patch } of work.exact) {
-      const correction = work.changes.get(job)
-      if (!correction) continue
-      const { verdict, why } = correction
+    for (const { job, unit, symbol, patch } of affected) {
+      const { verdict, why } = work.changes.get(job)!
       const review = { verdict, why, lines: [] }
       journal.event(job, "review", { ...review, function: symbol, patch, correction: true, ms: 0 })
-      db.run(`UPDATE job SET result=json_set(result,'$.check.review',json(?)),
+      db.run(`UPDATE job SET result=json_set(json_remove(result,'$.check.integrated','$.origin'),'$.check.review',json(?)),
         status=CASE WHEN ?='nudge' THEN 'clue' ELSE status END WHERE id=?`, [JSON.stringify(review), verdict, job])
+      if (prior && verdict === "nudge") {
+        // A killed worker may still own the reservation for a published job.
+        db.run("UPDATE lead_target SET state='done' WHERE state='active' AND job=?", [job])
+        db.run(`INSERT INTO lead_target(unit,symbol,source,note,retry_of)
+          SELECT ?,symbol,source,?,id FROM job WHERE id=?
+          ON CONFLICT(unit,symbol) WHERE state IN ('waiting','active') AND imported IS NULL
+          DO UPDATE SET retry_of=excluded.retry_of,note=excluded.note`,
+          [unit, "Review rejected the earlier patch. Find a natural alternative. " + why, job])
+      }
     }
     let parent = base.revision
     rows.forEach((row, i) => {

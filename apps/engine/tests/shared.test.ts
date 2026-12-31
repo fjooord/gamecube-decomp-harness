@@ -10,7 +10,8 @@ import { prepareSwitch } from "../measure/switch"
 import { prepare, writerLock } from "../lead/schema"
 import { versionBundle } from "../measure/bundle"
 import { historyPath, readBuilds } from "../measure/history"
-import { verify } from "../measure/verify"
+import { verifications, verify } from "../measure/verify"
+import { Reader } from "../view/reader"
 import { Journal } from "../store"
 import { sandbox } from "../sandbox"
 import { work } from "../worker"
@@ -341,6 +342,69 @@ test.skipIf(!ready)("the switch reuses a measured prefix, applies corrections an
       expect(j.export(one)?.integrations).toHaveLength(1)
       expect(j.export(clue)?.clues).toHaveLength(1)
     })))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a stale projection after a kill", async () => {
+  const dir = mkdtempSync("./test-audit-")
+  const j = new Journal(resolve(dir, "test.db"))
+  const file = resolve(dir, "audit.json"), plan = resolve(dir, "plan.json")
+  const old = resolve(dir, "old.sqlite")
+  try {
+    // Keep one original refusal. Removing the first match would now allow it.
+    const other = { symbol: "other", unit: "demo", source: "src/other.c" }
+    const change = (target: typeof job, patch: string) => {
+      const id = j.start(target)
+      j.end(id, "passed", { check: { status: "passed", score_after: 100, patch, review: { verdict: "natural" } } })
+      return id
+    }
+    const original = mkdtempSync(resolve(dir, "prepared-"))
+    const diff = fixture(original)
+    prepare(j.db, original)
+    const first = change(other, diff(other.source, "right"))
+    const refused = change(job, diff("src/value.c", "forced"))
+    const kept = change(job, diff("src/value.c", "right"))
+    writeFileSync(file, "[]")
+    const open = async (verdicts?: string, prepared?: string) => Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, original, image, undefined, verdicts, prepared)
+      return shared.latest()
+    })))
+    const initial = await open(file)
+    const reader = new Reader(j.db)
+    const before = reader.read()
+    const history = new Database(historyPath(j.db))
+    verifications(history).begin(4, initial, false)({ revision: initial, equal: true, differences: [] })
+    history.close()
+    cpSync(historyPath(j.db), old)
+    const audit = [{ job: first, verdict: "nudge", why: "Remove the forced alias" }]
+    writeFileSync(file, JSON.stringify(audit))
+    await Effect.runPromise(prepareSwitch(j, original, image, file, plan))
+    expect(j.export(first)?.result.check.integrated).toBeDefined()
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows.map((r: { job: string }) => r.job)).toEqual([kept])
+    const corrected = await open(file, plan)
+    expect(corrected).not.toBe(initial)
+    expect(j.export(first)?.result.check.integrated).toBeUndefined()
+    expect(j.export(first)?.job.status).toBe("clue")
+    expect(j.export(kept)?.result.check.integrated).toBe(corrected)
+    expect(j.export(refused)?.integrations).toHaveLength(1)
+    const next = reader.read(before.cursor)
+    expect(next.instance).not.toBe(before.instance)
+    expect(next.rows.find(r => r.id === first)?.integration).toBeUndefined()
+    expect(next.rows.find(r => r.id === first)?.reason).toBe(audit[0].why)
+    expect(readBuilds(j.db, 0, undefined, 2)).toMatchObject({ beforeCorrection: 2, verification: { covered: 0 } })
+    cpSync(old, historyPath(j.db))
+    expect(await open()).toBe(corrected)
+    expect(readBuilds(j.db, 0).builds.map(b => b.job)).toEqual(["", kept])
+    expect(await open(file, plan)).toBe(corrected)
+    expect(j.export(first)?.clues).toHaveLength(1)
+    const pending = j.db.query<{ note: string }, []>("SELECT note FROM lead_target").all()
+    expect(pending).toHaveLength(1)
+    expect(pending[0].note).toContain(audit[0].why)
+    writeFileSync(file, JSON.stringify([...audit, { job: kept, verdict: "nudge", why: "Forced register" }]))
+    expect(await open(file)).toBe(readFileSync(resolve(original, "build/gc-base/revision"), "utf8").trim())
+    expect(readBuilds(j.db, 0).builds).toHaveLength(1)
+    expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 2 })
+    expect(j.export(first)?.clues).toHaveLength(1)
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
 

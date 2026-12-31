@@ -255,6 +255,25 @@ It queues changed diffs for a fresh check and review. It gives each conflict or 
 with the earlier patch as text, leaving the checkout clean. It skips solved, reserved and already retried targets.
 On later restarts, omit `--verdicts` and `--prepared`.
 
+### Apply a later review audit
+
+Use the same commands with a fresh backup and the updated verdicts file.
+An audit can withdraw integrated matches. It never revives refused patches or earlier clues.
+The engine replays accepted changes in publication order, including saved matches still in write-up.
+A new nudge becomes a clue and gets one queued attempt with the reviewer's reason and the old patch as text.
+Repeating an audit or restarting without a verdicts file leaves those decisions and reservations unchanged.
+
+To reduce downtime, refresh the plan while the engine runs. Use a new backup and a new output path.
+
+```sh
+node_modules/.bin/engine prepare-switch --db newer.sqlite --verdicts audit.json --prepared plan.json --out newer.json
+```
+
+Pass `--prepared newer.json` with `--verdicts audit.json` at restart.
+The engine checks the common prefix, then measures later changes. If a retained match no longer fits,
+the audit stops before publication. Inspect the refused jobs before retrying.
+The previous build series stays in `before_switch`. Old verification results cannot cover the new game.
+
 ## Import outside patches
 
 Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
