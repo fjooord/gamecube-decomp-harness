@@ -968,7 +968,8 @@ def inline_forms(f, n):
 
 def inline_edits(f):
     """The call of a small inline function in place of the code that it stands for, and the other way."""
-    spots = defaultdict(list)
+    # Two rules can find the same call at one place.
+    spots = defaultdict(dict)
     for n in f.nodes:
         if n.type not in ("call_expression", "identifier", "field_expression", "binary_expression", "pointer_expression", "subscript_expression", "conditional_expression",
                           "assignment_expression", "unary_expression"):
@@ -976,8 +977,8 @@ def inline_edits(f):
         for cost, label, code, gives in inline_forms(f, n):
             # The compiler said that there is such a function or member, and that it can be used here.
             if not gives or squeeze(code) in f.types or squeeze(code)[1:-1] in f.types:
-                spots[squeeze(text(n)), squeeze(code)].append((cost, label, n, code))
-    for many in spots.values():
+                spots[squeeze(text(n)), squeeze(code)].setdefault(n.start_byte, (cost, label, n, code))
+    for many in (list(s.values()) for s in spots.values()):
         cost, label, *_ = many[0]
         if len(many) > 1:
             yield Edit(cost, f"{label} in {len(many)} places", tuple(put(n, code) for _, _, n, code in many))

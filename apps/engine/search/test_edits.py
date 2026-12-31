@@ -29,6 +29,7 @@ class Edits(unittest.TestCase):
             ("a value used twice gets a name", "void f() { g(mScale * mScale); }", "void f() { f32 scale = mScale; g(scale * scale); }"),
             ("a getter for a member", "void f() { g(owner->mScale); }", "void f() { g(owner->getScale()); }"),
             ("a getter behind a getter", "void f() { g(SMS_GetMarioPos().x); }", "void f() { g(SMS_GetMarioX()); }"),
+            ("a getter at every place, found by two rules", "void f() { g(owner->mScale); h(owner->mScale); }", "void f() { g(owner->getScale()); h(owner->getScale()); }"),
             ("the parameter gives the name", "void f() { damage(2.0f * mScale, 1.0f); }", "void f() { f32 attackRadius = 2.0f * mScale; damage(attackRadius, 1.0f); }"),
             ("compound assignment", "void f() { mScale -= 1.0f; }", "void f() { mScale = mScale - 1.0f; }"),
             ("brackets where a sum moves into a product", "void f(int a) { int b = a + 1; g(b * 2); }", "void f(int a) { g((a + 1) * 2); }"),
