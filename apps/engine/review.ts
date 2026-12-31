@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import type { Facts } from "./facts"
-import type { FrameParts, measuredParts } from "./frame-parts"
+import { unsupportedHunks, type FrameParts, type measuredParts } from "./frame-parts"
 import type { ShownOrigin } from "./measure/origin"
 import { emptyUsage } from "./gateway"
 import { retryable, retryDelay } from "./model"
@@ -52,13 +52,17 @@ const verdict = Schema.Struct({
 export type Verdict = typeof verdict.Type
 // Derive the gate decision from the class. Existing scripted reviewers and saved
 // verdicts retain their original protocol.
-export function classify(raw: string): Verdict | undefined {
+export function classify(raw: string, expected: FrameParts = []): Verdict | undefined {
   const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(classification))(raw, { onExcessProperty: "error" })
   if (decoded._tag === "None") return
   const { class: grade, lines, why, hint, frame_parts } = decoded.value
   const parts = frame_parts === undefined ? {} : { frame_parts }
   if (grade === "trick") {
     if (lines.length && hint.trim()) return { verdict: "nudge", class: grade, lines, why, hint, ...parts }
+    // A negative part answer already identifies the hunk. Do not ask the
+    // reader again just because it did not also quote the lines or give a hint.
+    const hunks = unsupportedHunks(expected, frame_parts)
+    if (hunks.length) return { verdict: "nudge", class: grade, lines: hunks, why, ...parts }
   } else if (!lines.length && !hint.trim()) return { verdict: "natural", class: grade, lines, why, ...parts }
 }
 
@@ -156,7 +160,7 @@ export const review = Effect.fn("engine.review")(function* (input: Input, reques
     if (response._tag === "Success") {
       const { text, classified, ...metadata } = response.success
       const parsed = classified ? undefined : Schema.decodeUnknownOption(Schema.fromJsonString(verdict))(text, { onExcessProperty: "error" })
-      const value = classified ? classify(text) : parsed?._tag === "Some" ? parsed.value : undefined
+      const value = classified ? classify(text, input.frame_parts) : parsed?._tag === "Some" ? parsed.value : undefined
       if (value && (!limit || value.verdict !== "unsure") && consistent(value) && (value.verdict !== "nudge" || value.lines.length)) {
         const lines = reading === input ? value.lines : value.lines.map(line =>
           line.replace(/[ \t]{1,2}\[(?:people's own line|a worker's line [a-f0-9]{10})\][ \t]*$/gm, ""))

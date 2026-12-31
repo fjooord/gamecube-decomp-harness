@@ -18,9 +18,13 @@ function reading(raw: unknown, id: string) {
   const parsed = decode(rows[0])
   if (parsed._tag === "None") return
   const fact = parsed.value.fact.trim(), where = parsed.value.where?.trim()
-  if (/^none$/i.test(fact)) return { id, fact: "none" }
-  if (fact && where && !/^none$/i.test(where)) return { id, fact, where }
+  if (/^none\.?$/i.test(fact)) return { id, fact: "none" }
+  if (fact && where && !/^(?:none|claim|support(?:\.claim)?|worker claim|lead claim)\.?$/i.test(where))
+    return { id, fact, where }
 }
+
+export const unsupportedHunks = (parts: FrameParts, answers: unknown) =>
+  parts.filter(part => (reading(answers, part.id)?.fact ?? "none") === "none").map(part => part.hunk)
 
 export function compareParts(parts: FrameParts, a: unknown, b: unknown) {
   const disputed = [], unsupported = []

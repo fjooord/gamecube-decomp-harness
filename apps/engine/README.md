@@ -144,7 +144,10 @@ Each test may start on a different intermediate tree. Changes over 1,200 charact
 `exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
 When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
 The judge also gets the full `falls` list, including the `frame` or `code` change when available.
-When an import provides support, its claim precedes the scorer's counts in the evidence.
+Both judges see `frame_parts` first when only the stack supports individual edits.
+This list includes each full hunk from the compiler, outside the evidence limit.
+Each judge must give an outside fact and its source for each id, or answer `none`.
+An import's support text is a claim to check. It cannot supply that fact.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
 Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
@@ -153,7 +156,11 @@ By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-a
 Opus 5.6 at high effort reads first. `ENGINE_REVIEWER_MODEL` overrides the first reader.
 If it accepts, GPT-6.3 Astra at high effort reads the same input in a fresh session without the first answer.
 This also applies to imports and shared repairs. Only agreement sends a patch to publication.
-A first refusal gives the worker a clue. A second refusal puts the job on hold without feedback or a match.
+Normally a first refusal gives the worker a clue. A second refusal puts the job on hold without feedback or a match.
+When the compiler lists frame parts, both readers answer even if the first refuses.
+A missing answer or two negative answers return the unsupported hunks to the worker to remove.
+One fact against one `none` puts the patch on hold. The held list gives the hunk and both answers in `disputedParts`.
+An audit covers only the parts it saw. A new frame part on a later game revision needs two fresh readings.
 If Astra fails twice or the engine stops during its reading, the job stays held with reason `no second reading`.
 The journal saves the patch and available answers. The target stays closed until an audit settles it.
 
@@ -368,9 +375,12 @@ The builder runs `gc diff` from a private folder without the optional compiler p
 The score must agree, with no instruction, register or operand difference outside stack locations.
 No other function can lose points, even from a frame change. Other functions may improve.
 
-The facts tool removes each edit alone. Each removal must show a useful instruction or register change in at least one function.
-Stack changes, unchanged code, harmful effects and results for a group alone cannot support an edit.
-An incomplete measurement blocks publication. The engine returns file and line locations for unsupported edits.
+The private builder runs `gc check --parts` to test each change separately.
+When removal breaks compilation, the compiler groups the change with the edits it needs, such as a declaration, definition and call.
+It restores any edit that can stand alone and tests it separately.
+Removing each unit must make instructions or registers worse in at least one function.
+A frame movement, map change or unchanged code cannot qualify a unit.
+An incomplete measurement blocks publication. The engine returns the file, line and hunk for unsupported parts.
 Remove them and submit the revised patch for all checks again.
 Both readers get the whole patch and a reminder that a stack argument gives no support here.
 They examine scorer warnings closely. A warning alone cannot refuse a patch.
@@ -438,7 +448,8 @@ Every entry becomes a job with its source filename and note. It runs the real ch
 With a persistent engine on the same journal, the command queues the file and returns. Its worker count and review mode apply.
 Use the same `--fake` setting. Up to four online imports can run together.
 They share the lead's `per_file` limit with workers. It defaults to 1 and can go up to 3 through `set_workers`.
-The persistent queue uses free files first, then the least busy files. Batch mode keeps one worker per file.
+The persistent queue takes settled imports first, other imports second and worker targets last.
+Within each group it prefers the least busy files. Batch mode keeps one worker per file.
 Distinct patches for the same function wait for each other. The queue skips pending duplicates and targets that already match.
 A nudge saves a clue. An unsure verdict saves a patch for inspection. A rejected import ends with the reason in its journal.
 Only the reviewer contacts Token Gateway. For an offline test, use a separate journal and `--fake apps/engine/tests/nothing.json`.

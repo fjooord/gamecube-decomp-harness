@@ -79,7 +79,8 @@ test("an unsupported, missing, duplicate or incomplete answer returns just that 
   const j = new Journal(":memory:")
   try {
     for (const answers of [[proof, none], [proof], [proof, otherProof, otherProof],
-      [proof, { ...otherProof, id: "bad" }], [proof, { ...otherProof, where: " " }], [proof, { id: another.id }]]) {
+      [proof, { ...otherProof, id: "bad" }], [proof, { ...otherProof, where: " " }], [proof, { id: another.id }],
+      [proof, { ...otherProof, where: "support.claim" }]]) {
       const run = setup(j, async () => answer("Astra", false, answers), false, { answers: [proof, none] })
       expect(await Effect.runPromise(run.effect)).toMatchObject({ status: "clue", verdict: "nudge",
         lines: [another.hunk], hint: "Remove these hunks and submit the remaining work." })
@@ -90,6 +91,11 @@ test("an unsupported, missing, duplicate or incomplete answer returns just that 
     const omitted = setup(j, async () => answer("Astra", false, [proof, otherProof]), false, {})
     expect(await Effect.runPromise(omitted.effect)).toMatchObject({ status: "clue", lines: [part.hunk, another.hunk] })
     expect(omitted.published()).toBe(0)
+    const bare = setup(j, async () => ({ ...answer("Astra"),
+      text: JSON.stringify({ class: "trick", lines: [], hint: "", why: "No source.", frame_parts: [proof, none] })
+    }), false, { answers: [proof, none] })
+    expect(await Effect.runPromise(bare.effect)).toMatchObject({ status: "clue", lines: [another.hunk] })
+    expect(j.export(bare.id)!.reviews[0].second.attempt).toBe(1)
   } finally { j.db.close() }
 })
 
