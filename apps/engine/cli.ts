@@ -2,13 +2,14 @@
 import { parseArgs } from "node:util"
 import { basename, resolve } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
-import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
+import { Cause, Config, ConfigProvider, Effect, Exit, Fiber, Latch, Schema } from "effect"
 import { daytonaRun, type DaytonaV2 } from "./daytona"
 import type { VersionBundle } from "./game-version"
 import { fixture, scripted } from "./fake"
 import { imports, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
 import { contextFor } from "./model"
+import { verify } from "./measure/verify"
 import { sharedGame } from "./measure"
 import { prepare, writerLock } from "./lead/schema"
 import { enqueueImports, runContinuously, type Pending } from "./lead/run"
@@ -52,6 +53,10 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
   }
   const run = Effect.gen(function* () {
     const journal = yield* Store
+    if (command === "verify") {
+      const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
+      return yield* verify(journal.db, game, image, true)
+    }
     if (command === "status") return console.table(journal.status())
     if (command === "export" && id) {
       const data = journal.export(id)
@@ -107,6 +112,16 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
     }), yield* Config.Int("ENGINE_SANDBOX_SECONDS").pipe(Config.withDefault(2400))) : undefined
     journal.recover(() => false)
     const shared = game ? yield* sharedGame(journal, game, config.image, command === "run" ? values.from : undefined) : undefined
+    const finished = yield* Latch.make()
+    const verifier = yield* Effect.forkScoped(Effect.gen(function* () {
+      if (!shared) return
+      for (;;) {
+        const done = yield* Effect.raceFirst(finished.await.pipe(Effect.as(true)), Effect.sleep("30 seconds").pipe(Effect.as(false)))
+        if (shared.verificationDue()) yield* verify(journal.db, game, config.image, false).pipe(
+          Effect.catchCause(cause => Effect.sync(() => console.error("Clean verification failed", Cause.pretty(cause)))))
+        if (done) return
+      }
+    }))
     const start = Date.now()
     const counts = { matched: 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
@@ -145,6 +160,9 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
       console.log(`Matched ${counts.matched}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))
+    finished.openUnsafe()
+    yield* Fiber.join(verifier)
+    if (shared?.blocked()) return yield* new WorkerError({ message: "Integration stopped. Inspect the clean verification history." })
     if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
   })
   yield* run.pipe(Effect.scoped, Effect.provide(Store.layer(values.db ?? path, !["run", "index", "import"].includes(command))))

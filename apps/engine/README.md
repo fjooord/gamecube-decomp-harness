@@ -230,6 +230,23 @@ Use a copy of the recording and a new output path. The test uses 20 scripted CLI
 bun apps/engine/tests/replay-matches.ts recording.db proof.db
 ```
 
+## Verify the shared game
+
+```sh
+node_modules/.bin/engine verify --db engine.sqlite
+```
+
+The command pins the last published version and reconstructs it in a disposable sandbox.
+It removes `build/GMSJ01` there, runs `ninja -j 6`, and compares every function score and the code totals
+with the recorded history. Workers and integrations can continue while it builds.
+
+The engine runs this check automatically after a new match, at most once per hour.
+It checks for new matches every 30 seconds and once at the end of a batch.
+The `verification` table in `.builds.sqlite` stores the build number, revision, start time, duration and result.
+A difference or failed clean build blocks new matches across restarts. Inspect the recorded differences,
+correct the cause and run `engine verify` again. Only an explicit successful check at the same or a later
+version clears the block. Existing accepted patches stay in the history.
+
 ## Replay a recording
 
 Take a SQLite backup. The output file must be new. A partial recording keeps

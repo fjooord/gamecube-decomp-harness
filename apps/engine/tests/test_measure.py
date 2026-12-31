@@ -23,6 +23,15 @@ def report(first, second):
 
 
 class CombinedBuild(unittest.TestCase):
+    def test_clean_comparison_includes_declines_gains_and_missing_functions(self):
+        self.assertEqual(build.compare_clean({("a", "f"): 100}, {("a", "f"): 100}), [])
+        self.assertEqual(build.compare_clean({("a", "f"): 100, ("b", "f"): 80, ("c", "g"): 100},
+                                             {("a", "f"): 80, ("b", "f"): 100, ("d", "g"): 100}), [
+            dict(unit="a", symbol="f", before=100, after=80),
+            dict(unit="b", symbol="f", before=80, after=100),
+            dict(unit="c", symbol="g", before=100, after=None),
+            dict(unit="d", symbol="g", before=None, after=100)])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

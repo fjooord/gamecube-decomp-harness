@@ -58,6 +58,7 @@ export interface SandboxConfig {
   bundle?: ReturnType<typeof versionBundle>
   commandSeconds: number
   profile?: "worker" | "build"
+  cpus?: number
 }
 
 // Start with a game version, run commands, remove on scope close. Only the
@@ -109,7 +110,7 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
     : ["--entrypoint=sleep", config.image, "infinity"]
   yield* Effect.uninterruptible(host("podman", ["run", "-d", "--name", name, "--label", `${label}=${process.pid}`,
     "--pull=never", "--http-proxy=false", "--network=none",
-    ...small ? ["--cpus=1", "--memory=512m", "--memory-swap=512m", "--pids-limit=64"] : ["--cpus=4", "--memory=2g"],
+    ...small ? ["--cpus=1", "--memory=512m", "--memory-swap=512m", "--pids-limit=64"] : ["--cpus=" + (config.cpus ?? 4), "--memory=2g"],
     ...volumes,
     "--workdir=/work", ...init]))
 

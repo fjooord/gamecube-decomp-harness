@@ -165,6 +165,10 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           if ("reason" in merged) {
             state.refused = true
             state.check = { ...result, status: "rejected", reasons: [merged.reason] }
+            if (merged.reason === "verification failed") {
+              state.stop = "rejected"
+              return { status: "rejected", ...merged, message: "A clean build failed. Integration is paused. The patch is saved for inspection." }
+            }
             const moved = refresh && !terminal ? yield* refresh(patch) : undefined
             if (moved) box = moved.box
             state.deadline += Date.now() - began
