@@ -383,3 +383,39 @@ test "how much room the original has when no gap shows it" {
         assert from == least && room == text
     }
 }
+
+test "what the first instructions of a gap say about the source" {
+    for (original, ours, says) in [
+        ("mr r4,r31", "addi r4,r31,0", "Both sides copy"), ("addi r4,r28,0", "mr r4,r28", "Both sides copy"), ("addi r28,r25,0", "nothing", "one more variable"),
+        ("lfs f31,0(0) [constant 0x4120]", "nothing", "variable of its own"), ("lwz r3,20(r3)", "nothing", "reads memory here once more"),
+        ("extsh. r0,r0", "cmpwi r0,0", "another size"),
+    ] { assert hint(original, ours).contains(says) }
+}
+
+test "a test of a number that is written another way" {
+    // addi r0,r27,-17; cmplwi r0,1; bgt
+    let one = code([0x381BFFEF, 0x28000001, 0x41810010])
+    // cmpwi r27,17; beq; cmpwi r27,18; bne
+    let two = code([0x2C1B0011, 0x41820008, 0x2C1B0012, 0x40820010])
+    assert range_check(one.body, 0, 3) == .Some((1, 17, 18)) && range_check(two.body, 0, 4) is .None
+    assert compares_both(two.body, 0, 4, 17, 18) && !compares_both(one.body, 0, 3, 17, 18) && !compares_both(two.body, 0, 4, 16, 17)
+    for (x, n, y, m, same) in [("<", 2i64, "<=", 1i64, true), (">=", 2, ">", 1, true), ("<", 2, "<", 1, false), ("<", 2, ">=", 2, false)] { assert (edge(x, n) == edge(y, m)) == same }
+}
+
+test "an object that is copied to the stack frame first" {
+    // lwz r3,20(r31); lwz r0,24(r31); stw r3,128(r1); stw r0,132(r1). Then the same with r4 in place of r1.
+    assert stack_copies(code([0x807F0014, 0x801F0018, 0x90610080, 0x90010084]).body) == [(1, 20)]
+    assert stack_copies(code([0x807F0014, 0x801F0018, 0x90640080, 0x90040084]).body).is_empty()
+}
+
+test "a value in two registers is most often an exchange" {
+    let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
+    // mr r31,r4; mr r30,r3; add r3,r30,r31: the two copies stand the other way round.
+    let .Some((swaps, rest)) = find_exchanges(r, code(OURS), code([0x7C9F2378, 0x7C7E1B78, 0x7C7EFA14])) else { fail Failed { why: "no exchange" } }
+    assert swaps == [Exchange { at: 0, with: 1 }] && rest.body.words == OURS
+    assert find_exchanges(r, code(OURS), code(OURS)) is .None
+    // cmpw r31,r30 where ours has cmpw r30,r31.
+    let .Some(compared) = read_record(RECORD.replace("ADD 0 r3.2 ", "CMP 0 cr0.2 "), "sum__Fii") else { fail Failed { why: "no record" } }
+    let .Some((turns, _)) = find_exchanges(compared, code([0x7C7E1B78, 0x7C9F2378, 0x7C1EF800]), code([0x7C7E1B78, 0x7C9F2378, 0x7C1FF000])) else { fail Failed { why: "no exchange" } }
+    assert turns == [Exchange { at: 2, with: 2 }]
+}

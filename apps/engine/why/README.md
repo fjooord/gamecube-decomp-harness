@@ -120,7 +120,20 @@ It costs nearly nothing. The recorder makes the object that the score needs, so 
    - Paste a call in, or leave it a call.
    - Move an instruction before scheduling, or let a value pick its register earlier or later.
 5. It forces the found choices in one real compile. Only when that gives the original's code, `proved` is true.
-6. When only a number, a text or a name differs, it says which one. When nothing explains the instructions, it names a call that only one side has, or what such a difference often means.
+6. When only a number, a text or a name differs, it says which one. When nothing explains the instructions, it names a call that only one side has. Then `forms` looks at the instructions alone, and `hint` says what such a difference often means.
+
+The forms that need no forced compile:
+
+| The original has | The source |
+|---|---|
+| `cmpwi x,1; ble` for `cmpwi x,2; blt` | `x <= 1` for `x < 2` |
+| Two comparisons where ours has one range check | `x == 17 \|\| (s32)x == 18`. The compiler joins the two only when both sides read `x` in the same way |
+| An object that is copied to the stack frame first | A local variable for the object, or an inline function that takes or returns it by value |
+| `addi r4,r3,260` and then `0(r4)` for `260(r3)` | A getter that returns a reference |
+| `fadds f1,f1,f25` for `fadds f1,f25,f1` | One of the two is made in another way. To exchange them in the text changed nothing in 5 of 5 trials |
+| `mr r4,r3` for `addi r4,r3,0` | The same copy. The code beside it is another one |
+
+The compiler makes each copy as `mr`. Before it schedules for the second time, it writes `addi x,y,0` for a copy with a simple integer instruction right before or after it. That was so for 1,397 of 1,409 copies in 5 files.
 
 A try takes about 1 ms. One process compiles the file up to this function and then makes a copy of itself for each choice, 4 at a time. The search stops after about 3 seconds.
 
@@ -145,7 +158,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 ## Files
 
-`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers`, `solve` and `lives` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `real` finds the real code that makes such a choice. `slots` says where the stack frame has another room. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
+`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers`, `solve` and `lives` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `forms` names differences that the instructions alone show. `real` finds the real code that makes such a choice. `slots` says where the stack frame has another room. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
 
 ## Build and test
 

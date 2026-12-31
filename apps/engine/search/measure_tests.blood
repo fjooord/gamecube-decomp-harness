@@ -1,0 +1,17 @@
+namespace gc
+
+priv fn small_code(words: Vec<u32>, keys: Vec<str>) -> Code {
+    let n = words.len()
+    let none: Vec<str> = Vec.filled(n, "")
+    Code { body: Body { words: words.clone(), masks: Vec.filled(n, 0), points_to: none.clone(), carries: none.clone(), starts: none.clone() }, keys: keys.clone(), calls: none }
+}
+
+test "a missing instruction is a gap, and another register is not" {
+    // li r3,1; mr r4,r3 against li r5,1; mr r4,r5
+    let ours = small_code([0x38600001, 0x7C641B78], ["li", "mr"])
+    let m = measure_code(ours, small_code([0x38A00001, 0x7CA42B78], ["li", "mr"]))
+    assert m.state == "registers"
+    assert m.gap == 0
+    assert m.differ == 2
+    assert measure_code(ours, small_code([0x38A00001], ["li"])).gap == 1
+}

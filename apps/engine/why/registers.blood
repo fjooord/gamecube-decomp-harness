@@ -269,7 +269,7 @@ priv fn explain_operands(c: Case, record: Record, ours: Code, target: Code, forc
         }
     }
     if flips.is_empty() {
-        explain_picks(c, record, ours, target, forced, mut a)
+        if !explain_exchange(c, record, ours, target, forced, mut a) { explain_picks(c, record, ours, target, forced, mut a) }
         return
     }
     flips.sort()

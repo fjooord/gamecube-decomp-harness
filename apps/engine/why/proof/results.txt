@@ -111,3 +111,19 @@ The last three groups have no proof. The finished code of these functions agrees
 are for functions that nobody finished.
 On 200 cases with a finished text, 105 had a proof before and still have one, and 2 more have one now. In 17 other cases `x op= y` on a local
 variable of a finished function was written with a second variable. 11 of them got no answer before. 9 of those name the right line now.
+
+What `forms` and the changed hints say, where `why` said "Which source makes these instructions" or "Which source makes the two values" before.
+Before and after with the same recorder and 2 CPUs for each search:
+
+  Real answers of live workers, asked again on the text that the worker had then
+    68 had one of the two texts         now named  26   right by the edit that finished it or a trial  24   not finished, so not known  2
+  Finished functions with one small thing undone
+    148 had one of the two texts. 18 of them are named now: 15 name the true cause, 3 name an exchange that is
+    there but not the variable behind it
+    192 other cases: 3 other texts from this change. 8 more differed in this run. Asked 3 more times, both versions gave the same
+    kinds of answers for them, so that is the time limit of the search
+  "The original copies a value" and "reads memory once more"
+    11 of the 57 real answers were about a number. In all 11 the edit that helped gave the number a variable or an inline function
+
+`addi x,y,0` stands for a copy that has a simple integer instruction right before or after it, `mr` for each other one: so for 1,397 of
+1,409 copies in 5 files.
