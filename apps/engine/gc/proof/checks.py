@@ -34,6 +34,9 @@ JGEOMETRY = "libs/JSystem/include/JSystem/JGeometry"
 VEC3, MATRIX, PLUS = f"{JGEOMETRY}/JGVec3.hpp", f"{JGEOMETRY}/JGMatrix44.hpp", "\tTVec3 operator+(const TVec3& other) const\n\t{\n\t\tTVec3 result = *this;\n"
 TURTLE, FIRE, MOVE = "src/Enemy/tamaNoko.cpp", "src/Enemy/hinokuri2.cpp", "isCollidMove__9TTamaNokoFP9THitActor"
 WRONG_STATE = "\t\treturn true;\n\n\tif (mSpine->getCurrentNerve() == &TNerveTamaNokoSleep::theNerve()) {\n"
+SHADE, SHADE_HEAD = "src/MarioUtil/ShadowUtil.cpp", "TModelShadow::TModelShadow(SDLModelData* param_1, void* param_2, int param_3) {\n"
+SHADE_TABLES = "\tconst f32 signX[4] = { 1.0f, 1.0f, -1.0f, -1.0f };\n\tconst f32 signZ[4] = { 1.0f, -1.0f, 1.0f, -1.0f };\n"
+LOAD_SHADE = "load__19TMBindShadowManagerFR20JSUMemoryInputStream"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
@@ -307,6 +310,16 @@ CASES = {
         lambda a: says(a, "the edit also changes slipFalling__6TMarioFv, and that change has no proof of its own"),
         ["--function", MOVE, "--tries", "100"],
     ),
+    "two tables of the original that no code uses": (
+        lambda: edit(SHADE, SHADE_HEAD, SHADE_HEAD + SHADE_TABLES),
+        lambda a: a["status"] == "passed" and a["reasons"] == [] and sum("at the same place of its data" in e for e in a["evidence"]) == 2,
+        ["--function", LOAD_SHADE],
+    ),
+    "the same tables with one other number": (
+        lambda: edit(SHADE, SHADE_HEAD, SHADE_HEAD + SHADE_TABLES.replace("-1.0f, -1.0f }", "-1.0f, -2.0f }")),
+        lambda a: says(a, "adds the padding array `signX`") and len(a["reasons"]) == 1,
+        ["--function", LOAD_SHADE],
+    ),
     "with support, and a finished function falls": (
         read_the_field,
         lambda a: says(a, "TNerveRHGraphWander", "went from 100%") and len(a["reasons"]) == 1,
@@ -345,7 +358,7 @@ CASES = {
     "a pragma": (lambda: (improve(), edit(CARD, "void TCardManager::format()", "#pragma optimize_for_size on\nvoid TCardManager::format()")), lambda a: says(a, "adds a pragma")),
     "a wrong constant that the scores cannot see": (
         lambda: edit("src/Enemy/DebuTelesa.cpp", "JGeometry::TVec3<f32>(1.5f)", "JGeometry::TVec3<f32>(1.625f)"),
-        lambda a: says(a, "is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0"),
+        lambda a: says(a, "calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa uses 1.625 now, and the game has 1.5. Before the edit it was right"),
     ),
     "the improvement, and a named text that only the data holds": (
         lambda: (improve(), edit(CARD, 'CardFileName[0x20] = "super_mario_sunshine', 'CardFileName[0x20] = "super_mario_sunshino')),

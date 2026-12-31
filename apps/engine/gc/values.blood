@@ -99,6 +99,23 @@ pub fn lost_values(unit: str, function: str, before: Code, now: Code, target: Co
 /// Two instructions can make one address.
 priv fn add_row(mut to: Vec<ValueRow>, move row: ValueRow) { if !to.contains(row) { to.push(move row) } }
 
+/// Does the edit put a table into the data that the original has at the same place?
+pub fn is_real_table(values: Vec<u8>, before: Object, now: Object, target: Object) -> bool {
+    let size = values.len().to_i64()
+    for i in now.things {
+        let s = now.symbols[i]
+        let at = s.value.to_i64()
+        if s.size != values.len() || !now.sections[s.section].has_bytes() || section_bytes(now, s.section, at, size) != values { continue }
+        let name = now.sections[s.section].name
+        let .Some(k) = target.sections.find_index({ x => x.name == name }) else { continue }
+        // Some constants in a row are no table.
+        let is_one_thing = target.thing_at(k, at).map({ move t => target.symbols[t].value == s.value && target.symbols[t].size >= s.size }) ?? false
+        let was_there = before.sections.find_index({ x => x.name == name }).map({ move b => section_bytes(before, b, at, size) == values }) ?? false
+        if is_one_thing && !was_there && section_bytes(target, k, at, size) == values { return true }
+    }
+    false
+}
+
 /// The sentences about the values: what speaks for the edit, the reasons to refuse it, and what the worker should know.
 pub fn value_texts(rows: Vec<ValueRow>) -> (Vec<str>, Vec<str>, Vec<str>) {
     let good: Vec<str> = []

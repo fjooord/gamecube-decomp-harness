@@ -4,7 +4,7 @@ namespace gc
 priv fn all_tricks(source: str) -> str {
     let lines: Vec<u64> = []
     for i in 1..=source.lines().len() { lines.push(i) }
-    std.text.join(find_tricks("x.cpp", source, lines, { n => n == "original" }), "\n")
+    std.text.join(find_tricks("x.cpp", source, lines, { n => n == "original" }).map({ t => t.text.clone() }), "\n")
 }
 
 test "each forbidden trick" {
@@ -16,6 +16,19 @@ test "each forbidden trick" {
     assert all_tricks("void f()\n{\n\tchar pad[8];\n\tg(pad);\n}\n") == "x.cpp:3 adds the padding array `pad`"
     assert all_tricks("static void order()\n{\n\tg(1.0f);\n}\n") == "x.cpp:1 adds the static `order`, and nothing uses it"
     assert all_tricks("static const float x = 1.0f;\nstatic int y[3] = { 1, 2, 3 };\n") == "x.cpp:1 adds the static `x`, and nothing uses it\nx.cpp:2 adds the static `y`, and nothing uses it"
+}
+
+test "the values of a table that no code uses" {
+    let cases: Vec<(str, Vec<u8>)> = [
+        ("const f32 sign[2] = { 1.0f, -1.0f };", [0x3F, 0x80, 0, 0, 0xBF, 0x80, 0, 0]),
+        ("static const s16 step[2][2] = { { 1, -2 }, { 0x10, 300 } };", [0, 1, 0xFF, 0xFE, 0, 0x10, 1, 0x2C]),
+        // Nobody can tell these values from the text, and an array without values is only room.
+        ("const u32 kind[1] = { KIND_FISH };", []), ("const char* name[1] = { 0 };", []), ("GXColor color[1] = { 1 };", []), ("u8 room[16];", []),
+    ]
+    for (line, values) in cases {
+        let found = find_tricks("x.cpp", "void f()\n{\n\t$line\n}\n", [3], { _ => false })
+        assert found.len() > 0 && found.all({ t => t.values == values })
+    }
 }
 
 test "plain code has no trick" {

@@ -190,7 +190,7 @@ priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64
 }
 
 /// What the objects say. `frames_only`: nothing but stack frames supports the edit.
-priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [] }
+priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], real: Vec<Trick> = [] }
 
 /// What an edit did to one function: `x` in the object `a`, `y` in `b`, and `g` in the original.
 pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object, g: Function, code: bool) -> Moved {
@@ -206,7 +206,7 @@ pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object,
 }
 
 /// Looks into every object that the edit changed, for what the scores do not say.
-priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, map: str, tools: str, scratch: str) -> Seen needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, std.sys.IoError, BadObject } {
+priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, tables: Vec<Trick>, map: str, tools: str, scratch: str) -> Seen needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, std.sys.IoError, BadObject } {
     let unused = read_unused(map)
     let ninja = read_text("$WORK/build.ninja")?
     let out = Seen {}
@@ -231,6 +231,7 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             _ => ?,
         }
         out.sizes.append_move(sizes)
+        for t in tables { if !out.real.contains(t) && is_real_table(t.values, a, b, target) { out.real.push(t.clone()) } }
         // The functions whose frame moved and nothing else that a score can see.
         let by_frame: Vec<str> = []
         for g in target.functions {
@@ -428,23 +429,27 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let fakes = prove_getters(look_for_fakes(changes, scratch)?, function, unit, tools, scratch)?
     out.reasons.append_move(fakes.reasons)
     out.warnings = fakes.warnings
+    // Tables that no code uses. The original can have them all the same.
+    let tables: Vec<Trick> = []
     for (file, lines) in changes {
         if !is_source(file) { continue }
         let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$file")?)
-        out.reasons.append_move(find_tricks(file, text, lines, { n => map.contains(" ${n}__") || map.contains(" $n ") }))
+        for t in find_tricks(file, text, lines, { n => map.contains(" ${n}__") || map.contains(" $n ") }) { if t.values.is_empty() { out.reasons.push(t.text.clone()) } else { tables.push(t.clone()) } }
     }
     let report = "${build_folder(units[0].base_path)}/report.json"
     if build_report(report, at_once)? is .Some(why) {
         out.status = "rejected"
         out.score_after = .None
+        for t in tables { out.reasons.push(t.text.clone()) }
         out.reasons.push("it does not build: $why")
         return out
     }
     let now = read_report("$WORK/$report")?
     out.score_after = .Some(score_in(now, unit, function))
     let (better, worse) = compare_reports(base, now)
-    let seen = read_objects(units, base, now, better, map, tools, scratch)?
+    let seen = read_objects(units, base, now, better, tables, map, tools, scratch)?
     if claim.support != "" { out.evidence.push(claim.support.clone()) }
+    for t in tables { if seen.real.contains(t) { out.evidence.push("${t.text.split(" adds ")[0]}: the original has the values of `${t.text.split("`")[1]}` at the same place of its data") } else { out.reasons.push(t.text.clone()) } }
     let order = order_evidence(out.files, revision, better, tools, scratch)?
     // A size of the linker map that is right now is a proof outside of the frames, when nothing speaks against it.
     let diff = work_diff(revision, scratch, ["-U0"])?

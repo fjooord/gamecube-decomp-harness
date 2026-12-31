@@ -111,7 +111,7 @@ priv fn static_name(o: Object, i: u64) -> str {
 
 priv fn static_number(name: str) -> u64 { let parts = name.split("$"); std.num.parse_u64(parts[parts.len() - 1]) ?? 0 }
 
-priv fn section_bytes(o: Object, section: u64, from: i64, size: i64) -> Vec<u8> {
+pub fn section_bytes(o: Object, section: u64, from: i64, size: i64) -> Vec<u8> {
     let s = o.sections[section]
     let lo = std.num.clamp(from, 0, s.size.to_i64()).to_u64()
     let hi = std.num.clamp(from + size, lo.to_i64(), s.size.to_i64()).to_u64()

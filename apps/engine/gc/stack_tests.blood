@@ -198,3 +198,19 @@ test "what hides behind equal instructions" {
     assert hidden(ours, reads_constant(16, "@345", TWO, 0)) == "it reads constant 0x3f80 where the game has constant 0x40 in instruction 1"
     assert hidden(reads_variable("gThis", 0), reads_variable("gOther", 0)) == "it uses gThis where the game has gOther in instruction 0"
 }
+
+/// Two tables of the file, one behind the other. No code uses them.
+priv fn holds_tables(first: Vec<u8>, second: Vec<u8>) -> Object {
+    made_up([0x4E800020], [], [Thing { name: "@5", section: ".rodata", at: 0, bytes: first.clone() }, Thing { name: "@6", section: ".rodata", at: first.len(), bytes: second.clone() }])
+}
+
+test "a table is real when the original has it at the same place" {
+    let game = holds_tables(ONE, TWO)
+    let before = holds_tables(ONE, [9, 9, 9, 9])
+    assert is_real_table(TWO, before, holds_tables(ONE, TWO), game)
+    assert !is_real_table(TWO, before, holds_tables(TWO, ONE), game)
+    // Not a gain of this edit.
+    assert !is_real_table(TWO, game, holds_tables(ONE, TWO), game)
+    // The game has these bytes across two things.
+    assert !is_real_table([0x3F, 0x80, 0, 0, 0x40, 0, 0, 0], before, holds_tables([0x3F, 0x80, 0, 0, 0x40, 0, 0, 0], TWO), game)
+}
