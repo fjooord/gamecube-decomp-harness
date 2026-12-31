@@ -29,9 +29,10 @@ const FOR_EACH_AGAINST: u64 = 2
 
 /// An unfinished function that may fall. `change` is `frame` when the edit changes no instruction in it, else `code`. For a frame, `bytes`
 /// is how many bytes more are missing or too many, and `lost_right_place` says that a place that the code uses was right and is wrong now.
-/// So this function speaks against the edit. For code they are 0 and false.
+/// So this function speaks against the edit. For code they are 0 and false. `approved` is only there when nothing but the list of `--allow`
+/// lets the function fall.
 @derive(std.Json)
-pub struct Fall { unit: str, function: str, from: f64, to: f64, bytes: i64, change: str, lost_right_place: bool }
+pub struct Fall { unit: str, function: str, from: f64, to: f64, bytes: i64, change: str, lost_right_place: bool, @std.Json(omit_empty) approved: Option<bool> = .None }
 
 /// A place in the stack frame of ours that an instruction uses, and how far the original stands from it.
 @derive(Eq, Show)

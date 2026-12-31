@@ -1,0 +1,48 @@
+/// The falls that a person allowed, function by function. Only a stack frame may move, and only down to the score of the list.
+namespace gc
+
+/// The scores of a list are rounded.
+const ROOM: f64 = 0.05
+
+/// One function that may fall. `to` is the score that it may fall to, and `change` is always `frame`.
+@derive(std.Json)
+pub struct AllowedFall { unit: str, function: str, to: f64, change: str }
+
+/// Reads the list in `text`. A name that the report does not have is a wrong call: it would allow nothing, and nobody would see that.
+pub fn read_allowed(file: str, text: str, base: Report) -> Vec<AllowedFall> fails { Wrong } {
+    let rows = try { std.json.decode<Vec<AllowedFall>>(text)? } catch {
+        std.json.Bad { .. } => fail Wrong { why: "$file must hold [{\"unit\", \"function\", \"to\", \"change\": \"frame\"}]" },
+    }
+    for r in rows {
+        if r.change != "frame" { fail Wrong { why: "$file allows ${r.function} a fall by `${r.change}`, and only `frame` can be allowed" } }
+        if !base.units.any({ u => u.name == r.unit && u.functions.any({ f => f.name == r.function }) }) { fail Wrong { why: "$file names ${r.function} in ${r.unit}, and the report has no such function" } }
+    }
+    rows
+}
+
+priv fn row_for(list: Vec<AllowedFall>, c: Change) -> Option<AllowedFall> {
+    for r in list { if r.unit == c.unit && r.function == c.function { return .Some(r.clone()) } }
+    .None
+}
+
+/// Why a function of the list stays refused, as the end of its reason. "" for a fall that the list allows, or does not name.
+pub fn why_refused(list: Vec<AllowedFall>, c: Change) -> str {
+    let .Some(r) = row_for(list, c) else { return "" }
+    if c.change != "frame" { return ". The list of `--allow` names it, but it falls by code" }
+    if c.to < r.to - ROOM { return ". The list of `--allow` names it, but it falls more than $ROOM below the ${percent(r.to)} there" }
+    ""
+}
+
+/// Moves the falls that the list allows from `worse` to `falls`. The refused ones of the list come first then, because only the first
+/// ten of `worse` get a sentence.
+pub fn allow_falls(list: Vec<AllowedFall>, moved: Vec<Moved>, mut worse: Vec<Change>, mut falls: Vec<Fall>) {
+    let refused: Vec<Change> = []
+    let others: Vec<Change> = []
+    for c in worse {
+        if row_for(list, c) is .None { others.push(c.clone()) }
+        else if why_refused(list, c) == "" && moved.find_index({ m => is_row(c, m) }) is .Some(i) { falls.push(Fall { approved: .Some(true), ..fall_of(moved[i]) }) }
+        else { refused.push(c.clone()) }
+    }
+    refused.append_move(others)
+    worse = refused
+}
