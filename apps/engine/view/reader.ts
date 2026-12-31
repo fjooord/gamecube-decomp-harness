@@ -9,6 +9,7 @@ export type Item = {
   thinking?: string
   note?: string
   importFile?: string
+  repairOf?: string
   recheckOf?: string
   searchSolved?: boolean
   commit?: string
@@ -34,6 +35,8 @@ export type Item = {
   reason: string
   verdict: string
   judgeClass?: "supported" | "plausible" | "trick"
+  reviewBy?: "rule"
+  fakeReason?: string
   hint?: string
   exact: boolean
   savedNatural: boolean
@@ -44,6 +47,22 @@ export type Entry = { seq: number; at: number; kind: string; data: string }
 type Usage = { at: number; input: number; cached: number; output: number }
 type Target = { id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null; importFile: string | null }
 type Batch = { origin: string; total: number; waiting: number; active: number; done: number; obsolete: number; removed: number }
+
+// A worker can fix a nudge and try again. Replace the whole decision together,
+// keeping quoted lines and patches in the job's private event stream.
+function applyReview(row: Item, decision: {
+  verdict: string; class?: Item["judgeClass"] | null; by?: string; why?: string; hint?: string | null
+}) {
+  row.verdict = decision.verdict
+  if (decision.class) row.judgeClass = decision.class
+  else delete row.judgeClass
+  if (decision.hint) row.hint = decision.hint
+  else delete row.hint
+  if (decision.by === "rule") row.reviewBy = "rule"
+  else delete row.reviewBy
+  if (decision.class === "trick" && decision.why) row.fakeReason = decision.why
+  else delete row.fakeReason
+}
 
 // switchGame uses the import queue to recheck a changed patch. Its source
 // is the rejected job, not a file. Resolve the actual decision, not an ID pattern.
@@ -152,12 +171,19 @@ export class Reader {
     }
     if (kind === "start") {
       if (d.afterRun === true) this.recorded++
+      // A worker checks a shared edit under a separate job but keeps its
+      // reservation. A standalone import still occupies its own slot.
+      const repairOf = d.origin === "shared repair" && d.from
       let place = d.place ?? 1
-      while (this.active.has(place)) place++
-      this.active.add(place)
-      this.inferred ||= !d.place
-      this.places = Math.max(this.places, d.places ?? place, place)
-      this.waiting = d.waiting ?? null
+      if (repairOf) {
+        place = this.rows.get(repairOf)?.place ?? place
+      } else {
+        while (this.active.has(place)) place++
+        this.active.add(place)
+        this.inferred ||= !d.place
+        this.places = Math.max(this.places, d.places ?? place, place)
+        this.waiting = d.waiting ?? null
+      }
       this.rows.set(job, {
         id: job,
         unit: d.unit,
@@ -165,6 +191,7 @@ export class Reader {
         source: d.source,
         ...(d.note && { note: d.note }),
         ...(d.origin === "import" && importOrigin(this.rows, d.from)),
+        ...(repairOf && { repairOf }),
         ...(d.commit && { commit: d.commit }),
         started: at,
         ended: null,
@@ -263,9 +290,7 @@ export class Reader {
       if (this.gate) row.step = "Code review"
     }
     if (kind === "review") {
-      row.verdict = d.verdict
-      row.judgeClass = d.class ?? undefined
-      row.hint = d.hint || undefined
+      applyReview(row, d)
       row.step = row.commit && d.verdict === "natural" ? "Shared build" : "Final check"
       if (d.correction && this.correction) {
         if (d.verdict !== "natural") {
@@ -317,11 +342,7 @@ export class Reader {
       row.ended = at
       row.final = record?.check?.status === "passed" ? record.check.score_after : null
       row.savedNatural = row.final === 100 && record?.check?.review?.verdict === "natural" && !!record.check.patch
-      row.verdict = record?.check?.review?.verdict ?? row.verdict
-      if (record?.check?.review) {
-        row.judgeClass = record.check.review.class ?? undefined
-        row.hint = record.check.review.hint || undefined
-      }
+      if (record?.check?.review) applyReview(row, record.check.review)
       this.gate ||= !!row.verdict
       row.reason = String(
         record?.error ??
@@ -329,7 +350,7 @@ export class Reader {
           ([record?.stoppedBy, ...(record?.check?.reasons ?? [])].filter(Boolean).join(" · ") || d.status)
       ).split("\n")[0] ?? ""
       if (row.step === "Write-up failed") row.reason += " · Write-up failed"
-      this.active.delete(row.place)
+      if (!row.repairOf) this.active.delete(row.place)
     }
   }
 
@@ -423,6 +444,7 @@ export class Reader {
 }
 export type Snapshot = ReturnType<Reader["read"]> & ReturnType<typeof import("../measure/history").readBuilds> & {
   judgePending?: boolean
+  repairGains?: number
   prompts?: string[]
   library?: Record<string, unknown>[]
 }

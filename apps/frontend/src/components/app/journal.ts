@@ -53,6 +53,7 @@ export function mergeJournal(prev: Snapshot | null, next: Snapshot): Snapshot {
     ...next, rows: [...rows.values()], events: prev.events.concat(next.events),
     builds: next.state === "ok" ? [...prev.builds, ...next.builds] : [],
     result: next.result === undefined ? prev.result : next.result,
+    ...(next.result === undefined && prev.repairGains !== undefined && { repairGains: prev.repairGains }),
   };
 }
 

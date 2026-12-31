@@ -1,5 +1,5 @@
 /** Read-only journal data in the game workspace. The normal server keeps its operator controls. */
-import { UiSchema } from "@effect/ui";
+import { UiSchema, type View } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Schema } from "effect";
 import { Button, EmptyState, InfoRows, PageHeader, PanelSection, PanelTitle } from "@/components/primitives";
@@ -9,19 +9,24 @@ import { WORKSPACE_SECTIONS, WorkspaceSection } from "@/routing";
 import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
-import { activity, buildQueue, codePercent, correctionLabel, displayClass, finished, finishedLabel, formatScore, judgeLabel,
-  lastHour, originLabel, signed, stamp, summary, uniqueTargets, verificationLabel, withdrawalReason, type Snapshot } from "./journalSummary";
+import { TabButton } from "./subphases/run/components/work-tables/WorkTables";
+import { activity, buildQueue, codePercent, correctionLabel, finished, finishedLabel, formatScore, gateLabel,
+  lastHour, nearer, originLabel, publishedRepairs, repairLabel, reviewGroups, reviewLabels, sharedRepair, signed, stamp, summary, uniqueTargets, verificationLabel,
+  withdrawalReason, type Snapshot } from "./journalSummary";
 
+const reviewFilters = ["all", "rule", "reviewer"] as const;
+const ReviewFilter = Schema.Literals(reviewFilters);
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
   Filter: { filter: Schema.String },
+  Review: { review: ReviewFilter },
   Metric: { code: Schema.Boolean },
   Range: { range: Schema.String },
   Open: { section: WorkspaceSection, history: Schema.Boolean },
 });
 const definition = Html.component({
   name: "JournalPage", props: WorkspacePageProps, events: WorkspacePageEvents, message: Message,
-  model: Schema.Struct({ text: Schema.String, filter: Schema.String, code: Schema.Boolean }),
+  model: Schema.Struct({ text: Schema.String, filter: Schema.String, review: ReviewFilter, code: Schema.Boolean }),
 });
 
 type Link = (id: string) => string;
@@ -108,7 +113,8 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
             h.td.key("exact").children(num(result.exact)),
             h.td.key("code").children(codePercent(result).toFixed(3) + "%"),
             h.td.key("changes").class("whitespace-normal break-words").children(h.details.children(
-              h.summary.class("cursor-pointer").children(result.changes.some(finished) ? finishedLabel(result.changes.filter(finished).length)
+              h.summary.class("cursor-pointer").children(sharedRepair(result) ? repairLabel(result.changes.filter(nearer).length)
+                : result.changes.some(finished) ? finishedLabel(result.changes.filter(finished).length)
                 : num(result.changes.length) + " changed"),
               result.changes.map((c, i) => h.div.key(String(i)).class(c.after < c.before ? "text-down" : "text-up")
                 .children(c.unit + " · " + c.symbol + " " + formatScore(c.before) + " → " + formatScore(c.after))),
@@ -120,41 +126,64 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   );
 }
 
-function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, reviews: boolean) {
+function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search: View.Content<M>,
+  reviews?: { selected: typeof ReviewFilter.Type; select: (key: typeof ReviewFilter.Type) => M }) {
+  const repairs = publishedRepairs(s);
+  const origin = (r: Snapshot["rows"][number]) => repairs.has(r.id)
+    ? "Shared repair · " + (r.repairOf ? "Worker" : originLabel(r)) : originLabel(r);
   const gate = (r: Snapshot["rows"][number]) => {
-    const label = judgeLabel(displayClass(r)) || r.verdict || (r.exact ? "No verdict" : "–");
-    if (r.status !== "withdrawn" && !r.hint) return label;
+    const label = gateLabel(r) || r.verdict || (r.exact ? "No verdict" : "–");
+    const reason = r.status === "withdrawn" ? withdrawalReason(r) : r.fakeReason;
+    if (!reason && !r.hint) return label;
     return h.details.children(
-      h.summary.class("cursor-pointer text-warn").children(label),
-      r.status === "withdrawn" ? h.div.class("mt-1 text-soft").children(withdrawalReason(r)) : null,
+      h.summary.class("cursor-pointer text-warn normal-case tracking-normal").children(label),
+      reason ? h.div.class("mt-1 text-soft").children(reason) : null,
       r.hint ? h.div.class("mt-1 text-soft").children("Hint · " + r.hint) : null,
     );
   };
-  const rows = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
-    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, judgeLabel(displayClass(r)), originLabel(r)]
-      .join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+  const query = text.trim().toLowerCase();
+  const all = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
+    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, gateLabel(r), origin(r)]
+      .join(" ").toLowerCase().includes(query))
     .sort((a, b) => Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.last - a.last);
-  return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
+  const groups = reviews && reviewGroups(all);
+  const rows = groups ? groups[reviews.selected] : all;
+  const controls = groups ? h.div.class("flex flex-wrap items-center gap-2").children(
+    search,
+    h.span.class("text-xs text-dim").children("Latest verdict per job"),
+    h.div.attrs({ role: "tablist", "aria-label": "Latest verdict per job" }).class("flex min-w-0").children(
+      reviewFilters.map(key => TabButton(h, {
+        label: reviewLabels[key] + " (" + num(groups[key].length) + ")", active: key === reviews.selected,
+        className: "min-w-0 border-r-0 last:border-r", onClick: reviews.select(key),
+      }).key(key)),
+    ),
+  ) : search;
+  return [controls, h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
     h.table.class("min-w-[800px]").children(
-      h.thead.children(h.tr.children(["Last event", "Function", "Tests", "Best test", "Saved", "Gate", "Job"].map(label =>
-        h.th.key(label).children(label)))),
+      h.thead.children(h.tr.children(
+        h.th.class("w-44").children("Last event"), h.th.children("Function"), h.th.class("w-16").children("Tests"),
+        h.th.class("w-24").children("Best test"), h.th.class("w-20").children("Saved"), h.th.children("Gate"),
+        h.th.class("w-28").children("Job"),
+      )),
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
-        h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol),
-          r.importFile || r.recheckOf || r.searchSolved ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
+        h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).attr("title", r.symbol).class("text-fg underline").children(r.symbol),
+          r.importFile || r.recheckOf || r.repairOf || r.searchSolved || repairs.has(r.id)
+            ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(origin(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
         h.td.class("whitespace-normal wrap-anywhere").children(gate(r)),
         h.td.class(r.status === "withdrawn" ? "text-warn" : "").children(r.ended === null ? r.step : r.status),
       ))),
     ),
     rows.length ? null : EmptyState(h, { children: "No jobs in this selection." }),
-  );
+  )];
 }
 
 export const JournalPage = definition.make({
-  init: () => ({ text: "", filter: "", code: false }),
+  init: () => ({ text: "", filter: "", review: "all", code: false }),
   update: {
     Search: ($, { text }) => $.evolve({ text, filter: "" }),
     Filter: ($, { filter }) => $.evolve({ filter }),
+    Review: ($, { review }) => $.evolve({ review }),
     Metric: ($, { code }) => $.evolve({ code }),
     Range: ($, { range }) => $.emit(WorkspacePageEvents.RequestedRange({ range })),
     Open: ($, { section, history }) => $.emit(WorkspacePageEvents.RequestedNavigate({
@@ -173,6 +202,7 @@ export const JournalPage = definition.make({
     const href = (id: string) => "/harness/run/attempt/" + encodeURIComponent(id) + "?range=" + journal.range;
     const open = (section: WorkspaceSection, history = false) => Message.Open({ section, history });
     const { measured, below100, active, finished, saved, checked, models } = summary(s);
+    const repairs = measured?.points.filter(b => sharedRepair(b.result)).length;
     const metric = measured?.latest.result;
     const { pending, reasons } = buildQueue(s);
     const title = WORKSPACE_SECTIONS.find(i => i.id === section)?.label ?? "Harness";
@@ -201,6 +231,8 @@ export const JournalPage = definition.make({
           (s.recorded || (s.correction && measured.latest.seq <= s.correction.through) ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
         below100 !== null ? h.span.children(below100.toLocaleString() + " below 100% (includes stack-only differences)") : null,
+        repairs ? h.button.attr("type", "button").class("text-soft hover:underline")
+          .on("click", open("harness", true)).children(num(repairs) + (repairs === 1 ? " shared repair" : " shared repairs")) : null,
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
           .on("click", open("harness", true)).children(num(measured.refused.length) + " refused" + (reasons ? " · " + reasons : "")) : null,
@@ -221,7 +253,9 @@ export const JournalPage = definition.make({
         ...(s.prompts ?? []).map((p, i) => h.details.key(String(i)).class("border border-line p-3 text-soft").children(
           h.summary.class("cursor-pointer").children(["Worker prompt", "Write-up prompt", "Reviewer prompt"][i]),
           h.pre.class("whitespace-pre-wrap break-words").children(p))),
-        search, jobList(h, s, href, model.text, section === "reviews"),
+        ...jobList(h, s, href, model.text, search, section === "reviews" ? {
+          selected: model.review, select: review => Message.Review({ review }),
+        } : undefined),
       ];
       if (section === "overview") return [
         chart(),

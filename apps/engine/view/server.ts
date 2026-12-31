@@ -5,6 +5,7 @@ import { workerPrompt, writeUp } from "../prompt"
 import { localFontResponse } from "../../server/src/infrastructure/http/local-fonts"
 import { Effect } from "effect"
 import { anchor, readBuilds } from "../measure/history"
+import { codeGains, countGains } from "../repair"
 import { Reader } from "./reader"
 
 // An existing recording always shows the prompt actually sent to its workers.
@@ -84,7 +85,10 @@ export const serveViewer = (path: string, port: number, hostname = "127.0.0.1", 
               const extra = q.get("section") === "agents" ? { prompts: agentPrompts(reader.workerPrompt) }
                 : q.get("section") === "knowledge" && !data.replay ? { library: journal.library(q.get("search") ?? "") }
                 : {}
-              return Response.json({ ...data, ...history, ...extra, judgePending: judgePending() },
+              const check = data.result?.check
+              const repairGains = check?.repair === true && check.fresh === true && Array.isArray(check.better)
+                ? countGains(codeGains(check.better)) : undefined
+              return Response.json({ ...data, ...history, ...extra, repairGains, judgePending: judgePending() },
                 { headers: { "cache-control": "no-store" } })
             }
             // Preserve the browser origin when a private review proxy terminates TLS.
