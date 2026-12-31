@@ -1,6 +1,8 @@
 import { Database } from "bun:sqlite"
-import { Effect, Schema } from "effect"
-import { sandbox } from "../sandbox"
+import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
+import { sandbox, type Sandbox } from "../sandbox"
+import type { Journal } from "../store"
+import type { Check } from "../tools"
 import { anchor, entries, historyPath, outcome, type Entry, type Outcome } from "./history"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string }
@@ -24,81 +26,165 @@ export function candidates(db: Database, after = 0) {
 export function recorder(history: Database, first: string) {
   // One small insert per build. A closed history must also open read-only on
   // macOS, where a copied WAL database can require writable shared memory.
-  history.run(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=DELETE; CREATE TABLE IF NOT EXISTS build (
+  history.run("PRAGMA busy_timeout=5000; PRAGMA journal_mode=DELETE")
+  const create = `CREATE TABLE IF NOT EXISTS build (
     seq INTEGER PRIMARY KEY, journal TEXT NOT NULL, at INTEGER NOT NULL,
-    job TEXT UNIQUE NOT NULL, hash TEXT NOT NULL, result TEXT NOT NULL)`)
+    job TEXT NOT NULL, hash TEXT NOT NULL, result TEXT NOT NULL)`
+  history.run(create)
+  // A job can return after a refusal. Keep the same six columns for old viewers.
+  if (history.query("SELECT 1 FROM pragma_index_list('build') WHERE origin='u'").get())
+    history.transaction(() => {
+      history.run("ALTER TABLE build RENAME TO old_build")
+      history.run(create)
+      history.run("INSERT INTO build SELECT * FROM old_build; DROP TABLE old_build")
+    })()
   const saved = entries(history, first)
-  const jobs = new Map(saved.map(row => [row.job, row]))
+  let seq = saved.length
+  const jobs = new Set(saved.map(row => row.job))
   const functions = new Set<string>(), hashes = new Set<string>()
 
   function remember(c: Candidate) {
     functions.add(target(c))
     hashes.add(hash(c.patch))
   }
-  function record(c: Candidate | null, result: Outcome) {
-    const job = c?.job ?? ""
-    const row: Entry = { seq: jobs.size + 1, at: Date.now(), job, hash: c ? hash(c.patch) : "", result }
-    // An explicit sequence also stops two collectors from advancing different copies.
+  function append(row: Entry) {
+    if (row.seq !== seq + 1) throw new Error("Gap in combined build history")
     history.run("INSERT INTO build VALUES (?,?,?,?,?,?)",
-      [row.seq, first, row.at, job, row.hash, JSON.stringify(result)])
-    jobs.set(job, row)
+      [row.seq, first, row.at, row.job, row.hash, JSON.stringify(row.result)])
+    jobs.add(row.job)
+    seq++
+  }
+  function record(c: Candidate | null, result: Outcome, save?: (row: Entry) => void) {
+    const job = c?.job ?? ""
+    const row: Entry = { seq: seq + 1, at: Date.now(), job, hash: c ? hash(c.patch) : "", result }
+    save?.(row)
+    append(row)
     if (c && "report" in result) remember(c)
     return row
   }
-  return { saved, record, remember, seen: (c: Candidate) => jobs.has(c.job),
+  return { saved, record, append, remember, seen: (c: Candidate) => jobs.has(c.job),
     duplicate: (c: Candidate) => functions.has(target(c)) || hashes.has(hash(c.patch)) }
 }
 
-export const measure = Effect.fn("engine.measure")(function* (db: Database, game: string, image: string, follow: boolean, from?: string) {
-  const first = yield* Effect.try(() => anchor(db))
-  if (!first) return yield* Effect.fail(new Error("The journal has no jobs yet"))
+// SQLite releases this write lock even on SIGKILL. Never block readers or the
+// short journal writes with a long transaction in either data file.
+export const writerLock = (db: Database) => Effect.acquireRelease(Effect.try(() => {
+  const lock = new Database(db.filename + ".writer.sqlite", { create: true })
+  try { lock.run("BEGIN IMMEDIATE") }
+  catch { lock.close(); throw new Error("Another engine is writing this journal") }
+  return lock
+}), lock => Effect.sync(() => lock.close()))
+
+type Version = { game: string; commit: string; scope: Scope.Closeable; users: number }
+const release = (version: Version) => Effect.suspend(() =>
+  --version.users ? Effect.void : Scope.close(version.scope, Exit.void))
+
+// The journal commits the check and the measurement in one transaction. The
+// viewer's sidecar is a projection. Repair a kill between those two writes.
+function openHistory(journal: Journal, history: Database, first: string) {
+  const log = recorder(history, first)
+  const rows = journal.db.query<{ data: string }, []>(
+    "SELECT data FROM event WHERE kind='integration' ORDER BY rowid").all()
+  for (const row of rows) {
+    const entry: Entry = JSON.parse(row.data)
+    const saved = log.saved[entry.seq - 1]
+    if (!saved) {
+      log.append(entry)
+      log.saved.push(entry)
+    } else if (saved.job !== entry.job || saved.hash !== entry.hash || saved.at !== entry.at)
+      throw new Error("The journal and build history disagree")
+  }
+  return log
+}
+
+export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Journal, game: string, image: string, from?: string) {
+  const db = journal.db
+  const owner = yield* Effect.scope
   const history = yield* Effect.acquireRelease(
     Effect.try(() => new Database(historyPath(db), { create: true })), h => Effect.sync(() => h.close()))
-  const log = yield* Effect.try(() => recorder(history, first))
-  const box = yield* sandbox({ game, image, commandSeconds: 300 })
+  const first = anchor(db)
+  let log = first ? yield* Effect.try(() => openHistory(journal, history, first)) : undefined
   const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/build.py").text())
   const targets = from ? yield* Effect.tryPromise(() => Bun.file(from).json()) : undefined
-  const run = (mode: string, c?: Candidate) => box.exec(["python3", "-c", script], JSON.stringify({ mode, ...c, targets: mode === "start" ? targets : undefined }))
-    .pipe(Effect.flatMap(s => Effect.try(() => JSON.parse(s))))
-  const build = (mode: string, c?: Candidate) => run(mode, c).pipe(Effect.flatMap(Schema.decodeUnknownEffect(outcome)))
-  const base = yield* build("start")
-  if ("reason" in base) return yield* Effect.fail(new Error("Baseline: " + base.reason))
-  const original = log.saved[0]?.result
-  if (!original) yield* Effect.try(() => log.record(null, base))
-  else if (!("report" in original) || original.report !== base.report || original.revision !== base.revision)
-    return yield* Effect.fail(new Error("Prepared game differs from the recorded baseline"))
-
-  // Restart on a fresh clone. Reapply only successful patches, then reproduce the last report.
-  const cursor = () => db.query<{ last: number }, []>("SELECT coalesce(max(rowid),0) last FROM event").get()!.last
-  let after = cursor()
-  const byJob = new Map((yield* Effect.try(() => candidates(db))).map(c => [c.job, c]))
-  let last = base
-  for (const row of log.saved.slice(1)) {
-    if (!("report" in row.result)) continue
-    const c = byJob.get(row.job)
-    if (!c || hash(c.patch) !== row.hash || (yield* run("restore", c)).reason)
-      return yield* Effect.fail(new Error("Cannot restore the measured patch set"))
-    log.remember(c)
-    last = row.result
+  const run = (box: Sandbox, mode: string, c?: Candidate) => {
+    const started = c && db.query<{ started: number }, [string]>("SELECT started FROM job WHERE id=?").get(c.job)!.started
+    return box.exec(["python3", "-c", script], JSON.stringify({ mode, ...c, started, targets: mode === "start" ? targets : undefined }))
+      .pipe(Effect.flatMap(s => Effect.try(() => JSON.parse(s))))
   }
-  if (last !== base) {
-    const restored = yield* build("verify")
-    if (!("report" in restored) || restored.report !== last.report)
-      return yield* Effect.fail(new Error("Cannot reproduce the last combined report"))
-  }
-  let batch = [...byJob.values()]
-  for (;;) {
-    for (const c of batch) {
-      if (log.seen(c)) continue
-      const result = log.duplicate(c) ? { reason: "duplicate" as const } : yield* build("add", c)
-      const row = yield* Effect.try(() => log.record(c, result))
-      console.log(new Date(row.at).toISOString(), c.job, "reason" in result ? result.reason : result.exact + "/" + result.total)
+  const build = (box: Sandbox, mode: string, c?: Candidate) =>
+    run(box, mode, c).pipe(Effect.flatMap(Schema.decodeUnknownEffect(outcome)))
+  const initial = yield* Scope.fork(owner)
+  const { base, version } = yield* Effect.scoped(Effect.gen(function* () {
+    const box = yield* sandbox({ game, image, commandSeconds: 300 }, initial)
+    const base = yield* build(box, "start")
+    if ("reason" in base) return yield* Effect.fail(new Error("Baseline: " + base.reason))
+    const original = log?.saved[0]?.result
+    if (original && (!("report" in original) || original.report !== base.report || original.revision !== base.revision))
+      return yield* Effect.fail(new Error("Prepared game differs from the recorded baseline"))
+    const byJob = new Map(candidates(db).map(c => [c.job, c]))
+    let last = base
+    for (const row of log?.saved.slice(1) ?? []) {
+      if (!("report" in row.result)) continue
+      const c = byJob.get(row.job)
+      if (!c || hash(c.patch) !== row.hash || (yield* run(box, "restore", c)).reason)
+        return yield* Effect.fail(new Error("Cannot restore the measured patch set"))
+      log!.remember(c)
+      last = row.result
     }
-    if (!follow) break
-    byJob.clear()
-    yield* Effect.sleep("5 seconds")
-    const next = cursor()
-    batch = next === after ? [] : yield* Effect.try(() => candidates(db, after))
-    after = next
+    if (last !== base) {
+      const restored = yield* build(box, "verify")
+      if (!("report" in restored) || restored.report !== last.report || (last.revision && restored.revision !== last.revision))
+        return yield* Effect.fail(new Error("Cannot reproduce the last combined report"))
+      last = restored
+    }
+    return { base, version: { game: box.dir, commit: last.revision!, scope: initial, users: 1 } }
+  }))
+  let current: Version = version
+  // A new journal gets its anchor from its first real job.
+  function started() {
+    log ??= openHistory(journal, history, anchor(db)!)
+    if (!log.seen({ job: "", unit: "", symbol: "", patch: "" })) log.record(null, base)
   }
-}, Effect.scoped)
+  if (first) started()
+  const checkout = Effect.acquireRelease(Effect.sync(() => {
+    current.users++
+    return current
+  }), release)
+  const writer = yield* Semaphore.make(1)
+  let broken = false
+  const integrate = (c: Candidate, check: Check) => writer.withPermit(Effect.gen(function* () {
+    if (broken || !log) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))
+    const next = yield* Scope.fork(owner)
+    let published = false
+    try {
+      const built = log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
+        yield* Effect.scoped(Effect.gen(function* () {
+          const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
+          return { result: yield* build(box, "add", c), dir: box.dir }
+        }))
+      const result = built.result
+      const parent = current
+      // No yield between the durable decision and publication.
+      try {
+        log.record(c, result, entry => db.transaction(() => {
+          journal.event(c.job, "integration", { ...entry, parent: parent.commit })
+          if ("report" in result) journal.accept(c.job, { ...check, integrated: result.revision })
+        })())
+      } catch (error) {
+        broken = true
+        return yield* Effect.fail(error)
+      }
+      if ("report" in result) {
+        current = { game: built.dir, commit: result.revision!, scope: next, users: 1 }
+        published = true
+        yield* Effect.uninterruptible(release(parent))
+      }
+      return result
+    } finally {
+      if (!published) yield* Effect.uninterruptible(Scope.close(next, Exit.void))
+    }
+  }))
+  return { checkout, started, integrate, latest: () => current.commit }
+})
+
+export type SharedGame = Effect.Success<ReturnType<typeof sharedGame>>

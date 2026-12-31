@@ -1,9 +1,12 @@
 """Run inside the engine sandbox. Only aggregate measurements leave the copy."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import time
 
 report = Path("build/GMSJ01/report.json")
 previous = Path("/tmp/engine-previous.json")
@@ -55,6 +58,32 @@ def apply(patch):
     return None, paths
 
 
+def commit(request):
+    # Replay uses the same job start time, parent, tree and message. This
+    # reproduces even the commit IDs after loss of the entire working copy.
+    stamp = f"@{request['started'] // 1000} +0000"
+    os.environ.update(GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp,
+                      GIT_AUTHOR_NAME="Engine", GIT_COMMITTER_NAME="Engine",
+                      GIT_AUTHOR_EMAIL="engine@example.invalid", GIT_COMMITTER_EMAIL="engine@example.invalid")
+    git("commit", "-qm", f"Match {request['symbol']} in {request['unit']}")
+
+
+def prepare():
+    # Same inputs as prepare-game.sh. Never update a published version.
+    base = Path("build/gc-base")
+    for path in ("src", "libs", "include", "build/GMSJ01/src"):
+        shutil.rmtree(base / path)
+        subprocess.run(["cp", "-a", "--reflink=always", path, base / path], check=True)
+    for path in (Path("objdiff.json"), report):
+        shutil.copy2(path, base / path.name)
+    revision = git("rev-parse", "HEAD")
+    (base / "revision").write_text(revision + "\n")
+    index = base / "like.pickle"
+    if not index.exists() or time.time() - index.stat().st_mtime >= 600:
+        subprocess.run(["python3", "/opt/gc/like.py", "build"], check=True, stdout=sys.stderr)
+    return revision
+
+
 def used_by_build(paths):
     # Ask Ninja after compiling so newly included headers can qualify. Usually
     # every changed source is already an explicit input of the default target.
@@ -90,7 +119,7 @@ def measure(request):
         if reason:
             return dict(reason=reason)
         if mode == "restore":
-            git("commit", "-qm", "Restore measured patch")
+            commit(request)
             return {}
     before, base = read(previous)
     # Never accept a report left by a failed or skipped build.
@@ -130,16 +159,18 @@ def measure(request):
             return dict(reason="made others worse", declines=declines)
         if after.get((request["unit"], request["symbol"])) != 100:
             return dict(reason="target missed")
-        git("commit", "-qm", "Measure natural match")
+        commit(request)
+    if mode in ("add", "verify"):
+        result["revision"] = prepare()
     previous.write_bytes(report.read_bytes())
     return result
 
 
 if __name__ == "__main__":
     if Path.cwd() != Path("/work") or not Path("build/gc-base/revision").is_file():
-        sys.exit("Only run via engine measure in a disposable engine sandbox")
+        sys.exit("Only run in a disposable engine builder")
     body = json.load(sys.stdin)
+    if body["mode"] == "add":
+        previous.write_bytes(Path("build/gc-base/report.json").read_bytes())
     answer = measure(body)
-    if "reason" in answer and body["mode"] in ("add", "restore"):
-        git("reset", "--hard", "-q", "HEAD")
     print(json.dumps(answer))

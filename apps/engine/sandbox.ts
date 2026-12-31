@@ -2,7 +2,7 @@ import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { mkdir, readdir, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
-import { Data, Effect } from "effect"
+import { Data, Effect, Scope } from "effect"
 import { sweepHomes } from "./agent-home"
 
 export class SandboxError extends Data.TaggedError("SandboxError")<{
@@ -57,7 +57,9 @@ export interface SandboxConfig {
   commandSeconds: number
 }
 
-export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxConfig) {
+// Only the private builder gets a writable base. Its copy can outlive the
+// container, until the last worker using that version unmounts it.
+export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxConfig, version?: Scope.Scope) {
   const name = `gc-engine-${process.pid}-${crypto.randomUUID()}`
   const volumes: string[] = []
   const dir = resolve(copies, name)
@@ -66,9 +68,10 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
     const game = yield* Effect.tryPromise(() => realpath(source))
     yield* Effect.tryPromise(() => mkdir(copies, { recursive: true, mode: 0o700 }))
     // Finalizers run in reverse order. Unmount the game before deleting its copy.
-    yield* Effect.addFinalizer(() => discard(name).pipe(Effect.orDie))
+    yield* Scope.addFinalizer(version ?? (yield* Effect.scope), discard(name).pipe(Effect.orDie))
     yield* Effect.uninterruptible(host("cp", ["-a", "--reflink=always", "--", game, dir]))
-    volumes.push("--volume", `${dir}:/work`, "--volume", `${game}/build/gc-base:/work/build/gc-base:ro`)
+    volumes.push("--volume", `${dir}:/work`)
+    if (!version) volumes.push("--volume", `${game}/build/gc-base:/work/build/gc-base:ro`)
   }
   // Register this before run. Podman can create a container even when run fails.
   yield* Effect.addFinalizer(() => remove(name).pipe(Effect.orDie))
