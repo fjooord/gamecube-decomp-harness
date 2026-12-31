@@ -4,14 +4,10 @@ import { contextFor } from "./model"
 import type { Reviewer } from "./review"
 
 const schema = JSON.stringify({
-  // Codex requires every key in a strict schema. Null preserves the
-  // optional fields for a judge that gives only a verdict and a reason.
-  type: "object", additionalProperties: false, required: ["verdict", "lines", "why", "class", "evidence", "hint"],
+  type: "object", additionalProperties: false, required: ["class", "lines", "why", "hint"],
   properties: {
-    verdict: { type: "string", enum: ["natural", "nudge", "unsure"] },
-    lines: { type: "array", items: { type: "string" } }, why: { type: "string" },
-    class: { type: ["string", "null"], enum: ["supported", "plausible", "trick", null] },
-    evidence: { type: ["string", "null"] }, hint: { type: ["string", "null"] }
+    class: { type: "string", enum: ["supported", "plausible", "trick"] }, hint: { type: "string" },
+    lines: { type: "array", items: { type: "string" } }, why: { type: "string" }
   }
 })
 
@@ -25,10 +21,13 @@ export const cliReviewer = (options: Options): Reviewer => async (input, signal)
   const cli = await version(model)
   const session = await conversation(host, { model, thinking: effort, prompt, schema, contextWindow: contextFor(model) })
   try {
+    let inspections = 0
     const { text, calls, usage } = await session.turn(JSON.stringify(input), {
-      tools: inspectionTools(options.tools()), retry, reply: options.reply, maxCalls: 20
+      tools: inspectionTools(options.tools()), retry, reply: options.reply, maxCalls: 20,
+      execute: (tool, args, signal) => ++inspections <= 20
+        ? tool.execute(args, signal) : Promise.resolve("Inspection limit reached. Return your decision.")
     }, signal)
-    return { text, usage, model, version: cli, effort, calls }
+    return { text, classified: true, usage, model, version: cli, effort, calls }
   } finally {
     await session.close()
   }

@@ -45,7 +45,7 @@ const check = Schema.StructWithRest(Schema.Struct({
 }), extra)
 export type Check = typeof check.Type
 export type Progress = {
-  firstDiff: Input["firstDiff"]; commit?: string; refused?: boolean
+  firstDiff: Input["firstDiff"]; stackOnly?: boolean | undefined; commit?: string; refused?: boolean
   writing: boolean; unchecked?: boolean; frameLeft?: boolean; check?: Check; best?: Check; stop?: string
   reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
   budgetMs: number; deadline: number; repeats: number
@@ -146,7 +146,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
         const evidence = facts && (yield* facts(patch))
-        const input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence)
+        const input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
+          journal.exactTests(id, state.commit), state.stackOnly)
         const response = yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })

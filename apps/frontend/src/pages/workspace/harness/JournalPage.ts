@@ -205,7 +205,7 @@ export const JournalPage = definition.make({
       ] });
       if (section === "agents" || section === "trace" || section === "reviews") return [
         ...(s.prompts ?? []).map((p, i) => h.details.key(String(i)).class("border border-line p-3 text-soft").children(
-          h.summary.class("cursor-pointer").children(i ? "Write-up prompt" : "Worker prompt"),
+          h.summary.class("cursor-pointer").children(["Worker prompt", "Write-up prompt", "Reviewer prompt"][i]),
           h.pre.class("whitespace-pre-wrap break-words").children(p))),
         search, jobList(h, s, href, model.text, section === "reviews"),
       ];

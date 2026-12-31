@@ -121,14 +121,15 @@ Keep databases and exports private. Both contain transcripts and source code.
 Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
-The reviewer sees the original instruction differences, the worker's claim and both versions of the function.
-It can inspect the finished game source read-only. Each attempt allows up to 20 model calls and five minutes.
+The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
+It also gets up to eight distinct excerpts from exact tests on the same job and revision. Each test may start on a different intermediate tree.
+It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 20 model calls and five minutes.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
-Both workers use a separate Opus 5.6 session at xhigh effort for review.
+Both workers use a separate Opus 5.6 session at high effort for review.
 `ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
 Each review records the CLI version, model, effort, time, tokens and verdict.
-The judge can also give a class and evidence. Supported and plausible both mean natural.
-A trick is a nudge. Its optional hint goes to the worker. The lead can see the classes in `status` and the evidence in `job`.
+The judge gives a class and states the evidence in its reason. Supported and plausible both mean natural.
+A trick is a nudge. Its forced lines and required hint go to the worker. The lead can see the classes in `status` and the evidence in `job`.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
 Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the

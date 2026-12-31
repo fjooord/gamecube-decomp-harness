@@ -53,7 +53,11 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
       edit("base", "right"), finish(), done()
     ], config, 1, async input => {
       inputs.push(input)
-      return decision(input.after.includes("forced") ? "nudge" : "natural")
+      const forced = input.after.includes("forced")
+      return { classified: true, usage, text: JSON.stringify({
+        class: forced ? "trick" : "supported", lines: forced ? ["forced"] : [],
+        why: "Check the alias.", hint: forced ? "Use one source value." : ""
+      }) }
     })
     expect(inputs.map(i => i.before)).toEqual(["base\n", "base\n"])
     const original = [{ i: 0, kind: "delete", target: "stwu r1, -0x30(r1)", ours: null }]
@@ -63,6 +67,10 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(run1.exported.clues[0].patch).toContain("+forced")
     expect(run1.history[0]).toHaveProperty("clue")
     expect(run1.events("answer")[1].text).toContain("run why")
+    expect(JSON.parse(run1.events("answer")[1].text)).toMatchObject({
+      class: "trick", lines: ["forced"], hint: "Use one source value."
+    })
+    expect(run1.result.check?.review).toMatchObject({ verdict: "natural", class: "supported" })
     expect(run1.exported.messages.filter(m => m.role === "user")).toHaveLength(2)
     expect(run1.exported.reviews.map(r => r.verdict)).toEqual(["nudge", "natural"])
     expect(run1.result.check?.patch).toContain("+right")

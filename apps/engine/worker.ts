@@ -8,7 +8,7 @@ import type { ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
 import { search } from "./search"
 import { targetArgs, type Job } from "./queue"
-import { defaultReviewer, diffRows, inspection, question, reviewerEffort, type Reviewer } from "./review"
+import { defaultReviewer, diffRows, reviewPrompt, reviewerEffort, type Reviewer } from "./review"
 import { cliReviewer } from "./review-cli"
 import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./sandbox"
 import type { SharedGame } from "./measure"
@@ -72,7 +72,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   imported?: { patch: string; note: string }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
-  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows
+  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
 }), [Schema.Record(Schema.String, Schema.Unknown)])
 
 export const work = Effect.fn("engine.work")(function* (
@@ -96,7 +96,7 @@ export const work = Effect.fn("engine.work")(function* (
 
   journal.event(id, "initial", { score: first.score })
   const budgetMs = (job.budget_minutes ?? 30) * 60000
-  const state: Progress = { firstDiff: first.rows, writing: false, deadline: 0, budgetMs, repeats: 0,
+  const state: Progress = { firstDiff: first.rows, stackOnly: first.stack_only, writing: false, deadline: 0, budgetMs, repeats: 0,
     ...(config.commit && { commit: config.commit }) }
   const refresh = (patch: string) => Effect.gen(function* () {
     // The checked patch is already in memory. Release the box before asking
@@ -122,6 +122,7 @@ export const work = Effect.fn("engine.work")(function* (
     box = replacement
     first = original
     state.firstDiff = original.rows
+    state.stackOnly = original.stack_only
     state.commit = next.commit
     state.unchecked = true
     journal.event(id, "container", { name: replacement.name })
@@ -144,7 +145,7 @@ export const work = Effect.fn("engine.work")(function* (
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   })) : cliReviewer({
     model: reviewModel, effort: reviewerEffort(reviewModel), host,
-    prompt: question + "\n" + inspection, tools: () => customTools,
+    prompt: reviewPrompt, tools: () => customTools,
     reply: () => unavailable(false),
     retry(attempt, ms) {
       unavailable(true)
