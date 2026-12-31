@@ -317,6 +317,15 @@ priv fn repair_proof(seen: Seen, repaired: Vec<SizeRow>, better: Vec<Change>, ha
     (true, by_table)
 }
 
+/// A support note and its named fact describe the patch as a whole. When the patch already contains a concrete repair,
+/// the note may describe only that repair. Keep it in the answer, but require independent proof for the frames beside it.
+priv fn frame_claim(claim: Claim, seen: Seen) -> Claim {
+    if claim.support != "" && (!seen.real.is_empty() || seen.sizes.any({ r => r.state == "repaired" }) || seen.values.any({ r => r.state == "repaired" })) {
+        return Claim { support: "", fact: "", ..claim.clone() }
+    }
+    claim.clone()
+}
+
 /// How often the game's sources use `code`, without the lines that the edit adds.
 priv fn count_left(code: Vec<str>, diff: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
     let word = ""
@@ -577,10 +586,11 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let framed: Vec<u64> = if !is_ordered { [] } else { Vec.from_fn(edits.hunks.len(), { i => i }) }
     let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_fact && seen.moved.any({ m => !m.code }))
     if !proved || !worse.is_empty() || ask {
-        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved || !claim.log.is_empty() { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
+        let independent = frame_claim(claim, seen)
+        let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, independent, if proved || !claim.log.is_empty() { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
         if !proved || ask {
             let by_code = proved
-            let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, claim, ballot) }
+            let proof = if by_code { Proof { proved: !ballot.votes.any({ v => !v.passed }), lacks: std.text.join(ballot.texts, ". ") } } else { frame_proof(seen.moved, better, mut worse, edits, independent, ballot) }
             proved = proof.proved
             let own = if by_fact && proved && (seen.frames_only || better.is_empty()) { own_frames(seen, edits, repaired, ballot.votes, claim.tries ?? TRIES) } else { [] }
             if !own.is_empty() {
@@ -589,7 +599,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
             }
             for v in ballot.votes { if v.passed && v.by_frame && v.support == .Frame { framed.append_cloned(v.cause.own) } }
             if !by_code && proof.by_frame && ballot.votes.is_empty() { framed.append_move(Vec.from_fn(edits.hunks.len(), { i => i })) }
-            if proved { close_proof(mut proof, ballot, seen.moved, edits, claim, by_code, mut worse) }
+            if proved { close_proof(mut proof, ballot, seen.moved, edits, independent, by_code, mut worse) }
             else {
                 let equal = if seen.no_gain.is_empty() { "" } else { "${some_names(seen.no_gain, 200)} ${if seen.no_gain.len() == 1 { "has" } else { "have" }} a better score, and as much wrong code as before. " }
                 lacks = "only the stack frame supports ${if by_code { "a shared change of this edit" } else { "this edit" }}: $equal${proof.lacks}"
@@ -598,7 +608,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
             out.evidence.append_move(proof.evidence)
         }
         if proved {
-            let text = take_code_falls(seen.moved, edits, claim.support != "", mut worse, mut out.falls)
+            let text = take_code_falls(seen.moved, edits, independent.support != "", mut worse, mut out.falls)
             if text != "" { out.evidence.push(text) }
         }
     }
