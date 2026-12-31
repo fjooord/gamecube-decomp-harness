@@ -192,6 +192,8 @@ priv fn declared_names(ts: Vec<Token>, s: Statement) -> Vec<str> {
         }
         // `a->b` is no template.
         if t == "-" && i + 1 < s.to && ts[i + 1].text == ">" && open { return [] }
+        // Nor does its `>` end one in a value.
+        if t == ">" && ts[i - 1].text == "-" { continue }
         if t == "(" || t == "[" || t == "<" { depth += 1 }
         else if t == ")" || t == "]" || t == ">" { if depth > 0 { depth -= 1 } }
         else if depth > 0 { continue }

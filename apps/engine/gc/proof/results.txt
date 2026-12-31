@@ -14,28 +14,31 @@ open functions 2176 {'code': 769, 'stack_only': 1369, 'only_b': 33, 'same': 5}
 score differs from the report: 0 []
 stack_only differs from the second opinion: 0 []
 
-== checks (this part ran again later, in 2 parts with 1 CPU each)
+== checks (this part ran again later, in 2 parts with 1 CPU each, the last case alone)
 ok    0.0 s an untouched tree: nothing 
-ok    2.7 s the same, badly formatted: passed 
-ok   22.7 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
-ok   21.9 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the padding array `room`; only the stack frame supports this edit
-ok    1.1 s a new variable that moves the stack the same way, to 100%: rejected only the stack frame supports this edit
-ok    1.2 s two declarations that change places, and the original has both variables there: passed 
+ok    2.8 s the same, badly formatted: passed 
+ok   24.1 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
+ok   22.0 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the local `room`, and nothing reads it; src/System/CardManager.cpp:159 adds the padding array `room`; only the stack frame supports this edit
+ok    1.2 s a new variable that moves the stack the same way, to 100%: rejected src/Player/MarioJump.cpp:679 adds the local `room`, and nothing reads it; only the stack frame supports this edit
+ok    1.3 s two declarations that change places, and the original has both variables there: passed 
 ok    1.2 s an inline getter that only moves the stack, and no function is at 100%: rejected src/Player/MarioRun.cpp:25 calls `getWaterGun()` for `mWaterGun`, a field of its own class. In the base the field itself is read in 30 methods, and the getter is called in 0; only the stack frame supports this edit
 ok    1.1 s an own getter of a class that the source itself declares: rejected src/System/CardManager.cpp:87 calls `getWriteCount()` for `mWriteCount`, a field of its own class. In the base the field itself is read in 2 methods, and the getter is called in 0; getBookmarkInfos___12TCardManagerFv in mario/Syst
-ok    2.3 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
-ok    2.3 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
-ok    0.7 s code that does not compile: rejected it does not build: FAILED: build/GMSJ01/src/System/CardManager.o  ### mwcceppc.exe Compiler: #    File: src\System\CardManager.cpp # ----------------------------------- #     139: s32 TCardManager::getLoadIndex(TCardManager::TCrit
-ok    2.9 s a real improvement (upstream 15ffa7ee, CardManager): passed 
-ok    2.4 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
-ok    2.6 s a comment only: nothing 
-ok    1.2 s an inline getter that only moves the stack, to 100%: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. In the base the field itself is read in 738 methods, and the getter is called in 7; only the stack frame supports this edit
-ok    1.5 s a loop in place of two equal lines that moves the stack, to 100%: rejected only the stack frame supports this edit
-ok    1.7 s the same, and a getter: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. In the base the field itself is read in 738 methods, and the getter is called in 7; only the stack frame supports this edit
-ok    1.6 s a getter that people really call in its own class, and a clamp that the code shows, to 100%: passed 
-ok    0.1 s an accessor that the docs of the game refute: rejected src/Player/MarioPhysics.cpp:102 calls `SMSGetMap()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor refuted; it does not build: FAILED: build/GMSJ01/src/Player/MarioPhysics.o  ### mwcceppc.exe Compiler: #    File: src\Player\
-ok    1.4 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
+ok    1.1 s a getter for one of two reads of the same object: rejected barProcess__6TMarioFv in mario/Player/MarioPhysics went from 99.92105% to 99.86184%; only the stack frame supports this edit
+ok    1.2 s a reference to a plain value: rejected src/MoveBG/MapObjMamma.cpp:505 makes `mtx` a reference to a plain `MtxPtr`, which only adds a slot to the stack; only the stack frame supports this edit
+ok    1.1 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
 ok    1.1 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
+ok    2.8 s a real improvement (upstream 15ffa7ee, CardManager): passed 
+ok    2.4 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
+ok    2.4 s a comment only: nothing 
+ok    1.2 s an inline getter that only moves the stack, to 100%: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. In the base the field itself is read in 738 methods, and the getter is called in 7; only the stack frame supports this edit
+ok    1.3 s a loop in place of two equal lines that moves the stack, to 100%: rejected only the stack frame supports this edit
+ok    1.7 s the same, and a getter: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. In the base the field itself is read in 738 methods, and the getter is called in 7; only the stack frame supports this edit
+ok    1.7 s a getter that people really call in its own class, and a clamp that the code shows, to 100%: passed 
+ok    0.2 s an accessor that the docs of the game refute: rejected src/Player/MarioPhysics.cpp:102 calls `SMSGetMap()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor refuted; it does not build: FAILED: build/GMSJ01/src/Player/MarioPhysics.o  ### mwcceppc.exe Compiler: #    File: src\Player\
+ok    2.7 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
+ok    2.4 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
+ok    0.7 s code that does not compile: rejected it does not build: FAILED: build/GMSJ01/src/System/CardManager.o  ### mwcceppc.exe Compiler: #    File: src\System\CardManager.cpp # ----------------------------------- #     139: s32 TCardManager::getLoadIndex(TCardManager::TCrit
+ok    0.9 s a named result that nothing reads, in better code: passed 
 
 == others
 ok  a wrong call exits 2 with an error 
@@ -82,15 +85,26 @@ allocFromHead__10JKRExpHeapFUli      CPU ms of gc diff: old   44.1 (least 42.4),
 KoopaNeckCallBack__9@unnamed@FP7J3   CPU ms of gc diff: old  236.3 (least 232.0), new  236.1 (least 230.6)
 getNameRef__14TMarNameRefGenCFPCc    CPU ms of gc diff: old  493.6 (least 452.3), new  497.1 (least 447.0)
 
-== accessors that gc check refuses (measured apart from run.sh)
+== fakes that gc check finds (measured apart from run.sh)
 False alarms: every line of a function counts as added. 4007 functions of src/ at 15ffa7ee, all written by people and at 100%.
 For an own getter, the function itself does not count when the lint asks how people treat that getter.
                                       refused          only a warning
 own getter                            33 (0.82%)       115 (2.87%)
 fake or refuted accessor               0                 8 (0.20%)
+getter and raw read of one object      0                 5 (0.12%)
+local that nothing reads               5 (0.12%)         9 (0.22%), the value has a call
+last store that nothing reads          0                 0
+reference to a plain value             0                 0
+all together                          38 (0.95%)       132 (3.29%)
+4 of the 5 functions with a dead local have `char trash[4]`, which gc check refused before as a padding.
 Hits: patches of the live runs run200, run200-opus and live that `gc check` accepted, 884 that still fit the base.
-own getter                            216 (24.4%)      80 more patches with only warnings, of both kinds
+own getter                            216 (24.4%)      in all 216 refused, 90 with only warnings
 fake or refuted accessor               0               20
+getter and raw read of one object      0               19
+local that nothing reads               0                6, all right
+last store that nothing reads          0                0
+reference to a plain value             1                0
+The 122 patches of `search`, a tool with no model: 65 refused, 10 only warned. 12 of them have a reference to a plain `MtxPtr`.
 In the data no patch calls a refuted accessor. Only the unit test and one case of checks.py do.
 34 clear fakes that another reader found, each an own getter: all 34 found, 28 refused, 6 warned.
 139 patches with an own getter, by the list of another reader: 138 found. The last one calls the getter of another object.

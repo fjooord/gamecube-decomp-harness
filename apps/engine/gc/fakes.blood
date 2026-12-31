@@ -1,5 +1,5 @@
-/// Finds accessors that an edit adds for the stack frame and not for the game: a getter for a field of the own class, and an accessor
-/// that the game's docs refute. It reads words and signs, and the classes of the headers.
+/// Finds what an edit adds for the stack frame and not for the game: a getter for a field of the own class, an accessor that
+/// the game's docs refute, a member read in two ways, a local or a store that nothing reads. It reads words and signs, and the classes of the headers.
 namespace gc
 
 /// A class of the headers. `getters` has the plain ones, `T getX() const { return mX; }`, with their member. `fields` has the class of each field.
@@ -13,11 +13,11 @@ pub struct Verdict { class: str, name: str, word: str }
 /// How people treat a getter in methods of its own class: in how many functions they call it, and in how many they read the member.
 pub struct Custom { calls: u64, reads: u64 }
 
-@derive(Copy, Eq)
-priv enum Kind { Own, Known }
+@derive(Copy, Eq, Show)
+priv enum Kind { Own, Known, Mixed, Dead, Store, Copied }
 
 /// `key` is what the edit must have more of than the base: a line that only moved is not new.
-priv struct Hit { kind: Kind, key: str, line: u64, class: str, name: str, member: str, on: str }
+priv struct Hit { kind: Kind, key: str, line: u64, class: str, name: str, member: str, on: str, other: u64 }
 
 /// From `{` to `}`. `from` is where the words before it start, `class` the class directly around it, and `name` its own name when it is a class.
 priv struct Block { from: u64, open: u64, close: u64, scope: Scope, whole: bool, class: str, name: str }
@@ -303,24 +303,110 @@ priv fn all_hits(c: Classes, verdicts: Vec<Verdict>, source: str) -> Vec<Hit> {
     let ts = tokens(source)
     for m in methods(ts) {
         let kin = if m.class == "" { [] } else { family(c, m.class) }
+        let calls: Vec<Hit> = []
+        let reads: Map<str, u64> = Map.new()
         for i in m.block.open..m.block.close {
             let t = ts[i].text
             if !starts_word(t) { continue }
-            let .Some((on, _)) = object_of(ts, i) else { continue }
-            if sign_at(ts, i + 1) != "(" { continue }
+            let .Some((on, start)) = object_of(ts, i) else { continue }
             let line = ts[i].line
+            if sign_at(ts, i + 1) != "(" {
+                if on != "" && !is_written(ts, start, i) && reads.lookup("$on$t") is .None { reads.insert("$on$t", line) }
+                continue
+            }
             let own = if on == "" && sign_at(ts, i + 2) == ")" { giver(c, kin, t) } else { "" }
             let member = answer_of(c, own, t)
             if member != "" {
-                out.push(Hit { kind: .Own, key: "own $own $t", line, class: own, name: t.clone(), member, on: "" })
+                out.push(Hit { kind: .Own, key: "own $own $t", line, class: own, name: t.clone(), member, on: "", other: 0 })
                 continue
             }
+            if on != "" && sign_at(ts, i + 2) == ")" { calls.push(Hit { kind: .Mixed, key: "mixed $on$t", line, class: "", name: t.clone(), member: "", on: on.clone(), other: 0 }) }
             for v in verdicts {
-                if is_accessor(c, v, ts, m, on, i) { out.push(Hit { kind: .Known, key: "known ${v.class} $t $on", line, class: v.class.clone(), name: t.clone(), member: v.word.clone(), on: on.clone() }) }
+                if is_accessor(c, v, ts, m, on, i) { out.push(Hit { kind: .Known, key: "known ${v.class} $t $on", line, class: v.class.clone(), name: t.clone(), member: v.word.clone(), on: on.clone(), other: 0 }) }
+            }
+        }
+        for h in calls {
+            for x in c.all {
+                let .Some(member) = x.getters.lookup(h.name) else { continue }
+                let .Some(other) = reads.lookup("${h.on}$member") else { continue }
+                out.push(Hit { kind: .Mixed, key: h.key.clone(), line: h.line, class: "", name: h.name.clone(), member, on: h.on.clone(), other })
+                break
             }
         }
     }
+    local_hits(ts, mut out)
     out
+}
+
+/// The locals that nothing reads, the last stores that nothing reads, and the references to a plain value.
+priv fn local_hits(ts: Vec<Token>, mut out: Vec<Hit>) {
+    for s in statements(ts) {
+        if ts[s.to].text != ";" { continue }
+        let names = declared_names(ts, s)
+        // `default: return x;` and `stream >> x;` are no declarations.
+        let first = ts[s.from].text
+        if names.is_empty() || first == "static" || first == "extern" || first == "default" { continue }
+        let place = find_word(ts, s.from + 1, s.to, names[0])
+        if find_word(ts, s.from, place, ">") < find_word(ts, s.from, place, "<") { continue }
+        if s.from + 4 < s.to && first == "const" && is_plain(ts[s.from + 1].text) && ts[s.from + 2].text == "&" && ts[s.from + 4].text == "=" {
+            out.push(local_hit(.Copied, names[0], ts[s.from + 1].text, ts[s.from].line))
+        }
+        for name in names { read_local(ts, s, name, mut out) }
+    }
+}
+
+/// Follows one local from its declaration to the end of its block.
+priv fn read_local(ts: Vec<Token>, s: Statement, name: str, mut out: Vec<Hit>) {
+    let place = find_word(ts, s.from + 1, s.to, name)
+    // To write a reference is to write what it names.
+    let refers = ts[place - 1].text == "&"
+    let read = false
+    let store: u64 = 0
+    // A loop can read the value the next time, and a pointer can read it at any time.
+    let unsure = false
+    let depth: i64 = 0
+    for i in place + 1..ts.len() {
+        let t = ts[i].text
+        if t == "{" { depth += 1 }
+        if t == "}" { depth -= 1 }
+        if depth < 0 { break }
+        if t == "for" || t == "while" || t == "do" || t == "goto" { unsure = true }
+        let p = ts[i - 1].text
+        if t != name || p == "." || p == ">" && ts[i - 2].text == "-" || p == ":" && ts[i - 2].text == ":" { continue }
+        let alone = p == ";" || p == "{" || p == "}" || p == ")" || p == ":" || p == "else"
+        if !refers && alone && sign_at(ts, i + 1) == "=" && sign_at(ts, i + 2) != "=" {
+            store = i
+            continue
+        }
+        read = true
+        store = 0
+        if p == "&" { unsure = true }
+    }
+    if !read { out.push(local_hit(.Dead, name, if has_call(ts, place) { "call" } else { "" }, ts[place].line)) }
+    else if store > 0 && !unsure { out.push(local_hit(.Store, name, if has_call(ts, store) { "call" } else { "" }, ts[store].line)) }
+}
+
+/// True when the value that the variable at `at` gets has a call.
+priv fn has_call(ts: Vec<Token>, at: u64) -> bool {
+    let depth: u64 = 0
+    for i in at..ts.len() {
+        let t = ts[i].text
+        if t == ";" || t == "," && depth == 0 { return false }
+        if t == "(" && (starts_word(ts[i - 1].text) || ts[i - 1].text == ">") { return true }
+        if t == "(" || t == "[" || t == "{" { depth += 1 }
+        if (t == ")" || t == "]" || t == "}") && depth > 0 { depth -= 1 }
+    }
+    false
+}
+
+priv fn local_hit(kind: Kind, name: str, member: str, line: u64) -> Hit {
+    Hit { kind, key: "$kind", line, class: "", name: name.clone(), member: member.clone(), on: "", other: 0 }
+}
+
+/// The types that a register holds: a reference to one only makes a slot in the stack.
+priv fn is_plain(t: str) -> bool {
+    for p in ["MtxPtr", "int", "bool", "BOOL", "u8", "s8", "u16", "s16", "u32", "s32", "f32", "f64"] { if t == p { return true } }
+    false
 }
 
 /// Counts in one source how the methods of a class treat one of its getters.
@@ -358,8 +444,8 @@ pub fn find_fakes(c: Classes, verdicts: Vec<Verdict>, people: Vec<str>, file: st
     let said: Set<str> = Set.new()
     for h in now {
         if !added.contains(h.line) || (more.lookup(h.key) ?? 0) <= (left.lookup(h.key) ?? 0) { continue }
-        // One sentence for each getter and object.
-        if !said.insert(h.key.clone()) { continue }
+        // One sentence for each getter and object. Each local is its own case.
+        if !said.insert(if h.kind == .Dead || h.kind == .Store || h.kind == .Copied { "${h.key} ${h.line} ${h.name}" } else { h.key.clone() }) { continue }
         let at = "$file:${h.line}"
         match h.kind {
             .Own => {
@@ -373,6 +459,16 @@ pub fn find_fakes(c: Classes, verdicts: Vec<Verdict>, people: Vec<str>, file: st
                 // On another object a fake getter can explain a real instruction. The judge sees that.
                 if h.member == "fake" && h.on != "" { out.warnings.push(text) } else { out.reasons.push(text) }
             }
+            .Mixed => { out.warnings.push("$at calls `${h.on}${h.name}()`, but line ${h.other} of the same function reads `${h.on}${h.member}`") }
+            .Dead => {
+                let text = "$at adds the local `${h.name}`, and nothing reads it"
+                if h.member == "call" { out.warnings.push(text) } else { out.reasons.push(text) }
+            }
+            .Store => {
+                let text = "$at sets the local `${h.name}`, and nothing reads it after that"
+                if h.member == "call" { out.warnings.push(text) } else { out.reasons.push(text) }
+            }
+            .Copied => { out.reasons.push("$at makes `${h.name}` a reference to a plain `${h.member}`, which only adds a slot to the stack") }
         }
     }
 }

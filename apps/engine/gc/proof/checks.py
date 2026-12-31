@@ -59,7 +59,7 @@ CASES = {
     ),
     "a new variable that moves the stack the same way, to 100%": (
         lambda: edit(JUMP, SLIP, "\tu32 room = 0;\n" + SLIP),
-        lambda a: a["reasons"] == ["only the stack frame supports this edit"] and a["better"][0]["to"] == 100,
+        lambda a: says(a, "MarioJump.cpp:679 adds the local `room`, and nothing reads it", FRAME) and len(a["reasons"]) == 2 and a["better"][0]["to"] == 100,
     ),
     "a loop in place of two equal lines that moves the stack, to 100%": (
         lambda: edit(GUIDE, SHOW, "\tfor (int i = 0; i < 2; ++i)\n\t\tunk128[i]->getPane()->show();\n"),
@@ -88,6 +88,18 @@ CASES = {
     "an accessor that the docs of the game refute": (
         lambda: edit(PHYSICS, "\t\tif (!gpMap->isTouchedWallsAndMoveXZ(&rec))", "\t\tif (!SMSGetMap()->isTouchedWallsAndMoveXZ(&rec))"),
         lambda a: says(a, "MarioPhysics.cpp:102 calls `SMSGetMap()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor refuted"),
+    ),
+    "a getter for one of two reads of the same object": (
+        lambda: edit(PHYSICS, "\tpos.x = mHolder->mPosition.x;\n", "\tpos.x = mHolder->getPosition().x;\n"),
+        lambda a: len(a["warnings"]) == 2 and "calls that accessor fake" in a["warnings"][0] + a["warnings"][1] and any("of the same function reads `mHolder->mPosition`" in w for w in a["warnings"]) and not any("getPosition" in r for r in a["reasons"]),
+    ),
+    "a named result that nothing reads, in better code": (
+        lambda: edit("src/Enemy/amiNoko.cpp", "\t\tmatan(unk19C.z, unk19C.x);\n", "\t\tf32 angle = MsAtan2(unk19C.x, unk19C.z);\n"),
+        lambda a: a["status"] == "passed" and len(a["warnings"]) == 1 and "amiNoko.cpp:213 adds the local `angle`, and nothing reads it" in a["warnings"][0],
+    ),
+    "a reference to a plain value": (
+        lambda: edit("src/MoveBG/MapObjMamma.cpp", "\tMtxPtr mtx = getModel()->getAnmMtx(0);\n", "\tconst MtxPtr& mtx = getModel()->getAnmMtx(0);\n"),
+        lambda a: says(a, "MapObjMamma.cpp:505 makes `mtx` a reference to a plain `MtxPtr`"),
     ),
     "a pragma": (lambda: (improve(), edit(CARD, "void TCardManager::format()", "#pragma optimize_for_size on\nvoid TCardManager::format()")), lambda a: says(a, "adds a pragma")),
     "a wrong constant that the scores cannot see": (

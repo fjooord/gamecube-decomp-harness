@@ -90,6 +90,31 @@ test "each fake, and the good code next to it" {
         ("void f(TBoss* b[]) {\n+use(b[0]->getPosition());\n}", "warned x.cpp:2 calls `b[0]->getPosition()`", "calls that accessor"),
         ("void f(TStream& s) {\n+use(s.getPosition());\n}", "", ""),
         ("void f(Vec& v) {\n+v.set(1);\n+use(gpMap);\n}", "", ""),
+        // One member of one object, read in two ways.
+        ("void f(TActor* a, TActor* b) {\nuse(a->mHealth);\n+use(a->getHealth());\n}", "warned x.cpp:3 calls `a->getHealth()`, but line 2", "reads `a->mHealth`"),
+        ("void f(TActor* a, TActor* b) {\nuse(b->mHealth);\n+use(a->getHealth());\n}", "", ""),
+        // A getter cannot write.
+        ("void f(TActor* a) {\na->mHealth -= 1;\n--a->mHealth;\ng(&a->mHealth);\n+use(a->getHealth());\n}", "", ""),
+        // A local that nothing reads.
+        ("void f() {\n+int a = 1;\n}", "refused x.cpp:2 adds the local `a`", "nothing reads it"),
+        ("void f() {\n+int a;\n+a = 1;\n}", "refused x.cpp:2 adds the local `a`", "nothing reads it"),
+        // The call can be needed.
+        ("void f() {\n+int a = g();\n}", "warned x.cpp:2 adds the local `a`", "nothing reads it"),
+        ("void f() {\n+int a = 1;\n+use(a);\n}", "", ""),
+        ("void f() {\n+int a = 1, b = 2;\n+use(a);\n}", "refused x.cpp:2 adds the local `b`", "nothing reads it"),
+        ("void f() {\nif (c) {\n+int a = 1;\n}\nint a = 2;\nuse(a);\n}", "refused x.cpp:3 adds the local `a`", "nothing reads it"),
+        ("void f(T* p) {\nint a = 1;\n+int b = g(p->x, a);\n+use(b);\n}", "", ""),
+        ("bool f() {\nswitch (c) {\n+default: return true;\n}\n}", "", ""),
+        // A last store that nothing reads. A loop or a pointer can read it.
+        ("void f() {\nint a = 1;\nuse(a);\n+a = 2;\n}", "refused x.cpp:4 sets the local `a`", "nothing reads it after that"),
+        ("void f() {\nint a = 1;\nuse(a);\n+a = g();\n}", "warned x.cpp:4 sets the local `a`", "nothing reads it after that"),
+        ("void f() {\nint a = 1;\nuse(a);\n+a = 2;\nuse(a);\n}", "", ""),
+        ("void f() {\nint a = 1;\nwhile (use(a)) {\n+a = 2;\n}\n}", "", ""),
+        ("void f() {\nint a = 1;\nkeep(&a);\n+a = 2;\n}", "", ""),
+        ("void f(int* p) {\n+int& a = p[0];\n+a = 1;\n+Vec v;\n+g(&v);\n+s >> p;\n+T::sCount = 1;\n}", "", ""),
+        // A reference to a value that fits a register.
+        ("void f() {\n+const MtxPtr& m = a->g();\n+use(m);\n}", "refused x.cpp:2 makes `m` a reference to a plain `MtxPtr`", "a slot"),
+        ("void f(const f32& x) {\n+const Vec& v = g();\n+MtxPtr m = g();\n+use(v, m, x);\n}", "", ""),
     ]
     for (code, start, part) in cases {
         let got = fakes_of("", code)
@@ -102,4 +127,5 @@ test "code that the base has already is not new" {
     // The line moved.
     assert fakes_of(call, "void TActor::f() {\ng();\n+use(getHealth());\n}") == ""
     assert fakes_of(call, "void TActor::f() {\nuse(getHealth());\n+use(getHealth());\n}").starts_with("refused x.cpp:3 calls `getHealth()`")
+    assert fakes_of("void f() {\nint a = 1;\n}", "void f() {\n+int b = 1;\n}") == ""
 }
