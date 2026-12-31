@@ -22,11 +22,11 @@ const config = { image: process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test", comma
 const job = { symbol: "demo", unit: "demo", source: "value.txt" }
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", config.image]).success
 
-async function run(script: Script, options: WorkerConfig = config, budget_minutes = 1, reviewer?: Reviewer) {
+async function run(script: Script, options: WorkerConfig = config, budget_minutes = 1, reviewer?: Reviewer, second?: Reviewer) {
   const journal = new Journal(":memory:")
   const id = journal.start(job)
   const paused: boolean[] = []
-  const result = await Effect.runPromise(work({ ...job, budget_minutes }, id, journal, options, b => paused.push(b), script, reviewer).pipe(Effect.provide(AgentHost.layer)))
+  const result = await Effect.runPromise(work({ ...job, budget_minutes }, id, journal, options, b => paused.push(b), script, reviewer, second).pipe(Effect.provide(AgentHost.layer)))
   const rows = journal.db.query<{ kind: string; data: string }, []>("select * from event order by rowid").all()
   const events = (kind: string) => rows.filter(r => r.kind === kind).map(r => JSON.parse(r.data))
   const timeline = journal.show(id)!
@@ -133,7 +133,7 @@ test("only imports accept a bounded lead claim and pass it as one argument", asy
       expect(input.support).toEqual({ claim: support, instructions: "Support claimed by the lead, verify it in the tree." })
       expect(input.facts?.evidence).toEqual(["Chance 0.35"])
       return decision("natural")
-    }, () => {}, { importSupport: support })
+    }, () => {}, { second: async () => decision("natural"), importSupport: support })
     await Effect.runPromise(checkFinish(row.note, true, true))
     expect(calls).toEqual([["check", "--function", job.symbol, "--unit", job.unit, "--support", support]])
     expect(j.export(id)!.result.check.support).toBe(support)
@@ -156,6 +156,7 @@ test("a disagreement on code falls blocks review and retries once only on a new 
         reviews++
         return decision("unsure")
       }, () => {}, {
+        second: async () => decision("natural"),
         shared: { latest: () => moved ? "new" : "old", origin: () => undefined,
           integrate: () => Effect.die("must not integrate") },
         refresh: () => {
@@ -196,7 +197,7 @@ test("only a fresh check of the same patch can authorize falls or supply review 
       }, async input => {
         inputs.push(input.facts)
         return decision("natural")
-      }, () => {}, { recheckPatch: (patch, args) => {
+      }, () => {}, { second: async () => decision("natural"), recheckPatch: (patch, args) => {
         expect(patch).toBe("edited")
         calls.push(args)
         return Effect.succeed(JSON.stringify({ ...worker, falls, evidence, ...change }))
@@ -219,6 +220,20 @@ test("only a fresh check of the same patch can authorize falls or supply review 
 })
 
 describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
+  test("a held worker stops before another edit, feedback or write-up", async () => {
+    const { result, exported, events } = await run([
+      edit("base", "right"), finish(), edit("right", "forced"), finish(), done()
+    ], config, 1, async () => decision("natural"), async () => decision("nudge"))
+    expect(result.status).toBe("held")
+    expect(exported.checks).toHaveLength(1)
+    expect(exported.clues).toEqual([])
+    expect(exported.integrations).toEqual([])
+    expect(events("write-up")).toEqual([])
+    expect(exported.reviews[0]).toMatchObject({ verdict: "held", second: { verdict: "nudge" } })
+    expect(JSON.stringify(exported.messages)).not.toContain("Check the alias.")
+    expect(events("call").map(x => x.toolName)).toEqual(["edit", "finish"])
+  }, 15000)
+
   test("the scripted worker and reviewer see the same scorer warning, even on a clue without the kit", async () => {
     const warnings = ["value.txt:3: getter here and raw read of the same object at line 9"]
     const evidence = ["value.txt:4: declaration order agrees with both offsets"]

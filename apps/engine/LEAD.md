@@ -69,6 +69,13 @@ Changing only `workers` keeps the file limit. Both settings survive restart.
 Lowering the limit lets active jobs finish. A later patch still has to pass the shared build.
 Inspect `lastHour.latestRefused` for conflicts before increasing the limit again.
 
+## Settle held patches
+
+`status.held` counts pending decisions. Use `held` to read the patches and both answers when available.
+Call `settle_held` with `{"id":"JOB","decision":"accept","reason":"Explain the evidence here."}` for a fresh import on the current game.
+Use `refuse` to reopen the target with the reason as a clue. A held patch earns no match.
+Read the first page again after settling a batch because those jobs leave the list.
+
 ## Retry only with new evidence
 
 Read `job` and `follow_ups` first. A 100% test can still fail review.

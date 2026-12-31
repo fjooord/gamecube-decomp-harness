@@ -1,3 +1,4 @@
+import { heldCount } from "../held"
 import type { Database } from "bun:sqlite"
 import { sameOwner } from "./schema"
 import type { Catalog } from "./report"
@@ -18,7 +19,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
   const { busy } = db.query<{ busy: number }, []>("SELECT count(*) busy FROM job WHERE ended IS NULL").get()!
   const recent = catalog.refused.filter(r => r.at >= hour)
   return {
-    game: catalog.progress(), online: sameOwner(settings.owner, settings.owner_start ?? null),
+    held: heldCount(db), game: catalog.progress(), online: sameOwner(settings.owner, settings.owner_start ?? null),
     workers: settings.workers, per_file: settings.per_file ?? 1, busy, free: Math.max(0, settings.workers - busy), waiting, cursor,
     lastHour: {
       results: db.query(`SELECT status,count(*) jobs FROM job WHERE ended>=? GROUP BY status`).all(hour),

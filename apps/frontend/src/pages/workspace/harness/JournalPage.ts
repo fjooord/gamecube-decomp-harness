@@ -201,7 +201,7 @@ export const JournalPage = definition.make({
     const job = detail ? s.rows[0] : undefined;
     const href = (id: string) => "/harness/run/attempt/" + encodeURIComponent(id) + "?range=" + journal.range;
     const open = (section: WorkspaceSection, history = false) => Message.Open({ section, history });
-    const { measured, below100, active, finished, saved, checked, models } = summary(s);
+    const { measured, below100, active, finished, saved, checked, held, models } = summary(s);
     const repairs = measured?.points.filter(b => sharedRepair(b.result)).length;
     const metric = measured?.latest.result;
     const { pending, reasons } = buildQueue(s);
@@ -233,6 +233,7 @@ export const JournalPage = definition.make({
         below100 !== null ? h.span.children(below100.toLocaleString() + " below 100% (includes stack-only differences)") : null,
         repairs ? h.button.attr("type", "button").class("text-soft hover:underline")
           .on("click", open("harness", true)).children(num(repairs) + (repairs === 1 ? " shared repair" : " shared repairs")) : null,
+        h.span.class(held ? "text-warn" : "text-dim").children(num(held) + " held"),
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
           .on("click", open("harness", true)).children(num(measured.refused.length) + " refused" + (reasons ? " · " + reasons : "")) : null,
@@ -265,6 +266,7 @@ export const JournalPage = definition.make({
           ["Finished", num(finished.length) + " jobs on " + num(uniqueTargets(finished)) + " functions"],
           ["100% tests", num(finished.reduce((sum, r) => sum + r.perfectTests, 0)) + " attempts in finished jobs"],
           ["100% checks", num(uniqueTargets(checked)) + " functions passed a compiler check"],
+          ["Held", num(held) + " awaiting a decision"],
           ["Natural", s.gate ? num(uniqueTargets(saved)) + " saved functions" : "Gate not recorded"],
           ["Full build", metric ? metric.matchedBytes.toLocaleString() + " / " + metric.codeBytes.toLocaleString() + " matched code bytes" : "Not measured"],
         ] }),

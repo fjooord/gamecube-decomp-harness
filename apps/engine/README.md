@@ -143,13 +143,22 @@ When an import provides support, its claim precedes the scorer's counts in the e
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
 Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
-It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 20 model calls and five minutes.
+It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 40 model calls and five minutes.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
-Both workers use a separate Opus 5.6 session at high effort for review.
-`ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
+Opus 5.6 at high effort reads first. `ENGINE_REVIEWER_MODEL` overrides the first reader.
+If it accepts, GPT-6.3 Astra at high effort reads the same input in a fresh session without the first answer.
+This also applies to imports and shared repairs. Only agreement sends a patch to publication.
+A first refusal gives the worker a clue. A second refusal puts the job on hold without feedback or a match.
+If Astra fails twice or the engine stops during its reading, the job stays held with reason `no second reading`.
+The journal saves the patch and available answers. The target stays closed until an audit settles it.
+
+Use `engine held` to list pending jobs and `engine settle JOB accept "reason"` or `engine settle JOB refuse "reason"`.
+Both commands take `--db PATH`. Acceptance queues an import from that job on the current game.
+Use `engine index` first for a batch journal. Changed edits require two new readings.
+Refusal reopens the target and leaves the audit reason as a clue.
 Each review records the CLI version, model, effort, time, tokens and verdict.
 The judge gives a class and states the evidence in its reason. Supported and plausible both mean natural.
-A trick is a nudge. Its forced lines and required hint go to the worker. The lead can see the classes in `status` and the evidence in `job`.
+A trick from the first reader is a nudge. Its forced lines and required hint go to the worker. The lead can see the classes in `status` and the evidence in `job`.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
 Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the
@@ -182,7 +191,7 @@ between 75% and 100% of the current backoff, which doubles up to 30 seconds.
 Buffering keeps incomplete tool calls out of the CLI. A killed CLI gets one restart in the same conversation.
 If coding fails with unchecked edits, the engine runs the final check once and applies the same review rules.
 An unfinished review can outlast the coding deadline.
-After three unreadable answers, the engine keeps the patch as `unsure` with reason `no readable verdict`.
+After three unreadable answers from the first reader, the engine keeps the patch as `unsure` with reason `no readable verdict`.
 It stays out of combined builds. The journal records each raw answer and its usage as `review-unreadable`.
 The export includes them in `unreadableReviews`. Gateway errors do not count toward the three answers.
 

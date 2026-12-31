@@ -114,6 +114,13 @@ describe("the dashboard journal", () => {
     expect(confirmedChanges(replaced, () => true).count).toBe(0);
   });
 
+  it("counts outstanding holds separately from published matches", () => {
+    const held = { ...item("held", 1), status: "held", verdict: "held", savedNatural: false, final: null };
+    const s = { ...blank(), rows: [held] };
+    expect(summary(s)).toMatchObject({ held: 1, saved: [] });
+    expect(summary({ ...s, rows: [{ ...held, status: "settled" }] }).held).toBe(0);
+  });
+
   it("separates rule and reviewer fakes by current job, leaving unclassified nudges unattributed", () => {
     const clue = { ...item("old", 1), verdict: "nudge", status: "clue", final: null, savedNatural: false };
     const reviewer: Item = { ...clue, id: "review", judgeClass: "trick" };

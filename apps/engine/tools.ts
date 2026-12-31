@@ -4,7 +4,8 @@ import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
-import { decisionFields, review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
+import { decisionFields, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
+import { reviewPair } from "./pair"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
@@ -132,6 +133,8 @@ function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepai
 }
 
 type CheckOptions = {
+  second: Reviewer
+  settlement?: { job: string; patch: string; reason: string }
   shared?: Pick<SharedGame, "latest" | "integrate" | "origin">
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
   facts?: (check: Check) => Effect.Effect<Report | { failed: string } | undefined>
@@ -142,7 +145,7 @@ type CheckOptions = {
 }
 
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
-  reviewer: Reviewer, unavailable: (down: boolean) => void, options: CheckOptions = {}) {
+  reviewer: Reviewer, unavailable: (down: boolean) => void, options: CheckOptions) {
   const { shared, refresh, facts, recheckPatch, importSupport } = options
   const shown = new Set<string>()
   const version = () => state.commit ? { commit: state.commit } : {}
@@ -234,6 +237,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (!origin && !options.repair && options.tryRepair && refresh && result.score_after !== 100 &&
         codeGains(result.better).length && result.patch) {
       const saved = yield* options.tryRepair(result.patch, reason)
+      if (state.stop === "repair-held") return "Coding is over."
       if (saved) {
         const moved = yield* refresh(saved.rest)
         box = moved.box
@@ -274,12 +278,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
           [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior
-        const response = yield* review(input, reviewer, (attempt, ms, outage) => {
-          unavailable(outage)
-          journal.event(id, "review-retry", { attempt, ms })
-        }, (attempt, reply) => {
-          journal.event(id, "review-unreadable", { attempt, ...reply })
-        }).pipe(Effect.result)
+        const response = yield* reviewPair(input, reviewer, options.second, journal, id, result, unavailable,
+          options.settlement).pipe(Effect.result)
         if (response._tag === "Failure") {
           state.stop = "review-error"
           state.reviewerError = response.failure.message
@@ -287,6 +287,10 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         }
         const decision = response.success
         journal.event(id, "review", { function: job.symbol, patch, ...version(), ...(origin && { origin }), ...decision })
+        if (decision.verdict === "held") {
+          state.stop = "held"
+          return "Coding is over."
+        }
         const { verdict, lines, why } = decision
         const details = { ...decisionFields(decision), lines }
         if (verdict === "nudge") {

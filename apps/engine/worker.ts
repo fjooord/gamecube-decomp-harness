@@ -9,6 +9,7 @@ import { workerPrompt, writeUp } from "./prompt"
 import { search } from "./search"
 import { targetArgs, type Job } from "./queue"
 import { defaultReviewer, diffRows, reviewPrompt, reviewerEffort, type Reviewer } from "./review"
+import { secondModel } from "./pair"
 import { cliReviewer } from "./review-cli"
 import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./sandbox"
 import type { SharedGame } from "./measure"
@@ -70,7 +71,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; support?: string; repair?: boolean; extracted?: boolean }
+  imported?: { patch: string; note: string; support?: string; repair?: boolean; extracted?: boolean; settledJob?: string }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -78,10 +79,10 @@ const diff = Schema.StructWithRest(Schema.Struct({
 
 export const work = Effect.fn("engine.work")(function* (
   job: Job, id: string, journal: Journal, config: WorkerConfig, pauseQueue: (down: boolean) => void,
-  script?: Script, scriptedReviewer?: Reviewer
+  script?: Script, scriptedReviewer?: Reviewer, scriptedSecond?: Reviewer
 ) {
   const host = yield* AgentHost
-  if (config.imported?.repair && config.imported.extracted === undefined && !config.imported.support)
+  if (config.imported?.repair && config.imported.extracted === undefined && !config.imported.support && !config.imported.settledJob)
     return yield* new WorkerError({ message: "A shared repair import needs support." })
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
@@ -164,11 +165,12 @@ export const work = Effect.fn("engine.work")(function* (
     yield* stage(clean, patch)
     return yield* clean.gc(args)
   }).pipe(Effect.scoped)
-  const reviewer: Reviewer = script ? scriptedReviewer ?? (async () => ({
+  const clean: Reviewer = async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-  })) : cliReviewer({
-    model: reviewModel, effort: reviewerEffort(reviewModel), host,
+  })
+  const reader = (model: string): Reviewer => cliReviewer({
+    model, effort: reviewerEffort(model), host,
     prompt: reviewPrompt, tools: () => customTools,
     reply: () => unavailable(false),
     retry(attempt, ms) {
@@ -176,6 +178,8 @@ export const work = Effect.fn("engine.work")(function* (
       journal.event(id, "review-retry", { attempt, ms })
     }
   })
+  const reviewer = script ? scriptedReviewer ?? clean : reader(reviewModel)
+  const second = script ? scriptedSecond ?? clean : reader(secondModel)
   const extract = repairSearch(job.source)
   // Keep each publication under its own job. The worker still owns its
   // original session, reservation, private edits and coding deadline.
@@ -187,14 +191,18 @@ export const work = Effect.fn("engine.work")(function* (
       return yield* extract(changes, shared.latest, patch => Effect.gen(function* () {
         const { id: child, snapshot } = yield* shared.dispatch({ ...target, origin: "shared repair", from: id, note })
         const candidate = { ...config, ...snapshot, imported: { patch, note, repair: true, extracted: features.tries } }
-        const result = yield* work(target, child, journal, candidate, unavailable, script && [], scriptedReviewer)
+        const result = yield* work(target, child, journal, candidate, unavailable, script && [], scriptedReviewer, scriptedSecond)
           .pipe(Effect.provideService(AgentHost, host),
             // The child journal owns this fault. Keep the parent worker's own result.
             Effect.catchIf(e => e instanceof WorkerError && e.message === missingRepairFacts, () => Effect.succeed(undefined)))
+        if (result?.status === "held") state.stop = "repair-held"
         return { job: child, check: result?.check }
       }).pipe(Effect.scoped))
     })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, {
+    second,
+    ...(config.imported?.settledJob && { settlement: { job: config.imported.settledJob,
+      patch: config.imported.patch, reason: config.imported.note } }),
     ...(config.shared && { shared: config.shared, refresh }),
     ...(config.imported?.support && { importSupport: config.imported.support }),
     ...(config.imported?.repair && { repair: true }),
@@ -205,6 +213,8 @@ export const work = Effect.fn("engine.work")(function* (
       : Effect.succeed(undefined)
   })
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
+  const stoppedForHold = () => state.stop === "held" || state.stop === "repair-held"
+  const held = { status: "held", stoppedBy: "held", check: undefined }
   if (config.imported) {
     const { patch, note } = config.imported
     journal.event(id, "import", { note, patch, support: config.imported.support, repair: config.imported.repair })
@@ -215,6 +225,7 @@ export const work = Effect.fn("engine.work")(function* (
       return { status: "rejected", stoppedBy: "conflict", check: undefined }
     }
     yield* checkFinish(note, true, true)
+    if (state.stop === "held") return held
     if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
     const status = state.clue ? "clue" : state.best ? "passed" : state.check?.status ?? "rejected"
     return { status, stoppedBy: state.frameLeft ? "frame-only" : status, check: state.clue ? undefined : state.best ?? state.check }
@@ -232,6 +243,7 @@ export const work = Effect.fn("engine.work")(function* (
       return { solved: !!state.best?.integrated, reason }
     }))
     if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
+    if (state.stop === "held") return held
     if (state.best?.integrated) return { status: "passed", stoppedBy: "search", origin: "search", check: state.best }
     if (state.stop) return { status: state.stop, stoppedBy: state.stop, check: state.check }
   }
@@ -246,7 +258,11 @@ export const work = Effect.fn("engine.work")(function* (
     // in-flight tool callbacks before changing phase or closing the sandbox.
     const control = new AbortController()
     const running = session.turn(text, {
-      tools: customTools, execute: log.execute, stopAtContext: !state.writing,
+      tools: customTools, execute: async (tool, args, signal) => {
+        const result = await log.execute(tool, args, signal)
+        if (stoppedForHold()) control.abort()
+        return result
+      }, stopAtContext: !state.writing,
       retry(attempt, ms) {
         unavailable(true)
         journal.event(id, "retry", { attempt, ms })
@@ -286,6 +302,7 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
   const coding = Effect.gen(function* () {
     for (const text of [initial, "Test an idea or call finish."]) {
       const response = yield* prompt(text).pipe(Effect.result)
+      if (stoppedForHold()) return
       if (response._tag === "Failure") {
         // A CLI can die after editing the checkout but before calling finish.
         // Use the same real check and reviewer. Never promote a search score.
@@ -316,8 +333,10 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
     const stop = state.stop
     delete state.stop // Allow the reviewer to inspect the checkout during the final check.
     yield* checkFinish("Coding limit reached after editing.", true, true)
-    state.stop = stop
+    if (!stoppedForHold()) state.stop = stop
   }
+  if (state.stop === "held") return held
+  if (state.stop === "repair-held") return { status: state.best ? "passed" : "nothing", stoppedBy: state.stop, check: state.best }
   if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
   if (!state.stop) return yield* new WorkerError({ message: "Coding ended without a finish." })
   // Ending podman exec on the host can leave its guest command running.

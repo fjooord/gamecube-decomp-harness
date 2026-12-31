@@ -1,3 +1,4 @@
+import { held, settle } from "../held"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Effect } from "effect"
@@ -1032,3 +1033,47 @@ for (const mode of ["natural", "nudge", "off"]) {
     } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
   }, 120000)
 }
+
+test.skipIf(!ready)("a held import only publishes after settlement and a new check on the moved base", async () => {
+  const dir = mkdtempSync("./test-held-")
+  const base = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const change = fixture(base, false, true)
+    const target = { ...job, source: "src/value.c" }
+    const patch = change(target.source, "right")
+    const other = { ...job, source: "src/concurrent.cpp", symbol: "concurrent" }
+    const advance = change(other.source, "done")
+    prepare(j.db, base)
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id, snapshot } = yield* shared.dispatch({ ...target, origin: "import" })
+      const result = yield* work(target, id, j, { ...config, shared, ...snapshot, imported: { patch, note: "test" } },
+        () => {}, [], undefined, async () => ({ usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0 },
+          text: JSON.stringify({ verdict: "nudge", why: "No evidence.", lines: ["+right"] }) }))
+      expect(result.status).toBe("held")
+      expect(shared.latest()).toBe(snapshot.commit)
+      expect(j.export(id)!.integrations).toBeEmpty()
+      expect(held(j.db).total).toBe(1)
+      const previous = j.start(other)
+      yield* shared.integrate({ ...other, job: previous, patch: advance }, {
+        patch: advance, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+      })
+      j.end(previous, "passed", {})
+      const moved = shared.latest()
+      expect(moved).not.toBe(snapshot.commit)
+      settle(j.db, id, "accept", "Independent audit confirmed the type.")
+      expect(shared.latest()).toBe(moved)
+      const queued = j.db.query<{ imported: string }, []>("SELECT imported FROM lead_target WHERE state='waiting'").get()!
+      const imported = JSON.parse(queued.imported)
+      expect(imported.from).toBe(id)
+      const retry = yield* shared.dispatch({ ...target, origin: "import", from: imported.from })
+      const done = yield* work(target, retry.id, j, { ...config, shared, ...retry.snapshot, imported }, () => {}, [])
+      expect(j.export(retry.id)!.checks[0].commit).toBe(moved)
+      expect(j.export(retry.id)!.reviews[0]).toMatchObject({ by: "audit", settledJob: id })
+      expect(done.check?.integrated).toBe(shared.latest())
+      expect(shared.latest()).not.toBe(moved)
+      expect(held(j.db).total).toBe(0)
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 45000)

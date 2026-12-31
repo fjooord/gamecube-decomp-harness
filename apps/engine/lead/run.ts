@@ -1,3 +1,4 @@
+import { isHeld } from "../held"
 import type { Database } from "bun:sqlite"
 import { Cause, Effect, Exit, type Fiber, Scope } from "effect"
 import type { Job } from "../queue"
@@ -6,7 +7,7 @@ import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
 
-export type Pending = Job & { imported?: { patch: string; note: string; from: string; support?: string; repair?: boolean } }
+export type Pending = Job & { imported?: { patch: string; note: string; from: string; settledJob?: string; support?: string; repair?: boolean } }
 type Reservation = Omit<Job, "note" | "retryOf"> & {
   targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
 }
@@ -25,6 +26,7 @@ export function enqueueImports(db: Database, jobs: readonly Pending[], scripted:
     let added = 0
     for (const { unit, symbol, source, imported } of jobs) {
       if (!imported) throw new Error("An import needs a patch.")
+      if (isHeld(db, { unit, symbol })) continue
       added += db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)
         SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target
           WHERE state IN ('waiting','active') AND unit=? AND symbol=? AND imported->>'$.patch'=?)`,
@@ -95,6 +97,10 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
         ORDER BY load.n,imported IS NULL,id LIMIT 1`).get()
       if (!row) return
       const { targetId, budget, note, imported, retryOf, ...target } = row
+      if (isHeld(db, target)) {
+        db.run("UPDATE lead_target SET state='obsolete' WHERE id=?", [targetId])
+        continue
+      }
       if (catalog.open(target)?.source !== target.source) {
         const exact = catalog.targets.get(key(target))?.score === 100
         db.run("UPDATE lead_target SET state=? WHERE id=?", [exact ? "done" : "obsolete", targetId])

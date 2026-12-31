@@ -34,6 +34,7 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
       const decision = options.trick ? forced : { class: "plausible", why: "Checked.", lines: [], hint: "" }
       return { text: JSON.stringify(decision), classified: true, usage: emptyUsage() }
     }, () => {}, {
+      second: async () => ({ text: JSON.stringify({ verdict: "natural", why: "Second opinion.", lines: [] }), usage: emptyUsage() }),
       facts: () => Effect.succeed(facts),
       recheckPatch: () => Effect.succeed(JSON.stringify({ ...passed, evidence: options.verified ?? options.evidence })),
       ...(options.support && { importSupport: options.support })
