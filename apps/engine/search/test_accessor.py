@@ -160,7 +160,7 @@ class Verdict(unittest.TestCase):
     def test_verdicts(self):
         better, worse = change(90, 95), change(95, 90)
         for want, up, down in (("holds", [better], []), ("refuted", [better], [worse]), ("refuted", [], [change(100, 99.9, True)]), ("no evidence", [change(99.9, 100, True)], [change(99.9, 99.8, True)]),
-                               ("holds", [better] * 10, [worse]), ("no evidence", [], [])):
+                               ("exceptions", [better] * 10, [worse]), ("refuted", [better] * 9, [worse]), ("no evidence", [], [])):
             with self.subTest(want):
                 self.assertEqual(judge(up, down)[0], want)
 

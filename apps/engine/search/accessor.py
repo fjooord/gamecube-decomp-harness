@@ -29,7 +29,7 @@ BUILD = "build/GMSJ01"
 FOLDERS = ("src", "include", "libs")
 # In each round the compiler names the first mistake of each statement.
 MOST_ROUNDS = 12
-# The game reads some members itself although a real accessor exists. So many functions must speak for it for each one against it.
+# The game reads some members itself although a real accessor exists. With so many functions for it on each one against it, these are exceptions.
 FEW = 10
 CLASSES = ("class_specifier", "struct_specifier", "union_specifier")
 # What gives a thing its name, and does not read it.
@@ -527,7 +527,7 @@ def judge(better, worse):
     against = [c for c in worse if not c["frame_only"] or c["from"] == 100]
     if not against:
         return ("holds" if speaks_for else "no evidence"), speaks_for, against
-    return ("holds" if len(speaks_for) >= FEW * len(against) else "refuted"), speaks_for, against
+    return ("exceptions" if len(speaks_for) >= FEW * len(against) else "refuted"), speaks_for, against
 
 
 def tell(out, name, member):
@@ -538,7 +538,8 @@ def tell(out, name, member):
     start += f"With only `{name}()` in the game {a} functions are nearer to the original than with only `{member}`, and {b} are farther away. "
     return start + {
         "refuted": "A real accessor holds everywhere, so this one is refuted. Do not keep it at the places where it helps.",
-        "holds": "So the accessor holds." + (" The functions in `against` read the member itself." if b else ""),
+        "holds": "No function speaks against it, so the accessor holds.",
+        "exceptions": "It holds with exceptions: the functions in `against` need the member itself.",
         "no evidence": "Only stack frames move, and many other edits do that too, so this is no evidence." if out["better"] or out["worse"] else "No code changes, so this is no evidence.",
     }[out["verdict"]]
 

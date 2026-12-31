@@ -74,7 +74,7 @@ A getter or setter that the authors wrote holds at every place where the game us
 
 | Field | Meaning |
 |---|---|
-| `verdict` | `holds`, `refuted` or `no evidence`. `text` says it in words |
+| `verdict` | `holds`, `exceptions`, `refuted` or `no evidence`. `text` says it in words |
 | `sites` | Every place, whether it `changed`, and `why` not |
 | `better`, `worse` | The functions that move against the game as it is, with their scores. `frame_only`: the code is the same and only the stack frame differs |
 | `reached_100`, `lost_100` | Those of them that reach or lose 100% |
@@ -83,7 +83,7 @@ A getter or setter that the authors wrote holds at every place where the game us
 
 **The verdict** compares two games: one with the accessor at every place, one with the member at every place. So it is the same for an accessor that the game already uses. A function speaks for the accessor when its code is nearer to the original with it. It speaks against it when its code is nearer with the member, or when it is at 100% with the member and only its frame gets worse. Other frames count for nothing, because many edits move them.
 
-`refuted` means that a function speaks against it. There is one exception: a class sometimes reads a member itself although a real accessor exists. So an accessor still holds with 10 functions for it on each one against it. `SMSGetMarDirector()` is such a case, with 28 against 2. Read `against` before you use one like that.
+`holds` means that no function speaks against it, `refuted` that one does. A class sometimes reads a member itself although a real accessor exists. With 10 functions for it on each one against it, the verdict is `exceptions`. `SMSGetMarDirector()` is such a case, with 28 against 2. Read `against` before you use one like that.
 
 Known accessors, on the game of December 2026:
 
@@ -93,9 +93,9 @@ Known accessors, on the game of December 2026:
 | `SMSGetMarioParticleManager()`, made up | 6, 80 | 6, 80 | `refuted` |
 | `TPlacement::getPosition()` | 31, 236 | 6, 215 | `refuted` |
 | `TLiveActor::setVelocity()` | 0, 1 | 0, 1 | `refuted` |
-| `SMSGetMarDirector()` | 3, 2 | 28, 2 | `holds` |
-| `TFlagManager::getInstance()` | 0, 0 | 30, 2 | `holds` |
-| `TLiveActor::getGroundPlane()` | 0, 0 | 13, 1 | `holds` |
+| `SMSGetMarDirector()` | 3, 2 | 28, 2 | `exceptions` |
+| `TFlagManager::getInstance()` | 0, 0 | 30, 2 | `exceptions` |
+| `TLiveActor::getGroundPlane()` | 0, 0 | 13, 1 | `exceptions` |
 | `TMarDirector::getConsole()` | 0, 0 | 3, 0 | `holds` |
 | `TLiveActor::getVelocity()` | 2, 1 | 0, 0 | `no evidence` |
 
