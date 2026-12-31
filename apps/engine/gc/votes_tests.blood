@@ -207,5 +207,14 @@ test "a body was tried only when the log has the whole text of the patch" {
         let written = written_by(causes[0], e, { f => "$head$new\tint otherValue() const { return mValue; }\n};\n" })
         if is_logged(row, written) != right { wrong.push("${row.class} ${row.body}") }
     }
+    // The head stands on three lines, and one line of the function changes: a parameter or the body.
+    let lines: Vec<str> = ["\tint getValue(\n", "\t    int value)\n", "\t    const\n", "\t{\n", "\t\treturn value;\n", "\t}\n"]
+    for (at, new, right) in [(1u64, "\t    short value)\n", false), (4, "\t\treturn value + 1;\n", true)] {
+        let now = lines.clone()
+        now[at] = new.clone()
+        let e = count_edits(a_diff([("a/Node.hpp", at + 3, at + 3, lines[at].clone(), new.clone())]), { f => "$head${std.text.join(lines, "")}};\n" }, { code => 1 })
+        let written = written_by(find_causes(e)[0], e, { f => "$head${std.text.join(now, "")}};\n" })
+        if is_logged(log("TNode", if right { "return value + 1;" } else { "return value;" }), written) != right { wrong.push(new.clone()) }
+    }
     assert wrong == []
 }

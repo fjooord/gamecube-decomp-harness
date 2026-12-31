@@ -158,13 +158,14 @@ test("a repaired size or value proves a patch that moves no score, and only fram
     expect(repairProof({ ...check, ...change })).toBeUndefined()
   expect(repairProof({ ...check, falls: [fall], fresh: true, support: "The map." })).toBeUndefined()
   const allowed = { ...fall, function: "finished", from: 100, to: 99.86, change: "frame" as const, approved: true }
-  const imported = { ...check, fresh: true, support: "The map.", allow: { by: "owner", words: "Yes.", rows: [{ unit: "demo", function: "finished", change: "frame", to: 99.86 }] as const } }
+  const unlisted = { ...check, fresh: true, support: "The map." }
+  const imported = { ...unlisted, allow: { by: "owner", words: "Yes.", rows: [{ unit: "demo", function: "finished", change: "frame", to: 99.86 }] as const } }
   const open = { ...fall, change: "frame" as const }
-  for (const change of [{ falls: [allowed] }, { falls: [allowed, open] }, { falls: [open], allow: undefined }])
-    expect(repairProof({ ...imported, ...change })).toEqual([])
-  for (const change of [{ falls: [allowed, fall] }, { falls: [{ ...allowed, change: "code" as const }] },
-    { falls: [{ ...allowed, approved: false }] }, { falls: [allowed], allow: undefined }, { falls: [allowed], sizes: [] }])
-    expect(repairProof({ ...imported, ...change })).toBeUndefined()
+  for (const given of [{ ...imported, falls: [allowed] }, { ...imported, falls: [allowed, open] }, { ...unlisted, falls: [open] }])
+    expect(repairProof(given)).toEqual([])
+  for (const given of [{ ...imported, falls: [allowed, fall] }, { ...imported, falls: [{ ...allowed, change: "code" as const }] },
+    { ...imported, falls: [{ ...allowed, approved: false }] }, { ...unlisted, falls: [allowed] }, { ...imported, falls: [allowed], sizes: [] }])
+    expect(repairProof(given)).toBeUndefined()
 })
 
 test("a patch with a repaired size goes out whole, and once for each revision", async () => {
