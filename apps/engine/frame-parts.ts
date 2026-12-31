@@ -1,0 +1,34 @@
+import { Schema } from "effect"
+
+export const frameParts = Schema.Array(Schema.Struct({
+  id: Schema.NonEmptyString, file: Schema.NonEmptyString, line: Schema.Number, hunk: Schema.NonEmptyString,
+  exact: Schema.Array(Schema.String), moves: Schema.Number
+}))
+export type FrameParts = typeof frameParts.Type
+
+// Read answers separately. A missing or malformed answer is a refusal for
+// that part, not a chance to ask for a more favourable verdict on the patch.
+const answer = Schema.Struct({ id: Schema.String, fact: Schema.String, where: Schema.optionalKey(Schema.String) })
+const decode = Schema.decodeUnknownOption(answer)
+function reading(raw: unknown, id: string) {
+  if (!Array.isArray(raw)) return
+  const rows = raw.filter(row => row?.id === id)
+  if (rows.length !== 1) return
+  const parsed = decode(rows[0])
+  if (parsed._tag === "None") return
+  const fact = parsed.value.fact.trim(), where = parsed.value.where?.trim()
+  if (/^none$/i.test(fact)) return { id, fact: "none" }
+  if (fact && where && !/^none$/i.test(where)) return { id, fact, where }
+}
+
+export function compareParts(parts: FrameParts, a: unknown, b: unknown) {
+  const disputed = [], unsupported = []
+  for (const part of parts) {
+    const first = reading(a, part.id), second = reading(b, part.id)
+    if (!first || !second || (first.fact === "none" && second.fact === "none"))
+      unsupported.push(part)
+    else if (first.fact === "none" || second.fact === "none")
+      disputed.push({ ...part, first, second })
+  }
+  return { disputed, unsupported }
+}

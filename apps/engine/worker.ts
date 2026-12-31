@@ -218,7 +218,7 @@ export const work = Effect.fn("engine.work")(function* (
     ...(config.shared && (!config.imported || config.imported.code_right) &&
       { codeRight: config.imported ? "import" as const : "auto" as const }),
     ...(!config.imported && config.shared && { tryRepair }),
-    recheckPatch: recheck,
+    recheckPatch: recheck, verifyMatch: !!config.shared && !config.imported,
     facts: check => base && config.factsTool && config.factsTool !== "false"
       ? measureFacts(job, id, journal, config.image, base, config.factsTool, check, state.commit)
       : Effect.succeed(undefined)

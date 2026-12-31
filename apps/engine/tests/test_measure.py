@@ -76,6 +76,14 @@ class CombinedBuild(unittest.TestCase):
             self.assertEqual(self.attempt(report(100, 100), gate=gate, patch="+new", recheck=[], **options),
                              dict(reason="review changed patch"))
 
+    def test_an_extra_frame_part_on_a_new_parent_needs_its_own_review(self):
+        gate = dict(patch="example", status="passed", reasons=[], score_after=100,
+                    frame_parts=[dict(id="12345678"), dict(id="34567890")])
+        result = self.attempt(report(100, 100), gate=gate, recheck=[], reviewedParts=["12345678"])
+        self.assertEqual(result, dict(reason="new frame part"))
+        result = self.attempt(report(100, 100), gate=gate, recheck=[], reviewedParts=["12345678", "34567890"])
+        self.assertNotIn("reason", result)
+
     def test_refusals_never_advance_the_baseline(self):
         self.assertEqual(self.attempt(report(100, 100), 1)["reason"], "build failed")
         self.assertEqual(self.attempt()["reason"], "invalid report")

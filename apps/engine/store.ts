@@ -139,6 +139,18 @@ export class Journal {
       )`).get(symbol, unit)!.n
   }
 
+  // An audit resolves the listed disputes only. A new part on a later
+  // parent, an interrupted reading or an unanswered part needs a fresh pair.
+  settledParts(job: string, parts: readonly { id: string }[]) {
+    const rows = this.db.query<{ id: string }, [string]>(`
+      SELECT part.value->>'$.id' id FROM (
+        SELECT data FROM event WHERE job=? AND kind='review' ORDER BY rowid DESC LIMIT 1
+      ) r, json_each(r.data, '$.frameParts') part
+      WHERE r.data->>'$.verdict'='held' AND r.data->>'$.second' IS NOT NULL
+        AND r.data->>'$.unsupportedParts' IS NULL`).all(job)
+    return parts.every(part => rows.some(row => row.id === part.id))
+  }
+
   exactTests(job: string, commit?: string) {
     return this.db.query<{ patch: string }, [string, string | null]>(`
       SELECT patch FROM test WHERE job=? AND score=100 AND length(patch)>0

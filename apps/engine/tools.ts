@@ -7,6 +7,7 @@ import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
 import { decisionFields, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import { reviewPair } from "./pair"
+import { frameParts } from "./frame-parts"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
@@ -56,6 +57,7 @@ const results = Schema.Struct({
   }), extra))
 })
 const check = Schema.StructWithRest(Schema.Struct({
+  frame_parts: Schema.optionalKey(frameParts),
   status: Schema.Literals(["nothing", "passed", "rejected"]), reasons: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)), evidence: Schema.optionalKey(Schema.Array(Schema.String)),
   falls: Schema.optionalKey(Schema.Array(Schema.StructWithRest(Schema.Struct({
@@ -117,17 +119,18 @@ print("Updated", path)`
 export const callbacks = ManagedRuntime.make(Layer.empty)
 type Recheck = (patch: string, args: string[], stock?: boolean) => Effect.Effect<string, unknown>
 
-// A worker can replace its own scorer. Recheck both falls and by-place
-// claims against the exact patch in isolation.
+// A worker can replace its own scorer and omit a frame part. Recheck
+// exact worker submissions in isolation before sending them to the judges.
 const decodeCheck = (raw: string) => Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw).pipe(
   Effect.map(({ fresh, integrated, review, support, repair, code_right, allow, origin, ...scored }) => scored))
-function confirmed(box: Sandbox, args: string[], target: string[], recheck?: Recheck, privateRepair = false,
-  force = false, codeRight?: CheckOptions["codeRight"]) {
+function confirmed(box: Sandbox, args: string[], target: string[], options: CheckOptions,
+  force: boolean, codeRight?: CheckOptions["codeRight"]) {
   return Effect.gen(function* () {
+    const recheck = options.recheckPatch
     const scored = yield* decodeCheck(yield* box.gc(args))
     const worker = { ...scored, stack_only: scored.stack_only }
     // Extraction and repair imports already run the isolated checker on the staged patch.
-    if (privateRepair) return { check: { ...worker, fresh: true } }
+    if (options.repair || options.allow) return { check: { ...worker, fresh: true } }
     // A worker diff is only a hint. Rebuild the exact text and compare with
     // stock MWCC in a fresh engine box before accepting a partial result.
     if (worker.status === "passed" && worker.score_after !== 100 && worker.stack_only === undefined) {
@@ -138,7 +141,8 @@ function confirmed(box: Sandbox, args: string[], target: string[], recheck?: Rec
     }
     const stock = worker.status === "passed" && worker.score_after !== 100 &&
       (codeRight === "import" || (codeRight === "auto" && worker.stack_only === true && !allRepaired(worker).length))
-    if (!stock && !force && !worker.falls?.length && !byPlace(worker.evidence)) return { check: worker }
+    const exact = options.verifyMatch && worker.status === "passed" && worker.score_after === 100
+    if (!exact && !stock && !force && !worker.falls?.length && !byPlace(worker.evidence)) return { check: worker }
     const verified = recheck && (yield* recheck(worker.patch, args, stock).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
     if (!verified || verified.patch !== worker.patch) return { check: {
       status: "rejected" as const, score_before: null, score_after: null, patch: worker.patch,
@@ -169,6 +173,7 @@ type CheckOptions = {
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
   facts?: (check: Check) => Effect.Effect<Report | { failed: string } | undefined>
   recheckPatch?: Recheck
+  verifyMatch?: boolean
   allow?: Approval
   importSupport?: string
   repair?: boolean
@@ -178,7 +183,7 @@ type CheckOptions = {
 
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
   reviewer: Reviewer, unavailable: (down: boolean) => void, options: CheckOptions) {
-  const { shared, refresh, facts, recheckPatch, importSupport } = options
+  const { shared, refresh, facts, importSupport } = options
   const shown = new Set<string>()
   const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
@@ -246,7 +251,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (allow) yield* box.exec(["sh", "-ec", 'umask 077; cat > "$1"', "allow", permit], JSON.stringify(allow.rows))
     const args = ["check", ...target, ...tries, ...support, ...(allow ? ["--allow", permit] : [])]
     const { check: scored, mismatch } = yield* confirmed(box, args,
-      target, recheckPatch, options.repair || !!allow, !retry, origin ? undefined : options.codeRight)
+      target, options, !retry, origin ? undefined : options.codeRight)
     let result: Check = { ...scored, ...version(), ...(allow && { allow }), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     state.unchecked = false
     state.refused = false
@@ -319,7 +324,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const measured = report ? forJudge(report) : { missing: missing(String(measurement?.failed ?? "facts tool disabled")) }
         const evidence = { ...measured, ...checkFacts(result) }
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
-          journal.exactTests(id, state.commit), state.stackOnly)
+          journal.exactTests(id, state.commit), state.stackOnly, result.frame_parts)
         if (allow) input.allow = "The owner allows these falls: " + JSON.stringify(allow) + ". Judge the code by the same rules."
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
         const { sizes, values } = repairedFacts(result)
@@ -351,6 +356,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           state.clue = { ...details, patch }
           if (out_of_ideas) state.stop = "clue"
           return { status: "clue", ...details, ...notices, message: state.stop ? "Clue saved. Coding is over." :
+            result.frame_parts?.length ? "Clue saved. Remove the unsupported changes and submit the rest." :
             "Clue saved. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
         }
         if (origin && verdict === "unsure") return { status: "unsure", why }
@@ -365,7 +371,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
               state.stop = "rejected"
               return { status: "rejected", ...merged, ...notices, message: "A clean build failed. Integration is paused. The patch is saved for inspection." }
             }
-            const changed = merged.reason === "review changed patch" && retry
+            const changed = retry && (merged.reason === "review changed patch" || merged.reason === "new frame part")
             const moved = refresh && (!terminal || changed) ? yield* refresh(patch) : undefined
             if (moved) box = moved.box
             state.deadline += Date.now() - began

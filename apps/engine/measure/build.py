@@ -454,6 +454,9 @@ def measure(request):
                 reason = "code-right gate failed" if request.get("codeRight") else (
                     "repair gate failed" if repair is not None else "owner gate failed")
                 return dict(reason=reason, detail=failure)
+            if mode == "add" and any(part["id"] not in request.get("reviewedParts", [])
+                                     for part in check.get("frame_parts", [])):
+                return dict(reason="new frame part")
             if request.get("allow") or (mode == "replay" and repair is not None):
                 if repair is not None:
                     repair, facts = check["better"], facts_of(check)

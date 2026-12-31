@@ -14,7 +14,7 @@ import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; facts?: readonly RepairedFact[]
-  codeRight?: 1 | null; allow?: Check["allow"]; recheck?: string[] }
+  codeRight?: 1 | null; allow?: Check["allow"]; recheck?: string[]; reviewedParts?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
@@ -250,8 +250,10 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
           if (codeRight) candidate.codeRight = 1
           if (allow) candidate.allow = allow
-          if (allow || check.commit !== current.commit)
+          if (allow || check.commit !== current.commit) {
+            candidate.reviewedParts = check.frame_parts?.map(p => p.id) ?? []
             candidate.recheck = typeof check.support === "string" ? [...tries, "--support", check.support] : tries
+          }
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))
       const bundle = yield* Effect.cached(versionBundle(game, built.dir))
