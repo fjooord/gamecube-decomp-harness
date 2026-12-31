@@ -20,8 +20,9 @@ pub struct CheckAnswer {
     sizes: Vec<SizeRow>,
     /// What functions with the right instructions use from outside, where the edit changed it.
     values: Vec<ValueRow>,
-    /// The changes that nothing but a stack frame supports, in a patch that passes.
-    frame_parts: Vec<FramePart>,
+    /// The changes that nothing but a stack frame supports. `parts_measured` says that each change of the patch was looked at: when it passes,
+    /// and when only its frames refuse it, because a review can still let such a patch in.
+    parts_measured: bool, frame_parts: Vec<FramePart>,
     /// All changes of a patch that passes, with `--parts`.
     @std.Json(omit_empty) parts: Vec<PatchPart> = [],
     map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
@@ -441,7 +442,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
         status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [], falls: [],
-        sizes: [], values: [], frame_parts: [], map_errors: [], evidence: [], files: [], formatted: [], patch: "",
+        sizes: [], values: [], parts_measured: false, frame_parts: [], map_errors: [], evidence: [], files: [], formatted: [], patch: "",
     }
     for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
     if out.files.is_empty() { return out }
@@ -546,21 +547,24 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
     out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() && !by_fact { "nothing" } else { "passed" }
-    if out.status == "passed" {
+    let only_frames = out.reasons.len() == 1 && out.reasons[0].starts_with("only the stack frame supports ")
+    if out.reasons.is_empty() || only_frames {
         let ninja = read_text("$WORK/build.ninja")?
         let moved = seen.moved.clone()
+        let quiet = moved.len()
         moved.append_move(quiet_functions(units, ninja, out.files, moved)?)
         for r in repaired { moved.push(row_for_size(r)) }
         let b = Workshop { sizes: repaired.clone(), units: units.clone(), deps: std.sys.Process.run_status(command("ninja", ["-t", "deps"], WORK))?.stdout, ninja, at_once, tools: tools.clone(), scratch: scratch.clone() }
-        let (frames, all) = try { find_parts(edits, moved, framed, claim.tries ?? TRIES, b)? } catch {
+        let (frames, all) = try { find_parts(edits, moved, quiet, framed, claim.tries ?? TRIES, b)? } catch {
             Failed { why, .. } => fail NoCheck { why },
             _ => ?,
         }
         out.frame_parts = frames
+        out.parts_measured = true
         if claim.parts { out.parts = all }
         let first = part_texts(out.frame_parts)
         first.append_cloned(out.evidence)
-        out.evidence = first
+        if !only_frames { out.evidence = first }
     }
     out.better = move better
     out.worse = move worse

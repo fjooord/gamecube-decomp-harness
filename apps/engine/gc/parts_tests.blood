@@ -39,8 +39,8 @@ test "which changes are one part" {
         ([("f", "\ta();\n", "\ta();\n\tint width = b();\n"), ("f", "\tc(b());\n", "\tc(width);\n"), ("f", "\td(1);\n", "\td(2);\n")], ["0 1", "2"]),
         // A new inline function and a call in another function.
         ([("h", "", "\tint getWidth() { return w; }\n"), ("f", "\tc(w);\n", "\tc(getWidth());\n")], ["0 1"]),
-        // The same replacement at two places.
-        ([("f", "\tc(a.b().d());\n", "\tc(a.d());\n"), ("g", "\te(a.b().d());\n", "\te(a.d());\n")], ["0 1"]),
+        // The same replacement twice in one function, and once more in another one. Each function is a choice of its own.
+        ([("f", "\tc(a.b().d());\n", "\tc(a.d());\n"), ("f", "\te(a.b().d());\n", "\te(a.d());\n"), ("g", "\te(a.b().d());\n\tb();\n", "\te(a.d());\n\tb();\n")], ["0 1", "2"]),
         // One word for another is a choice of its own in each function.
         ([("f", "\tint a;\n\ts32 z;\n\tint y;\n", "\ts32 a;\n\ts32 z;\n\tint y;\n"), ("g", "\tint a;\n", "\ts32 a;\n")], ["0", "1"]),
         // A local with a name that the file has elsewhere joins only the uses in its function.
@@ -61,13 +61,15 @@ priv fn part_hunk(to: u64, old: str, new: str) -> Hunk { Hunk { file: "a.cpp", a
 
 priv fn words_in(all: str) -> Vec<str> { texts_of(pieces_of(all).0) }
 
-test "the word inline goes with the declaration" {
+test "the word inline goes with the declaration, and a replacement at every place of the game is one change" {
     let atom = Atom { hunk: 0, step: 0, old: [], new: words_in("inline void draw();"), place: "a.hpp" }
     let mark = Atom { hunk: 1, step: 0, old: [], new: words_in("inline"), place: "a.cpp 3", marks: "draw" }
     let known: Set<str> = Set.new()
     for w in words_in("inline void draw calc") { let _ = known.insert(w.clone()) }
     assert join_atoms([atom.clone(), mark.clone()], known, known).len() == 1
-    assert join_atoms([atom, Atom { marks: "calc", ..mark }], known, known).len() == 2
+    assert join_atoms([atom, Atom { marks: "calc", ..mark.clone() }], known, known).len() == 2
+    let one = Atom { marks: "", everywhere: "0", ..mark }
+    assert join_atoms([one.clone(), Atom { hunk: 2, place: "b.cpp 0", ..one.clone() }], known, known).len() == 1
 }
 
 test "how a part is shown" {
