@@ -358,9 +358,58 @@ pub fn tried_for(c: Cause, e: Edits, log: Vec<LoggedBody>) -> Vec<LoggedBody> {
     for b in log {
         if !names.any({ n => has_word(n, b.name) }) || (b.path != "callers" && !c.hunks.any({ i => e.hunks[i].file == b.path })) { continue }
         let words = token_texts(b.body)
-        if out.find_index({ x => x.name == b.name && token_texts(x.body) == words }) is .Some(k) { add_new(mut out[k].frame_falls, b.frame_falls) } else { out.push(b.clone()) }
+        if out.find_index({ x => x.path == b.path && x.class == b.class && x.name == b.name && token_texts(x.body) == words }) is .Some(k) {
+            add_new(mut out[k].frame_falls, b.frame_falls)
+            // A tool can write the body before it knows what the body does.
+            if out[k].exact is .None {
+                out[k].exact = b.exact
+                out[k].falls = b.falls
+            }
+        } else { out.push(b.clone()) }
     }
     out
+}
+
+/// A function that a cause changes, as it stands in the file now.
+pub struct Written { path: str, class: str, name: str, head: Vec<str>, body: Vec<str>, new_head: bool }
+
+/// The functions that the hunks of a cause touch. `read` gives a file with the patch.
+pub fn written_by(c: Cause, e: Edits, read: (str) -> str) -> Vec<Written> {
+    let out: Vec<Written> = []
+    let labels: Vec<str> = ["public", "private", "protected"]
+    let files: Vec<str> = []
+    for i in c.hunks { add_new(mut files, [e.hunks[i].file.clone()]) }
+    for f in files {
+        let ts = tokens(read(f))
+        for m in methods(ts) {
+            let b = m.block
+            if b.close >= ts.len() { continue }
+            let mine = c.hunks.filter({ i => e.hunks[i].file == f && e.hunks[i].to <= ts[b.close].line && ts[b.from].line < e.hunks[i].to + e.hunks[i].new.lines().len() })
+            if mine.is_empty() { continue }
+            let from = b.from
+            while from + 1 < b.open && ts[from + 1].text == ":" && labels.contains(ts[from].text) { from += 2 }
+            let head = ts[from..b.open].to_vec().map({ t => t.text.clone() })
+            out.push(Written {
+                path: f.clone(), class: m.class.clone(), name: m.name.clone(), body: ts[b.open + 1..b.close].to_vec().map({ t => t.text.clone() }),
+                new_head: mine.any({ i => count_code(e.hunks[i].new, head) > 0 && count_code(e.hunks[i].old, head) == 0 }), head,
+            })
+        }
+    }
+    out
+}
+
+/// Is this row of the log the text that the patch has? It must hold the whole body, or each function that the cause changes in shared files.
+pub fn is_logged(b: LoggedBody, written: Vec<Written>) -> bool {
+    let all = written.filter({ w => is_included(w.path) || w.path == b.path })
+    if !all.any({ w => w.path == b.path && w.name == b.name && (b.class == "" || w.class == b.class) }) { return false }
+    if all.len() == 1 && !all[0].new_head && token_texts(b.body) == all[0].body { return true }
+    all.all({ w =>
+        let whole = w.head.clone()
+        whole.push("{")
+        whole.append_cloned(w.body)
+        whole.push("}")
+        count_code(b.body, whole) > 0
+    })
 }
 
 /// The functions that the compiler pastes into this one, when it can be recorded.
@@ -374,9 +423,9 @@ priv fn pasted_into(m: Moved, b: Workshop) -> Option<Vec<str>> needs { std.sys.P
 priv fn judge_by_game(mut v: Vote, s: Counts, e: Edits, log: Vec<LoggedBody>, fact: bool, b: Workshop) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
     let bodies = tried_for(v.cause, e, log)
     if bodies.is_empty() { return }
-    let texts = v.cause.hunks.map({ i => std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${e.hunks[i].file}") ?? []) })
     // The body of the patch is one more try when the log does not have it.
-    let known = bodies.any({ x => texts.any({ t => count_code(t, token_texts(x.body)) > 0 }) })
+    let written = written_by(v.cause, e, { f => std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f") ?? []) })
+    let known = bodies.any({ x => is_logged(x, written) })
     // A name that the patch makes can be one of the log too. The bodies of that other text say nothing about this one.
     let witnesses: Vec<str> = []
     for x in bodies { if !v.cause.hunks.any({ i => made_names(e.hunks[i]).any({ m => m.fresh && m.name == x.name }) }) { add_new(mut witnesses, x.frame_falls) } }

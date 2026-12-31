@@ -1,0 +1,36 @@
+namespace gc
+
+const OPEN_FRAME: u32 = 0x9421FFC0 // stwu r1, -64(r1)
+const KEEP_R3: u32 = 0x90610014 // stw r3, 20(r1)
+const LOAD_ONE: u32 = 0x38600001 // li r3, 1
+const GO_BACK: u32 = 0x4E800020 // blr
+
+test "one error for each missing instruction, extra instruction and wrong register" {
+    let target = plain([OPEN_FRAME, KEEP_R3, LOAD_ONE, GO_BACK])
+    let wrong: Vec<str> = []
+    let rows: Vec<(str, Vec<u32>, u64)> = [
+        ("the same", [OPEN_FRAME, KEEP_R3, LOAD_ONE, GO_BACK], 0),
+        ("another frame", [0x9421FFB8, 0x90610018, LOAD_ONE, GO_BACK], 0),
+        ("a missing instruction", [OPEN_FRAME, KEEP_R3, GO_BACK], 1),
+        ("one too many", [OPEN_FRAME, KEEP_R3, LOAD_ONE, 0x7C0802A6, GO_BACK], 1),
+        ("a wrong register", [OPEN_FRAME, KEEP_R3, 0x38800001, GO_BACK], 1),
+        ("a wrong register, and its place in the stack too", [OPEN_FRAME, 0x90810018, LOAD_ONE, GO_BACK], 1),
+        // Such an edit makes the score better when it also moves the frame to the right place.
+        ("a wrong number", [OPEN_FRAME, KEEP_R3, 0x38600002, GO_BACK], 2),
+        ("another wrong number", [0x9421FFB8, 0x90610018, 0x38600003, GO_BACK], 2),
+        ("nothing", [], 4),
+    ]
+    for (name, words, n) in rows { if code_errors(plain(words), target) != n { wrong.push("$name: ${code_errors(plain(words), target)}") } }
+    assert wrong.is_empty()
+    // The same instructions, and the branch goes to another one.
+    assert code_errors(plain([0x4182000C, LOAD_ONE, LOAD_ONE, GO_BACK]), plain([0x41820008, LOAD_ONE, LOAD_ONE, GO_BACK])) == 1
+}
+
+test "a list of two objects has only the functions whose count changes" {
+    let target = reads_constant(16, "@1", ONE, 0)
+    let right = reads_constant(24, "@7", ONE, 2)
+    let wrong = reads_constant(16, "@7", TWO, 0)
+    assert compare_errors("u", right, target, target).is_empty()
+    let rows = compare_errors("u", wrong, right, target)
+    assert rows.len() == 1 && rows[0].function == "f" && (rows[0].code_errors_before, rows[0].code_errors_after) == (2, 0) && rows[0].is_nearer()
+}

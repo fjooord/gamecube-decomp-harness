@@ -9,8 +9,10 @@ test "a function that has another one of the list pasted in is no family of its 
     assert count_families(all, [none.clone(), none.clone(), none.clone()]) == 3
     // The compiler names every function that it pastes, also one inside of another.
     assert count_families(all, [.Some(["calcAll__6TActorFv", "update__6TActorFv"]), none.clone(), none.clone()]) == 2
-    // The same name in another file is another function.
-    assert count_families([Moved { unit: "v", ..draw.clone() }, update.clone()], [.Some(["update__6TActorFv"]), none.clone()]) == 2
+    // The definition can stand in another file. Only a function that a file keeps for itself is another one there.
+    let elsewhere = Moved { unit: "v", ..draw.clone() }
+    assert count_families([elsewhere.clone(), update.clone()], [.Some(["update__6TActorFv"]), none.clone()]) == 1
+    assert count_families([elsewhere, Moved { local: true, ..update.clone() }], [.Some(["update__6TActorFv"]), none.clone()]) == 2
     // Copies count once, and what cannot be recorded does not count.
     assert count_families([update.clone(), Moved { function: "update__6TOtherFv", ..update.clone() }, enter], [none.clone(), none, .None]) == 1
 }
@@ -38,12 +40,12 @@ test "when the whole game proves a text" {
 priv fn people_wrote(file: str, line: u64) -> str { if file == "include/Fo.hpp" && line == 3 { "\tint getIndex();" } else { "" } }
 
 test "a named fact must be there, and then 3 families are enough" {
-    let map = "UNUSED   0000a4 ........ setIndex__3TFoFi FoLib.a Fo.cpp\n  12] getIndex__3TFoCFv (func,global) found in FoLib.a Fo.cpp\n"
-    for (fact, right) in [("setIndex__3TFoFi", "the linker map has `setIndex__3TFoFi`"), ("include/Fo.hpp:3", "people wrote at include/Fo.hpp:3 `int getIndex();`")] {
+    let map = "UNUSED   0000a4 ........ setIndex__3TFoFi FoLib.a Fo.cpp\n  12] getIndex__3TFoCFv (func,global) found in FoLib.a Fo.cpp\n  000020cc 000010 800051cc  4 gFo \tFoLib.a Fo.cpp\n  00000000 0000a4 80003244  1 .init \tFoLib.a Fo.cpp\n"
+    for (fact, right) in [("setIndex__3TFoFi", "the linker map has `setIndex__3TFoFi`"), ("getIndex__3TFoCFv", "getIndex__3TFoCFv"), ("gFo", "`gFo`"), ("include/Fo.hpp:3", "people wrote at include/Fo.hpp:3 `int getIndex();`")] {
         assert look_up_fact(fact, map, { (f: str, l: u64) -> str => people_wrote(f, l) })?.contains(right)
     }
-    // Free words, a part of a name, and a line without a text.
-    for wrong in ["the map says int", "setIndex", "include/Fo.hpp:4", "include/Fo.hpp"] {
+    // Free words, a part of a name, another field of the map, and a line without a text.
+    for wrong in ["the map says int", "setIndex", "0000a4", "800051cc", "4", ".init", "FoLib.a", "UNUSED", "include/Fo.hpp:4", "include/Fo.hpp"] {
         assert (try look_up_fact(wrong, map, { (f: str, l: u64) -> str => people_wrote(f, l) })).ok() is .None
     }
     let g = WholeGame { exact: [], families: 3, open: 7, too_big: [], finished: 0, against: 0, witnesses: 3, tries: 25 }

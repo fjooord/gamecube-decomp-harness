@@ -33,7 +33,7 @@ priv fn a_change(m: Moved, from: f64) -> Change { Change { unit: m.unit.clone(),
 const NAMES: [str; 10] = ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "jj"]
 
 /// A function whose code the edit changed.
-priv fn new_code(name: str, from: f64, to: f64) -> Moved { Moved { code: true, from, to, before: NO_FRAME, after: NO_FRAME, ..put_right(name) } }
+priv fn new_code(name: str, from: f64, to: f64) -> Moved { Moved { code: true, from, to, errors_before: if to > from { 2 } else { 1 }, errors_after: if to > from { 1 } else { 2 }, before: NO_FRAME, after: NO_FRAME, ..put_right(name) } }
 
 priv fn row_of(m: Moved) -> Change { Change { unit: m.unit.clone(), function: m.function.clone(), from: m.from, to: m.to } }
 
@@ -149,6 +149,10 @@ test "with support, a very small fall next to ten functions that get better by c
     moved.push(Moved { from: 90.0, to: 91.0, ..put_right("frame") })
     assert who_falls(moved, true).0.is_empty()
     moved.push(new_code(NAMES[9], 90.0, 91.0))
+    // One wrong number became another wrong one, and the score is only better by the frame.
+    let without = moved.clone()
+    without[2] = Moved { errors_after: 2, ..new_code(NAMES[1], 90.0, 91.0) }
+    assert who_falls(without, true).0.is_empty()
     let (falls, worse, text) = who_falls(moved, true)
     assert falls == ["low code 0"] && worse.is_empty()
     assert text.contains("10 different functions get better in their code by 11") && text.contains("1 unfinished function loses 0.06 points")

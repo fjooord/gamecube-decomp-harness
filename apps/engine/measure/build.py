@@ -116,6 +116,14 @@ def owner_fall(row, allow):
             and Decimal(str(row["to"])) >= Decimal(str(permit["to"])) - Decimal("0.05"))
 
 
+def frame_fall(row, allow):
+    # As in gc: beside a proof an unfinished function may fall by its frame alone.
+    # A row that the owner names must keep to its limit.
+    if row.get("approved") or listed(row, allow):
+        return owner_fall(row, allow)
+    return row.get("change") == "frame" and 0 <= row["to"] < row["from"] < 100
+
+
 def audit_losses(audit, changes, falls):
     # No permitted interval for a removal. Both rounded endpoints must match.
     limits = {(r["unit"], r["function"]): r for r in audit["rows"]}
@@ -208,8 +216,8 @@ def repaired(facts):
 
 
 def proved(changes, proof, facts, falls, allow=None):
-    # Beside a repaired size, value or name only falls that the owner allowed may stand.
-    return enough_gains(changes, proof) or bool(repaired(facts)) and all(owner_fall(r, allow) for r in falls or [])
+    # Beside a repaired size, value or name only frame falls may stand.
+    return enough_gains(changes, proof) or bool(repaired(facts)) and all(frame_fall(r, allow) for r in falls or [])
 
 
 def stock_diff(request):
@@ -266,7 +274,7 @@ def approval_refusal(request, check, changes, paths):
         return "The compiler check did not run."
     if check.get("status") != "passed":
         return " ".join(check.get("reasons", [])) or "The compiler check did not pass."
-    if check.get("patch") != request["patch"] or check.get("formatted"):
+    if check.get("formatted") or edits(check.get("patch", "")) != edits(request["patch"]):
         return "The checked patch differs from the reviewed patch."
     if check.get("worse") != []:
         return "Other functions got worse."
@@ -296,7 +304,7 @@ def approval_refusal(request, check, changes, paths):
         return failure
     # The reviewed facts are a proof of their own when all of them are still repaired here.
     reviewed = repaired(request.get("facts"))
-    if facts and all(owner_fall(r, request.get("allow")) for r in falls) and (request.get("mode") == "replay" or reviewed and reviewed <= facts):
+    if facts and all(frame_fall(r, request.get("allow")) for r in falls) and (request.get("mode") == "replay" or reviewed and reviewed <= facts):
         return None
     if not enough_gains(changes, better):
         return "Too few distinct functions gained by code."

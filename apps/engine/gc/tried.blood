@@ -21,14 +21,15 @@ priv fn game_luck(families: u64) -> f64 {
 }
 
 /// One line of the log: a body that a tool tried for a shared text, with what it did to the whole game. `path` is `callers` for a getter that
-/// was put at every place that reads the field. `frame_falls` are the finished functions that fall by their frame only. A body that does not
+/// was put at every place that reads the field, and `class` is the class of the text. `frame_falls` are the finished functions that fall by their frame only. A body that does not
 /// compile has no numbers.
 @derive(std.Json)
-pub struct LoggedBody { path: str, name: str, body: str, exact: Option<u64> = .None, falls: Option<u64> = .None, frame_falls: Vec<str> = [] }
+pub struct LoggedBody { path: str, class: str = "", name: str, body: str, exact: Option<u64> = .None, falls: Option<u64> = .None, frame_falls: Vec<str> = [] }
 
 /// Reads the log, one JSON object on each line.
 pub fn read_log(file: str, text: str) -> Vec<LoggedBody> fails { Wrong } {
     let out: Vec<LoggedBody> = []
+    if text.trim() == "" { fail Wrong { why: "$file has no line, so nobody knows how many bodies were tried" } }
     for line in text.lines() {
         if line.trim() == "" { continue }
         out.push(try { std.json.decode<LoggedBody>(line)? } catch {
@@ -40,12 +41,12 @@ pub fn read_log(file: str, text: str) -> Vec<LoggedBody> fails { Wrong } {
 
 /// How many of these functions say something of their own. One that has another one of the list pasted in, at any depth, gets right because of
 /// that one, so it does not count. Copies count once. `pasted` has the names of the functions that the compiler pasted into each. Without them nobody knows,
-/// and the function does not count.
+/// and the function does not count. A name is one function in all files, unless the file keeps it for itself.
 pub fn count_families(all: Vec<Moved>, pasted: Vec<Option<Vec<str>>>) -> u64 {
     let own: Vec<Moved> = []
     for i in 0..all.len() {
         let .Some(names) = pasted[i] else { continue }
-        if !all.any({ x => x.function != all[i].function && x.unit == all[i].unit && names.contains(x.function) }) { own.push(all[i].clone()) }
+        if !all.any({ x => x.function != all[i].function && (!x.local || x.unit == all[i].unit) && names.contains(x.function) }) { own.push(all[i].clone()) }
     }
     without_copies(own)
 }
@@ -88,6 +89,22 @@ priv fn spoiled(g: WholeGame) -> Vec<str> {
     lacks
 }
 
+priv fn is_hex(w: str, digits: u64) -> bool {
+    for b in std.bytes.of_str(w) { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    w.len() == digits
+}
+
+/// The symbol that a line of the linker map is about, or "". The other fields are sizes, addresses and file names.
+priv fn symbol_of(line: str) -> str {
+    let f = line.replace("\t", " ").split(" ").filter({ w => w.trim() != "" }).map({ w => w.trim().clone() })
+    // `3] name (func,global) found in ...`, `UNUSED 0000a4 ........ name ...` and `000020cc 000010 800051cc  4 name ...`.
+    let at: u64 = if f.len() > 1 && f[0].ends_with("]") { 1 }
+        else if f.len() > 3 && f[0] == "UNUSED" { 3 }
+        else if f.len() > 4 && is_hex(f[0], 8) && is_hex(f[1], 6) && is_hex(f[2], 8) { if is_hex(f[3], 1) || is_hex(f[3], 2) { 4 } else { 3 } }
+        else { return "" }
+    if f[at].starts_with(".") || f[at].starts_with("*") { "" } else { f[at].clone() }
+}
+
 /// Looks up the fact of `--fact`: a symbol of the linker map, or `file:line` in the people's revision. Answers a sentence for the judges.
 pub fn look_up_fact(fact: str, map: str, line_of: (str, u64) -> str) -> str fails { Wrong } {
     let parts = fact.split(":")
@@ -97,7 +114,7 @@ pub fn look_up_fact(fact: str, map: str, line_of: (str, u64) -> str) -> str fail
         return "Named fact: people wrote at $fact `$text`"
     }
     for line in map.lines() {
-        for word in line.split(" ") { if word.trim() == fact { return "Named fact: the linker map has `$fact`. A type in a name of the map is another one than in the text beside it in 6 to 14 of 100 cases" } }
+        if symbol_of(line) == fact { return "Named fact: the linker map has `$fact`. A type in a name of the map is another one than in the text beside it in 6 to 14 of 100 cases" }
     }
     fail Wrong { why: "the linker map has no symbol $fact. --fact needs a symbol of it, or a file and line of the people's revision" }
 }

@@ -161,8 +161,51 @@ test "only a change of frames that passed its vote lets a function fall" {
 test "a getter in a changed text does not hide the bodies that were tried for the text" {
     let e = edits_in([("a/Node.hpp", 7, 7, "\tbool isState(u32 v) { return mState == v; }\n", "\tu16 getState() const { return mState; }\n\tbool isState(u32 v) { return getState() == v; }\n")])
     let row = LoggedBody { path: "a/Node.hpp", name: "isState", body: "one" }
-    let log: Vec<LoggedBody> = [row.clone(), LoggedBody { body: "two", ..row.clone() }, LoggedBody { body: " one", frame_falls: ["f__3TFoFv"], ..row.clone() },
+    let log: Vec<LoggedBody> = [row.clone(), LoggedBody { body: "two", ..row.clone() }, LoggedBody { body: " one", exact: .Some(3), frame_falls: ["f__3TFoFv"], ..row.clone() },
         LoggedBody { path: "callers", name: "getState", ..row.clone() }, LoggedBody { path: "b/Other.hpp", ..row.clone() }, LoggedBody { name: "isOther", ..row }]
     let found = tried_for(find_causes(e)[0], e, log)
-    assert found.map({ b => "${b.path} ${b.name} ${b.body}" }) == ["a/Node.hpp isState one", "a/Node.hpp isState two", "callers getState one"] && found[0].frame_falls.len() == 1
+    assert found.map({ b => "${b.path} ${b.name} ${b.body}" }) == ["a/Node.hpp isState one", "a/Node.hpp isState two", "callers getState one"] && found[0].frame_falls.len() == 1 && found[0].exact == .Some(3)
+}
+
+priv fn lines_of_hunks(old: str, new: str) -> Vec<str> { edits_in([("a/Node.hpp", 7, 7, old.clone(), new.clone())]).hunks.map({ h => "${h.at} ${h.to} ${h.old.lines().len()} ${h.new.lines().len()}" }) }
+
+test "functions side by side in one hunk are causes of their own" {
+    let old = "\tint first() const { return a; }\n\tint second() const\n\t{\n\t\treturn b;\n\t}\n"
+    let new = "\tint first() const { int x = a; return x; }\n\tint added() const { return c; }\n\tint second() const\n\t{\n\t\tint y = b;\n\t\treturn y;\n\t}\n"
+    assert lines_of_hunks(old, new) == ["7 7 1 1", "8 8 0 1", "8 9 4 5"]
+    assert find_causes(edits_in([("a/Node.hpp", 7, 7, old, new)])).map({ c => c.names[0].clone() }) == ["first", "added", "second"]
+    // Another name is another function, and the end of one function with the start of the next one cannot be cut.
+    assert lines_of_hunks("\tint one() { return a; }\n\tint two() { return b; }\n", "\tint three() { return a; }\n") == ["7 7 2 1"]
+    assert lines_of_hunks("\t\treturn a;\n\t}\n\tint two() { return b; }\n", "\t\treturn b;\n\t}\n\tint two() { return a; }\n") == ["7 7 3 3"]
+}
+
+priv fn log(class: str, body: str) -> LoggedBody { LoggedBody { path: "a/Node.hpp", class: class.clone(), name: "getValue", body: body.clone() } }
+
+test "a body was tried only when the log has the whole text of the patch" {
+    let head = "class TNode {\npublic:\n"
+    let old = "\tint getValue() const { return mOld; }\n"
+    let wrong: Vec<str> = []
+    let one = "\tint getValue() const { int value = mValue; return value; }\n"
+    let two = "\tu16 getRaw() const { return mValue; }\n\tint getValue() const { return getRaw(); }\n"
+    let rows: Vec<(str, LoggedBody, bool)> = [
+        (one.clone(), log("TNode", "int value = mValue; return value;"), true),
+        (one.clone(), log("TNode", "a local: int getValue() const { int value = mValue; return value; }"), true),
+        // `otherValue` has this body, and so has a class of the same file.
+        (one.clone(), log("TNode", "return mValue;"), false),
+        (one.clone(), log("TOther", "int value = mValue; return value;"), false),
+        (one.clone(), log("TNode", "int value = mValue;"), false),
+        // Another head is another text.
+        ("\tshort getValue() const { return mOld; }\n", log("TNode", "return mOld;"), false),
+        // Every function that the patch changes must be there.
+        (two.clone(), log("TNode", "u16 getRaw() const { return mValue; } int getValue() const { return getRaw(); }"), true),
+        (two.clone(), log("TNode", "int getRaw() const { return mValue; } int getValue() const { return getRaw(); }"), false),
+        (two.clone(), log("TNode", "return getRaw();"), false),
+    ]
+    for (new, row, right) in rows {
+        let e = count_edits(a_diff([("a/Node.hpp", 3, 3, old.clone(), new.clone())]), { f => "$head$old};\n" }, { code => 1 })
+        let causes = find_causes(e)
+        let written = written_by(causes[0], e, { f => "$head$new\tint otherValue() const { return mValue; }\n};\n" })
+        if is_logged(row, written) != right { wrong.push("${row.class} ${row.body}") }
+    }
+    assert wrong == []
 }
