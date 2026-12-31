@@ -341,7 +341,8 @@ priv struct Workshop { sizes: Vec<SizeRow>, units: Vec<ProjectUnit>, deps: str, 
 
 /// The patch without one cause: its effect on each function that moved, or why the rest does not compile.
 /// `gone` are functions that only the cause brings.
-priv struct Removal { why: str = "", effects: Vec<Option<Effect>> = [], gone: Vec<str> = [] }
+/// `needed` is for `find_frame_parts`: anything apart from a frame gets worse.
+priv struct Removal { why: str = "", needed: bool = false, effects: Vec<Option<Effect>> = [], gone: Vec<str> = [] }
 
 /// Is all of the first list in the second one?
 priv fn is_within(a: Vec<u64>, b: Vec<u64>) -> bool { !a.any({ i => !b.contains(i) }) }
@@ -415,13 +416,15 @@ priv fn try_without(name: str, hunks: Vec<Hunk>, moved: Vec<Moved>, stop: bool, 
     for f in found {
         if f.why != "" && f.kind != "compile" { fail Failed { why: f.why.clone() } }
         if f.why != "" { out.why = f.why.clone() }
+        out.needed = out.needed || f.needed
         out.gone.append_cloned(f.gone)
         for (i, x) in f.effects { out.effects[i] = .Some(x.clone()) }
     }
     out
 }
 
-priv struct Look { why: str = "", kind: str = "", gone: Vec<str> = [], effects: Vec<(u64, Effect)> = [] }
+/// `needed`: some code, symbol or data of the file is farther from the original without them.
+priv struct Look { why: str = "", kind: str = "", needed: bool = false, gone: Vec<str> = [], effects: Vec<(u64, Effect)> = [] }
 
 /// How many instructions differ from the original in more than their place in the stack, and how many only there.
 pub fn count_wrong(ours: Code, target: Code) -> (u64, u64) {
@@ -455,10 +458,12 @@ priv fn look_without(u: Unit, tree: str, object: str, moved: Vec<Moved>, sizes: 
         let target = Object.parse(std.sys.Fs.read("$WORK/${u.target}")?)?
         // An inline function gets an own copy only when somebody calls it. The original has this copy too.
         for g in target.functions { if whole.function(g.name) is .Some(_) && without.function(g.name) is .None { out.gone.push("${u.name} ${g.name}") } }
+        if file_is_nearer(whole, without, target) { out.needed = true }
         for k in 0..sizes.len() {
             if sizes[k].unit != u.name || without.function(sizes[k].function).map({ move f => f.size }) == .Some(sizes[k].map) { continue }
             let i = moved.len() - sizes.len() + k
             out.effects.push((i, Effect { how: .Code, code: 1, worse_frame: false, moved: moved[i].clone() }))
+            out.needed = true
         }
         for i in 0..moved.len() {
             if moved[i].unit != u.name { continue }
@@ -471,6 +476,7 @@ priv fn look_without(u: Unit, tree: str, object: str, moved: Vec<Moved>, sizes: 
             let theirs = code_of(read_body(target, g), [])
             let before = count_wrong(code_of(read_body(without, x), []), theirs)
             let after = count_wrong(code_of(read_body(whole, y), []), theirs)
+            if how == .Code && before.0 > after.0 { out.needed = true }
             let m = read_move(without, x, whole, y, target, g, how == .Code)
             // So many instructions the whole patch repairs.
             let gain: i64 = if base.function(name) is .Some(z) { count_wrong(code_of(read_body(base, z), []), theirs).0.to_i64() - after.0.to_i64() } else { 0 }
@@ -485,6 +491,39 @@ priv fn look_without(u: Unit, tree: str, object: str, moved: Vec<Moved>, sizes: 
         }
     }
     out
+}
+
+/// All bytes of the loaded sections with this name.
+priv fn data_of(o: Object, name: str) -> Vec<u8> {
+    let all: Vec<u8> = []
+    for s in o.sections { if s.name == name && s.is_loaded() && !s.is_code() && s.has_bytes() { all.append_move(o.data[s.start..s.start + s.size].to_vec()) } }
+    all
+}
+
+/// How many functions of the object the original does not have, and how many stand before one that comes first in the original.
+priv fn odd_functions(o: Object, target: Object) -> (u64, u64) {
+    let (more, turned): (u64, u64) = (0, 0)
+    let last: u64 = 0
+    for f in o.functions {
+        let .Some(at) = target.functions.find_index({ g => g.name == f.name }) else {
+            more += 1
+            continue
+        }
+        if at < last { turned += 1 }
+        last = at
+    }
+    (more, turned)
+}
+
+/// Is the data, the list or the order of the functions of `a` nearer to the original than that of `b`?
+priv fn file_is_nearer(a: Object, b: Object, target: Object) -> bool {
+    for s in target.sections {
+        if !s.is_loaded() || s.is_code() || !s.has_bytes() || s.size == 0 { continue }
+        let right = data_of(target, s.name)
+        if data_of(a, s.name) == right && data_of(b, s.name) != right { return true }
+    }
+    let (x, y) = (odd_functions(a, target), odd_functions(b, target))
+    x.0 < y.0 || x.1 < y.1
 }
 
 /// Can this function of a source file be pasted into another one that moved? Its name must be called in the file.
@@ -571,6 +610,9 @@ priv fn remove_cause(name: str, cause: Cause, e: Edits, g: Groups, moved: Vec<Mo
     (c, r)
 }
 
+/// A function that has the size of the linker map only since this patch.
+priv fn row_for_size(r: SizeRow) -> Moved { Moved { unit: r.unit.clone(), function: r.function.clone(), code: true, from: 0.0, to: 100.0, before: NO_FRAME, after: NO_FRAME, keys: [] } }
+
 /// Judges each shared cause of the patch alone. With `least` causes or more it builds, and the notes say which ones count as one. `sizes` are
 /// the functions that have the size of the linker map only since this patch.
 pub fn count_votes(all: Vec<Moved>, sizes: Vec<SizeRow>, e: Edits, tries: u64, supported: bool, least: u64, units: Vec<ProjectUnit>, at_once: u64, tools: str, scratch: str) -> (Vec<Vote>, Vec<str>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
@@ -579,7 +621,7 @@ pub fn count_votes(all: Vec<Moved>, sizes: Vec<SizeRow>, e: Edits, tries: u64, s
     let found = find_causes(e)
     if found.len() < least { return (out, notes) }
     let moved = all.clone()
-    for r in sizes { moved.push(Moved { unit: r.unit.clone(), function: r.function.clone(), code: true, from: 0.0, to: 100.0, before: NO_FRAME, after: NO_FRAME, keys: [] }) }
+    for r in sizes { moved.push(row_for_size(r)) }
     let b = Workshop { sizes: sizes.clone(), units: units.clone(), deps: std.sys.Process.run_status(command("ninja", ["-t", "deps"], WORK))?.stdout, ninja: read_text("$WORK/build.ninja")?, at_once, tools: tools.clone(), scratch: scratch.clone() }
     let groups = group_hunks(e, e.hunks.map({ h => owner_of(h) }))
     let sure = found.filter({ c => c.sure }).map({ c => c.clone() })

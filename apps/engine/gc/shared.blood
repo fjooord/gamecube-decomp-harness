@@ -324,7 +324,8 @@ pub fn without_copies(all: Vec<Moved>) -> u64 {
 }
 
 /// What the frames say. `proved` lets the edit pass. `evidence` holds the sentences for it, and `lacks` what is missing without it.
-pub struct Proof { proved: bool = false, evidence: Vec<str> = [], falls: Vec<Fall> = [], lacks: str = "", right: Vec<str> = [], against: Vec<str> = [] }
+/// `by_frame`: the frame alone is enough for it.
+pub struct Proof { proved: bool = false, by_frame: bool = false, evidence: Vec<str> = [], falls: Vec<Fall> = [], lacks: str = "", right: Vec<str> = [], against: Vec<str> = [] }
 
 /// The names that fit into `most` bytes. The judge reads only 2,400 bytes of evidence.
 priv fn some_names(all: Vec<str>, most: u64) -> str {
@@ -411,6 +412,7 @@ pub fn shared_proof(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, vo
     let limits = limits_of(s, own, e.count, tries, supported)
     let voted = !votes.is_empty()
     out.proved = if voted { !votes.any({ v => !v.passed }) } else { limits.lacks.is_empty() }
+    out.by_frame = if voted { !votes.any({ v => !v.by_frame }) } else { limits.by_frame }
     if out.proved { out.falls = take_falls(moved, e, mut worse) }
     let copies = if limits.different < right { " (${limits.different} without copies)" } else { "" }
     let unclear = if s.unclear == 0 { "" } else { " (and ${s.unclear} whose other code differs too)" }

@@ -40,6 +40,7 @@ FALL = "} else if (%s) {\n\t\t\tSMSGetMarDirector()->fireStartDemoCamera(\n\t\t\
 LOAD_SHADE = "load__19TMBindShadowManagerFR20JSUMemoryInputStream"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
+LAG, ZERO = "src/MarioUtil/MtxUtil.cpp", "\t\tVec v = { 0.0f, 0.0f, 0.0f };\n\t\tunk08 = v;\n"
 ALLOW, WANDER = "/tmp/allow.json", "execute__19TNerveRHGraphWanderCFP24TSpineBase<10TLiveActor>"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
@@ -176,6 +177,11 @@ def proves_the_getter(a):
 CASES = {
     "an untouched tree": (lambda: None, lambda a: a["status"] == "nothing" and a["files"] == [] and a["patch"] == ""),
     "a real improvement (upstream 15ffa7ee, CardManager)": (improve, lambda a: a["status"] == "passed" and a["score_after"] > a["score_before"] and a["patch"].startswith("diff --git") and not a["worse"] and not a["warnings"]),
+    "the same, and beside it a change that only moves a frame": (
+        lambda: (improve(), edit(LAG, ZERO, "\t\tunk08 = (Vec) { 0.0f, 0.0f, 0.0f };\n")),
+        lambda a: a["status"] == "passed" and [(p["file"], p["exact"], p["moves"]) for p in a["frame_parts"]] == [(LAG, ["calc__11TMtxTimeLagFPA4_f"], 1)]
+        and a["evidence"][0].startswith(f"Only the stack frame supports this, no other fact is given: part {a['frame_parts'][0]['id']}, {LAG}:"),
+    ),
     "the same, badly formatted": (
         lambda: (improve(), edit(CARD, "void TCardManager::format() { issue(CMD_FORMAT); }", "void   TCardManager::format( ) {\n issue( CMD_FORMAT ) ; }")),
         lambda a: a["status"] == "passed" and a["formatted"] == [CARD],
@@ -247,7 +253,7 @@ CASES = {
     ),
     "one change in 11 functions, after too many tries for the frame alone, with support": (
         lambda: (read_the_field(), mend_the_hook()),
-        lambda a: a["status"] == "passed" and len(a["falls"]) == 19 and a["evidence"][0] == SUPPORT and "The frame alone does not prove this edit" in a["evidence"] and sum(map(len, a["evidence"])) < 2400,
+        lambda a: a["status"] == "passed" and len(a["falls"]) == 19 and len(a["frame_parts"]) == 1 and a["evidence"][1] == SUPPORT and "The frame alone does not prove this edit" in a["evidence"] and sum(map(len, a["evidence"])) < 2400,
         ["--support", SUPPORT],
     ),
     "two changes that move frames, and only one of them is proved": (

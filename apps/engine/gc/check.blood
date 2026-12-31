@@ -19,6 +19,8 @@ pub struct CheckAnswer {
     sizes: Vec<SizeRow>,
     /// What functions with the right instructions use from outside, where the edit changed it.
     values: Vec<ValueRow>,
+    /// The changes that nothing but a stack frame supports, in a patch that passes.
+    frame_parts: Vec<FramePart>,
     map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
 }
 
@@ -304,6 +306,20 @@ pub fn count_code(text: str, code: Vec<str>) -> u64 {
     n
 }
 
+/// The functions of the changed source files that the patch as a whole leaves as they are. One part of it can break such a function and
+/// another one mend it.
+priv fn quiet_functions(units: Vec<ProjectUnit>, ninja: str, files: Vec<str>, moved: Vec<Moved>) -> Vec<Moved> needs { std.sys.Fs } fails { Wrong, std.sys.IoError, BadObject } {
+    let out: Vec<Moved> = []
+    for u in units {
+        if u.base_path == "" || !std.sys.Fs.exists("$WORK/${u.base_path}")? || !files.any({ f => stem_of(f) == stem_of(u.base_path) }) || !files.contains(read_unit(u, ninja)?.source) { continue }
+        for f in Object.parse(std.sys.Fs.read("$WORK/${u.target_path}")?)?.functions {
+            if moved.any({ m => m.unit == u.name && m.function == f.name }) { continue }
+            out.push(Moved { unit: u.name.clone(), function: f.name.clone(), code: false, from: 100.0, to: 100.0, before: NO_FRAME, after: NO_FRAME, keys: [] })
+        }
+    }
+    out
+}
+
 /// Asks the frames of all functions for a proof: one change that many of them share, or one that puts many places of a function right.
 priv fn frame_proof(moved: Vec<Moved>, better: Vec<Change>, mut worse: Vec<Change>, edits: Edits, claim: Claim, ballot: Ballot) -> Proof {
     let supported = claim.support != ""
@@ -422,7 +438,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
         status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [], falls: [],
-        sizes: [], values: [], map_errors: [], evidence: [], files: [], formatted: [], patch: "",
+        sizes: [], values: [], frame_parts: [], map_errors: [], evidence: [], files: [], formatted: [], patch: "",
     }
     for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
     if out.files.is_empty() { return out }
@@ -477,8 +493,11 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     out.warnings.append_move(value_warnings)
     out.warnings.append_move(seen.warnings)
     let proved = !seen.frames_only || !order.is_empty() || by_fact
+    let is_ordered = !order.is_empty()
     out.evidence.append_move(order)
     let lacks = ""
+    // The hunks that a rule for frames proves. The others must show that something else needs them.
+    let framed: Vec<u64> = if !is_ordered { [] } else { Vec.from_fn(edits.hunks.len(), { i => i }) }
     let ask = (!seen.frames_only && frames_matter(seen.moved)) || (by_fact && seen.moved.any({ m => !m.code }))
     if !proved || !worse.is_empty() || ask {
         let ballot = if !proved || ask { ask_votes(seen.moved, repaired, edits, claim, if proved { 1 } else { 2 }, units, at_once, tools, scratch)? } else { Ballot {} }
@@ -491,6 +510,8 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
                 proved = false
                 proof.lacks = "the edit also changes ${some_names(own, 200)}, and that change has no proof of its own"
             }
+            for v in ballot.votes { if v.passed && v.by_frame && v.support == .Frame { framed.append_cloned(v.cause.own) } }
+            if !by_code && proof.by_frame && ballot.votes.is_empty() { framed.append_move(Vec.from_fn(edits.hunks.len(), { i => i })) }
             if proved { close_proof(mut proof, ballot, seen.moved, edits, claim, by_code, mut worse) }
             else { lacks = "only the stack frame supports ${if by_code { "a shared change of this edit" } else { "this edit" }}: ${proof.lacks}" }
             out.falls = proof.falls
@@ -522,6 +543,20 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
     out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() && !by_fact { "nothing" } else { "passed" }
+    if out.status == "passed" {
+        let ninja = read_text("$WORK/build.ninja")?
+        let moved = seen.moved.clone()
+        moved.append_move(quiet_functions(units, ninja, out.files, moved)?)
+        for r in repaired { moved.push(row_for_size(r)) }
+        let b = Workshop { sizes: repaired.clone(), units: units.clone(), deps: std.sys.Process.run_status(command("ninja", ["-t", "deps"], WORK))?.stdout, ninja, at_once, tools: tools.clone(), scratch: scratch.clone() }
+        out.frame_parts = try { find_frame_parts(edits, moved, framed, claim.tries ?? TRIES, b)? } catch {
+            Failed { why, .. } => fail NoCheck { why },
+            _ => ?,
+        }
+        let first = part_texts(out.frame_parts)
+        first.append_cloned(out.evidence)
+        out.evidence = first
+    }
     out.better = move better
     out.worse = move worse
     out.sizes = seen.sizes

@@ -134,6 +134,23 @@ Of 56 real patches that pass all other checks, the votes refuse 3. One is `BOOL 
 
 A real case: a patch with `getSaveParam2()`, `getPoint()` and three small changes. Code proves the first one. `getPoint()` passes with 7 different functions against 2, and its 13 falls of 0.99 points are allowed. In another patch `getPoint()` stood next to an accessor for `gpMarioAddress`. Together they had 14 against 4 and passed. Alone it has 7 against 4 and fails.
 
+### Parts that only a frame supports
+
+A repair of the code must not speak for a change beside it that only moves a stack frame. The votes cover shared changes. But most changes stand inside of one normal function: a named local, `s32` in place of `int`, a getter. So when a patch passes, `gc check` takes it apart once more. A part is one change with all its places, such as a local and its uses, a new inline function and its calls, or the same replacement at many places. Each part goes out alone, all others stay, and the files that moved are built again, with every function of the changed source files.
+
+`frame_parts` names each part without which no instruction, size of the map, symbol or data gets worse, and only frames move:
+
+```json
+{"id": "3f9a1c02", "file": "src/Enemy/pakkun.cpp", "line": 1031, "hunk": "--- a/src/Enemy/pakkun.cpp\n...", "exact": ["execute__20TNervePakkunWaitCFP24TSpineBase<10TLiveActor>"], "moves": 1}
+```
+
+- `id` comes from the file and the changed words, so it stays the same on a newer game. No two parts of one check have the same.
+- `hunk` is a diff of this part alone, at most 2,000 characters. `exact` are the functions that are at 100% only with it, and `moves` is how many functions get another frame.
+- `evidence` starts with a sentence for each part. `status` does not change: the caller must ask the judges for a fact outside of the frame.
+- A part that one of the rules above proves is not in the list. One that passes only with `--support` is.
+- What does not compile without a part goes out with it: first its hunk, then its function, its file and the whole patch. So a repair can hide a frame change that stands in the same statement.
+- The field is empty for a patch that does not pass.
+
 ### The size in the linker map
 
 The linker took many small functions out of the game, because each caller has them pasted in. The map still lists them, with their size: `UNUSED 00006c canJumpToNode__11TEnemyMarioCFv`. A body of ours with another size is wrong. This is a proof outside of every stack frame.
@@ -323,7 +340,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks`, `fakes` and `prove` hold the final check, `sizes`, `values` and `places` what the objects say about the linker map, about what a function uses and about its variables, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `parts` takes a patch apart into single changes. `check`, `tricks`, `fakes` and `prove` hold the final check, `sizes`, `values` and `places` what the objects say about the linker map, about what a function uses and about its variables, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function.
 
 ## Build and test
 
