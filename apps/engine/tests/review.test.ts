@@ -20,7 +20,7 @@ const report = (...rows: object[]): Report => ({
   calls: [], wrongSlots: [], forms: [], alternatives: { tried: 0, exact: [] }, relocations: { tried: 0, exact: [] },
   edits: { rows, complete: true }
 })
-const passed = { status: "passed" as const, patch: "candidate", score_before: 99, score_after: 100, reasons: [] }
+const passed = { status: "passed" as const, parts_measured: true, frame_parts: [], patch: "candidate", score_before: 99, score_after: 100, reasons: [] }
 async function assess(facts?: Report, options: { support?: string; evidence?: string[]; verified?: string[]; trick?: boolean } = {}) {
   const j = new Journal(":memory:")
   try {

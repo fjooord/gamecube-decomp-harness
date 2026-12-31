@@ -224,6 +224,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   const writer = yield* Semaphore.make(1)
   let broken = false
   const integrate = (c: Candidate, check: Check, tries: string[] = []) => writer.withPermit(Effect.gen(function* () {
+    if (check.parts_measured !== true || !check.frame_parts)
+      return yield* Effect.fail(new Error("Integration requires a completed frame measurement"))
     const review = check.review
     const allow = check.allow && importApproval(db, c.job, JSON.stringify(check.allow))
     if (check.allow && (!check.fresh || check.code_right || !allow))
@@ -250,7 +252,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
           if (codeRight) candidate.codeRight = 1
           if (allow) candidate.allow = allow
-          if (allow || check.commit !== current.commit) {
+          if (allow || check.reasons.length || check.commit !== current.commit) {
             candidate.reviewedParts = check.frame_parts?.map(p => p.id) ?? []
             candidate.recheck = typeof check.support === "string" ? [...tries, "--support", check.support] : tries
           }

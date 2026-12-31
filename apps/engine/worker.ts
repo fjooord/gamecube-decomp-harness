@@ -72,7 +72,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; allow?: Approval; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; settledJob?: string }
+  imported?: { patch: string; note: string; allow?: Approval; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; settledJob?: string; reviewFrames?: boolean }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -88,11 +88,22 @@ export const work = Effect.fn("engine.work")(function* (
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
-  const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
-    config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
-      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" })
+  const probe = (box: Sandbox) => Effect.gen(function* () {
+    const support = yield* box.exec(["sh", "-ec", `
+      if test -x /opt/gc/accessor; then echo accessor; fi
+      /opt/gc/gc check --help
+    `])
+    if (!support.includes("--parts") || !support.includes("parts_measured"))
+      return yield* new WorkerError({ message: "Update gc. This image cannot measure frame parts." })
+    return support
+  })
+  const open = (version: Pick<SandboxConfig, "game" | "bundle">) => Effect.gen(function* () {
+    const box = yield* (config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
+      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" }))
+    return { box, support: yield* probe(box) }
+  })
   let base = config.game
-  let box = yield* open(config).pipe(Scope.provide(active))
+  let { box, support } = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
   let first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
@@ -100,13 +111,9 @@ export const work = Effect.fn("engine.work")(function* (
     return yield* new WorkerError({ message: `Wrong target. Scorer found ${first.function} in ${first.source}.` })
 
   journal.event(id, "initial", { score: first.score })
-  // Probe before any worker edits. The scorer prints its usage on exit 2.
   // Imports have no record of how many edits were tried outside the engine.
-  const support = config.imported ? "" : yield* box.exec(["sh", "-c", `
-    if test -x /opt/gc/accessor; then echo accessor; fi
-    /opt/gc/gc 2>/dev/null || :
-  `])
-  const features = { accessor: support.startsWith("accessor\n"), tries: !!config.imported?.extracted || support.includes("--tries N") }
+  const features = { accessor: support.startsWith("accessor\n"),
+    tries: config.imported ? !!config.imported.extracted : support.includes("--tries N") }
   const system = workerPrompt(features)
   const budgetMs = (job.budget_minutes ?? 30) * 60000
   const state: Progress = { features, firstDiff: first.rows, stackOnly: first.stack_only, writing: false, deadline: 0, budgetMs, repeats: 0,
@@ -117,7 +124,7 @@ export const work = Effect.fn("engine.work")(function* (
     yield* Scope.close(active, Exit.void)
     active = yield* Scope.fork(codingScope)
     const next = yield* config.shared!.checkout.pipe(Scope.provide(active))
-    const replacement = yield* open(next).pipe(Scope.provide(active))
+    const { box: replacement } = yield* open(next).pipe(Scope.provide(active))
     const raw = yield* replacement.gc(["diff", ...targetArgs(job)])
     const original = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
     // A failed three-way merge leaves conflict markers. Where Git cannot
@@ -163,6 +170,7 @@ export const work = Effect.fn("engine.work")(function* (
   const recheck = (patch: string, args: string[], stock = false) => Effect.gen(function* () {
     if (!base) return yield* new WorkerError({ message: "Missing pinned game" })
     const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: config.commandSeconds })
+    yield* probe(clean)
     yield* stage(clean, patch)
     const checked = yield* clean.gc(stock ? [...args, "--parts"] : args)
     if (!stock) return checked
@@ -212,6 +220,7 @@ export const work = Effect.fn("engine.work")(function* (
     ...(config.imported?.settledJob && { settlement: { job: config.imported.settledJob,
       patch: config.imported.patch, reason: config.imported.note } }),
     ...(config.shared && { shared: config.shared, refresh }),
+    ...(config.imported?.reviewFrames && { reviewFrames: config.imported.patch }),
     ...(config.imported?.allow && { allow: config.imported.allow }),
     ...(config.imported?.support && { importSupport: config.imported.support }),
     ...(config.imported?.repair && { repair: true }),

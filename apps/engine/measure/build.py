@@ -386,6 +386,9 @@ def measure(request):
     if mode == "clean":
         return clean(request)
     if mode == "start":
+        usage = run("/opt/gc/gc", "check", "--help")
+        if usage.returncode or "--parts" not in usage.stdout or "parts_measured" not in usage.stdout:
+            raise RuntimeError("Update gc. This builder cannot measure frame parts.")
         git("update-index", "-q", "--refresh")
         revision = git("rev-parse", "HEAD")
         if revision != Path("build/gc-base/revision").read_text().strip() or git("status", "--porcelain"):
@@ -461,8 +464,9 @@ def measure(request):
                 reason = "code-right gate failed" if request.get("codeRight") else (
                     "repair gate failed" if repair is not None else "owner gate failed")
                 return dict(reason=reason, detail=failure)
-            if mode == "add" and any(part["id"] not in request.get("reviewedParts", [])
-                                     for part in check.get("frame_parts", [])):
+            if check.get("parts_measured") is not True or not isinstance(check.get("frame_parts"), list):
+                return dict(reason="compiler check failed on the current game", detail="Missing frame measurements.")
+            if any(part["id"] not in request.get("reviewedParts", []) for part in check["frame_parts"]):
                 return dict(reason="new frame part")
             if request.get("allow") or (mode == "replay" and repair is not None):
                 if repair is not None:
@@ -498,7 +502,7 @@ def measure(request):
 
 
 def replay(patches, prefix):
-    # Moved partial results need an intermediate copy of the parent objects.
+    # A change in parent can expose a frame-only edit even at the same score.
     results = []
     seen = set()
     last = None
@@ -532,8 +536,7 @@ def replay(patches, prefix):
             raise ValueError("Prepared matches did not reproduce their measured game")
     for item in patches[len(results):]:
         target = item["unit"], item["symbol"]
-        if item.get("allow") or ((item.get("repair") is not None or item.get("codeRight"))
-                                 and item.get("parent") != git("rev-parse", "HEAD")):
+        if item.get("allow") or item.get("parent") != git("rev-parse", "HEAD"):
             # A refused predecessor may have left its objects behind. Restore
             # the parent before gc compares code and frames with those objects.
             if results and "reason" in results[-1]:
