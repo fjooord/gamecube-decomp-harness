@@ -159,7 +159,7 @@ An import's support text is a claim to check. It cannot supply that fact.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
 Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
-It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 40 model calls and five minutes.
+It can inspect the finished game source read-only. Each judge gets up to 40 inspections, 50 model calls and five minutes per attempt. After 30 inspections the engine asks for a decision.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
 Opus 5.6 at high effort reads first. `ENGINE_REVIEWER_MODEL` overrides the first reader.
 If it accepts, GPT-6.3 Astra at high effort reads the same input in a fresh session without the first answer.

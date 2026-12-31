@@ -5,12 +5,28 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { held, settle } from "../held"
 import { sameEdits } from "../pair"
-import { verdictSchema } from "../review-cli"
+import { inspectionBudget, verdictSchema } from "../review-cli"
 import type { Input, Reviewer } from "../review"
 import { scriptedFacts } from "../fake"
 import { Journal } from "../store"
 import { tools, type Progress } from "../tools"
 import { Reader } from "../view/reader"
+
+test("each judge gets a reminder at 30 inspections and can give a verdict after 40", async () => {
+  const budget = inspectionBudget()
+  const signal = new AbortController().signal
+  let reads = 0
+  const tool = { name: "read", description: "Read", inputSchema: {}, execute: async () => "line " + ++reads }
+  for (let n = 1; n <= 40; n++) {
+    const result = await budget.execute(tool, {}, signal)
+    if (n === 30) expect(result).toContain("line 30\nYou have made 30 inspections. Return your decision now.")
+    else expect(result).toBe("line " + n)
+  }
+  expect(budget.maxCalls).toBeGreaterThan(40)
+  expect(await budget.execute(tool, {}, signal)).toContain("limit reached")
+  expect(reads).toBe(40)
+  expect(await inspectionBudget().execute(tool, {}, signal)).toBe("line 41")
+})
 
 const job = { unit: "timer", symbol: "tick", source: "timer.cpp" }
 const patch = "diff --git a/a b/a\nindex 123..456\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b"
