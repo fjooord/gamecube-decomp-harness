@@ -9,6 +9,7 @@ python3 apps/engine/tests/lead-game.py fixture
 podman build --network=none --pull=never -t lead-queue-test fixture
 export ENGINE_GAME="$PWD/fixture/game" ENGINE_IMAGE=lead-queue-test
 python3 apps/engine/tests/lead-client.py integration control.sqlite
+python3 apps/engine/tests/lead-client.py integration concurrent.sqlite 3
 bun apps/engine/cli.ts run --db proof.sqlite --workers 64 --fake apps/engine/tests/nothing.json
 ```
 

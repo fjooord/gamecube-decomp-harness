@@ -24,10 +24,18 @@ For the lead thread, use this stdio MCP configuration. Replace `/path/to/repo` w
 ## Keep workers busy
 
 1. Read `status`. Check `online`, `free`, `waiting`, faults and the last report time.
-2. Sample `open_targets` with `{"filter":{"tried":"never","min":90,"sort":"nearest"},"limit":10}`. Spread jobs across files. One file can use only one worker.
+2. Sample `open_targets` with `{"filter":{"tried":"never","min":90,"sort":"nearest"},"limit":10}`. The queue prefers files with fewer workers.
 3. Aim for one waiting target per worker. Add up to `free + workers - waiting` when positive. For example, use `add_targets` with `{"filter":{"tried":"never","min":90},"count":128}`. Broaden the score range if needed.
 4. Call `wait` with the latest `cursor`, `low` set to half the worker count, and `minutes` within the client timeout. Recheck status on return. If eligible work runs out, drain with `set_workers` at zero.
 5. Inspect faults and stalled jobs with `job`. A retry can pause all new starts. Use `stop_job` only for a specific blocked job. Use `remove_targets` for waiting work.
+
+### When there are fewer files than workers
+
+Read `status.per_file`. It starts at 1. Use `set_workers` with `{"workers":64,"per_file":2}` to allow two workers per file.
+Choose 1, 2 or 3. Each function can have only one active job, including imports.
+Changing only `workers` keeps the file limit. Both settings survive restart.
+Lowering the limit lets active jobs finish. A later patch still has to pass the shared build.
+Inspect `lastHour.latestRefused` for conflicts before increasing the limit again.
 
 ## Retry only with new evidence
 

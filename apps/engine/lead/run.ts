@@ -83,11 +83,16 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
     let place = 1
     while (busy.has(place)) place++
     for (;;) {
+      // The left join gives idle files a null load, which sorts first.
+      // Imports take precedence within each load, then targets run in order.
       const row = db.query<Reservation, []>(`
-        SELECT id targetId,unit,symbol,source,note,budget,imported,retry_of retryOf FROM lead_target q WHERE state='waiting'
-          AND NOT EXISTS (SELECT 1 FROM lead_target WHERE source=q.source AND state='active')
+        WITH load AS (SELECT source,count(*) n FROM lead_target WHERE state='active' GROUP BY source)
+        SELECT id targetId,unit,symbol,q.source,note,budget,imported,retry_of retryOf
+        FROM lead_target q LEFT JOIN load USING(source)
+        WHERE state='waiting' AND coalesce(load.n,0)<(SELECT per_file FROM lead_settings)
+          AND NOT EXISTS (SELECT 1 FROM lead_target WHERE state='active' AND unit=q.unit AND symbol=q.symbol)
           AND (imported IS NULL OR (SELECT count(*) FROM lead_target WHERE state='active' AND imported IS NOT NULL)<4)
-        ORDER BY imported IS NULL,id LIMIT 1`).get()
+        ORDER BY load.n,imported IS NULL,id LIMIT 1`).get()
       if (!row) return
       const { targetId, budget, note, imported, retryOf, ...target } = row
       if (catalog.open(target)?.source !== target.source) {

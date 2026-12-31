@@ -119,6 +119,80 @@ test("an idle engine takes added work, honors zero, stops one job and preserves 
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 
+test("the lead can share a file, drain it and keep the cap across restart on an upgraded journal", async () => {
+  const { db, dir, journal } = setup()
+  // Two units share one source. They may also have the same local symbol.
+  writeFileSync(join(dir, "objdiff.json"), JSON.stringify({ units: ["a", "b", "c"].map(name =>
+    ({ name, metadata: { source_path: name === "c" ? "c.cpp" : "a.cpp" } })) }))
+  prepare(db, dir)
+  db.run(`DROP INDEX lead_active;
+    CREATE UNIQUE INDEX lead_file ON lead_target(source) WHERE state='active';
+    ALTER TABLE lead_settings DROP COLUMN per_file`)
+  const previous = client(db)
+  await previous("set_workers", { workers: 0 })
+  expect((await previous("status")).per_file).toBe(1)
+  prepare(db, dir)
+  const call = client(db)
+  expect((await call("status")).per_file).toBe(1)
+  for (const per_file of [0, 1.5, 4])
+    await expect(call("set_workers", { workers: 5, per_file })).rejects.toThrow("per_file")
+  await call("add_targets", { names: ["alpha", { unit: "a", symbol: "shared" }, "beta",
+    { unit: "b", symbol: "shared" }, "gamma"] })
+  const active = () => db.query<{ id: string; symbol: string }, []>(
+    "SELECT id,symbol FROM job WHERE ended IS NULL ORDER BY rowid").all()
+  async function check(expected: string[]) {
+    for (let n = 0; n < 100 && active().length !== expected.length; n++) await Bun.sleep(20)
+    expect(active().map(row => row.symbol)).toEqual(expected)
+  }
+  const fiber = Effect.runFork(runContinuously(db, dir, 5, job => Effect.gen(function* () {
+    const id = journal.start(job)
+    yield* Effect.never.pipe(Effect.ensuring(Effect.sync(() => journal.end(id, "interrupted", {}))))
+  })))
+  try {
+    await check(["alpha", "gamma"])
+    await call("set_workers", { workers: 5, per_file: 2 })
+    await check(["alpha", "gamma", "shared"])
+    await call("set_workers", { workers: 5, per_file: 3 })
+    await check(["alpha", "gamma", "shared", "beta"])
+    await call("set_workers", { workers: 5, per_file: 1 })
+    await call("stop_job", { id: active()[0].id })
+    await check(["gamma", "shared", "beta"])
+    expect((await call("status")).waiting).toBe(1)
+    await call("set_workers", { workers: 5, per_file: 3 })
+    await check(["gamma", "shared", "beta", "shared"])
+    await call("set_workers", { workers: 0 })
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+  prepare(db, dir)
+  expect(await call("status")).toMatchObject({ workers: 0, per_file: 3 })
+})
+
+test("imports and a normal job for one function never overlap at the highest file limit", async () => {
+  const { db, dir, journal } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  await call("set_workers", { workers: 3, per_file: 3 })
+  db.run("UPDATE lead_settings SET scripted=1")
+  await call("add_targets", { names: ["alpha"] })
+  for (const patch of ["first", "second"]) db.run(
+    "INSERT INTO lead_target(unit,symbol,source,imported) VALUES('a','alpha','a.cpp',?)",
+    [JSON.stringify({ patch, note: "import", from: "patches.json" })])
+  let running = 0, peak = 0
+  const order: string[] = []
+  const fiber = Effect.runFork(runContinuously(db, dir, undefined, job => Effect.gen(function* () {
+    const id = journal.start(job)
+    order.push(job.imported?.patch ?? "normal")
+    peak = Math.max(peak, ++running)
+    yield* Effect.sleep(25)
+    running--
+    journal.end(id, "nothing", {})
+  }), true))
+  try {
+    for (let n = 0; n < 100 && (order.length < 3 || running); n++) await Bun.sleep(20)
+    expect(order).toEqual(["first", "second", "normal"])
+    expect(peak).toBe(1)
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
 test("a refused build wakes the lead without publishing the declined scores", async () => {
   const { db, journal, dir, report } = setup()
   prepare(db, dir)
