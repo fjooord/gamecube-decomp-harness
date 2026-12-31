@@ -121,9 +121,25 @@ def unexpected_declines(changes, falls):
     return refused
 
 
+def enough_gains(changes, proof):
+    # Recount on this parent. A concurrent patch may have removed a gain
+    # that the isolated scorer saw, or finished a copy of a template.
+    nearer = {(c["unit"], c["symbol"]) for c in changes if c["after"] > c["before"]}
+    families = set()
+    for row in proof:
+        key = row["unit"], row["function"]
+        if row.get("change") == "code" and row["to"] > row["from"] and key in nearer:
+            nearer.remove(key)
+            families.add(row.get("family") or key)
+    return len(families) >= 3
+
+
 def replay_scores(expected, changes, item):
+    repair = item.get("repair")
     if unexpected_declines(changes, item.get("falls", [])):
         raise ValueError("Unapproved decline in score history")
+    if repair is not None and not enough_gains(changes, repair):
+        raise ValueError("Unverified shared repair")
     seen = set()
     for change in changes:
         key = change["unit"], change["symbol"]
@@ -234,10 +250,16 @@ def measure(request):
     result["changes"] = [dict(unit=u, symbol=f, before=v, after=after[u, f])
                          for (u, f), v in before.items() if v != after[u, f]]
     if mode in ("add", "replay"):
+        repair = request.get("repair")
         declines = unexpected_declines(result["changes"], request.get("falls", []))
         if declines:
             return dict(reason="made others worse", declines=declines)
-        if after.get((request["unit"], request["symbol"])) != 100:
+        score = after.get((request["unit"], request["symbol"]))
+        if repair is not None:
+            if score is None or score >= 100 or not enough_gains(result["changes"], repair):
+                return dict(reason="insufficient code gains")
+            result["repair"] = True
+        elif score != 100:
             return dict(reason="target missed")
         commit(request)
         if mode == "replay":
@@ -261,7 +283,8 @@ def replay(patches, prefix):
             replay_scores(expected, result["changes"], item)
             if measure(dict(item, mode="restore")):
                 raise ValueError("Cannot restore the prepared matches")
-            seen.add((item["unit"], item["symbol"]))
+            if not item.get("repair"):
+                seen.add((item["unit"], item["symbol"]))
             last = result
     if last:
         rebuilt = measure(dict(mode="prefix"))
@@ -273,7 +296,7 @@ def replay(patches, prefix):
         result = dict(reason="duplicate") if target in seen else measure(dict(item, mode="replay"))
         if "reason" in result:
             git("reset", "--hard", "-q", "HEAD")
-        else:
+        elif not item.get("repair"):
             seen.add(target)
         results.append(result)
     return results

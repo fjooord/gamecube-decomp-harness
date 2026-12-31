@@ -1,14 +1,15 @@
-import { checkFacts } from "./facts"
+import { byPlace, checkFacts, forJudge, missing, ruleNudge, type Report } from "./facts"
 import { Value } from "typebox/value"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
-import { Effect, Layer, ManagedRuntime, Schema } from "effect"
+import { Effect, Layer, ManagedRuntime, Result, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
 import { decisionFields, review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
 import { annotate, summarize } from "./measure/origin"
+import { codeGains, countGains, differentFalls, missingRepairFacts, repairProof } from "./repair"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -109,28 +110,35 @@ print("Updated", path)`
 export const callbacks = ManagedRuntime.make(Layer.empty)
 type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
 
-// A worker can replace its own scorer. Only the engine can grant permission
-// for a decline, and only for the exact patch it checked in isolation.
+// A worker can replace its own scorer. Recheck both falls and by-place
+// exceptions against the exact patch in isolation.
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
-function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
+function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepair = false, force = false) {
   return Effect.gen(function* () {
-    const { fresh, integrated, review, support, ...worker } = yield* decodeCheck(yield* box.gc(args))
-    if (!worker.falls?.length) return worker
+    const { fresh, integrated, review, support, repair, origin, ...worker } = yield* decodeCheck(yield* box.gc(args))
+    // Extraction and repair imports already run the isolated checker on the staged patch.
+    if (privateRepair) return { check: { ...worker, fresh: true } }
+    if (!force && !worker.falls?.length && !byPlace(worker.evidence)) return { check: worker }
     const verified = recheck && (yield* recheck(worker.patch, args).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
-    if (!verified || verified.patch !== worker.patch) return {
+    if (!verified || verified.patch !== worker.patch) return { check: {
       status: "rejected" as const, score_before: null, score_after: null, patch: worker.patch,
       reasons: ["Could not confirm this patch in a clean checkout."]
-    }
-    return { ...verified, fresh: true }
+    } }
+    const differences = differentFalls(worker.falls, verified.falls ?? [])
+    if (differences.length) return { mismatch: true, check: { ...verified, fresh: true, status: "rejected" as const,
+      reasons: [...verified.reasons, "The clean check disagrees on the falls of " + differences.join(", ") + "."] } }
+    return { check: { ...verified, fresh: true } }
   })
 }
 
 type CheckOptions = {
-  shared?: SharedGame
+  shared?: Pick<SharedGame, "latest" | "integrate" | "origin">
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
-  facts?: (patch: string) => Effect.Effect<Input["facts"]>
+  facts?: (patch: string, score: number, falls: Check["falls"]) => Effect.Effect<Report | { failed: string } | undefined>
   recheckPatch?: Recheck
   importSupport?: string
+  repair?: boolean
+  tryRepair?: (patch: string, reason: string) => Effect.Effect<{ job: string; rest: string } | undefined, unknown>
 }
 
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
@@ -197,12 +205,44 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // Imports always have a private engine sandbox. The worker's tool
     // arguments and the scorer response cannot set the lead's claim.
     const support = importSupport ? ["--support", importSupport] : []
-    const scored = yield* confirmed(box, ["check", ...target, ...tries, ...support], recheckPatch)
+    const { check: scored, mismatch } = yield* confirmed(box, ["check", ...target, ...tries, ...support],
+      recheckPatch, options.repair, !retry)
     let result: Check = { ...scored, ...version(), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     state.unchecked = false
     state.refused = false
+    // Only a private import (including an isolated part of a worker patch)
+    // can submit a repair. Never trust flags supplied by a worker's scorer.
+    // A supported import can finish its own target as well. In that case
+    // review and record the whole patch as an ordinary match.
+    const repair = options.repair && !(importSupport && result.score_after === 100)
+    const proof = repair && repairProof(result)
+    if (repair) {
+      result = proof ? { ...result, fresh: true, repair: true }
+        : { ...result, status: "rejected", reasons: [...result.reasons,
+          "A shared repair needs three independent code gains, no unapproved losses and an unfinished target."] }
+    }
     journal.event(id, "check", { reason, ...result })
-    if (result.status === "passed" && result.score_after === 100) {
+    if (mismatch) {
+      if (retry && refresh && shared && state.commit && shared.latest() !== state.commit) {
+        const moved = yield* refresh(result.patch)
+        box = moved.box
+        if (moved.clean) return recheck
+      }
+      state.check = result
+      return result
+    }
+    if (!origin && !options.repair && options.tryRepair && refresh && result.score_after !== 100 &&
+        codeGains(result.better).length && result.patch) {
+      const saved = yield* options.tryRepair(result.patch, reason)
+      if (saved) {
+        const moved = yield* refresh(saved.rest)
+        box = moved.box
+        state.frameLeft = false
+        return { status: "shared repair", job: saved.job, ...version(), applied: moved.applied,
+          message: "The shared repair entered the game. Continue on the new base with the remaining edits." }
+      }
+    }
+    if (result.status === "passed" && result.score_after !== null && (result.score_after === 100 || proof)) {
       const patch = result.patch
       const notices = result.warnings && { warnings: result.warnings }
       // A repeat of the same clue cannot turn into a match by asking again.
@@ -216,15 +256,26 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const measured = facts && (yield* facts(patch))
-        const evidence = result.warnings || result.evidence || result.falls ? { ...measured, ...checkFacts(result) } : measured
+        const measurement = facts && (yield* facts(patch, result.score_after, result.falls))
+        const report = measurement && "scoreAfter" in measurement ? measurement : undefined
+        if (proof && !report) {
+          state.stop = "review-error"
+          state.reviewerError = missingRepairFacts
+          state.check = { ...result, status: "rejected", reasons: [state.reviewerError] }
+          return state.check
+        }
+        const rule = report && ruleNudge(report, result)
+        const measured = report ? forJudge(report) : { missing: missing(String(measurement?.failed ?? "facts tool disabled")) }
+        const evidence = { ...measured, ...checkFacts(result) }
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
+        if (proof) input.repair = { description: "Shared repair below 100%. Judge the whole patch by the same strict rules.",
+          functions: countGains(proof), scoreAfter: result.score_after }
         const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
           [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior
-        const response = yield* review(input, reviewer, (attempt, ms, outage) => {
+        const response = rule ? Result.succeed(rule) : yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })
         }, (attempt, reply) => {
@@ -238,7 +289,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const decision = response.success
         journal.event(id, "review", { function: job.symbol, patch, ...version(), ...(origin && { origin }), ...decision })
         const { verdict, lines, why } = decision
-        const details = { ...decisionFields(decision), lines }
+        const details = { ...decisionFields(decision), lines, ...(rule && { by: rule.by }) }
         if (verdict === "nudge") {
           clues.set(patch, details)
           state.clue = { ...details, patch }

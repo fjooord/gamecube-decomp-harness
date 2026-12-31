@@ -123,14 +123,22 @@ Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
-At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
+At 100%, the engine first checks every measured edit in a complete facts report, including changes in other functions.
+It returns a `clearFake` edit as a trick with `by: "rule"` and records a zero-token nudge without a model call.
+A `dead` edit goes to the judge. For each new function absent from the linker map, `edits.sites` lists where
+the edit does nothing and where the same function changes instructions or registers.
+When `helps` is false, removing the edit improves that function. The judge sees this direction even in a summary.
+Those losses give the form no support in `edits.sites`.
+Supported imports, shared repairs and confirmed by-place proofs always go to the judge.
+A local read once with only a stack difference adds a warning to the judge's edit facts.
+For all cases left to the judge, an independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
 It gets up to eight distinct sets of changed lines from exact tests on the same job and revision.
 Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.
 `exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
 When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
 The judge also gets the full `falls` list, including the `frame` or `code` change when available.
-For a shared cause the first evidence entry reports counts, tries and chance.
+When an import provides support, its claim precedes the scorer's counts in the evidence.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
 Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
@@ -148,7 +156,8 @@ slot-reporting `gc` binary). The local builder image needs the searcher's Python
 After a 100% check, a one-core offline copy of that job's game version compares the checked patch to its parent.
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
 The reviewer gets a shorter `facts` field with slot alignment, possible callees and other exact edits.
-It shows up to 12 individual edit effects with stack-only results first. The judge sees only pre-run form counts.
+It shows up to 12 edit effects, prioritizing clear fakes, side and dead edits, then stack-only changes. The judge sees only pre-run form counts.
+Each remaining edit gets a summary with its location, function when known and undo effects. Stack differences come first in the summaries.
 `onlyThisRun` marks forms without an earlier example. A changed callee carries its origin.
 When a quoted or inspected file changed in this run, the engine lists the functions affected by its published patches.
 These changes cannot independently support another match. The list follows the worker's pinned commit through refreshes and audits.
@@ -157,7 +166,8 @@ The shell returns raw output because an arbitrary command can combine or transfo
 Draft and compiler examples use the prepared game’s original sources in `build/gc-base/people`.
 The local game and private Daytona image must both contain that directory. The shared update leaves it untouched.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
-A missing kit, timeout or invalid result leaves out its measurements. Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
+For missing, empty or incomplete measurements the judge sees the reason and must check every edit without the missing evidence.
+Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
 
 A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
@@ -331,6 +341,23 @@ Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git d
 An import can also include `support` with up to 1,500 characters of outside evidence.
 The engine passes it to `gc check --support` in the private import sandbox and saves it with the check.
 The judge must verify the lead's claim in the tree. Workers cannot set this field.
+
+Use `"repair": true` for a shared header and its callers that improve the game while the target stays below 100%.
+This import requires `support`. Supply the target's source or an edited header. The engine looks up the target unit in `objdiff.json`.
+The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
+Copies of a template count once. Frame changes and gains without a change type do not count.
+The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.
+The engine compares code falls by unit and function. Both scores must agree within 0.05 points.
+If a worker and a clean check disagree, the engine retries once only when the base changed.
+If the repair measurements disagree with the clean check twice, the repair job records an engine fault.
+The journal counts a repair separately. Each function that reaches 100% counts in `gained`. The unfinished target remains available.
+If the import finishes its own target, the engine reviews the whole patch as a normal match with its support and permitted falls.
+
+For a mixed worker patch the engine tests the shared header in a separate job. No worker repair can lower a score.
+After a loss it adds one changed caller file at a time. After a compile error it adds the named callers,
+or tries all caller files once if the error names none. The target file always stays private.
+Each finish runs at most four new extraction checks and reuses earlier results on the same revision.
+After publication the same worker continues with its remaining edits on the new game.
 
 ```sh
 node_modules/.bin/engine import --from patches.json --workers 5

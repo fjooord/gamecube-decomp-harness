@@ -7,7 +7,9 @@ import { Journal } from "../store"
 import { recorder } from "../measure"
 import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
-import { judgePending, viewerJournal } from "../view/server"
+import { agentPrompts, judgePending, viewerJournal } from "../view/server"
+import { system, workerPrompt } from "../prompt"
+import { question, inspection } from "../review"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
@@ -442,4 +444,19 @@ test("a test hit, a check, a review and a saved natural patch are distinct facts
   expect(result.tries.map(r => r.id)).toEqual([id])
   expect(JSON.stringify(reader.read())).not.toContain(check.patch)
   journal.db.close()
+})
+
+test("Agents previews the current gate until a recording supplies the worker's actual prompt", () => {
+  const [preview, , judge] = agentPrompts()
+  expect(preview).toBe(workerPrompt({ accessor: true, tries: true }))
+  expect(preview).toContain("at least three wrong places")
+  expect(preview).toContain("same place in many functions")
+  expect(preview).toContain("Every such edit is judged like your own.")
+  expect(judge).toBe(question + "\n" + inspection)
+  expect(judge).toContain("Judge every changed line")
+  expect(judge).toContain("Compare the same isolated edit across the target and others.")
+  expect(judge).toContain("name the outside fact of each stack-only edit that you pass")
+  expect(judge).not.toContain("Ignore unrelated hunks")
+  expect(preview).not.toContain("{{")
+  expect(agentPrompts(system)[0]).toBe(system)
 })

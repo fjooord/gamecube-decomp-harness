@@ -5,13 +5,14 @@ import { sandbox, type Sandbox } from "../sandbox"
 import { completeTargets } from "../lead/schema"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
+import { repairProof, type Gain } from "../repair"
 import { versionBundle } from "./bundle"
 import { anchor, entries, historyPath, outcome, needsProjection, type Entry, type Measurement, type Outcome } from "./history"
 import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
-type Candidate = { job: string; unit: string; symbol: string; patch: string }
+type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
@@ -23,7 +24,8 @@ export function candidates(db: Database, after = 0) {
     FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
     WHERE (? = 0 OR j.id IN (SELECT job FROM event WHERE rowid > ? AND kind='closed'))
       AND j.ended IS NOT NULL AND json_extract(j.result,'$.check.status')='passed'
-      AND json_extract(j.result,'$.check.score_after')=100
+      AND (json_extract(j.result,'$.check.score_after')=100 OR
+        (j.result->>'$.check.fresh'=1 AND j.result->>'$.check.repair'=1 AND j.result->>'$.check.integrated' IS NOT NULL))
       AND json_extract(j.result,'$.check.review.verdict')='natural'
       AND length(json_extract(j.result,'$.check.patch'))>0
     ORDER BY j.ended,j.rowid`).all(after, after)
@@ -52,7 +54,7 @@ export function recorder(history: Database, first: string) {
 
   function remember(c: Candidate, result: Measurement) {
     changes.remember(c.patch, result)
-    functions.add(target(c))
+    if (!result.repair) functions.add(target(c))
     for (const change of result.changes) if (change.after === 100) functions.add(target(change))
     hashes.add(hash(c.patch))
   }
@@ -209,10 +211,11 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   let broken = false
   const integrate = (c: Candidate, check: Check) => writer.withPermit(Effect.gen(function* () {
     const review = check.review
-    if (check.status !== "passed" || check.score_after !== 100 || check.patch !== c.patch ||
+    const repair = check.repair === true && check.fresh === true ? repairProof(check) : undefined
+    if (check.status !== "passed" || (check.repair ? !repair : check.score_after !== 100) || check.patch !== c.patch ||
         (check.falls?.length && check.fresh !== true) || !review ||
         typeof review !== "object" || !("verdict" in review) || review.verdict !== "natural")
-      return yield* Effect.fail(new Error("Integration requires the exact, naturally reviewed patch"))
+      return yield* Effect.fail(new Error("Integration requires a naturally reviewed match or shared repair"))
     if (broken || !log || !checks) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))
     const gate = checks, recorder = log
     const next = yield* Scope.fork(owner)
@@ -220,9 +223,11 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     try {
       const built = checks.blocked() ? { result: { reason: "verification failed" as const }, dir: "" } :
         log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
+        repair && check.commit !== current.commit ? { result: { reason: "review changed patch" as const }, dir: "" } :
         yield* Effect.scoped(Effect.gen(function* () {
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
-          return { result: yield* build(box, "add", c, check.falls), dir: box.dir }
+          const { job, unit, symbol, patch } = c
+          return { result: yield* build(box, "add", { job, unit, symbol, patch, ...(repair && { repair }) }, check.falls), dir: box.dir }
         }))
       const bundle = yield* Effect.cached(versionBundle(game, built.dir))
       const parent = current

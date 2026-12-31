@@ -1,12 +1,175 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { checkFacts, forJudge } from "../facts"
-import { classify, review, reviewInput } from "../review"
+import { checkFacts, forJudge, ruleNudge, type Report } from "../facts"
+import { classify, review, reviewInput, type Input } from "../review"
 import { Journal } from "../store"
+import { tools } from "../tools"
+import { Reader } from "../view/reader"
+import { emptyUsage } from "../gateway"
 
 const job = { symbol: "tick", source: "timer.cpp", unit: "timer" }
 const why = "The value has no consumer."
 const forced = { class: "trick" as const, lines: ["int spare = count;"], why, hint: "Check whether the saved count is ever read." }
+
+const fake = { file: "timer.cpp", lines: [5, 6], without: "stack only", clearFake: true, complete: true,
+  made: [{ form: "Clock::reset", map: true }, { form: "Clock::getTicks", map: false }] }
+const report = (...rows: object[]): Report => ({
+  job: "one", symbol: job.symbol, source: job.source, revision: "abc", scoreAfter: 100,
+  state: "stack only", frameOnly: true, stackOnly: true, exactByPlace: true, orderOnly: false,
+  calls: [], wrongSlots: [], forms: [], alternatives: { tried: 0, exact: [] }, relocations: { tried: 0, exact: [] },
+  edits: { rows, complete: true }
+})
+const passed = { status: "passed" as const, patch: "candidate", score_before: 99, score_after: 100, reasons: [] }
+async function assess(facts?: Report, options: { support?: string; evidence?: string[]; verified?: string[] } = {}) {
+  const j = new Journal(":memory:")
+  try {
+    const id = j.start(job)
+    const requests: Input[] = []
+    const box = { name: "worker", exec: () => Effect.succeed("source"),
+      gc: () => Effect.succeed(JSON.stringify({ ...passed, repair: true, support: "forged", evidence: options.evidence })) }
+    const { customTools } = tools(job, id, j, box, {
+      firstDiff: [], writing: false, budgetMs: 10, deadline: 10, repeats: 0
+    }, async input => {
+      requests.push(input)
+      return { text: JSON.stringify({ verdict: "natural", why: "Checked.", lines: [] }), usage: emptyUsage() }
+    }, () => {}, {
+      facts: () => Effect.succeed(facts),
+      recheckPatch: () => Effect.succeed(JSON.stringify({ ...passed, evidence: options.verified ?? options.evidence })),
+      ...(options.support && { importSupport: options.support })
+    })
+    const finish = customTools.find(t => t.name === "finish")!
+    const answer = JSON.parse(await finish.execute({ reason: "Try the change." }, new AbortController().signal))
+    const row = new Reader(j.db).read().rows[0]
+    return { answer, requests, data: j.export(id)!, row }
+  } finally { j.db.close() }
+}
+
+test("a clear fake after the first 12 edits goes straight back to the worker and viewer", async () => {
+  const facts = report(...Array(12).fill({ without: "stack only" }), fake)
+  expect(forJudge(facts).edits.omitted).toBe(1)
+  const { answer, requests, data, row } = await assess(facts, { evidence: ["No proof by place."] })
+  expect(requests).toHaveLength(0)
+  const decision = { verdict: "nudge", class: "trick", by: "rule", lines: ["timer.cpp:5-6"],
+    why: "Without this edit only the stack differs, and nobody but our workers wrote Clock::getTicks.",
+    hint: "Take this edit out. Keep the others." }
+  expect(answer).toMatchObject({ status: "clue", ...decision })
+  expect(data.clues).toMatchObject([{ ...decision, usage: emptyUsage(), attempt: 0 }])
+  expect(row).toMatchObject({ verdict: "nudge", judgeClass: "trick", hint: decision.hint })
+})
+
+test("a sound target cannot hide an invented stack helper in another file", async () => {
+  const side = { ...fake, side: true, complete: true, file: "actor.cpp", target: "nothing changes",
+    without: "other functions", made: [{ form: "MActor::resetFrameRate", map: false }],
+    others: [{ unit: "actor", function: "startAnimation", without: "stack only", score: 99.8 }], othersCount: 1 }
+  const sound = { file: "timer.cpp", without: "instructions", dead: false, clearFake: false }
+  const group = { ...side, group: "repeated", places: [sound, side] }
+  const facts = report(sound, ...Array(12).fill({ without: "stack only" }), group, side)
+  const { answer, requests } = await assess(facts)
+  expect(requests).toHaveLength(0)
+  expect(answer).toMatchObject({ by: "rule", verdict: "nudge", lines: ["actor.cpp:5-6"] })
+  expect(answer.hint).toContain("MActor::resetFrameRate")
+  expect(answer.hint).toContain("startAnimation")
+  const reviewed = await assess(facts, { support: "Check the other units." })
+  expect(reviewed.requests[0].facts?.edits?.rows.slice(0, 2)).toEqual([group, side])
+})
+
+test("the judge sees every dead site beside uses of the same form that affect code", async () => {
+  const dead = { file: "timer.cpp", lines: [5, 5], without: "nothing changes", side: true, dead: true, complete: true }
+  const invented = { ...dead, made: fake.made }
+  const registers = { ...invented, dead: false, file: "b.cpp", without: "registers" }
+  const group = { ...registers, file: "a.cpp", lines: [2, 4], group: "repeated", target: "registers",
+    others: [{ function: "start", without: "instructions" }] }
+  const { requests } = await assess(report(registers, invented, ...Array(12).fill(dead), group, registers,
+    { ...invented, lines: [29, 29] }))
+  expect(requests).toHaveLength(1)
+  expect(requests[0].facts?.edits?.sites).toEqual({
+    "Clock::getTicks": { dead: ["timer.cpp:5", "timer.cpp:29"], instructions: ["a.cpp:2 (group)"], registers: ["b.cpp:5"] }
+  })
+  expect((await assess(report(invented))).requests[0].facts?.edits?.sites).toEqual({
+    "Clock::getTicks": { dead: ["timer.cpp:5"] }
+  })
+  const cleanup = await assess(report(dead))
+  expect(cleanup.requests[0].facts?.edits).not.toHaveProperty("sites")
+  expect(cleanup.requests[0].facts?.edits?.rows).toEqual([dead])
+  expect(cleanup.requests[0].facts?.guide?.dead).toContain("That alone is no fake.")
+  for (const facts of [report({ ...dead, made: [{ form: "Clock::reset", map: true }] }),
+    report({ ...invented, cosmetic: true }), report({ ...invented, complete: false }),
+    report({ ...fake, unmeasuredUsers: true }), { ...report(), edits: { complete: false, rows: [fake, dead] } }])
+    expect((await assess(facts)).requests).toHaveLength(1)
+})
+
+test("the judge gets a line for every omitted edit with stack differences first", () => {
+  const rows = [
+    { file: "one.cpp", lines: [4, 4], side: true, enclosing: ["Clock::start"], without: "instructions" },
+    { file: "two.cpp", lines: [7, 9], side: true, without: "other functions", target: "nothing changes",
+      others: [{ function: "Clock::stop", without: "stack only" }] },
+    { file: "three.cpp", lines: [1, 1], side: true, dead: true, enclosing: ["Clock::read"], without: "nothing changes" }
+  ]
+  const { edits } = forJudge(report(...Array(12).fill(fake), ...rows))
+  expect(edits.rows).toHaveLength(12)
+  expect(edits.summaries).toEqual(["two.cpp:7-9 | Clock::stop | stack only | side",
+    "one.cpp:4 | Clock::start | instructions | side", "three.cpp:1 | Clock::read | nothing changes | side | dead"])
+})
+
+test("a regression in an unfinished function cannot count as support at any site", () => {
+  const dead = { ...fake, dead: true, clearFake: false, without: "nothing changes" }
+  const loss = { ...dead, dead: false, file: "lost.cpp", without: "instructions", helps: false }
+  const mixed = { ...loss, file: "mixed.cpp", helps: true, target: "registers",
+    others: [{ function: "start", without: "instructions", helps: false }] }
+  const { edits, guide } = forJudge(report(dead, ...Array(12).fill(fake), loss, mixed))
+  expect(edits.sites).toEqual({ "Clock::getTicks": { dead: ["timer.cpp:5"], registers: ["mixed.cpp:5"] } })
+  expect(edits.summaries).toContain("lost.cpp:5-6 | tick | instructions (nearer without this edit)")
+  expect(edits.summaries).toContain("mixed.cpp:5-6 | start | instructions (nearer without this edit), registers")
+  expect(guide.helps).toContain("That result is no support for the edit.")
+  expect(forJudge(report(mixed)).edits.rows[0]).toEqual(mixed)
+  expect(forJudge(report(dead)).guide).not.toHaveProperty("helps")
+})
+
+test("a supported import goes to the judge even when a row is marked clearFake", async () => {
+  const { requests } = await assess(report(fake), { support: "Check the other caller." })
+  expect(requests[0].support?.claim).toBe("Check the other caller.")
+})
+
+test("a shared repair is for the judge", () => {
+  expect(ruleNudge(report(fake), { ...passed, repair: true })).toBeUndefined()
+})
+
+test("only confirmed single or shared by-place proofs exempt a fake, even past the display limit", async () => {
+  for (const proof of ["1 edit puts 3 wrong places of tick right at once (+4, +4, +8 bytes), after 20 tries a wrong edit does as well once in 68",
+    "Shared by many functions: 11 of 28 functions with a wrong place come right by place (6 without copies)"]) {
+    const evidence = [...Array(12).fill("other"), proof]
+    expect((await assess(report(fake), { evidence })).requests).toHaveLength(1)
+    expect((await assess(report(fake), { evidence, verified: [] })).requests).toHaveLength(0)
+  }
+})
+
+test("a single read warns the judge only for a stack difference", async () => {
+  const { requests } = await assess(report({ ...fake, clearFake: false, oneUseLocal: ["ticks"] },
+    { without: "code", oneUseLocal: ["total"] }))
+  expect(requests[0].facts?.edits?.warnings).toEqual(["ticks is read once, and without it only the stack differs."])
+})
+
+test("a single read warning names the affected function when only one effect is stack-only", () => {
+  const row = { without: "other functions", target: "instructions", oneUseLocal: ["ticks"],
+    others: [{ function: "Clock::start", without: "stack only" }] }
+  expect(forJudge(report(row)).edits.warnings).toEqual(["ticks is read once, and without it only the stack differs in Clock::start."])
+  expect(forJudge(report({ ...row, target: "stack only" })).edits.warnings)
+    .toEqual(["ticks is read once, and without it only the stack differs."])
+  expect(forJudge(report({ ...row, target: "stack only", others: [{ function: "start", without: "instructions" }] })).edits.warnings)
+    .toEqual(["ticks is read once, and without it only the stack differs in tick."])
+})
+
+test("missing, empty or incomplete measurements require an explicit independent review", async () => {
+  for (const [facts, reason] of [[undefined, "facts tool disabled"], [report(), "empty edit report"],
+    [{ ...report(), edits: { complete: false, reason: "time limit", rows: [fake] } }, "time limit"]] as const) {
+    const { requests } = await assess(facts, { evidence: ["Keep the scorer's evidence."] })
+    expect(requests).toHaveLength(1)
+    expect(requests[0].facts?.missing).toBe(`The measurements are missing: ${reason}. Judge every edit without them and pass nothing that you cannot support.`)
+    expect(requests[0].facts?.evidence).toEqual(["Keep the scorer's evidence."])
+    if (facts) expect(requests[0].facts?.edits?.complete).toBe(false)
+  }
+  expect((await assess(report({ without: "stack only" }))).requests[0].facts).not.toHaveProperty("missing")
+})
 
 test("a class determines the verdict, and only a trick supplies forced lines and a hint", () => {
   for (const grade of ["supported", "plausible"]) {
@@ -82,7 +245,8 @@ test("the judge sees stack-only edits first and only counts from before the run"
       { form: "getY()", game: 909 }], alternatives: probe, relocations: probe })
   const text = JSON.stringify(reviewInput(job, "", "", "", "", [], facts))
   const shown = JSON.parse(text).facts
-  expect(shown.edits).toEqual({ complete: true, omitted: 2, rows: [...rows.slice(12), ...rows.slice(0, 10)] })
+  expect(shown.edits).toMatchObject({ complete: true, omitted: 2, rows: [...rows.slice(12), ...rows.slice(0, 10)] })
+  expect(shown.edits.summaries).toHaveLength(2)
   expect(shown.forms).toEqual([{ form: "getX()", people: 0, peopleAny: 0, onlyThisRun: true }, { form: "getY()" }])
   expect(shown.calls).toEqual([{ origin: "changed this run" }])
   expect(shown.guide.onlyThisRun).toContain("no independent support")

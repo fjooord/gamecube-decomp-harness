@@ -84,7 +84,9 @@ export class Journal {
 
   accept(id: string, check: object) {
     const search = "origin" in check && check.origin === "search" && "integrated" in check && !!check.integrated
-    this.db.run("UPDATE job SET result=? WHERE id=?", [JSON.stringify({ check, ...(search && { origin: "search" }) }), id])
+    const repair = "repair" in check && check.repair === true && "integrated" in check && !!check.integrated
+    this.db.run("UPDATE job SET result=? WHERE id=?", [JSON.stringify({ check,
+      ...(search && { origin: "search" }), ...(repair && { origin: "shared repair" }) }), id])
   }
 
   end(id: string, status: string, result: object) {
