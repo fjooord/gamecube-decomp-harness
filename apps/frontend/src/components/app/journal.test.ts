@@ -3,8 +3,9 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, codeRightResults, confirmedChanges, correctionLabel, displayClass, finishedLabel, gateLabel, judgeLabel, lastHour,
-  originLabel, publishedRepairs, repairLabel, reviewGroups, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
+import { approvedFalls, awayFromTools, buildQueue, codeRightResults, confirmedChanges, correctionLabel, displayClass, finishedLabel, gateLabel,
+  heldReason, judgeAnswers, judgeLabel, lastHour, originLabel, publishedRepairs, repairedFacts, repairLabel, reviewGroups, summary, uniqueTargets,
+  verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
 import { compilerDeclines, editEvidence, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
@@ -22,6 +23,43 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("requires the actual reopened function and the matching approved frame fall on the new parent", () => {
+    const changed = { unit: "u", symbol: "tick", before: 100, after: 97 };
+    const allowed = { unit: "u", function: "tick", from: 100, to: 97, approved: true, change: "frame" };
+    const base = { exact: 2, total: 10, matchedBytes: 50, codeBytes: 100, report: "base", changes: [changed] };
+    const rechecked = { parent: "head", better: [], falls: [allowed, allowed], facts: [
+      { state: "repaired", map: 8 }, { state: "repaired", original: "value" }, { state: "unchanged", map: 9 }] };
+    expect(approvedFalls({ ...base, rechecked })).toEqual([changed]);
+    expect(approvedFalls({ ...base, repair: true, rechecked })).toEqual([changed]);
+    expect(repairedFacts({ ...base, rechecked })).toBe("1 size fixed · 1 value fixed");
+    expect(approvedFalls(base)).toEqual([]);
+    for (const difference of [{ approved: false }, { unit: "other" }, { change: "code" }, { from: 99 }, { to: 96 }]) {
+      expect(approvedFalls({ ...base, rechecked: { ...rechecked, falls: [{ ...allowed, ...difference }] } })).toEqual([]);
+    }
+  });
+
+  it("distinguishes disagreement, a missing answer and an audit from reviewer fakes", () => {
+    const first = { model: "A", verdict: "natural", grade: "supported", why: "Used", hint: "" };
+    const second = { model: "B", verdict: "nudge", grade: "trick", why: "Padding", hint: "Remove it" };
+    const held = { ...item("h", 1), status: "held", verdict: "held", savedNatural: false, final: null, readings: { first, second } };
+    expect(judgeAnswers(held)).toEqual(["Judge 1 · A · proven · Used", "Judge 2 · B · fake · Padding · Hint · Remove it"]);
+    expect(heldReason(held)).toContain("disagree");
+    expect(heldReason({ ...held, readings: { first } })).toContain("did not answer");
+    expect(reviewGroups([held]).held).toEqual([held]);
+    const refused: Item = { ...held, status: "clue", verdict: "nudge", judgeClass: "trick", reviewBy: "audit",
+      audit: { accepted: false, reason: "Unnecessary" } };
+    expect(gateLabel(refused)).toBe("Audit refused");
+    expect(reviewGroups([refused])).toMatchObject({ held: [], reviewer: [], rule: [] });
+  });
+
+  it("preserves missing build details across polls, clears them on replacement and avoids false queue entries", () => {
+    const issue = { seq: 4, at: 10, job: "done", kind: "refusal" as const, missing: "refusal reason" };
+    const merged = mergeJournal({ ...blank(), rows: [item("done", 1)], buildIssues: [issue] }, blank());
+    expect(merged.buildIssues).toEqual([issue]);
+    expect(buildQueue(merged)).toMatchObject({ pending: 0, otherRefusals: 1 });
+    expect(mergeJournal(merged, { ...blank(), instance: crypto.randomUUID() }).buildIssues).toBeUndefined();
+  });
+
   it("counts each code-right target once until it finishes, including incidental matches and corrections", () => {
     const s = blank();
     const base = { exact: 5, total: 10, matchedBytes: 50, codeBytes: 100, report: "base", changes: [] };
@@ -145,7 +183,7 @@ describe("the dashboard journal", () => {
     const rule: Item = { ...reviewer, id: "rule", reviewBy: "rule" };
     const rows = [rule, reviewer, clue, { ...clue, id: "unknown", status: "withdrawn" }];
     expect(rows.map(gateLabel)).toEqual(["Fake · former rule", "Fake · reviewer", "", "fake"]);
-    expect(reviewGroups(rows)).toEqual({ all: rows, rule: [rule], reviewer: [reviewer] });
+    expect(reviewGroups(rows)).toEqual({ all: rows, held: [], rule: [rule], reviewer: [reviewer] });
     const updated = mergeJournal({ ...blank(), rows }, { ...blank(), rows: [item("rule", 2)] });
     expect(reviewGroups(updated.rows)).toMatchObject({ rule: [], reviewer: [reviewer] });
     expect(updated.rows).toHaveLength(4);
@@ -366,8 +404,8 @@ describe("the dashboard journal", () => {
         declines: [{ unit: "one", symbol: "other", before: 96, after: 90 }] } },
       { seq: 3, at: 6, job: "copy", hash: "", result: { reason: "duplicate" } },
     );
-    expect(buildQueue(s)).toEqual({ pending: 1, reasons: "1 made others worse" });
-    expect(buildQueue({ ...s, since: 7 })).toEqual({ pending: 1, reasons: "" });
+    expect(buildQueue(s)).toEqual({ pending: 1, reasons: "1 made others worse", otherRefusals: 0 });
+    expect(buildQueue({ ...s, since: 7 })).toEqual({ pending: 1, reasons: "", otherRefusals: 0 });
     expect(buildQueue({ ...s, state: "unavailable" }).pending).toBeNull();
     expect(buildQueue({ ...s, gate: false }).pending).toBeNull();
   });

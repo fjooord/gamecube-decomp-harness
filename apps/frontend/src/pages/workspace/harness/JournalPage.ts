@@ -10,11 +10,11 @@ import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
 import { TabButton } from "./subphases/run/components/work-tables/WorkTables";
-import { activity, buildQueue, codePercent, codeRightLabel, codeRightResults, correctionLabel, finished, finishedLabel, formatScore, gateLabel,
-  lastHour, nearer, originLabel, publishedRepairs, repairLabel, reviewGroups, reviewLabels, sharedRepair, signed, stamp, summary, uniqueTargets, verificationLabel,
+import { activity, approvedFalls, buildQueue, codePercent, codeRightLabel, codeRightResults, correctionLabel, finished, finishedLabel, formatScore, gateLabel,
+  heldReason, judgeAnswers, lastHour, nearer, originLabel, publishedRepairs, repairedFacts, repairLabel, reviewGroups, reviewLabels, sharedRepair, signed, stamp, summary, uniqueTargets, verificationLabel,
   withdrawalReason, type Snapshot } from "./journalSummary";
 
-const reviewFilters = ["all", "rule", "reviewer"] as const;
+const reviewFilters = ["all", "held", "rule", "reviewer"] as const;
 const ReviewFilter = Schema.Literals(reviewFilters);
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
@@ -94,16 +94,23 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 
 function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   const jobs = new Map(s.rows.map(r => [r.id, r]));
-  const rows = s.builds.filter(b => b.at >= s.since).reverse();
+  const missing = new Set(s.buildIssues?.filter(b => b.missing.includes("function changes")).map(b => b.seq));
+  const gaps = (s.buildIssues ?? []).filter(b => b.kind !== "details").map(b => ({ ...b, result: {
+    reason: b.kind === "refusal" ? "Refused · reason unavailable" : "Full-build measurement unavailable",
+    declines: undefined,
+  } }));
+  const rows = [...s.builds, ...gaps].filter(b => b.at >= s.since).sort((a, b) => b.seq - a.seq);
   if (!rows.length) return EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No builds in this period." });
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
     h.table.class("min-w-[800px]").children(
       h.thead.children(h.tr.children([s.recorded ? "Run time" : "Measured", "Patch", "Exact", "Matched code", "Changes"].map(label =>
         h.th.key(label).children(label)))),
-      h.tbody.children(rows.map(({ at, job, seq, result }) =>
-        h.tr.key(String(seq)).class("row-rhythm-1").children(
+      h.tbody.children(rows.map(({ at, job, seq, result }) => {
+        const approved = "report" in result ? approvedFalls(result) : [];
+        const facts = "report" in result ? repairedFacts(result) : "";
+        return h.tr.key(String(seq)).class("row-rhythm-1").children(
           h.td.children(stamp(at) + (!s.afterRun && s.recorded && (!job || jobs.get(job)?.afterRun) ? " · Recorded" : "")),
-          h.td.children(job ? h.a.attr("href", href(job)).class("text-fg hover:underline").children(jobs.get(job)?.symbol ?? "#" + seq) : "Baseline",
+          h.td.children(job ? h.a.attr("href", href(job)).class("text-fg hover:underline").children("#" + seq + " · " + (jobs.get(job)?.symbol ?? "Job")) : "Baseline",
             job && jobs.has(job) ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(jobs.get(job)!)) : null),
           "reason" in result ? h.td.attr("colspan", "3").class("whitespace-normal break-words text-warn").children(
             result.reason,
@@ -113,16 +120,20 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
             h.td.key("exact").children(num(result.exact)),
             h.td.key("code").children(codePercent(result).toFixed(3) + "%"),
             h.td.key("changes").class("whitespace-normal break-words").children(h.details.children(
-              h.summary.class("cursor-pointer").children(result.codeRight ? codeRightLabel
+              h.summary.class("cursor-pointer").children(missing.has(seq) ? "Function changes unavailable" : result.codeRight ? codeRightLabel
                 : sharedRepair(result) ? repairLabel(result.changes.filter(nearer).length)
                 : result.changes.some(finished) ? finishedLabel(result.changes.filter(finished).length)
-                : num(result.changes.length) + " changed"),
+                : num(result.changes.length) + " changed",
+                facts ? " · " + facts : null,
+                approved.length ? h.span.class("text-warn").children(" · Approved falls · " + approved.length) : null),
               result.changes.map((c, i) => h.div.key(String(i)).class(c.after < c.before ? "text-down" : "text-up")
-                .children(c.unit + " · " + c.symbol + " " + formatScore(c.before) + " → " + formatScore(c.after))),
+                .children(c.unit + " · " + c.symbol + " " + formatScore(c.before) + " → " + formatScore(c.after) +
+                  (approved.includes(c) ? " · Approved fall · stack only" : ""))),
               h.div.class("break-all text-dim").children("Report " + result.report),
             )),
           ],
-        ))),
+        );
+      })),
     ),
   );
 }
@@ -135,11 +146,16 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search:
     ? "Shared repair · " + (r.repairOf ? "Worker" : originLabel(r)) : originLabel(r);
   const gate = (r: Snapshot["rows"][number]) => {
     const label = gateLabel(r) || r.verdict || (r.exact ? "No verdict" : "–");
-    const reason = r.status === "withdrawn" ? withdrawalReason(r) : r.fakeReason;
-    if (!reason && !r.hint) return label;
+    const reason = r.status === "withdrawn" ? withdrawalReason(r) : heldReason(r) || r.audit?.reason || r.fakeReason;
+    const answers = judgeAnswers(r);
+    if (!reason && !r.hint && !answers.length) return label;
     return h.details.children(
-      h.summary.class("cursor-pointer text-warn normal-case tracking-normal").children(label),
+      h.summary.class("cursor-pointer normal-case tracking-normal " + (r.verdict === "natural" ? "text-soft" : "text-warn"))
+        .children(label, r.readings?.second ? " · 2 judges" : null),
       reason ? h.div.class("mt-1 text-soft").children(reason) : null,
+      answers.map((answer, i) => h.div.key(String(i)).class("mt-2 max-h-36 overflow-auto text-soft")
+        .attr("tabindex", "0").children(answer)),
+      r.audit?.from ? h.a.class("underline").attr("href", href(r.audit.from)).children("Original judge answers") : null,
       r.hint ? h.div.class("mt-1 text-soft").children("Hint · " + r.hint) : null,
     );
   };
@@ -153,10 +169,10 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search:
   const controls = groups ? h.div.class("flex flex-wrap items-center gap-2").children(
     search,
     h.span.class("text-xs text-dim").children("Latest verdict per job"),
-    h.div.attrs({ role: "tablist", "aria-label": "Latest verdict per job" }).class("flex min-w-0").children(
+    h.div.attrs({ role: "tablist", "aria-label": "Latest verdict per job" }).class("flex min-w-0 flex-wrap").children(
       reviewFilters.map(key => TabButton(h, {
         label: reviewLabels[key] + " (" + num(groups[key].length) + ")", active: key === reviews.selected,
-        className: "min-w-0 border-r-0 last:border-r", onClick: reviews.select(key),
+        className: "min-w-0", onClick: reviews.select(key),
       }).key(key)),
     ),
   ) : search;
@@ -206,8 +222,13 @@ export const JournalPage = definition.make({
     const { measured, below100, active, finished, saved, checked, held, models } = summary(s);
     const codeRight = codeRightResults(s);
     const repairs = measured?.points.filter(b => sharedRepair(b.result)).length;
+    const falls = measured?.points.flatMap(b => {
+      const approved = approvedFalls(b.result);
+      return approved.length ? [{ ...b, approved }] : [];
+    }) ?? [];
+    const approved = falls.reduce((sum, b) => sum + b.approved.length, 0);
     const metric = measured?.latest.result;
-    const { pending, reasons } = buildQueue(s);
+    const { pending, reasons, otherRefusals } = buildQueue(s);
     const title = WORKSPACE_SECTIONS.find(i => i.id === section)?.label ?? "Harness";
     const choose = (label: string, code: boolean) => Button(h, {
       children: label, onClick: Message.Metric({ code }), tone: model.code === code ? "primary" : "default",
@@ -234,15 +255,31 @@ export const JournalPage = definition.make({
           (s.recorded || (s.correction && measured.latest.seq <= s.correction.through) ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
         below100 !== null ? h.span.children(below100.toLocaleString() + " below 100% (includes stack-only differences)") : null,
-        codeRight.count ? h.span.class("text-soft").children(codeRightLabel + " · " + num(codeRight.count) +
-          (codeRight.count === 1 ? " function · " : " functions · ") + num(codeRight.bytes) + " bytes") : null,
+        measured ? h.span.class("text-soft").children(codeRightLabel + " · " + num(codeRight.count) +
+          " in game, not exact" + (codeRight.bytes ? " · " + num(codeRight.bytes) + " bytes" : "")) : null,
         repairs ? h.button.attr("type", "button").class("text-soft hover:underline")
           .on("click", open("harness", true)).children(num(repairs) + (repairs === 1 ? " shared repair" : " shared repairs")) : null,
-        h.span.class(held ? "text-warn" : "text-dim").children(num(held) + " held"),
+        held ? h.details.class("min-w-0").children(
+          h.summary.class("cursor-pointer text-warn normal-case tracking-normal").children(num(held) + " held for audit"),
+          s.rows.filter(r => r.status === "held").map(r => h.div.key(r.id).class("mt-1 wrap-anywhere").children(
+            h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol), " · " + heldReason(r))),
+        ) : h.span.children("0 held for audit"),
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
-          .on("click", open("harness", true)).children(num(measured.refused.length) + " refused" + (reasons ? " · " + reasons : "")) : null,
-        measured?.drops.length ? h.span.class("text-down").children(num(measured.drops.length) + " declines") : null,
+          .on("click", open("harness", true)).children(num(measured.refused.length + otherRefusals) + " refused" + (reasons ? " · " + reasons : "")) : null,
+        approved ? h.details.class("min-w-0").children(
+          h.summary.class("cursor-pointer text-warn normal-case tracking-normal").children("Approved falls · " + num(approved)),
+          falls.toReversed().map(b => {
+            const r = s.rows.find(r => r.id === b.job);
+            return h.div.key(String(b.seq)).class("mt-2 wrap-anywhere").children(
+              h.a.attr("href", href(b.job)).class("text-fg underline").children("#" + b.seq + " · " + (r?.importFile || r?.symbol || "Patch")),
+              " · " + stamp(b.at) + " · " + num(b.approved.length) + " reopened",
+              b.approved.map((c, i) => h.div.key(String(i)).class("text-down")
+                .children(c.unit + " · " + c.symbol + " · 100% → " + formatScore(c.after) + " · stack only")));
+          }),
+        ) : measured ? h.span.children("Approved falls · 0") : null,
+        measured && measured.drops.length > approved ? h.span.class("text-down")
+          .children(num(measured.drops.length - approved) + (approved ? " other declines" : " declines")) : null,
         !s.gate && s.builds.length > 1 ? h.span.children("Separate review · No gate verdicts in journal") : null,
       ),
     );
@@ -271,7 +308,7 @@ export const JournalPage = definition.make({
           ["Finished", num(finished.length) + " jobs on " + num(uniqueTargets(finished)) + " functions"],
           ["100% tests", num(finished.reduce((sum, r) => sum + r.perfectTests, 0)) + " attempts in finished jobs"],
           ["100% checks", num(uniqueTargets(checked)) + " functions passed a compiler check"],
-          ["Held", num(held) + " awaiting a decision"],
+          ["Held", num(held) + " awaiting audit"],
           ["Natural", s.gate ? num(uniqueTargets(saved)) + " saved functions" : "Gate not recorded"],
           ["Full build", metric ? metric.matchedBytes.toLocaleString() + " / " + metric.codeBytes.toLocaleString() + " matched code bytes" : "Not measured"],
         ] }),
@@ -320,6 +357,14 @@ export const JournalPage = definition.make({
         ) : recording ? h.span.class("text-[11px] text-dim").children(activity(s) + recording) : null,
         s.correction && !detail && (section === "harness" || section === "overview")
           ? h.div.key("correction").class("border-l-2 border-line2 pl-3 text-xs text-soft").children(correctionLabel(s)) : null,
+        s.buildIssues?.length ? h.details.key("buildIssues").class("min-w-0 text-xs text-warn").children(
+          h.summary.class("cursor-pointer normal-case tracking-normal").children(
+            "Build #" + s.buildIssues[0]!.seq + " · " + s.buildIssues[0]!.missing + " unavailable" +
+            (s.buildIssues.length > 1 ? " · " + (s.buildIssues.length - 1) + " more" : "") +
+            (s.buildIssues.some(b => b.kind === "measurement") ? " · Showing last readable measurements" : "")),
+          s.buildIssues.map(b => h.div.key(String(b.seq)).class("mt-1").children(
+            "#" + b.seq + " · " + stamp(b.at) + " · " + b.missing + " unavailable")),
+        ) : null,
         s.verification !== undefined && !detail && (section === "harness" || section === "overview")
           ? h.details.key("verification").class("min-w-0 text-xs").children(
             h.summary.class("cursor-pointer " + (s.verification?.blockedAt ? "text-down" : !s.verification || s.verification.failures ? "text-warn" : "text-soft"))
