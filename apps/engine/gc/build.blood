@@ -201,8 +201,15 @@ priv fn run_compiler(u: Unit, tree: str, more: [str], made: str, real: bool, too
     }
 }
 
+/// The parts of the compiler's output with an error. A file can have many warnings before the first one.
+pub fn only_errors(output: str) -> str {
+    let out = ""
+    for part in "\n$output".split("\n### ") { if part.contains("Error:") { out.push("### ${part.trim()}\n") } }
+    if out == "" { output.clone() } else { out }
+}
+
 priv fn compiler_message(run: std.sys.BytesOutput) -> str {
-    let text = "${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}".trim()
+    let text = only_errors("${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}").trim()
     if text.len() == 0 { return "the compiler stopped with ${run.status}" }
     text[0..text.floor_char_boundary(std.num.min(text.len(), 1500))].clone()
 }
