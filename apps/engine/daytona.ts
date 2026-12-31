@@ -10,6 +10,31 @@ const resources = { cpu: 0.125, cpuMax: 0.5, memory: 0.5, memoryMax: 0.5, diskMa
 const idle = 60
 const slots = 100
 
+// The image archive can round a timestamp up by a few nanoseconds. Ninja
+// compares these outputs with .ninja_deps and would recompile the whole game.
+// Restore the packaged version before the builder installs any newer files.
+const prepareImage = `python3 -I - <<'PY'
+import json, os, subprocess
+with open("/opt/gc/times.json") as f:
+    for path, stamp in json.load(f).items():
+        if path.startswith("build/GMSJ01/") and path.endswith((".o", "config.json", ".mch")):
+            os.utime(path, ns=(stamp, stamp))
+
+def plan():
+    return subprocess.check_output(["ninja", "-n"], text=True).splitlines()
+
+if plan() != ["[1/1] PROGRESS"]:
+    raise RuntimeError("The prepared image has pending builds")
+source = "src/MoveBG/MapObjTown.cpp"
+before = os.stat(source)
+try:
+    os.utime(source)
+    if plan() != ["[1/3] MWCC build/GMSJ01/src/MoveBG/MapObjTown.o", "[2/3] REPORT", "[3/3] PROGRESS"]:
+        raise RuntimeError("One source edit must rebuild only its object and report")
+finally:
+    os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+PY`
+
 interface Box {
   readonly id: string
   readonly state: string
@@ -172,6 +197,7 @@ export const daytonaRun = Effect.fn("engine.daytonaRun")(function* (
     }
     yield* request("prepare", async () => {
       if (box.state !== "started") await ready(box)
+      await setup(prepareImage)
       if (snapshot.update) {
         await box.fs.writeBytes("/tmp/game-update", snapshot.update.bytes)
         const installed = await box.exec({
