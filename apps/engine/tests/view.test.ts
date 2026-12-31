@@ -7,11 +7,21 @@ import { Journal } from "../store"
 import { recorder } from "../measure"
 import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
-import { judgePending, viewerJournal } from "../view/server"
+import { agentPrompts, judgePending, viewerJournal } from "../view/server"
+import { system, workerPrompt } from "../prompt"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
 const check = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "+return a+b;" }
+
+test("Agents previews the current gate until a recording supplies the worker's actual prompt", () => {
+  const [preview] = agentPrompts()
+  expect(preview).toBe(workerPrompt({ accessor: true, tries: true }))
+  expect(preview).toContain("at least three wrong places")
+  expect(preview).toContain("same place in many functions")
+  expect(preview).not.toContain("{{")
+  expect(agentPrompts(system)[0]).toBe(system)
+})
 
 test("overwriting a journal in place resets cached rows and both browser cursors", () => {
   const dir = mkdtempSync(join(tmpdir(), "journal-copy-"))
