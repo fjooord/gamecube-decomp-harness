@@ -28,8 +28,26 @@ const finishedJobs = (n: number) => num(n) + (n === 1 ? " job finished" : " jobs
 
 function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   if (!s.lead) return null;
-  const { latest, queued, waiting, waitingImports } = s.lead;
+  const { latest, queued, waiting, waitingImports, batches } = s.lead;
   const hour = lastHour(s);
+  const sources = [
+    hour.imports ? num(hour.imports) + (hour.imports === 1 ? " import" : " imports") : "",
+    hour.rechecks ? num(hour.rechecks) + (hour.rechecks === 1 ? " recheck" : " rechecks") : "",
+  ].filter(Boolean).join(", ");
+  const group = (title: string, entries: typeof batches) => !entries.length ? null :
+    h.details.key(title).class("min-w-0").children(
+      h.summary.class("cursor-pointer text-soft hover:text-fg").children(title + " (" +
+        num(entries.reduce((n, b) => n + b.total, 0)) + " · " +
+        num(entries.reduce((n, b) => n + b.waiting, 0)) + " waiting)"),
+      h.div.class("mt-2 max-h-64 overflow-auto").children(entries.map(b =>
+        h.div.key(b.recheckOf ?? b.importFile!).class("border-t border-line py-1.5 wrap-anywhere").children(
+          b.recheckOf ? h.a.class("underline").attr("href", href(b.recheckOf))
+            .children(s.rows.find(r => r.id === b.recheckOf)?.symbol ?? "Original job") : b.importFile,
+          h.span.class("text-dim").children(" · " + num(b.total) + " total · " + num(b.waiting) + " waiting · " +
+            num(b.active) + " active · " + num(b.done) + " processed" + (b.obsolete ? " · " + num(b.obsolete) + " obsolete" : "") +
+            (b.removed ? " · " + num(b.removed) + " removed" : "")),
+        ))),
+    );
   const targets = (title: string, rows: typeof latest, total?: number) => h.details.key(title).class("min-w-0").children(
     h.summary.class("cursor-pointer text-soft hover:text-fg").children(
       title + " (" + rows.length + (total === undefined ? "" : " of " + num(total)) + ")"),
@@ -37,7 +55,7 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.div.key(String(t.id)).class("border-t border-line py-1.5 wrap-anywhere").children(
         h.span.class("text-dim").children("#" + t.id + " · " + t.state + " · "),
         t.job ? h.a.class("underline").attr("href", href(t.job)).children(t.symbol) : h.strong.children(t.symbol),
-        h.span.class("text-dim").children(" · " + t.unit + (t.importFile ? " · Import · " + t.importFile : "")),
+        h.span.class("text-dim").children(" · " + t.unit + (t.recheckOf ? " · Patch recheck" : t.importFile ? " · Import · " + t.importFile : "")),
         h.div.class("text-soft").children(t.note || "No note"),
       ))),
   );
@@ -47,10 +65,11 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.span.class(hour.rate === null ? "text-dim" : hour.rate < 0 ? "text-down" : "text-up")
         .attr("title", "Net change in exact functions in full builds over the last 60 minutes")
         .children(hour.rate === null ? "Full-build rate unavailable" : signed(hour.rate) + " exact functions/h"),
-      hour.rate !== null ? h.span.children(signed(hour.rate - hour.fromImports - hour.fromSearch - hour.unknown) + " from workers · " +
-        signed(hour.fromImports) + " from imports" + (hour.fromSearch || hour.searches ? " · " + signed(hour.fromSearch) + " from search" : "") +
+      hour.rate !== null ? h.span.children(signed(hour.rate - hour.fromImports - hour.fromRechecks - hour.fromSearch - hour.unknown) + " from workers · " +
+        signed(hour.fromImports) + " from imports" + (hour.fromRechecks || hour.rechecks ? " · " + signed(hour.fromRechecks) + " from rechecks" : "") +
+        (hour.fromSearch || hour.searches ? " · " + signed(hour.fromSearch) + " from search" : "") +
         (hour.unknown ? " · " + signed(hour.unknown) + " unknown" : "")) : null,
-      h.span.children(finishedJobs(hour.jobs) + (hour.imports ? " (" + num(hour.imports) + (hour.imports === 1 ? " import)" : " imports)") : "")),
+      h.span.children(finishedJobs(hour.jobs) + (sources ? " (" + sources + ")" : "")),
       h.span.children(num(hour.natural) + " natural functions"),
       h.span.children(num(hour.nudges) + " nudges"),
       hour.searches ? h.span.children(num(hour.searches) + " solved by search") : null,
@@ -60,7 +79,9 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
     latest.length ? h.div.class("grid gap-2 @min-[650px]:grid-cols-2").children(
       targets("Latest additions", latest),
       waiting ? targets("Waiting targets", queued, waiting) : null,
-      waitingImports ? h.span.class("text-dim").children(num(waitingImports) + (waitingImports === 1 ? " queued import" : " queued imports")) : null,
+      batches ? group("File imports", batches.filter(b => b.importFile)) :
+        waitingImports ? h.span.class("text-dim").children(num(waitingImports) + (waitingImports === 1 ? " queued import" : " queued imports")) : null,
+      batches ? group("Patch rechecks", batches.filter(b => b.recheckOf)) : null,
     ) : null,
   );
 }
@@ -99,7 +120,7 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 
 function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, reviews: boolean) {
   const rows = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
-    [r.unit, r.symbol, r.source, r.id, r.verdict].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+    [r.unit, r.symbol, r.source, r.id, r.verdict, originLabel(r)].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.last - a.last);
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
     h.table.class("min-w-[800px]").children(
@@ -107,7 +128,7 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, revie
         h.th.key(label).children(label)))),
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
         h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol),
-          r.importFile || r.searchSolved ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
+          r.importFile || r.recheckOf || r.searchSolved ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
         h.td.children(r.verdict || (r.exact ? "No verdict" : "–")), h.td.children(r.ended === null ? r.step : r.status),
       ))),
@@ -210,6 +231,7 @@ export const JournalPage = definition.make({
             h.div.class("flex flex-wrap items-center gap-3").children(
               h.strong.class("text-up").children(num(active.length) + " active"),
               active.some(r => r.importFile) ? h.span.children(num(active.filter(r => r.importFile).length) + " importing") : null,
+              active.some(r => r.recheckOf) ? h.span.children(num(active.filter(r => r.recheckOf).length) + " rechecking") : null,
               models ? h.span.class("text-fg").children(models) : null,
               h.span.children(finishedJobs(finished.length)),
               h.span.children(num(checked.length) + " compiler-checked at 100%"),
