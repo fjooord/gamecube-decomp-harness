@@ -1,4 +1,5 @@
 import type { Item, Snapshot } from "../../../../../engine/view/reader";
+import type { Measurement } from "../../../../../engine/measure/history";
 import { codePercent, progress } from "../../../../../engine/measure/progress";
 export type { Item, Snapshot };
 export { codePercent, progress };
@@ -20,8 +21,45 @@ export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.string
 export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
 export const judgeLabel = (grade: unknown) =>
   grade === "supported" ? "proven" : grade === "plausible" ? "looks real" : grade === "trick" ? "fake" : "";
+// The first withdrawals predate judge classes. Keep the original note and
+// verdict in the journal, and apply the display fallback only to withdrawals.
+export const displayClass = (row: Item) => row.judgeClass ?? (row.status === "withdrawn" ? "trick" : undefined);
+export const withdrawalReason = (row: Item) => row.judgeClass && row.reason ? row.reason
+  : "Judge reason not recorded" + (row.reason ? " · Earlier withdrawal · " + row.reason : "");
 export const originLabel = (row: Item) => row.recheckOf ? "Patch recheck"
   : row.importFile ? "Import · " + row.importFile : row.searchSolved ? "Search" : "Worker";
+
+type Change = Measurement["changes"][number];
+export const finished = (c: Change) => c.before < 100 && c.after === 100;
+export const finishedLabel = (count: number) => count + (count === 1 ? " function finished" : " functions finished");
+
+/** The current build series already replaces superseded publications. Match
+ * the whole fix before filtering, so finding a sibling preserves its context. */
+export function confirmedChanges(s: Snapshot, found: (...fields: string[]) => boolean) {
+  type Row = Change & { seq: number; job: Item | undefined; changes?: readonly Change[] };
+  const matches: Row[] = [], gains: Row[] = [], breakages: Row[] = [];
+  const jobs = new Map(s.rows.map(r => [r.id, r]));
+  let count = 0;
+  for (const { at, seq, job: id, result } of s.builds.toReversed()) {
+    if (!id || at < s.since || !("changes" in result)) continue;
+    const job = jobs.get(id);
+    const changes = result.changes.filter(c => c.before !== c.after);
+    const visible = changes.filter(c => found(c.symbol, c.unit, id, job?.symbol ?? "",
+      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass)));
+    if (!visible.length) continue;
+    const exact = changes.filter(finished);
+    const target = exact.find(c => c.unit === job?.unit && c.symbol === job.symbol) ?? exact[0];
+    if (target) {
+      count += exact.length;
+      matches.push({ ...target, job, seq, changes });
+    }
+    for (const c of visible) {
+      if (c.after < c.before) breakages.push({ ...c, job, seq });
+      else if (!finished(c)) gains.push({ ...c, job, seq });
+    }
+  }
+  return { matches, gains, breakages, count };
+}
 
 export function verificationLabel(s: Snapshot, latest?: number) {
   const v = s.verification;

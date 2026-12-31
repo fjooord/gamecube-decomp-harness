@@ -9,7 +9,8 @@ import { WORKSPACE_SECTIONS, WorkspaceSection } from "@/routing";
 import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
-import { activity, buildQueue, codePercent, correctionLabel, formatScore, judgeLabel, lastHour, originLabel, signed, stamp, summary, uniqueTargets, verificationLabel, type Snapshot } from "./journalSummary";
+import { activity, buildQueue, codePercent, correctionLabel, displayClass, finished, finishedLabel, formatScore, judgeLabel,
+  lastHour, originLabel, signed, stamp, summary, uniqueTargets, verificationLabel, withdrawalReason, type Snapshot } from "./journalSummary";
 
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
@@ -107,7 +108,8 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
             h.td.key("exact").children(num(result.exact)),
             h.td.key("code").children(codePercent(result).toFixed(3) + "%"),
             h.td.key("changes").class("whitespace-normal break-words").children(h.details.children(
-              h.summary.class("cursor-pointer").children(num(result.changes.length) + (result.changes.length === 1 ? " function" : " functions")),
+              h.summary.class("cursor-pointer").children(result.changes.some(finished) ? finishedLabel(result.changes.filter(finished).length)
+                : num(result.changes.length) + " changed"),
               result.changes.map((c, i) => h.div.key(String(i)).class(c.after < c.before ? "text-down" : "text-up")
                 .children(c.unit + " · " + c.symbol + " " + formatScore(c.before) + " → " + formatScore(c.after))),
               h.div.class("break-all text-dim").children("Report " + result.report),
@@ -120,16 +122,16 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 
 function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, reviews: boolean) {
   const gate = (r: Snapshot["rows"][number]) => {
-    const label = judgeLabel(r.judgeClass) || r.verdict || (r.exact ? "No verdict" : "–");
+    const label = judgeLabel(displayClass(r)) || r.verdict || (r.exact ? "No verdict" : "–");
     if (r.status !== "withdrawn" && !r.hint) return label;
     return h.details.children(
       h.summary.class("cursor-pointer text-warn").children(label),
-      r.status === "withdrawn" ? h.div.class("mt-1 text-soft").children(r.reason) : null,
+      r.status === "withdrawn" ? h.div.class("mt-1 text-soft").children(withdrawalReason(r)) : null,
       r.hint ? h.div.class("mt-1 text-soft").children("Hint · " + r.hint) : null,
     );
   };
   const rows = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
-    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, judgeLabel(r.judgeClass), originLabel(r)]
+    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, judgeLabel(displayClass(r)), originLabel(r)]
       .join(" ").toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.last - a.last);
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(

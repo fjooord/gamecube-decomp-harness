@@ -3,8 +3,9 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, correctionLabel, judgeLabel, lastHour, originLabel, summary, uniqueTargets, verificationLabel } from "@/pages/workspace/harness/journalSummary";
-import { measurementSummary } from "@/pages/workspace/trace/EngineTrace";
+import { awayFromTools, buildQueue, confirmedChanges, correctionLabel, displayClass, finishedLabel, judgeLabel, lastHour,
+  originLabel, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
+import { compilerDeclines, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
@@ -21,6 +22,51 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("keeps code and stack changes separate and leaves older compiler declines unclassified", () => {
+    const fall = { unit: "game", function: "frame", from: 98.3, to: 98.2, bytes: 4 };
+    expect(compilerDeclines([{ ...fall, change: "code" }, { ...fall, change: "frame" }, fall])).toEqual([
+      "Code · game · frame 98.3% → 98.2% · 4 bytes",
+      "Stack offset · game · frame 98.3% → 98.2% · 4 bytes",
+      "Type not recorded · game · frame 98.3% → 98.2% · 4 bytes",
+    ]);
+    expect(compilerDeclines(undefined)).toEqual([]);
+  });
+
+  it("groups shared matches by published build, preserving sibling scores, declines and the function count", () => {
+    const s = blank();
+    const job = item("fix", 2);
+    s.rows.push(job);
+    const changes = [
+      { unit: "two", symbol: "sibling", before: 89, after: 100 },
+      { unit: "one", symbol: job.symbol, before: 99.999, after: 100 },
+      { unit: "two", symbol: "frame", before: 98.3, after: 98.2 },
+      { unit: "two", symbol: "partial", before: 70, after: 90 },
+    ];
+    const result = { exact: 7, total: 10, matchedBytes: 70, codeBytes: 100, report: "build", changes };
+    s.builds.push({ seq: 1, at: 1, job: "", hash: "", result: { ...result, changes: [] } },
+      { seq: 2, at: 2, job: job.id, hash: "", result },
+      { seq: 3, at: 3, job: "retry", hash: "", result: { reason: "duplicate" } },
+      { seq: 4, at: 4, job: "failed", hash: "", result: { reason: "made others worse", declines: [changes[2]!] } });
+    const group = confirmedChanges(s, () => true);
+    expect(group.matches).toEqual([{ ...changes[1], changes, seq: 2, job }]);
+    expect(finishedLabel(group.count)).toBe("2 functions finished");
+    expect(group.breakages.map(c => c.symbol)).toEqual(["frame"]);
+    expect(group.gains.map(c => c.symbol)).toEqual(["partial"]);
+    expect(confirmedChanges(s, symbol => symbol === "sibling").matches).toEqual(group.matches);
+    expect(confirmedChanges({ ...s, since: 3 }, () => true).count).toBe(0);
+    const replaced = mergeJournal(s, { ...blank(), instance: crypto.randomUUID(), generation: 10 });
+    expect(confirmedChanges(replaced, () => true).count).toBe(0);
+  });
+
+  it("labels only withdrawn legacy nudges as fake and retains the original review note", () => {
+    const old = { ...item("old", 1), verdict: "nudge", status: "withdrawn", reason: "Earlier review note" };
+    expect(judgeLabel(displayClass(old))).toBe("fake");
+    expect(withdrawalReason(old)).toContain("reason not recorded");
+    expect(withdrawalReason(old)).toContain(old.reason);
+    expect(displayClass({ ...old, status: "clue" })).toBeUndefined();
+    expect(withdrawalReason({ ...old, judgeClass: "trick" })).toBe(old.reason);
+  });
+
   it("labels only recorded judge classes and summarizes measured alternatives separately from placements", () => {
     expect(["supported", "plausible", "trick", "natural", undefined].map(judgeLabel))
       .toEqual(["proven", "looks real", "fake", "", ""]);

@@ -1,6 +1,8 @@
+import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { formatScore, judgeLabel, originLabel, stamp, workerModel, type Item, type Snapshot } from "../harness/journalSummary";
+import { displayClass, finished, finishedLabel, formatScore, judgeLabel, originLabel, stamp, withdrawalReason,
+  workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
 
@@ -9,6 +11,13 @@ type Props = { s: Snapshot; job: Item; href: (id: string) => string };
 const pct = (n: unknown) => formatScore(typeof n === "number" ? n : null);
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const time = (at: number) => clock.format(at);
+
+export function compilerDeclines(falls: unknown) {
+  return asArray(falls).map(asObject).map(f => {
+    const kind = f.change === "frame" ? "Stack offset" : f.change === "code" ? "Code" : "Type not recorded";
+    return kind + " · " + f.unit + " · " + f.function + " " + pct(f.from) + " → " + pct(f.to) + " · " + f.bytes + " bytes";
+  });
+}
 
 export function measurementSummary(raw: unknown) {
   const report = asObject(raw);
@@ -33,9 +42,11 @@ function pretty(raw: string) {
 export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const withdrawn = job.status === "withdrawn";
   const build = s.builds.findLast((b) => b.job === job.id);
+  const changes = !withdrawn && build && "changes" in build.result ? build.result.changes : [];
+  const gained = changes.filter(finished).length;
   const integrated = !build ? (job.integration?.reason ? "Previously refused · " + job.integration.reason : "")
     : "reason" in build.result ? "Not integrated · " + build.result.reason
-    : `Integrated · ${build.result.exact}/${build.result.total} exact · ${stamp(build.at)}`;
+    : ["Integrated", gained ? finishedLabel(gained) : "", `${build.result.exact}/${build.result.total} exact`, stamp(build.at)].filter(Boolean).join(" · ");
   const fold = (label: string, body: string) =>
     h.details.key(label).class("min-w-0 text-soft").children(
       h.summary.class("cursor-pointer hover:text-fg").children(label),
@@ -52,7 +63,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
     if (kind === "message" || kind === "system" || kind === "start") return null;
     const raw: unknown = JSON.parse(data);
     const d = asObject(raw);
-    const row = (label: string, note = "", tone = "text-fg", detail?: ReturnType<typeof fold>) =>
+    const row = (label: string, note = "", tone = "text-fg", detail?: View.Content<M>) =>
       h.li.key(String(seq)).class("flex gap-3 border-t border-line py-1.5").children(
         h.time.class("shrink-0 text-dim").attr("datetime", new Date(at).toISOString()).attr("title", stamp(at)).children(time(at)),
         h.div.class("min-w-0 break-words").children(
@@ -105,13 +116,19 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "answer":
         return row(text(d.name) + (d.error ? " failed" : ""), typeof d.ms === "number" ? d.ms + " ms" : "",
           d.error ? "text-down" : "text-soft", fold("Tool result", pretty(text(d.text))));
-      case "check":
+      case "check": {
         latestCheck = `${d.status} · ${pct(d.score_after)}`;
+        const falls = compilerDeclines(d.falls);
         return row(`Compiler check · ${d.status} · ${pct(d.score_before)} → ${pct(d.score_after)}`,
-          asArray(d.reasons).join(" "), d.status === "passed" ? "text-up" : "text-down",
-          d.patch ? fold("Diff", text(d.patch)) : undefined);
+          [d.fresh === true && "Rechecked in a fresh checkout", ...asArray(d.reasons)].filter(Boolean).join(" "),
+          d.status === "passed" ? "text-up" : "text-down", h.div.children(
+            falls.length ? fold("Compiler declines (" + falls.length + ")", falls.join("\n")) : null,
+            d.patch ? fold("Diff", text(d.patch)) : null,
+          ));
+      }
       case "review":
         if (job.judgeClass && d.class === job.judgeClass) judgeReason = text(d.why);
+        if (d.withdrawn && !d.class) return row("Withdrawn · fake", text(d.why, "Judge reason not recorded"), "text-warn");
         return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, judgeLabel(d.class)].filter(Boolean).join(" · "),
           [d.why, ...asArray(d.lines), d.hint && "Hint · " + d.hint].filter(Boolean).join(" "),
           d.verdict === "natural" && !withdrawn ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
@@ -133,7 +150,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
   if (job.best !== null) rows.push(["Best test", pct(job.best)]);
   if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
-  if (job.verdict) rows.push(["Gate", job.verdict]);
+  if (job.verdict) rows.push(["Gate", withdrawn ? judgeLabel(displayClass(job)) : job.verdict]);
   if (job.final !== null) rows.push(["Saved", pct(job.final)]);
   if (integrated && !withdrawn) rows.push(["Full build", integrated]);
   if (job.lastTest) rows.push(["Last test", stamp(job.lastTest)]);
@@ -150,8 +167,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       ) : null,
       withdrawn || job.judgeClass || job.hint ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
         h.strong.class(withdrawn ? "text-warn" : "text-fg").children(
-          [withdrawn ? "Withdrawn" : "Judge", judgeLabel(job.judgeClass)].filter(Boolean).join(" · ")),
-        withdrawn ? " · " + job.reason : judgeReason ? " · " + judgeReason : null,
+          [withdrawn ? "Withdrawn" : "Judge", judgeLabel(displayClass(job))].filter(Boolean).join(" · ")),
+        withdrawn ? " · " + withdrawalReason(job) : judgeReason ? " · " + judgeReason : null,
         job.hint ? h.div.class("text-soft").children("Hint · " + job.hint) : null,
       ) : null,
       job.idea ? h.div.class("mb-3 break-words leading-relaxed text-soft").children(
@@ -164,6 +181,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       ) : null,
       scores.some(score => score.seq > 0) ? h.div.class("mb-3").children(TestProgressPanel(h, scores)) : null,
       rows.length ? InfoRows(h, { rows }) : null,
+      changes.length > 1 ? fold("Full-build changes", changes.map(c =>
+        c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after) + (c.after < c.before ? " ↓" : "")).join("\n")) : null,
       ...(build && "reason" in build.result ? build.result.declines ?? [] : []).map((c, i) =>
         h.div.key("decline-" + i).class("break-words py-1 text-down")
           .children(c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after))),
