@@ -65,3 +65,17 @@ real_code, the finished tool on cases with a known answer, 0.1 to 0.5 s for each
 
 By what `why` said, for the 889 cases that did not set the weights: `ours takes the value from the first time` shows 46 and is right in 40,
 a wrong register 56 and 38, another order 72 and 49, other instructions 162 and 81.
+
+The room in the stack frame, on finished functions with one small thing undone. The slots of the finished text are the answer:
+
+  236 where only the frame differs, all with a finished text at 100%
+    says something 77: a room between variables 52, a room below a temporary 24, two variables the other way round 1
+    the finished text has the same room for 52 of the 52
+  144 of the cases with other code, each 4th one
+    says something 22: a room between variables 15, a room below a temporary 6, two variables the other way round 1
+    the finished text has the same room for 15 of the 15
+  A script compared 61 of these 67. The other 6 were read by hand, because the script does not know the name of a constructor or of a
+  variable that got another name. A room below a temporary has no name to look for, so nothing checked these 30.
+  52 of 54 answers are equal to those before this line, but for the line itself. The other 2 hit the time limit of the search.
+
+The recorder with the slots made the object files of all 605 files byte for byte too, with recording off and on.

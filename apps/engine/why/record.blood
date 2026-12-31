@@ -30,6 +30,9 @@ pub struct Step { kind: u64, key: u64, line: i64, text: str, killer: str = "", k
 @derive(Eq)
 pub struct Word { word: u32, name: str }
 
+/// A variable in the stack frame. `at` counts from r1.
+pub struct Slot { at: i64, size: i64, name: str }
+
 pub struct Record {
     /// The place of the function in the file, for a second compile that forces a choice.
     number: u64
@@ -43,6 +46,9 @@ pub struct Record {
     touches: Vec<Touch>
     steps: Vec<Step>
     words: Vec<Word>
+    /// From low to high. `first_slot` is where they start: above the arguments of calls.
+    slots: Vec<Slot>
+    first_slot: i64
 }
 
 priv fn int(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
@@ -61,7 +67,7 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
         start = i + 1
     }
     if end == 0 { return .None }
-    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [], touches: [], steps: [], words: [] }
+    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [], touches: [], steps: [], words: [], slots: [], first_slot: 0 }
     // A temporary can be older than the function that uses it: a pasted function keeps its own.
     for i in 0..end {
         if !lines[i].starts_with("N ") { continue }
@@ -109,6 +115,10 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
                     })
                 }
             }
+            'D' => {
+                if w.len() != 4 { continue }
+                if w[2] != "0" { r.slots.push(Slot { at: int(w[1]), size: int(w[2]), name: w[3].clone() }) } else { r.first_slot = int(w[1]) }
+            }
             'W' => r.words.push(read_word(line)),
             'G' => {
                 let count = std.num.parse_u64(w[2]) ?? 0
@@ -127,6 +137,7 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
             _ => {}
         }
     }
+    for i in 0..r.slots.len() { r.slots[i].at += r.first_slot }
     .Some(move r)
 }
 
