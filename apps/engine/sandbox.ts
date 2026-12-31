@@ -57,6 +57,7 @@ export interface SandboxConfig {
   game?: string
   bundle?: ReturnType<typeof versionBundle>
   commandSeconds: number
+  profile?: "worker" | "build"
 }
 
 // Start with a game version, run commands, remove on scope close. Only the
@@ -100,10 +101,17 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
   }
   // Register this before run. Podman can create a container even when run fails.
   yield* Effect.addFinalizer(() => remove(name).pipe(Effect.orDie))
+  const small = config.profile === "worker"
+  // Podman's optional --init needs catatonit. Both worker images already have Python.
+  // PID 1 must reap orphaned shell children or zombies consume the task allowance.
+  const init = small
+    ? ["--entrypoint=python3", config.image, "-c", "import signal; signal.signal(signal.SIGCHLD, signal.SIG_IGN); signal.pause()"]
+    : ["--entrypoint=sleep", config.image, "infinity"]
   yield* Effect.uninterruptible(host("podman", ["run", "-d", "--name", name, "--label", `${label}=${process.pid}`,
-    "--pull=never", "--http-proxy=false", "--network=none", "--cpus=4", "--memory=2g",
+    "--pull=never", "--http-proxy=false", "--network=none",
+    ...small ? ["--cpus=1", "--memory=512m", "--memory-swap=512m", "--pids-limit=64"] : ["--cpus=4", "--memory=2g"],
     ...volumes,
-    "--workdir=/work", "--entrypoint=sleep", config.image, "infinity"]))
+    "--workdir=/work", ...init]))
 
   // Restart works even when the PID limit prevents another exec. It keeps
   // the writable layer and mounts, including all unchecked edits.
@@ -119,15 +127,22 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
     )
   }
 
+  return { ...commands(name, exec, config.commandSeconds, restart), dir }
+})
+
+export type Execute = (argv: string[], input?: string, seconds?: number) => Effect.Effect<string, SandboxError>
+
+export function commands(name: string, exec: Execute, commandSeconds: number, restart?: Effect.Effect<void, SandboxError>) {
   const gc = (args: string[], input?: string) => {
     const command = ["/opt/gc/gc", ...args]
     if (args[0] === "check") {
-      const check = exec(command, "", Math.max(120, config.commandSeconds))
+      const check = exec(command, "", Math.max(120, commandSeconds))
+      if (!restart) return check
       return check.pipe(Effect.catchIf(error => /resource temporarily unavailable|cannot fork|unable to create thread|pids limit/i.test(error.message),
         () => restart.pipe(Effect.andThen(check))))
     }
     if (input === undefined) return exec(command)
     return exec(["sh", "-ec", `p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"; "$@" "$p"`, "gc", ...command], input)
   }
-  return { name, dir, exec, gc } satisfies Sandbox & { dir: string }
-})
+  return { name, exec, gc } satisfies Sandbox
+}

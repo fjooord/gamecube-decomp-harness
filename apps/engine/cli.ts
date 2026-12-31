@@ -3,6 +3,8 @@ import { parseArgs } from "node:util"
 import { basename, resolve } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
+import { daytonaRun, type DaytonaV2 } from "./daytona"
+import type { VersionBundle } from "./game-version"
 import { fixture, scripted } from "./fake"
 import { imports, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
@@ -13,7 +15,7 @@ import { enqueueImports, runContinuously, type Pending } from "./lead/run"
 import { serveLead } from "./lead/server"
 import { queue } from "./queue"
 import { defaultReviewer } from "./review"
-import { ownerAlive, sweep } from "./sandbox"
+import { sweep } from "./sandbox"
 import { formatTokens, Store } from "./store"
 import { callbacks } from "./tools"
 import { work, WorkerError } from "./worker"
@@ -21,7 +23,7 @@ import { work, WorkerError } from "./worker"
 // New databases and exports contain the full transcript and the candidate patch.
 process.umask(0o077)
 
-const program = Effect.gen(function* () {
+const program = (client?: DaytonaV2) => Effect.gen(function* () {
   const { values, positionals } = yield* Effect.try(() => parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true, options: {
       snapshot: { type: "boolean" }, db: { type: "string" }, port: { type: "string" }, host: { type: "string" },
@@ -91,8 +93,19 @@ const program = Effect.gen(function* () {
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(contextFor(model)))
     }
     yield* writerLock(journal.db)
+    const backend = yield* Config.String("ENGINE_SANDBOX").pipe(Config.withDefault((fake || command === "import") && !client ? "podman" : "daytona"))
+    if (backend !== "podman" && backend !== "daytona")
+      return yield* new WorkerError({ message: "Set ENGINE_SANDBOX to daytona or podman." })
+    if (backend === "daytona" && !client)
+      return yield* new WorkerError({ message: "Use bun apps/engine/launch.ts run for Daytona." })
     yield* sweep
-    journal.recover(ownerAlive)
+    const cloud = backend === "daytona" ? yield* daytonaRun(client!, yield* Effect.try(() => {
+      // The writer lock makes an interrupted run safe to recover by label.
+      journal.db.run("CREATE TABLE IF NOT EXISTS sandbox_run (id INTEGER PRIMARY KEY, run TEXT NOT NULL)")
+      journal.db.run("INSERT OR IGNORE INTO sandbox_run VALUES (1,?)", [crypto.randomUUID()])
+      return journal.db.query<{run: string}, []>("SELECT run FROM sandbox_run WHERE id=1").get()!.run
+    }), yield* Config.Int("ENGINE_SANDBOX_SECONDS").pipe(Config.withDefault(2400))) : undefined
+    journal.recover(() => false)
     const shared = game ? yield* sharedGame(journal, game, config.image, command === "run" ? values.from : undefined) : undefined
     const start = Date.now()
     const counts = { matched: 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
@@ -104,7 +117,9 @@ const program = Effect.gen(function* () {
         ...(imported && { origin: "import", from: imported.from, note: imported.note }) }
       const { id, snapshot } = shared ? yield* shared.dispatch(start) : { id: journal.start(start), snapshot: undefined }
       const began = Date.now()
-      yield* work(target, id, journal, { ...config, ...(imported && { imported }), ...snapshot, ...(shared && { shared }) },
+      const open = cloud && ((path: string, bundle?: VersionBundle) =>
+        cloud(path, detail => journal.event(id, "sandbox-wait", detail), bundle))
+      yield* work(target, id, journal, { ...config, ...(imported && { imported }), ...snapshot, ...(open && { open }), ...(shared && { shared }) },
         unavailable, fake && scripted(fake)).pipe(
         Effect.onExit(exit => Effect.sync(() => {
           const t = journal.usage(id)
@@ -135,8 +150,11 @@ const program = Effect.gen(function* () {
   yield* run.pipe(Effect.scoped, Effect.provide(Store.layer(values.db ?? path, !["run", "index", "import"].includes(command))))
 })
 
-program.pipe(
+export const main = (client?: { v2: DaytonaV2, close(): Promise<void> }) => program(client?.v2).pipe(
+  Effect.ensuring(Effect.promise(async () => { await client?.close() })),
   Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ preserveEmptyStrings: true }))),
   Effect.ensuring(Effect.promise(() => callbacks.dispose())),
   BunRuntime.runMain
 )
+
+if (import.meta.main) main()

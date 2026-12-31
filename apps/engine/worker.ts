@@ -80,7 +80,7 @@ export const work = Effect.fn("engine.work")(function* (
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
-    config.open && !config.imported ? config.open(version.game ?? "", version.bundle) : sandbox({ ...config, ...version })
+    config.open && !config.imported ? config.open(version.game ?? "", version.bundle) : sandbox({ ...config, ...version, profile: "worker" })
   const box = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
