@@ -171,7 +171,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 - Only files of GC/1.2.5 can be recorded. For others it says `cannot tell`.
 - `gc why` answers in 1 to 3 seconds when instructions differ, and in 0.1 to 0.5 seconds when only registers do.
 - `real_code` needs `inlines.tsv`. A game that was prepared before this file existed gives no `real_code`.
-- For a whole block in the original's order, a proof says that only this order is wrong. It does not say which source makes it.
+- For a whole block in the original's order, a proof says that only this order is wrong. It does not say which source makes it, and `cannot_tell` says so.
 - A proof says that the choice is right. It does not say that one edit gives it: an edit can also move other values.
 
 ## Proof

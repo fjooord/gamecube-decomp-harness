@@ -264,8 +264,10 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
         taken.push(Taken { value: d.0, needs: d.1, edit: d.2, choice: match open[b] { .Step(_) | .Strong(_) => "optimizer step", .Move(_) => "order of instructions", .Pick(_) => "register" }, other })
         p = try { go_on(c, g, p, line_of_choice(open[b]))? } catch { Failed { .. } => { break } }
     }
+    let whole = false
     if from.other == 0 && p.far.order * 2 > from.order {
         if take_order(c, g, first_place(c, g)) is .Some(x) {
+            whole = true
             taken = [x.0.clone()]
             p = x.1.clone()
         }
@@ -300,5 +302,6 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
         a.also.push("then the register: ${more.value} needs ${more.original_needs}")
     }
     a.proved = .Some(true)
+    if whole { a.cannot_tell = "Which source gives that order. The proof forces the order of the whole block, not only this code." }
     true
 }
