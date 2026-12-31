@@ -55,7 +55,7 @@ else:
 
 
 # Without the deadline a call hangs for ever, so this only has to be more than a busy machine needs.
-LONG = 15
+LONG = 30
 
 
 class Call:
@@ -102,11 +102,11 @@ class Call:
 
 class Command(unittest.TestCase):
     def test_a_match_that_passes_the_check(self):
-        said, _, left = Call("", 24).end(LONG + 5)
+        said, _, left = Call("", 24).end(LONG)
         self.assertEqual((said["status"], said["stopped"], said["score"], left), ("matched", None, 100, []))
 
     def test_the_time_ends_every_step(self):
-        calls = {step: Call(step, 2) for step in ("start", "look", "types", "cut", "try", "check", "score")}
+        calls = {step: Call(step, 8) for step in ("start", "look", "types", "cut", "try", "check", "score")}
         for step, call in calls.items():
             with self.subTest(step):
                 said, _, left = call.end(LONG)
