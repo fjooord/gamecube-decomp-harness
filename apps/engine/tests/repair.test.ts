@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { imports } from "../jobs"
-import { Journal } from "../store"
+import { auditHistory, Journal } from "../store"
 import { tools } from "../tools"
 import type { Input } from "../review"
 import { emptyUsage } from "../gateway"
@@ -64,6 +64,18 @@ test("one finish runs at most four new extraction checks", async () => {
   const { tried, run } = trial(() => ({ score_after: 95, worse: ["loss"] }))
   await run(header + Array.from({ length: 10 }, (_, n) => part("src/" + n + ".cpp")).join(""))
   expect(tried).toHaveLength(4)
+})
+
+test("worker history finds audit removals without scanning unrelated events", () => {
+  const j = new Journal(":memory:")
+  try {
+    const target = { unit: "demo", symbol: "demo", source: "value.cpp" }
+    const id = j.start(target)
+    for (let i = 0; i < 1000; i++) j.event(id, "message", { role: "assistant" })
+    expect(j.history(target)).toEqual([])
+    const plan = j.db.query("EXPLAIN QUERY PLAN " + auditHistory).all(target.unit, target.symbol)
+    expect(plan).toContainEqual(expect.objectContaining({ detail: expect.stringMatching(/SEARCH e .*audit_removals/) }))
+  } finally { j.db.close() }
 })
 
 test("the audit import requires a reason, distinct losses and no other exception", () => {

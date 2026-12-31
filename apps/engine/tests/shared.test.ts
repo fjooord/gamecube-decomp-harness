@@ -155,7 +155,7 @@ test.skipIf(!ready)("an audit removal needs its import, can leave scores unchang
       yield* remove(tidy, [])
       const match = j.start(target)
       yield* shared.integrate({ ...target, job: match, patch: right }, {
-        commit: shared.latest(), patch: right, status: "passed", score_before: 90, score_after: 100,
+        ...measured, commit: shared.latest(), patch: right, status: "passed", score_before: 90, score_after: 100,
         reasons: [], review: { verdict: "natural" }
       })
       j.end(match, "passed", {})
