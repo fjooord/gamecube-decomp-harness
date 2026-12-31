@@ -26,7 +26,7 @@ priv fn a_loser(name: str) -> Moved { a_move("${name}__3TFoFv", (56, 48), [20, 2
 /// The place was wrong already, and is more wrong now.
 priv fn moved_away(name: str) -> Moved { a_move("${name}__3TFoFv", (64, 56), [16, 24], [4, 12], [20, 28], name) }
 
-priv fn proof_of(moved: Vec<Moved>, tries: u64, mut worse: Vec<Change>) -> Proof { shared_proof(moved, Edits { count: 1, heads: ["TBar::own()"] }, tries, false, mut worse) }
+priv fn proof_of(moved: Vec<Moved>, tries: u64, mut worse: Vec<Change>) -> Proof { shared_proof(moved, Edits { count: 1, heads: ["TBar::own()"] }, tries, false, [], mut worse) }
 
 priv fn a_change(m: Moved, from: f64) -> Change { Change { unit: m.unit.clone(), function: m.function.clone(), from, to: from - 0.5 } }
 
@@ -159,12 +159,12 @@ test "support takes the place of the chance and of nothing else" {
     let worse: Vec<Change> = []
     // The one function that comes right is the one that the edit changes.
     let one: Vec<Moved> = [put_right("aa")]
-    assert !shared_proof(one, e, 200, false, mut worse).proved
-    let p = shared_proof(one, e, 200, true, mut worse)
+    assert !shared_proof(one, e, 200, false, [], mut worse).proved
+    let p = shared_proof(one, e, 200, true, [], mut worse)
     assert p.proved && p.evidence.any({ x => x == "The frame alone does not prove this edit" }) && p.evidence[0].contains("every time")
     one.push(a_loser("xx"))
-    assert !shared_proof(one, e, 200, true, mut worse).proved
-    assert !shared_proof([moved_away("yy")], e, 200, true, mut worse).proved
+    assert !shared_proof(one, e, 200, true, [], mut worse).proved
+    assert !shared_proof([moved_away("yy")], e, 200, true, [], mut worse).proved
 }
 
 test "what changed in a row, and which rows are copies" {
