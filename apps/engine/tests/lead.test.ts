@@ -157,10 +157,16 @@ test("128 workers can journal while a second connection controls the queue", asy
   clean.push(() => lead.close())
   const call = client(lead)
   expect(await call("add_targets", { count: 128, filter: { min: 90 } })).toEqual({ added: 128 })
+  let closing = 0, concurrent = 0
   const fiber = Effect.runFork(runContinuously(db, dir, 128, (target, _, place, waiting, places) => Effect.gen(function* () {
     const id = journal.start({ ...target, place, places, waiting })
     journal.event(id, "message", { role: "assistant", usage: { input: 1, output: 2 } }, 3)
-    yield* Effect.never.pipe(Effect.ensuring(Effect.sync(() => journal.end(id, "interrupted", {}))))
+    yield* Effect.never.pipe(Effect.ensuring(Effect.gen(function* () {
+      concurrent = Math.max(concurrent, ++closing)
+      yield* Effect.sleep(20)
+      closing--
+      journal.end(id, "interrupted", {})
+    })))
   })))
   try {
     for (let n = 0; n < 50 && (await call("status")).busy < 128; n++) await Bun.sleep(20)
@@ -172,6 +178,8 @@ test("128 workers can journal while a second connection controls the queue", asy
     expect(lead.query(`SELECT count(distinct data->>'$.place') slots,
       sum((data->>'$.places')!=128) wrong FROM event WHERE kind='start'`).get()).toEqual({ slots: 128, wrong: 0 })
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+  expect(concurrent).toBe(128)
+  expect(closing).toBe(0)
 })
 
 test("a symlink uses the same engine lock and combined report", async () => {

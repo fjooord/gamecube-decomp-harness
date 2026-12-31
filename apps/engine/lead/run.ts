@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { Cause, Effect, Exit, type Fiber } from "effect"
+import { Cause, Effect, Exit, type Fiber, Scope } from "effect"
 import type { Job } from "../queue"
 import { Catalog } from "./report"
 import { prepare, sameOwner } from "./schema"
@@ -83,6 +83,9 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
     }).immediate()
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => db.run("UPDATE lead_settings SET owner=NULL,owner_start=NULL")))
+  // Signal every worker together. Each still owns its box until deletion
+  // completes, and the writer lock outlives the entire pool.
+  const pool = yield* Scope.fork(yield* Effect.scope, "parallel")
   const busy = new Map<number, Slot>()
   const paused = new Set<number>()
   for (;;) {
@@ -106,7 +109,7 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
         if (!next) break
         const { job, place, places, waiting } = next
         const unavailable = (down: boolean) => { if (down) paused.add(place); else paused.delete(place) }
-        const fiber = yield* Effect.forkScoped(run(job, unavailable, place, waiting, places), { startImmediately: true })
+        const fiber = yield* Effect.forkIn(run(job, unavailable, place, waiting, places), pool, { startImmediately: true })
         busy.set(place, { target: job.targetId, fiber })
       }
     }
