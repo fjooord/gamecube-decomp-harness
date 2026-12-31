@@ -151,6 +151,16 @@ The forms that need no forced compile:
 | `fadds f1,f1,f25` for `fadds f1,f25,f1` | One of the two is made in another way. To exchange them in the text changed nothing in 5 of 5 trials |
 | `mr r4,r3` for `addi r4,r3,0` | The same copy. The code beside it is another one |
 
+A variable that only stands for the address of a local matrix gets advice of its own. The compiler puts the address in at each use and does not count the uses, so more uses do not keep the variable. A cast on the way does. "Helps" means that this step is gone from the answer and that fewer instructions differ:
+
+| The source | 10 states of live workers, 4 functions |
+|---|---|
+| `MtxPtr p = m;`, or a class with `operator ArrType*() { return mMtx; }` | What ours had in all 10 |
+| `p = (MtxPtr)&m;` where the variable is there already | Helps in 7 of 7 |
+| `MtxPtr p = (MtxPtr)&m;` as a new variable, for an object that goes to a pasted function | Helps in 3 of 3 |
+| A class with `return (ArrType*)mMtx;` or `return (ArrType*)this;` | Helps in 10 of 10 |
+| The cast in the argument of the pasted function | Helps in 0 of 3 |
+
 The compiler makes each copy as `mr`. Before it schedules for the second time, it writes `addi x,y,0` for a copy with a simple integer instruction right before or after it. That was so for 1,397 of 1,409 copies in 5 files.
 
 A try takes 3 to 20 ms of a CPU. One process compiles the file up to this function and then makes a copy of itself for each choice, 4 at a time.
