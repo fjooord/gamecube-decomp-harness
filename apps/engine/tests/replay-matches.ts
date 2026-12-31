@@ -28,7 +28,7 @@ for (let i = jobs.length - 1; i; i--) {
 }
 const journal = new Journal(output)
 const started = Date.now()
-const config = { image, commandSeconds: 180, model: "script", thinking: "high" as const, contextWindow: 272000 }
+const config = { image, search: false, commandSeconds: 180, model: "script", thinking: "high" as const, contextWindow: 272000 }
 const run = Effect.gen(function* () {
   yield* writerLock(journal.db)
   const shared = yield* sharedGame(journal, game, image)

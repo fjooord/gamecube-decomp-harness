@@ -102,6 +102,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       return yield* new WorkerError({ message: "A prepared game is required for live work and imports." })
     const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("claude-opus-5-6"))
     const config = {
+      search: yield* Config.Boolean("ENGINE_SEARCH").pipe(Config.withDefault(true)),
       image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
       commandSeconds: 120,
       model,

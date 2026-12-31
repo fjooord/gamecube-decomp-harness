@@ -5,6 +5,7 @@ import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
 import type { ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
+import { search } from "./search"
 import { targetArgs, type Job } from "./queue"
 import { defaultReviewer, diffRows, inspection, question, reviewerEffort, type Reviewer } from "./review"
 import { cliReviewer } from "./review-cli"
@@ -62,6 +63,7 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
 }
 
 export type WorkerConfig = SandboxConfig & ModelConfig & {
+  search?: boolean
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
@@ -82,10 +84,10 @@ export const work = Effect.fn("engine.work")(function* (
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
     config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
       : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" })
-  const box = yield* open(config).pipe(Scope.provide(active))
+  let box = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
-  const first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
+  let first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
   if (first.unit !== job.unit || first.source !== job.source || first.function !== job.symbol)
     return yield* new WorkerError({ message: `Wrong target. Scorer found ${first.function} in ${first.source}.` })
 
@@ -113,6 +115,8 @@ export const work = Effect.fn("engine.work")(function* (
       fi
       git reset -q
     `], patch)
+    box = replacement
+    first = original
     state.firstDiff = original.rows
     state.commit = next.commit
     state.unchecked = true
@@ -159,6 +163,21 @@ export const work = Effect.fn("engine.work")(function* (
     const status = state.clue ? "clue" : state.best ? "passed" : state.check?.status ?? "rejected"
     return { status, stoppedBy: status, check: state.clue ? undefined : state.best ?? state.check }
   }
+  const history = journal.history(job)
+  let guidance = ""
+  if (config.search !== false && config.shared && first.score < 100) {
+    guidance = yield* search(job, id, journal, () => box, config.commit, claim => Effect.gen(function* () {
+      const response = yield* checkFinish(claim, false, true, "search")
+      const reason = typeof response === "string" ? response :
+        "why" in response && typeof response.why === "string" ? "Reviewer: " + response.why :
+        "reason" in response && typeof response.reason === "string" ? "Shared game: " + response.reason :
+        "reasons" in response && Array.isArray(response.reasons) ? response.reasons.join(" ") : ""
+      return { solved: !!state.best?.integrated, reason }
+    }))
+    if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
+    if (state.best?.integrated) return { status: "passed", stoppedBy: "search", origin: "search", check: state.best }
+    if (state.stop) return { status: state.stop, stoppedBy: state.stop, check: state.check }
+  }
   const session = yield* Effect.acquireRelease(Effect.tryPromise({
     try: () => conversation(host, { ...config, prompt: system, ...(script && { script }) }),
     catch: cause => new WorkerError({ message: "Cannot open CLI session", cause })
@@ -194,8 +213,8 @@ export const work = Effect.fn("engine.work")(function* (
 Name your idea before testing. Keep partial gains and continue. Finish only when matched or out of ideas. Fix rejected edits and try again.
 First diff: ${JSON.stringify(first)}
 Library: ${JSON.stringify(journal.library(job.symbol))}
-Already tried: ${JSON.stringify(journal.history(job))}${earlier && earlier.score > first.score
-    ? "\nBest earlier patch, " + earlier.score + "%, not applied:\n" + earlier.patch : ""}`
+Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.score
+    ? "\nBest earlier patch, " + earlier.score + "%, not applied:\n" + earlier.patch : ""}${guidance ? "\n" + guidance : ""}`
   state.deadline = Date.now() + budgetMs
   // A check that reached 100% before the deadline gets a verdict even during an outage.
   const deadline = Effect.gen(function* () {

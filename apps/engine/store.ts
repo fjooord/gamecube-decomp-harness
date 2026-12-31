@@ -52,6 +52,7 @@ export class Journal {
         job TEXT REFERENCES job, at INTEGER, kind TEXT, data TEXT, tokens INTEGER
       );
       CREATE INDEX IF NOT EXISTS events ON event(job);
+      CREATE INDEX IF NOT EXISTS searches ON event(job) WHERE kind='search';
       CREATE INDEX IF NOT EXISTS tests ON test(job);`)
     for (const table of tables) db.run(`CREATE TABLE IF NOT EXISTS ${table} (
       job TEXT REFERENCES job, at INTEGER, data TEXT)`)
@@ -128,6 +129,13 @@ export class Journal {
       ORDER BY score DESC,j.ended DESC LIMIT 1`).get(symbol, unit)
   }
 
+  previousSearch({ symbol, unit, source }: Job, file: string) {
+    return this.db.query<{ job: string; hint: string }, [string, string, string, string]>(`
+      SELECT job, data->>'$.hint' hint FROM event e JOIN job j ON j.id=e.job
+      WHERE e.kind='search' AND j.symbol=? AND j.source=? AND data->>'$.unit'=? AND data->>'$.file'=?
+        AND data->>'$.hint' IS NOT NULL ORDER BY e.rowid DESC LIMIT 1`).get(symbol, source, unit, file)
+  }
+
   save(job: string, table: Entry, data: object) {
     const refuse = (reason: string) => ({ status: "refused", reason, id: null, fix: null, current: null })
     if (table === "lesson" && "test_ids" in data && Array.isArray(data.test_ids) &&
@@ -187,20 +195,20 @@ export class Journal {
     }
     const result = JSON.parse(row.result ?? "null")
     return {
-      job: { ...events("start")[0], id, source: row.source, symbol: row.symbol, status: row.status,
+      job: { ...events("start")[0], ...(result?.origin && { origin: result.origin }), id, source: row.source, symbol: row.symbol, status: row.status,
         started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started,
         model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
       reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
       unreadableReviews: events("review-unreadable"),
-      integrations: events("integration"), versions: events("version"), imports: events("import"),
+      integrations: events("integration"), versions: events("version"), imports: events("import"), searches: events("search"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),
       messages: events("message"), calls: events("call"), answers: events("answer")
     }
   }
 
   status() {
-    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,datetime(started/1000,'unixepoch') as started_utc,
+    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,result->>'$.origin' origin,datetime(started/1000,'unixepoch') as started_utc,
       round((coalesce(ended,unixepoch('subsec')*1000)-started)/1000.0,2) as seconds FROM job
       WHERE ended IS NULL OR rowid IN (SELECT rowid FROM job ORDER BY rowid DESC LIMIT 50)
       ORDER BY ended IS NULL DESC,rowid DESC`).all().map(row => ({ ...row, ...this.usage(row.id) }))
@@ -216,6 +224,7 @@ export class Journal {
       const data = JSON.parse(row.data)
       const log = (text: string) => lines.push(`${time(row.at)}  ${text}`)
       switch (row.kind) {
+        case "search": log(`Search  ${data.status}  ${data.ms}ms  ${data.solved ? "integrated" : data.reason ?? ""}`); break
         case "test":
           if (data.idea !== idea || data.expect !== expected) {
             idea = data.idea

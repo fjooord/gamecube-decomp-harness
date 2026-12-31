@@ -124,9 +124,9 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
 
   const clues = new Map<string, Verdict>()
   const recheck = Symbol("recheck")
-  const checkOnce = (reason: string, out_of_ideas: boolean, terminal: boolean, retry: boolean) => Effect.gen(function* () {
+  const checkOnce = (reason: string, out_of_ideas: boolean, terminal: boolean, retry: boolean, origin?: "search") => Effect.gen(function* () {
     const raw = yield* box.gc(["check", ...target])
-    let result: Check = { ...yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw), ...version() }
+    let result: Check = { ...yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw), ...version(), ...(origin && { origin }) }
     state.unchecked = false
     state.refused = false
     journal.event(id, "check", { reason, ...result })
@@ -156,7 +156,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           return state.reviewerError
         }
         const decision = response.success
-        journal.event(id, "review", { function: job.symbol, patch, ...version(), ...decision })
+        journal.event(id, "review", { function: job.symbol, patch, ...version(), ...(origin && { origin }), ...decision })
         const { verdict, lines, why } = decision
         if (verdict === "nudge") {
           clues.set(patch, { verdict, lines, why })
@@ -165,6 +165,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           return { status: "clue", verdict, lines, why, message: state.stop ? "Clue saved. Coding is over." :
             "Clue saved. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
         }
+        if (origin && verdict === "unsure") return { status: "unsure", why }
         result = { ...result, review: { verdict, lines, why } }
         if (shared && verdict === "natural") {
           const began = Date.now()
@@ -191,6 +192,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         unavailable(false)
       }
     }
+    // An unsuccessful search is a hint. Only a published result ends the job.
+    if (origin && !result.integrated) return result
     let stackOnly = result.stack_only === true
     if (!out_of_ideas && result.status === "passed" && result.score_after !== 100 && result.stack_only === undefined) {
       const remaining = yield* box.gc(["diff", ...target, "--rows", "1"]).pipe(
@@ -210,9 +213,13 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
 
   // A clean merge may absorb part of a patch. Check and review the actual
   // remaining diff on the new base before asking for admission again.
-  const checkFinish = (reason: string, out_of_ideas = false, terminal = false) => Effect.gen(function* () {
-    const answer = yield* checkOnce(reason, out_of_ideas, terminal, true)
-    return answer === recheck ? yield* checkOnce(reason, out_of_ideas, terminal, false) : answer
+  const checkFinish = (reason: string, out_of_ideas = false, terminal = false, origin?: "search") => Effect.gen(function* () {
+    let retry = true
+    for (;;) {
+      const answer = yield* checkOnce(reason, out_of_ideas, terminal, retry, origin)
+      if (answer !== recheck) return answer
+      retry = false
+    }
   })
 
   const customTools = [
