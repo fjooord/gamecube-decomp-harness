@@ -51,6 +51,18 @@ test "plain code has no trick" {
     assert all_tricks(plain) == ""
 }
 
+test "the local variables that a file declares" {
+    let cases: Vec<(str, u64)> = [
+        ("g(x); x = y; T::sCount = x; mTimer += 1; a->b = 2; return x;", 0),
+        ("int a; const JGeometry::TVec3<f32>& v = get(x, y); char pad[8]; Vec p(1, 2);", 4),
+        ("int a = g(x, y), *b, c[2];", 3),
+        ("for (int i = 0; i < 4; ++i) { if (x) { f32 z = 1.0f; } else { g(x); } }", 2),
+        ("switch (x) { case 1: y = 2; break; default: g(y); }", 0),
+        ("TVec3<f32> v[] = { a, b };", 1),
+    ]
+    for (body, wanted) in cases { assert local_variables("int sGlobal;\nstruct T { int member; };\nvoid f(int x, int y)\n{\n$body\n}\n") == wanted }
+}
+
 test "only added lines count" {
     let source = "#pragma a\nvoid f()\n{\n\tvolatile int a = 1;\n\tint b;\n}\n"
     assert find_tricks("x.cpp", source, [5], { _ => false }).is_empty()
