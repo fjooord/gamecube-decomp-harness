@@ -20,6 +20,7 @@ function pretty(raw: string) {
 
 /** The reader scopes events and attempts to the selection. Build history spans the whole run. */
 export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
+  const withdrawn = job.status === "withdrawn";
   const build = s.builds.findLast((b) => b.job === job.id);
   const integrated = !build ? ""
     : "reason" in build.result ? "Not integrated · " + build.result.reason
@@ -52,9 +53,9 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "initial": return row("Initial " + pct(d.score));
       case "sandbox-wait": return row("Waiting for box", [d.reason, d.retryMs ? "Retry in " + d.retryMs + " ms" : ""].filter(Boolean).join(" · "), "text-warn");
       case "container": return row("Box ready");
-      case "search": return row(d.solved ? "Solved by search" : "Search · " + text(d.status),
+      case "search": return row(d.solved ? (withdrawn ? "Earlier search result · withdrawn" : "Solved by search") : "Search · " + text(d.status),
         [typeof d.score === "number" ? pct(d.score) : "", text(d.reason), typeof d.ms === "number" ? d.ms + " ms" : ""]
-          .filter(Boolean).join(" · "), d.solved ? "text-up" : "text-soft");
+          .filter(Boolean).join(" · "), d.solved && !withdrawn ? "text-up" : "text-soft");
       case "import": return job.recheckOf ? row("Rechecking changed patch") : row("Imported patch", job.importFile);
       case "import-error": return row("Import failed", text(raw), "text-down");
       case "version": return row("Updated checkout", text(d.commit).slice(0, 12) + " · " + pct(d.score));
@@ -62,8 +63,12 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         const decision = asObject(d.result);
         const label = (s.correction && Number(d.seq) <= s.correction.through ? "Rebuilt #" : "Shared build #") + d.seq;
         if (decision.reason) return row(label + " refused", text(decision.reason), "text-warn");
+        if (withdrawn) return row("Earlier build #" + d.seq + " · withdrawn", "", "text-warn");
         return row(label + " integrated", decision.exact + "/" + decision.total + " exact", "text-up");
       }
+      case "facts": return d.failed || !d.report
+        ? row("Judge measurements unavailable", text(d.failed), "text-warn")
+        : row("Judge measurements", text(asObject(d.report).state), "text-soft", fold("Measured facts", pretty(JSON.stringify(d.report))));
       case "call": {
         const args = asObject(d.args);
         if (d.toolName === "finish") return row("Final check requested", text(args.reason));
@@ -94,15 +99,16 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
           asArray(d.reasons).join(" "), d.status === "passed" ? "text-up" : "text-down",
           d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "review":
-        return row((d.correction ? "Gate correction · " : "Gate · ") + d.verdict, [d.why, ...asArray(d.lines)].filter(Boolean).join(" "),
-          d.verdict === "natural" ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
+        return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, d.class].filter(Boolean).join(" · "),
+          [d.why, ...asArray(d.lines), d.hint && "Hint · " + d.hint].filter(Boolean).join(" "),
+          d.verdict === "natural" && !withdrawn ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "retry":
       case "review-retry": return row(kind === "retry" ? "Model gateway retry" : "Review gateway retry",
         "Attempt " + d.attempt + (d.ms ? " · " + d.ms + " ms" : ""), "text-warn");
       case "write-up": return row("Write-up", text(raw));
       case "write-up-error": return row("Write-up failed", text(raw, data), "text-down");
       case "error": return row("Error", text(raw, data), "text-down");
-      case "closed": return row("Finished · " + job.status, job.reason);
+      case "closed": return withdrawn ? row("Job finished before withdrawal") : row("Finished · " + job.status, job.reason);
       default: return null;
     }
   });
@@ -117,7 +123,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
   if (job.verdict) rows.push(["Gate", job.verdict]);
   if (job.final !== null) rows.push(["Saved", pct(job.final)]);
-  if (integrated) rows.push(["Full build", integrated]);
+  if (integrated && !withdrawn) rows.push(["Full build", integrated]);
   if (job.lastTest) rows.push(["Last test", stamp(job.lastTest)]);
   if (job.lastCall) rows.push(["Last tool", stamp(job.lastCall)]);
   if (job.maxReplies > 1) rows.push(["No tool calls", job.maxReplies + " consecutive replies · " +
@@ -126,6 +132,12 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
     className: "min-w-0 font-mono text-xs",
     children: [
       PanelTitle(h, { children: [stamp(job.started), " · ", Pill(h, { state: job.ended === null ? job.step : job.status })] }),
+      withdrawn || job.judgeClass || job.hint ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
+        h.strong.class(withdrawn ? "text-warn" : "text-fg").children(
+          [withdrawn ? "Withdrawn" : "Judge", job.judgeClass].filter(Boolean).join(" · ")),
+        withdrawn ? " · " + job.reason : null,
+        job.hint ? h.div.class("text-soft").children("Hint · " + job.hint) : null,
+      ) : null,
       job.idea ? h.div.class("mb-3 break-words leading-relaxed text-soft").children(
         h.strong.class("text-fg").children(job.ended === null ? "Current idea · " : "Last idea · "), job.idea,
       ) : null,
@@ -142,7 +154,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       ...s.tries.map((other) => h.a.key(other.id).class("block py-1 text-soft underline hover:text-fg")
         .attr("href", href(other.id)).children((job.recheckOf === other.id ? "Original job" : "Other attempt") +
           ` · ${stamp(other.started)} · ${other.ended === null ? other.step : other.status}`)),
-      check.patch ? fold("Final diff", text(check.patch)) : null,
+      check.patch ? fold(withdrawn ? "Withdrawn diff" : "Final diff", text(check.patch)) : null,
       h.details.key("messages").class("py-1 text-soft").children(
         h.summary.class("cursor-pointer hover:text-fg").children(`Messages (${messages.length})`),
         messages.map((e) => h.pre.key(String(e.seq)).class("overflow-auto whitespace-pre-wrap break-words border-t border-line py-2")

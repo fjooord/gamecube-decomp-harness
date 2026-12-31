@@ -6,7 +6,7 @@ import { improvedPageSize } from "./_lib/constants";
 import { heading, Pager, panel, PlaceholderRows, TabButton, tableHead } from "./WorkTables";
 
 const elapsed = (ms: number) => Math.floor(ms / 60000) + "m " + Math.floor(ms / 1000 % 60) + "s";
-const result = (r: Item) => r.status === "failed" || r.status === "interrupted" ? r.status : r.integration?.reason ? "refused"
+const result = (r: Item) => r.status === "failed" || r.status === "interrupted" || r.status === "withdrawn" ? r.status : r.integration?.reason ? "refused"
   : r.verdict || (r.final === null ? r.status : r.final === 100 ? "No gate" : "better");
 
 export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFilter }: {
@@ -19,7 +19,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
   const query = text.trim().toLowerCase();
   const found = (...fields: string[]) => !query || fields.join(" ").toLowerCase().includes(query);
   const jobs = new Map(s.rows.map(r => [r.id, r]));
-  const rows = s.rows.filter(r => found(r.symbol, r.unit, r.source, r.id, r.reason, r.verdict, r.step,
+  const rows = s.rows.filter(r => found(r.symbol, r.unit, r.source, r.id, r.reason, r.verdict, r.step, r.status, r.judgeClass ?? "",
     r.note ?? "", originLabel(r), r.integration?.reason ?? ""));
   const active = rows.filter(r => r.ended === null).sort((a, b) => a.place - b.place);
   const done = rows.filter(r => r.ended !== null && r.ended >= s.since).sort((a, b) => b.ended! - a.ended!);
@@ -27,7 +27,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
   const changes = s.builds.toReversed().flatMap(b => {
     if (b.at < s.since || !("changes" in b.result)) return [];
     const job = jobs.get(b.job);
-    return b.result.changes.filter(c => c.after !== c.before && found(c.symbol, c.unit, b.job, job?.symbol ?? "", job ? originLabel(job) : ""))
+    return b.result.changes.filter(c => c.after !== c.before && found(c.symbol, c.unit, b.job, job?.symbol ?? "", job ? originLabel(job) : "", job?.judgeClass ?? ""))
       .map(c => ({ ...c, job, seq: b.seq }));
   });
 
@@ -75,7 +75,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
                 label === "Result" ? h.select.class("min-h-0 max-w-full border-0 bg-transparent p-0 text-inherit")
                   .attr("aria-label", "Filter worker verdict").value(verdict)
                   .on("change", ({ value }) => change("All", 0, value)).children(
-                    ["", "natural", "nudge", "unsure", "refused", "interrupted", "No gate"].map(v =>
+                    ["", "natural", "nudge", "unsure", "withdrawn", "supported", "plausible", "trick", "refused", "interrupted", "No gate"].map(v =>
                       h.option.key(v || "all").attr("value", v).children(v || label))) : label)))),
             h.tbody.children(
               visible.map(render),
@@ -91,7 +91,9 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
 
   const symbol = (label: string, unit: string, job?: Item) => h.td.attr("title", label + " · " + unit).children(
     job ? h.a.class("block truncate text-fg hover:underline").attr("href", href(job.id)).children(label) : label,
-    job?.importFile || job?.recheckOf || job?.searchSolved ? h.div.class("truncate text-[10px] text-dim").attr("title", originLabel(job)).children(originLabel(job)) : null);
+    job?.importFile || job?.recheckOf || job?.searchSolved ? h.div.class("truncate text-[10px] text-dim").attr("title", originLabel(job)).children(originLabel(job)) : null,
+    job?.judgeClass && job.unit === unit && job.symbol === label ? h.div.class("truncate text-[10px] text-dim")
+      .attr("title", job.hint || job.judgeClass).children(job.judgeClass) : null);
   const cell = (value: string, tone = "text-soft", hint = value) =>
     h.td.class("text-right tabular-nums " + tone).attr("title", hint).children(value);
   return h.div.class("grid items-start border-b border-line @min-[940px]:grid-cols-3").children(
@@ -104,12 +106,13 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
         symbol(c.symbol, c.unit, c.job), cell(score(c.before)), cell(score(c.after), c.after < c.before ? "text-down" : "text-up")),
     s.state === "unavailable" ? "Build history unavailable" : !s.builds.length ? "No full build recorded" : "No measured changes in this group"),
     table("results", "Results", done, {
-      All: verdict ? done.filter(r => result(r) === verdict) : done,
+      All: verdict ? done.filter(r => result(r) === verdict || r.judgeClass === verdict) : done,
       Saved: done.filter(r => r.final !== null),
       Failed: done.filter(r => r.status === "failed"),
     }, ["Symbol", "Saved", "Result"], r =>
       h.tr.key(r.id).class("row-rhythm-1").children(
-        symbol(r.symbol, r.unit, r), cell(score(r.final)), cell(result(r), r.status === "failed" ? "text-down" : "text-soft", r.reason || result(r))),
+        symbol(r.symbol, r.unit, r), cell(score(r.final)),
+        cell(result(r), r.status === "withdrawn" ? "text-warn" : r.status === "failed" ? "text-down" : "text-soft", r.reason || result(r))),
     "No worker results in this group"),
     table("active", "Active", active, {
       All: active, "Quiet ≥3m": active.filter(quiet), Box: active.filter(r => r.wait === "box"), Gateway: active.filter(r => r.wait === "gateway"),

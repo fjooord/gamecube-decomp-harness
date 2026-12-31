@@ -120,7 +120,7 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 
 function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, reviews: boolean) {
   const rows = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
-    [r.unit, r.symbol, r.source, r.id, r.verdict, originLabel(r)].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, originLabel(r)].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.last - a.last);
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
     h.table.class("min-w-[800px]").children(
@@ -130,7 +130,11 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, revie
         h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol),
           r.importFile || r.recheckOf || r.searchSolved ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
-        h.td.children(r.verdict || (r.exact ? "No verdict" : "–")), h.td.children(r.ended === null ? r.step : r.status),
+        h.td.class("whitespace-normal wrap-anywhere").children(
+          [r.verdict, r.judgeClass].filter(Boolean).join(" · ") || (r.exact ? "No verdict" : "–"),
+          r.status === "withdrawn" ? h.div.class("text-warn").children(r.reason) : null,
+          r.hint ? h.div.class("text-soft").children("Hint · " + r.hint) : null),
+        h.td.class(r.status === "withdrawn" ? "text-warn" : "").children(r.ended === null ? r.step : r.status),
       ))),
     ),
     rows.length ? null : EmptyState(h, { children: "No jobs in this selection." }),
@@ -177,6 +181,7 @@ export const JournalPage = definition.make({
           ) : null,
           measured?.points.length ? h.span.class((model.code ? measured.code : measured.exact) < 0 ? "text-down" : "text-up")
             .children(model.code ? signed(measured.code, 3) + " pp" : signed(measured.exact)) : null,
+          metric && s.judgePending ? h.span.class("text-xs text-warn").children("Not final · judge still checking") : null,
         ),
         h.div.class("flex gap-2").children(choose("Exact", false), choose("Code %", true)),
       ),
@@ -230,6 +235,7 @@ export const JournalPage = definition.make({
           h.div.class("flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs text-soft").children(
             h.div.class("flex flex-wrap items-center gap-3").children(
               h.strong.class("text-up").children(num(active.length) + " active"),
+              s.lead?.perFile ? h.span.children("Limit " + num(s.lead.perFile) + " per file") : null,
               active.some(r => r.importFile) ? h.span.children(num(active.filter(r => r.importFile).length) + " importing") : null,
               active.some(r => r.recheckOf) ? h.span.children(num(active.filter(r => r.recheckOf).length) + " rechecking") : null,
               models ? h.span.class("text-fg").children(models) : null,

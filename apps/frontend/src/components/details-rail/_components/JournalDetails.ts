@@ -39,7 +39,7 @@ export function JournalDetails<M>(h: Html.H<M>, journal: JournalState) {
     measured ? section("Combined build · GMSJ01", [
       [s.recorded ? "Run time" : "Measured", stamp(measured.latest.at)],
       ["Baseline", base && "revision" in base && base.revision ? base.revision.slice(0, 12) : "Unknown"],
-      ["Exact", num(measured.latest.result.exact) + " / " + num(measured.latest.result.total)],
+      [s.judgePending ? "Exact · not final" : "Exact", num(measured.latest.result.exact) + " / " + num(measured.latest.result.total)],
       ["Below 100%", num(below100)],
       ["Code bytes", num(measured.latest.result.matchedBytes) + " / " + num(measured.latest.result.codeBytes)],
       ["Declines", num(measured.drops.length)], ["Refused", num(measured.refused.length)], ["Duplicates", num(measured.duplicates.length)],

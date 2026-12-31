@@ -93,6 +93,7 @@ describe("the dashboard journal", () => {
     expect(lastHour(s)).toMatchObject({ rate: 7, fromImports: 2, imports: 1, fromRechecks: 2, rechecks: 1, fromSearch: 2 });
     expect(correctionLabel(s)).toContain("64 → 50 exact");
     expect(correctionLabel(s)).toContain("14 marked as nudges");
+    expect(correctionLabel({ ...s, correction: { ...s.correction, withdrawn: 3 } })).toContain("3 withdrawn");
   });
 
   it("labels the journal source independently of the selected trace and earlier recorded jobs", () => {

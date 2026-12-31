@@ -202,6 +202,11 @@ the private messages, source code and diffs in a trace. Use `--snapshot` for a
 backup to freeze the worker clock at its last event. If you replace the backup
 with a new file, the next poll opens it and resets the viewer's history.
 
+To mark full-build counts as provisional, set `ENGINE_JUDGE_PENDING_FILE` to a
+marker file path when starting the viewer. Create the marker while the final
+judge checks matches. Move it aside when the review finishes. The label follows
+the file on the next poll without restarting the viewer or changing the journal.
+
 Harness shows the open jobs, the saved results and the changes in combined builds.
 A worker stays active until its closing event. The quiet filter includes three
 minutes without an event or three minutes without a tool while replies continue.

@@ -7,7 +7,7 @@ import { Journal } from "../store"
 import { recorder } from "../measure"
 import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
-import { viewerJournal } from "../view/server"
+import { judgePending, viewerJournal } from "../view/server"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
@@ -171,6 +171,48 @@ test("a switch replaces both cursors, corrects old natural verdicts and separate
   journal.db.close()
 })
 
+test("a withdrawal replaces a saved result but preserves the compiler check and judge explanation", () => {
+  const j = new Journal(":memory:")
+  const reader = new Reader(j.db)
+  const id = j.start(job)
+  j.event(id, "check", check)
+  j.event(id, "facts", { report: { state: "measured", forms: ["private"] } })
+  const review = { verdict: "natural", class: "supported", why: "Matches the surrounding types" }
+  j.event(id, "review", review)
+  j.event(id, "integration", { seq: 3, result: { report: "first" } })
+  j.end(id, "passed", { check: { ...check, review } })
+  const before = reader.read()
+  expect(before.rows[0]).toMatchObject({ judgeClass: "supported", savedNatural: true })
+  expect(JSON.stringify(before)).not.toContain("private")
+  j.event(id, "switch", { previous: 1 })
+  j.event(id, "review", { correction: true, withdrawn: true, verdict: "nudge", why: "Unused alias" })
+  const after = reader.read(before.cursor)
+  expect(after.correction?.withdrawn).toBe(1)
+  const row = after.rows[0]
+  expect(row).toMatchObject({ status: "withdrawn", exact: true, savedNatural: false, final: null, reason: "Unused alias" })
+  expect(row.judgeClass).toBeUndefined()
+  expect(row.integration).toBeUndefined()
+  expect(outcome(row)).toBe("Withdrawn")
+  // Later metadata alone need not cause a new switch.
+  j.event(id, "review", { correction: true, verdict: "nudge", class: "trick", why: "Unused alias", hint: "Check the getter" })
+  const detail = new Reader(j.db).read(0, id)
+  expect(detail.rows[0]).toMatchObject({ status: "withdrawn", judgeClass: "trick", hint: "Check the getter" })
+  expect(detail.events.some(e => e.kind === "facts")).toBe(true)
+  j.db.close()
+})
+
+test("the pending marker is independent of the journal and can change between polls", () => {
+  const dir = mkdtempSync(join(tmpdir(), "judge-"))
+  try {
+    const path = join(dir, "pending")
+    expect(judgePending(path)).toBe(false)
+    writeFileSync(path, "")
+    expect(judgePending(path)).toBe(true)
+    renameSync(path, join(dir, "done"))
+    expect(judgePending(path)).toBe(false)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test("rechecks of changed patches are separate from file imports in the queue, activity and traces", () => {
   const journal = new Journal(":memory:")
   const db = journal.db
@@ -179,6 +221,9 @@ test("rechecks of changed patches are separate from file imports in the queue, a
     CREATE TABLE lead_target(id INTEGER PRIMARY KEY, unit TEXT, symbol TEXT, note TEXT, state TEXT, job TEXT);`)
   const reader = new Reader(db)
   expect(reader.read().lead?.batches).toEqual([])
+  expect(reader.read().lead?.perFile).toBeUndefined()
+  db.run("ALTER TABLE lead_settings ADD COLUMN per_file INTEGER DEFAULT 3")
+  expect(reader.read().lead?.perFile).toBe(3)
   const original = journal.start(job)
   journal.end(original, "passed", { check })
   journal.event(original, "switch", {})

@@ -33,6 +33,8 @@ export type Item = {
   status: string
   reason: string
   verdict: string
+  judgeClass?: "supported" | "plausible" | "trick"
+  hint?: string
   exact: boolean
   savedNatural: boolean
   afterRun: boolean
@@ -55,7 +57,9 @@ function importOrigin(rows: ReadonlyMap<string, Item>, source: string): { import
 function readLead(db: Database, rows: ReadonlyMap<string, Item>) {
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()) return
   return db.transaction(() => {
-    const settings = db.query<{ workers: number; waiting: number }, []>(`SELECT workers,
+    const limit = db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='per_file'").get()
+    const settings = db.query<{ workers: number; waiting: number; perFile?: number }, []>(`SELECT workers,
+      ${limit ? "per_file AS perFile," : ""}
       (SELECT count(*) FROM lead_target WHERE state='waiting') waiting FROM lead_settings`).get()
     if (!settings) return
     // Older queues predate imports. Never send the patch in the imported column.
@@ -79,6 +83,7 @@ function readLead(db: Database, rows: ReadonlyMap<string, Item>) {
 }
 
 export function outcome(row: Item) {
+  if (row.status === "withdrawn") return "Withdrawn"
   if (row.status === "failed" || row.status === "interrupted") return "Failed"
   if (row.status === "clue" || (row.final === 100 && row.verdict === "nudge")) return "Clue"
   if (row.status !== "passed") return "Nothing"
@@ -98,7 +103,7 @@ export class Reader {
   private waiting: number | null = null
   private gate = false
   private recorded = 0
-  private correction?: { at: number; through: number; nudges: number; unsure: number; generation?: number }
+  private correction?: { at: number; through: number; nudges: number; unsure: number; withdrawn?: number; generation?: number }
   private inferred = false
   private replay: boolean
   private generation = 0
@@ -257,13 +262,20 @@ export class Reader {
     }
     if (kind === "review") {
       row.verdict = d.verdict
+      row.judgeClass = d.class ?? undefined
+      row.hint = d.hint || undefined
       row.step = row.commit && d.verdict === "natural" ? "Shared build" : "Final check"
       if (d.correction && this.correction) {
         if (d.verdict !== "natural") {
           delete row.integration
           delete row.searchSolved
         }
-        if (d.verdict === "nudge") {
+        if (d.withdrawn) {
+          this.correction.withdrawn = (this.correction.withdrawn ?? 0) + 1
+          row.status = "withdrawn"
+          // Retain the compiler check as history, not as a saved result.
+          row.final = null
+        } else if (d.verdict === "nudge" && row.status !== "withdrawn") {
           this.correction.nudges++
           row.status = "clue"
         }
@@ -304,6 +316,10 @@ export class Reader {
       row.final = record?.check?.status === "passed" ? record.check.score_after : null
       row.savedNatural = row.final === 100 && record?.check?.review?.verdict === "natural" && !!record.check.patch
       row.verdict = record?.check?.review?.verdict ?? row.verdict
+      if (record?.check?.review) {
+        row.judgeClass = record.check.review.class ?? undefined
+        row.hint = record.check.review.hint || undefined
+      }
       this.gate ||= !!row.verdict
       row.reason = String(
         record?.error ??
@@ -403,6 +419,7 @@ export class Reader {
   }
 }
 export type Snapshot = ReturnType<Reader["read"]> & ReturnType<typeof import("../measure/history").readBuilds> & {
+  judgePending?: boolean
   prompts?: string[]
   library?: Record<string, unknown>[]
 }

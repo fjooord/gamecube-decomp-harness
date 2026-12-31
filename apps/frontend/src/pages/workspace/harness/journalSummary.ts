@@ -40,7 +40,8 @@ export function correctionLabel(s: Snapshot) {
   const current = s.builds.findLast(b => b.seq <= c.through && "report" in b.result)?.result;
   const total = current && "report" in current && s.beforeCorrection !== undefined
     ? s.beforeCorrection.toLocaleString() + " → " + current.exact.toLocaleString() + " exact · " : "";
-  const reason = [c.nudges ? c.nudges + " marked as nudges" : "", c.unsure ? c.unsure + " marked unsure" : ""]
+  const reason = [c.withdrawn ? c.withdrawn + " withdrawn" : "",
+    c.nudges ? c.nudges + " marked as nudges" : "", c.unsure ? c.unsure + " marked unsure" : ""]
     .filter(Boolean).join(", ");
   return "Correction · " + stamp(c.at) + " · " + total + "Rebuilt with revised gate verdicts" + (reason ? " · " + reason : "");
 }
