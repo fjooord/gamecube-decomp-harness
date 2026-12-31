@@ -8,7 +8,8 @@ pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = 
 
 /// What the caller knows about the edit. `tries` is how many edits were tested on this function before, by all workers. `support` says what
 /// speaks for the edit outside of the stack frame, or "". `allow` is the file with the falls that a person allowed, or "".
-pub struct Claim { tries: Option<u64>, support: str, allow: str }
+/// `parts` asks for all parts of the patch.
+pub struct Claim { tries: Option<u64>, support: str, allow: str, parts: bool = false }
 
 @derive(std.Json)
 pub struct CheckAnswer {
@@ -21,6 +22,8 @@ pub struct CheckAnswer {
     values: Vec<ValueRow>,
     /// The changes that nothing but a stack frame supports, in a patch that passes.
     frame_parts: Vec<FramePart>,
+    /// All changes of a patch that passes, with `--parts`.
+    @std.Json(omit_empty) parts: Vec<PatchPart> = [],
     map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
 }
 
@@ -549,10 +552,12 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         moved.append_move(quiet_functions(units, ninja, out.files, moved)?)
         for r in repaired { moved.push(row_for_size(r)) }
         let b = Workshop { sizes: repaired.clone(), units: units.clone(), deps: std.sys.Process.run_status(command("ninja", ["-t", "deps"], WORK))?.stdout, ninja, at_once, tools: tools.clone(), scratch: scratch.clone() }
-        out.frame_parts = try { find_frame_parts(edits, moved, framed, claim.tries ?? TRIES, b)? } catch {
+        let (frames, all) = try { find_parts(edits, moved, framed, claim.tries ?? TRIES, b)? } catch {
             Failed { why, .. } => fail NoCheck { why },
             _ => ?,
         }
+        out.frame_parts = frames
+        if claim.parts { out.parts = all }
         let first = part_texts(out.frame_parts)
         first.append_cloned(out.evidence)
         out.evidence = first

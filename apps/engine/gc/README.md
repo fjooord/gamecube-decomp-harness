@@ -9,7 +9,7 @@ One small Blood program that tests, keeps and checks code edits for a decompilat
 | `gc form --batch FILE --unit U ...` | Says [which text of one inline function](#which-text-of-an-inline-function-is-right) fits the files that paste it | Blood |
 | `gc why --function F` | Says which choice of the compiler makes the code differ, and what kind of edit changes it. See [why](../why/README.md) | the recorder |
 | `gc keep --patch FILE` or `--edits FILE` | Puts one change into `/work`, all of it or nothing | none |
-| `gc check --function F [--tries N] [--support TEXT] [--allow FILE]` | The final check against the base revision | real MWCC only |
+| `gc check --function F [--tries N] [--support TEXT] [--allow FILE] [--parts]` | The final check against the base revision | real MWCC only |
 
 `gc --help` prints all options and ends with 0. A wrong call ends with 2. `--unit U` names the file when a function is in more than one. `--jobs N` sets how many compiles run at once. Without it: 4, or the CPUs of the sandbox when that is less.
 
@@ -148,8 +148,21 @@ A repair of the code must not speak for a change beside it that only moves a sta
 - `hunk` is a diff of this part alone, at most 2,000 characters. `exact` are the functions that are at 100% only with it, and `moves` is how many functions get another frame.
 - `evidence` starts with a sentence for each part. `status` does not change: the caller must ask the judges for a fact outside of the frame.
 - A part that one of the rules above proves is not in the list. One that passes only with `--support` is.
-- What does not compile without a part goes out with it: first its hunk, then its function, its file and the whole patch. So a repair can hide a frame change that stands in the same statement.
+- Larger groups go out first: all changes of a function, those that stand close together, and those of one hunk. When such a group moves only frames, it is one part. Four similar new locals can be laid next to the old lines with a shift, and then each of them looks as if the code needs it.
+- Some parts do not compile when they go out alone. The compiler then says which others must go too, and each of those goes back when it can. Only what gets worse with the part itself out counts for it, so a neighbour cannot prove it. A part that shows nothing of its own goes with the neighbour that code proves.
 - The field is empty for a patch that does not pass.
+
+`--parts` adds `parts`, a row for every change of the patch, with `id`, `file`, `line`, `hunk`, `proves` and `effect`:
+
+| `effect` | Without the part |
+|---|---|
+| `code` | Some instruction is farther from the original. `proves` names up to 3 of these functions |
+| `map` | A size of the linker map, the data or the order of the functions is worse |
+| `frame` | Only stack frames move |
+| `unproved` | Instructions change and none is farther, or nobody can tell because the patch never compiles |
+| `none` | The objects stay the same |
+
+Each change stands in exactly one part. Comments and blanks are in none.
 
 ### The size in the linker map
 
