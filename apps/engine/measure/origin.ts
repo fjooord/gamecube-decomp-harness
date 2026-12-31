@@ -24,8 +24,7 @@ export class RunChanges {
     }
   }
 
-  // A frozen index can still point to a line in a file edited since the
-  // game was prepared. Match explicit paths and paths in draft/why/grep.
+  // Match explicit paths and paths quoted in patches, claims or grep hits.
   describe(commit: string | undefined, path: string, text: string) {
     const version = commit && this.versions.get(commit)
     if (!version) return
@@ -80,15 +79,10 @@ export function summarize(origin: Origin | undefined, focus: string, seen?: Set<
 }
 
 export function annotate(tool: string, text: string, origin: Origin | undefined, seen?: Set<string>) {
-  if (tool === "glob") return text
+  if (tool !== "read" && tool !== "grep" && tool !== "diff") return text
   const summary = summarize(origin, text, seen)
   if (!summary) return text
   const label = JSON.stringify(summary)
-  if ((tool === "draft" || tool === "why") && text.trimEnd().endsWith("}")) {
-    const body = text.trimEnd().slice(0, -1)
-    const extra = (body.trim() === "{" ? "" : ",") + '"madeInThisRun":' + label + "}"
-    if (body.length + extra.length <= 32000) return body + extra
-  }
   return text.slice(0, 31999 - label.length) + "\n" + label
 }
 

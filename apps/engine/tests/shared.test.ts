@@ -179,6 +179,11 @@ test("a snapshot receives only new commits, changed objects and the prepared rep
       echo old >build/GMSJ01/src/a.o
       echo static >build/GMSJ01/src/b.o
       cp -a src build/gc-base/
+      mkdir build/gc-base/people
+      cp -a src build/gc-base/people/
+      cp build/gc-base/revision build/gc-base/people/
+      echo frozen >build/gc-base/people/like.pickle
+      echo original >build/gc-base/people/inlines.tsv
       cp build/GMSJ01/src/*.o build/gc-base/build/GMSJ01/src/
       echo old >build/GMSJ01/report.json; cp build/GMSJ01/report.json build/gc-base/
     `], { cwd: root })
@@ -193,12 +198,16 @@ test("a snapshot receives only new commits, changed objects and the prepared rep
     expect(commit.exitCode).toBe(0)
     const bundle = await Effect.runPromise(versionBundle(original, next))
     expect(bundle.bytes.includes("build/GMSJ01/src/b.o")).toBe(false)
+    expect(bundle.bytes.includes("build/gc-base/people/")).toBe(false)
+    const peopleRevision = readFileSync(resolve(original, "build/gc-base/revision"), "utf8")
     const apply = () => Bun.spawnSync(bundle.install, { cwd: original, stdin: bundle.bytes })
     const result = apply()
     expect(result.stderr.toString()).toBe("")
     expect(result.stdout.toString()).toBe(readFileSync(resolve(next, "build/gc-base/revision"), "utf8"))
+    expect(readFileSync(resolve(original, "build/gc-base/people/revision"), "utf8")).toBe(peopleRevision)
     for (const [name, value] of [["src/a.c", "changed"], ["build/GMSJ01/src/a.o", "different"],
-      ["build/GMSJ01/src/b.o", "static"], ["report.json", "new"]])
+      ["build/GMSJ01/src/b.o", "static"], ["report.json", "new"], ["people/src/a.c", "base"],
+      ["people/like.pickle", "frozen"], ["people/inlines.tsv", "original"]])
       expect(readFileSync(resolve(original, "build/gc-base", name), "utf8").trim()).toBe(value)
     expect(apply().exitCode).not.toBe(0)
   } finally { rmSync(root, { recursive: true, force: true }) }

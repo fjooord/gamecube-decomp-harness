@@ -152,7 +152,9 @@ It shows up to 12 individual edit effects with stack-only results first. The jud
 `onlyThisRun` marks forms without an earlier example. A changed callee carries its origin.
 When a quoted or inspected file changed in this run, the engine lists the functions affected by its published patches.
 These changes cannot independently support another match. The list follows the worker's pinned commit through refreshes and audits.
-Library entries also identify their origin. Draft and compiler examples carry the same warning when their cited file changed.
+Workers see a label once per changed file on read, grep or diff. Library entries identify their origin.
+Draft and compiler examples use the prepared game’s original sources in `build/gc-base/people`.
+The local game and private Daytona image must both contain that directory. The shared update leaves it untouched.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
 A missing kit, timeout or invalid result leaves out its measurements. Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
 

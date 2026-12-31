@@ -151,7 +151,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const value = await callbacks.runPromise(action(input), { signal })
         if (typeof value !== "string") return JSON.stringify(value)
         const text = value.slice(0, 32000)
-        if (!shared || !["read", "grep", "diff", "draft", "why"].includes(name)) return text
+        if (!shared || !["read", "grep", "diff"].includes(name)) return text
         const path = "path" in input && typeof input.path === "string" ? input.path : name === "diff" ? job.source : ""
         return annotate(name, text, shared.origin(state.commit, path, text), state.reviewing ? undefined : shown)
       }
