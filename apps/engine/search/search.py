@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""search --unit U --function F [--seconds 60] [--jobs 4]: tries small source edits until the function gives the code of the original.
+"""search --unit U --function F [--seconds 24] [--cores 1]: tries small source edits until the function gives the code of the original.
 
-It uses no model. It reads /work as it is and never changes it. It prints one JSON object: a patch that a person would accept,
-or `"found": false` with the best try. Exit 0 is an answer, exit 2 is a wrong call.
+It uses no model. It reads /work as it is and never changes it. It prints one JSON object with a `status`: `matched` has a patch that
+a person would accept, the others have the best try as a hint. Exit 0 is an answer, exit 2 is a wrong call.
 """
 import argparse
 import difflib
@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 import queue
+import random
 import re
 import signal
 import subprocess
@@ -26,22 +27,28 @@ import source
 
 TOOLS = Path(os.environ.get("GC_TOOLS", "/opt/gc"))
 WORK = Path("/work")
-# The real check takes 1 to 3 seconds. That much of the time is kept for it.
+# So much of the time is kept for the real check.
 CHECK_SECONDS = 4
 DEEPEST = 5
 # One edit of this cost is as good as it gets.
 NATURAL = 1.2
 # Above this, single edits that look natural add up to code that nobody would write.
 TOO_FAR = 9
+# So many single edits that helped go into the answer.
+MOST_ALONE = 8
 # A longer helper than this many bytes, or more of them, take the time of the function itself.
 LONGEST_HELPER = 4000
 MOST_HELPERS = 4
-# So many tries wait for a compiler.
-READY = 40
+# So many tries wait for each compiler.
+READY = 10
 
 
 class Wrong(Exception):
-    pass
+    """The call is wrong."""
+
+
+class Cannot(Exception):
+    """The call is right, but there is nothing to search or the source cannot be read."""
 
 
 class Bench:
@@ -51,13 +58,13 @@ class Bench:
         self.process = subprocess.Popen([TOOLS / "measure", "--unit", unit, "--function", function], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         start = self.read()
         if "error" in start:
-            raise Wrong(start["error"])
+            raise (Wrong if start["wrong_call"] else Cannot)(start["error"])
         self.source, self.file = start["source"], Path(start["file"])
 
     def read(self):
         line = self.process.stdout.readline()
         if not line:
-            raise Wrong("measure stopped")
+            raise Cannot("the compile of the file stopped")
         return json.loads(line)
 
     def ask(self, what, data):
@@ -91,17 +98,18 @@ class Node:
 
 
 class Search:
-    def __init__(self, unit, function, seconds, jobs):
+    def __init__(self, unit, function, seconds, cores):
         self.start = time.monotonic()
         self.end = self.start + seconds
         self.unit, self.function = unit, function
-        with ThreadPoolExecutor(jobs) as pool:
-            self.benches = list(pool.map(lambda _: Bench(unit, function), range(jobs)))
+        with ThreadPoolExecutor(cores) as pool:
+            self.benches = list(pool.map(lambda _: Bench(unit, function), range(cores)))
         self.free = queue.Queue()
         for bench in self.benches:
             self.free.put(bench)
-        self.pool = ThreadPoolExecutor(jobs)
-        self.done, self.running = queue.Queue(), 0
+        self.pool = ThreadPoolExecutor(cores)
+        self.done, self.running, self.ready = queue.Queue(), 0, READY * cores
+        self.alone = []  # what each single edit gave that brought the code nearer
         self.tries, self.hits, self.seen = 0, [], set()
         # What each edit did to the first text: {label: distance}, None when it does not compile, inf when the code stays the same.
         self.effect = {}
@@ -122,13 +130,13 @@ class Search:
         """Finds the function in its file, learns the types, and cuts the file down to what the function needs."""
         first = self.benches[0].ask("look", self.whole)
         if first.get("why"):
-            raise Wrong(first["why"])
+            raise Cannot(first["why"])
         if distance(first) == 0:
-            raise Wrong(f"nothing to do: {self.function} is already the same, apart from the stack frame" if first["state"] != "same" else f"nothing to do: {self.function} is already the same")
+            raise Cannot(f"nothing to do: {self.function} is already the same, apart from the stack frame" if first["state"] != "same" else f"nothing to do: {self.function} is already the same")
         root = source.parse(source.mask(self.whole))
         target = source.find_function(root, self.function, first["all_lines"])
         if target is None:
-            raise Wrong(f"no definition of {self.function} in {self.path}")
+            raise Cannot(f"no definition of {self.function} in {self.path}")
         used = source.helpers(root, target, first["pasted"])
         mine = sorted([target] + [d for d in used if d.end_byte - d.start_byte < LONGEST_HELPER][:MOST_HELPERS], key=lambda d: d.start_byte)
         self.target = mine.index(target)
@@ -163,7 +171,7 @@ class Search:
         for before, part in zip(around, parts):
             f = edits.Function(part, {}, self.inlines)
             if f.body is None:
-                raise Wrong(f"cannot read a function of {self.path}")
+                raise Cannot(f"cannot read a function of {self.path}")
             code, lines = source.probe(part, edits.wanted_probes(f))
             line += before.count(b"\n")
             places.append({line + n: code for n, code in lines.items()})
@@ -217,12 +225,12 @@ class Search:
         self.best = self.root
         while self.left() > 0:
             # Work is ready before the compilers need it: to make the edits of a long function takes a while.
-            while self.running < READY and nodes and self.left() > 0:
+            while self.running < self.ready and nodes and self.left() > 0:
                 # A node that already had a turn waits behind fresh ones that are a little worse.
                 node = min(nodes, key=lambda n: n.distance + 1.5 * n.rounds + len(n.chain))
                 if node.todo is None:
                     node.todo = self.edits_of(node)
-                size = len(node.todo) if node is self.root else READY
+                size = len(node.todo) if node is self.root else self.ready
                 turn, node.todo = node.todo[:size], node.todo[size:]
                 node.rounds += 1
                 if not node.todo:
@@ -243,6 +251,8 @@ class Search:
                 self.effect[edit.label] = None if node is None else float("inf") if node.measured["code"] == self.root.measured["code"] else node.distance
             if node is None:
                 continue
+            if parent is self.root and 0 < node.distance < self.root.distance:
+                self.alone.append(node)
             if node.distance == 0:
                 # A little more time for a more natural one, if there can be one.
                 if not self.hits or node.cost <= NATURAL:
@@ -309,27 +319,24 @@ def tidy(whole, spans, before, after):
 
 
 def make_edits(path, old, new):
-    """The change as `{path, old, new}`, where each `old` is in the file exactly once."""
+    """The change as `{path, old, new}`, where each `old` is in the file exactly once when its turn comes."""
     a, b = old.splitlines(True), new.splitlines(True)
-    out = []
-    for i, j, k, l in [o[1:] for o in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if o[0] != "equal"]:
+    parts = [o[1:] for o in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if o[0] != "equal"]
+
+    def edit(i, j, k, l):
+        # Lines around the change make it the only place of its kind.
         up = down = 0
         while not a[i - up : j + down] or old.count("".join(a[i - up : j + down])) != 1:
-            if i - up > 0:
-                up += 1
-            if j + down < len(a) and (up > down or i - up == 0):
-                down += 1
-        out.append([i - up, j + down, "".join(a[i - up : i] + b[k:l] + a[j : j + down])])
-    joined = []
-    for start, stop, text in out:
-        if joined and start < joined[-1][1]:
-            return [{"path": path, "old": "".join(a[out[0][0] : max(o[1] for o in out)]), "new": rebuild(a, b, out[0][0], max(o[1] for o in out))}]
-        joined.append([start, stop, text])
-    return [{"path": path, "old": "".join(a[i:j]), "new": text} for i, j, text in joined]
+            up, down = min(up + 1, i), min(down + 1, len(a) - j)
+        return {"path": path, "old": "".join(a[i - up : j + down]), "new": "".join(a[i - up : i] + b[k:l] + a[j : j + down])}
 
-
-def rebuild(a, b, start, stop):
-    return "".join(b[start : len(b) - (len(a) - stop)])
+    out, text = [edit(*p) for p in parts], old
+    for e in out:
+        if text.count(e["old"]) != 1:
+            break
+        text = text.replace(e["old"], e["new"])
+    # When the parts stand too near to each other, they become one.
+    return out if text == new else [edit(parts[0][0], parts[-1][1], parts[0][2], parts[-1][3])]
 
 
 def make_patch(path, old, new):
@@ -337,66 +344,129 @@ def make_patch(path, old, new):
                    difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"a/{path}", f"b/{path}"))
 
 
-def check(unit, function, path, new):
+def check(unit, function, path, new, cores):
     """`gc check` on a second /work that shares all files with the first one and keeps its own changes in memory."""
     with tempfile.NamedTemporaryFile(suffix=".cpp") as f:
         f.write(new)
         f.flush()
-        made = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", HERE / "check.sh", f.name, path, TOOLS / "gc", unit, function], capture_output=True, text=True)
+        made = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", HERE / "check.sh", f.name, path, TOOLS / "gc", unit, function, str(cores)], capture_output=True, text=True)
     try:
         return json.loads(made.stdout)
     except ValueError:
         return {"status": "error", "reasons": [(made.stderr or made.stdout)[-500:]]}
 
 
-def search(unit, function, seconds, jobs, with_check):
-    started = time.monotonic()
-    s = Search(unit, function, seconds - (CHECK_SECONDS if with_check else 0), jobs)
-    out = {"found": False, "unit": unit, "function": function, "source": s.path}
+def score(unit, function, changes):
+    """The score before and after, from `gc test`."""
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+        json.dump({"variants": [{"id": "best", "edits": changes}]}, f)
+        f.flush()
+        made = subprocess.run([TOOLS / "gc", "test", "--unit", unit, "--function", function, "--batch", f.name, "--jobs", "1"], capture_output=True, text=True)
     try:
-        s.open()
-        out["before"] = {k: s.root.measured[k] for k in ("state", "gap", "moves", "differ")}
-        hits = s.run()
-        for node in hits[:3]:
-            new = tidy(s.whole, s.spans, s.root.parts, node.parts)
-            labels, patch = [e.label for e in node.chain], make_patch(s.path, s.whole.decode(), new.decode())
-            reasons = [f"too many edits for one that a person would make: cost {node.cost:.1f}"] if node.cost > TOO_FAR else []
-            if not reasons:
-                m = s.ask("look", new)
-                if m["state"] not in ("same", "stack only"):
-                    reasons = ["the whole file does not match: " + (m["state"] or m["why"])]
-            if not reasons and with_check:
-                said = check(unit, function, s.path, new)
-                if said["status"] != "passed":
-                    reasons = said["reasons"] or [f"the real check says `{said['status']}`"]
-            if reasons:
-                out.setdefault("refused", []).append({"labels": labels, "reasons": reasons, "patch": patch})
-                continue
-            out.update(found=True, state=m["state"], labels=labels, cost=round(node.cost, 2), edits=make_edits(s.path, s.whole.decode(), new.decode()), patch=patch)
+        r = json.loads(made.stdout)["results"][0]
+        return (None if r["delta"] is None else round(r["score"] - r["delta"], 5)), r["score"]
+    except (ValueError, KeyError):
+        return None, None
+
+
+def say(m):
+    """What still differs, in words."""
+    registers = f"{m['differ']} use another register" if m["differ"] else ""
+    if m["state"] == "same":
+        return "all code is the same"
+    if m["state"] == "stack only":
+        return "all code is the same, only the stack frame differs"
+    if m["state"] == "registers":
+        return f"the instructions are right, {registers or 'but a value takes another way'}"
+    if m["state"] == "order":
+        what = f"the instructions are right, but {(m['gap'] + 1) // 2} stand in another place"
+    else:
+        what = f"{m['gap']} instructions are only in our code or only in the original"
+    return what + (f", and {registers}" if registers else "")
+
+
+def tell(out, s, seconds):
+    """The answer as text for a model that goes on."""
+    lines = [f"A search without a model tried {s.tries} small edits in {seconds:.0f} s. Before: {out['before']}."]
+    if out["status"] == "nothing":
+        lines.append("None brought the code nearer.")
+    else:
+        points = f" The score goes from {out['score_before']} to {out['score']}." if out["score"] is not None else ""
+        lines.append({"matched": "It found a match that the real check accepts", "refused": "It found a match that is not accepted", "nearer": "It found no match, but its best patch is nearer"}[out["status"]]
+                     + f": {out['after']}.{points}")
+        lines += [f"Not accepted because: {r}" for r in out["reasons"]]
+        lines += ["The patch has these edits:"] + [f"- {e['edit']}" for e in out["helped"] if e["in_patch"]]
+    alone = [e for e in out["helped"] if not e["in_patch"]]
+    if alone and out["status"] != "matched":
+        lines += ["These edits, each one alone, also bring it nearer:"] + [f"- {e['edit']}: {e['effect']}" for e in alone]
+    return "\n".join(lines)
+
+
+def search(unit, function, seconds, cores, with_check):
+    started = time.monotonic()
+    out = {"status": "nothing", "unit": unit, "function": function, "before": "", "after": "", "score_before": None, "score": None, "patch": None, "edits": [], "helped": [], "reasons": [], "tries": 0}
+    try:
+        s = Search(unit, function, seconds - (CHECK_SECONDS if with_check else 0), cores)
+        try:
+            answer(s, out, started, with_check)
+        finally:
+            out["tries"] = s.tries
+            s.close()
+    except Cannot as e:
+        out["text"] = f"The search without a model did not run: {e}."
+    return out | {"cores": cores, "ms": round((time.monotonic() - started) * 1000)}
+
+
+def answer(s, out, started, with_check):
+    """Runs the search and fills the answer."""
+    old = s.whole.decode()
+
+    def take(status, node, new, reasons=()):
+        new = new.decode()
+        out.update(status=status, source=s.path, after=say(node.measured), patch=make_patch(s.path, old, new), edits=make_edits(s.path, old, new), reasons=list(reasons), cost=round(node.cost, 2),
+                   helped=[{"edit": e.label, "effect": "", "in_patch": True} for e in node.chain])
+
+    s.open()
+    out["before"] = say(s.root.measured)
+    for node in s.run()[:3]:
+        new = tidy(s.whole, s.spans, s.root.parts, node.parts)
+        reasons, said = [f"too many edits for one that a person would make: cost {node.cost:.1f}"] if node.cost > TOO_FAR else [], {}
+        if not reasons:
+            m = s.ask("look", new)
+            if m["state"] not in ("same", "stack only"):
+                reasons = ["the whole file does not match: " + (m["state"] or m["why"])]
+        if not reasons and with_check:
+            said = check(s.unit, s.function, s.path, new, len(s.benches))
+            if said["status"] != "passed":
+                reasons = said["reasons"] or [f"the real check says `{said['status']}`"]
+        if not reasons or out["status"] == "nothing":
+            take("refused" if reasons else "matched", node, new, reasons)
+            out.update(score_before=said.get("score_before"), score=said.get("score_after"))
+        if not reasons:
             break
-        if not out["found"]:
-            b = s.best
-            new = tidy(s.whole, s.spans, s.root.parts, b.parts)
-            out["best"] = {"labels": [e.label for e in b.chain], "distance": round(b.distance, 2), "from": round(s.root.distance, 2),
-                           **{k: b.measured[k] for k in ("state", "gap", "moves", "differ")}, "patch": make_patch(s.path, s.whole.decode(), new.decode())}
-        out.update(tries=s.tries, cut=s.is_cut)
-    finally:
-        s.close()
-    out["ms"] = round((time.monotonic() - started) * 1000)
-    return out
+    if out["status"] == "nothing" and s.best is not s.root:
+        take("nearer", s.best, tidy(s.whole, s.spans, s.root.parts, s.best.parts))
+    if out["patch"] and out["score"] is None:
+        out["score_before"], out["score"] = score(s.unit, s.function, out["edits"])
+    mine = {e["edit"] for e in out["helped"]}
+    alone = [n for n in sorted(s.alone, key=lambda n: (n.distance, n.cost)) if n.chain[0].label not in mine]
+    out["helped"] += [{"edit": n.chain[0].label, "effect": say(n.measured), "in_patch": False} for n in alone[:MOST_ALONE]]
+    out["text"] = tell(out, s, time.monotonic() - started)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--unit", required=True)
     p.add_argument("--function", required=True)
-    p.add_argument("--seconds", type=float, default=60)
-    p.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    p.add_argument("--seconds", type=float, default=24, help="for the whole call, the real check included")
+    p.add_argument("--cores", type=int, choices=(1, 2), default=1, help="a hard limit for this command and all that it starts")
     p.add_argument("--no-check", action="store_true", help="leave out the real check. For measurements only")
     a = p.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    mine = sorted(os.sched_getaffinity(0))
+    os.sched_setaffinity(0, random.sample(mine, min(a.cores, len(mine))))
     try:
-        print(json.dumps(search(a.unit, a.function, a.seconds, a.jobs, not a.no_check), ensure_ascii=False))
+        print(json.dumps(search(a.unit, a.function, a.seconds, a.cores, not a.no_check), ensure_ascii=False))
     except Wrong as e:
         print(json.dumps({"error": str(e)}, ensure_ascii=False))
         sys.exit(2)

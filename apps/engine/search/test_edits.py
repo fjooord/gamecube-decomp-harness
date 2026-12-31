@@ -86,13 +86,14 @@ class Source(unittest.TestCase):
 
 class Patch(unittest.TestCase):
     def test_edits_fit_once_and_give_the_new_file(self):
-        old = "a\nx = 1;\nb\nx = 1;\nc\nd\n"
-        new = "a\nx = 1;\nb\nx = 2;\nc\nD\n"
-        done = old
-        for e in search.make_edits("f.cpp", old, new):
-            self.assertEqual(done.count(e["old"]), 1)
-            done = done.replace(e["old"], e["new"])
-        self.assertEqual(done, new)
+        for name, old, new in (("two places with equal lines", "a\nx = 1;\nb\nx = 1;\nc\nd\n", "a\nx = 1;\nb\nx = 2;\nc\nD\n"),
+                               ("a line that moves up is there twice in between", "a\nb\nc\nd\n", "c\na\nb\nd\n")):
+            with self.subTest(name):
+                done = old
+                for e in search.make_edits("f.cpp", old, new):
+                    self.assertEqual(done.count(e["old"]), 1)
+                    done = done.replace(e["old"], e["new"])
+                self.assertEqual(done, new)
 
 
 if __name__ == "__main__":

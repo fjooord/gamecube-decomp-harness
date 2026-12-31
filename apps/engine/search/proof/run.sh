@@ -1,7 +1,7 @@
 #!/bin/sh
 # run.sh GAME OPEN: runs search on the open functions of OPEN, each with the real check, and prints how many it solved and how long it took.
 # GAME is a prepared game. OPEN is a JSON list with `unit` and `symbol`, and `cls` for the lines of the table.
-# At the end the game must be as it was. PARALLEL searches run at once, with 4 compiles each. CPUS limits all of them together.
+# At the end the game must be as it was. PARALLEL searches run at once, on one core each. CPUS limits all of them together.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); game=$(realpath "$1"); out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 python3 -c 'import json,sys

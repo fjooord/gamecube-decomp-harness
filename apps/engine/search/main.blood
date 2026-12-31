@@ -10,14 +10,14 @@ priv struct Start { source: str, file: str }
 @derive(std.Json)
 priv struct Messages { text: str }
 @derive(std.Json)
-priv struct ErrorAnswer { error: str }
+priv struct ErrorAnswer { error: str, wrong_call: bool = false }
 
 /// `original` is the code of the game and `target` the same with the names of `pools`. `whole` is our code in the uncut file.
 priv struct Trial { job: Job, tree: str, original: Body, target: Code, pools: Vec<str>, whole: Option<Body> }
 
 priv fn open_trial(function: str, unit: str, tools: str, scratch: str) -> Trial needs { std.sys.Fs, std.sys.Process } fails { Wrong, Failed, BadObject, std.sys.IoError } {
     let j = open_job(function, unit, tools, scratch)?
-    if j.unit.compiler != RECORDED { fail Wrong { why: "$function is built with ${j.unit.compiler}. Only $RECORDED can be recorded" } }
+    if j.unit.compiler != RECORDED { fail Failed { why: "it is built with ${j.unit.compiler}. Only $RECORDED can be recorded" } }
     let tree = "$scratch/work"
     let real: Vec<str> = [j.unit.source.clone()]
     if j.pch is .Some(p) && p.stale { real.push(p.object.clone()) }
@@ -112,7 +112,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
         }
         0
     } catch {
-        Wrong { why } | BadObject { why } | Failed { why, .. } => {
+        Wrong { why } => {
+            say(std.json.encode(ErrorAnswer { error: why, wrong_call: true }))
+            2
+        }
+        BadObject { why } | Failed { why, .. } => {
             say(std.json.encode(ErrorAnswer { error: why }))
             2
         }

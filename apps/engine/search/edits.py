@@ -593,7 +593,7 @@ def form_edits(f):
         if x.at >= 0 and x.value and v.uses and not x.changed:
             start = inner(v.value)
             plain = start.type in ("field_expression", "identifier", "subscript_expression") or (start.type == "call_expression" and not changes_things(start))
-            if len(v.uses) == 1 or plain:
+            if len(v.uses) == 1 or plain and len(x.value) < 60:
                 strength = rank(start) if start == v.value else 16
                 yield Edit(1.5 + 0.3 * (len(v.uses) > 1), f"write `{short(x.value)}` in place of `{v.name}`", (gone(d), *(put_value(u, x.value, strength) for u in v.uses)))
         if x.value and not x.simple:
