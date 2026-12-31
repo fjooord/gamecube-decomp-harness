@@ -57,7 +57,7 @@ How often is it right?
 | Older texts that people wrote, before the edit that finished them (664) | 248 | 72 |
 | Older texts of people where only the stack frame differed (680) | 419 | 172 |
 
-With one thing missing, 88% of the inline functions that it shows are right, or 75% when only the stack frame differs, and all of the `x op= y`. In the unfinished text of a person it is right 29% of the time. So read the function that it names before you use it.
+With one thing missing, 88% of the inline functions that it shows are right, or 71% when only the stack frame differs, and all of the `x op= y`. In the unfinished text of a person it is right 29% of the time. So read the function that it names before you use it.
 
 It says nothing for a value that ours reads again, for a call that ours does not paste in and for a wrong number. The edit there is a variable, one level of calls less, or the number itself. It never names a cast to the same type or a copy that only one read uses.
 
