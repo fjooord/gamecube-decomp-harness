@@ -146,6 +146,29 @@ test("the worker total includes concurrent owners using the same place, even on 
   journal.db.close()
 })
 
+test("box and gateway waits clear on recovery and never survive a close", () => {
+  const journal = new Journal(":memory:")
+  const reader = new Reader(journal.db)
+  const id = journal.start({ ...job, note: "Recheck layout" })
+  const row = () => reader.read(0, id).rows[0]
+  journal.event(id, "sandbox-wait", { reason: "All slots in use", retryMs: 0 })
+  expect(row()).toMatchObject({ wait: "box", note: "Recheck layout" })
+  journal.event(id, "container", {})
+  expect(row().wait).toBeUndefined()
+  journal.event(id, "retry", { attempt: 1 })
+  expect(row().wait).toBe("gateway")
+  journal.event(id, "message", { role: "assistant", content: [] })
+  expect(row().wait).toBeUndefined()
+  journal.event(id, "review-retry", { attempt: 2 })
+  expect(row().wait).toBe("gateway")
+  journal.event(id, "review", { verdict: "natural" })
+  expect(row().wait).toBeUndefined()
+  journal.event(id, "retry", { attempt: 1 })
+  journal.end(id, "failed", {})
+  expect(row().wait).toBeUndefined()
+  journal.db.close()
+})
+
 test("the reader sends only changed jobs and new timeline entries", () => {
   const journal = new Journal(":memory:")
   const id = journal.start(job)

@@ -18,6 +18,22 @@ export const awayFromTools = (s: Snapshot, r: Item) =>
   r.replies >= 2 && s.now - (r.lastCall ?? r.started) >= 180_000;
 export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.stringify([r.unit, r.symbol]))).size;
 export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
+
+/** A rolling hour is independent of the chart period. Only comparable
+ * whole-game reports can give a rate. Never extrapolate a partial hour. */
+export function lastHour(s: Snapshot) {
+  const since = s.now - 3_600_000;
+  const done = s.rows.filter(r => r.ended !== null && r.ended >= since && r.ended <= s.now);
+  const measured = progress(s.builds.filter(b => b.at <= s.now), since);
+  const rate = s.state === "ok" && measured && measured.start.at <= since && measured.points.length &&
+    measured.latest.result.total === measured.start.result.total ? measured.exact : null;
+  return {
+    rate, jobs: done.length,
+    natural: uniqueTargets(done.filter(r => r.savedNatural)),
+    nudges: done.filter(r => r.verdict === "nudge").length,
+    failed: done.filter(r => r.status === "failed" || r.status === "interrupted").length,
+  };
+}
 /** A saved check is pending only until its own integration decision. Pending
  * retries of a function count once, irrespective of the selected time range. */
 export function buildQueue(s: Snapshot) {
