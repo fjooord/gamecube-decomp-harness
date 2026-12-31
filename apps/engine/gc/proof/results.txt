@@ -153,7 +153,7 @@ Time of all 90 patches: 211 s before that rule, 208 s after. A rewrite of one so
 
 == the words of gc form (measured apart from run.sh, with --tries 0)
 Wrong texts: 120 inline getters and tests of include/ on 15ffa7ee, each used in 3 files or more, with a local copy, another type, another test or a
-second getter. Each in up to 10 files that call it and have nearly finished functions. 455 texts: 201 against, 199 nothing, 52 chance, 3 error.
+second getter. Each in up to 10 files that call it and have nearly finished functions. 455 texts: 204 against, 213 nothing, 35 chance, 3 error.
 Known causes: 64 texts for 11 causes, all refuted before: 44 against, 9 nothing, 7 chance, 3 error, 1 mixed ((void)(result -= other) in TVec3::operator-).
 True texts:
   TPathNode::getPoint, unk0->mPosition: right (11 different functions, 2 against) with the repairs that it needs kept in /work, mixed (7, 6) without them

@@ -21,8 +21,41 @@ pub struct FormRow {
 @derive(std.Json)
 pub struct FormAnswer { forms: Vec<FormRow>, units: u64, tries: u64, ms: u64, note: str }
 
-/// What a text does to one function, from `/work` as it is to the text.
-pub struct FormEffect { moved: Moved, how: Difference, code: (u64, u64), frame: (u64, u64), exact: (bool, bool) }
+/// What a text does to one function, from `/work` as it is to the text. `unused` is there for a function that the original only has in its
+/// linker map: its size before, now and in the map.
+pub struct FormEffect { moved: Moved, how: Difference, code: (u64, u64), frame: (u64, u64), exact: (bool, bool), unused: Option<(u64, u64, u64)> = .None }
+
+/// The functions of one source file that the linker took out: name and size.
+pub fn unused_functions(map: str, file: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for line in map.lines() {
+        if !line.contains(" UNUSED ") || !line.trim().ends_with(" $file") { continue }
+        let words = line.split(" ").filter({ w => w != "" })
+        if words.len() > 4 && words[3].contains("__") { out.push((words[3].clone(), hex_number(words[1]))) }
+    }
+    out
+}
+
+priv fn hex_number(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        n = n * 16 + (if c <= '9' { c - '0' } else { c - 'a' + 10 }).to_u64()
+    }
+    n
+}
+
+priv fn hex_text(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let left = n
+    while left > 0 || out == "" {
+        let d = left % 16
+        out = "${digits[d..d + 1]}$out"
+        left /= 16
+    }
+    "0x$out"
+}
 
 /// One text in one file. `object` tells if two texts give the same.
 priv struct FormLook { error: str = "", object: str = "", effects: Vec<FormEffect> = [] }
@@ -42,10 +75,13 @@ pub fn form_word(effects: Vec<FormEffect>, e: Edits, tries: u64) -> FormRow {
     let shared = Counts {}
     let own = Counts {}
     let better: Vec<Moved> = []
+    let others: Vec<str> = []
     let bad: Vec<str> = []
     let broken: u64 = 0
+    let sizes: Vec<str> = []
     for f in effects {
         let m = f.moved
+        if f.unused is .Some((was, is_now, size)) { sizes.push("${m.function} ${hex_text(was)} -> ${hex_text(is_now)}, map ${hex_text(size)}") }
         if f.exact.1 && !f.exact.0 { row.exact += 1 }
         if f.exact.0 && !f.exact.1 { row.finished += 1 }
         if f.how == .Code {
@@ -58,7 +94,7 @@ pub fn form_word(effects: Vec<FormEffect>, e: Edits, tries: u64) -> FormRow {
         if f.frame.1 > f.frame.0 { row.farther += 1 }
         if !m.is_alone() { continue }
         let s = Counts { touched: if !m.before.exact && m.before.wrong_place() { 1 } else { 0 } }
-        if m.by_place() { s.right.push(m.clone()) }
+        if m.by_place() { s.right.push(m.clone()) } else if f.exact.1 && !f.exact.0 { others.push(m.function.clone()) }
         let falls = f.exact.0 && !f.exact.1
         if falls || (!m.after.exact && loses_place(m.before, m.after)) { s.against.push(m.function.clone()) }
         if falls { broken += 1 }
@@ -76,7 +112,7 @@ pub fn form_word(effects: Vec<FormEffect>, e: Edits, tries: u64) -> FormRow {
     row.different = without_copies(all)
     row.chance = one_in(limits.chance)
     let worse = shared.against.len()
-    if effects.is_empty() { return row }
+    if row.exact + row.finished + row.right + row.against + row.nearer + row.farther + row.code_better + row.code_worse == 0 && sizes.is_empty() { return row }
     let by_code = without_copies(better)
     let likely = limits.chance * ONE_IN < 1.0
     row.word = if by_code > 0 && by_code >= FOR_EACH_AGAINST * (bad.len() + broken) { "code" }
@@ -85,15 +121,16 @@ pub fn form_word(effects: Vec<FormEffect>, e: Edits, tries: u64) -> FormRow {
         else if worse > 0 && (by_code > 0 || limits.different < FOR_EACH_AGAINST * worse) { "against" }
         else { "chance" }
     let names: Vec<str> = []
-    for (title, list) in [("code", better.map({ m => m.function.clone() })), ("right", all.map({ m => m.function.clone() })), ("against", shared.against)] {
-        if !list.is_empty() { names.push("$title: ${some_names(list, 120)}") }
+    for (title, list) in [("code", better.map({ m => m.function.clone() })), ("right", all.map({ m => m.function.clone() })), ("exact by the size of the frame only", others), ("against", shared.against)] {
+        if !list.is_empty() { names.push("$title: ${some_names(list, 160)}") }
     }
+    if !sizes.is_empty() { names.push("unused: ${some_names(sizes, 200)}") }
     if !names.is_empty() { row.names = .Some(std.text.join(names, ". ")) }
     row
 }
 
 /// Compiles one file with a text and compares each function with `before`, the object without it, and with the original.
-priv fn look_at_form(u: Unit, before: str, tree: str, object: str, tools: str) -> FormLook needs { std.sys.Process, std.sys.Fs } {
+priv fn look_at_form(u: Unit, before: str, tree: str, object: str, unused: Vec<(str, u64)>, tools: str) -> FormLook needs { std.sys.Process, std.sys.Fs } {
     let out = FormLook {}
     try {
         let _ = compile(u, tree, object, false, tools, [])?
@@ -105,6 +142,13 @@ priv fn look_at_form(u: Unit, before: str, tree: str, object: str, tools: str) -
         let a = Object.parse(move old)?
         let b = Object.parse(move new)?
         let target = Object.parse(std.sys.Fs.read("$WORK/${u.target}")?)?
+        for (name, size) in unused {
+            let .Some(x) = a.function(name) else { continue }
+            let .Some(y) = b.function(name) else { continue }
+            if x.size == y.size || target.function(name) is .Some(_) { continue }
+            let named = Moved { unit: u.name.clone(), function: name.clone(), code: true, from: 0.0, to: 0.0, before: NO_FRAME, after: NO_FRAME, keys: code_of(read_body(b, y), []).keys.clone() }
+            out.effects.push(FormEffect { moved: named, how: .Code, code: (if x.size == size { 0 } else { 1 }, if y.size == size { 0 } else { 1 }), frame: (0, 0), exact: (false, false), unused: .Some((x.size, y.size, size)) })
+        }
         for g in target.functions {
             let x = a.function(g.name)
             let y = b.function(g.name)
@@ -149,7 +193,14 @@ priv fn open_form(j: Job, name: str, v: Option<view Variant>, units: Vec<Unit>) 
         for u in units { open_folder(made.tree, std.path.parent(u.source) ?? "", mut real)? }
         if made.new_pch && j.pch is .Some(p) { compile_pch(p, made.tree, j.tools)? }
         let files = diff_parts(made.patch).map({ p => p.0.clone() })
-        let edits = count_edits(tree_diff_with(made.tree, files, 0)?, { f => std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f") ?? []) }, { _code => 1 })
+        let diff = tree_diff_with(made.tree, files, 0)?
+        // `/work` still has the old code. What the text takes away is not left.
+        let edits = count_edits(diff, { f => std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f") ?? []) }, { code =>
+            let gone: u64 = 0
+            for h in read_hunks(diff) { gone += count_uses(h.old, code) }
+            let all = count_left(code, "")
+            all - std.num.min(all, gone)
+        })
         FormTree { tree: made.tree, edits }
     } catch {
         std.sys.IoError { path, kind } => FormTree { error: "$path: ${kind.message()}" },
@@ -171,6 +222,11 @@ pub fn try_forms(variants: Vec<Variant>, names: Vec<str>, tries: Option<u64>, at
     let lead = units[units.find_index({ u => u.pch != "" }) ?? 0].clone()
     let j = Job { function: "", unit: lead, pch: read_pch(lead, ninja)?, tools: tools.clone(), scratch: scratch.clone() }
     let n = units.len()
+    let map = linker_map(units[0].object)?
+    let unused = units.map({ u =>
+        let path = u.source.split("/")
+        unused_functions(map, path[path.len() - 1])
+    })
     // Edits that are kept already stand on both sides. Without any, the objects of the base are there.
     let kept = std.sys.Process.run_status(command("git", ["status", "--porcelain", "--", "src", "include", "libs"], WORK))?.stdout != ""
     if kept {
@@ -182,7 +238,7 @@ pub fn try_forms(variants: Vec<Variant>, names: Vec<str>, tries: Option<u64>, at
     let trees = std.tasks.for_n_bounded(variants.len(), at_once, { i => open_form(j, "f$i", .Some(variants[i]), units) })
     let looks = std.tasks.for_n_bounded(variants.len() * n, at_once, { q =>
         let t = trees[q / n]
-        if t.error != "" || t.edits.count == 0 { FormLook {} } else { look_at_form(units[q % n], if kept { "$scratch/now-${q % n}.o" } else { "$BASE/${units[q % n].object}" }, t.tree, "$scratch/f${q / n}-${q % n}.o", tools) }
+        if t.error != "" || t.edits.count == 0 { FormLook {} } else { look_at_form(units[q % n], if kept { "$scratch/now-${q % n}.o" } else { "$BASE/${units[q % n].object}" }, t.tree, "$scratch/f${q / n}-${q % n}.o", unused[q % n], tools) }
     })
     let count = (tries ?? TRIES) + variants.len()
     let rows: Vec<FormRow> = []

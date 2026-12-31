@@ -194,12 +194,13 @@ Each text gets a short row with its counts, the names behind them, and one word:
 | `right` | Only frames change, and it would pass [its vote](#each-shared-change-has-its-own-vote) |
 | `mixed` | It fits far better than by chance, but too many functions speak against it. Look at those: each needs a repair of its own, or the text is only a part |
 | `chance` | It fits not better than a wrong text does after so many tries |
-| `nothing` | No function changes |
+| `nothing` | No function gets nearer or farther |
 | `against` | More gets worse than better |
 | `error` | It does not compile, or the edit does not fit |
 
 - **`--tries N`** is how many texts were tried before this call. The texts of the call are added. Without it, 200 are assumed.
 - **`same_as`** names the first text with the same objects. Two of those cannot be told apart, and neither can two texts that are `right` by the frame. Then only something outside of the frame decides.
+- **`names`** has the functions behind the counts. It also shows the functions that the linker took out of the game: `unused: resetBaseGround__7TTelesaFv 0x20 -> 0x18, map 0x18`. The linker map still has their size, so a text that makes such a function as long as in the map has a proof outside of the frame. A size that gets right or wrong counts as code.
 - **It is only a sample.** `gc check` must still pass for the text that you keep.
 
 **How good the words are:** of 455 wrong texts for 120 small inline functions of the game, in up to 10 files each, none got `code`, `right` or `mixed`. Of 64 texts for 11 known causes that had been refuted before, none got `code` or `right`, and one got `mixed`: `(void)(result -= other)` in `TVec3::operator-`, a probe that makes the right number of bytes and that nobody would write. The true text of `TPathNode::getPoint` is `right` when the repairs that it needs are kept, and `mixed` without them. Leaving out `TVec3::operator=` is `code`. The true text of `MSound::gateCheck` is only `chance`: it changes the functions that use it, all in one file, so the frame cannot prove it.
