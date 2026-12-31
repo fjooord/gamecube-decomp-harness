@@ -225,6 +225,32 @@ test("the lead can share a file, drain it and keep the cap across restart on an 
   expect(await call("status")).toMatchObject({ workers: 0, per_file: 3 })
 })
 
+test("settled imports, then other imports, outrank idle files up to the four import slots", async () => {
+  const { db, dir } = setup(2)
+  prepare(db, dir)
+  await client(db)("set_workers", { workers: 5, per_file: 2 })
+  db.run("UPDATE lead_settings SET scripted=1")
+  function add(unit: string, symbol: string, patch?: string, settledJob?: string) {
+    db.run("INSERT INTO lead_target(unit,symbol,source,imported) VALUES(?,?,?,?)", [unit, symbol, unit + ".cpp",
+      patch ? JSON.stringify({ patch, note: "import", from: "patches.json", settledJob }) : null])
+  }
+  add("c", "gamma")
+  add("b", "beta", "ordinary")
+  add("a", "alpha", "audit one", "one")
+  add("a", "shared", "audit two", "two")
+  add("b", "shared", "busy")
+  add("unit0", "unit0", "idle")
+  const order: string[] = []
+  const fiber = Effect.runFork(runContinuously(db, dir, undefined, job => Effect.gen(function* () {
+    order.push(job.imported?.patch ?? "normal")
+    yield* Effect.never
+  }), true))
+  try {
+    for (let n = 0; n < 100 && order.length < 5; n++) await Bun.sleep(20)
+    expect(order).toEqual(["audit one", "audit two", "ordinary", "idle", "normal"])
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
 test("imports and a normal job for one function never overlap at the highest file limit", async () => {
   const { db, dir, journal } = setup()
   prepare(db, dir)

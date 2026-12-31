@@ -8,12 +8,22 @@ import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
 
-export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; settledJob?: string; support?: string; repair?: boolean; code_right?: boolean } }
+export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; settledJob?: string; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; factsRetry?: boolean } }
 type Reservation = Omit<Job, "note" | "retryOf"> & {
   targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
 }
 type Slot = { target: number; fiber: Fiber.Fiber<void> }
 const workers = (db: Database) => db.query<{ workers: number }, []>("SELECT workers FROM lead_settings").get()!.workers
+
+// The current job still owns its slot. Queue the same repair behind it once,
+// retaining its private support and approval across restarts.
+export function requeueRepair(db: Database, { unit, symbol, source, imported }: Pending) {
+  if (!imported?.repair || !imported.factsRetry) throw new Error("Expected a repair retry.")
+  db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported,retry_of)
+    SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target
+      WHERE state='waiting' AND unit=? AND symbol=? AND imported->>'$.patch'=?)`,
+    [unit, symbol, source, imported.note, JSON.stringify(imported), imported.from, unit, symbol, imported.patch])
+}
 
 // An online import only reserves work. The process that owns the shared
 // game performs the same check, review and publication as a batch import.
@@ -86,8 +96,7 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
     let place = 1
     while (busy.has(place)) place++
     for (;;) {
-      // The left join gives idle files a null load, which sorts first.
-      // Imports take precedence within each load, then targets run in order.
+      // Finish audits first. Within each queue prefer idle files, then older targets.
       const row = db.query<Reservation, []>(`
         WITH load AS (SELECT source,count(*) n FROM lead_target WHERE state='active' GROUP BY source)
         SELECT id targetId,unit,symbol,q.source,note,budget,imported,retry_of retryOf
@@ -95,7 +104,7 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
         WHERE state='waiting' AND coalesce(load.n,0)<(SELECT per_file FROM lead_settings)
           AND NOT EXISTS (SELECT 1 FROM lead_target WHERE state='active' AND unit=q.unit AND symbol=q.symbol)
           AND (imported IS NULL OR (SELECT count(*) FROM lead_target WHERE state='active' AND imported IS NOT NULL)<4)
-        ORDER BY load.n,imported IS NULL,id LIMIT 1`).get()
+        ORDER BY imported->>'$.settledJob' IS NULL, imported IS NULL, load.n, id LIMIT 1`).get()
       if (!row) return
       const { targetId, budget, note, imported, retryOf, ...target } = row
       if (isHeld(db, target)) {

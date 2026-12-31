@@ -7,7 +7,6 @@ const movement = Schema.Struct({
 })
 const gain = Schema.decodeUnknownOption(movement)
 export type Gain = typeof movement.Type
-export const missingRepairFacts = "Engine fault. Missing or inconsistent shared repair facts."
 
 export function codeGains(better: unknown) {
   if (!Array.isArray(better)) return []

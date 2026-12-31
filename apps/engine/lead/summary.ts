@@ -36,7 +36,8 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
         coalesce(sum(output),0) output FROM lead_usage WHERE minute>=?`).get(Math.floor(hour / 60000)),
       faults: db.query("SELECT kind,count(*) n FROM lead_fault WHERE at>=? GROUP BY kind").all(hour),
       latestFaults: db.query("SELECT job,kind,at FROM lead_fault WHERE at>=? ORDER BY seq DESC LIMIT 5").all(hour),
-      refused: recent.length, latestRefused: recent.slice(-3).map(r => ({ job: r.job, reason: "reason" in r.result && r.result.reason }))
+      refused: recent.length, latestRefused: recent.slice(-3).map(r => ({ job: r.job,
+        reason: "reason" in r.result && (r.result.detail ?? r.result.reason) }))
     },
     stalled: db.query(`SELECT id,symbol,initial,best,coalesce(CASE WHEN best>coalesce(initial,0) THEN improved END,started) since FROM job j JOIN lead_attempt a ON a.job=j.id
       WHERE ended IS NULL AND since<? ORDER BY since LIMIT 10`).all(Date.now() - 180000),
@@ -57,7 +58,7 @@ export function job(db: Database, id: string) {
   const checks = db.query(`SELECT kind,at,data->>'$.status' status,data->>'$.score_before' before,
     data->>'$.score_after' after,data->>'$.verdict' verdict,data->>'$.class' class,
     data->>'$.evidence' evidence,data->>'$.hint' hint,
-    substr(coalesce(data->>'$.why',data->>'$.result.reason',data->>'$.reasons',data->>'$.reason'),1,240) reason
+    substr(coalesce(data->>'$.why',data->>'$.result.detail',data->>'$.result.reason',data->>'$.reasons',data->>'$.reason'),1,240) reason
     FROM event WHERE job=? AND kind IN ('check','review','integration') ORDER BY rowid DESC LIMIT 12`).all(id)
   return { ...row, ideas, checks }
 }

@@ -341,10 +341,11 @@ export class Reader {
     if (kind === "integration") {
       // Only rebuilt jobs have already closed when this event arrives.
       if (this.correction && row.ended !== null) this.correction.through = d.seq
-      row.integration = { seq: d.seq, ...(d.result.reason && { reason: d.result.reason }) }
+      const reason = d.result.detail ?? d.result.reason
+      row.integration = { seq: d.seq, ...(reason && { reason }) }
       if (d.audit && d.result.reason) {
         row.status = "rejected"
-        row.reason = d.result.reason
+        row.reason = reason
         delete row.searchSolved
       }
       row.step = d.result.reason ? "Build refused" : "Integrated"

@@ -133,13 +133,25 @@ When `helps` is false, removing the edit improves that function. The judge sees 
 Those losses give the form no support in `edits.sites`.
 A local read once with only a stack difference adds a warning to the judge's edit facts.
 An independent CLI session reviews the patch and its source context through Token Gateway.
+The facts report records `lineOrigins` as one-based patch rows paired with `people` or the worker commit.
+Both readers see tags only on the corresponding lines. Quotes lose the tags before storage.
+We count copies in the same file and function in `15ffa7ee`, ignoring spaces and tabs.
+An addition must stay within that count. A removal must come from a surplus and trace to an engine commit.
+Ambiguous, renamed or moved definitions get no tag. The lookup has an 800 ms limit. A tag gives no verdict.
 The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
 It gets up to eight distinct sets of changed lines from exact tests on the same job and revision.
 Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.
 `exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
 When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
 The judge also gets the full `falls` list, including the `frame` or `code` change when available.
-When an import provides support, its claim precedes the scorer's counts in the evidence.
+Both judges see `frame_parts` first when only the stack supports individual edits.
+This list includes each full hunk from the compiler, outside the evidence limit.
+A repeated edit needs a separate answer at each site supported only by the stack.
+The readers can cite a site in `same_edit_proved_in` if the two sites do the same job.
+Both the worker and the builder require a checker that reports `parts_measured`.
+The engine refuses new submissions without a completed measurement. Old journal entries remain readable.
+Each judge must give an outside fact and its source for each id, or answer `none`.
+An import's support text is a claim to check. It cannot supply that fact.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
 Imports use the scorer's default because the journal lacks their earlier experiments.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
@@ -148,7 +160,11 @@ By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-a
 Opus 5.6 at high effort reads first. `ENGINE_REVIEWER_MODEL` overrides the first reader.
 If it accepts, GPT-6.3 Astra at high effort reads the same input in a fresh session without the first answer.
 This also applies to imports and shared repairs. Only agreement sends a patch to publication.
-A first refusal gives the worker a clue. A second refusal puts the job on hold without feedback or a match.
+Normally a first refusal gives the worker a clue. A second refusal puts the job on hold without feedback or a match.
+When the compiler lists frame parts, both readers answer even if the first refuses.
+A missing answer or two negative answers return the unsupported hunks to the worker to remove.
+One fact against one `none` puts the patch on hold. The held list gives the hunk and both answers in `disputedParts`.
+An audit covers only the parts it saw. A new frame part on a later game revision needs two fresh readings.
 If Astra fails twice or the engine stops during its reading, the job stays held with reason `no second reading`.
 The journal saves the patch and available answers. The target stays closed until an audit settles it.
 
@@ -178,8 +194,10 @@ The shell returns raw output because an arbitrary command can combine or transfo
 Draft and compiler examples use the prepared game’s original sources in `build/gc-base/people`.
 The local game and private Daytona image must both contain that directory. The shared update leaves it untouched.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
-For missing, empty or incomplete measurements the judge sees the reason and must check every edit without the missing evidence.
-Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
+The facts tool runs at normal priority with a 300-second limit. This time does not use the coding budget.
+After missing, empty or incomplete measurements, the engine tries once more in a fresh sandbox.
+A second failure refuses the patch with the reason. Neither judge sees it. A repair returns to the queue once.
+Disabling the kit blocks new reviews.
 
 A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
@@ -333,6 +351,9 @@ Use the same commands with a fresh backup and the updated verdicts file.
 An audit can withdraw matches, shared repairs and code-right results. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
 A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
+On a different parent, an ordinary match must pass the compiler gate again.
+If the checker finds new frame parts, the engine queues the patch as an import for both readers.
+A rejected frame vote needs a completed measurement before an earlier review can cover it.
 On a different parent, a code-right result must pass the compiler gate and stock stack comparison again.
 Its target must still improve without any loss elsewhere. The journal marks a failed replay as `code-right gate failed`.
 On a different parent, a repair must pass the compiler gate again and keep three independent code gains or a repaired size or value.
@@ -363,9 +384,12 @@ The builder runs `gc diff` from a private folder without the optional compiler p
 The score must agree, with no instruction, register or operand difference outside stack locations.
 No other function can lose points, even from a frame change. Other functions may improve.
 
-The facts tool removes each edit alone. Each removal must show a useful instruction or register change in at least one function.
-Stack changes, unchanged code, harmful effects and results for a group alone cannot support an edit.
-An incomplete measurement blocks publication. The engine returns file and line locations for unsupported edits.
+The private builder runs `gc check --parts` to test each change separately.
+When removal breaks compilation, the compiler groups the change with the edits it needs, such as a declaration, definition and call.
+It restores any edit that can stand alone and tests it separately.
+Removing each unit must make instructions or registers worse in at least one function.
+A frame movement, map change or unchanged code cannot qualify a unit.
+An incomplete measurement blocks publication. The engine returns the file, line and hunk for unsupported parts.
 Remove them and submit the revised patch for all checks again.
 Both readers get the whole patch and a reminder that a stack argument gives no support here.
 They examine scorer warnings closely. A warning alone cannot refuse a patch.
@@ -414,7 +438,7 @@ No new or deeper fall is allowed. A code fall must cost at most 0.5 points and r
 Otherwise the engine sends the patch back for a fresh check and review.
 The engine compares code falls by unit and function. Both scores must agree within 0.05 points.
 If a worker and a clean check disagree, the engine retries once only when the base changed.
-If the repair measurements disagree with the clean check twice, the repair job records an engine fault.
+A mismatch with the clean check counts as a failed measurement.
 The journal counts a repair separately. Each function that reaches 100% counts in `gained`. The unfinished target remains available.
 If the import finishes its own target, the engine reviews the whole patch as a normal match with its support and permitted falls.
 
@@ -433,7 +457,8 @@ Every entry becomes a job with its source filename and note. It runs the real ch
 With a persistent engine on the same journal, the command queues the file and returns. Its worker count and review mode apply.
 Use the same `--fake` setting. Up to four online imports can run together.
 They share the lead's `per_file` limit with workers. It defaults to 1 and can go up to 3 through `set_workers`.
-The persistent queue uses free files first, then the least busy files. Batch mode keeps one worker per file.
+The persistent queue takes settled imports first, other imports second and worker targets last.
+Within each group it prefers the least busy files. Batch mode keeps one worker per file.
 Distinct patches for the same function wait for each other. The queue skips pending duplicates and targets that already match.
 A nudge saves a clue. An unsure verdict saves a patch for inspection. A rejected import ends with the reason in its journal.
 Only the reviewer contacts Token Gateway. For an offline test, use a separate journal and `--fake apps/engine/tests/nothing.json`.

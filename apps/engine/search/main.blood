@@ -33,11 +33,11 @@ priv fn open_trial(function: str, unit: str, tools: str, scratch: str) -> Trial 
 }
 
 @derive(std.Json)
-priv struct Cut { same: bool }
+priv struct CutAnswer { same: bool }
 
-priv fn try_cut(b: Trial) -> Cut needs { std.sys.Fs, std.sys.Process } {
-    let .Some(done) = (try compile_recorded(b.job, b.tree, "try", [])).ok() else { return Cut { same: false } }
-    Cut { same: if b.whole is .Some(w) { compare_bodies(done.code.body, w) == .Same } else { false } }
+priv fn try_cut(b: Trial) -> CutAnswer needs { std.sys.Fs, std.sys.Process } {
+    let .Some(done) = (try compile_recorded(b.job, b.tree, "try", [])).ok() else { return CutAnswer { same: false } }
+    CutAnswer { same: if b.whole is .Some(w) { compare_bodies(done.code.body, w) == .Same } else { false } }
 }
 
 /// Compiles and measures the file as search left it. With `look` this code becomes the one that `cut` compares with.

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { imports } from "../jobs"
+import { scriptedFacts } from "../fake"
 import { Journal } from "../store"
 import { tools } from "../tools"
 import type { Input } from "../review"
@@ -150,7 +151,7 @@ test("a supported repair import that finishes the target gets ordinary whole-pat
     const seen: Input[] = []
     const box = { name: "private", exec: () => Effect.succeed("source"), gc: (args: string[]) => {
       expect(args.slice(-2)).toEqual(["--support", support])
-      return Effect.succeed(JSON.stringify({ status: "passed", patch, score_before: 90, score_after: 100,
+      return Effect.succeed(JSON.stringify({ status: "passed", parts_measured: true, frame_parts: [], patch, score_before: 90, score_after: 100,
         reasons: [], falls, repair: true }))
     } }
     const { checkFinish } = tools(job, id, j, box, {
@@ -158,7 +159,7 @@ test("a supported repair import that finishes the target gets ordinary whole-pat
     }, async input => {
       seen.push(input)
       return { text: JSON.stringify({ verdict: "natural", lines: [], why: "All callers checked." }), usage: emptyUsage() }
-    }, () => {}, { repair: true, importSupport: support, second: async input => {
+    }, () => {}, { facts: scriptedFacts, repair: true, importSupport: support, second: async input => {
       expect(input).toEqual(seen[0])
       return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Repair verified." }), usage: emptyUsage() }
     } })
