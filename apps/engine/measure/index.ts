@@ -52,17 +52,24 @@ export function recorder(history: Database, first: string) {
   const saved = entries(history, first)
   let seq = saved.length
   const jobs = new Set(saved.map(row => row.job))
-  const functions = new Set<string>(), hashes = new Set<string>()
+  const functions = new Map<string, string>(), hashes = new Set<string>()
   const changes = new RunChanges()
 
   function remember(c: Candidate, result: Measurement) {
     changes.remember(c.patch, result)
-    if (!result.repair && !result.codeRight) functions.add(target(c))
+    const digest = hash(c.patch)
+    if (!result.repair && !result.codeRight) functions.set(target(c), digest)
     for (const change of result.changes) {
-      if (change.after === 100) functions.add(target(change))
-      else if (change.before === 100) functions.delete(target(change))
+      const key = target(change)
+      if (change.after === 100) functions.set(key, digest)
+      else if (change.before === 100) {
+        // A repair can undo the edit that matched this function.
+        const previous = functions.get(key)
+        if (previous) hashes.delete(previous)
+        functions.delete(key)
+      }
     }
-    hashes.add(hash(c.patch))
+    hashes.add(digest)
   }
   function append(row: Entry) {
     if (row.seq !== seq + 1) throw new Error("Gap in combined build history")

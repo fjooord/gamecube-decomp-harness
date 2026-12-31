@@ -52,6 +52,26 @@ test("same patch or target is a duplicate only after a successful build", () => 
   db.close()
 })
 
+test("undoing a match reopens the function and the identical patch after restart too", () => {
+  const db = new Database(":memory:")
+  try {
+    const log = recorder(db, "first")
+    const repair = { ...candidate, job: "repair", symbol: "other", patch: "reverse the edit" }
+    const match = { unit: candidate.unit, symbol: candidate.symbol, before: 99, after: 100 }
+    log.record(candidate, { ...base, changes: [match] })
+    expect(log.duplicate(candidate)).toBe(true)
+    log.record(repair, { ...base, repair: true, changes: [{ ...match, before: 100, after: 99 }] })
+    const restored = recorder(db, "first")
+    for (const { job, result } of restored.saved)
+      if ("report" in result) restored.remember(job === candidate.job ? candidate : repair, result)
+    for (const current of [log, restored]) {
+      expect(current.duplicate({ ...candidate, job: "retry" })).toBe(false)
+      expect(current.duplicate({ ...candidate, patch: "another fix" })).toBe(false)
+      expect(current.duplicate(repair)).toBe(true)
+    }
+  } finally { db.close() }
+})
+
 test("examples from the shared tree carry only changes at the worker's pinned commit", () => {
   const db = new Database(":memory:")
   try {
