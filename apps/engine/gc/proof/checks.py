@@ -1,7 +1,7 @@
 """Proof 2 of the contract: what `gc check` answers. Runs in a sandbox on a game prepared at 103286f4, the parent of two real improvements:
 python3 checks.py GC [CASE...]
 """
-import json, os, shutil, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time
 
 from real import gc
 
@@ -17,6 +17,17 @@ POINT, POSITION = "include/Enemy/PathNode.hpp", "\t\t\treturn unk0->getPosition(
 HOOK, GRAPH = "src/Enemy/riccohook.cpp", "self->unk124->unk0 == nullptr || self->unk124->unk0->isDummy()"
 ANIMALS, ANIMALS_H, CLIP = "src/Animal/AnimalManager.cpp", "include/Animal/AnimalManager.hpp", "clipEnemies__18TAnimalManagerBaseFPQ26JDrama9TGraphics"
 OBJECT, LAYER = "include/MoveBG/MapObjBase.hpp", "getState of include/MoveBG/MapObjBase.hpp"
+SHADOW, TRACER = "src/Enemy/enemyMario.cpp", "\tTGraphTracer* getTracer() { return unk124; }\n"
+CAN_JUMP = """bool TEnemyMario::canJumpToNode() const
+{
+	int nodeIndex = mEMario->getGraph()->findNearestNodeIndex(
+	    mPosition, TRailNode::FLAG_ALL);
+	return mEMario->getGraph()
+	    ->getGraphNode(nodeIndex)
+	    .getRailNode()
+	    ->checkFlag(TRailNode::FLAG_JUMP_END);
+}
+"""
 JGEOMETRY = "libs/JSystem/include/JSystem/JGeometry"
 VEC3, MATRIX, PLUS = f"{JGEOMETRY}/JGVec3.hpp", f"{JGEOMETRY}/JGMatrix44.hpp", "\tTVec3 operator+(const TVec3& other) const\n\t{\n\t\tTVec3 result = *this;\n"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
@@ -54,6 +65,21 @@ def change_two_operators():
     """The one of the vector only moves frames. The one of the matrix does nothing here."""
     edit(VEC3, PLUS, PLUS.replace("TVec3 result = *this;", "TVec3 first = *this;\n\t\tTVec3 result = first;"))
     edit(MATRIX, "\toperator ArrType*() { return mMtx; }", "\toperator ArrType*() { return (ArrType*)this; }")
+
+
+def add_getters_to_a_repair():
+    """A repair of emWalkGraph, and three shared changes beside it that only move frames: getGraphNode() with 14 users, canJumpToNode() with
+    another result, and the checkFlag() that only this one calls."""
+    edit("include/Enemy/Enemy.hpp", TRACER, TRACER + "\tTGraphWeb* getGraph() const { return unk124->getGraph(); }\n\tTGraphNode& getGraphNode(int i) const\n\t{\n\t\treturn getGraph()->getGraphNode(i);\n\t}\n")
+    edit("include/Enemy/Enemy.hpp", "#include <Enemy/PathNode.hpp>\n", "#include <Enemy/PathNode.hpp>\n#include <Enemy/Graph.hpp>\n")
+    edit("include/Enemy/EnemyMario.hpp", "\tBOOL canJumpToNode() const;", "\tbool canJumpToNode() const;")
+    edit("include/Enemy/Graph.hpp", "\t/* 0x0 */ S16Vec mPosition;", "\tu32 checkFlag(u32 flag) const { return mFlags & flag; }\n\n\t/* 0x0 */ S16Vec mPosition;")
+    text = open(f"/work/{SHADOW}", encoding="utf-8").read()
+    text, n = re.subn(r"mEMario->getTracer\(\)\s*->getGraph\(\)\s*->getGraphNode\(", "mEMario->getGraphNode(", text)
+    text, m = re.subn(r"// TODO: wrong, fake!\nstatic inline .*?\nBOOL TEnemyMario::canJumpToNode.*?\n}\n", CAN_JUMP, text, flags=re.S)
+    text, k = re.subn(r"\tu16 angle = matan\(goal\.z - mPosition\.z, goal\.x - mPosition\.x\);", "\tf32 dx    = goal.x - mPosition.x;\n\tf32 dz    = goal.z - mPosition.z;\n\tu16 angle = matan(dz, dx);", text)
+    assert (n > 10, m, k) == (True, 1, 1), (n, m, k)
+    open(f"/work/{SHADOW}", "w", encoding="utf-8").write(text)
 
 
 def forget_people():
@@ -163,6 +189,11 @@ CASES = {
         change_two_operators,
         lambda a: says(a, f"operator+ of {VEC3} fails alone", f"operator ArrType* of {MATRIX} brings no code nearer and moves no frame"),
         ["--tries", "20"],
+    ),
+    "a repair, and getters beside it that need each other to compile": (
+        add_getters_to_a_repair,
+        lambda a: says(a, "getGraph, getGraphNode of include/Enemy/Enemy.hpp fails alone", "emWalkGraph of src/Enemy/enemyMario.cpp is proved by code") and "checkFlag of include/Enemy/Graph.hpp is proved" not in a["reasons"][-1],
+        ["--function", "consider__11TEnemyMarioFv", "--tries", "20"],
     ),
     "with support, and a finished function falls": (
         read_the_field,

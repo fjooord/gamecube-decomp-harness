@@ -106,25 +106,30 @@ It takes 3 or more wrong places, at least 2 more than the edit has separate chan
 
 Two changes in one patch would speak for each other: the functions that one puts right hide the ones that the other breaks. And a change that only moves frames could ride along with a repair of the code. So the check takes each shared change out of the patch alone, leaves all others in, and builds the files that can feel it once more.
 
-A shared change is an inline function or another part of a header or a `.tpp`, a function of a source file that is pasted into others, or a replacement at every place of the game. Two functions are two changes, also when they have one name in different classes or with other parameters. `operator=` and `operator-` are two names. What calls a new function goes out together with it, and when others share that caller, it has its own vote too. An edit inside a normal function is no shared change, and neither is a helper that only the edited function calls.
+A shared change is an inline function or another part of a header or a `.tpp`, a function of a source file that is pasted into others, or a replacement at every place of the game. Two functions are two changes, also when they have one name in different classes or with other parameters. `operator=` and `operator-` are two names. A declaration and its definition are one change, also when they stand in two files. An edit inside a normal function is no shared change, and neither is a helper that only the edited function calls. A forward declaration, an `#include`, a name of an enum and a comment are none either.
+
+Some changes cannot go out alone, because the rest does not compile without them. Then what needs the change goes out with it: the callers of a new function, and what the compiler names in its first error, at most 6 times. This has a direction. When `canJump` calls `getGraph`, `canJump` goes out with `getGraph`, but `getGraph` stays when `canJump` goes. A change always goes as a whole, with all its places.
 
 | Without the change | Then |
 |---|---|
-| Some code is farther from the original | It is proved by code and needs no vote |
+| Some code is farther from the original, and only this change explains it | It is proved by code and needs no vote |
+| Some code is farther, but it can be what went out with it that the code needs | It needs its own vote, and the reason names the others |
 | Only frames change | It needs its own vote, with the limits of case 2 |
 | Nothing changes | No vote, and one sentence in `evidence` |
 
 - **A function speaks for the one change that it needs.** When it also needs another change of frames, it counts for none until that one has passed. A change that the code proves does not stand in the way.
 - **One failed vote refuses the patch.** The reason names the change with its counts, then those that passed. With two or more changes the votes decide, and not the counts of the whole patch.
 - **The falls that a passed change makes go to `falls`,** also when the patch has better code.
-- **Two changes count as one** when the rest does not compile without one of them. `evidence` says so.
+- **A proof by code counts for the change that the code needs.** When several go out together, `gc` takes each of the others out alone too. Only the wrong instructions that they do not explain count for this one. So a getter does not pass because another shared function that calls it is a repair.
+- **When it is not clear which one the code needs, none is proved.** The same holds for a change that still does not compile without its rest after 6 steps. This can refuse a right patch. Then send the changes one by one, or with `--support`.
+- **Two changes count as one** when neither compiles without the other. `evidence` says so.
 - **With `--support`,** each vote has the limits of the next section. A change that puts no function right and breaks none then goes to the judge, with a sentence that says so.
 
 It runs only when a function becomes exact or falls by its frame alone, and when there is a shared change in a patch with better code, or two of them in a patch that only moves frames.
 
-Of 56 real patches that pass all other checks, the votes refuse 2. One is `BOOL isInvisibleParticle()`, which rode along with a repair of the code.
+Of 56 real patches that pass all other checks, the votes refuse 3. One is `BOOL isInvisibleParticle()`, which rode along with a repair of the code. In another one, `getParam()` and `getDamageHeight()` are new and stand in the same statement. The code needs one of them, and either will do: with one alone `init` becomes exact, and with both its frame is too big.
 
-**What it cannot see:** when one changed statement holds both a repair of the code and the call of a new getter, both go out together. Then the repair proves the getter too.
+**What it cannot see:** when one changed statement of a normal function holds both a repair of the code and the call of a new getter, both go out together. Without the getter the statement does not compile, so no test can part them. Then the repair proves the getter too.
 
 A real case: a patch with `getSaveParam2()`, `getPoint()` and three small changes. Code proves the first one. `getPoint()` passes with 7 different functions against 2, and its 13 falls of 0.99 points are allowed. In another patch `getPoint()` stood next to an accessor for `gpMarioAddress`. Together they had 14 against 4 and passed. Alone it has 7 against 4 and fails.
 
