@@ -40,9 +40,40 @@ export function entries(db: Database, first: string, after = 0, through?: number
   })
 }
 
+type CleanCheck = {
+  id: number; build: number; revision: string; at: number; ms: number; manual: number
+  status: "started" | "verified" | "mismatch" | "error"; differences: number
+}
+
+// A verifier updates an existing row on completion, independently of both
+// cursors. Never invoke verifier recovery or copy its private output here.
+export function readVerification(history: Database) {
+  if (!history.query("SELECT 1 FROM sqlite_master WHERE name='verification'").get()) return
+  const checks = history.query<CleanCheck, []>(`SELECT id,build,revision,at,ms,manual,
+    CASE WHEN result->>'$.running' IS NOT NULL THEN 'started'
+      WHEN result->>'$.equal'=1 THEN 'verified'
+      WHEN result->>'$.equal'=0 AND NOT coalesce(length(result->>'$.error'),0) THEN 'mismatch'
+      ELSE 'error' END status,
+    coalesce(json_array_length(result,'$.differences'),0) differences
+    FROM verification ORDER BY id`).all()
+  let blockedAt = 0, failures = 0, covered = 0
+  for (const c of checks) {
+    if (c.status === "started") continue
+    if (c.status === "verified") {
+      covered = Math.max(covered, c.build)
+      failures = 0
+      if (c.manual && c.build >= blockedAt) blockedAt = 0
+    } else if (c.status === "mismatch" || ++failures >= 3) {
+      blockedAt = Math.max(blockedAt, c.build)
+    }
+  }
+  return { blockedAt, covered, failures, recent: checks.slice(-10).reverse() }
+}
+
 // A new measurement is independent of worker events. Keep its own cursor.
 export function readBuilds(db: Database, after: number, through?: number, correctedThrough?: number): {
   state: "ok" | "missing" | "unavailable"; builds: Entry[]; beforeCorrection?: number
+  verification?: ReturnType<typeof readVerification> | null
 } {
   const path = historyPath(db)
   if (!existsSync(path)) return { state: "missing" as const, builds: [] }
@@ -64,7 +95,12 @@ export function readBuilds(db: Database, after: number, through?: number, correc
           WHERE journal=? AND result->>'$.report' IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(first)
       }
       const builds = entries(history, first, after, through)
-      return { state: "ok" as const, builds, ...(before && { beforeCorrection: before.exact }) }
+      let verification
+      // A broken verification row must not hide a readable build series.
+      if (through === undefined) {
+        try { verification = readVerification(history) } catch { verification = null }
+      }
+      return { state: "ok" as const, builds, verification, ...(before && { beforeCorrection: before.exact }) }
     } finally { history.close() }
   } catch {
     return { state: "unavailable" as const, builds: [] }

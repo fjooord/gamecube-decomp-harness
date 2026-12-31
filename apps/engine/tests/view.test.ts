@@ -130,6 +130,22 @@ test("the worker model comes from its model event, independently of the gate rev
   journal.db.close()
 })
 
+test("a perfect search hint is not a search solve if a worker had to finish it", () => {
+  const journal = new Journal(":memory:")
+  const reader = new Reader(journal.db)
+  const assisted = journal.start(job)
+  journal.event(assisted, "search", { status: "matched", solved: false, score: 100 })
+  journal.event(assisted, "model", { model: "worker" })
+  journal.event(assisted, "integration", { seq: 2, result: { report: "one" } })
+  journal.end(assisted, "passed", { check })
+  const solved = journal.start(job)
+  journal.event(solved, "integration", { seq: 3, result: { report: "two" } })
+  journal.event(solved, "search", { status: "matched", solved: true, score: 100 })
+  journal.end(solved, "passed", { check: { ...check, origin: "search", integrated: "two" }, origin: "search" })
+  expect(reader.read().rows.map(r => !!r.searchSolved)).toEqual([false, true])
+  journal.db.close()
+})
+
 test("a switch replaces both cursors, corrects old natural verdicts and separates later imports", () => {
   const journal = new Journal(":memory:")
   const reader = new Reader(journal.db)

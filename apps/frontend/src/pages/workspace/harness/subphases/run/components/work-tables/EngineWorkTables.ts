@@ -92,7 +92,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
 
   const symbol = (label: string, unit: string, job?: Item) => h.td.attr("title", label + " · " + unit).children(
     job ? h.a.class("block truncate text-fg hover:underline").attr("href", href(job.id)).children(label) : label,
-    job?.importFile ? h.div.class("truncate text-[10px] text-dim").attr("title", originLabel(job)).children(originLabel(job)) : null);
+    job?.importFile || job?.searchSolved ? h.div.class("truncate text-[10px] text-dim").attr("title", originLabel(job)).children(originLabel(job)) : null);
   const cell = (value: string, tone = "text-soft", hint = value) =>
     h.td.class("text-right tabular-nums " + tone).attr("title", hint).children(value);
   return h.div.class("grid items-start border-b border-line @min-[940px]:grid-cols-3").children(
