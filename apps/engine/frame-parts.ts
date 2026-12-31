@@ -4,7 +4,7 @@ const part = { id: Schema.NonEmptyString, file: Schema.NonEmptyString, line: Sch
 export const frameParts = Schema.Array(Schema.Struct({ ...part, exact: Schema.Array(Schema.String), moves: Schema.Int }))
 export type FrameParts = typeof frameParts.Type
 export const measuredParts = Schema.Array(Schema.Struct({
-  ...part, effect: Schema.Literals(["code", "map", "frame", "none"]), proves: Schema.Array(Schema.NonEmptyString)
+  ...part, effect: Schema.Literals(["code", "map", "frame", "none", "unproved"]), proves: Schema.Array(Schema.NonEmptyString)
 }))
 
 // Read answers separately. A missing or malformed answer is a refusal for
