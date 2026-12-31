@@ -1,8 +1,9 @@
 import { Effect, Schema } from "effect"
 import type { Job } from "./queue"
 
+export const sourcePath = Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/))
 export const jobs = Schema.NonEmptyArray(Schema.Struct({
-  source: Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/)),
+  source: sourcePath,
   symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString,
   budget_minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0)))
 }))
@@ -12,7 +13,7 @@ const functions = Schema.Array(Schema.Struct({
   source: Schema.optionalKey(Schema.String), cls: Schema.optionalKey(Schema.String),
   stack_only: Schema.optionalKey(Schema.Boolean)
 }))
-const project = Schema.Struct({
+export const project = Schema.Struct({
   units: Schema.Array(Schema.Struct({
     name: Schema.String, metadata: Schema.optionalKey(Schema.Struct({ source_path: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
   }))
