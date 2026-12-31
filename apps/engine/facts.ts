@@ -122,6 +122,34 @@ function location(row: Record<string, unknown>, fallback: string) {
     ? row.file + ":" + [...new Set(row.lines)].join("-") : String(row.file ?? fallback)
 }
 
+// A dependent group can explain a patch to the judge, but cannot prove
+// each edit on its own. Inspect every undo before the display limit applies.
+export function unsupportedEdits(report?: Report): string[] {
+  const edits = report?.edits
+  const missing = "Code right needs a complete measurement of each edit on its own."
+  if (!report || !record(edits) || !Array.isArray(edits.rows) || !edits.rows.length || !edits.rows.every(record))
+    return [missing]
+  const rows = editRows(report)
+  const singles = new Set(rows.filter(row => !row.group).map(row => location(row, report.source)))
+  const remove = new Set<string>()
+  const code = (effect: unknown, helps: unknown) => helps !== false && (effect === "instructions" || effect === "registers")
+  for (const row of rows) {
+    if (row.group) {
+      if (!Array.isArray(row.places) || !row.places.length || !row.places.every(record)) return [missing]
+      for (const place of row.places) {
+        const site = location(place, report.source)
+        if (!singles.has(site)) remove.add(site)
+      }
+      continue
+    }
+    if (row.complete !== true || row.dead || row.unmeasuredUsers || row.without === "does not compile" ||
+        !(code(row.target ?? row.without, row.helps) || others(row).some(o => code(o.without, o.helps))))
+      remove.add(location(row, report.source))
+  }
+  return [...(edits.complete === true ? [] : [missing]),
+    ...Array.from(remove, site => `Remove the edit at ${site} and check again. Its removal alone shows no proven code benefit.`)]
+}
+
 function editSummary(r: Report, row: Record<string, unknown>) {
   const affected = others(row)
   const names = Array.isArray(row.enclosing) ? row.enclosing : []

@@ -102,6 +102,21 @@ class CombinedBuild(unittest.TestCase):
             self.previous.write_text(report(90, start))
             self.assertEqual(self.attempt(report(100, end), falls=[fall])["exact"], 1)
 
+    def test_code_right_requires_target_gain_below_100_and_no_loss_even_in_the_frame(self):
+        item = dict(unit="a", symbol="same", patch="seen", codeRight=True)
+        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=99)
+        gain = dict(unit="a", symbol="same", before=90, after=99)
+        other = dict(unit="b", symbol="same", before=90, after=92)
+        scores = {("a", "same"): 90, ("b", "same"): 90}
+        self.assertTrue(build.still_approved(item, check, [gain, other], set()))
+        build.replay_scores(scores.copy(), [gain, other], item)
+        for changes in ([other], [dict(gain, after=90)], [dict(gain, after=100)], [gain, dict(other, after=89.999)]):
+            self.assertFalse(build.still_approved(item, check, changes, set()))
+            with self.assertRaisesRegex(ValueError, "code-right"):
+                build.replay_scores(scores.copy(), changes, item)
+        for changed in (dict(patch="other"), dict(score_after=98), dict(falls=[{"change": "frame"}])):
+            self.assertFalse(build.still_approved(item, dict(check, **changed), [gain], set()))
+
     def test_shared_repair_recounts_distinct_code_gains_and_refuses_every_loss(self):
         proof = [dict(unit="a", function=str(i), change="code", family=None, **{"from": 90, "to": 95})
                  for i in range(4)]

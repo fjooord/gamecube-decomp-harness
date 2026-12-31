@@ -106,6 +106,7 @@ export function reviewInput(job: Job, patch: string, claim: string, before: stri
 export type Input = ReturnType<typeof reviewInput> & {
   support?: { claim: string; instructions: string }
   madeInThisRun?: ShownOrigin
+  codeRight?: string
   // `sizes` counts functions of the linker map that have their size only since this patch, and `values` the numbers, tables
   // and names that functions with the right instructions use rightly only since this patch. The evidence names them.
   repair?: { description: string; functions: number; sizes?: number; values?: number; scoreAfter: number }
@@ -118,7 +119,7 @@ export type Reviewer = (input: Input, signal: AbortSignal) => Promise<ReviewResp
 
 export const review = Effect.fn("engine.review")(function* (input: Input, request: Reviewer,
   onRetry: (attempt: number, ms: number, outage: boolean) => void,
-  onUnreadable: (attempt: number, reply: ReviewResponse) => void = () => {}) {
+  onUnreadable: (attempt: number, reply: ReviewResponse) => void = () => {}, limit?: number) {
   const start = Date.now()
   let unreadable = 0
   for (let attempt = 1; ; attempt++) {
@@ -129,16 +130,17 @@ export const review = Effect.fn("engine.review")(function* (input: Input, reques
       const { text, classified, ...metadata } = response.success
       const parsed = classified ? undefined : Schema.decodeUnknownOption(Schema.fromJsonString(verdict))(text, { onExcessProperty: "error" })
       const value = classified ? classify(text) : parsed?._tag === "Some" ? parsed.value : undefined
-      if (value && consistent(value) && (value.verdict !== "nudge" || value.lines.length))
+      if (value && (!limit || value.verdict !== "unsure") && consistent(value) && (value.verdict !== "nudge" || value.lines.length))
         return { ...decisionFields(value), lines: value.lines, ...metadata, attempt, ms: Date.now() - start }
       onUnreadable(attempt, response.success)
       // Each raw reply already owns its usage. The fallback makes no model call.
       if (++unreadable === 3)
         return { ...metadata, usage: emptyUsage(), verdict: "unsure" as const, lines: [], why: "no readable verdict",
           attempt, ms: Date.now() - start }
-    } else if (!retryable(String(response.failure))) {
+    } else if (!limit && !retryable(String(response.failure))) {
       return yield* Effect.fail(new Error("Reviewer request refused. The check is saved for inspection."))
     }
+    if (limit && attempt >= limit) return yield* Effect.fail(new Error("no second reading"))
     const outage = response._tag === "Failure"
     const ms = retryDelay(outage ? attempt : unreadable)
     onRetry(attempt, ms, outage)

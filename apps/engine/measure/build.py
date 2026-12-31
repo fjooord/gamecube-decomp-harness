@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 report = Path("build/GMSJ01/report.json")
 previous = Path("/tmp/engine-previous.json")
@@ -20,7 +21,7 @@ def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 
 
-def read(path):
+def read(path, sizes=None):
     raw = path.read_bytes()
     data = json.loads(raw)
     scores = {}
@@ -31,6 +32,8 @@ def read(path):
             if key in scores or not 0 <= score <= 100:
                 raise ValueError("Invalid function")
             scores[key] = score
+            if sizes is not None and key in sizes:
+                sizes[key] = int(f["size"])
     m = data["measures"]
     matched, total = int(m["matched_code"]), int(m["total_code"])
     exact = sum(v == 100 for v in scores.values())
@@ -74,7 +77,8 @@ def commit(request):
     os.environ.update(GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp,
                       GIT_AUTHOR_NAME="Engine", GIT_COMMITTER_NAME="Engine",
                       GIT_AUTHOR_EMAIL="engine@example.invalid", GIT_COMMITTER_EMAIL="engine@example.invalid")
-    git("commit", "-qm", f"Match {request['symbol']} in {request['unit']}")
+    action = "Code right, stack open for" if request.get("codeRight") else "Match"
+    git("commit", "-qm", f"{action} {request['symbol']} in {request['unit']}")
 
 
 def prepare():
@@ -148,12 +152,35 @@ def proved(changes, proof, facts, falls):
     return enough_gains(changes, proof) or bool(repaired(facts)) and not falls
 
 
+def stock_diff(request):
+    # gc finds the optional Blood compiler next to its own executable. In
+    # this private directory it can only use the game's stock MWCC via wibo.
+    with tempfile.TemporaryDirectory() as path:
+        gc = shutil.copy2("/opt/gc/gc", path)
+        raw = subprocess.check_output([gc, "diff", "--function", request["symbol"],
+                                       "--unit", request["unit"], "--rows", "1"])
+    diff = json.loads(raw)
+    if diff.get("error") or diff["unit"] != request["unit"] or diff["function"] != request["symbol"]:
+        raise ValueError("Cannot confirm the target with stock MWCC")
+    return diff
+
+
+def code_right_scores(item, changes):
+    return (all(c["after"] > c["before"] for c in changes)
+            and any(c["unit"] == item["unit"] and c["symbol"] == item["symbol"] and c["after"] < 100
+                    for c in changes))
+
+
 def still_approved(request, check, changes, paths):
     # Only gc can distinguish a change to instructions from a frame movement.
     # The report from the full link must agree with its measurement.
     if (check.get("status") != "passed" or check.get("patch") != request["patch"]
             or check.get("formatted") or check.get("worse") != [] or check["score_after"] >= 100):
         return False
+    if request.get("codeRight"):
+        return (check["falls"] == [] and code_right_scores(request, changes)
+                and any(c["unit"] == request["unit"] and c["symbol"] == request["symbol"]
+                        and (c["before"], c["after"]) == (check["score_before"], check["score_after"]) for c in changes))
     better, falls, facts = check["better"], check["falls"], repaired(facts_of(check))
     if not repair_scores(request, changes, better, falls, facts_of(check)):
         return False
@@ -195,6 +222,8 @@ def repair_scores(request, changes, better, falls, facts=None):
 
 def replay_scores(expected, changes, item):
     repair = item.get("repair")
+    if item.get("codeRight") and (repair is not None or not code_right_scores(item, changes)):
+        raise ValueError("Unverified code-right result")
     if unexpected_declines(changes, item.get("falls", [])):
         raise ValueError("Unapproved decline in score history")
     measured = item.get("rechecked")
@@ -264,6 +293,8 @@ def used_by_build(paths):
 
 def measure(request):
     mode = request["mode"]
+    if mode == "stock-diff":
+        return stock_diff(request)
     if mode == "clean":
         return clean(request)
     if mode == "start":
@@ -293,7 +324,8 @@ def measure(request):
     if mode in ("add", "verify", "replay") and not used_by_build(paths):
         return dict(reason="unused file")
     try:
-        after, result = read(report)
+        sizes = {(request["unit"], request["symbol"]): None} if request.get("codeRight") else None
+        after, result = read(report, sizes)
     except (OSError, KeyError, ValueError, TypeError):
         return dict(reason="invalid report")
     if before.keys() != after.keys() or base["codeBytes"] != result["codeBytes"]:
@@ -321,11 +353,12 @@ def measure(request):
             gate = run("/opt/gc/gc", "check", "--function", request["symbol"], "--unit", request["unit"],
                        *request["recheck"])
             if gate.returncode and mode == "replay":
-                raise ValueError("Could not run the repair gate during correction")
+                raise ValueError("Could not run the compiler gate during correction")
             check = json.loads(gate.stdout) if not gate.returncode else {}
             if not still_approved(request, check, result["changes"], paths):
-                return dict(reason="repair gate failed" if mode == "replay" else "review changed patch")
-            if mode == "replay":
+                reason = "code-right gate failed" if request.get("codeRight") else "repair gate failed"
+                return dict(reason=reason if mode == "replay" else "review changed patch")
+            if mode == "replay" and repair is not None:
                 repair, facts = check["better"], facts_of(check)
                 result["rechecked"] = dict(parent=git("rev-parse", "HEAD"), better=repair, falls=check["falls"],
                                            **({"facts": facts} if facts else {}))
@@ -333,7 +366,15 @@ def measure(request):
         if declines:
             return dict(reason="made others worse", declines=declines)
         score = after.get((request["unit"], request["symbol"]))
-        if repair is not None:
+        if request.get("codeRight"):
+            if repair is not None or not code_right_scores(request, result["changes"]):
+                return dict(reason="code-right gate failed")
+            diff = stock_diff(request)
+            if diff["score"] != score or diff["stack_only"] is not True:
+                return dict(reason="code-right gate failed")
+            result["codeRight"] = dict(unit=request["unit"], symbol=request["symbol"],
+                                       bytes=sizes[request["unit"], request["symbol"]], parent=git("rev-parse", "HEAD"))
+        elif repair is not None:
             if score is None or score >= 100 or not proved(result["changes"], repair, facts, request.get("falls")):
                 return dict(reason="insufficient code gains")
             result["repair"] = True
@@ -349,7 +390,7 @@ def measure(request):
 
 
 def replay(patches, prefix):
-    # Only moved repairs need an intermediate copy of the parent objects.
+    # Moved partial results need an intermediate copy of the parent objects.
     results = []
     seen = set()
     last = None
@@ -361,10 +402,12 @@ def replay(patches, prefix):
             # Rebuild from the first such entry instead of trusting its scores.
             if item.get("repair") is not None and not result.get("rechecked") and item.get("parent") != git("rev-parse", "HEAD"):
                 break
+            if item.get("codeRight") and result.get("codeRight", {}).get("parent") != git("rev-parse", "HEAD"):
+                break
             replay_scores(expected, result["changes"], dict(item, rechecked=result.get("rechecked")))
             if measure(dict(item, mode="restore")):
                 raise ValueError("Cannot restore the prepared matches")
-            if item.get("repair") is None:
+            if item.get("repair") is None and not item.get("codeRight"):
                 seen.add((item["unit"], item["symbol"]))
             last = result
         results.append(result)
@@ -375,7 +418,7 @@ def replay(patches, prefix):
             raise ValueError("Prepared matches did not reproduce their measured game")
     for item in patches[len(results):]:
         target = item["unit"], item["symbol"]
-        if item.get("repair") is not None and item.get("parent") != git("rev-parse", "HEAD"):
+        if (item.get("repair") is not None or item.get("codeRight")) and item.get("parent") != git("rev-parse", "HEAD"):
             # A refused predecessor may have left its objects behind. Restore
             # the parent before gc compares code and frames with those objects.
             if results and "reason" in results[-1]:
@@ -387,7 +430,7 @@ def replay(patches, prefix):
         result = dict(reason="duplicate") if target in seen else measure(dict(item, mode="replay"))
         if "reason" in result:
             git("reset", "--hard", "-q", "HEAD")
-        elif item.get("repair") is None:
+        elif item.get("repair") is None and not item.get("codeRight"):
             seen.add(target)
         results.append(result)
     return results

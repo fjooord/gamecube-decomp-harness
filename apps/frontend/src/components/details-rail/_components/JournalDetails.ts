@@ -7,7 +7,7 @@ import { activity, awayFromTools, stamp, summary, uniqueTargets } from "@/pages/
 export function JournalDetails<M>(h: Html.H<M>, journal: JournalState) {
   const s = journal.snapshot;
   if (!s) return h.p.class("p-3 text-dim").children("Reading journal…");
-  const { active, finished, saved, checked, measured, below100 } = summary(s);
+  const { active, finished, saved, checked, held, measured, below100 } = summary(s);
   const base = s.builds[0]?.result;
   const job = journal.key.startsWith("job=") ? s.rows[0] : undefined;
   const jobs = (n: number) => num(n) + (n === 1 ? " job" : " jobs");
@@ -24,6 +24,7 @@ export function JournalDetails<M>(h: Html.H<M>, journal: JournalState) {
       ["No tools ≥3m", num(active.filter(r => awayFromTools(s, r)).length)],
       ["Slots", s.lead ? num(s.lead.workers) : s.inferred ? "Inferred from overlap" : num(s.places)],
       [s.lead ? "Targets waiting" : "Last queue", s.lead ? num(s.lead.waiting) : s.waiting === null ? "Not recorded" : num(s.waiting) + " at last start"],
+      ["Held", jobs(held)],
       ["Waiting for box", num(active.filter(r => r.wait === "box").length)],
       ["Gateway retry", num(active.filter(r => r.wait === "gateway").length)],
     ]),

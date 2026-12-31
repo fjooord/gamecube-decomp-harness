@@ -59,6 +59,7 @@ export class Journal {
         job TEXT REFERENCES job, at INTEGER, kind TEXT, data TEXT, tokens INTEGER
       );
       CREATE INDEX IF NOT EXISTS events ON event(job);
+      CREATE INDEX IF NOT EXISTS held_jobs ON job(symbol) WHERE status='held';
       CREATE INDEX IF NOT EXISTS searches ON event(job) WHERE kind='search';
       CREATE INDEX IF NOT EXISTS tests ON test(job);`)
     for (const table of tables) db.run(`CREATE TABLE IF NOT EXISTS ${table} (
@@ -94,6 +95,21 @@ export class Journal {
     const row = this.db.query<{ result: string | null }, [string]>("SELECT result FROM job WHERE id=?").get(id)
     const ended = Date.now()
     this.db.transaction(() => {
+      // A crash during Astra must never turn the first reader's answer into a
+      // match or let the queue assign this target to another worker.
+      const last = this.db.query<{ kind: string; data: string }, [string]>(
+        `SELECT kind,CASE WHEN kind='review-pending' THEN data ELSE data->>'$.verdict' END data
+         FROM event WHERE job=? AND kind IN ('review-pending','review') ORDER BY rowid DESC LIMIT 1`).get(id)
+      if (last?.kind === "review-pending") {
+        const pending = JSON.parse(last.data)
+        this.event(id, "review", { ...pending, verdict: "held", why: "no second reading", lines: [],
+          ms: pending.first.ms, usage: pending.first.usage })
+        status = "held"
+      } else if (last?.data === "held") status = "held"
+      if (status === "held") {
+        result = { stoppedBy: "held" }
+        if (row) row.result = null
+      }
       this.db.run("UPDATE job SET status=?, result=?, ended=? WHERE id=?",
         [status, JSON.stringify({ ...result, ...JSON.parse(row?.result ?? "{}") }), ended, id])
       this.event(id, "closed", { status }, 0, ended)
@@ -154,6 +170,7 @@ export class Journal {
       FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
       WHERE j.symbol=? AND json_extract(e.data,'$.unit')=? AND j.ended IS NOT NULL
         AND json_extract(result,'$.check.status')='passed' AND score < 100 AND length(patch)>0
+        AND result->>'$.check.integrated' IS NULL
       ORDER BY score DESC,j.ended DESC LIMIT 1`).get(symbol, unit)
   }
 
@@ -235,7 +252,7 @@ export class Journal {
         started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started,
         model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
-      facts: events("facts"), reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
+      facts: events("facts"), reviews: events("review"), settlements: events("settled"), clues: events("review").filter(r => r.verdict === "nudge"),
       unreadableReviews: events("review-unreadable"),
       integrations: events("integration"), versions: events("version"), imports: events("import"), searches: events("search"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),

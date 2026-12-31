@@ -20,6 +20,8 @@ if op == "diff":
     rows = [dict(i=0, kind="delete", target="stwu r1, -0x30(r1)", ours=None)] if value.read_text().strip() == "base" else []
     result = dict(function=symbol, unit=unit, source=source,
                   score=scores[value.read_text().strip()], stack_only=value.read_text().strip() == "stack", rows=rows, more=0)
+    if header.exists() and value.read_text().strip() == "near" and pathlib.Path(args[0]).parent == pathlib.Path("/opt/gc"):
+        result["stack_only"] = True  # the optional compiler disagrees with stock
 elif op == "why":
     result = dict(function=symbol, source=source, state="registers", differ=2, choice="register", value="the variable `x`",
                   original_needs="a higher number than the variable `y`", proved=True, edit="Declare the first one before the second one.")
@@ -54,6 +56,8 @@ elif op == "check":
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[],
                   reasons=["The score fell."] if after < 90 else [], files=[source],
                   patch=subprocess.check_output(["git", "diff", "HEAD"], text=True))
+    if header.exists() and after == 99:
+        result.update(falls=[], warnings=["Wrong value in an unfinished function."], better=[{"unit":"demo", "function":"demo", "from":90, "to":99, "change":"code"}])
     if header.exists() and header.read_text().strip() == "shared" and "+++ b/include/repair.h" in result["patch"]:
         result.update(status="passed", score_after=95, falls=[], better=[
             {"unit": "demo", "function": name, "from": 90, "to": 95, "change": "code", "family": None}
@@ -81,13 +85,16 @@ elif op == "check":
         elif other != "caller":
             result.update(status="rejected", worse=[{"function": "fourth"}])
     # The size of a helper in the linker map gets right, and a reader gets the number of the game. No score moves.
-    if header.exists() and pathlib.Path("src/other.c").read_text().strip() == "sized" and "+++ b/src/other.c" in result["patch"]:
+    if header.exists() and pathlib.Path("src/other.c").read_text().strip() in ("sized", "size-only") and "+++ b/src/other.c" in result["patch"]:
         lost = pathlib.Path("src/concurrent.cpp").read_text().strip() == "lost" and after == 90
         result.update(status="nothing" if lost and after == 90 else "passed", falls=[], sizes=[
             dict(unit="demo", function="helper", map=80, before=88, now=84 if lost else 80,
                  state="wrong" if lost else "repaired", callers=[] if lost else ["other"])], values=[
             dict(unit="demo", function="reader", original="1.0", before="2.0", now="3.0" if lost else "1.0",
                  state="wrong" if lost else "repaired")])
+        if pathlib.Path("src/other.c").read_text().strip() == "size-only":
+            result.update(values=[], evidence=["helper now matches its 80-byte map size."],
+                          warnings=["An unfinished function uses another variable."])
 else:
     print(json.dumps({"error": "unknown command"}))
     sys.exit(2)

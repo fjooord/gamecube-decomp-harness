@@ -3,7 +3,7 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, confirmedChanges, correctionLabel, displayClass, finishedLabel, gateLabel, judgeLabel, lastHour,
+import { awayFromTools, buildQueue, codeRightResults, confirmedChanges, correctionLabel, displayClass, finishedLabel, gateLabel, judgeLabel, lastHour,
   originLabel, publishedRepairs, repairLabel, reviewGroups, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
 import { compilerDeclines, editEvidence, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
@@ -22,6 +22,24 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("counts each code-right target once until it finishes, including incidental matches and corrections", () => {
+    const s = blank();
+    const base = { exact: 5, total: 10, matchedBytes: 50, codeBytes: 100, report: "base", changes: [] };
+    const target = { unit: "demo", symbol: "tick" };
+    const codeRight = { ...target, bytes: 24, parent: "base" };
+    const change = { ...target, before: 92, after: 98 };
+    s.builds.push({ seq: 1, at: 1, job: "", hash: "", result: base },
+      { seq: 2, at: 2, job: "first", hash: "", result: { ...base, changes: [change], codeRight } },
+      { seq: 3, at: 3, job: "second", hash: "", result: { ...base, changes: [{ ...change, before: 98, after: 99 }], codeRight } });
+    expect(codeRightResults({ ...s, since: 4 })).toEqual({ jobs: new Set(["first", "second"]), count: 1, bytes: 24 });
+    expect(confirmedChanges(s, () => true).matches).toEqual([]);
+    expect(summary(s).measured).toMatchObject({ exact: 0, code: 0 });
+    s.builds.push({ seq: 4, at: 4, job: "other", hash: "", result: { ...base, exact: 6,
+      changes: [{ ...change, before: 99, after: 100 }] } });
+    expect(codeRightResults(s)).toMatchObject({ count: 0, bytes: 0 });
+    expect(codeRightResults({ ...s, builds: s.builds.slice(0, 1) }).jobs.size).toBe(0);
+  });
+
   it("groups an integrated repair in Gains while keeping the exact count and ordinary improvements independent", () => {
     const s = blank();
     const job = { ...item("repair", 2), final: 98, savedNatural: false, exact: false };
@@ -112,6 +130,13 @@ describe("the dashboard journal", () => {
     expect(confirmedChanges({ ...s, since: 3 }, () => true).count).toBe(0);
     const replaced = mergeJournal(s, { ...blank(), instance: crypto.randomUUID(), generation: 10 });
     expect(confirmedChanges(replaced, () => true).count).toBe(0);
+  });
+
+  it("counts outstanding holds separately from published matches", () => {
+    const held = { ...item("held", 1), status: "held", verdict: "held", savedNatural: false, final: null };
+    const s = { ...blank(), rows: [held] };
+    expect(summary(s)).toMatchObject({ held: 1, saved: [] });
+    expect(summary({ ...s, rows: [{ ...held, status: "settled" }] }).held).toBe(0);
   });
 
   it("separates rule and reviewer fakes by current job, leaving unclassified nudges unattributed", () => {

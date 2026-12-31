@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { checkFacts, forJudge, type Report } from "../facts"
+import { checkFacts, forJudge, unsupportedEdits, type Report } from "../facts"
 import { classify, review, reviewInput, type Input } from "../review"
 import { Journal } from "../store"
 import { tools } from "../tools"
@@ -34,6 +34,7 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
       const decision = options.trick ? forced : { class: "plausible", why: "Checked.", lines: [], hint: "" }
       return { text: JSON.stringify(decision), classified: true, usage: emptyUsage() }
     }, () => {}, {
+      second: async () => ({ text: JSON.stringify({ verdict: "natural", why: "Second opinion.", lines: [] }), usage: emptyUsage() }),
       facts: () => Effect.succeed(facts),
       recheckPatch: () => Effect.succeed(JSON.stringify({ ...passed, evidence: options.verified ?? options.evidence })),
       ...(options.support && { importSupport: options.support })
@@ -287,4 +288,23 @@ test("finished examples reach the judge with the edit and do not determine the v
     expect(shown.guide).not.toHaveProperty("precedents")
   }
   expect(forJudge(report({ without: "instructions" })).guide).not.toHaveProperty("precedents")
+})
+
+test("code right needs positive code evidence from each individual undo, even past the judge's first twelve rows", () => {
+  const source = { file: "timer.cpp", lines: [3, 4], complete: true, without: "instructions" }
+  const other = { ...source, without: "other functions", target: "stack only", others: [{ without: "registers" }] }
+  expect(unsupportedEdits(report(source, other))).toEqual([])
+  for (const change of [{ without: "nothing changes" }, { without: "stack only" }, { without: "does not compile" },
+    { helps: false }, { complete: false }, { dead: true }, { unmeasuredUsers: true },
+    { ...other, others: [{ without: "instructions", helps: false }] }]) {
+    const invalid = { ...source, ...change, file: "other.cpp", lines: [11, 12] }
+    const issues = unsupportedEdits(report(...Array(15).fill(source), invalid))
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toContain("other.cpp:11-12")
+  }
+  const second = { file: "timer.cpp", lines: [7, 7] }
+  const group = { ...source, group: "dependent", places: [source, second], requiresGroup: [second] }
+  expect(unsupportedEdits(report(source, group)).join(" ")).toContain("timer.cpp:7")
+  for (const r of [undefined, report(), { ...report(), edits: { complete: false, rows: [source] } }])
+    expect(unsupportedEdits(r)).not.toBeEmpty()
 })

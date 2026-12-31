@@ -102,6 +102,7 @@ function readLead(db: Database, rows: ReadonlyMap<string, Item>) {
 }
 
 export function outcome(row: Item) {
+  if (row.status === "held") return "Held"
   if (row.status === "withdrawn") return "Withdrawn"
   if (row.status === "failed" || row.status === "interrupted") return "Failed"
   if (row.status === "clue" || (row.final === 100 && row.verdict === "nudge")) return "Clue"
@@ -149,7 +150,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','settled','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -310,6 +311,11 @@ export class Reader {
         row.savedNatural = d.verdict === "natural" && row.final === 100 && !!d.patch
         row.reason = d.why
       }
+    }
+    if (kind === "settled") {
+      row.status = d.status
+      row.reason = d.reason
+      row.verdict = d.decision === "accept" ? "settled" : "nudge"
     }
     if (kind === "integration") {
       // Only rebuilt jobs have already closed when this event arrives.

@@ -1,3 +1,4 @@
+import { held, settle } from "../held"
 import { Database } from "bun:sqlite"
 import { realpathSync } from "node:fs"
 import { createInterface } from "node:readline"
@@ -34,6 +35,11 @@ export function leadTools(db: Database) {
   return [
     tool("status", "See game gains today, capacity, results, faults, stalled jobs and tokens for about the last hour. gained counts newly exact functions per job. Use offset to page through active jobs.",
       T.Object({ offset: page.offset }, strict), a => db.transaction(() => status(db, catalog, a.offset))()),
+    tool("held", "List held patches with both readings. Use the job id to settle a patch.",
+      T.Object(page, strict), a => held(db, a.offset, a.limit)),
+    tool("settle_held", "Accept a held patch for a fresh import or refuse it with a clue for the next worker.",
+      T.Object({ id: text, decision: T.Union([T.Literal("accept"), T.Literal("refuse")]), reason: note }, strict),
+      a => settle(db, a.id, a.decision, a.reason)),
     tool("open_targets", "List available functions, nearest to 100% first. Filter by tried, file substring or score range and pass next as offset.",
       T.Object({ filter: T.Optional(filter), ...page }, strict),
       a => db.transaction(() => open(db, catalog, a.filter ?? {}, a.offset ?? 0, a.limit ?? 10))()),

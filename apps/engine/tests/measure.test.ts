@@ -31,7 +31,7 @@ test("only closed, saved, exact natural checks enter the build, including failed
   const at = j.db.query<{ n: number }, []>("SELECT max(rowid) n FROM event").get()!.n
   expect(candidates(j.db).map(c => c.job)).toEqual([one])
   j.end(two, "interrupted", {})
-  expect(candidates(j.db, at)).toEqual([{ job: two, unit: target.unit, symbol: target.symbol, patch: saved.patch }])
+  expect(candidates(j.db, at)).toEqual([{ job: two, unit: target.unit, symbol: target.symbol, patch: saved.patch, codeRight: null }])
   j.db.close()
 })
 

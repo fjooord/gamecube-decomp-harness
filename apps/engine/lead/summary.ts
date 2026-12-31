@@ -1,3 +1,4 @@
+import { heldCount } from "../held"
 import type { Database } from "bun:sqlite"
 import { sameOwner } from "./schema"
 import type { Catalog } from "./report"
@@ -18,7 +19,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
   const { busy } = db.query<{ busy: number }, []>("SELECT count(*) busy FROM job WHERE ended IS NULL").get()!
   const recent = catalog.refused.filter(r => r.at >= hour)
   return {
-    game: catalog.progress(), online: sameOwner(settings.owner, settings.owner_start ?? null),
+    held: heldCount(db), game: catalog.progress(), online: sameOwner(settings.owner, settings.owner_start ?? null),
     workers: settings.workers, per_file: settings.per_file ?? 1, busy, free: Math.max(0, settings.workers - busy), waiting, cursor,
     lastHour: {
       results: db.query(`SELECT status,count(*) jobs FROM job WHERE ended>=? GROUP BY status`).all(hour),
@@ -27,6 +28,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
       scores: db.query(`SELECT count(*) FILTER(WHERE result->>'$.check.score_after'=100) exact,
         coalesce(sum(${gained}),0) gained,
         count(*) FILTER(WHERE result->>'$.origin'='search' AND result->>'$.check.integrated' IS NOT NULL) search,
+        count(*) FILTER(WHERE result->>'$.check.code_right'=1 AND result->>'$.check.integrated' IS NOT NULL) codeRight,
         count(*) FILTER(WHERE result->>'$.check.repair'=1 AND result->>'$.check.integrated' IS NOT NULL) repairs,
         count(*) FILTER(WHERE result->>'$.check.score_after'<100 AND result->>'$.check.integrated' IS NULL) partial FROM job
         WHERE ended>=? AND result->>'$.check.status'='passed'`).get(hour),
