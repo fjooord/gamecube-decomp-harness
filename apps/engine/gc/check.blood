@@ -7,8 +7,8 @@ namespace gc
 pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = "code", family: Option<str> = .None }
 
 /// What the caller knows about the edit. `tries` is how many edits were tested on this function before, by all workers. `support` says what
-/// speaks for the edit outside of the stack frame, or "".
-pub struct Claim { tries: Option<u64>, support: str }
+/// speaks for the edit outside of the stack frame, or "". `allow` is the file with the falls that a person allowed, or "".
+pub struct Claim { tries: Option<u64>, support: str, allow: str }
 
 @derive(std.Json)
 pub struct CheckAnswer {
@@ -418,6 +418,7 @@ priv fn percent(x: f64) -> str { if x == x.round() { "${x.to_u64()}%" } else { "
 pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
     let base = read_report("$BASE/report.json")?
     let unit = find_unit(base, function, wanted)?
+    let allowed: Vec<AllowedFall> = if claim.allow == "" { [] } else { read_allowed(claim.allow, read_text(claim.allow)?, base)? }
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
         status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [], falls: [],
@@ -501,14 +502,15 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         }
     }
     name_changes(seen.moved, mut better, mut worse)
+    allow_falls(allowed, seen.moved, mut worse, mut out.falls)
     for i in 0..worse.len() {
         let w = worse[i]
         if i == 10 {
             out.reasons.push("${worse.len() - 10} more functions got worse")
             break
         }
-        out.reasons.push(if w.to == 0.0 { "${w.function} in ${w.unit} is gone, it was at ${percent(w.from)}" }
-            else { "${w.function} in ${w.unit} went from ${percent(w.from)} to ${percent(w.to)}" })
+        let what = if w.to == 0.0 { "is gone, it was at ${percent(w.from)}" } else { "went from ${percent(w.from)} to ${percent(w.to)}" }
+        out.reasons.push("${w.function} in ${w.unit} $what${why_refused(allowed, w)}")
     }
     out.reasons.append_move(bad)
     out.reasons.append_move(bad_values)

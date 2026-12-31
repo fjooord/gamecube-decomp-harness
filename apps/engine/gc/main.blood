@@ -1,7 +1,7 @@
 /// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
 namespace gc
 
-const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc form --batch FILE --unit U [--unit U ...] or --units FILE [--jobs 4] [--tries N] | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT]"
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc form --batch FILE --unit U [--unit U ...] or --units FILE [--jobs 4] [--tries N] | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4] [--tries N] [--support TEXT] [--allow FILE]"
 
 /// The value of `--name`, or "".
 priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
@@ -101,12 +101,12 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
             std.json.encode(keep("", read_edits(file)?, scratch))
         }
         "check" => {
-            check_options(args, ["--function", "--unit", "--jobs", "--tries", "--support"])?
+            check_options(args, ["--function", "--unit", "--jobs", "--tries", "--support", "--allow"])?
             let at_once = jobs(args)?
             let tries: Option<u64> = if option(args, "--tries")? == "" { .None } else { .Some(std.num.max(number(args, "--tries", 0)?, 1)) }
             let support = option(args, "--support")?.trim().clone()
             if support == "" && args.contains("--support") { fail Wrong { why: "--support needs a text that names what speaks for the edit" } }
-            try { std.json.encode(check(needed(args, "--function")?, option(args, "--unit")?, at_once, Claim { tries, support }, tools, scratch)?) } catch {
+            try { std.json.encode(check(needed(args, "--function")?, option(args, "--unit")?, at_once, Claim { tries, support, allow: option(args, "--allow")? }, tools, scratch)?) } catch {
                 NoCheck { why } | BadObject { why } => fail Wrong { why },
                 _ => ?,
             }

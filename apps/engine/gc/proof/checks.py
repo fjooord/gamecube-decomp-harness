@@ -40,6 +40,7 @@ FALL = "} else if (%s) {\n\t\t\tSMSGetMarDirector()->fireStartDemoCamera(\n\t\t\
 LOAD_SHADE = "load__19TMBindShadowManagerFR20JSUMemoryInputStream"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
+ALLOW, WANDER = "/tmp/allow.json", "execute__19TNerveRHGraphWanderCFP24TSpineBase<10TLiveActor>"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
 
@@ -62,6 +63,12 @@ def edit(path, old, new):
 def read_the_field():
     """An inline function that many files paste in. The temporary of getPosition() is too much in 11 functions."""
     edit(POINT, POSITION, POSITION.replace("getPosition()", "mPosition"))
+
+
+def allow(to, function=WANDER):
+    """The list of the falls that a person allowed."""
+    with open(ALLOW, "w", encoding="utf-8") as f:
+        json.dump([{"unit": "mario/Enemy/riccohook", "function": function, "to": to, "change": "frame", "by": "a person"}], f)
 
 
 def mend_the_hook():
@@ -227,6 +234,16 @@ CASES = {
         read_the_field,
         lambda a: says(a, "TNerveRHGraphWander", "went from 100%") and len(a["reasons"]) == 1 and len(a["worse"]) == 1 and len(a["falls"]) == 19 and "1 finished function falls" in a["evidence"][0],
         ["--tries", "20"],
+    ),
+    "the same, and a list allows that fall": (
+        lambda: (read_the_field(), allow(99.0)),
+        lambda a: a["status"] == "passed" and a["worse"] == [] and [f["function"] for f in a["falls"] if f.get("approved")] == [WANDER] and len(a["falls"]) == 20,
+        ["--tries", "20", "--allow", ALLOW],
+    ),
+    "the same, and the list allows less": (
+        lambda: (read_the_field(), allow(100)),
+        lambda a: says(a, WANDER, "it falls more than 0.05 below the 100% there") and len(a["reasons"]) == 1 and len(a["worse"]) == 1 and len(a["falls"]) == 19 and not any("approved" in f for f in a["falls"]),
+        ["--tries", "20", "--allow", ALLOW],
     ),
     "one change in 11 functions, after too many tries for the frame alone, with support": (
         lambda: (read_the_field(), mend_the_hook()),
@@ -422,7 +439,8 @@ words = {r["id"]: r["word"] for r in answer.get("forms", [])}
 bad += words != WORDS
 print("ok " if words == WORDS else "BAD", f"{time.time() - start:5.1f} s", f"gc form, {len(TEXTS)} texts in {len(UNITS)} files: {words}", "" if words == WORDS else json.dumps(answer)[:3000])
 git("checkout", "-q", "HEAD", "--", ".")
-for words, code in ((["--help"], 0), (["check", "--help"], 0), (["check", "--function", INIT, "--support", " "], 2), (["check", "--support"], 2)):
+allow(99, "nobody__Fv")
+for words, code in ((["--help"], 0), (["check", "--help"], 0), (["check", "--function", INIT, "--support", " "], 2), (["check", "--support"], 2), (["check", "--function", INIT, "--allow", ALLOW], 2)):
     run = subprocess.run([tool, *words], cwd="/work", capture_output=True, text=True)
     ok = run.returncode == code and (code or "--tries N" in run.stdout)
     bad += not ok
