@@ -72,11 +72,12 @@ class CombinedBuild(unittest.TestCase):
         fall = dict(row, approved=True, change="frame", bytes=4)
         request = dict(patch="-old", takeout=dict(rows=[row]))
         gate = dict(status="rejected", score_after=99, patch="-old", reasons=["only the stack frame supports this edit"],
-                    worse=[], map_errors=[], sizes=[], values=[], falls=[fall])
+                    worse=[], map_errors=[], sizes=[], values=[], falls=[fall], parts_measured=True, frame_parts=[])
         changes = [dict(unit="a", symbol="same", before=100, after=99)]
         self.assertIsNone(build.audit_refusal(request, gate, changes))
         self.assertIsNone(build.audit_refusal(request, dict(gate, status="nothing", reasons=[], falls=[]), []))
-        for detail in [dict(worse=[row]), dict(map_errors=["lost symbol"]), dict(sizes=[dict(state="lost")]),
+        for detail in [dict(parts_measured=False), dict(frame_parts=None), dict(worse=[row]),
+                       dict(map_errors=["lost symbol"]), dict(sizes=[dict(state="lost")]),
                        dict(values=[dict(state="lost")]), dict(status="nothing", reasons=["lost original name"]),
                        dict(reasons=gate["reasons"] + ["wrong value"]), dict(falls=[]), dict(patch="-other"),
                        dict(falls=[dict(fall, approved=False)]), dict(falls=[dict(fall, change="code")])]:

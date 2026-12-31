@@ -144,6 +144,8 @@ def audit_refusal(request, check, changes):
         return " ".join(reasons) or "The compiler refused the audit removal."
     if check["worse"] or check["map_errors"] or any(r["state"] == "lost" for r in check["sizes"] + check["values"]):
         return "The removal loses code, a map size, a value or a name."
+    if check.get("parts_measured") is not True or not isinstance(check.get("frame_parts"), list):
+        return "Missing frame measurements."
     return audit_losses(request["takeout"], changes, check["falls"])
 
 
