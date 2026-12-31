@@ -548,6 +548,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     if build_report(report, at_once)? is .Some(why) {
         out.status = "rejected"
         out.score_after = .None
+        out.reasons.append_move(fakes.questions)
         for t in tables { out.reasons.push(t.text.clone()) }
         out.reasons.push("it does not build: $why")
         return out
