@@ -1,0 +1,105 @@
+namespace gc
+
+const HEADER: str = """
+class TPlacement {
+public:
+    TPlacement();
+    const Vec& getPosition() const { return mPosition; }
+    Vec mPosition;
+};
+class TActor : public JDrama::TPlacement {
+public:
+    int getHealth() const { return mHealth; }
+    int getState() const { return mState; }
+    int getDouble() const { return mHealth * 2; }
+    virtual int getKind() const { return mKind; }
+    int mHealth, mState;
+    int mKind;
+    TActor* mFriend;
+    TParamVec mGoal;
+};
+class TBoss : public TActor {
+public:
+    void run();
+    int getState() const;
+};
+class TStream { public: int getPosition() { return mAt; } int mAt; };
+class TParamVec { public: void set(int); };
+TMap* SMSGetMap();
+"""
+
+const DOCS: str = """
+## Known accessor verdicts
+
+| Accessor | Verdict |
+|---|---|
+| `TPlacement::getPosition()` | Fake. Do not use it. |
+| `SMSGetMap()` | Refuted: 51 worse. Use raw `gpMap`. |
+| `TParamVec::set` | Refuted at all 14 sites. |
+| `TActor::getHealth()` | Real. |
+| `JUtility::TColor` destructor | Refuted (see above). |
+"""
+
+/// People read `mHealth` and `mPosition` themselves, and mostly call `getState()`.
+const PEOPLE: str = """
+void TActor::a() { use(mHealth, mPosition.x); }
+void TActor::b() { use(mHealth, getState()); }
+void TBoss::c() { use(mHealth); }
+"""
+
+/// The reasons and the warnings for the lines of `after`. A `+` starts a line that the edit adds.
+priv fn fakes_of(before: str, after: str) -> str {
+    let classes = no_classes()
+    read_classes(HEADER, mut classes)
+    let added: Vec<u64> = []
+    let text = ""
+    let line: u64 = 0
+    for l in after.lines() {
+        line += 1
+        if l.starts_with("+") {
+            added.push(line)
+            text.push("${l[1..]}\n")
+        } else { text.push("$l\n") }
+    }
+    let out = Fakes { reasons: [], warnings: [] }
+    find_fakes(classes, read_verdicts(DOCS), [PEOPLE.clone()], "x.cpp", before, text, added, mut out)
+    let all: Vec<str> = []
+    for r in out.reasons { all.push("refused $r") }
+    for w in out.warnings { all.push("warned $w") }
+    std.text.join(all, "\n")
+}
+
+test "each fake, and the good code next to it" {
+    let cases: Vec<(str, str, str)> = [
+        // A getter for a field of the own class.
+        ("void TActor::f() {\n+use(getHealth());\n}", "refused x.cpp:2 calls `getHealth()` for `mHealth`", "of its own class"),
+        ("void TBoss::f() {\n+use(this->getHealth());\n}", "refused x.cpp:2 calls `getHealth()` for `mHealth`", "of its own class"),
+        ("void TBoss::f() {\n+use(getPosition().x);\n}", "refused x.cpp:2 calls `getPosition()` for `mPosition`", "of its own class"),
+        // People call this one more than they read the field.
+        ("void TActor::f() {\n+use(getState());\n}", "warned x.cpp:2 calls `getState()` for `mState`", "of its own class"),
+        ("void TActor::f() {\n+use(mHealth);\n}", "", ""),
+        ("void TActor::f() {\n+use(mFriend->getHealth());\n}", "", ""),
+        ("void f(TActor* self) {\n+use(self->getHealth());\n}", "", ""),
+        // A virtual call, a value that is no field, and a method of the derived class with the same name.
+        ("void TActor::f() {\n+use(getKind(), getDouble());\n}", "", ""),
+        ("void TBoss::f() {\n+use(getState());\n}", "", ""),
+        // An accessor that the docs call fake or refuted.
+        ("void f() {\n+use(SMSGetMap());\n}", "refused x.cpp:2 calls `SMSGetMap()`", "calls that accessor"),
+        ("void TActor::f() {\n+mGoal.set(1);\n}", "refused x.cpp:2 calls `mGoal.set()`", "calls that accessor"),
+        ("void f(TBoss* b) {\n+use(b->getPosition());\n}", "warned x.cpp:2 calls `b->getPosition()`", "calls that accessor"),
+        ("void f(TBoss* b[]) {\n+use(b[0]->getPosition());\n}", "warned x.cpp:2 calls `b[0]->getPosition()`", "calls that accessor"),
+        ("void f(TStream& s) {\n+use(s.getPosition());\n}", "", ""),
+        ("void f(Vec& v) {\n+v.set(1);\n+use(gpMap);\n}", "", ""),
+    ]
+    for (code, start, part) in cases {
+        let got = fakes_of("", code)
+        if start == "" { assert got == "" } else { assert got.starts_with(start) && got.contains(part) && got.lines().len() == 1 }
+    }
+}
+
+test "code that the base has already is not new" {
+    let call = "void TActor::f() {\nuse(getHealth());\n}"
+    // The line moved.
+    assert fakes_of(call, "void TActor::f() {\ng();\n+use(getHealth());\n}") == ""
+    assert fakes_of(call, "void TActor::f() {\nuse(getHealth());\n+use(getHealth());\n}").starts_with("refused x.cpp:3 calls `getHealth()`")
+}
