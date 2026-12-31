@@ -362,7 +362,12 @@ if r.get("repair"):
 if current == "forced":
     assert git("show", "HEAD:src/other.c") == "base"
 else:
-    assert current == "right" and git("show", "HEAD:src/other.c") == "right"
+    other = git("show", "HEAD:src/other.c")
+    assert current == "right"
+    if Path("include/repair.h").exists():
+        assert other == ("caller" if git("show", "HEAD:include/repair.h") == "shared" else "sized")
+    else:
+        assert other == "right"
 Path("src/value.c").write_text("damaged")
 print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
     scoreAfter=100, state="stack only", stackOnly=True, frameOnly=False, exactByPlace=True,
@@ -578,6 +583,7 @@ for (const [mode, sized] of [["worker", false], ["import", false], ["worker", tr
         expect(data.answers.find(a => a.name === "read")?.text).toBe(sized ? "base\n" : "near\n")
         expect(data.answers.find(a => a.name === "finish")?.text).toContain("shared repair")
         expect(data.result.check.score_after).toBe(100)
+        expect(data.facts).toMatchObject([{ report: { compiler: "right" } }])
       } else {
         expect(data.result.check).toMatchObject({ repair: true, fresh: true, score_after: score, support })
         expect(data.result.check.falls).toHaveLength(sized ? 0 : 3)
