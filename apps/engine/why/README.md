@@ -61,6 +61,26 @@ With one thing missing, 88% of the inline functions that it shows are right, or 
 
 It says nothing for a value that ours reads again, for a call that ours does not paste in and for a wrong number. The edit there is a variable, one level of calls less, or the number itself. It never names a cast to the same type or a copy that only one read uses.
 
+## Where the stack frame has another room
+
+For `stack slot`, `value` says where the original has more or less room than ours. When other code differs too, the first such place stands in `also`. For example:
+
+- `` the original has 4 bytes more below `mtx`: variables of a pasted function, temporaries, or variables that are declared later ``
+- `` ours has 8 bytes more below a temporary between `arg_num` and `buffer`: variables of a pasted function, temporaries, or variables that are declared later ``
+- `` the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them ``
+- `` the original has `pos` above `mtx`, ours below it. A variable that is declared later stands lower ``
+
+The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact, and the size of the frame is only a multiple of 8.
+
+It speaks only when an instruction that both sides have uses a slot. How often is that?
+
+| Hidden cases with a known answer | Says something | Names a room between variables | The finished text has that room |
+|---|---|---|---|
+| Only the frame differs (236) | 77 | 52 | 52 |
+| Other code differs too (144) | 22 | 15 | 15 |
+
+The other answers point below a temporary without a name (30) or say that two variables stand the other way round (2). A room below a temporary was not checked, because the finished text has no name to look for. The words after the colon say what can stand there, not what does.
+
 ## The line in `gc test`
 
 `inside` says what an edit changed in the compiler, seen from the original. For example:
@@ -100,13 +120,14 @@ The recorder writes one line for each decision. `record.blood` reads these:
 | `X line members operators` | With `MWSEE_BODIES`: what the statements of a source line touch, with the pasted functions |
 | `A kind key line text` | A step of the optimizer. `steps.blood` names the kinds. `key` names the step for a forced compile |
 | `R kind key line killer_line text \| killer` | A value that is read again, because `killer` made the compiler forget it |
+| `D offset size name`, `D start 0 -` | A variable in the stack frame, and where the variables start. The offset counts from that start |
 | `W offset word kind distance name` | A word of the final code and what its relocation says. A constant is `=` and its bytes |
 
 Forced choices: `r class value rank` is the pick order, `o 0 id place` the place in the block before scheduling, `x kind key line` leaves out a step. `MWSEE_TRIES` names a file with one set of choices in each line.
 
 ## Files
 
-`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `real` finds the real code that makes such a choice. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
+`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `real` finds the real code that makes such a choice. `slots` says where the stack frame has another room. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
 
 ## Build and test
 
