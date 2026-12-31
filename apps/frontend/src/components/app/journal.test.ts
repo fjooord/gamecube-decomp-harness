@@ -210,6 +210,7 @@ describe("the dashboard journal", () => {
   it("separates waiting matches from refusals, duplicates and unavailable history", () => {
     const s = blank();
     s.rows.push(item("a", 2), item("retry", 3), item("lost", 5), item("copy", 6));
+    s.rows.push({ ...item("earlier", 1), symbol: "omitted by next audit", integration: { seq: 2, reason: "conflict" } });
     s.builds.push(
       { seq: 2, at: 5, job: "lost", hash: "", result: { reason: "made others worse",
         declines: [{ unit: "one", symbol: "other", before: 96, after: 90 }] } },

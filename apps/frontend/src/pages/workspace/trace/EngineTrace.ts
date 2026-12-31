@@ -22,7 +22,7 @@ function pretty(raw: string) {
 export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const withdrawn = job.status === "withdrawn";
   const build = s.builds.findLast((b) => b.job === job.id);
-  const integrated = !build ? ""
+  const integrated = !build ? (job.integration?.reason ? "Previously refused · " + job.integration.reason : "")
     : "reason" in build.result ? "Not integrated · " + build.result.reason
     : `Integrated · ${build.result.exact}/${build.result.total} exact · ${stamp(build.at)}`;
   const fold = (label: string, body: string) =>

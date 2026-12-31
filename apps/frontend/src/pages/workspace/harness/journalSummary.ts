@@ -82,7 +82,9 @@ export function lastHour(s: Snapshot) {
  * retries of a function count once, irrespective of the selected time range. */
 export function buildQueue(s: Snapshot) {
   const recorded = new Set(s.builds.map(b => b.job));
-  const pending = uniqueTargets(s.rows.filter(r => r.ended !== null && r.savedNatural && !recorded.has(r.id)));
+  // A later audit replays accepted patches only. Earlier refusals still
+  // have a decision in the worker journal, even after leaving build history.
+  const pending = uniqueTargets(s.rows.filter(r => r.ended !== null && r.savedNatural && !r.integration && !recorded.has(r.id)));
   const reasons = new Map<string, number>();
   for (const b of s.builds) {
     if (b.at < s.since || !("reason" in b.result) || b.result.reason === "duplicate") continue;
