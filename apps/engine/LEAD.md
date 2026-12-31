@@ -61,6 +61,9 @@ For the lead thread, use this stdio MCP configuration. Replace `engine-host` and
 4. Call `wait` with the latest `cursor`, `low` set to half the worker count, and `minutes` within the client timeout. Recheck status on return. If eligible work runs out, drain with `set_workers` at zero.
 5. Inspect faults and stalled jobs with `job`. A retry can pause all new starts. Use `stop_job` only for a specific blocked job. Use `remove_targets` for waiting work.
 
+`open_targets` shows `code_errors` outside the stack frame for the last checked edit of that function.
+It can include a refused edit. A missing measurement is `null`. The `wrong` estimate and sorting still use the shared game's score.
+
 ### Code right, stack open
 
 A result that fixes the code can enter the shared game below 100%. Its target stays in `open_targets`.

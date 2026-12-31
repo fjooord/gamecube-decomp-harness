@@ -61,12 +61,26 @@ test("the next report changes the open page and retires already queued matches",
     ] })
   expect((await call("status")).game.today.exact).toBe(2)
   const targets = await call("open_targets", { filter: { min: 90 } })
-  expect(targets.targets).toEqual([{ attempts: 0, highestEffort: null, wrong: 0.1, unit: "c", symbol: "gamma", source: "c.cpp", size: 24, score: 99 }])
+  expect(targets.targets).toEqual([{ attempts: 0, highestEffort: null, code_errors: null, wrong: 0.1, unit: "c", symbol: "gamma", source: "c.cpp", size: 24, score: 99 }])
   const fiber = Effect.runFork(runContinuously(db, dir, 1, () => Effect.die("obsolete target started")))
   try {
     await Bun.sleep(100)
     expect(db.query("SELECT state FROM lead_target").get()).toEqual({ state: "done" })
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
+test("open targets show the last checked edit per unit, even after a retry without a check", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  for (const [unit, counts] of [["a", [7, 0]], ["b", [3]], ["a", []], ["c", [1, null]]] as const) {
+    const id = journal.start({ unit, symbol: "shared", source: unit + ".cpp" })
+    for (const code_errors_after of counts)
+      journal.event(id, "check", { status: "rejected", code_errors_before: 9, code_errors_after })
+    journal.end(id, "nothing", {})
+  }
+  const page = await client(db)("open_targets", { filter: { tried: "before" } })
+  expect(page.targets.map((t: { unit: string; code_errors: number | null }) => [t.unit, t.code_errors]))
+    .toEqual([["a", 0], ["b", 3], ["c", null]])
 })
 
 test("legacy jobs, notes, review nudges, usage and open requests are summarized without exporting a trace", async () => {
