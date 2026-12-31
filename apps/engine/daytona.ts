@@ -1,4 +1,4 @@
-import { Effect, Queue } from "effect"
+import { Effect, Queue, Semaphore } from "effect"
 import { type VersionBundle, version } from "./game-version"
 import { commands, SandboxError, type Execute } from "./sandbox"
 
@@ -35,7 +35,20 @@ finally:
     os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
 PY`
 
+interface ProcessHandle {
+  wait(options: { timeoutSeconds: number, signal: AbortSignal }): Promise<{ exitCode?: number }>
+  logs(options: { cursor?: string, signal: AbortSignal }): Promise<{
+    items: readonly { channel: string, data: string }[], eof: boolean, nextCursor: string, truncatedHead: boolean
+  }>
+}
+
 interface Box {
+  process: {
+    start(command: { argv: string[] }, options: {
+      cwd: string, tag: string, executionTimeoutSeconds: number
+    }): Promise<ProcessHandle>
+    killAll(options: { tag: string, timeoutSeconds: number }): Promise<readonly string[]>
+  }
   readonly id: string
   readonly state: string
   readonly labels?: Readonly<Record<string, string>> | undefined
@@ -65,10 +78,32 @@ export interface DaytonaV2 {
 }
 
 // SDK errors can contain HTTP headers. Keep them out of the journal and traces.
-function request<A>(operation: string, run: () => Promise<A>) {
+function request<A>(operation: string, run: (signal: AbortSignal) => Promise<A>) {
   return Effect.tryPromise({
     try: run,
     catch: error => error instanceof SandboxError ? error : new SandboxError({ message: `Daytona ${operation} failed` })
+  })
+}
+
+function output(handle: ProcessHandle, exitCode: number | undefined) {
+  return request("output", async signal => {
+    let stdout = "", stderr = "", cursor: string | undefined
+    for (;;) {
+      const page = await handle.logs({ signal, ...(cursor && { cursor }) })
+      if (page.truncatedHead) throw new SandboxError({ message: "Daytona output truncated" })
+      for (const frame of page.items) {
+        if (frame.channel === "stdout") stdout += frame.data
+        if (frame.channel === "stderr") stderr += frame.data
+      }
+      if (page.eof) break
+      if (!page.nextCursor || page.nextCursor === cursor)
+        throw new SandboxError({ message: "Incomplete Daytona output" })
+      cursor = page.nextCursor
+    }
+    if (exitCode !== 0) throw new SandboxError({
+      message: (stderr || stdout || "Daytona command failed").slice(0, 4000)
+    })
+    return stdout
   })
 }
 
@@ -210,7 +245,10 @@ export const daytonaRun = Effect.fn("engine.daytonaRun")(function* (
     })
 
     let last = Date.now()
-    const exec: Execute = (argv, input = "", seconds = commandSeconds) => request("command", async () => {
+    const serial = yield* Semaphore.make(1)
+    let usable = true
+    const prepare = (argv: string[], input: string, seconds: number) => request("command", async () => {
+      if (!usable) throw new SandboxError({ message: "Cannot run a command after uncertain Daytona cleanup" })
       if (!Number.isFinite(seconds) || seconds <= 0 || closed || Date.now() >= deadline)
         throw new SandboxError({ message: "Invalid command timeout or expired Daytona run" })
       if (Date.now() - last >= idle * 1000) {
@@ -223,17 +261,37 @@ export const daytonaRun = Effect.fn("engine.daytonaRun")(function* (
       const large = Buffer.byteLength(input) > 64000
       const file = "/tmp/" + crypto.randomUUID()
       if (large) await box.fs.writeBytes(file, Buffer.from(input))
-      const args = large ? ["sh", "-ec", 'exec 0<"$1"; rm "$1"; shift; exec "$@"', "stdin", file, ...command] : input ? ["sh", "-ec", 'printf %s "$1" | base64 -d | (shift; exec "$@")', "stdin",
+      return large ? ["sh", "-ec", 'exec 0<"$1"; rm "$1"; shift; exec "$@"', "stdin", file, ...command] : input ? ["sh", "-ec", 'printf %s "$1" | base64 -d | (shift; exec "$@")', "stdin",
         Buffer.from(input).toString("base64"), ...command] : command
-      const result = await box.exec({ argv: args }, {
-        cwd: "/work", executionTimeoutSeconds: Math.ceil(seconds) + 3, timeoutSeconds: Math.ceil(seconds) + 13
-      })
-      last = Date.now()
-      if (result.exitCode !== 0) throw new SandboxError({
-        message: (result.stderr || result.stdout || "Daytona command failed").slice(0, 4000)
-      })
-      return result.stdout
     })
+
+    const exec: Execute = (argv, input = "", seconds = commandSeconds) => serial.withPermit(Effect.gen(function* () {
+      const args = yield* prepare(argv, input, seconds)
+      const tag = crypto.randomUUID()
+      // Wait for the start acknowledgement before allowing an interrupt. A
+      // kill sent before the process exists could miss a delayed start.
+      const start = request("start command", async () => {
+        const handle = await box.process.start({ argv: args }, {
+          cwd: "/work", tag, executionTimeoutSeconds: Math.ceil(seconds) + 3
+        })
+        usable = true
+        return handle
+      })
+      // killAll waits for detached descendants too, even after shell exit.
+      // An uncertain start or failed cleanup makes this checkout unsafe.
+      usable = false
+      const { handle, result } = yield* Effect.gen(function* () {
+        const handle = yield* Effect.uninterruptible(start)
+        const result = yield* request("wait", signal => handle.wait({ timeoutSeconds: Math.ceil(seconds) + 13, signal }))
+        return { handle, result }
+      }).pipe(Effect.ensuring(Effect.promise(async () => {
+        try { await box.process.killAll({ tag, timeoutSeconds: 10 }) }
+        catch { usable = false }
+        last = Date.now()
+      })))
+      if (!usable) return yield* new SandboxError({ message: "Daytona command cleanup failed" })
+      return yield* output(handle, result.exitCode)
+    }))
     return commands(box.id, exec, commandSeconds)
   })
 })
