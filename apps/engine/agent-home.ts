@@ -5,7 +5,7 @@ import { join } from "node:path"
 
 // Field 22 of Linux proc stat is the process start time, in clock ticks.
 // The command name (field 2) can contain spaces and parentheses.
-function started(pid: string | number) {
+export function started(pid: string | number) {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
   return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
 }

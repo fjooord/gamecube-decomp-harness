@@ -8,7 +8,7 @@ import { system, writeUp } from "./prompt"
 import { targetArgs, type Job } from "./queue"
 import { defaultReviewer, diffRows, inspection, question, reviewerEffort, type Reviewer } from "./review"
 import { cliReviewer } from "./review-cli"
-import { sandbox, type SandboxConfig } from "./sandbox"
+import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./sandbox"
 import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
 import { tools, type Progress } from "./tools"
@@ -62,6 +62,7 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
 }
 
 export type WorkerConfig = SandboxConfig & ModelConfig & {
+  open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
   imported?: { patch: string; note: string }
@@ -78,7 +79,9 @@ export const work = Effect.fn("engine.work")(function* (
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
-  const box = yield* sandbox(config).pipe(Scope.provide(active))
+  const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
+    config.open && !config.imported ? config.open(version.game ?? "", version.bundle) : sandbox({ ...config, ...version })
+  const box = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
   const first = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
@@ -90,9 +93,12 @@ export const work = Effect.fn("engine.work")(function* (
   const state: Progress = { firstDiff: first.rows, writing: false, deadline: 0, budgetMs, repeats: 0,
     ...(config.commit && { commit: config.commit }) }
   const refresh = (patch: string) => Effect.gen(function* () {
-    const scope = yield* Scope.fork(codingScope)
-    const next = yield* config.shared!.checkout.pipe(Scope.provide(scope))
-    const replacement = yield* sandbox({ ...config, ...next }).pipe(Scope.provide(scope))
+    // The checked patch is already in memory. Release the box before asking
+    // for another so a full pool can always make progress.
+    yield* Scope.close(active, Exit.void)
+    active = yield* Scope.fork(codingScope)
+    const next = yield* config.shared!.checkout.pipe(Scope.provide(active))
+    const replacement = yield* open(next).pipe(Scope.provide(active))
     const raw = yield* replacement.gc(["diff", ...targetArgs(job)])
     const original = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
     // A failed three-way merge leaves conflict markers. Where Git cannot
@@ -104,8 +110,6 @@ export const work = Effect.fn("engine.work")(function* (
       }
       git reset -q
     `], patch)
-    yield* Scope.close(active, Exit.void)
-    active = scope
     state.firstDiff = original.rows
     state.commit = next.commit
     state.unchecked = true

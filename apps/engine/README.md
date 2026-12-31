@@ -217,6 +217,8 @@ node_modules/.bin/engine import --from patches.json --workers 5
 ```
 
 Every entry becomes a job with its source filename and note. It runs the real check, review and shared build without a worker conversation.
+With a persistent engine on the same journal, the command queues the file and returns. Its worker count and review mode apply.
+Use the same `--fake` setting. A target already waiting or active prevents the whole file from being queued.
 A nudge saves a clue. An unsure verdict saves a patch for inspection. A rejected import ends with the reason in its journal.
 Only the reviewer contacts Token Gateway. For an offline test, use a separate journal and `--fake apps/engine/tests/nothing.json`.
 This replaces review with a scripted natural verdict. Never mix that test journal with a live run.

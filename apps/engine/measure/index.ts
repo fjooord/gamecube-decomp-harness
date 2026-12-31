@@ -68,15 +68,6 @@ export function recorder(history: Database, first: string) {
     duplicate: (c: Candidate) => functions.has(target(c)) || hashes.has(hash(c.patch)) }
 }
 
-// SQLite releases this write lock even on SIGKILL. Never block readers or the
-// short journal writes with a long transaction in either data file.
-export const writerLock = (db: Database) => Effect.acquireRelease(Effect.try(() => {
-  const lock = new Database(db.filename + ".writer.sqlite", { create: true })
-  try { lock.run("BEGIN IMMEDIATE") }
-  catch { lock.close(); throw new Error("Another engine is writing this journal") }
-  return lock
-}), lock => Effect.sync(() => lock.close()))
-
 type Version = { game: string; commit: string; scope: Scope.Closeable; users: number; bundle: ReturnType<typeof versionBundle> }
 const release = (version: Version) => Effect.suspend(() =>
   --version.users ? Effect.void : Scope.close(version.scope, Exit.void))
