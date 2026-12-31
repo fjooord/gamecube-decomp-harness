@@ -24,9 +24,19 @@ const sections = (ids: ReadonlyArray<WorkspaceSection>) =>
   ids.flatMap((id) => WORKSPACE_SECTIONS.filter((section) => section.id === id));
 
 const GROUPS = [sections(["overview", "harness", "reviews"]), sections(["standards", "knowledge"]), sections(["agents", "trace"]), sections(["settings"])];
+const JOURNAL_GROUPS = [sections(["overview", "harness", "reviews"]), sections(["knowledge"]), sections(["agents", "trace"])];
+const JOURNAL_DESCRIPTIONS: Partial<Record<WorkspaceSection, string>> = {
+  overview: "Game match and build measurements.",
+  harness: "Workers, results, and build history.",
+  reviews: "Natural code, nudges, and uncertain checks.",
+  knowledge: "Saved lessons, facts, links, and follow-ups.",
+  agents: "Worker prompts and execution.",
+  trace: "Worker traces and function scores.",
+};
 const STYLE_SECTION = sections(["style"])[0]!;
 
 export interface WorkspaceSidebarOptions<M> {
+  readonly journal?: boolean;
   readonly collapsed: boolean;
   readonly route: WorkspaceRoute;
   readonly onCollapsedChange: (collapsed: boolean) => M;
@@ -46,6 +56,7 @@ const IconButton = <M>(h: Html.H<M>, options: WorkspaceSidebarOptions<M>, item: 
     .children(SectionIcon(h, item.id), h.span.class("sr-only").children(item.label));
 
 export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptions<M>) => {
+  const groups = options.journal ? JOURNAL_GROUPS : GROUPS;
   if (options.collapsed) {
     const separator = (key: string) =>
       h.div.key(key).class("my-1 h-px w-5 shrink-0 bg-line2 max-[780px]:mx-1 max-[780px]:my-0 max-[780px]:h-5 max-[780px]:w-px").attr("role", "separator");
@@ -64,7 +75,7 @@ export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptio
           .class("flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-auto max-[780px]:w-auto max-[780px]:flex-none max-[780px]:flex-row max-[780px]:overflow-visible")
           .attr("aria-label", "Game workspace")
           .children(
-            GROUPS.flatMap((group, index) => [
+            groups.flatMap((group, index) => [
               ...(index === 0 ? [] : [separator(`separator-${index}`)]),
               ...group.map((item) => h.div.key(item.id).class("contents").children(IconButton(h, options, item))),
             ]),
@@ -80,7 +91,7 @@ export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptio
     h.div.key(item.id).class("contents").children(
       NavItem(h, {
         active: options.route.section === item.id,
-        description: item.description,
+        description: options.journal ? JOURNAL_DESCRIPTIONS[item.id] ?? item.description : item.description,
         icon: SectionIcon(h, item.id),
         label: item.label,
         onClick: () => options.onSection(item.id),
@@ -101,7 +112,7 @@ export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptio
       h.div.class("min-h-0 flex-1 overflow-auto").children(
         h.div.class("grid gap-2.5 p-2.5").children(
           h.nav.class("grid gap-1.5").attr("aria-label", "Game workspace").children(
-            GROUPS.flatMap((group, index) => [
+            groups.flatMap((group, index) => [
               ...(index === 0 ? [] : [h.div.key(`separator-${index}`).class("my-1 border-t border-line2").attr("role", "separator")]),
               ...group.map(navItem),
             ]),
@@ -109,7 +120,7 @@ export const WorkspaceSidebar = <M>(h: Html.H<M>, options: WorkspaceSidebarOptio
         ),
       ),
       h.div.class("grid shrink-0 gap-1.5 border-t border-line2 p-2.5").children(
-        h.button
+        options.journal ? null : h.button
           .class("flex min-h-7 items-center justify-center gap-1 text-[10px] font-bold uppercase tracking-[0.16em] text-dim hover:text-soft")
           .on("click", options.onDashboard)
           .attr("title", "Back to all games")

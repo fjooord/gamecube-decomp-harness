@@ -144,7 +144,11 @@ const workPageSize = (mode: WorkMode) => (mode === "active" ? activeWorkPageSize
 // View pieces
 // ---------------------------------------------------------------------------
 
-const TabButton = <M>(h: Html.H<M>, { active, className, label, onClick }: { readonly active: boolean; readonly className: string; readonly label: string; readonly onClick: M }) =>
+export const tableGrid = "grid items-start border-b border-line min-[1180px]:grid-cols-3";
+export const panel = "h-full border-b border-line p-3 min-[1180px]:border-r min-[1180px]:border-b-0";
+export const tableHead = "mb-2 grid min-h-7 grid-cols-[minmax(0,1fr)_auto] items-center gap-2";
+export const heading = "min-w-0 truncate text-[13px] font-semibold uppercase tracking-[0.08em] text-soft";
+export const TabButton = <M>(h: Html.H<M>, { active, className, label, onClick }: { readonly active: boolean; readonly className: string; readonly label: string; readonly onClick: M }) =>
   h.button
     .attr("aria-selected", String(active) as "true" | "false")
     .class(`min-h-7 border px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.08em] ${active ? "border-line2 bg-raised text-fg" : "border-line bg-card text-dim hover:border-line2 hover:text-soft"} ${className}`)
@@ -153,7 +157,7 @@ const TabButton = <M>(h: Html.H<M>, { active, className, label, onClick }: { rea
     .attr("type", "button")
     .children(label);
 
-const PlaceholderRows = <M>(h: Html.H<M>, { columns, count, rhythm, startIndex = 0 }: { readonly columns: number; readonly count: number; readonly rhythm: "match" | "queue"; readonly startIndex?: number }) =>
+export const PlaceholderRows = <M>(h: Html.H<M>, { columns, count, rhythm, startIndex = 0 }: { readonly columns: number; readonly count: number; readonly rhythm: "match" | "queue"; readonly startIndex?: number }) =>
   count <= 0
     ? []
     : Array.from({ length: count }, (_, index) => {
@@ -165,7 +169,7 @@ const PlaceholderRows = <M>(h: Html.H<M>, { columns, count, rhythm, startIndex =
         .children(h.td.attr("colspan", String(columns)));
     });
 
-const Pager = <M>(h: Html.H<M>, { className, next, nextDisabled, page, pages, previous }: {
+export const Pager = <M>(h: Html.H<M>, { className, next, nextDisabled, page, pages, previous }: {
   readonly className: string;
   readonly next: M;
   readonly nextDisabled: boolean;
@@ -232,10 +236,10 @@ const ImprovedTable = WorkTablesDef.fragment((h, model: WorkTablesModel, mode: I
       label,
       onClick: WorkTablesMessage.ClickedResultGroup({ table: mode, resultMode: group }),
     }).key(group);
-  return h.section.class("h-full border-b border-line p-3 min-[1180px]:border-r min-[1180px]:border-b-0").children(
-    h.div.key("head").class("mb-2 grid min-h-7 grid-cols-[minmax(0,1fr)_auto] items-center gap-2").children(
+  return h.section.class(panel).children(
+    h.div.key("head").class(tableHead).children(
       h.div.key("title").class("flex min-w-0 items-center gap-[var(--ds-space-2,calc(var(--spacing)*2))]").children(
-        h.h2.key("heading").class("min-w-0 truncate text-[13px] font-semibold uppercase tracking-[0.08em] text-soft").children(`${title} (${num(totalCount)})`),
+        h.h2.key("heading").class(heading).children(`${title} (${num(totalCount)})`),
         unverifiedCount
           ? h.span
             .key("unverified")
@@ -374,8 +378,8 @@ const WorkStatusTable = WorkTablesDef.fragment((h, model: WorkTablesModel) => {
   const columns = activeMode ? 4 : 3;
   const placeholderCount = pageSize - rows.length - (rows.length === 0 ? 1 : 0);
   return h.section.class("h-full p-3").children(
-    h.div.key("head").class("mb-2 grid min-h-7 grid-cols-[minmax(0,1fr)_auto] items-center gap-2").children(
-      h.h2.key("heading").class("min-w-0 truncate text-[13px] font-semibold uppercase tracking-[0.08em] text-soft").children("Current Epoch"),
+    h.div.key("head").class(tableHead).children(
+      h.h2.key("heading").class(heading).children("Current Epoch"),
       Pager(h, {
         className: "flex min-h-7 items-center gap-2",
         next: WorkTablesMessage.ClickedWorkNext(),
@@ -432,7 +436,7 @@ const WorkStatusTable = WorkTablesDef.fragment((h, model: WorkTablesModel) => {
 });
 
 const workTablesView = WorkTablesDef.view((h, model) =>
-  h.div.class("grid items-start border-b border-line min-[1180px]:grid-cols-3").children(
+  h.div.class(tableGrid).children(
     ImprovedTable(h, model, "confirmed").key("confirmed"),
     ImprovedTable(h, model, "tentative").key("tentative"),
     WorkStatusTable(h, model).key("work"),

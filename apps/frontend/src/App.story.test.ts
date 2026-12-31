@@ -1,6 +1,7 @@
 import { Story } from "@effect/ui/testing";
 import { assert, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+import { JournalState } from "@/components/app/journal";
 import { testForm } from "@/components/details-rail/_lib/test-props";
 import type { UiConfig } from "@/lib/api-types";
 import { DEFAULT_GRAIN_SETTINGS } from "@/lib/styleSettings";
@@ -30,6 +31,27 @@ const config = {
 } as unknown as UiConfig;
 
 describe("App", () => {
+  it.effect("drops the closed journal trace before the next poll, including on back navigation", () =>
+    Effect.gen(function*() {
+      const trace = { kind: "workspace", section: "harness", harnessDetail: { kind: "attempt", id: "one" } } as const;
+      const run = { kind: "workspace", section: "harness" } as const;
+      const s = yield* Story.make(AppNoDeps, { ...props, initialRoute: trace, journalRange: "day" });
+      const journal = Schema.decodeUnknownSync(JournalState)({
+        key: "job=one", range: "day", offline: true,
+        snapshot: { rows: [], builds: [], events: [{ seq: 1, at: 10, kind: "message", data: "trace" }] },
+      });
+      s.send(AppMessage.ReceivedJournal({ journal }));
+      assert.strictEqual(s.model.journal?.snapshot?.events.length, 1);
+      s.send(AppMessage.RequestedNavigate({ route: run }));
+      s.resolve(PushRoute, Component.noop);
+      assert.deepStrictEqual(s.model.journal, { key: "", range: "day", offline: false, snapshot: null });
+      s.send(AppMessage.ChangedLocation({ route: trace }));
+      s.send(AppMessage.ReceivedJournal({ journal }));
+      s.send(AppMessage.ChangedLocation({ route: run }));
+      s.send(AppMessage.ReceivedJournal({ journal }));
+      assert.strictEqual(s.model.journal?.snapshot, null);
+    }));
+
   it.effect("story: loads the config into the run form, opens the default game without a reload, and asks before it opens a draft PR", () =>
     Effect.gen(function*() {
       const s = yield* Story.make(AppNoDeps, props);

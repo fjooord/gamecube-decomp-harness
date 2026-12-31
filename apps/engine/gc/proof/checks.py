@@ -8,6 +8,7 @@ from real import gc
 tool = sys.argv[1]
 NEXT = "15ffa7ee5fa9a29f19189bc630e52a0c7d056ae4"
 CARD, CARD_H = "src/System/CardManager.cpp", "include/System/CardManager.hpp"
+JUMP, SLIP = "src/Player/MarioJump.cpp", "\tif (mStatusTimer > 120 && mPosition.y - mGroundHeight > 500.0f)\n"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
@@ -48,10 +49,22 @@ CASES = {
         lambda: edit(CARD, "\tint sector = decideUseSector(param_1);\n", "\tu8 room[8];\n\tint sector = decideUseSector(param_1);\n"),
         lambda a: says(a, "the padding array `room`", "the edit only changes the stack frame"),
     ),
+    "an inline getter that only moves the stack, to 100%": (
+        lambda: edit(JUMP, SLIP, SLIP.replace("mPosition", "getPosition()")),
+        lambda a: a["status"] == "passed" and [b["function"] for b in a["better"]] == ["slipFalling__6TMarioFv"] and a["better"][0]["to"] == 100,
+    ),
+    "a new variable that moves the stack the same way, to 100%": (
+        lambda: edit(JUMP, SLIP, "\tu32 room = 0;\n" + SLIP),
+        lambda a: a["reasons"] == ["the edit only changes the stack frame"] and a["better"][0]["to"] == 100,
+    ),
+    "an inline getter that only moves the stack, and no function is at 100%": (
+        lambda: edit("src/Player/MarioRun.cpp", "&& mWaterGun->isEmitting()", "&& getWaterGun()->isEmitting()"),
+        lambda a: a["reasons"] == ["the edit only changes the stack frame"] and a["status"] == "rejected",
+    ),
     "a pragma": (lambda: (improve(), edit(CARD, "void TCardManager::format()", "#pragma optimize_for_size on\nvoid TCardManager::format()")), lambda a: says(a, "adds a pragma")),
     "a wrong constant that the scores cannot see": (
         lambda: edit("src/Enemy/DebuTelesa.cpp", "JGeometry::TVec3<f32>(1.5f)", "JGeometry::TVec3<f32>(1.625f)"),
-        lambda a: says(a, "is at 100%, but it reads a constant with another value"),
+        lambda a: says(a, "is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0"),
     ),
     "the improvement, and a named text that only the data holds": (
         lambda: (improve(), edit(CARD, 'CardFileName[0x20] = "super_mario_sunshine', 'CardFileName[0x20] = "super_mario_sunshino')),

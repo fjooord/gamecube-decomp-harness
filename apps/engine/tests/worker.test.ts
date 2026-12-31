@@ -1,35 +1,315 @@
 import { describe, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
-import { fauxAssistantMessage, type FauxResponseStep } from "#pi/model"
+import { existsSync, readFileSync } from "node:fs"
+import { mkdtemp, readlink, rm } from "node:fs/promises"
+import type { Script } from "../fake"
+import { AgentHost } from "../mcp"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 import { call, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
+import { candidates } from "../measure"
+import { Reader, outcome } from "../view/reader"
 import { sandbox, sweep } from "../sandbox"
-import { work } from "../worker"
+import { work, type WorkerConfig } from "../worker"
+import type { Reviewer, Verdict } from "../review"
 import fixture from "./fake.json"
 
-const config = { image: "gc-engine-test", commandSeconds: 5, model: "script", thinking: "high" as const, contextWindow: 272000 }
+const config = { image: process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test", commandSeconds: 5, model: "script", thinking: "high" as const, contextWindow: 272000 }
 const job = { symbol: "demo", unit: "demo", source: "value.txt" }
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", config.image]).success
 
-async function run(script: FauxResponseStep[], options = config, budget_minutes = 1) {
+async function run(script: Script, options: WorkerConfig = config, budget_minutes = 1, reviewer?: Reviewer) {
   const journal = new Journal(":memory:")
   const id = journal.start(job)
   const paused: boolean[] = []
-  const result = await Effect.runPromise(work({ ...job, budget_minutes }, id, journal, options, b => paused.push(b), script))
+  const result = await Effect.runPromise(work({ ...job, budget_minutes }, id, journal, options, b => paused.push(b), script, reviewer).pipe(Effect.provide(AgentHost.layer)))
   const rows = journal.db.query<{ kind: string; data: string }, []>("select * from event order by rowid").all()
   const events = (kind: string) => rows.filter(r => r.kind === kind).map(r => JSON.parse(r.data))
   const timeline = journal.show(id)!
-  const count = journal.history(job).length
+  const history = journal.history(job)
   const exported = journal.export(id)!
   const library = journal.library(job.symbol)
   journal.db.close()
   expect(Bun.spawnSync(["podman", "container", "exists", events("container")[0].name]).exitCode).toBe(1)
-  return { result, paused, events, timeline, count, library, exported }
+  return { result, paused, events, timeline, count: history.length, history, library, exported }
 }
 
-describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
+const edit = (old: string, replacement: string) => call("edit", { path: "value.txt", old, replacement })
+const finish = () => call("finish", { reason: "The type matches the surrounding code." })
+const done = () => ({ text: "Done" })
+const cut = "stream error: stream disconnected before completion: stream closed before response.completed"
+const usage = { input: 30, output: 15, cacheRead: 0, cacheWrite: 5 }
+const decision = (verdict: Verdict["verdict"]) => ({
+  text: JSON.stringify({ verdict, lines: verdict === "nudge" ? ["forced"] : [], why: "Check the alias." }), usage
+})
+
+describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
+  test("a nudge sends the same worker back to why, then a natural match wins", async () => {
+    const inputs: Parameters<Reviewer>[0][] = []
+    const run1 = await run([
+      edit("base", "forced"), finish(), edit("forced", "base"), call("why", {}),
+      edit("base", "right"), finish(), done()
+    ], config, 1, async input => {
+      inputs.push(input)
+      return decision(input.after.includes("forced") ? "nudge" : "natural")
+    })
+    expect(inputs.map(i => i.before)).toEqual(["base\n", "base\n"])
+    const original = [{ i: 0, kind: "delete", target: "stwu r1, -0x30(r1)", ours: null }]
+    expect(inputs.map(i => i.firstDiff)).toEqual([original, original])
+    expect(inputs[0].claim).toContain("type")
+    expect(run1.exported.clues[0]).toMatchObject({ function: "demo", lines: ["forced"], why: "Check the alias." })
+    expect(run1.exported.clues[0].patch).toContain("+forced")
+    expect(run1.history[0]).toHaveProperty("clue")
+    expect(run1.events("answer")[1].text).toContain("run why")
+    expect(run1.exported.messages.filter(m => m.role === "user")).toHaveLength(2)
+    expect(run1.exported.reviews.map(r => r.verdict)).toEqual(["nudge", "natural"])
+    expect(run1.result.check?.patch).toContain("+right")
+    expect(run1.result.status).toBe("passed")
+    expect(run1.timeline).toContain("Review  nudge")
+  })
+
+  test("returning to an earlier clue cannot win a second verdict", async () => {
+    let calls = 0
+    const { result, exported } = await run([
+      edit("base", "forced"), finish(), edit("forced", "right"), finish(), edit("right", "forced"), finish(), done()
+    ], config, 1, async () => decision(++calls > 2 ? "natural" : "nudge"))
+    expect(calls).toBe(2)
+    expect(result.status).toBe("clue")
+    expect(exported.result.check).toBeUndefined()
+    expect(exported.clues).toHaveLength(2)
+  })
+
+  test("the deadline leaves only a clue after a forced match", async () => {
+    const { result, exported, events } = await run([
+      edit("base", "forced"), finish(), call("bash", { command: "sleep 10" }), done()
+    ], config, 0.02, async () => decision("nudge"))
+    expect(result.status).toBe("clue")
+    expect(result.stoppedBy).toBe("timeout")
+    expect(exported.result.check).toBeUndefined()
+    expect(events("write-up")[0]).toContain("clue")
+    expect(exported.clues[0].patch).toContain("+forced")
+  })
+
+  test("an exhausted worker keeps the clean partial, never the forced match", async () => {
+    const { result, exported } = await run([
+      edit("base", "near"), finish(), edit("near", "forced"), finish(),
+      edit("forced", "base"), call("finish", { reason: "Exhausted", out_of_ideas: true }), done()
+    ], config, 1, async () => decision("nudge"))
+    expect(result.status).toBe("clue")
+    expect(exported.result.check.patch).toContain("+near")
+    expect(exported.reviews).toHaveLength(1)
+  })
+
+  test("unsure counts as a match and retains its reason", async () => {
+    const { exported } = await run([edit("base", "right"), finish(), done()], config, 1, async () => ({
+      ...decision("unsure"), model: "review-model", version: "review-cli 1.0"
+    }))
+    expect(exported.reviews[0]).toMatchObject({ model: "review-model", version: "review-cli 1.0" })
+    expect(exported.result.check.review).toMatchObject({ verdict: "unsure", why: "Check the alias." })
+    expect(exported.job.status).toBe("passed")
+    expect(exported.clues).toBeEmpty()
+  })
+
+  test("three unreadable answers keep the patch for review and count each reply once", async () => {
+    const journal = new Journal(":memory:")
+    const id = journal.start(job)
+    const replies = ["Unreadable verdict.", '{"verdict":"natural"}', " "]
+    let attempts = 0
+    try {
+      const result = await Effect.runPromise(work({ ...job, budget_minutes: 0.02 }, id, journal, config, () => {},
+        [edit("base", "right"), finish(), done()], async () => {
+          const text = replies[attempts++]
+          return text === undefined ? decision("natural") : { text, usage }
+        }).pipe(Effect.provide(AgentHost.layer)))
+      expect(attempts).toBe(3)
+      expect(result.status).toBe("passed")
+      expect(result.check?.patch).toContain("+right")
+      expect(result.check?.review).toEqual({ verdict: "unsure", lines: [], why: "no readable verdict" })
+      const data = journal.export(id)!
+      expect(data.reviews).toHaveLength(1)
+      expect(data.unreadableReviews).toMatchObject(replies.map((text, i) => ({ attempt: i + 1, text, usage })))
+      expect(candidates(journal.db)).toBeEmpty()
+      const view = new Reader(journal.db).read()
+      expect(outcome(view.rows[0])).toBe("Needs review")
+      // Three scripted worker messages plus three reviewer replies.
+      expect(data.tokens).toEqual({ new_input: 3705, cached_input: 150, output: 75 })
+      expect(view.tokens).toEqual({ input: 3705, cached: 150, output: 75 })
+    } finally { journal.db.close() }
+  }, 12000)
+
+  test("a cut reviewer stream and malformed reply retry past the deadline without accepting early", async () => {
+    let attempts = 0
+    const { exported, paused, result, events } = await run([edit("base", "forced"), finish(), done()],
+      config, 0.02, async () => {
+        if (++attempts === 1) throw new Error(cut)
+        if (attempts <= 3) return { text: '{"verdict":"natural"}', usage }
+        return decision("nudge")
+      })
+    expect(attempts).toBe(4)
+    expect(exported.checks).toHaveLength(1)
+    expect(exported.reviews[0].attempt).toBe(4)
+    expect(exported.unreadableReviews).toHaveLength(2)
+    expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+    expect(result.stoppedBy).toBe("timeout")
+    expect(events("review-retry")).toHaveLength(3)
+    expect(result.status).toBe("clue")
+    expect(result.check).toBeUndefined()
+    expect(paused).toContain(true)
+    expect(paused.at(-1)).toBe(false)
+  }, 12000)
+
+  test("a cut worker stream resumes and runs the tool once", async () => {
+    const { events, result } = await run([
+      { error: cut }, finish(), done()
+    ])
+    expect(result.status).toBe("nothing")
+    expect(events("retry")).toHaveLength(1)
+    expect(events("check")).toHaveLength(1)
+  }, 10000)
+
+  test("gateway retries longer than the coding budget leave time to finish", async () => {
+    const { result, events, paused } = await run([
+      { error: cut }, { error: cut }, edit("base", "right"), finish(), done()
+    ], config, 0.02)
+    expect(result.status).toBe("passed")
+    expect(events("retry")).toHaveLength(2)
+    expect(events("check")).toHaveLength(1)
+    expect(paused).toContain(true)
+    expect(paused.at(-1)).toBe(false)
+  }, 10000)
+
+  test("a killed child resumes without repeating an edit", async () => {
+    const { events, result } = await run([edit("base", "right"), { kill: true }, finish(), done()])
+    expect(result.check?.score_after).toBe(100)
+    expect(events("retry")).toHaveLength(1)
+    expect(events("call").map(c => c.toolName)).toEqual(["edit", "finish"])
+    expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+  }, 10000)
+
+  test("two empty turns get one reminder and a final check", async () => {
+    const { events, result } = await run([{ text: "" }, { text: "" }, done()])
+    expect(result.status).toBe("nothing")
+    expect(events("check")).toHaveLength(1)
+    expect(events("message").filter(m => m.role === "user").map(m => m.content[0].text)).toMatchObject([
+      expect.stringContaining("Match demo"), "Test an idea or call finish.", expect.stringContaining("Coding is over")
+    ])
+  })
+
+  test("Ctrl-C reaps the active CLI, removes its home and container, and closes the journal", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "gc-interrupt-"))
+    const file = join(dir, "jobs.sqlite")
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../cli.ts"), "run",
+      "--jobs", join(import.meta.dir, "jobs.json"), "--fake", join(import.meta.dir, "fake.json")], {
+      cwd: dir, env: { ...process.env, ENGINE_DB: file, ENGINE_IMAGE: config.image, ENGINE_GAME: "" },
+      stderr: "pipe", stdout: "pipe"
+    })
+    try {
+      const limit = Date.now() + 10000
+      let pid: number | undefined
+      while (Date.now() < limit && child.exitCode === null && !pid) {
+        const children = readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, "utf8")
+        for (const p of children.trim().split(" ").filter(Boolean)) {
+          try {
+            if (readFileSync(`/proc/${p}/cmdline`, "utf8").includes("fake-cli.ts")) pid = Number(p)
+          } catch { /* short-lived Podman child */ }
+        }
+        if (!pid) await Bun.sleep(5)
+      }
+      expect(pid).toBeDefined()
+      const cwd = await readlink(`/proc/${pid}/cwd`)
+      child.kill("SIGINT")
+      await child.exited
+      expect(existsSync(`/proc/${pid}`)).toBe(false)
+      expect(existsSync(join(cwd, ".."))).toBe(false)
+      const db = new Database(file, { readonly: true })
+      try {
+        const row = db.query<{ data: string }, []>("select data from event where kind='container'").get()!
+        expect(Bun.spawnSync(["podman", "container", "exists", JSON.parse(row.data).name]).exitCode).toBe(1)
+        expect(db.query("select status from job").get()).toEqual({ status: "interrupted" })
+      } finally { db.close() }
+    } finally {
+      if (child.exitCode === null) child.kill("SIGINT")
+      await child.exited
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 20000)
+
+  test("write-up failure preserves the checked outcome", async () => {
+    const { events, exported, result } = await run([edit("base", "right"), finish(), { error: "400 Bad Request" }])
+    expect(result.status).toBe("passed")
+    expect(exported.job.status).toBe("passed")
+    expect(exported.result.check.patch).toContain("+right")
+    expect(events("write-up-error")).toHaveLength(1)
+    expect(events("closed")).toEqual([{ status: "passed" }])
+  })
+
+  test("write-up timeout ends a hung child and keeps a partial gain", async () => {
+    const { events, result } = await run([edit("base", "stack"), finish(), { waitMs: 1800 }],
+      { ...config, writeUpMs: 150 })
+    expect(result.status).toBe("passed")
+    expect(result.check?.score_after).toBe(99)
+    expect(events("write-up-error")).toEqual(["Write-up timed out."])
+    expect(events("closed")).toHaveLength(1)
+  })
+
+  test("write-up begins only after a long guest command and its container are gone", async () => {
+    const journal = new Journal(":memory:")
+    const id = journal.start(job)
+    const event = journal.event.bind(journal)
+    let name = "", atWriteUp = -1, started = 0, elapsed = 0
+    journal.event = (key, kind, data, ...args) => {
+      event(key, kind, data, ...args)
+      if (kind === "container") name = JSON.parse(JSON.stringify(data)).name
+      if (kind === "call") started = Date.now()
+      if (kind === "write-up") {
+        elapsed = Date.now() - started
+        atWriteUp = Bun.spawnSync(["podman", "container", "exists", name]).exitCode
+      }
+    }
+    try {
+      const result = await Effect.runPromise(work({ ...job, budget_minutes: 0.015 }, id, journal,
+        { ...config, commandSeconds: 30 }, () => {}, [
+          call("bash", { command: "sleep 12; printf late > value.txt" }), done()
+        ]).pipe(Effect.provide(AgentHost.layer)))
+      expect(started).toBeGreaterThan(0)
+      expect(result.status).toBe("timeout")
+      expect(atWriteUp).toBe(1)
+      expect(elapsed).toBeLessThan(6000)
+    } finally { journal.db.close() }
+  }, 16000)
+
+  test("fatal coding exit checks a kept improvement once through the reviewer", async () => {
+    const { result, events } = await run([edit("base", "near"), finish(),
+      call("test_variants", { idea: "keep", expect: "exact", variants: [
+        { id: "candidate", edits: [{ path: "value.txt", old: "near", new: "right" }] }
+      ] }), call("keep_variant", { test_id: "$candidate" }), { kill: true }, { kill: true }, done()])
+    expect(result.status).toBe("passed")
+    expect(result.check?.patch).toContain("+right")
+    expect(events("check").map(c => c.score_after)).toEqual([97, 100])
+    expect(events("review")).toHaveLength(1)
+    expect(events("closed")).toHaveLength(1)
+  }, 10000)
+
+  test("fatal coding exit checks a direct edit and never accepts a forced match", async () => {
+    const { result, events } = await run([edit("base", "forced"), { error: "400 Bad Request" }, done()],
+      config, 1, async () => decision("nudge"))
+    expect(result.status).toBe("clue")
+    expect(result.check).toBeUndefined()
+    expect(events("check")).toHaveLength(1)
+    expect(events("review")).toHaveLength(1)
+  })
+
+  test("a failed shell command can leave a match that needs a final check", async () => {
+    const { result, events } = await run([call("bash", { command: "printf 'right\\n' > value.txt; exit 1" }), done()])
+    expect(events("answer")[0].error).toBe(true)
+    expect(events("check")).toHaveLength(1)
+    expect(events("review")).toHaveLength(1)
+    expect(result.check?.patch).toContain("+right")
+    expect(result.status).toBe("passed")
+  })
+
   test("a private game copy can change its sources but cannot write the base", async () => {
     const game = await mkdtemp("./test-game-")
     try {
@@ -55,8 +335,15 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
   test("one conversation rejects, resumes, passes, refuses coding and saves a lesson", async () => {
     const { events, count, library, timeline } = await run(scripted(Schema.decodeUnknownSync(fixtureSchema)(fixture)))
     expect(count).toBe(3)
+    expect(events("initial")).toEqual([{ score: 90 }])
+    expect(events("message").find(m => m.role === "assistant")).toMatchObject({
+      model: "script", thinkingLevel: "high", rawStopReason: "completed", responseId: "script_1",
+      usage: { input: 1200, cacheRead: 50, cacheWrite: 0, output: 10, totalTokens: 1260, reasoning: 0, cost: { total: 0 } }
+    })
+    expect(events("call").map(c => c.toolCallId)).toEqual(events("answer").map(a => a.id))
     expect(events("check").map(r => r.status)).toEqual(["rejected", "passed"])
-    expect(events("answer")[0].text).toContain('"choice":"register"')
+    expect(JSON.parse(events("answer")[0].text).choice).toBe("register")
+    expect(JSON.parse(events("answer")[2].text).results[0].inside).toContain("wrong register")
     expect(events("check")[1].patch).toContain("+right")
     expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
     const tools = events("message").find(m => m.role === "system").toolsAdded
@@ -79,7 +366,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
     const { result, events, exported, timeline } = await run([
       call("edit", { path: "value.txt", old: "base", replacement: "near" }), check(),
       call("edit", { path: "value.txt", old: "near", replacement: "lower" }), check(), check(),
-      fauxAssistantMessage("Done")
+      done()
     ])
     expect(events("check").map(c => c.score_after)).toEqual([97, 95, 95])
     expect(events("answer").filter(a => a.text.includes("You can continue"))).toHaveLength(2)
@@ -91,11 +378,31 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
     expect(exported.messages.filter(m => m.role === "user")).toHaveLength(2)
   }, 15000)
 
+  test("plain text after a partial goes directly to write-up", async () => {
+    const { events, result } = await run([edit("base", "near"), finish(), done(), done()])
+    expect(result.check?.score_after).toBe(97)
+    expect(events("check")).toHaveLength(1)
+    expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
+    expect(events("write-up")[0]).toContain("97%")
+  })
+
+  test("two plain replies trigger one reminder, a real check and the same review gate", async () => {
+    const { events, result } = await run([edit("base", "forced"), done(), done(), done()],
+      config, 1, async () => decision("nudge"))
+    expect(result.status).toBe("clue")
+    expect(result.check).toBeUndefined()
+    expect(events("check")).toHaveLength(1)
+    const prompts = events("message").filter(m => m.role === "user")
+    expect(prompts).toHaveLength(3)
+    expect(prompts[1].content[0].text).toBe("Test an idea or call finish.")
+    expect(events("review")[0].verdict).toBe("nudge")
+  })
+
   test("a no-change finish after a reset delivers the earlier accepted patch", async () => {
     const check = () => call("finish", { reason: "Out of ideas" })
     const { result, exported } = await run([
       call("edit", { path: "value.txt", old: "base", replacement: "near" }), check(),
-      call("bash", { command: "git restore value.txt" }), check(), fauxAssistantMessage("Done")
+      call("bash", { command: "git restore value.txt" }), check(), done()
     ])
     expect(result.status).toBe("passed")
     expect(result.stoppedBy).toBe("nothing")
@@ -106,7 +413,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
   test("a stack-only remainder ends coding immediately", async () => {
     const { result } = await run([
       call("edit", { path: "value.txt", old: "base", replacement: "stack" }),
-      call("finish", { reason: "Stack only" }), fauxAssistantMessage("Done")
+      call("finish", { reason: "Stack only" }), done()
     ])
     expect(result.check?.score_after).toBe(99)
   })
@@ -116,7 +423,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
       call("test_variants", { idea: "Try invalid edits", expect: "Two failures", variants: [
         { id: "missing", edits: [{ path: "value.txt", old: "missing", new: "x" }] },
         { id: "syntax", edits: [{ path: "value.txt", old: "base", new: "bad-syntax" }] }
-      ] }), call("finish", { reason: "No gain" }), fauxAssistantMessage("Done")
+      ] }), call("finish", { reason: "No gain" }), done()
     ])
     expect(timeline).toContain("edit failed")
     expect(timeline).toContain("compile failed")
@@ -129,8 +436,8 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
 
   test("a 429 retries the same request with no new user message and no gain can save nothing", async () => {
     const { result, events, library, paused } = await run([
-      fauxAssistantMessage("", { stopReason: "error", errorMessage: "429 Too many requests" }),
-      call("finish", { reason: "No edits" }), fauxAssistantMessage("Done")
+      { error: "429 Too many requests" },
+      call("finish", { reason: "No edits" }), done()
     ])
     expect(result.status).toBe("nothing")
     expect(events("retry")).toHaveLength(1)
@@ -141,7 +448,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
   }, 15000)
 
   test("context pressure switches to write-up without compaction", async () => {
-    const { result, events } = await run([call("read", { path: "value.txt" }), fauxAssistantMessage("Done")],
+    const { result, events } = await run([call("read", { path: "value.txt" }), done()],
       { ...config, contextWindow: 1500 })
     expect(result.status).toBe("context")
     expect(events("answer")[0].text).toBe("base\n")
@@ -151,7 +458,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
 
   test("the coding deadline interrupts a command and prompts write-up in the same session", async () => {
     const { result, events } = await run([
-      call("bash", { command: "sleep 10" }), fauxAssistantMessage("Done")
+      call("bash", { command: "sleep 10" }), done()
     ], config, 0.005)
     expect(result.status).toBe("timeout")
     expect(events("write-up")[0]).toContain("Time")
@@ -166,7 +473,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
       call("request_follow_up", { subject: { entity_locator: "a" }, why: "test" }),
       call("finish", { reason: "No change" }),
       call("request_follow_up", { subject: { entity_locator: "b" }, why: "test" }),
-      call("library", { query: "demo" }), fauxAssistantMessage("Done")
+      call("library", { query: "demo" }), done()
     ])
     const answers = events("answer").map(r => r.text)
     expect(answers[1]).toBe("new\n")
@@ -182,7 +489,7 @@ describe.skipIf(!ready)("Pi with a real Podman sandbox", () => {
       call("edit", { path: "value.txt", old: "base", replacement: value }),
       call("read", { path: "value.txt" }),
       call("bash", { command: "git restore value.txt" }), call("finish", { reason: "Done" }),
-      fauxAssistantMessage("Done")
+      done()
     ])
     const [one, two] = await Promise.all([worker("one"), worker("two")])
     expect(one.events("answer")[1].text).toBe("one\n")

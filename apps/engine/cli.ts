@@ -5,7 +5,10 @@ import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
 import { fixture, scripted } from "./fake"
 import { jobs, readJson, selectJobs, writeJson } from "./jobs"
+import { AgentHost } from "./mcp"
+import { measure } from "./measure"
 import { queue } from "./queue"
+import { defaultReviewer } from "./review"
 import { ownerAlive, sweep } from "./sandbox"
 import { formatTokens, Store } from "./store"
 import { callbacks } from "./tools"
@@ -17,6 +20,8 @@ process.umask(0o077)
 const program = Effect.gen(function* () {
   const { values, positionals } = yield* Effect.try(() => parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true, options: {
+      snapshot: { type: "boolean" }, db: { type: "string" }, port: { type: "string" }, host: { type: "string" },
+      follow: { type: "boolean" },
       jobs: { type: "string" }, workers: { type: "string", default: "1" }, fake: { type: "string" },
       from: { type: "string" }, count: { type: "string" }, out: { type: "string" },
       min: { type: "string", default: "0" }, max: { type: "string", default: "100" }
@@ -35,8 +40,16 @@ const program = Effect.gen(function* () {
     return console.log(`${selected.length} jobs written to ${out}`)
   }
   const path = yield* Config.String("ENGINE_DB").pipe(Config.withDefault(values.fake ? "fake.sqlite" : "engine.sqlite"))
+  if (command === "view") {
+    const { serveViewer } = yield* Effect.tryPromise(() => import("./view/server"))
+    return yield* serveViewer(values.db ?? path, Number(values.port ?? 4174), values.host, values.snapshot)
+  }
   const run = Effect.gen(function* () {
     const journal = yield* Store
+    if (command === "measure") {
+      const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
+      return yield* measure(journal.db, game, image, !!values.follow, values.from)
+    }
     if (command === "status") return console.table(journal.status())
     if (command === "export" && id) {
       const data = journal.export(id)
@@ -57,21 +70,28 @@ const program = Effect.gen(function* () {
     const pending = yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(values.jobs))
     const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* readJson(values.fake)) : undefined
     const config = {
-      game, image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
+      image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
       commandSeconds: 120,
       model: yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("gpt-6.3-astra")),
+      reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer)),
       thinking: yield* Config.schema(Schema.Literals(["low", "medium", "high", "xhigh"]), "ENGINE_THINKING").pipe(Config.withDefault("high")),
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(272000))
     }
     yield* sweep
     journal.recover(ownerAlive)
     const start = Date.now()
-    const counts = { matched: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const counts = { matched: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
-    yield* queue(pending, workers, (job, unavailable) => Effect.gen(function* () {
-      const id = journal.start(job)
+    yield* queue(pending, workers, (job, unavailable, place, waiting) => Effect.gen(function* () {
+      // Capture a prepared checkout per dispatch. The immutable base has
+      // the commit written by prepare-game.sh, before any worker edits.
+      const snapshot = { game }
+      const commit = snapshot.game && (yield* Effect.tryPromise(() =>
+        Bun.file(resolve(snapshot.game, "build/gc-base/revision")).text()
+      ).pipe(Effect.orElseSucceed(() => ""))).trim()
+      const id = journal.start({ ...job, place, waiting, places: Math.min(workers, pending.length), ...(commit && { commit }) })
       const began = Date.now()
-      yield* work(job, id, journal, config, unavailable, fake && scripted(fake)).pipe(
+      yield* work(job, id, journal, { ...config, ...snapshot }, unavailable, fake && scripted(fake)).pipe(
         Effect.onExit(exit => Effect.sync(() => {
           const t = journal.usage(id)
           total.new_input += t.new_input
@@ -79,7 +99,7 @@ const program = Effect.gen(function* () {
           total.output += t.output
           const check = Exit.isSuccess(exit) ? exit.value.check : undefined
           const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-          const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : check?.status !== "passed" ? "nothing"
+          const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "clue" ? "clue" : check?.status !== "passed" ? "nothing"
             : check.score_after === 100 ? "matched" : "better"
           counts[outcome]++
           const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
@@ -88,13 +108,13 @@ const program = Effect.gen(function* () {
         })),
         Effect.catchCause(() => Effect.void)
       )
-    })).pipe(Effect.ensuring(Effect.sync(() => {
+    })).pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
-      console.log(`Matched ${counts.matched}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
+      console.log(`Matched ${counts.matched}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))
     if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
   })
-  yield* run.pipe(Effect.provide(Store.layer(path, command !== "run")))
+  yield* run.pipe(Effect.provide(Store.layer(command === "measure" ? values.db ?? path : path, command !== "run")))
 })
 
 program.pipe(

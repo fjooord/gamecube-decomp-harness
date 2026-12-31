@@ -25,6 +25,7 @@
  */
 import { UiSchema } from "@effect/ui";
 import { Schema } from "effect";
+import { JournalState } from "@/components/app/journal";
 import { FormState } from "@/lib/api-types";
 import { GrainSettings } from "@/lib/styleSettings";
 import { AppRoute } from "@/routing";
@@ -44,6 +45,7 @@ import {
 export const WorkspacePageProps = Schema.Struct({
   /** The current route; its kind is always "workspace" here. */
   route: AppRoute,
+  journal: Schema.optionalKey(JournalState),
   form: FormState,
   config: Schema.NullOr(UiConfigValue),
   dashboard: Schema.NullOr(DashboardValue),
@@ -60,6 +62,7 @@ export const WorkspacePageProps = Schema.Struct({
 export type WorkspacePageProps = typeof WorkspacePageProps.Type;
 
 const pageEventFields = {
+  RequestedRange: { range: Schema.String },
   RequestedNavigate: { route: AppRoute },
   RequestedAction: { action: DashboardActionSchema, payload: Schema.optionalKey(JsonObjectValue) },
   RequestedForm: { patch: FormPatchValue },

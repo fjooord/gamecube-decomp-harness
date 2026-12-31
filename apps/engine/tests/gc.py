@@ -14,10 +14,14 @@ if op != "keep":
     unit = args[args.index("--unit") + 1]
     assert unit == "demo"
     symbol = args[args.index("--function") + 1]
-scores = {"base": 90, "wrong": 80, "right": 100, "near": 97, "lower": 95, "stack": 99}
+scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "lower": 95, "stack": 99}
 if op == "diff":
+    rows = [dict(i=0, kind="delete", target="stwu r1, -0x30(r1)", ours=None)] if value.read_text().strip() == "base" else []
     result = dict(function=symbol, unit=unit, source=source,
-                  score=scores[value.read_text().strip()], stack_only=value.read_text().strip() == "stack", rows=[], more=0)
+                  score=scores[value.read_text().strip()], stack_only=value.read_text().strip() == "stack", rows=rows, more=0)
+elif op == "why":
+    result = dict(function=symbol, source=source, state="registers", differ=2, choice="register", value="the variable `x`",
+                  original_needs="a higher number than the variable `y`", proved=True, edit="Declare the first one before the second one.")
 elif op == "test":
     def score(variant):
         old = changed = value.read_text()
@@ -29,7 +33,7 @@ elif op == "test":
         patch = "".join(difflib.unified_diff(old.splitlines(True), changed.splitlines(True), "a/value.txt", "b/value.txt"))
         n = scores.get(changed.strip())
         return dict(id=variant["id"], score=n, delta=n-90 if n else None, stack_only=False,
-                    decided_by="real" if n == 100 else "blood", rows=[], more=0, patch=patch,
+                    decided_by="real" if n == 100 else "blood", rows=[], more=0, patch=patch, inside="1 value in a wrong register, 2 before.",
                     worse=[], error=None if n else "Syntax error", error_kind=None if n else "compile", ms=1)
     result = dict(results=sorted(map(score, json.load(open(args[-1]))["variants"]),
                                  key=lambda item: -(item["score"] or 0)))

@@ -1,0 +1,136 @@
+import type { Html } from "@effect/ui/html";
+import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
+import { formatScore, stamp, workerModel, type Item, type Snapshot } from "../harness/journalSummary";
+import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
+import { asArray, asObject, text } from "@/lib/format";
+
+type Props = { s: Snapshot; job: Item; href: (id: string) => string };
+
+const pct = (n: unknown) => formatScore(typeof n === "number" ? n : null);
+const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const time = (at: number) => clock.format(at);
+
+function pretty(raw: string) {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+/** The reader scopes events and attempts to the selection. Build history spans the whole run. */
+export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
+  const build = s.builds.find((b) => b.job === job.id);
+  const integrated = !build ? ""
+    : "reason" in build.result ? "Not integrated · " + build.result.reason
+    : `Integrated · ${build.result.exact}/${build.result.total} exact · ${stamp(build.at)}`;
+  const fold = (label: string, body: string) =>
+    h.details.key(label).class("min-w-0 text-soft").children(
+      h.summary.class("cursor-pointer hover:text-fg").children(label),
+      h.pre.class("overflow-auto whitespace-pre-wrap break-words border border-line bg-card p-2").children(body),
+    );
+  const messages = s.events.filter((e) => e.kind === "message" || e.kind === "system");
+  let previous = job.initial;
+  let idea = "";
+  let count = 0;
+  let latestCheck = "";
+  const scores = job.initial === null ? [] : [{ seq: 0, at: job.started, value: job.initial }];
+  const timeline = s.events.map(({ at, seq, kind, data }) => {
+    if (kind === "message" || kind === "system" || kind === "start") return null;
+    const raw: unknown = JSON.parse(data);
+    const d = asObject(raw);
+    const row = (label: string, note = "", tone = "text-fg", detail?: ReturnType<typeof fold>) =>
+      h.li.key(String(seq)).class("flex gap-3 border-t border-line py-1.5").children(
+        h.time.class("shrink-0 text-dim").attr("datetime", new Date(at).toISOString()).attr("title", stamp(at)).children(time(at)),
+        h.div.class("min-w-0 break-words").children(
+          h.strong.class(tone).children(label),
+          note ? h.span.class("text-soft").children(" · " + note) : null,
+          detail,
+        ),
+      );
+    switch (kind) {
+      case "initial": return row("Initial " + pct(d.score));
+      case "call": {
+        const args = asObject(d.args);
+        if (d.toolName === "finish") return row("Final check requested", text(args.reason));
+        if (!args.idea) return row(text(d.toolName, "Tool call"), "", "text-soft", fold("Arguments", pretty(JSON.stringify(args))));
+        idea = text(args.idea);
+        return row(idea, args.expect ? "Expected " + text(args.expect) : "");
+      }
+      case "test": {
+        const score = typeof d.score === "number" ? d.score : null;
+        const declined = score !== null && previous !== null && score < previous;
+        count++;
+        if (score !== null) {
+          previous = score;
+          scores.push({ at, seq: count, value: score });
+        }
+        const context = idea === d.idea ? "" : [d.idea, d.expect].filter(Boolean).join(" · ");
+        idea = text(d.idea);
+        return row(`Test ${count} · ${text(d.variant)} · ${score === null ? "Failed" : pct(score)}${declined ? " ↓" : ""}`,
+          [context, d.error || d.inside].filter(Boolean).join(" · "),
+          score === null || declined ? "text-down" : score === 100 ? "text-up" : "text-fg");
+      }
+      case "answer":
+        return row(text(d.name) + (d.error ? " failed" : ""), typeof d.ms === "number" ? d.ms + " ms" : "",
+          d.error ? "text-down" : "text-soft", fold("Tool result", pretty(text(d.text))));
+      case "check":
+        latestCheck = `${d.status} · ${pct(d.score_after)}`;
+        return row(`Compiler check · ${d.status} · ${pct(d.score_before)} → ${pct(d.score_after)}`,
+          asArray(d.reasons).join(" "), d.status === "passed" ? "text-up" : "text-down",
+          d.patch ? fold("Diff", text(d.patch)) : undefined);
+      case "review":
+        return row("Gate · " + d.verdict, [d.why, ...asArray(d.lines)].filter(Boolean).join(" "),
+          d.verdict === "natural" ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
+      case "retry":
+      case "review-retry": return row(kind === "retry" ? "Model retry" : "Gate retry", "Attempt " + d.attempt);
+      case "write-up": return row("Write-up", text(raw));
+      case "write-up-error": return row("Write-up failed", text(raw, data), "text-down");
+      case "error": return row("Error", text(raw, data), "text-down");
+      case "closed": return row("Finished · " + job.status, job.reason);
+      default: return null;
+    }
+  });
+  const check = asObject(asObject(s.result).check);
+  const rows: [string, string][] = [];
+  if (job.model) rows.push(["Worker model", workerModel(job)]);
+  if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
+  if (job.best !== null) rows.push(["Best test", pct(job.best)]);
+  if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
+  if (job.verdict) rows.push(["Gate", job.verdict]);
+  if (job.final !== null) rows.push(["Saved", pct(job.final)]);
+  if (integrated) rows.push(["Full build", integrated]);
+  if (job.lastTest) rows.push(["Last test", stamp(job.lastTest)]);
+  if (job.lastCall) rows.push(["Last tool", stamp(job.lastCall)]);
+  if (job.maxReplies > 1) rows.push(["No tool calls", job.maxReplies + " consecutive replies · " +
+    Math.floor(job.gapMs / 60000) + "m " + Math.floor(job.gapMs / 1000 % 60) + "s"]);
+  return PanelSection(h, {
+    className: "min-w-0 font-mono text-xs",
+    children: [
+      PanelTitle(h, { children: [stamp(job.started), " · ", Pill(h, { state: job.ended === null ? job.step : job.status })] }),
+      job.idea ? h.div.class("mb-3 break-words leading-relaxed text-soft").children(
+        h.strong.class("text-fg").children(job.ended === null ? "Current idea · " : "Last idea · "), job.idea,
+      ) : null,
+      job.tests ? h.div.class("mb-2 flex flex-wrap items-baseline gap-3 text-dim").children(
+        h.strong.class("text-fg").children("Test scores · " + job.tests + (job.tests === 1 ? " test" : " tests")),
+        job.best !== null ? h.span.children("Best " + pct(job.best)) : null,
+        scores.length ? h.span.children("Latest score " + pct(scores.at(-1)?.value)) : null,
+      ) : null,
+      scores.some(score => score.seq > 0) ? h.div.class("mb-3").children(TestProgressPanel(h, scores)) : null,
+      rows.length ? InfoRows(h, { rows }) : null,
+      ...(build && "reason" in build.result ? build.result.declines ?? [] : []).map((c, i) =>
+        h.div.key("decline-" + i).class("break-words py-1 text-down")
+          .children(c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after))),
+      ...s.tries.map((other) => h.a.key(other.id).class("block py-1 text-soft underline hover:text-fg")
+        .attr("href", href(other.id)).children(`Other attempt · ${stamp(other.started)} · ${other.ended === null ? other.step : other.status}`)),
+      check.patch ? fold("Final diff", text(check.patch)) : null,
+      h.details.key("messages").class("py-1 text-soft").children(
+        h.summary.class("cursor-pointer hover:text-fg").children(`Messages (${messages.length})`),
+        messages.map((e) => h.pre.key(String(e.seq)).class("overflow-auto whitespace-pre-wrap break-words border-t border-line py-2")
+          .children(time(e.at) + " · " + e.kind + "\n" + pretty(e.data))),
+      ),
+      PanelTitle(h, { className: "mt-3", children: "Timeline · Local time" }),
+      h.ol.class("m-0 list-none p-0").children(timeline),
+    ],
+  }).key(job.id);
+}

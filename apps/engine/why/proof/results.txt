@@ -1,19 +1,34 @@
-why at Sunshine revision 15ffa7ee, all 1,090 open functions, 8 calls at once on dev-daddy-01 (32 threads)
+why at Sunshine revision 15ffa7ee, all 1,090 functions that were open, in nine parts of about 27 seconds on 8 cores of dev-daddy-01, 4 calls at once.
+Other work used the box at the same time.
 
 1090 functions
-   34  cannot tell                says no edit
-  241  instructions               says an edit
-  155  instructions               says no edit
-  111  order          not proved  says an edit
-   18  order          proved      says an edit
-  134  registers      proved      says an edit
-   56  registers      not proved  says an edit
-   55  registers      not proved  says no edit
-    9  registers                  says an edit
-    3  registers                  says no edit
-  274  stack only                 says no edit
-ms per call: median 110, 90% 301, most 2246
-words per answer: median 67, 90% 127, most 236
+   34  cannot tell    nothing
+  101  instructions   nothing
+   96  instructions   only a hint
+   63  instructions   a cause, not proved in full
+   62  instructions   a call that one side lacks
+   52  instructions   the cause, proved
+    9  instructions   the wrong number or name
+   57  order          only a hint
+   44  order          the cause, proved
+   27  order          a cause, not proved in full
+  150  registers      the cause, proved
+   55  registers      a cause, not proved in full
+   52  registers      nothing
+    5  same           nothing
+  283  stack only     nothing
+ms per call, cannot tell: median 137, 90% 182, most 272
+ms per call, instructions: median 975, 90% 3039, most 4018
+ms per call, order: median 1169, 90% 2846, most 4430
+ms per call, registers: median 327, 90% 1954, most 5969
+ms per call, same: median 183, 90% 267, most 267
+ms per call, stack only: median 117, 90% 216, most 1337
+words per answer: median 74, 90% 149, most 260
+
+768 of these need work: 288 are finished by the compare of gc, or differ only in the stack, and 34 cannot be read.
+
+Before the steps of the optimizer were recorded, 152 functions had a proved cause: 134 with wrong registers, 18 with another order, none with
+other instructions. Now 246 have one.
 
 The first version of this tool, in Python, proved 105 functions at an older revision. 87 of them are still open here.
    79  the same values and the same proof
@@ -21,4 +36,10 @@ The first version of this tool, in Python, proved 105 functions at an older revi
     3  proved here, not by the first version
     1  no proof by either
 
+The words of a forced copy, read through a copy of our object, are equal to our own object for all 499 functions with other instructions or
+another order that come to the search.
+
 The recorder made the object files of all 605 GC/1.2.5 files of the game byte for byte, with recording off and on.
+
+inside, on the 145 variants that five live workers tried: 92 fit and compile, and 36 of these give the same code as before the edit. 60 variants
+of one job take 0.33 s on a free machine, with the plain compiler 0.32 s.

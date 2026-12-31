@@ -1,0 +1,277 @@
+/// Looks for the choices of the compiler that give the original's code, by trying each one in the real compiler.
+///
+/// One process compiles the file once, stops where this function starts, and tries each line of forced choices in a copy of itself. That
+/// is about 1 ms for each. The choice that brings the code nearest to the original stays, and the next round starts from there.
+namespace gc
+
+/// How far a code is from the original: instructions that only one side has, then those in another order, then words that differ.
+@derive(Copy, Eq, Show)
+priv struct Far { other: u64, order: u64, words: u64 }
+
+priv const LOST: Far = Far { other: SPILLS, order: SPILLS, words: SPILLS }
+
+priv fn nearer(a: Far, b: Far) -> bool { a.other < b.other || (a.other == b.other && (a.order < b.order || (a.order == b.order && a.words < b.words))) }
+
+/// One full compile with forced choices.
+priv struct Place { code: Code, object: Object, record: Record, forced: Vec<str>, far: Far }
+
+/// The original's code with how often each instruction occurs.
+priv struct Goal { code: Code, count: Map<str, u64>, rough: Map<str, u64> }
+
+priv fn open_goal(target: Code) -> Goal {
+    let count: Map<str, u64> = Map.new()
+    let rough: Map<str, u64> = Map.new()
+    for k in target.keys { count.insert(k.clone(), (count.lookup(k) ?? 0) + 1) }
+    for w in target.body.words {
+        let k = rough_key(w)
+        rough.insert(k.clone(), (rough.lookup(k) ?? 0) + 1)
+    }
+    Goal { code: target.clone(), count, rough }
+}
+
+/// `best` is the nearest one so far. A code that is farther away is not measured to the end.
+priv fn measure(g: Goal, ours: Code, best: Far) -> Far {
+    let left: Map<str, u64> = Map.new()
+    let common: u64 = 0
+    for k in ours.keys {
+        let used = left.lookup(k) ?? 0
+        if used < (g.count.lookup(k) ?? 0) {
+            common += 1
+            left.insert(k.clone(), used + 1)
+        }
+    }
+    let other = g.code.keys.len() + ours.keys.len() - 2 * common
+    if other > best.other { return LOST }
+    let most = std.num.min(if other == best.other { best.order + other } else { 600 }, 600)
+    let alone = edit_distance(g.code.keys, ours.keys, most)
+    if alone > most { return Far { other, order: SPILLS, words: SPILLS } }
+    Far { other, order: alone - other, words: if alone == 0 { count_differences(ours, g.code) } else { 0 } }
+}
+
+/// An instruction by the least that must be equal, so `rough` never finds more differences than `measure`.
+priv fn rough_key(w: u32) -> str {
+    let op = w >> 26
+    if op == 14 || op == 15 || (op >= 32 && op <= 55) { return "$op ${(w >> 16) & 31 == 1}" }
+    if op == 18 { "18" } else { key_of(w, "") }
+}
+
+/// At least so many instructions differ.
+priv fn rough(g: Goal, words: Vec<Word>) -> u64 {
+    let left: Map<str, u64> = Map.new()
+    let common: u64 = 0
+    for w in words {
+        let k = rough_key(w.word)
+        let used = left.lookup(k) ?? 0
+        if used < (g.rough.lookup(k) ?? 0) {
+            common += 1
+            left.insert(k, used + 1)
+        }
+    }
+    g.code.keys.len() + words.len() - 2 * common
+}
+
+priv fn first_place(c: Case, g: Goal) -> Place {
+    Place { code: c.now.code.clone(), object: c.now.object.clone(), record: c.record.clone(), forced: [], far: measure(g, c.now.code, LOST) }
+}
+
+/// Compiles for real with one more line of forced choices: the proof, and what the next round starts from.
+priv fn go_on(c: Case, g: Goal, p: Place, line: str) -> Place needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let forced = p.forced.clone()
+    forced.push(line.clone())
+    let done = compile_recorded(c.job, c.tree, "place-${forced.len()}", forced)?
+    let .Some(record) = read_record(done.text, c.job.function) else { fail Failed { why: "the forced compile wrote no record" } }
+    Place { far: measure(g, done.code, LOST), code: done.code, object: done.object, record, forced }
+}
+
+/// What came of one line of forced choices: nothing else than before, code that is surely farther away, or code to measure.
+priv enum Tried { Same, Farther, Made(Code) }
+
+/// Tries each line of forced choices from `p`.
+priv fn try_all(c: Case, g: Goal, p: Place, lines: Vec<str>) -> Vec<Tried> needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    try {
+        let notes = "${c.job.scratch}/tries.txt"
+        let before = std.text.join(p.forced, ";")
+        std.sys.write_text("$notes.in", std.text.join(lines.map { l => "$before;$l" }, "\n"))?
+        let cmd = compiler_command(c.job.unit, c.tree, false, "${c.job.tools}/recorder")
+        let env = std.mem.take(mut cmd.env) ?? []
+        for e in watching(c.job, notes) { env.push(e.clone()) }
+        env.push("MWSEE_TRIES=$notes.in")
+        env.push("MWSEE_MS=$ROUND_MS")
+        cmd.env = .Some(move env)
+        for a in ["-c", c.job.unit.source.clone(), "-o", "$notes.o"] { cmd.args.push(a.clone()) }
+        let _ = std.sys.run_bytes(cmd, 0)?
+        let .Some(f) = p.object.function(c.job.function) else { fail Failed { why: "the object has no such function" } }
+        let bench = open_bench(p.object, f, p.record.words)
+        // Without this, a try says nothing about the code.
+        if compare_bodies(read_forced(mut bench, p.record.words), p.code.body) != .Same { fail Failed { why: "the words of the recorder are not those of the object" } }
+        let pools = pools_of(c.now.code.body)
+        let out: Vec<Tried> = []
+        for i in 0..lines.len() {
+            let file = "$notes.$i"
+            if !std.sys.Fs.exists(file)? {
+                out.push(.Farther)
+                continue
+            }
+            let words = read_words(std.text.from_utf8_lossy(std.sys.Fs.read(file)?))
+            std.sys.Fs.remove(file)?
+            out.push(match words {
+                .None => .Farther
+                .Some(w) => if w == p.record.words { .Same } else if rough(g, w) > p.far.other { .Farther } else { .Made(code_of(read_forced(mut bench, w), pools)) }
+            })
+        }
+        out
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        Failed { why, kind } => fail Failed { why, kind },
+    }
+}
+
+/// Something to try: a step of the optimizer, or a move before scheduling.
+priv enum Choice { Step(Step), Strong(Step), Move(OrderMove), Pick(PickMove) }
+
+priv fn line_of_choice(x: Choice) -> str { match x { .Step(s) => force_step(s, false), .Strong(s) => force_step(s, true), .Move(m) => std.text.join(m.shift.lines, ";"), .Pick(m) => "r ${m.class} ${m.value} ${if m.higher { m.other * 1000 + 500 } else { m.other * 1000 - 500 }}" } }
+
+priv fn rank_of_choice(x: Choice) -> u64 { match x { .Step(s) | .Strong(s) => step_rank(s.kind), .Move(_) => 2, .Pick(_) => 3 } }
+
+priv fn describe_choice(c: Case, p: Place, x: Choice) -> (str, str, str) {
+    match x {
+        .Step(s) | .Strong(s) => describe_step(c, p.record, s),
+        .Move(m) => describe_move(c, p, m),
+        .Pick(m) => describe_pick(c, p, m),
+    }
+}
+
+/// The most tries of one round. More make the worker wait.
+const TRIES: u64 = 800
+const ROUND_MS: u64 = 1200
+const ROUNDS: u64 = 7
+const FORCE_NS: u64 = 2_500_000_000
+
+/// Every step of the optimizer that is not forced yet, and moves when all instructions are there.
+priv fn open_choices(p: Place, target: Code) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let seen: Set<str> = Set.new()
+    for s in p.record.steps {
+        let line = force_step(s, false)
+        if p.forced.contains(line) || out.len() >= TRIES || !seen.insert(line) { continue }
+        out.push(.Step(s.clone()))
+        if s.kind == SHARE { out.push(.Strong(s.clone())) }
+    }
+    if p.far.other == 0 && p.far.order > 0 {
+        for m in order_moves(p, target) { if out.len() < TRIES { out.push(.Move(m.clone())) } }
+        for m in pick_moves(p, target) { if out.len() < TRIES { out.push(.Pick(m)) } }
+    }
+    out
+}
+
+/// A value that picks its register right after or right before another one.
+@derive(Copy)
+priv struct PickMove { class: u64, value: u64, other: u64, higher: bool }
+
+/// The compiler schedules once more after it gave out the registers. So another register can also change the order.
+priv fn pick_moves(p: Place, target: Code) -> Vec<PickMove> {
+    let out: Vec<PickMove> = []
+    let .Some(s) = p.record.stage("before-coloring") else { return out }
+    let wrong: Vec<str> = []
+    for i in 0..std.num.min(std.num.min(p.code.keys.len(), p.record.code.len()), target.keys.len()) {
+        if p.code.keys[i] != target.keys[i] && !wrong.contains(p.record.code[i]) { wrong.push(p.record.code[i].clone()) }
+    }
+    let values: Vec<(u64, u64)> = []
+    for b in s.blocks { for i in b {
+        if !wrong.contains(i.id) { continue }
+        for x in i.args { if read_reg(x) is .Some(r) && r.number >= 32 && !values.contains((r.class, r.number)) { values.push((r.class, r.number)) } }
+    } }
+    for v in values {
+        let .Some(g) = p.record.graph(v.0) else { continue }
+        if v.1 >= g.count { continue }
+        for other in 32..g.count {
+            if other == v.1 { continue }
+            out.push(PickMove { class: v.0, value: v.1, other, higher: other > v.1 })
+        }
+    }
+    out
+}
+
+priv fn describe_pick(c: Case, p: Place, m: PickMove) -> (str, str, str) {
+    let .Some(g) = p.record.graph(m.class) else { return ("", "", "") }
+    let there = c.clone()
+    there.record = p.record.clone()
+    let high = if m.higher { m.value } else { m.other }
+    let low = if m.higher { m.other } else { m.value }
+    (describe(there, g, high), "a higher number than ${describe(there, g, low)}. The order of the instructions follows from the registers here", advice(kind_of_value(g, high), kind_of_value(g, low)))
+}
+
+/// A choice that the search took, in words, with another one that gives the same code.
+priv struct Taken { value: str, needs: str, edit: str, choice: str, other: str }
+
+/// Fills the answer from the choices that bring the code to the original. False when none does, or when they explain less than half.
+priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let start = std.sys.Clock.now()
+    let g = open_goal(c.target)
+    let p = first_place(c, g)
+    let from = p.far
+    // So much other code comes from other source, not from a step of the compiler.
+    if from.other > 160 { return false }
+    let taken: Vec<Taken> = []
+    // What changed nothing once does not come back.
+    let idle: Set<str> = Set.new()
+    for _round in 0..ROUNDS {
+        if p.far == (Far { other: 0, order: 0, words: 0 }) || std.sys.Clock.now() - start > FORCE_NS { break }
+        // Wrong registers alone have their own search. Here a step must take away at least some of them.
+        let open = open_choices(p, c.target).filter { x => !idle.contains(line_of_choice(x)) }
+        if open.is_empty() { break }
+        let codes = try { try_all(c, g, p, open.map { x => line_of_choice(x) })? } catch { Failed { .. } => { break } }
+        let best: Option<u64> = .None
+        let near = p.far
+        for i in 0..codes.len() {
+            if codes[i] is .Same { idle.insert(line_of_choice(open[i])) }
+            let .Made(x) = codes[i] else { continue }
+            let far = measure(g, x, near)
+            let same_far = best is .Some(_) && far == near
+            if !nearer(far, near) && !same_far { continue }
+            if same_far && best is .Some(b) && rank_of_choice(open[i]) >= rank_of_choice(open[b]) { continue }
+            best = .Some(i)
+            near = far
+        }
+        let .Some(b) = best else { break }
+        let d = describe_choice(c, p, open[b])
+        let other = ""
+        for i in 0..codes.len() {
+            if i == b || other != "" || rank_of_choice(open[i]) > 2 { continue }
+            if codes[i] is .Made(x) && codes[b] is .Made(y) && x.body.words == y.body.words { other = describe_choice(c, p, open[i]).0.clone() }
+        }
+        taken.push(Taken { value: d.0, needs: d.1, edit: d.2, choice: match open[b] { .Step(_) | .Strong(_) => "optimizer step", .Move(_) => "order of instructions", .Pick(_) => "register" }, other })
+        p = try { go_on(c, g, p, line_of_choice(open[b]))? } catch { Failed { .. } => { break } }
+    }
+    if taken.is_empty() { return false }
+    a.choice = taken[0].choice.clone()
+    a.value = taken[0].value.clone()
+    a.original_needs = taken[0].needs.clone()
+    a.edit = taken[0].edit.clone()
+    if taken[0].other != "" { a.or.push("the same code comes without this: ${taken[0].other}") }
+    for i in 1..taken.len() { if a.also.len() < 3 { a.also.push("${taken[i].value}. The original needs ${taken[i].needs}") } }
+    a.proved = .Some(false)
+    let these = if taken.len() == 1 { "this choice" } else { "these ${taken.len()} choices" }
+    if p.far.other > 0 {
+        if p.far.other * 2 > from.other { return false }
+        a.cannot_tell = "With $these ${p.far.other} of ${from.other} instructions still differ. The rest needs another change as well."
+        return true
+    }
+    if p.far.order > 0 {
+        if from.other == 0 && p.far.order * 2 > from.order { return false }
+        a.cannot_tell = "With $these all instructions are right, but some stand in another order."
+        return true
+    }
+    if p.far.words > 0 {
+        let more = WhyAnswer { function: "", source: "", state: "" }
+        explain_registers(c, p.record, p.code, c.target, p.forced, mut more)
+        if more.proved != .Some(true) {
+            if from.other == 0 && from.order == 0 && p.far.words * 2 > from.words { return false }
+            a.cannot_tell = "With $these all instructions are right and in order, but some registers still differ."
+            return true
+        }
+        a.also.push("then the register: ${more.value} needs ${more.original_needs}")
+    }
+    a.proved = .Some(true)
+    true
+}

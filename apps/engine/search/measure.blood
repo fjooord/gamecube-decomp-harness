@@ -19,68 +19,12 @@ pub struct Measure {
     names: Vec<str> = []
     /// Source lines of the instructions that only we have, or next to a missing one.
     lines: Vec<i64> = []
-    /// Every source line that made an instruction. Only for `look`.
+    /// Every source line that made an instruction.
     all_lines: Vec<i64> = []
-    /// The functions whose code the compiler pasted into this one. Only for `look`.
+    /// The functions whose code the compiler pasted into this one.
     pasted: Vec<str> = []
     /// Two equal codes are the same instructions, apart from the stack frame.
     code: str = ""
-}
-
-/// The place of each instruction of ours in the original, or -1. It keeps as many as it can in the same order.
-pub fn align(a: Vec<str>, b: Vec<str>) -> Vec<i64> {
-    let out: Vec<i64> = Vec.filled(a.len(), -1)
-    let from: u64 = 0
-    while from < a.len() && from < b.len() && a[from] == b[from] {
-        out[from] = from.to_i64()
-        from += 1
-    }
-    let x = a.len()
-    let y = b.len()
-    while x > from && y > from && a[x - 1] == b[y - 1] {
-        x -= 1
-        y -= 1
-        out[x] = y.to_i64()
-    }
-    let n = x - from
-    let m = y - from
-    // Longer than any function that is near a match.
-    if n == 0 || m == 0 || n * m > 6_000_000 { return out }
-    let ids: Map<str, u32> = Map.new()
-    let one = number_keys(a, from, x, mut ids)
-    let two = number_keys(b, from, y, mut ids)
-    let wide = m + 1
-    // best[i][j] is how many the ends from i and j on have in common.
-    let best: Vec<u16> = Vec.filled((n + 1) * wide, 0)
-    let i = n
-    while i > 0 {
-        i -= 1
-        let j = m
-        while j > 0 {
-            j -= 1
-            best[i * wide + j] = if one[i] == two[j] { best[(i + 1) * wide + j + 1] + 1 } else { std.num.max(best[(i + 1) * wide + j], best[i * wide + j + 1]) }
-        }
-    }
-    let j: u64 = 0
-    while i < n && j < m {
-        if one[i] == two[j] {
-            out[from + i] = (from + j).to_i64()
-            i += 1
-            j += 1
-        } else if best[(i + 1) * wide + j] >= best[i * wide + j + 1] { i += 1 } else { j += 1 }
-    }
-    out
-}
-
-priv fn number_keys(keys: Vec<str>, from: u64, to: u64, mut ids: Map<str, u32>) -> Vec<u32> {
-    let out: Vec<u32> = []
-    for i in from..to {
-        let next = ids.len().to_u32()
-        let id = ids.lookup(keys[i]) ?? next
-        if id == next { ids.insert(keys[i].clone(), next) }
-        out.push(id)
-    }
-    out
 }
 
 /// The state of a function, with everything that needs no record of the compiler.
@@ -91,18 +35,16 @@ pub fn measure_code(ours: Code, target: Code) -> Measure {
         .Stack => { m.state = "stack only" }
         .Code => {
             let places = align(ours.keys, target.keys)
-            let common: u64 = 0
             for i in 0..places.len() {
-                if places[i] < 0 { continue }
-                common += 1
+                if places[i] < 0 || is_branch(ours, i) { continue }
                 let j = places[i].to_u64()
-                let op = ours.words[i] >> 26
-                if op == 16 || op == 18 { continue }
-                let mask: u32 = if ours.points_to[i] != "" { 0xFFE00000 } else { 0xFFFFFFFF }
-                if ours.words[i] & mask != target.words[j] & mask && !is_stack_pair(ours.words[i], target.words[j]) { m.differ += 1 }
+                let mask = ours.body.masks[i] | target.body.masks[j]
+                let x = ours.body.words[i] & ~mask
+                let y = target.body.words[j] & ~mask
+                if x != y && !is_stack_pair(x, y) { m.differ += 1 }
             }
-            m.gap = ours.keys.len() + target.keys.len() - 2 * common
-            if m.gap == 0 { for i in 0..ours.words.len() { if (ours.words[i] >> 26 == 16 || ours.words[i] >> 26 == 18) && differs(ours, target, i) { m.gap += 1 } } }
+            m.gap = count_alone(places, target.keys.len())
+            if m.gap == 0 { for i in 0..ours.keys.len() { if is_branch(ours, i) && differs(ours, target, i) { m.gap += 1 } } }
             m.state = if m.gap == 0 { "registers" } else {
                 let x = ours.keys.clone()
                 let y = target.keys.clone()
@@ -116,14 +58,15 @@ pub fn measure_code(ours: Code, target: Code) -> Measure {
     move m
 }
 
+priv fn is_branch(c: Code, i: u64) -> bool { c.body.words[i] >> 26 == 16 || c.body.words[i] >> 26 == 18 }
+
 priv fn code_name(c: Code) -> str {
     let text = ""
-    for i in 0..c.words.len() {
-        let w = c.words[i]
+    for i in 0..c.keys.len() {
+        let w = c.body.words[i]
         let on_stack = (w >> 16) & 31 == 1 && (w >> 26 >= 32 || w >> 26 == 14)
-        std.text.push_u64(mut text, (if c.points_to[i] != "" { w & 0xFFE00000 } else if on_stack { w & 0xFFFF0000 } else { w }).to_u64())
-        text.push(c.points_to[i])
-        text.push(" ")
+        std.text.push_u64(mut text, (w & ~(c.body.masks[i] | (if on_stack { 0xFFFFu32 } else { 0u32 }))).to_u64())
+        text.push(" ${c.body.points_to[i]}")
     }
     std.text.to_hex(std.crypto.sha256(text).to_vec())[0..16].clone()
 }

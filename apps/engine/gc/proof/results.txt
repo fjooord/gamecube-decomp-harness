@@ -1,4 +1,4 @@
-2026-12-30 19:38 UTC, 6f19e9d2a922
+2026-12-30 22:17 UTC, de22e955227d
 
 == functions
 200 random functions: 200 equal, decided by {'blood': 28, 'real': 172}
@@ -10,22 +10,25 @@ the same edits as plain text: 48 equal, and the diff comes back the same. 2 refu
 /work is the same afterwards: True
 
 == open
-open functions 2176 {'code': 1057, 'stack_only': 1086, 'only_b': 33}
+open functions 2176 {'code': 769, 'stack_only': 1369, 'only_b': 33, 'same': 5}
 score differs from the report: 0 []
-stack_only differs from stack_compare.py: 0 []
+stack_only differs from the second opinion: 0 []
 
-== checks
+== checks (this part ran again later, each case in its own sandbox with 1 CPU, 6 at once)
 ok    0.0 s an untouched tree: nothing 
-ok    1.3 s a real improvement (upstream 15ffa7ee, CardManager): passed 
-ok    1.2 s the same, badly formatted: passed 
-ok    1.1 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
-ok    7.4 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
-ok    7.7 s a comment only: nothing 
-ok    0.6 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the padding array `room`; the edit only changes the stack frame
-ok    1.1 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
-ok    1.1 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads a constant with another value in instruction 41
-ok    1.1 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
-ok    1.0 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
+ok    4.9 s a real improvement (upstream 15ffa7ee, CardManager): passed 
+ok    5.0 s the same, badly formatted: passed 
+ok    4.9 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
+ok   39.0 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
+ok    2.4 s a comment only: nothing 
+ok    1.6 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the padding array `room`; the edit only changes the stack frame
+ok    1.7 s an inline getter that only moves the stack, to 100%: passed 
+ok    1.8 s a new variable that moves the stack the same way, to 100%: rejected the edit only changes the stack frame
+ok    1.8 s an inline getter that only moves the stack, and no function is at 100%: rejected the edit only changes the stack frame
+ok    3.4 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
+ok    1.7 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
+ok    3.7 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
+ok    1.7 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
 ok    0.1 s code that does not compile: rejected it does not build: FAILED: build/GMSJ01/src/System/CardManager.o  ### mwcceppc.exe Compiler: #    File: src\System\CardManager.cpp # ----------------------------------- #     139: s32 TCardManager::getLoadIndex(TCardManager::TCrit
 
 == others
@@ -52,46 +55,52 @@ ok  Blood is missing: real MWCC decides, with the same score
 ok  gc keep puts a patch into /work 
 ok  gc keep refuses a patch that does not apply 
 
+The times below were taken while another job kept all 32 threads of the box busy. On a free box they are about half.
+Old and new gc in turns, before and after constants count by value, 15 calls each:
+allocFromHead__10JKRExpHeapFUli      CPU ms of gc diff: old   44.1 (least 42.4), new   44.2 (least 42.5)
+KoopaNeckCallBack__9@unnamed@FP7J3   CPU ms of gc diff: old  236.3 (least 232.0), new  236.1 (least 230.6)
+getNameRef__14TMarNameRefGenCFPCc    CPU ms of gc diff: old  493.6 (least 452.3), new  497.1 (least 447.0)
+
 == small-1
 small file, mario/JSystem/JKernel/JKRExpHeap, sandbox with 1 CPU
-     14.7 ms  compile with Blood
-     25.3 ms  compile with real MWCC
-      4.1 ms  objdiff-cli
-      4.6 ms  start, read the project, find the file
-     24.9 ms  gc diff, all of it
-     35.0 ms  gc test with 1 variants, 35.0 ms each
-    195.9 ms  gc test with 8 variants, 24.5 ms each
-    753.3 ms  gc test with 32 variants, 23.5 ms each
+     23.8 ms  compile with Blood
+     39.8 ms  compile with real MWCC
+      6.8 ms  objdiff-cli
+      8.0 ms  start, read the project, find the file
+     47.2 ms  gc diff, all of it
+     86.4 ms  gc test with 1 variants, 86.4 ms each
+    463.3 ms  gc test with 8 variants, 57.9 ms each
+   1551.5 ms  gc test with 32 variants, 48.5 ms each
 
 == large-1
 large file, mario/Enemy/Koopa, sandbox with 1 CPU
-     90.6 ms  compile with Blood
-    133.3 ms  compile with real MWCC
-     14.3 ms  objdiff-cli
-      4.3 ms  start, read the project, find the file
-    118.9 ms  gc diff, all of it
-    147.7 ms  gc test with 1 variants, 147.7 ms each
-    968.6 ms  gc test with 8 variants, 121.1 ms each
-   3754.7 ms  gc test with 32 variants, 117.3 ms each
+    168.1 ms  compile with Blood
+    236.5 ms  compile with real MWCC
+     31.5 ms  objdiff-cli
+      8.4 ms  start, read the project, find the file
+    241.6 ms  gc diff, all of it
+    355.4 ms  gc test with 1 variants, 355.4 ms each
+   1935.3 ms  gc test with 8 variants, 241.9 ms each
+   7855.6 ms  gc test with 32 variants, 245.5 ms each
 
 == small-4
 small file, mario/JSystem/JKernel/JKRExpHeap, sandbox with 4 CPU
-     14.4 ms  compile with Blood
-     23.9 ms  compile with real MWCC
-      3.8 ms  objdiff-cli
-      3.8 ms  start, read the project, find the file
-     24.1 ms  gc diff, all of it
-     28.2 ms  gc test with 1 variants, 28.2 ms each
-     60.1 ms  gc test with 8 variants, 7.5 ms each
-    204.2 ms  gc test with 32 variants, 6.4 ms each
+     26.8 ms  compile with Blood
+     50.4 ms  compile with real MWCC
+      9.1 ms  objdiff-cli
+      7.3 ms  start, read the project, find the file
+     43.8 ms  gc diff, all of it
+     73.4 ms  gc test with 1 variants, 73.4 ms each
+    144.5 ms  gc test with 8 variants, 18.1 ms each
+    592.1 ms  gc test with 32 variants, 18.5 ms each
 
 == large-4
 large file, mario/Enemy/Koopa, sandbox with 4 CPU
-     90.6 ms  compile with Blood
-    132.1 ms  compile with real MWCC
-     14.6 ms  objdiff-cli
-      4.4 ms  start, read the project, find the file
-    117.7 ms  gc diff, all of it
-    127.5 ms  gc test with 1 variants, 127.5 ms each
-    273.8 ms  gc test with 8 variants, 34.2 ms each
-    984.4 ms  gc test with 32 variants, 30.8 ms each
+    161.0 ms  compile with Blood
+    231.0 ms  compile with real MWCC
+     27.4 ms  objdiff-cli
+      8.4 ms  start, read the project, find the file
+    236.9 ms  gc diff, all of it
+    275.1 ms  gc test with 1 variants, 275.1 ms each
+    534.5 ms  gc test with 8 variants, 66.8 ms each
+   2028.5 ms  gc test with 32 variants, 63.4 ms each

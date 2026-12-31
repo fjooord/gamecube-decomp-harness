@@ -9,6 +9,7 @@
  * nonce is a new request) or `?details=run|logs|process` in the page URL at
  * load. Run opens Run > Config; logs and process open and scroll to Activity.
  */
+import { JournalDetails } from "./_components/JournalDetails";
 import { Command, Component, Mount, Subscription, UiSchema } from "@effect/ui";
 import { Html, HtmlCommand } from "@effect/ui/html";
 import { Effect, Queue, Schema, Stream } from "effect";
@@ -279,7 +280,9 @@ export const DetailsRail = DetailsRailDef.make({
               h.span.class("sr-only").children("Hide"),
             ),
           ),
-        h.div.key("content").class(`details-rail-content ${collapsed ? "hidden" : ""} min-h-0 overflow-auto`).children(
+        props.journal ? h.div.key("content").class(`details-rail-content ${collapsed ? "hidden" : ""} min-h-0 overflow-auto`).children(
+          JournalDetails(h, props.journal),
+        ) : h.div.key("content").class(`details-rail-content ${collapsed ? "hidden" : ""} min-h-0 overflow-auto`).children(
           NowPanel(h, { busy, dashboard, onAction, view }),
           WorkflowTabs(h, {
             activeTab: workflowTab,

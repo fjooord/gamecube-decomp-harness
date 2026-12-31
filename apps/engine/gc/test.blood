@@ -27,7 +27,7 @@ pub fn diff(j: Job, limit: u64) -> DiffAnswer needs { std.sys.Fs, std.sys.Proces
         score: .None, stack_only: false, rows: [], more: 0, error: .None,
     }
     try {
-        let (s, _) = score_tree(j, "now", make_variant(j, "now", .None)?, limit)?
+        let (s, _, _) = score_tree(j, "now", make_variant(j, "now", .None)?, limit)?
         out.score = .Some(s.score)
         out.stack_only = s.stack_only
         out.more = s.more
@@ -47,12 +47,14 @@ pub struct Worse { function: str, from: f64, to: f64 }
 @derive(std.Json)
 pub struct Result {
     id: str, score: Option<f64>, delta: Option<f64>, stack_only: bool, decided_by: Option<str>, rows: Vec<Row>, more: u64,
+    /// What the edit changed inside the compiler, in one line.
+    inside: Option<str>,
     worse: Vec<Worse>, error: Option<str>, error_kind: Option<str>, patch: Option<str>, ms: u64,
 }
 @derive(std.Json)
 pub struct TestAnswer { results: Vec<Result> }
 
-priv struct Outcome { score: Option<Score> = .None, by_blood: bool = false, error: str = "", kind: str = "", patch: Option<str> = .None, ms: u64 = 0 }
+priv struct Outcome { score: Option<Score> = .None, seen: Option<Case> = .None, by_blood: bool = false, error: str = "", kind: str = "", patch: Option<str> = .None, ms: u64 = 0 }
 
 /// The commit of `/work` and everything that differs from it, with sizes and times. Two equal answers mean equal sources.
 priv fn work_state(j: Job) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -71,12 +73,16 @@ priv fn work_state(j: Job) -> str needs { std.sys.Fs, std.sys.Process } fails { 
 
 /// The file as it is now, which every variant is compared with. Its object is kept for the next `gc test` on the same sources,
 /// under a name made from those sources.
-priv fn score_now(j: Job, limit: u64) -> (Score, bool) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+priv fn score_now(j: Job, limit: u64) -> (Score, bool, Option<Case>) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     try {
-        let kept = "${std.path.parent(j.scratch) ?? "/tmp"}/gc-now-${std.text.to_hex(std.crypto.sha256(work_state(j)?).to_vec())}.o"
-        if std.sys.Fs.exists(kept)? { return (score_object("$WORK/${j.unit.target}", kept, "${j.scratch}/v0.json", j.function, limit)?, false) }
+        let kept = "${std.path.parent(j.scratch) ?? "/tmp"}/gc-now-${std.text.to_hex(std.crypto.sha256("${j.function}\n${work_state(j)?}").to_vec())}"
+        if std.sys.Fs.exists("$kept.o")? {
+            let seen = (try open_case(j, WORK, "$kept.o", "$kept.txt", 0)).ok()
+            return (score_object("$WORK/${j.unit.target}", "$kept.o", "${j.scratch}/v0.json", j.function, limit)?, false, move seen)
+        }
         let done = score_tree(j, "v0", make_variant(j, "v0", .None)?, limit)?
-        std.sys.Fs.rename("${j.scratch}/v0.o", kept)?
+        if std.sys.Fs.exists("${j.scratch}/v0.txt")? { std.sys.Fs.rename("${j.scratch}/v0.txt", "$kept.txt")? }
+        std.sys.Fs.rename("${j.scratch}/v0.o", "$kept.o")?
         move done
     } catch {
         std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
@@ -120,18 +126,20 @@ priv fn make_variant(j: Job, name: str, variant: Option<view Variant>) -> Made n
     }
 }
 
-/// Compiles and scores the file in the folder of a variant. Also answers if Blood's object was the one that counted.
-priv fn score_tree(j: Job, name: str, made: Made, limit: u64) -> (Score, bool) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+/// Compiles and scores the file in the folder of a variant. Also answers if Blood's object was the one that counted, and what the recorder saw.
+priv fn score_tree(j: Job, name: str, made: Made, limit: u64) -> (Score, bool, Option<Case>) needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     try {
         let object = "${j.scratch}/$name.o"
         if made.new_pch && j.pch is .Some(p) { compile_pch(p, made.tree, j.tools)? }
-        let by_blood = compile(j.unit, made.tree, object, false, j.tools)?
+        let notes = "${j.scratch}/$name.txt"
+        let by_blood = compile(j.unit, made.tree, object, false, j.tools, watching(j, notes))?
+        let seen: Option<Case> = if by_blood { (try open_case(j, made.tree, object, notes, 0)).ok() } else { .None }
         let score = score_object("$WORK/${j.unit.target}", object, "${j.scratch}/$name.json", j.function, limit)?
         if by_blood && score.score >= 100.0 {
-            by_blood = compile(j.unit, made.tree, object, true, j.tools)?
+            by_blood = compile(j.unit, made.tree, object, true, j.tools, [])?
             score = score_object("$WORK/${j.unit.target}", object, "${j.scratch}/$name.json", j.function, limit)?
         }
-        (move score, by_blood)
+        (move score, by_blood, move seen)
     } catch {
         NoScore { why } => fail Failed { why },
         Failed { why, kind } => fail Failed { why, kind },
@@ -144,8 +152,9 @@ priv fn try_variant(j: Job, name: str, v: Variant) -> Outcome needs { std.sys.Fs
         let made = make_variant(j, name, .Some(v))?
         // The diff is there also when the code does not compile.
         out.patch = .Some(made.patch.clone())
-        let (s, by_blood) = score_tree(j, name, made, 8)?
+        let (s, by_blood, seen) = score_tree(j, name, made, 8)?
         out.score = .Some(move s)
+        out.seen = move seen
         out.by_blood = by_blood
     } catch {
         Failed { why, kind } => {
@@ -165,19 +174,22 @@ pub fn run_batch(j: Job, batch: Batch, at_once: u64) -> TestAnswer needs { std.s
         let start = std.perf.now_ns()
         let done = if i > 0 { try_variant(j, "v$i", batch.variants[i - 1]) } else {
             try {
-                let (s, by_blood) = score_now(j, 0)?
-                Outcome { score: .Some(move s), by_blood }
+                let (s, by_blood, seen) = score_now(j, 0)?
+                Outcome { score: .Some(move s), seen, by_blood }
             } catch { Failed { why, kind } => Outcome { error: why, kind } }
         }
         done.ms = (std.perf.now_ns() - start) / 1_000_000
         move done
+    })
+    let lines = std.tasks.for_n_bounded(batch.variants.len(), at_once, { i =>
+        if outcomes[0].seen is .Some(before) && outcomes[i + 1].seen is .Some(after) { inside(before, after) } else { "" }
     })
     let results: Vec<Result> = []
     for i in 0..batch.variants.len() {
         let o = outcomes[i + 1]
         let r = Result {
             id: batch.variants[i].id.clone(), score: .None, delta: .None, stack_only: false, decided_by: .None, rows: [], more: 0,
-            worse: [], error: .None, error_kind: .None, patch: o.patch.clone(), ms: o.ms,
+            inside: if lines[i] == "" { .None } else { .Some(lines[i].clone()) }, worse: [], error: .None, error_kind: .None, patch: o.patch.clone(), ms: o.ms,
         }
         if o.score is .Some(s) {
             r.score = .Some(s.score)

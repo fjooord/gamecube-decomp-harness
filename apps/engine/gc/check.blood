@@ -138,8 +138,21 @@ priv fn map_errors(files: Vec<str>) -> Vec<str> needs { std.sys.Process } fails 
     out
 }
 
+/// True when the changed sources declare more local variables than the base. A new variable moves the stack by itself.
+priv fn adds_variable(files: Vec<str>, revision: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let before: u64 = 0
+    let after: u64 = 0
+    for f in files {
+        if !is_source(f) { continue }
+        // A new file is not in the base: git answers nothing.
+        before += local_variables(std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout))
+        if std.sys.Fs.exists("$WORK/$f")? { after += local_variables(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f")?)) }
+    }
+    after > before
+}
+
 /// Looks into every object that the edit changed, for what the scores do not say.
-priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, BadObject } {
+priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, stack_counts: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, BadObject } {
     let out: Vec<str> = []
     let all = Difference.Same
     let code_is_better = false
@@ -171,7 +184,7 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             out.push("${g.name} in ${u.name} is at 100%, but $hidden")
         }
     }
-    if all == .Stack || (!better.is_empty() && !code_is_better) { out.push("the edit only changes the stack frame") }
+    if !stack_counts && (all == .Stack || (!better.is_empty() && !code_is_better)) { out.push("the edit only changes the stack frame") }
     out
 }
 
@@ -226,7 +239,10 @@ pub fn check(function: str, wanted: str, at_once: u64, scratch: str) -> CheckAns
             else { "${w.function} in ${w.unit} went from ${percent(w.from)} to ${percent(w.to)}" })
     }
     out.reasons.append_move(lost_data(base, now))
-    out.reasons.append_move(read_objects(units, base, now, better)?)
+    // A right frame at 100% comes from the real source, for example an inline call. A new variable can also force it.
+    let exact = false
+    for b in better { if b.to == 100.0 { exact = true } }
+    out.reasons.append_move(read_objects(units, base, now, better, exact && !adds_variable(out.files, revision)?)?)
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
     out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() { "nothing" } else { "passed" }

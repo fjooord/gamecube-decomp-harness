@@ -2,7 +2,7 @@ namespace gc
 
 priv fn code(words: Vec<u32>) -> Code {
     let none: Vec<str> = Vec.filled(words.len(), "")
-    Code { words: words.clone(), keys: words.map { w => key_of(w, "") }, calls: none.clone(), points_to: none }
+    code_of(Body { words: words.clone(), masks: Vec.filled(words.len(), 0), points_to: none.clone(), carries: none.clone(), starts: none }, [])
 }
 
 /// Two variables that live at the same time: `x` is declared before `y`, so `x` has the higher number and takes r31.
@@ -11,7 +11,10 @@ F 1 other
 S final
 E 1 other__Fv
 N @7 param 12 v twice__Fi
+H 12 1 11 too-deep twice__Fi 77
 F 2 sum
+A 0 55 14 @7 + this->mCount
+R 18 66 15 14 this->mCount | reset__Fv(this)
 S graph-0
 B 0 1 1 0 >
 I a1 MR 0 r32.2 r3.1
@@ -31,6 +34,9 @@ I a3 ADD 0 r3.2 r30.1 r31.1
 O 0 a1
 O 4 a2
 O 8 a3
+W 0 7c7e1b78
+W 4 7c9f2378
+W 8 7c7efa14 10 0 sum__Fii
 L a1 4
 L a2 5
 E 2 sum__Fii
@@ -45,16 +51,17 @@ test "the record of one function leaves out the others" {
     assert r.code == ["a1", "a2", "a3"]
     assert r.lines.lookup("a2") == .Some(5)
     assert r.origins.lookup("@7").is_some()
+    assert r.words == [Word { word: 0x7C7E1B78, name: "" }, Word { word: 0x7C9F2378, name: "" }, Word { word: 0x7C7EFA14, name: "10 0 sum__Fii" }]
     assert read_record(RECORD, "absent__Fv") is .None
 }
 
 test "the registers of the original tell which variable has the higher number" {
     let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
     // mr r31,r3; mr r30,r4; add r3,r31,r30
-    let .Some(f) = find_choice(r, code(OURS), code([0x7C7F1B78, 0x7C9E2378, 0x7C7FF214]), 0) else { fail Failed { why: "nothing found" } }
+    let .Some(f) = find_choice(r, code(OURS), code([0x7C7F1B78, 0x7C9E2378, 0x7C7FF214]), 0, 60_000) else { fail Failed { why: "nothing found" } }
     assert f.wrong == 2 && f.left == 0
     assert f.pairs[0].high == 32 && f.pairs[0].low == 33
-    assert find_choice(r, code(OURS), code(OURS), 0) is .None
+    assert find_choice(r, code(OURS), code(OURS), 0, 60_000) is .None
 }
 
 test "operands the other way round are no wrong pick" {
@@ -114,7 +121,75 @@ test "the first real gap comes after another number of saved registers" {
 
 test "names without the types of CodeWarrior" {
     for (name, want) in [
-        ("getPoint__9TPathNodeCFv", "TPathNode::getPoint"), ("__ct__6TMarioFv", "TMario::TMario"), ("__dt__6TMarioFv", "TMario::~"),
+        ("getPoint__9TPathNodeCFv", "TPathNode::getPoint"), ("__ct__6TMarioFv", "TMario::TMario"), ("__dt__6TMarioFv", "TMario::~TMario"),
+        ("set__Q29JGeometry8TVec3<f>Ffff", "JGeometry::TVec3<f>::set"), ("__ct__Q29JGeometry8TVec3<f>Fv", "JGeometry::TVec3<f>::TVec3"),
         ("MsClamp<f>__Ffff", "MsClamp<f>"), ("memcpy", "memcpy"),
     ] { assert plain_name(name) == want }
+}
+
+test "two lists side by side keep the longest common part" {
+    for (a, b, alone) in [("a b c d", "a b c d", 0u64), ("a b c d", "a c d e", 2), ("a b c a b b a", "c b a b a c", 5), ("a", "b", 2), ("x a b y", "a b", 2), ("a b", "a x y b", 2)] {
+        let x = a.split(" ")
+        let y = b.split(" ")
+        let pairs = align(x, y)
+        assert count_alone(pairs, y.len()) == alone
+        assert edit_distance(x, y, 9) == alone
+        if alone > 0 { assert edit_distance(x, y, alone - 1) == alone }
+        let last: i64 = -1
+        for i in 0..pairs.len() {
+            if pairs[i] < 0 { continue }
+            assert x[i] == y[pairs[i].to_u64()] && pairs[i] > last
+            last = pairs[i]
+        }
+    }
+}
+
+test "what an instruction names, for a reader" {
+    for (word, points_to, want) in [
+        (0xC0200000u32, "constant 0x4280", "64.0"), (0xC0200000, "constant 0", "0.0"), (0xC8200000, "constant 0x3fe0", "0.5"),
+        (0x38600000, "constant 0x74657374", "\"test\""), (0x48000001, "getPoint__9TPathNodeCFv", "`TPathNode::getPoint`"),
+    ] { assert value_text(word, points_to) == want }
+}
+
+test "the steps of the optimizer in the words of the source" {
+    let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
+    assert r.steps.map { s => s.kind } == [CALL, SHARE, KEEP]
+    assert r.steps.map { s => s.key } == [77, 55, 66]
+    // `@7` is the parameter `v` of a pasted function.
+    assert source_text(r, r.steps[1].text) == "v + this->mCount"
+    assert r.steps[2].killer == "reset__Fv(this)" && r.steps[2].line == 15 && r.steps[2].killer_line == 14
+    assert force_step(r.steps[1], false) == "x 0 55 0" && force_step(r.steps[1], true) == "x 0 55 14"
+}
+
+test "a copy that did not finish has no words" {
+    assert read_words("W 0 7c7e1b78\nW 4 7c9f") is .None
+    let .Some(w) = read_words("W 0 c0200000 5 0 =42800000\nE\n") else { fail Failed { why: "no words" } }
+    assert w == [Word { word: 0xC0200000, name: "5 0 =42800000" }]
+}
+
+/// stwu r1,-16(r1); lfs f1,name; blr
+priv fn reads(name: str) -> Vec<Word> { [Word { word: 0x9421FFF0, name: "" }, Word { word: 0xC0200000, name: name.clone() }, Word { word: 0x4E800020, name: "" }] }
+
+test "the words of a forced copy compare like an object" {
+    let ours = reads_constant(16, "@7", ONE, 1)
+    let .Some(f) = ours.function("f") else { fail Failed { why: "no function" } }
+    let bench = open_bench(ours, f, reads("5 0 @7"))
+    assert compare_bodies(read_forced(mut bench, reads("5 0 @7")), read_body(ours, f)) == .Same
+    // A copy numbers its constants anew, so it gives the value. No other code of the file reads 2.0.
+    let game = reads_constant(16, "@1", TWO, 0)
+    let .Some(g) = game.function("f") else { fail Failed { why: "no function" } }
+    assert compare_bodies(read_forced(mut bench, reads("5 0 =40000000")), read_body(game, g)) == .Same
+    assert compare_bodies(read_forced(mut bench, reads("5 0 =3f800000")), read_body(ours, f)) == .Same
+    assert compare_bodies(read_forced(mut bench, reads("5 0 @7")), read_body(game, g)) == .Code
+}
+
+test "the nearest code has the right instructions first, then their order, then their registers" {
+    let g = open_goal(code([0x38600001, 0x38800002, 0x38A00003, 0x7C7E1B78]))
+    let same = measure(g, code([0x38600001, 0x38800002, 0x38A00003, 0x7C7E1B78]), LOST)
+    let register = measure(g, code([0x38600001, 0x38800002, 0x38A00003, 0x7C7F1B78]), LOST)
+    let order = measure(g, code([0x38800002, 0x38600001, 0x38A00003, 0x7C7E1B78]), LOST)
+    let other = measure(g, code([0x38600001, 0x38800002, 0x7C7E1B78]), LOST)
+    assert same == (Far { other: 0, order: 0, words: 0 })
+    assert register.words == 1 && order == (Far { other: 0, order: 2, words: 0 }) && other.other == 1
+    assert nearer(same, register) && nearer(register, order) && nearer(order, other)
 }

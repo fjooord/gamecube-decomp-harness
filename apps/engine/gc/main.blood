@@ -1,7 +1,7 @@
 /// gc: tests, keeps and checks code edits for a decompilation worker. Each command prints one JSON object.
 namespace gc
 
-const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc check --function F [--unit U] [--jobs 4]"
+const USAGE: str = "use: gc diff --function F [--unit U] [--rows 24] | gc test --function F [--unit U] --batch FILE [--jobs 4] | gc keep --patch FILE or --edits FILE | gc why --function F [--unit U] | gc check --function F [--unit U] [--jobs 4]"
 
 /// The value of `--name`, or "".
 priv fn option(args: Vec<str>, name: str) -> str fails { Wrong } {
@@ -57,7 +57,7 @@ priv fn read_edits(file: str) -> Vec<Edit> needs { std.sys.Fs } fails { Wrong } 
     edits
 }
 
-priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
+priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
     let command = if args.is_empty() { "" } else { args[0].clone() }
     match command {
         "diff" => {
@@ -74,6 +74,10 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
             }
             let j = open_job(needed(args, "--function")?, option(args, "--unit")?, tools, scratch)?
             std.json.encode(run_batch(j, batch, jobs(args)?))
+        }
+        "why" => {
+            check_options(args, ["--function", "--unit"])?
+            std.json.encode(why(open_job(needed(args, "--function")?, option(args, "--unit")?, tools, scratch)?))
         }
         "keep" => {
             check_options(args, ["--patch", "--edits"])?
@@ -97,7 +101,7 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
 @derive(std.Json)
 priv struct ErrorAnswer { error: str }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let code: u8 = 0
     let text = provide { std.tasks.PoolTasks } {
         try {

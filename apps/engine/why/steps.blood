@@ -1,0 +1,133 @@
+/// The steps of the optimizer in the words of the source: what ours does, what the original has in its place, and which source does that.
+///
+/// The recorder names each step before it happens. A forced compile leaves out one step, or keeps a value that it would forget.
+namespace gc
+
+const SHARE: u64 = 0
+const COPY: u64 = 1
+const FORWARD: u64 = 2
+const DEAD: u64 = 3
+const INCDEC: u64 = 4
+const SPLIT: u64 = 5
+const SCALAR: u64 = 6
+const UNROLL: u64 = 7
+const STRENGTH: u64 = 8
+const HOIST: u64 = 9
+const SAME_VALUE: u64 = 10
+const REGISTER_COPY: u64 = 11
+const OFFSET: u64 = 12
+const KNOWN: u64 = 13
+const MOVE_OUT: u64 = 14
+const POINTER: u64 = 15
+const COUNT_DOWN: u64 = 16
+const MERGE: u64 = 17
+const KEEP: u64 = 18
+const PASTE: u64 = 19
+const CALL: u64 = 20
+
+/// `strong` also stops the later passes, which would share the same value of that line once more.
+priv fn force_step(s: Step, strong: bool) -> str { "x ${s.kind} ${s.key} ${if strong { std.num.max(s.line, 0) } else { 0i64 }}" }
+
+/// How well a reader can act on a step: those on expressions of the source first.
+priv fn step_rank(kind: u64) -> u64 {
+    match kind { SHARE | KEEP | PASTE | CALL => 0, FORWARD | COPY | HOIST | UNROLL | DEAD => 1, SAME_VALUE | MOVE_OUT | COUNT_DOWN | POINTER | STRENGTH => 2, MERGE => 5, _ => 3 }
+}
+
+const TEMPORARY: str = "a temporary"
+
+/// The text of the recorder with the names that the source uses.
+priv fn source_text(r: Record, text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let from = i
+        while i < text.len() && is_name_byte(text.byte(i)) { i += 1 }
+        if i == from {
+            out.push(text[i..i + 1])
+            i += 1
+            continue
+        }
+        let word: str = text[from..i].clone()
+        out.push(if word.starts_with("@") {
+            match r.origins.get_view(word) {
+                .Some(o) => if o.how == "param" || o.how == "local" { o.name.clone() } else if o.how == "result" { "(the result of ${plain_name(o.function)})" } else { TEMPORARY }
+                .None => TEMPORARY
+            }
+        } else { plain_name(word) })
+    }
+    out
+}
+
+priv fn is_name_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '@' || b == '$' }
+
+priv fn line_of_step(c: Case, r: Record, id: str) -> str { line_text(c, r.lines.lookup(id) ?? 0) }
+
+/// The instruction that a step works on, from the first stage that has it.
+priv fn step_instruction(c: Case, r: Record, key: u64) -> str {
+    for s in r.stages { for b in s.blocks { for i in b { if hex(i.id) == key { return "${ins_text(i)}${at_line(line_of_step(c, r, i.id))}" } } } }
+    "an instruction that an earlier step made"
+}
+
+/// `x = a temporary` says nothing with two temporaries.
+priv fn assignment(text: str) -> str { if text == "$TEMPORARY = $TEMPORARY" { "a temporary that is a copy of another one" } else { "`$text`" } }
+
+priv fn named(variable: str) -> str { if variable == TEMPORARY { "that temporary" } else { "the variable `$variable`" } }
+
+/// The step, what the original has in its place, and which source does that.
+priv fn describe_step(c: Case, r: Record, s: Step) -> (str, str, str) {
+    let at = at_line(line_text(c, s.line))
+    let text = source_text(r, s.text)
+    let parts = text.split(" = ")
+    let variable = parts[0].clone()
+    match s.kind {
+        SHARE => (
+            "`$text`$at: ours takes the value from the first time that it is read or calculated",
+            "to read or calculate it again here",
+            "The compiler takes the first value when the two are the same expression with the same type and nothing between them can change it. So in the original a call or a store stands between the two, or they have other types (`int` and `u32`, or a getter with another return type), or the first one stands only on one path.",
+        ),
+        KEEP => (
+            "`$text`$at: ours reads it again, because `${source_text(r, s.killer)}`${at_line(line_text(c, s.killer_line))} can change it",
+            "to keep the value from the first time",
+            "Read it into a local variable before that call or store, and use the variable in both places. Or make the call or store come first.",
+        ),
+        PASTE => (
+            "the call of `$text`$at: ours pastes the function in",
+            "a real call",
+            "A function stays a call when it is not `inline` and has more than 15 statements, when it stands in a condition such as `a && f()` and has an `if` or a loop, or when it is called from a pasted function and has more than 10 statements (7 at the second level, 3 at the third). `$text` has ${s.killer}. So the original calls it from one more pasted function, or it has more statements there, or its body stands in another file.",
+        ),
+        CALL => (
+            "the call of `$text`$at: ours calls it, because it has ${s.killer} statements and stands ${s.killer_line} pasted functions deep",
+            "the function pasted in",
+            "At most 10 statements are pasted in from a pasted function, 7 at the second level and 3 at the third. So the original calls it from one level less, or the function has fewer statements.",
+        ),
+        COPY => (
+            "${assignment(text)}: ours uses the value itself$at",
+            "to use ${named(variable)} there",
+            "The compiler does not look through a variable when its type differs from the value (`int` from `u16`, `bool` from `int`), when it is set on more than one path, or when either side changes in between.",
+        ),
+        FORWARD => (
+            "${assignment(text)}: ours calculates it only where it is used$at",
+            "to calculate it where the variable is set",
+            "The compiler keeps the place when the variable is used more than once, or when a call or a store stands between the two.",
+        ),
+        DEAD => ("${assignment(text)}$at: ours drops it, because nothing reads it", "to keep it", "Something reads that variable later in the original, or it is no variable of its own but a member or a global."),
+        INCDEC => ("`$text`$at: ours adds it into the next use", "to change the variable first", "Use the changed variable in more than one way, or in another block."),
+        SPLIT => ("the variable `$text`: ours gives its separate uses their own registers", "to keep one register for all of them", "The uses are joined in the original: one value goes from one to the next."),
+        SCALAR => ("the member at `$text` of a local object: ours keeps it in a register", "to keep it in memory", "The address of the object goes to a function or a reference in the original, or the whole object is copied."),
+        UNROLL => ("the loop with `$text`$at: ours writes its body out more than once", "a loop that is not unrolled", "The compiler does not unroll a loop with a call, an `if`, another step than 1, or a limit that can change."),
+        STRENGTH => ("`$text`$at: ours makes it a sum that grows with the loop", "to calculate it each time", "Index with another variable than the loop counter, or calculate the counter with a cast."),
+        HOIST => ("`$text`$at: ours calculates it once before the loop", "to calculate it in the loop", "Something in the loop can change it in the original: a call, a store, or a variable that is set inside."),
+        SAME_VALUE => (
+            "${step_instruction(c, r, s.key)}: ours takes the value of an equal instruction before it",
+            "to do it again",
+            "In the original a call, a store or another path stands between the two, or the two have other types.",
+        ),
+        REGISTER_COPY => ("the copy ${step_instruction(c, r, s.key)}: ours drops it", "to keep the copy", "One more variable for the same value, or a parameter of an inline function that changes later."),
+        OFFSET => ("${step_instruction(c, r, s.key)}: ours adds it into the offset of the loads and stores", "an address in a register of its own", "Use a pointer or a reference to the member, and use it for more than loads and stores, such as an argument of a call."),
+        KNOWN => ("${step_instruction(c, r, s.key)}: ours knows the number", "to use the register that holds the number", "Set a variable to the number and use the variable."),
+        MOVE_OUT => ("${step_instruction(c, r, s.key)}: ours does it once before the loop", "to do it in the loop", "Something in the loop can change it in the original: a call, a store, or a variable that is set inside."),
+        POINTER => ("${step_instruction(c, r, s.key)}: ours moves a pointer along with the loop", "to index with the counter", "Use the counter for something else as well, or index in another way."),
+        COUNT_DOWN => ("a loop: ours ${if s.text == "unroll" { "writes it out more than once" } else { "counts it down in the count register" }}", "a normal loop", "The loop has a call, another way out, or a limit that can change in the original."),
+        _ => ("${step_instruction(c, r, s.key)}: ours joins it with the instruction before it", "both instructions", "The value of the first one is used once more in the original, or has another type."),
+    }
+}

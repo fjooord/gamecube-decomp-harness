@@ -1,24 +1,22 @@
 #!/bin/sh
 # build.sh: makes the podman image gc-worker on this machine (Linux x86-64).
-# MWBLOOD_DIR holds the Blood compilers as GC/<version>/mwblood. RECORDER is the recording GC/1.2.5 for why. IMAGE and STAGE are for development.
+# MWBLOOD_DIR holds the Blood compilers as GC/<version>/mwblood. RECORDER is the recording GC/1.2.5 for gc test and gc why. IMAGE and STAGE are for development.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 blood=${MWBLOOD_DIR:-$HOME/kb-scratch/gamecube-decomp-harness-redesign/engine/gc/blood}
-recorder=${RECORDER:-$HOME/kb-scratch/see-inside-the-compiler/out/mwblood-see}
+recorder=${RECORDER:-$HOME/kb-scratch/see-inside-the-compiler/out/mwblood-see5}
 (cd "$blood" && sha256sum -c --quiet "$here/compilers.sha256")
-echo "2bad8ced3fac83b095362cb846c68103e2df30ff84e42ace9b274ae866c2fd8b  $recorder" | sha256sum -c --quiet
+echo "f391a8a8940211b1604712cc8c667ee9dfc50f3653df3fdf4d8cad545a13bade  $recorder" | sha256sum -c --quiet
 context=$(mktemp -d); trap 'rm -rf "$context"' EXIT
-mkdir "$context/blood" "$context/gc" "$context/why" "$context/draft" "$context/search"
+mkdir "$context/blood" "$context/gc" "$context/draft" "$context/search"
 cp "$here/../gc/"*.blood "$context/gc/"
-# why is a second program over the same modules.
-for m in project build elf stack score edit test; do cp "$here/../gc/$m.blood" "$context/why/"; done
-cp "$here/../why/"*.blood "$context/why/"
-# measure is a third one, over the modules of both.
-for m in project build elf stack score edit test; do cp "$here/../gc/$m.blood" "$context/search/"; done
-for m in code order record registers solve why; do cp "$here/../why/$m.blood" "$context/search/"; done
+cp "$here/../why/"*.blood "$context/gc/"
+# measure is a second program over the same modules, without the main program and the tests of gc.
+cp "$context/gc/"*.blood "$context/search/"
+rm "$context/search/main.blood" "$context/search/package.blood" "$context/search/"*_tests.blood
 cp "$here/../search/"*.blood "$here/../search/"*.py "$here/../search/check.sh" "$context/search/"
 install -D -m 755 "$recorder" "$context/recorder/blood/GC/1.2.5/mwblood"
-install -m 755 "$here/../draft/draft.py" "$context/draft/draft.py"
+install -m 755 "$here/../draft/draft.py" "$here/../draft/like.py" "$context/draft/"
 cp -r "$here/../../../toolpacks/gamecube-decomp/_impl/gamecube/m2c" "$context/draft/m2c"
 for v in 1.2.5 1.2.5n; do install -D -m 755 "$blood/GC/$v/mwblood" "$context/blood/GC/$v/mwblood"; done
 podman build -t "${IMAGE:-gc-worker}" ${STAGE:+--target "$STAGE"} -f "$here/Containerfile" \

@@ -1,0 +1,154 @@
+/// One short line about each tested edit: what it changed inside the compiler, seen from the original.
+namespace gc
+
+/// An expression that occurs more than once and that the compiler keeps in a temporary, in the words of `ins_text`.
+priv struct Shared { text: str, line: i64 }
+
+/// The values that the compiler shares between two or more places of the function.
+pub fn shared_values(c: Case) -> Vec<Shared> {
+    let out: Vec<Shared> = []
+    for class in 0..2u64 {
+        let .Some(g) = c.record.graph(class) else { continue }
+        for n in 0..g.values.len() {
+            let v = g.values[n]
+            if v.kind != '@' || v.merged { continue }
+            if c.record.origins.get_view(v.name) is .Some(o) && o.how == "repeated" && maker(c.record, class, n + 32) is .Some(i) {
+                out.push(Shared { text: ins_text(i).replace("`", ""), line: source_line(c, i.id) })
+            }
+        }
+    }
+    out
+}
+
+/// The texts of the instructions of the original at the places where `now` is true and `was` is not, each one once.
+priv fn gained(target: Code, now: Vec<i64>, was: Vec<i64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..now.len() {
+        if now[i] < 0 || was[i] >= 0 { continue }
+        let t = "`${word_text(target.body.words[i], refers_to(target.body, i))}`"
+        if !out.contains(t) { out.push(t) }
+    }
+    out
+}
+
+priv fn list_some(items: Vec<str>, most: u64) -> str {
+    let shown = items.slice(0, std.num.min(items.len(), most))
+    "${std.text.join(shown, ", ")}${if items.len() > most { " and ${items.len() - most} more" } else { "" }}"
+}
+
+/// A value of the original that ours reads one time less, because the compiler shares it.
+pub fn shared_too_much(c: Case, pairs: Vec<i64>) -> str {
+    let shared = shared_values(c)
+    for i in 0..pairs.len() {
+        if pairs[i] >= 0 { continue }
+        let t = word_text(c.target.body.words[i], refers_to(c.target.body, i))
+        // Without a number, two calculations are not surely the same one.
+        if !t.contains(" ") { continue }
+        for s in shared {
+            if s.text == t { return "the original does `$t` again, ours keeps the value${at_line(line_text(c, s.line))}" }
+        }
+    }
+    ""
+}
+
+/// The functions that `now` pastes in and `was` calls.
+priv fn newly_pasted(was: Record, now: Record) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in now.calls {
+        if f.verdict != "pasted" || out.contains(f.function) || was.calls.any({ g => g.function == f.function && g.verdict == "pasted" }) { continue }
+        if was.calls.any({ g => g.function == f.function }) { out.push(f.function.clone()) }
+    }
+    out.slice(0, std.num.min(out.len(), 2))
+}
+
+/// Two steps on expressions that `now` has and `was` does not have, by what they do and not by line: an edit moves lines.
+priv fn new_steps(was: Record, now: Record, kind: u64) -> Vec<str> {
+    let left: Vec<str> = []
+    for s in was.steps { if s.kind == kind { left.push(s.text.clone()) } }
+    let out: Vec<str> = []
+    for s in now.steps {
+        if s.kind != kind { continue }
+        if left.find_index({ x => x == s.text }) is .Some(i) {
+            let _ = try left.swap_remove(i)
+            continue
+        }
+        let text = "`${source_text(now, s.text)}`"
+        // An address with sums in it says nothing to a reader.
+        if out.len() < 2 && text.len() < 40 && !text.contains("a temporary") && !text.contains(" + ") && !text.contains("<<") && !out.contains(text) { out.push(text) }
+    }
+    out
+}
+
+priv struct Picks { wrong: u64, wrong_names: Vec<str>, next: str }
+
+/// The registers of a function whose instructions are right.
+priv fn look_at_picks(c: Case) -> Picks {
+    let out = Picks { wrong: 0, wrong_names: [], next: "" }
+    for class in 0..2u64 {
+        let .Some(g) = c.record.graph(class) else { continue }
+        let kept = read_registers(c.record, c.now.code, c.target, g)
+        for n in 32..g.count {
+            if kept.wanted[n] < 0 || kept.wanted[n] == g.colors[n] { continue }
+            out.wrong += 1
+            if g.value(n) is .Some(v) && (v.kind == 'l' || v.kind == 'a') { out.wrong_names.push("`${v.name}`") }
+        }
+        if out.next == "" && !kept.flips.is_empty() { out.next = "the two operands of instruction ${kept.flips[0].at}${at_line(line_near(c, kept.flips[0].at))} are the other way round" }
+        if out.next == "" && find_choice(c.record, c.now.code, c.target, class, 4000) is .Some(f) && !f.pairs.is_empty() { out.next = pair_text(c, g, f.pairs[0]) }
+    }
+    move out
+}
+
+priv fn values(n: u64) -> str { if n == 1 { "1 value" } else { "$n values" } }
+
+/// What is different inside after an edit. `before` is the file as it is now, `after` the edited one.
+pub fn inside(before: Case, after: Case) -> str {
+    let target = after.target
+    let x = before.now.code
+    let y = after.now.code
+    if x.body.words == y.body.words && x.body.points_to == y.body.points_to { return "The compiler makes the same code as before this edit." }
+    let was = align(target.keys, x.keys)
+    let now = align(target.keys, y.keys)
+    let alone_was = count_alone(was, x.keys.len())
+    let alone = count_alone(now, y.keys.len())
+    let out: Vec<str> = []
+    for f in newly_pasted(before.record, after.record) { out.push("`${plain_name(f)}` is pasted now") }
+    for f in newly_pasted(after.record, before.record) { out.push("`${plain_name(f)}` is a real call now") }
+    let state = state_of(y, target)
+    match state {
+        "same" => { return "All code is that of the original." }
+        "stack only" => { return "All code is that of the original, only the stack frame differs." }
+        "registers" => {
+            let a = look_at_picks(after)
+            if state_of(x, target) == "registers" {
+                let b = look_at_picks(before)
+                let right = b.wrong_names.filter { n => !a.wrong_names.contains(n) }
+                let lost = a.wrong_names.filter { n => !b.wrong_names.contains(n) }
+                out.push("${values(a.wrong)} in a wrong register, ${b.wrong} before")
+                if !right.is_empty() { out.push("right now: ${list_some(right, 3)}") }
+                if !lost.is_empty() { out.push("wrong now: ${list_some(lost, 3)}") }
+            } else { out.push("All instructions are right now, with ${values(a.wrong)} in a wrong register") }
+            if a.next != "" { out.push("next: ${a.next}") }
+        }
+        _ => {
+            let right = gained(target, now, was)
+            let lost = gained(target, was, now)
+            if state == "order" {
+                out.push("${wrong_places(y, target)} instructions stand in another place${if state_of(x, target) == "order" { ", ${wrong_places(x, target)} before" } else { "" }}")
+            } else {
+                let was_right = state_of(x, target) == "registers"
+                out.push("$alone ${if alone == 1 { "instruction differs" } else { "instructions differ" }}, ${if was_right { "only registers were wrong before" } else { "$alone_was before" }}")
+            }
+            if !right.is_empty() { out.push("like the original now: ${list_some(right, 3)}") }
+            if !lost.is_empty() { out.push("lost: ${list_some(lost, 3)}") }
+            let still = shared_too_much(after, now)
+            if still != "" { out.push("still $still") }
+        }
+    }
+    for (kind, name) in [(SHARE, "shared"), (HOIST, "taken out of the loop")] {
+        let gone = new_steps(after.record, before.record, kind)
+        let come = new_steps(before.record, after.record, kind)
+        if !gone.is_empty() { out.push("no longer $name: ${std.text.join(gone, ", ")}") }
+        if !come.is_empty() { out.push("$name now: ${std.text.join(come, ", ")}") }
+    }
+    "${std.text.join(out, ". ")}."
+}

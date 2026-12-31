@@ -22,29 +22,51 @@ priv fn feeds(earlier: Ins, later: Ins) -> bool {
     false
 }
 
-/// A try: move the instruction at `from`, and what it cannot be parted from, to stand before or after the one at `to`.
-priv struct Try { from: u64, to: u64, lines: Vec<str> }
+/// Move the instruction at `from`, and what it cannot be parted from, to stand before or after the one at `to`.
+priv struct Shift { from: u64, to: u64, lines: Vec<str> }
 
 /// An instruction that goes up takes along the ones that make its operands.
-priv fn move_up(block: Vec<Ins>, from: u64, to: u64) -> Try {
+priv fn move_up(block: Vec<Ins>, from: u64, to: u64) -> Shift {
     let group: Vec<u64> = [from]
     let i = from
     while i > to {
         i -= 1
         if group.any({ k => feeds(block[i], block[k]) }) { group.push(i) }
     }
-    let t = Try { from, to, lines: [] }
+    let t = Shift { from, to, lines: [] }
     for n in 0..group.len() { t.lines.push("o 0 ${hex(block[group[group.len() - 1 - n]].id)} ${to.to_i64() * 1000 - 900 + n.to_i64()}") }
     move t
 }
 
 /// An instruction that goes down takes along the ones that use its result.
-priv fn move_down(block: Vec<Ins>, from: u64, to: u64) -> Try {
+priv fn move_down(block: Vec<Ins>, from: u64, to: u64) -> Shift {
     let group: Vec<u64> = [from]
     for i in from + 1..to + 1 { if group.any({ k => feeds(block[k], block[i]) }) { group.push(i) } }
-    let t = Try { from, to, lines: [] }
+    let t = Shift { from, to, lines: [] }
     for n in 0..group.len() { t.lines.push("o 0 ${hex(block[group[n]].id)} ${to * 1000 + 100 + n}") }
     move t
+}
+
+priv struct OrderMove { block: u64, shift: Shift }
+
+/// The moves that can put a wrong instruction where the original has it: up or down in its block, before scheduling.
+priv fn order_moves(p: Place, target: Code) -> Vec<OrderMove> {
+    let out: Vec<OrderMove> = []
+    let .Some(s) = p.record.stage("before-schedule") else { return out }
+    let seen: Vec<str> = []
+    for i in 0..std.num.min(p.code.keys.len(), p.record.code.len()) {
+        if i < target.keys.len() && p.code.keys[i] == target.keys[i] { continue }
+        let id = p.record.code[i]
+        if id == "" || seen.contains(id) || seen.len() == 24 { continue }
+        seen.push(id.clone())
+        let .Some(at) = find_spot(s, id) else { continue }
+        let block = s.blocks[at.block]
+        for d in 1..17u64 {
+            if d <= at.place { out.push(OrderMove { block: at.block, shift: move_up(block, at.place, at.place - d) }) }
+            if at.place + d < block.len() { out.push(OrderMove { block: at.block, shift: move_down(block, at.place, at.place + d) }) }
+        }
+    }
+    out
 }
 
 priv fn wrong_places(ours: Code, target: Code) -> u64 {
@@ -60,86 +82,24 @@ priv fn find_late(ours: Code, target: Code, k: u64) -> Option<u64> {
     .None
 }
 
-priv struct Tried { wrong: u64, code: Code, text: str }
-
-priv fn run_try(c: Case, name: str, move lines: Vec<str>) -> Tried needs { std.sys.Fs, std.sys.Process } {
-    try {
-        let done = compile_recorded(c.job, c.tree, name, .Some(c.record.number), lines)?
-        Tried { wrong: wrong_places(done.code, c.target), code: done.code, text: done.text }
-    } catch { Failed { .. } => Tried { wrong: SPILLS, code: Code { words: [], keys: [], calls: [], points_to: [] }, text: "" } }
-}
-
-priv fn explain_order(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    a.choice = "order of instructions"
-    let ours = c.now.code.clone()
-    let record = c.record.clone()
-    let forced: Vec<str> = []
-    // A large file takes 0.3 s to compile. The worker waits for the answer, so there are fewer tries then.
-    let far = std.num.clamp(1500 / std.num.max(c.millis, 1), 4, 16)
-    let start = std.sys.Clock.now()
-    for round in 0..4u64 {
-        let wrong = wrong_places(ours, c.target)
-        if wrong == 0 || std.sys.Clock.now() - start > 2_000_000_000 { break }
-        let k: u64 = 0
-        while ours.keys[k] == c.target.keys[k] { k += 1 }
-        let .Some(s) = c.record.stage("before-schedule") else { break }
-        let .Some(j) = find_late(ours, c.target, k) else { break }
-        if j >= record.code.len() { break }
-        let .Some(late) = find_spot(s, record.code[j]) else { break }
-        let .Some(early) = find_spot(s, record.code[k]) else { break }
-        if late.block != early.block { break }
-        let block = s.blocks[late.block]
-        let tries: Vec<Try> = []
-        for d in 1..far + 1 {
-            if d <= late.place { tries.push(move_up(block, late.place, late.place - d)) }
-            if early.place + d < block.len() { tries.push(move_down(block, early.place, early.place + d)) }
-        }
-        let results = std.tasks.for_n_bounded(tries.len(), 4, { i =>
-            let lines = forced.clone()
-            for l in tries[i].lines { lines.push(l.clone()) }
-            run_try(c, "order-$round-$i", move lines)
-        })
-        let best: u64 = 0
-        for i in 0..results.len() { if results[i].wrong < results[best].wrong { best = i } }
-        if results.is_empty() || results[best].wrong >= wrong { break }
-        let t = tries[best]
-        let from = "${ins_text(block[t.from])}${at_line(line_text(c, source_line(c, block[t.from].id)))}"
-        let to = "${ins_text(block[t.to])}${at_line(line_text(c, source_line(c, block[t.to].id)))}"
-        let side = if t.to < t.from { "before" } else { "after" }
-        if a.value == "" {
-            a.value = "the code of $from"
-            a.original_needs = "a place $side the code of $to in the source"
-        } else { a.also.push("$from must stand $side $to") }
-        for l in t.lines { forced.push(l.clone()) }
-        let .Some(next) = read_record(results[best].text, c.job.function) else { break }
-        ours = results[best].code.clone()
-        record = move next
-    }
-    if a.value == "" {
-        no_single_move(c, mut a)
-        return
-    }
-    a.edit = "Put that code earlier or later in the source: exchange two statements or the operands of an expression, or read a member into a variable first."
-    if wrong_places(ours, c.target) > 0 {
-        a.proved = .Some(false)
-        a.cannot_tell = "The move makes the order better but not equal. More than this differs."
-        return
-    }
-    if compare_code(ours, c.target) != .Code {
-        a.proved = .Some(true)
-        return
-    }
-    let more = WhyAnswer { function: "", source: "", state: "" }
-    explain_registers(c, record, ours, c.target, forced, mut more)
-    a.proved = more.proved
-    if more.value != "" { a.also.push("then the register: ${more.value} needs ${more.original_needs}") }
-    if a.proved != .Some(true) { a.cannot_tell = "The order is then right, but some registers still differ." }
+/// What a move says about the source: the code that comes too late or too early, and where the original has it.
+priv fn describe_move(c: Case, p: Place, m: OrderMove) -> (str, str, str) {
+    let edit = "Put that code earlier or later in the source: exchange two statements or the operands of an expression, or read a member into a variable first."
+    let .Some(s) = p.record.stage("before-schedule") else { return ("", "", edit) }
+    let block = s.blocks[m.block]
+    let t = m.shift
+    (
+        "the code of ${ins_text(block[t.from])}${at_line(line_of_step(c, p.record, block[t.from].id))}",
+        "a place ${if t.to < t.from { "before" } else { "after" }} the code of ${ins_text(block[t.to])}${at_line(line_of_step(c, p.record, block[t.to].id))} in the source",
+        edit,
+    )
 }
 
 priv fn no_single_move(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
     let k: u64 = 0
     while c.now.code.keys[k] == c.target.keys[k] { k += 1 }
     let there = if find_late(c.now.code, c.target, k) is .Some(j) { ". In ours it is instruction $j${at_line(line_near(c, j))}" } else { "" }
+    a.choice = "order of instructions"
     a.original_needs = "`${original_text(c, k, k + 1)}` earlier$there"
     a.edit = "Exchange the statements or operands that make the two instructions, or read one of them into a variable first."
     a.proved = .Some(false)
