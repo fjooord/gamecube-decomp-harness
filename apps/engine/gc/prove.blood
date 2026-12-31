@@ -5,7 +5,7 @@ namespace gc
 /// The answer for one getter: how many instructions differ from the original with the getter and with the field, and if that was built.
 pub struct FieldTrial { with_getter: u64, with_field: Option<u64>, same: bool, error: str = "" }
 
-/// Turns each own getter into a reason, or into a warning when the instructions of `function` need it.
+/// Turns each own getter into a reason, or into a warning when the instructions of `function` need it, or those of a function in its own file.
 pub fn prove_getters(move found: Fakes, function: str, unit: str, tools: str, scratch: str) -> Fakes needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
     let own = std.mem.take(mut found.own)
     if own.is_empty() { return move found }
@@ -18,7 +18,17 @@ pub fn prove_getters(move found: Fakes, function: str, unit: str, tools: str, sc
         // Without a build there is nothing to compare. The build of the whole game says why.
         let t = if now is .Some(s) { try_field(j, "field$i", places, s)? } else { FieldTrial { with_getter: 0, with_field: .None, same: false } }
         let (text, proved) = verdict_of(g, t, function)
-        if proved { found.warnings.push(text) } else { found.reasons.push(text) }
+        if proved {
+            found.warnings.push(text)
+            continue
+        }
+        if now is .Some(_) && prove_in_file(j, "own-field$i", g, places)? is .Some(x) {
+            let (other, _) = verdict_of(g, x.1, x.0)
+            found.warnings.push(other)
+            continue
+        }
+        let elsewhere = g.file != j.unit.source && !is_header(g.file) && t.error == ""
+        found.reasons.push(if elsewhere { "${g.text}. With `${g.gives}` in its place no function of ${g.file} gets farther from the original in its code" } else { text })
     }
     move found
 }
@@ -33,6 +43,54 @@ pub fn verdict_of(g: OwnGetter, t: FieldTrial, function: str) -> (str, bool) {
     }
     let why = if t.same { "nothing changes in $function" } else if n < t.with_getter { "$function is nearer to the original" } else { "only the stack frame of $function changes" }
     ("${g.text}. With `${g.gives}` in its place $why", false)
+}
+
+/// The same for the file where the getter stands: the function that needs it most. A patch can change other files than that of the function.
+priv fn prove_in_file(j: Job, name: str, g: OwnGetter, places: Vec<OwnGetter>) -> Option<(str, FieldTrial)> needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let own = places.filter({ p => p.file == g.file })
+    let ninja = read_text("$WORK/build.ninja")?
+    let stem = stem_of(g.file)
+    for p in read_units()? {
+        if p.base_path == "" || stem_of(p.base_path) != stem { continue }
+        let unit = try { read_unit(p, ninja)? } catch { Wrong { .. } => continue }
+        if unit.source != g.file { continue }
+        let here = Job { function: "", unit, pch: read_pch(unit, ninja)?, tools: j.tools.clone(), scratch: j.scratch.clone() }
+        let files: Vec<NewFile> = []
+        for q in own { files.push(NewFile { path: q.file.clone(), data: std.bytes.of_str(put_field(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${q.file}")?), q)) }) }
+        let (Option.Some(with_getter), Option.Some(with_field)) = ((try count_file(here, "$name-now", [])).ok(), (try count_file(here, name, files)).ok()) else { return .None }
+        let best: Option<(str, FieldTrial)> = .None
+        let most: u64 = 0
+        for (f, n) in with_field {
+            let .Some(k) = with_getter.find_index({ x => x.0 == f }) else { continue }
+            let was = with_getter[k].1
+            if n <= was || n - was <= most { continue }
+            most = n - was
+            best = .Some((f.clone(), FieldTrial { with_getter: was, with_field: .Some(n), same: false }))
+        }
+        return best
+    }
+    .None
+}
+
+/// `src/Enemy/Amenbo.cpp` -> `Amenbo`
+priv fn stem_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].split(".")[0].clone()
+}
+
+/// Builds the file of a job, with `files` in place of those in `/work`: how many instructions of each function differ from the original.
+priv fn count_file(j: Job, name: str, files: Vec<NewFile>) -> Vec<(str, u64)> needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    build_files(j, name, files)?
+    try {
+        let ours = Object.parse(std.sys.Fs.read("${j.scratch}/$name.o")?)?
+        let target = Object.parse(std.sys.Fs.read("$WORK/${j.unit.target}")?)?
+        let out: Vec<(str, u64)> = []
+        for g in target.functions { if ours.function(g.name) is .Some(f) { out.push((g.name.clone(), count_wrong(code_of(read_body(ours, f), []), code_of(read_body(target, g), [])).0)) } }
+        out
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        BadObject { why } => fail Failed { why },
+    }
 }
 
 priv fn try_field(j: Job, name: str, places: Vec<OwnGetter>, now: Score) -> FieldTrial needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
@@ -61,6 +119,12 @@ pub fn first_mistake(output: str) -> str {
 
 /// Builds the file of the function with real MWCC, with `files` in place of those in `/work`, and compares it with the original.
 priv fn score_files(j: Job, name: str, files: Vec<NewFile>) -> Score needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    build_files(j, name, files)?
+    try { score_object("$WORK/${j.unit.target}", "${j.scratch}/$name.o", "${j.scratch}/$name.json", j.function, 1_000_000)? } catch { NoScore { why } => fail Failed { why } }
+}
+
+/// Builds the file of the function with real MWCC as `NAME.o` in the scratch folder.
+priv fn build_files(j: Job, name: str, files: Vec<NewFile>) needs { std.sys.Process, std.sys.Fs } fails { Failed } {
     try {
         let real: Vec<str> = []
         for f in files { real.push(f.path.clone()) }
@@ -71,10 +135,8 @@ priv fn score_files(j: Job, name: str, files: Vec<NewFile>) -> Score needs { std
         write_files(tree, files)?
         if new_pch && j.pch is .Some(p) { compile_pch(p, tree, j.tools)? }
         let _ = compile(j.unit, tree, "$tree.o", true, j.tools, [])?
-        score_object("$WORK/${j.unit.target}", "$tree.o", "$tree.json", j.function, 1_000_000)?
     } catch {
         std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
-        NoScore { why } => fail Failed { why },
         Failed { why, kind } => fail Failed { why, kind },
     }
 }

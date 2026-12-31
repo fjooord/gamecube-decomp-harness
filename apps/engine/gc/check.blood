@@ -27,10 +27,11 @@ priv fn run_ok(move cmd: std.sys.Command) -> str needs { std.sys.Process } fails
     std.text.from_utf8_lossy(run.stdout)
 }
 
-/// The diff of `/work` against the base revision, new files included. git works on a copy of its index, so `/work` stays as it is.
+/// The diff of `/work` against the base revision, new files included. git works on a copy of its index, so `/work` stays as it is. The copy
+/// keeps its time: git looks into a file of the same size only when the index is not younger than the file.
 priv fn work_diff(revision: str, scratch: str, more: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } fails { NoCheck, std.sys.IoError } {
     let index = "GIT_INDEX_FILE=$scratch/index"
-    let _ = std.sys.Fs.copy_file("$WORK/.git/index", "$scratch/index")?
+    let _ = run_ok(command("cp", ["-p", "$WORK/.git/index", "$scratch/index"], WORK))?
     let _ = run_ok(command("env", [index.clone(), "git", "add", "-A"], WORK))?
     let args: Vec<str> = [index.clone(), "git", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-renames"]
     args.append_cloned(more)

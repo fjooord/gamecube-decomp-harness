@@ -82,6 +82,23 @@ def add_getters_to_a_repair():
     open(f"/work/{SHADOW}", "w", encoding="utf-8").write(text)
 
 
+def call_getters_of_the_animals():
+    edit(ANIMALS_H, "\tvoid loadSaveParams_(const char*);\n", "\tvoid loadSaveParams_(const char*);\n\tf32 getViewClipNear() const { return mViewClipNear; }\n\tconst f32& getViewClipFar() const { return *mViewClipFarPtr; }\n")
+    edit(ANIMALS, "mViewClipNear, *mViewClipFarPtr", "getViewClipNear(), getViewClipFar()")
+    edit(ANIMALS, "actor->mPosition;", "actor->getPosition();")
+
+
+def change_right_after_the_checkout():
+    """Another text of the same length in the second of the checkout. The length and the time then tell git nothing."""
+    for _ in range(9):
+        os.remove(f"/work/{CARD}")
+        git("checkout", "-q", "HEAD", "--", CARD)
+        edit(CARD, "{ issue(CMD_FORMAT); }", "{ issue(CMD_CREATE); }")
+        if int(os.stat(f"/work/{CARD}").st_mtime) == int(os.stat("/work/.git/index").st_mtime):
+            break
+    time.sleep(1.1)
+
+
 def forget_people():
     """A history that has only the base, as when the game starts from another repository."""
     base = git("rev-parse", "HEAD").strip()
@@ -105,6 +122,10 @@ def says(answer, *parts):
     return answer["status"] == "rejected" and all(p in text for p in parts)
 
 
+def proves_the_getter(a):
+    return any("calls `getViewClipNear()`" in w and "with `mViewClipNear` in its place" in w and CLIP in w for w in a["warnings"]) and not any("getViewClipNear" in r for r in a["reasons"])
+
+
 CASES = {
     "an untouched tree": (lambda: None, lambda a: a["status"] == "nothing" and a["files"] == [] and a["patch"] == ""),
     "a real improvement (upstream 15ffa7ee, CardManager)": (improve, lambda a: a["status"] == "passed" and a["score_after"] > a["score_before"] and a["patch"].startswith("diff --git") and not a["worse"] and not a["warnings"]),
@@ -120,6 +141,7 @@ CASES = {
         lambda: (improve(), edit("include/Strategic/LiveActor.hpp", "{ return mLiveFlag & flag; }", "{ return (mLiveFlag >> 1) & flag; }")),
         lambda a: a["status"] == "rejected" and len({w["unit"] for w in a["worse"]}) > 5,
     ),
+    "a change of the same length right after the checkout": (change_right_after_the_checkout, lambda a: a["files"] == [CARD] and says(a, "format__12TCardManagerFv in mario/System/CardManager went from 100%")),
     "a comment only": (lambda: edit(CARD, "void TCardManager::format()", "// a comment\nvoid TCardManager::format()"), lambda a: a["status"] == "nothing" and a["files"] == [CARD]),
     "an array that only moves the stack": (
         lambda: edit(CARD, "\tint sector = decideUseSector(param_1);\n", "\tu8 room[8];\n\tint sector = decideUseSector(param_1);\n"),
@@ -204,12 +226,8 @@ CASES = {
         lambda: (edit(WANWAN, TARGET, TARGET.replace("mCurrentTarget", "getCurrentTarget()")), edit(WANWAN, CLAMP, "diff = MsMax(diff, -turnSpeed);")),
         lambda a: a["status"] == "passed" and a["better"][0]["to"] == 100 and len(a["warnings"]) == 1 and "calls `getCurrentTarget()` for `mCurrentTarget`" in a["warnings"][0],
     ),
-    "an own getter that the instructions prove": (
-        lambda: (edit(ANIMALS_H, "\tvoid loadSaveParams_(const char*);\n", "\tvoid loadSaveParams_(const char*);\n\tf32 getViewClipNear() const { return mViewClipNear; }\n\tconst f32& getViewClipFar() const { return *mViewClipFarPtr; }\n"),
-                 edit(ANIMALS, "mViewClipNear, *mViewClipFarPtr", "getViewClipNear(), getViewClipFar()"), edit(ANIMALS, "actor->mPosition;", "actor->getPosition();")),
-        lambda a: any("calls `getViewClipNear()`" in w and "But instructions prove this getter: with `mViewClipNear` in its place" in w for w in a["warnings"]) and not any("getViewClipNear" in r for r in a["reasons"]),
-        ["--function", CLIP],
-    ),
+    "an own getter that the instructions prove": (call_getters_of_the_animals, proves_the_getter, ["--function", CLIP]),
+    "the same, and the call names a function of another file": (call_getters_of_the_animals, proves_the_getter),
     "an own getter, and the history does not have the people's revision": (
         lambda: (forget_people(), edit(CARD, "s32 writeCount   = mWriteCount;", "s32 writeCount   = getWriteCount();")),
         lambda a: any(NEXT in w and "not counted" in w for w in a["warnings"]) and any(w.endswith("`mWriteCount`, a field of its own class") for w in a["warnings"]) and not any("getWriteCount" in r for r in a["reasons"]),
@@ -250,6 +268,8 @@ CASES = {
     "code that does not compile": (lambda: edit(CARD, "void TCardManager::format()", "void TCardManager::format("), lambda a: says(a, "it does not build", "CardManager.cpp") and a["score_after"] is None),
 }
 
+# These are asked twice in one folder. A worker calls the check many times, and the answer must stay the same.
+TWICE = ("a change of the same length right after the checkout", "a repair, and getters beside it that need each other to compile")
 bad = 0
 for name, (change, right, *more) in CASES.items():
     if any(sys.argv[2:]) and name not in sys.argv[2:]:
@@ -261,6 +281,12 @@ for name, (change, right, *more) in CASES.items():
     options = more[0] if more else []
     answer = gc(tool, "check", *([] if "--function" in options else ["--function", INIT]), *options)
     took = time.time() - start
+    if name in TWICE:
+        git("checkout", "-q", "HEAD", "--", ".")
+        change()
+        again = gc(tool, "check", *([] if "--function" in options else ["--function", INIT]), *options)
+        if again != answer:
+            answer = {"error": "the second answer is another one", "first": answer, "second": again}
     remember_people()
     ok = "error" not in answer and right(answer)
     bad += not ok
