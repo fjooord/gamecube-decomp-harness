@@ -76,10 +76,88 @@ priv fn wrong_places(ours: Code, target: Code) -> u64 {
     n
 }
 
-/// The next place of ours after `k` that holds the instruction of the original at `k`.
-priv fn find_late(ours: Code, target: Code, k: u64) -> Option<u64> {
-    for j in k + 1..ours.keys.len() { if ours.keys[j] == target.keys[k] { return .Some(j) } }
-    .None
+/// The original has `first` before `second`. Both are places in our code.
+@derive(Copy, Eq, Show)
+priv struct Early { first: u64, second: u64 }
+
+/// The place in the original of each instruction of ours, and those that stand in another order. Both sides have the same instructions.
+priv fn find_places(ours: Vec<str>, target: Vec<str>) -> (Vec<u64>, Vec<u64>) {
+    let pairs = align(ours, target)
+    let taken: Vec<bool> = Vec.filled(target.len(), false)
+    for p in pairs { if p >= 0 { taken[p.to_u64()] = true } }
+    let places: Vec<u64> = []
+    let moved: Vec<u64> = []
+    for i in 0..ours.len() {
+        let at = i
+        if pairs[i] >= 0 { at = pairs[i].to_u64() } else {
+            moved.push(i)
+            let near = ours.len()
+            for k in 0..target.len() {
+                let far = if k > i { k - i } else { i - k }
+                if taken[k] || target[k] != ours[i] || far >= near { continue }
+                near = far
+                at = k
+            }
+            taken[at] = true
+        }
+        places.push(at)
+    }
+    (places, moved)
+}
+
+/// What comes earlier in the original: the first instruction in another order, or the last one that it goes behind.
+priv fn find_early(places: Vec<u64>, moved: Vec<u64>) -> Option<Early> {
+    if moved.is_empty() { return .None }
+    let ours: Vec<u64> = Vec.filled(places.len(), 0)
+    for i in 0..places.len() { ours[places[i]] = i }
+    let i = moved[0]
+    let k = places[i]
+    if k < i {
+        while k + 1 < ours.len() && moved.contains(ours[k]) { k += 1 }
+        return .Some(Early { first: i, second: ours[k] })
+    }
+    while k > 0 && moved.contains(ours[k]) { k -= 1 }
+    .Some(Early { first: ours[k], second: i })
+}
+
+/// The forced order of each block with a moved instruction: `kind` is `o` before scheduling, or `p` for the picks of the scheduler.
+priv fn force_blocks(r: Record, places: Vec<u64>, moved: Vec<u64>, kind: str) -> str {
+    let rank: Map<str, u64> = Map.new()
+    for i in 0..std.num.min(places.len(), r.code.len()) { if !rank.contains(r.code[i].clone()) { rank.insert(r.code[i].clone(), places[i] * 1000 + 500) } }
+    let out: Vec<str> = []
+    for s in r.stages { for b in s.blocks {
+        if !b.any({ x => moved.any({ m => m < r.code.len() && r.code[m] == x.id }) }) { continue }
+        for i in 0..b.len() {
+            // One that is gone in the final code stands right after what it reads.
+            if !rank.contains(b[i].id.clone()) {
+                let at: u64 = 0
+                for k in 0..i { if feeds(b[k], b[i]) { at = std.num.max(at, (rank.lookup(b[k].id) ?? 0) + 1) } }
+                rank.insert(b[i].id.clone(), at)
+            }
+            let line = "$kind 0 ${hex(b[i].id)} ${rank.lookup(b[i].id) ?? 0}"
+            if !out.contains(line) { out.push(line) }
+        }
+    } }
+    std.text.join(out, ";")
+}
+
+/// The code that comes too late, what it stands before in the original, and which source does that. None when it is no code of the
+/// source, or when so many instructions of one block moved that the first one says little.
+priv fn describe_order(c: Case, places: Vec<u64>, moved: Vec<u64>) -> Option<(str, str, str)> {
+    let r = c.record
+    let .Some(s) = r.stage("before-schedule") else { return .None }
+    let .Some(e) = find_early(places, moved) else { return .None }
+    if std.num.max(e.first, e.second) >= r.code.len() { return .None }
+    let late = r.code[e.first]
+    let next = r.code[e.second]
+    if !line_of_step(c, r, late).contains("`") { return .None }
+    let near = find_spot(s, late) is .Some(x) && find_spot(s, next) is .Some(y) && x.block == y.block
+    if near && moved.len() > 2 { return .None }
+    .Some((
+        "the code of ${step_instruction(c, r, hex(late))}",
+        "it before the code of ${step_instruction(c, r, hex(next))}",
+        if near { "Give that value a variable of its own, or read it through an inline function such as a getter. Or write that code earlier in the source." } else { "Read that value into a variable before the other code. The two stand in different blocks." },
+    ))
 }
 
 /// What a move says about the source: the code that comes too late or too early, and where the original has it.
@@ -95,13 +173,17 @@ priv fn describe_move(c: Case, p: Place, m: OrderMove) -> (str, str, str) {
     )
 }
 
-priv fn no_single_move(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
-    let k: u64 = 0
-    while c.now.code.keys[k] == c.target.keys[k] { k += 1 }
-    let there = if find_late(c.now.code, c.target, k) is .Some(j) { ". In ours it is instruction $j${at_line(line_near(c, j))}" } else { "" }
+/// Nothing gave the order of the original: only the code that comes too late, when that is clear.
+priv fn explain_order(c: Case, mut a: WhyAnswer) {
+    let (places, moved) = find_places(c.now.code.keys, c.target.keys)
     a.choice = "order of instructions"
-    a.original_needs = "`${original_text(c, k, k + 1)}` earlier$there"
-    a.edit = "Exchange the statements or operands that make the two instructions, or read one of them into a variable first."
     a.proved = .Some(false)
-    a.cannot_tell = "Which code of the source has to move. No single move in the block gave the order of the original."
+    a.cannot_tell = "Which source gives that order. No forced choice gave the code of the original."
+    if describe_order(c, places, moved) is .Some(d) {
+        a.value = d.0.clone()
+        a.original_needs = d.1.clone()
+        a.edit = d.2.clone()
+    } else if moved.len() > 2 {
+        a.original_needs = "${moved.len()} instructions in another place. That can be more than one change in the source"
+    } else { a.original_needs = "another order of instructions that have no line in the source" }
 }
