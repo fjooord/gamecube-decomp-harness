@@ -74,7 +74,7 @@ default build/GMSJ01/report.json
     cp -a build/GMSJ01/src build/gc-base/build/GMSJ01/
     git rev-parse HEAD >build/gc-base/revision
     python3 score.py >build/gc-base/report.json
-    touch build/gc-base/like.pickle build/gc-base/inlines.tsv
+    mkdir build/gc-base/people; echo people >build/gc-base/people/inlines.tsv; touch -d 2020-01-01 build/gc-base/people/inlines.tsv
   `])
   return (file: string, text: string) => {
     writeFileSync(resolve(root, file), text + "\n")
@@ -275,6 +275,59 @@ print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revis
   return kit
 }
 
+test.skipIf(!ready)("two incomplete repair measurements cause a named engine fault before review", async () => {
+  const dir = mkdtempSync("./test-repair-facts-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(game, false, true)
+    prepare(j.db, game)
+    const target = { ...job, source: "src/value.c" }
+    const id = j.start(target)
+    const kit = factsKit(dir), tool = resolve(kit, "facts.py")
+    writeFileSync(tool, readFileSync(tool, "utf8").replace("farther=farther", "farther=[]"))
+    const imported = { patch: patch("include/repair.h", "shared") + patch("src/other.c", "supported"),
+      note: "shared edit", repair: true, support: "Compare the four callers." }
+    const result = await Effect.runPromise(work(target, id, j, { ...config, game, factsTool: kit, imported },
+      () => {}, []).pipe(Effect.provide(AgentHost.layer), Effect.result))
+    expect(result._tag).toBe("Failure")
+    const data = j.export(id)!
+    expect(data.facts).toMatchObject([1, 2].map(attempt => ({ attempt, incomplete: true, failed: "falls",
+      differences: ["demo / fall0", "demo / fall1", "demo / fall2"] })))
+    expect(data.job.status).toBe("failed")
+    expect(data.result.error).toContain("Engine fault")
+    expect(data.reviews).toBeEmpty()
+    expect(data.integrations).toBeEmpty()
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 30000)
+
+test.skipIf(!ready)("a repair measurement fault belongs to the child and leaves the worker's partial result intact", async () => {
+  const dir = mkdtempSync("./test-child-fault-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    fixture(game, false, true)
+    prepare(j.db, game)
+    const target = { ...job, source: "src/value.c" }
+    const kit = factsKit(dir), tool = resolve(kit, "facts.py")
+    writeFileSync(tool, readFileSync(tool, "utf8").replace("farther=farther", "farther=None"))
+    const edit = (path: string, old: string, replacement: string) => call("edit", { path, old, replacement })
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image)
+      const { id, snapshot } = yield* shared.dispatch(target)
+      const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool: kit, search: false }, () => {}, [
+        edit("include/repair.h", "old", "shared"), edit("src/other.c", "base", "caller"),
+        edit(target.source, "base", "near"), call("finish", { reason: "Last try", out_of_ideas: true }), { text: "Done" }
+      ])
+      expect(result.check?.score_after).toBe(95)
+      expect(result.check?.integrated).toBeUndefined()
+      expect(j.export(id)!.answers.find(a => a.name === "finish")?.error).toBe(false)
+      const child = j.db.query<{ id: string }, []>("SELECT id FROM job WHERE status='failed'").get()!
+      expect(j.export(child.id)!.facts).toMatchObject([1, 2].map(attempt => ({ attempt, failed: "falls" })))
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 30000)
+
 for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via " + mode + " survives replay, restart and a clean check", async () => {
   const dir = mkdtempSync("./test-repair-")
   const game = mkdtempSync(resolve(dir, "game-"))
@@ -452,7 +505,7 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       const after = yield* shared.checkout
       expect(after.commit).toBe(shared.latest())
       expect(readFileSync(resolve(after.game, "build/gc-base/src/value.c"), "utf8")).toBe("right\n")
-      expect(existsSync(resolve(after.game, "build/gc-base/inlines.tsv"))).toBe(true)
+      expect(readFileSync(resolve(after.game, "build/gc-base/people/inlines.tsv"), "utf8")).toBe("people\n")
       return after.commit
     })).pipe(Effect.provide(AgentHost.layer)))
     // Simulate a kill after the journal transaction but before the projection.

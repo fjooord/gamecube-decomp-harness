@@ -89,6 +89,7 @@ def prepare():
     (base / "revision").write_text(revision + "\n")
     # Keep like.pickle and inlines.tsv from the original prepared game.
     # Rebuilding here would let a worker's match become evidence for another.
+    # base/people stays too: it holds what people wrote.
     return revision
 
 

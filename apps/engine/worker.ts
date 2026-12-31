@@ -14,7 +14,7 @@ import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./
 import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
 import { tools, type Progress } from "./tools"
-import { repairSearch } from "./repair"
+import { missingRepairFacts, repairSearch } from "./repair"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
@@ -88,8 +88,7 @@ export const work = Effect.fn("engine.work")(function* (
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
     config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
-      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker",
-          ...(config.imported?.repair && { commandSeconds: 300 }) })
+      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" })
   let base = config.game
   let box = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
@@ -161,7 +160,7 @@ export const work = Effect.fn("engine.work")(function* (
   })
   const recheck = (patch: string, args: string[]) => Effect.gen(function* () {
     if (!base) return yield* new WorkerError({ message: "Missing pinned game" })
-    const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: 300 })
+    const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: config.commandSeconds })
     yield* stage(clean, patch)
     return yield* clean.gc(args)
   }).pipe(Effect.scoped)
@@ -189,8 +188,10 @@ export const work = Effect.fn("engine.work")(function* (
         const { id: child, snapshot } = yield* shared.dispatch({ ...target, origin: "shared repair", from: id, note })
         const candidate = { ...config, ...snapshot, imported: { patch, note, repair: true, extracted: features.tries } }
         const result = yield* work(target, child, journal, candidate, unavailable, script && [], scriptedReviewer)
-          .pipe(Effect.provideService(AgentHost, host))
-        return { job: child, check: result.check }
+          .pipe(Effect.provideService(AgentHost, host),
+            // The child journal owns this fault. Keep the parent worker's own result.
+            Effect.catchIf(e => e instanceof WorkerError && e.message === missingRepairFacts, () => Effect.succeed(undefined)))
+        return { job: child, check: result?.check }
       }).pipe(Effect.scoped))
     })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, {

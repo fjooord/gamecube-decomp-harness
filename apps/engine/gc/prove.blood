@@ -1,0 +1,126 @@
+/// A getter for an own field is a fake when only the stack frame asks for it. But sometimes the instructions ask for it too: the compiler
+/// loads a field again for each call of a getter, or puts it into another register. So the function is built once more with the field itself.
+namespace gc
+
+/// The answer for one getter: how many instructions differ from the original with the getter and with the field, and if that was built.
+pub struct FieldTrial { with_getter: u64, with_field: Option<u64>, same: bool, error: str = "" }
+
+/// Turns each own getter into a reason, or into a warning when the instructions of `function` need it.
+pub fn prove_getters(move found: Fakes, function: str, unit: str, tools: str, scratch: str) -> Fakes needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let own = std.mem.take(mut found.own)
+    if own.is_empty() { return move found }
+    let j = open_job(function, unit, tools, scratch)?
+    let now = (try score_files(j, "getter", [])).ok()
+    for i in 0..own.len() {
+        let g = own[i]
+        // A getter can stand in a header and in a source. All its new places change together.
+        let places = own.filter { o => o.class == g.class && o.name == g.name }
+        // Without a build there is nothing to compare. The build of the whole game says why.
+        let t = if now is .Some(s) { try_field(j, "field$i", places, s)? } else { FieldTrial { with_getter: 0, with_field: .None, same: false } }
+        let (text, proved) = verdict_of(g, t, function)
+        if proved { found.warnings.push(text) } else { found.reasons.push(text) }
+    }
+    move found
+}
+
+/// The sentence for one getter, and true when the instructions need it.
+pub fn verdict_of(g: OwnGetter, t: FieldTrial, function: str) -> (str, bool) {
+    if t.error != "" { return ("${g.text}. With `${g.gives}` in its place the file does not compile, so nothing proves the getter: ${t.error}", false) }
+    let .Some(n) = t.with_field else { return (g.text.clone(), false) }
+    if n > t.with_getter {
+        let before = if t.with_getter == 0 { "" } else { ", and ${t.with_getter} with the getter" }
+        return ("${g.text}. But instructions prove this getter: with `${g.gives}` in its place $n of $function differ from the original$before", true)
+    }
+    let why = if t.same { "nothing changes in $function" } else if n < t.with_getter { "$function is nearer to the original" } else { "only the stack frame of $function changes" }
+    ("${g.text}. With `${g.gives}` in its place $why", false)
+}
+
+priv fn try_field(j: Job, name: str, places: Vec<OwnGetter>, now: Score) -> FieldTrial needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let out = FieldTrial { with_getter: wrong_code(now.rows), with_field: .None, same: false }
+    let files: Vec<NewFile> = []
+    for p in places {
+        let text = put_field(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${p.file}")?), p)
+        files.push(NewFile { path: p.file.clone(), data: std.bytes.of_str(text) })
+    }
+    try {
+        let s = score_files(j, name, files)?
+        out.same = s.score == now.score
+        out.with_field = .Some(wrong_code(s.rows))
+    } catch {
+        Failed { why, .. } => { out.error = first_mistake(why) }
+    }
+    out
+}
+
+/// What the compiler says about its first mistake, without the place that it shows.
+pub fn first_mistake(output: str) -> str {
+    for line in output.lines() { if line.starts_with("#   ") && !line.contains(": ") && !line.contains("^") { return line[1..].trim().clone() } }
+    let lines = output.lines()
+    if lines.is_empty() { "" } else { lines[0].clone() }
+}
+
+/// Builds the file of the function with real MWCC, with `files` in place of those in `/work`, and compares it with the original.
+priv fn score_files(j: Job, name: str, files: Vec<NewFile>) -> Score needs { std.sys.Process, std.sys.Fs } fails { Failed } {
+    try {
+        let real: Vec<str> = []
+        for f in files { real.push(f.path.clone()) }
+        let tree = "${j.scratch}/$name"
+        let new_pch = j.pch is .Some(p) && (p.stale || real.any({ f => p.files.contains(f) }))
+        if new_pch && j.pch is .Some(p) { real.push(p.object.clone()) }
+        let _ = make_tree(tree, real, j.unit.source)?
+        write_files(tree, files)?
+        if new_pch && j.pch is .Some(p) { compile_pch(p, tree, j.tools)? }
+        let _ = compile(j.unit, tree, "$tree.o", true, j.tools, [])?
+        score_object("$WORK/${j.unit.target}", "$tree.o", "$tree.json", j.function, 1_000_000)?
+    } catch {
+        std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
+        NoScore { why } => fail Failed { why },
+        Failed { why, kind } => fail Failed { why, kind },
+    }
+}
+
+/// How many instructions differ in more than their place in the stack.
+pub fn wrong_code(rows: Vec<Row>) -> u64 {
+    let n: u64 = 0
+    for r in rows {
+        // Those two are the same instruction, and other functions of the file decide what they name.
+        if r.kind == "symbol" || r.kind == "constant" { continue }
+        if r.target is .Some(a) && r.ours is .Some(b) && without_stack(a) == without_stack(b) { continue }
+        n += 1
+    }
+    n
+}
+
+/// `stw r31, 0x1c(r1)` and `addi r3, r1, 0x8` without the number.
+priv fn without_stack(text: str) -> str {
+    let parts = text.split(", ")
+    let last = parts.len() - 1
+    if parts[last].ends_with("(r1)") { parts[last] = "(r1)" }
+    else if last == 2 && parts[1] == "r1" { parts[last] = "" }
+    std.text.join(parts, ", ")
+}
+
+/// The source with the field in place of the getter, on the lines of `g`. A call through another object stays.
+pub fn put_field(source: str, g: OwnGetter) -> str {
+    let lines: Vec<str> = []
+    for l in source.split("\n") { lines.push(l.clone()) }
+    let call = "${g.name}()"
+    // `*&mX` would be read as one thing with what stands around it.
+    let field = if g.gives.starts_with("&") { "(${g.gives})" } else { g.gives.clone() }
+    for n in g.lines {
+        let old = lines[n - 1].clone()
+        let new = ""
+        let at: u64 = 0
+        while (try old.find_from(call, at)).ok() is .Some(i) {
+            let before = old[at..i]
+            let own = before.ends_with("this->")
+            let other = !own && (before.ends_with("->") || before.ends_with(".") || before.ends_with("::")) || i > 0 && is_word(old.byte(i - 1))
+            new.push(if own { before[0..before.len() - 6] } else { before })
+            new.push(if other { call } else { field })
+            at = i + call.len()
+        }
+        new.push(old[at..])
+        lines[n - 1] = new
+    }
+    std.text.join(lines, "\n")
+}

@@ -12,6 +12,7 @@ import os
 import pickle
 import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -22,10 +23,13 @@ from pathlib import Path
 
 GAME = Path(os.environ.get("GAME", "/work"))
 BASE = GAME / "build/gc-base"
-INDEX = BASE / "like.pickle"
-INLINES = BASE / "inlines.tsv"
+# What people wrote: their sources, and the index of them. A shared game changes its base with each match of a worker, but never this.
+PEOPLE = BASE / "people"
+INDEX = PEOPLE / "like.pickle"
+INLINES = PEOPLE / "inlines.tsv"
 TIPS = GAME / "docs/AGENT_MATCHING_TIPS.md"
 VERSION = "GMSJ01"
+GC = "/opt/gc/gc"
 RECORDER = "/opt/gc/recorder/blood/GC/1.2.5/mwblood"
 # A pattern is this many instructions. A longer one says more, so its hits count more.
 LENGTHS = (14, 10, 7, 5)
@@ -227,7 +231,21 @@ def index_unit(job):
         return out, bodies, calls, {name: (name, f"{path}:{line}" if (line := body_line(text, name)) else "-") for name in {*bodies, *(c[0] for c in calls)}}
 
 
+def made_by_people():
+    """Stops when the base has a commit that is not in the history of the people's revision: that is code of a worker, or a newer upstream."""
+    revision, people = (BASE / "revision").read_text().strip(), subprocess.run([GC, "people"], capture_output=True, text=True, check=True).stdout.strip()
+    if subprocess.run(["git", "merge-base", "--is-ancestor", revision, people], cwd=GAME, capture_output=True).returncode:
+        sys.exit(f"like: {revision} is not in the history of the people's revision {people}. For a newer upstream revision, raise PEOPLE in gc/fakes.blood first.")
+
+
 def build():
+    made_by_people()
+    shutil.rmtree(PEOPLE, ignore_errors=True)
+    PEOPLE.mkdir()
+    for name in ("src", "include", "libs"):
+        shutil.copytree(BASE / name, PEOPLE / name, symlinks=True)
+    for name in ("revision", "report.json"):
+        shutil.copy2(BASE / name, PEOPLE)
     units = {u["name"]: u for u in json.loads((BASE / "objdiff.json").read_text())["units"]}
     jobs = []
     for u in json.loads((BASE / "report.json").read_text())["units"]:
@@ -301,7 +319,7 @@ def find(unit, function, source, original, ours, notes, asm, places_shown=3, hit
                     if name == function or not near:
                         continue
                     if where not in cache:
-                        cache[where] = (BASE / sources[where]).read_text(errors="replace").split("\n")
+                        cache[where] = (PEOPLE / sources[where]).read_text(errors="replace").split("\n")
                     center = Counter(near).most_common(1)[0][0]
                     near = [x for x in near if abs(x - center) < 4]
                     code = "\n".join(x.strip() for x in cache[where][min(near) - 1:max(near)])

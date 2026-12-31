@@ -9,7 +9,7 @@ import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
 import { annotate, summarize } from "./measure/origin"
-import { codeGains, countGains, repairProof } from "./repair"
+import { codeGains, countGains, differentFalls, missingRepairFacts, repairProof } from "./repair"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -113,23 +113,26 @@ type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
 // A worker can replace its own scorer. Recheck both falls and by-place
 // exceptions against the exact patch in isolation.
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
-function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepair = false) {
+function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepair = false, force = false) {
   return Effect.gen(function* () {
     const { fresh, integrated, review, support, repair, origin, ...worker } = yield* decodeCheck(yield* box.gc(args))
     // Extraction and repair imports already run the isolated checker on the staged patch.
-    if (privateRepair) return { ...worker, fresh: true }
-    if (!worker.falls?.length && !byPlace(worker.evidence)) return worker
+    if (privateRepair) return { check: { ...worker, fresh: true } }
+    if (!force && !worker.falls?.length && !byPlace(worker.evidence)) return { check: worker }
     const verified = recheck && (yield* recheck(worker.patch, args).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
-    if (!verified || verified.patch !== worker.patch) return {
+    if (!verified || verified.patch !== worker.patch) return { check: {
       status: "rejected" as const, score_before: null, score_after: null, patch: worker.patch,
       reasons: ["Could not confirm this patch in a clean checkout."]
-    }
-    return { ...verified, fresh: true }
+    } }
+    const differences = differentFalls(worker.falls, verified.falls ?? [])
+    if (differences.length) return { mismatch: true, check: { ...verified, fresh: true, status: "rejected" as const,
+      reasons: [...verified.reasons, "The clean check disagrees on the falls of " + differences.join(", ") + "."] } }
+    return { check: { ...verified, fresh: true } }
   })
 }
 
 type CheckOptions = {
-  shared?: SharedGame
+  shared?: Pick<SharedGame, "latest" | "integrate" | "origin">
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
   facts?: (patch: string, score: number, falls: Check["falls"]) => Effect.Effect<Report | undefined>
   recheckPatch?: Recheck
@@ -202,7 +205,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // Imports always have a private engine sandbox. The worker's tool
     // arguments and the scorer response cannot set the lead's claim.
     const support = importSupport ? ["--support", importSupport] : []
-    const scored = yield* confirmed(box, ["check", ...target, ...tries, ...support], recheckPatch, options.repair)
+    const { check: scored, mismatch } = yield* confirmed(box, ["check", ...target, ...tries, ...support],
+      recheckPatch, options.repair, !retry)
     let result: Check = { ...scored, ...version(), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
     state.unchecked = false
     state.refused = false
@@ -218,6 +222,15 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           "A shared repair needs three independent code gains, no unapproved losses and an unfinished target."] }
     }
     journal.event(id, "check", { reason, ...result })
+    if (mismatch) {
+      if (retry && refresh && shared && state.commit && shared.latest() !== state.commit) {
+        const moved = yield* refresh(result.patch)
+        box = moved.box
+        if (moved.clean) return recheck
+      }
+      state.check = result
+      return result
+    }
     if (!origin && !options.repair && options.tryRepair && refresh && result.score_after !== 100 &&
         codeGains(result.better).length && result.patch) {
       const saved = yield* options.tryRepair(result.patch, reason)
@@ -245,7 +258,9 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const after = yield* box.exec(["cat", "--", job.source])
         const report = facts && (yield* facts(patch, result.score_after, result.falls))
         if (proof && !report) {
-          state.check = { ...result, status: "rejected", reasons: ["Missing or inconsistent shared repair facts."] }
+          state.stop = "review-error"
+          state.reviewerError = missingRepairFacts
+          state.check = { ...result, status: "rejected", reasons: [state.reviewerError] }
           return state.check
         }
         const rule = report && ruleNudge(report, result)
