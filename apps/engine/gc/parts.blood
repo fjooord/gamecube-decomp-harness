@@ -459,15 +459,15 @@ priv fn judge_part(first: Vec<u64>, parts: Vec<Vec<u64>>, e: Edits, cuts: Vec<Cu
 const CLOSE_LINES: u64 = 3
 
 /// Larger groups than the parts: the changes of each function, of hunks that stand close together, and of each hunk, the largest first. Each
-/// also with all places of its parts.
-priv fn whole_groups(e: Edits, atoms: Vec<Atom>, parts: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+/// also with all places of its parts. The second list has, for each part that a group cuts, the groups with the other half.
+priv fn whole_groups(e: Edits, atoms: Vec<Atom>, parts: Vec<Vec<u64>>) -> Vec<(Vec<u64>, Vec<Vec<u64>>)> {
     let near: Vec<u64> = []
     for h in 0..e.hunks.len() {
         let last = if h == 0 { h } else { h - 1 }
         let joined = h > 0 && e.hunks[last].file == e.hunks[h].file && e.hunks[h].to <= e.hunks[last].to + e.hunks[last].new.lines().len() + CLOSE_LINES
         near.push(if joined { near[last] } else { h })
     }
-    let out: Vec<Vec<u64>> = []
+    let out: Vec<(Vec<u64>, Vec<Vec<u64>>)> = []
     for level in 0..3u64 {
         let seen: Vec<str> = []
         let key = atoms.map({ a => if level == 0 { a.place.clone() } else if level == 1 { "${near[a.hunk]}" } else { "${a.hunk}" } })
@@ -479,21 +479,36 @@ priv fn whole_groups(e: Edits, atoms: Vec<Atom>, parts: Vec<Vec<u64>>) -> Vec<Ve
             // A group may cut a part inside of one function: there the lines can be laid next to each other wrongly. It may not take one place
             // out of a change that has more of them.
             let whole = true
+            let left: Vec<Vec<u64>> = []
             for p in parts {
                 if !p.any({ i => key[i] == k }) { continue }
                 wide.append_cloned(p)
-                if p.any({ i => key[i] != k }) && p.any({ i => atoms[i].place != atoms[p[0]].place }) { whole = false }
+                if !p.any({ i => key[i] != k }) { continue }
+                // With all that stands beside the other half: single words of a hunk may be laid wrongly, whole hunks are not.
+                left.push(Vec.from_fn(atoms.len(), { i => i }).filter({ i => key[i] != k && p.any({ q => key[q] == key[i] }) }).map({ i => i }))
+                if p.any({ i => atoms[i].place != atoms[p[0]].place }) { whole = false }
             }
             wide.sort_by({ (x: u64, y: u64) -> Ordering => x.cmp(y) })
-            for g in [if whole { mine } else { wide.clone() }, wide] { if !parts.contains(g) && !out.contains(g) { out.push(g.clone()) } }
+            if whole && !parts.contains(mine) && !out.any({ x => x.0 == mine }) { out.push((mine, left)) }
+            if !parts.contains(wide) && !out.any({ x => x.0 == wide }) { out.push((wide, [])) }
         }
     }
     out
 }
 
-/// Takes a whole group out. When the patch does not compile without it, the single parts must tell.
-priv fn judge_whole(name: str, group: Vec<u64>, e: Edits, cuts: Vec<Cut>, atoms: Vec<Atom>, moved: Vec<Moved>, b: Workshop) -> Judged needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
-    try { Judged { atoms: group.clone(), r: try_without(name, hunks_without(e, cuts, atoms, group), moved, true, b)? } } catch {
+/// Takes a whole group out. When the patch does not compile without it, the single parts must tell. So it is when one of `left` cannot go out
+/// alone: then the group has cut a change in two, such as a local from its use.
+priv fn judge_whole(name: str, group: Vec<u64>, left: Vec<Vec<u64>>, e: Edits, cuts: Vec<Cut>, atoms: Vec<Atom>, moved: Vec<Moved>, b: Workshop) -> Judged needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    try {
+        let r = try_without(name, hunks_without(e, cuts, atoms, group), moved, true, b)?
+        if effect_of(r) == "frame" {
+            for i in 0..left.len() {
+                let rest = try_without("$name-left$i", hunks_without(e, cuts, atoms, left[i]), moved, true, b)?
+                if rest.why != "" { r.why = rest.why.clone() }
+            }
+        }
+        Judged { atoms: group.clone(), r }
+    } catch {
         Failed { why, .. } | Wrong { why } => Judged { atoms: group.clone(), error: why },
         std.sys.IoError { path, kind } => Judged { atoms: group.clone(), error: "$path: ${kind.message()}" },
     }
@@ -543,7 +558,7 @@ priv fn find_parts(e: Edits, moved: Vec<Moved>, quiet: u64, proved: Vec<u64>, tr
     // it, and only all of them together show that it does not.
     let judged: Vec<Judged> = []
     let whole = whole_groups(e, atoms, parts)
-    let tried = std.tasks.for_n_bounded(whole.len(), b.at_once, { i => judge_whole("whole$i", whole[i], e, cuts, atoms, moved, one) })
+    let tried = std.tasks.for_n_bounded(whole.len(), b.at_once, { i => judge_whole("whole$i", whole[i].0, whole[i].1, e, cuts, atoms, moved, one) })
     let done: Vec<bool> = Vec.filled(atoms.len(), false)
     for j in tried {
         if j.error != "" { fail Failed { why: j.error.clone() } }
@@ -574,7 +589,7 @@ priv fn find_parts(e: Edits, moved: Vec<Moved>, quiet: u64, proved: Vec<u64>, tr
         if seen.len() < 2 { continue }
         for p in seen { places.push((k, judged[k].atoms.filter({ i => atoms[i].place == p }).map({ i => i }))) }
     }
-    let there = std.tasks.for_n_bounded(places.len(), b.at_once, { i => judge_whole("place$i", places[i].1, e, cuts, atoms, moved, one) })
+    let there = std.tasks.for_n_bounded(places.len(), b.at_once, { i => judge_whole("place$i", places[i].1, [], e, cuts, atoms, moved, one) })
     for i in 0..places.len() {
         if there[i].error != "" { fail Failed { why: there[i].error.clone() } }
         if effect_of(there[i].r) != "frame" { continue }

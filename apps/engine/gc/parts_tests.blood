@@ -81,3 +81,16 @@ test "how a part is shown" {
     let many = part_texts(Vec.filled(30, p))
     assert many.len() < 15 && many[many.len() - 1].contains("more parts: 0a1b2c3d, ")
 }
+
+test "a larger group says what it leaves of a part that it cuts" {
+    // A local and its use in two hunks next to each other, and a change far below. The first hunk alone cuts the local from its use.
+    let e = Edits { count: 3, heads: [], hunks: [part_hunk(5, "\tint a = b();\n", ""), part_hunk(5, "\tc(a);\n", "\tc(b());\n"), part_hunk(40, "\td(1);\n", "\td(2);\n")] }
+    let atoms = Vec.from_fn(3, { i => Atom { hunk: i, step: 0, old: [], new: [], place: "a.cpp 0" } })
+    let show = whole_groups(e, atoms, [[0, 1], [2]]).map({ g => "${numbers(g.0)}${if g.1.is_empty() { "" } else { " leaves ${std.text.join(g.1.map({ x => numbers(x) }), ", ")}" }}" })
+    assert show == ["0 1 2", "0 leaves 1", "1 leaves 0"]
+    // One place of a change with more places is no group.
+    let two = [Atom { place: "b.cpp 0", ..atoms[0].clone() }, atoms[1].clone(), atoms[2].clone()].to_vec()
+    assert whole_groups(e, two, [[0, 1], [2]]).map({ g => numbers(g.0) }) == ["0 1 2"]
+}
+
+priv fn numbers(all: Vec<u64>) -> str { std.text.join(all.map({ i => "$i" }), " ") }
