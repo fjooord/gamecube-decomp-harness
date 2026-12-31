@@ -1,0 +1,18 @@
+The full run, on all 782 functions of Sunshine 15ffa7ee that were open for more than the stack frame. 30 December 2026, commit a7f3a3972.
+Each function had 24 s and 4 compiles at once, 4 functions ran together, and `gc check` with real MWCC passed for each solved one.
+
+| Class | Functions | Solved | Median | 90% | Compiles, median |
+|---|---|---|---|---|---|
+| registers | 257 | 74 (29%) | 5.2 s | 14.5 s | 191 |
+| order | 129 | 39 (30%) | 4.4 s | 9.2 s | 176 |
+| instructions | 396 | 53 (13%) | 4.3 s | 10.0 s | 157 |
+| all | 782 | 166 (21%) | 4.7 s | 10.5 s | 176 |
+
+120 patches have one edit, 34 two, 9 three and 3 four. 23 give all code of the original, 143 leave a difference in the stack frame.
+10 more matches were refused, and 5 functions could not be read. The others took 20 s and 1,398 compiles in the median.
+
+Not measured since then:
+- The command now has 1 or 2 cores in place of 4, and uses the newer compare of gc. Three functions of the run match on one core too.
+- Calculated from the times of the run, with one compile for each core: in 24 s one core finds 139 of the 166, two cores find 156.
+  All 782 take about 70 minutes on 4 cores with one core each, and about 135 minutes with two.
+- Functions where only the stack frame differs.
