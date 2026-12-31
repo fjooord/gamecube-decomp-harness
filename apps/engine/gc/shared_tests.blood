@@ -13,7 +13,7 @@ priv fn a_move(function: str, size: (u32, u32), before: Vec<u32>, after: Vec<u32
     let keys: Vec<str> = []
     for i in 0..40u64 { keys.push("$code$i") }
     Moved {
-        unit: "u", function: function.clone(), from: 99.0, to: 98.0, keys,
+        unit: "u", function: function.clone(), code: false, from: 99.0, to: 98.0, keys,
         before: read_frame(frame_with(size.0, before), theirs, Vec.from_fn(n, { i => i.to_i64() })),
         after: read_frame(frame_with(size.1, after), theirs, Vec.from_fn(n, { i => i.to_i64() })),
     }
@@ -26,11 +26,25 @@ priv fn a_loser(name: str) -> Moved { a_move("${name}__3TFoFv", (56, 48), [20, 2
 /// The place was wrong already, and is more wrong now.
 priv fn moved_away(name: str) -> Moved { a_move("${name}__3TFoFv", (64, 56), [16, 24], [4, 12], [20, 28], name) }
 
-priv fn proof_of(moved: Vec<Moved>, tries: u64, mut worse: Vec<Change>) -> Proof { shared_proof(moved, Edits { count: 1, heads: ["TBar::own()"] }, tries, mut worse) }
+priv fn proof_of(moved: Vec<Moved>, tries: u64, mut worse: Vec<Change>) -> Proof { shared_proof(moved, Edits { count: 1, heads: ["TBar::own()"] }, tries, false, mut worse) }
 
 priv fn a_change(m: Moved, from: f64) -> Change { Change { unit: m.unit.clone(), function: m.function.clone(), from, to: from - 0.5 } }
 
-const NAMES: [str; 8] = ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh"]
+const NAMES: [str; 10] = ["aa", "bb", "cc", "dd", "ee", "ff", "gg", "hh", "ii", "jj"]
+
+/// A function whose code the edit changed.
+priv fn new_code(name: str, from: f64, to: f64) -> Moved { Moved { code: true, from, to, before: NO_FRAME, after: NO_FRAME, ..put_right(name) } }
+
+priv fn row_of(m: Moved) -> Change { Change { unit: m.unit.clone(), function: m.function.clone(), from: m.from, to: m.to } }
+
+/// Who may fall when `moved` holds all that the edit changed, and who still refuses it.
+priv fn who_falls(moved: Vec<Moved>, supported: bool) -> (Vec<str>, Vec<str>, str) {
+    let worse: Vec<Change> = []
+    for m in moved { if m.to < m.from { worse.push(row_of(m)) } }
+    let falls: Vec<Fall> = []
+    let text = take_code_falls(moved, Edits { count: 1, heads: ["TBar::own()"] }, supported, mut worse, mut falls)
+    (falls.map({ f => "${f.function.split("__")[0]} ${f.change} ${f.bytes}" }), worse.map({ c => c.function.split("__")[0].clone() }), text)
+}
 
 test "a place of ours next to the original" {
     let theirs = frame_with(64, [20, 32])
@@ -98,6 +112,71 @@ test "two must come right for each one that loses a right place" {
     assert !p.proved && p.lacks.contains("4 against")
 }
 
+test "a small fall by code next to three functions that become exact" {
+    let moved: Vec<Moved> = []
+    for i in 0..3u64 { moved.push(new_code(NAMES[i], 99.0, 100.0)) }
+    moved.push(new_code("half", 90.0, 89.5))
+    let (falls, worse, text) = who_falls(moved, false)
+    assert falls == ["half code 0"] && worse.is_empty() && text.contains("3 different functions become exact")
+    // Too much, finished or gone.
+    moved.append_move([new_code("more", 90.0, 89.4)])
+    assert who_falls(moved, false).1 == ["more"]
+    moved[4] = new_code("done", 100.0, 99.9)
+    assert who_falls(moved, false).1 == ["done"]
+    moved[4] = new_code("gone", 0.3, 0.0)
+    assert who_falls(moved, false).1 == ["gone"]
+    moved[4] = Moved { function: "own__4TBarFv", ..new_code("own", 90.0, 89.9) }
+    assert who_falls(moved, false).1.is_empty() && who_falls(moved, false).2.ends_with("The edit changes 1 of them itself")
+    // As many fall as become exact.
+    moved.push(new_code("three", 90.0, 89.9))
+    assert who_falls(moved, false).0.is_empty()
+    // Copies are one function.
+    let copies: Vec<Moved> = [new_code("half", 90.0, 89.5)]
+    for i in 0..3u64 { copies.push(Moved { function: "load__${20 + i}TList<${std.text.repeat("1A", 6 + i)}>Fv", ..new_code("same", 99.0, 100.0) }) }
+    assert who_falls(copies, false).1 == ["half"]
+}
+
+test "with support, a very small fall next to ten functions that get better by code" {
+    let moved: Vec<Moved> = [new_code("low", 90.0, 89.9375)]
+    for i in 0..9u64 { moved.push(new_code(NAMES[i], 90.0, 91.0)) }
+    // Copies and functions whose frame only moves do not make ten.
+    moved.push(Moved { function: "aa__3TFoFi", ..new_code("aa", 90.0, 91.0) })
+    moved.push(Moved { from: 90.0, to: 91.0, ..put_right("frame") })
+    assert who_falls(moved, true).0.is_empty()
+    moved.push(new_code(NAMES[9], 90.0, 91.0))
+    let (falls, worse, text) = who_falls(moved, true)
+    assert falls == ["low code 0"] && worse.is_empty()
+    assert text.contains("10 different functions get better in their code by 11") && text.contains("1 unfinished function loses 0.06 points")
+    assert who_falls(moved, false).1 == ["low"]
+    moved[0] = new_code("low", 90.0, 89.8)
+    assert who_falls(moved, true).1 == ["low"]
+    moved[0] = new_code("low", 100.0, 99.9375)
+    assert who_falls(moved, true).1 == ["low"]
+}
+
+test "support takes the place of the chance and of nothing else" {
+    let e = Edits { count: 1, heads: ["TFo::aa()"] }
+    let worse: Vec<Change> = []
+    // The one function that comes right is the one that the edit changes.
+    let one: Vec<Moved> = [put_right("aa")]
+    assert !shared_proof(one, e, 200, false, mut worse).proved
+    let p = shared_proof(one, e, 200, true, mut worse)
+    assert p.proved && p.evidence.any({ x => x == "The frame alone does not prove this edit" }) && p.evidence[0].contains("every time")
+    one.push(a_loser("xx"))
+    assert !shared_proof(one, e, 200, true, mut worse).proved
+    assert !shared_proof([moved_away("yy")], e, 200, true, mut worse).proved
+}
+
+test "what changed in a row, and which rows are copies" {
+    let list = new_code("list", 90.0, 91.0)
+    let moved: Vec<Moved> = [Moved { function: "load__8TList<1A>Fv", ..list.clone() }, Moved { function: "load__8TList<1B>Fv", ..list.clone() }, Moved { from: 90.0, to: 91.0, ..put_right("solo") }, Moved { function: "load__8TList<1C>Fv", from: 90.0, to: 89.0, ..put_right("list") }]
+    let better: Vec<Change> = [row_of(moved[0]), row_of(moved[1]), row_of(moved[2])]
+    let worse: Vec<Change> = [row_of(moved[3])]
+    name_changes(moved, mut better, mut worse)
+    assert better.map({ c => c.change.clone() }) == ["code", "code", "frame"] && worse[0].change == "frame"
+    assert better[0].family is .Some(name) && better[1].family == .Some(name.clone()) && worse[0].family == .Some(name.clone()) && better[2].family is .None
+}
+
 test "one edit that puts many places of a function right" {
     let m = Moved { function: "f__3TFoFv", ..a_move("f__3TFoFv", (40, 64), [8, 12, 16, 20], [20, 40, 48, 60], [20, 40, 48, 60], "f") }
     let one = Edits { count: 1, heads: [] }
@@ -109,15 +188,29 @@ test "one edit that puts many places of a function right" {
 }
 
 test "how many separate changes a diff has" {
-    let at_all = "diff --git a/x.cpp b/x.cpp\n--- a/x.cpp\n+++ b/x.cpp\n@@ -2 +2 @@\n-\tgpMap->f(1);\n+\tgetMap()->f(1);\n@@ -5 +5 @@\n-\tint a = gpMap->n;\n+\tint a = getMap()->n;\n"
-    let source = "void TFo::one() {\n\tgpMap->f(1);\n}\nvoid TFo::two() {\n\tint a = gpMap->n;\n}\n"
+    let diff = "diff --git a/x.cpp b/x.cpp\n--- a/x.cpp\n+++ b/x.cpp\n@@ -2 +2 @@\n-\tf((TMap*)gpMap);\n+\tf(getMap());\n@@ -5 +5 @@\n-\tint a = g((TMap*)gpMap);\n+\tint a = g(getMap());\n"
+    let source = "void TFo::one() {\n\tf((TMap*)gpMap);\n}\nvoid TFo::two() {\n\tint a = g((TMap*)gpMap);\n}\n"
     // The same change at every place of the game is one change, and changes no function by choice.
-    let e = count_edits(at_all, { f => source.clone() }, { code => 0 })
-    assert e.count == 1 && !is_edited(e, "one__3TFoFv")
+    let e = count_edits(diff, { f => source.clone() }, { code => 0 })
+    assert e.count == 1 && !is_edited(e, "one__3TFoFv") && e.everywhere[0].places == 2
+    // A third place goes out together with a local, so somebody chose there. It is a place of the replacement all the same.
+    let local = count_edits("$diff@@ -8,2 +8 @@\n-\tint b = g((TMap*)gpMap);\n-\th(b);\n+\th(g(getMap()));\n", { f => "${source}void TFo::three() {\n\tint b = g((TMap*)gpMap);\n\th(b);\n}\n" }, { code => 0 })
+    assert local.everywhere[0].places == 3 && !is_edited(local, "one__3TFoFv") && is_edited(local, "three__3TFoFv")
     // Some places are left, so a worker chose these two.
-    let chosen = count_edits(at_all, { f => source.clone() }, { code => 3 })
+    let chosen = count_edits(diff, { f => source.clone() }, { code => 3 })
     assert chosen.count == 2 && is_edited(chosen, "one__3TFoFv") && is_edited(chosen, "two__3TFoFv") && !is_edited(chosen, "one__4TBarFv")
+    // The same declaration in two functions is no expression.
+    for (old, new) in [("int pad;", "int pads[2];"), ("u8 pad;", "u32 pads;"), ("int a = 1;", "int b = 2; f(b);")] {
+        let made = count_edits("diff --git a/x.cpp b/x.cpp\n--- a/x.cpp\n+++ b/x.cpp\n@@ -2 +2 @@\n-\t$old\n+\t$new\n@@ -5 +5 @@\n-\t$old\n+\t$new\n", { f => source.clone() }, { code => 0 })
+        assert made.everywhere.is_empty() && is_edited(made, "one__3TFoFv")
+    }
     // A nerve is written with a macro. A free function has no class.
-    let nerve = count_edits(at_all, { f => source.replace("void TFo::one()", "DEFINE_NERVE(TNerveOne, TFo)") }, { code => 3 })
+    let nerve = count_edits(diff, { f => source.replace("void TFo::one()", "DEFINE_NERVE(TNerveOne, TFo)") }, { code => 3 })
     assert is_edited(nerve, "execute__9TNerveOneCFv") && !is_edited(nerve, "free__Fv")
+}
+
+test "a function that only returns some code does not use it" {
+    let code: Vec<str> = ["(", "TFo", "*", ")", "gpFo"]
+    assert count_uses("TFo* getFo() { return (TFo*)gpFo; }", code) == 0
+    assert count_uses("TFo* getFo() { f(); return (TFo*)gpFo; } void g() { h((TFo*) gpFo); }", code) == 2
 }

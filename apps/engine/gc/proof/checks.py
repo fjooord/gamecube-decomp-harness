@@ -16,6 +16,7 @@ FRAME, OWN = "only the stack frame supports this edit", "calls `getPosition()` f
 POINT, POSITION = "include/Enemy/PathNode.hpp", "\t\t\treturn unk0->getPosition();\n\n\t\treturn unk4;\n"
 HOOK, GRAPH = "src/Enemy/riccohook.cpp", "self->unk124->unk0 == nullptr || self->unk124->unk0->isDummy()"
 ANIMALS, ANIMALS_H, CLIP = "src/Animal/AnimalManager.cpp", "include/Animal/AnimalManager.hpp", "clipEnemies__18TAnimalManagerBaseFPQ26JDrama9TGraphics"
+SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
@@ -110,7 +111,8 @@ CASES = {
     ),
     "one change that puts the places right in 11 functions, after 20 tries": (
         lambda: (read_the_field(), mend_the_hook()),
-        lambda a: a["status"] == "passed" and a["worse"] == [] and len(a["falls"]) == 19 and all(f["to"] < f["from"] < 100 for f in a["falls"])
+        lambda a: a["status"] == "passed" and a["worse"] == [] and len(a["falls"]) == 19 and all(f["to"] < f["from"] < 100 and f["change"] == "frame" for f in a["falls"])
+        and {b["change"] for b in a["better"]} == {"frame"} and 5 < sum(b["family"] is not None for b in a["better"]) < len(a["better"])
         and "11 of 28 functions with a wrong place come right by place (6 without copies)" in a["evidence"][0] and "after 20 tries" in a["evidence"][0]
         and len(a["evidence"]) <= 12 and sum(map(len, a["evidence"])) < 2400,
         ["--tries", "20"],
@@ -123,6 +125,16 @@ CASES = {
         read_the_field,
         lambda a: says(a, "TNerveRHGraphWander", "went from 100%") and len(a["reasons"]) == 1 and len(a["worse"]) == 1 and len(a["falls"]) == 19 and "1 finished function falls" in a["evidence"][0],
         ["--tries", "20"],
+    ),
+    "one change in 11 functions, after too many tries for the frame alone, with support": (
+        lambda: (read_the_field(), mend_the_hook()),
+        lambda a: a["status"] == "passed" and len(a["falls"]) == 19 and a["evidence"][0] == SUPPORT and "The frame alone does not prove this edit" in a["evidence"] and sum(map(len, a["evidence"])) < 2400,
+        ["--support", SUPPORT],
+    ),
+    "with support, and a finished function falls": (
+        read_the_field,
+        lambda a: says(a, "TNerveRHGraphWander", "went from 100%") and len(a["reasons"]) == 1,
+        ["--support", SUPPORT],
     ),
     "a getter that people really call in its own class, and a clamp that the code shows, to 100%": (
         lambda: (edit(WANWAN, TARGET, TARGET.replace("mCurrentTarget", "getCurrentTarget()")), edit(WANWAN, CLAMP, "diff = MsMax(diff, -turnSpeed);")),
@@ -192,4 +204,9 @@ for name, (change, right, *more) in CASES.items():
     if not ok:
         print("   ", json.dumps(answer)[:1500])
 git("checkout", "-q", "HEAD", "--", ".")
+for words, code in ((["--help"], 0), (["check", "--help"], 0), (["check", "--function", INIT, "--support", " "], 2), (["check", "--support"], 2)):
+    run = subprocess.run([tool, *words], cwd="/work", capture_output=True, text=True)
+    ok = run.returncode == code and (code or "--tries N" in run.stdout)
+    bad += not ok
+    print("ok " if ok else "BAD", " ".join(["gc", *words]), "ends with", run.returncode, "" if ok else run.stdout)
 sys.exit(bool(bad))

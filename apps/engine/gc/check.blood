@@ -1,13 +1,19 @@
 /// `gc check`: the final check. Real MWCC builds everything that the edit touches, and the whole report is compared with the base.
 namespace gc
 
+/// `change` is `frame` when the edit only moves the stack frame of the function, and `code` for any other difference between the object of
+/// the base and the new one. `family` is the same for all copies of one function: instances of a template, or nearly the same code.
 @derive(std.Json)
-pub struct Change { unit: str, function: str, from: f64, to: f64 }
+pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = "code", family: Option<str> = .None }
+
+/// What the caller knows about the edit. `tries` is how many edits were tested on this function before, by all workers. `support` says what
+/// speaks for the edit outside of the stack frame, or "".
+pub struct Claim { tries: Option<u64>, support: str }
 
 @derive(std.Json)
 pub struct CheckAnswer {
     status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, warnings: Vec<str>,
-    /// A function whose score moved stands in one of the three. `falls` is only there next to shared evidence.
+    /// A function whose score moved stands in one of the three.
     better: Vec<Change>, worse: Vec<Change>, falls: Vec<Fall>,
     map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
 }
@@ -205,14 +211,19 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
         }
         let target = Object.parse(std.sys.Fs.read("$WORK/${u.target_path}")?)?
         for g in target.functions {
-            if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) && compare_functions(a, x, b, y) == .Stack {
-                let theirs = code_of(read_body(target, g), [])
-                let ours = code_of(read_body(b, y), [])
-                let pairs = align(ours.keys, theirs.keys)
-                out.moved.push(Moved {
-                    unit: u.name.clone(), function: g.name.clone(), from: score_in(base, u.name, g.name), to: score_in(now, u.name, g.name),
-                    before: read_frame(read_body(a, x), theirs.body, pairs), after: read_frame(ours.body, theirs.body, pairs), keys: ours.keys.clone(),
-                })
+            if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) {
+                let how = compare_functions(a, x, b, y)
+                if how != .Same {
+                    let ours = code_of(read_body(b, y), [])
+                    let m = Moved { unit: u.name.clone(), function: g.name.clone(), code: how == .Code, from: score_in(base, u.name, g.name), to: score_in(now, u.name, g.name), before: NO_FRAME, after: NO_FRAME, keys: ours.keys.clone() }
+                    if how == .Stack {
+                        let theirs = code_of(read_body(target, g), [])
+                        let pairs = align(ours.keys, theirs.keys)
+                        m.before = read_frame(read_body(a, x), theirs.body, pairs)
+                        m.after = read_frame(ours.body, theirs.body, pairs)
+                    }
+                    out.moved.push(m)
+                }
             }
             if score_in(now, u.name, g.name) < 100.0 { continue }
             let .Some(y) = b.function(g.name) else { continue }
@@ -227,16 +238,24 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
     out
 }
 
-/// How often `code` stands in the game's sources, without the lines that the edit adds.
+/// How often the game's sources use `code`, without the lines that the edit adds.
 priv fn count_left(code: Vec<str>, diff: str) -> u64 needs { std.sys.Process, std.sys.Fs } {
     let word = ""
     for t in code { if starts_word(t) && t.len() > word.len() { word = t.clone() } }
     if word == "" { return 1 }
     let run = try { std.sys.Process.run_status(command("git", ["grep", "-lFw", "-e", word, "--", "src", "include", "libs"], WORK))? } catch { _ => return 1 }
     let n: u64 = 0
-    for f in run.stdout.lines() { if is_source(f) { n += count_code(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f") ?? []), code) } }
-    for h in read_hunks(diff) { n -= std.num.min(n, count_code(h.new, code)) }
+    for f in run.stdout.lines() { if is_source(f) { n += count_uses(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f") ?? []), code) } }
+    for h in read_hunks(diff) { n -= std.num.min(n, count_uses(h.new, code)) }
     n
+}
+
+/// A function that only returns `code` does not use it: it is another name for it.
+pub fn count_uses(text: str, code: Vec<str>) -> u64 {
+    let body: Vec<str> = ["{", "return"]
+    body.append_cloned(code)
+    body.append_move([";", "}"])
+    count_code(text, code) - count_code(text, body)
 }
 
 /// How often a list of tokens stands in a text.
@@ -253,22 +272,20 @@ pub fn count_code(text: str, code: Vec<str>) -> u64 {
 }
 
 /// Asks the frames of all functions for a proof: one change that many of them share, or one that puts many places of a function right.
-priv fn frame_proof(moved: Vec<Moved>, better: Vec<Change>, mut worse: Vec<Change>, diff: str, revision: str, tries: Option<u64>) -> Proof needs { std.sys.Process, std.sys.Fs } {
-    let edits = count_edits(diff, { f =>
-        try { std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout) } catch { _ => "" }
-    }, { code => count_left(code, diff) })
-    let proof = shared_proof(moved, edits, tries ?? TRIES, mut worse)
-    let given = if tries is .None { "The number of tries was not given (`--tries`), so $TRIES are assumed" } else { "" }
+priv fn frame_proof(moved: Vec<Moved>, better: Vec<Change>, mut worse: Vec<Change>, edits: Edits, claim: Claim) -> Proof {
+    let supported = claim.support != ""
+    let proof = shared_proof(moved, edits, claim.tries ?? TRIES, supported, mut worse)
+    let given = if claim.tries is .None { "The number of tries was not given (`--tries`), so $TRIES are assumed" } else { "" }
     // A function that the edit changes itself needs its own proof.
     let own: Vec<str> = []
     let open = false
     for b in better {
         let .Some(i) = moved.find_index({ m => m.unit == b.unit && m.function == b.function }) else { continue }
         if proof.proved && !is_edited(edits, b.function) { continue }
-        if single_proof(moved[i], edits, tries ?? TRIES) is .Some(text) { own.push(text) }
+        if single_proof(moved[i], edits, claim.tries ?? TRIES) is .Some(text) { own.push(text) }
         else if is_edited(edits, b.function) { open = true }
     }
-    if (own.is_empty() && !proof.proved) || open {
+    if (own.is_empty() && !proof.proved) || (open && !supported) {
         for f in proof.falls { worse.push(Change { unit: f.unit.clone(), function: f.function.clone(), from: f.from, to: f.to }) }
         return Proof { lacks: if proof.proved { "a function that the edit changes itself has no proof of its own" } else if given != "" { "${proof.lacks}. $given" } else { proof.lacks } }
     }
@@ -277,6 +294,21 @@ priv fn frame_proof(moved: Vec<Moved>, better: Vec<Change>, mut worse: Vec<Chang
     proof.proved = true
     proof
 }
+
+/// Says for each function if the edit changed its code, and which ones are copies of each other.
+priv fn name_changes(moved: Vec<Moved>, mut better: Vec<Change>, mut worse: Vec<Change>) {
+    let rows: Vec<Moved> = []
+    for m in moved { if better.any({ c => is_row(c, m) }) || worse.any({ c => is_row(c, m) }) { rows.push(m.clone()) } }
+    let first = find_copies(rows)
+    for i in 0..rows.len() {
+        let change = if rows[i].code { "code" } else { "frame" }
+        let family: Option<str> = if first.filter({ k => k == first[i] }).len() > 1 { .Some(rows[first[i]].function.clone()) } else { .None }
+        for k in 0..better.len() { if is_row(better[k], rows[i]) { better[k] = Change { change: change.clone(), family: family.clone(), ..better[k].clone() } } }
+        for k in 0..worse.len() { if is_row(worse[k], rows[i]) { worse[k] = Change { change: change.clone(), family: family.clone(), ..worse[k].clone() } } }
+    }
+}
+
+pub fn is_row(c: Change, m: Moved) -> bool { m.unit == c.unit && m.function == c.function }
 
 /// The text of the original linker map, which config.yml names.
 priv fn linker_map(object: str) -> str needs { std.sys.Fs } fails { Wrong } {
@@ -289,8 +321,7 @@ priv fn linker_map(object: str) -> str needs { std.sys.Fs } fails { Wrong } {
 
 priv fn percent(x: f64) -> str { if x == x.round() { "${x.to_u64()}%" } else { "$x%" } }
 
-/// `tries` is how many edits were tested on this function before, by all workers.
-pub fn check(function: str, wanted: str, at_once: u64, tries: Option<u64>, tools: str, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
+pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
     let base = read_report("$BASE/report.json")?
     let unit = find_unit(base, function, wanted)?
     let revision = read_text("$BASE/revision")?.trim().clone()
@@ -325,14 +356,29 @@ pub fn check(function: str, wanted: str, at_once: u64, tries: Option<u64>, tools
     out.score_after = .Some(score_in(now, unit, function))
     let (better, worse) = compare_reports(base, now)
     let seen = read_objects(units, base, now, better)?
-    out.evidence = order_evidence(out.files, revision, better, tools, scratch)?
+    if claim.support != "" { out.evidence.push(claim.support.clone()) }
+    let order = order_evidence(out.files, revision, better, tools, scratch)?
+    let proved = !seen.frames_only || !order.is_empty()
+    out.evidence.append_move(order)
     let lacks = ""
-    if seen.frames_only && out.evidence.is_empty() {
-        let proof = frame_proof(seen.moved, better, mut worse, work_diff(revision, scratch, ["-U0"])?, revision, tries)
-        lacks = ": ${proof.lacks}"
-        out.falls = proof.falls
-        out.evidence = proof.evidence
+    if !proved || !worse.is_empty() {
+        let diff = work_diff(revision, scratch, ["-U0"])?
+        let edits = count_edits(diff, { f =>
+            try { std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout) } catch { _ => "" }
+        }, { code => count_left(code, diff) })
+        if !proved {
+            let proof = frame_proof(seen.moved, better, mut worse, edits, claim)
+            proved = proof.proved
+            lacks = ": ${proof.lacks}"
+            out.falls = proof.falls
+            out.evidence.append_move(proof.evidence)
+        }
+        if proved {
+            let text = take_code_falls(seen.moved, edits, claim.support != "", mut worse, mut out.falls)
+            if text != "" { out.evidence.push(text) }
+        }
     }
+    name_changes(seen.moved, mut better, mut worse)
     for i in 0..worse.len() {
         let w = worse[i]
         if i == 10 {
@@ -344,7 +390,7 @@ pub fn check(function: str, wanted: str, at_once: u64, tries: Option<u64>, tools
     }
     out.reasons.append_move(lost_data(base, now))
     out.reasons.append_move(seen.reasons)
-    if seen.frames_only && out.evidence.is_empty() { out.reasons.push("only the stack frame supports this edit$lacks") }
+    if !proved { out.reasons.push("only the stack frame supports this edit$lacks") }
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
     out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() { "nothing" } else { "passed" }
