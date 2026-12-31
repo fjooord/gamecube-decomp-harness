@@ -57,6 +57,30 @@ export interface SandboxConfig {
   commandSeconds: number
 }
 
+// Start with a game version, run commands, remove on scope close. Only the
+// local backend knows how a version becomes a writable checkout.
+export interface Sandbox {
+  name: string
+  dir: string
+  exec(argv: string[], input?: string, seconds?: number): Effect.Effect<string, SandboxError>
+  gc(args: string[], input?: string): Effect.Effect<string, SandboxError>
+}
+
+// A process group misses detached jobs. A Linux subreaper adopts even their
+// grandchildren and reaps zombies before the next tool can touch the tree.
+const reap = `import ctypes, os, signal, subprocess, sys
+if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
+    sys.exit("Cannot supervise shell processes")
+status = subprocess.call(sys.argv[1:])
+while children := open(f"/proc/self/task/{os.getpid()}/children").read().split():
+    for child in map(int, children):
+        try:
+            os.kill(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.waitpid(child, 0)
+sys.exit(status if status >= 0 else 128 - status)`
+
 // Only the private builder gets a writable base. Its copy can outlive the
 // container, until the last worker using that version unmounts it.
 export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxConfig, version?: Scope.Scope) {
@@ -80,18 +104,29 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
     ...volumes,
     "--workdir=/work", "--entrypoint=sleep", config.image, "infinity"]))
 
-  // The in-guest timeout owns the process group, even if the Podman client dies.
-  const exec = (argv: string[], input = "", seconds = config.commandSeconds) => host("podman", [
-    "exec", "-i", name, "timeout", "--kill-after=2", String(seconds), ...argv
-  ], input, (seconds + 10) * 1000)
+  // Restart works even when the PID limit prevents another exec. It keeps
+  // the writable layer and mounts, including all unchecked edits.
+  const restart = host("podman", ["restart", "--time=0", name]).pipe(Effect.asVoid)
+  const exec = (argv: string[], input = "", seconds = config.commandSeconds) => {
+    const supervisor = argv[0] === "bash" ? ["nice", "-n", "10", "python3", "-IS", "-c", reap] : []
+    return host("podman", ["exec", "-i", name, ...supervisor,
+      "timeout", "--kill-after=2", String(seconds), ...argv], input, (seconds + 30) * 1000).pipe(
+      // A killed Podman client leaves the command running inside the guest.
+      Effect.onInterrupt(() => restart),
+      Effect.catchIf(error => typeof (error.cause as { code?: unknown })?.code !== "number",
+        error => restart.pipe(Effect.andThen(Effect.fail(error))))
+    )
+  }
 
   const gc = (args: string[], input?: string) => {
     const command = ["/opt/gc/gc", ...args]
-    if (args[0] === "check") return exec(command, "", Math.max(120, config.commandSeconds))
+    if (args[0] === "check") {
+      const check = exec(command, "", Math.max(120, config.commandSeconds))
+      return check.pipe(Effect.catchIf(error => /resource temporarily unavailable|cannot fork|unable to create thread|pids limit/i.test(error.message),
+        () => restart.pipe(Effect.andThen(check))))
+    }
     if (input === undefined) return exec(command)
     return exec(["sh", "-ec", `p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"; "$@" "$p"`, "gc", ...command], input)
   }
-  return { name, dir, exec, gc }
+  return { name, dir, exec, gc } satisfies Sandbox
 })
-
-export type Sandbox = Effect.Success<ReturnType<typeof sandbox>>

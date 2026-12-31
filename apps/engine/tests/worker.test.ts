@@ -99,6 +99,26 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(events("answer")[0].text).toContain("test_variants")
   })
 
+  test("a shell cannot leave background jobs and a resource failure retries the check with the edit", async () => {
+    const { events, result } = await run([
+      call("bash", { command: "setsid sleep 120 & echo $! > /tmp/background; echo right > value.txt; touch /tmp/fail-check-once" }),
+      call("bash", { command: "test -s /tmp/background && test ! -e /proc/$(cat /tmp/background) && echo reaped" }), finish(), done()
+    ], config, 5)
+    expect(events("answer")[1]).toMatchObject({ text: "reaped\n", error: false })
+    expect(events("check")).toHaveLength(1)
+    expect(result.check?.patch).toContain("+right")
+    expect(result.status).toBe("passed")
+  }, 120000)
+
+  test("a stopped shell also reaps children that left its process group", async () => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const box = yield* sandbox(config)
+      const result = yield* Effect.result(box.exec(["bash", "-c", "setsid sleep 120 & echo $! > /tmp/background; wait"], "", 1))
+      expect(result._tag).toBe("Failure")
+      yield* box.exec(["sh", "-ec", "test -s /tmp/background; test ! -e /proc/$(cat /tmp/background)"])
+    })))
+  }, 120000)
+
   test("an exhausted worker keeps the clean partial, never the forced match", async () => {
     const { result, exported } = await run([
       edit("base", "near"), finish(), edit("near", "forced"), finish(),
@@ -392,6 +412,12 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
     expect(events("write-up")[0]).toContain("97%")
   })
+
+  test("a later unchecked edit gets a final check even after a saved partial", async () => {
+    const { events, result } = await run([edit("base", "near"), finish(), edit("near", "right"), done(), done(), done()], config, 5)
+    expect(events("check").map(c => c.score_after)).toEqual([97, 100])
+    expect(result.check?.patch).toContain("+right")
+  }, 120000)
 
   test("a better saved partial appears in the next first message without changing the checkout", async () => {
     const journal = new Journal(":memory:")
