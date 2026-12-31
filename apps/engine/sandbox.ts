@@ -71,17 +71,29 @@ export interface Sandbox {
 
 // A process group misses detached jobs. A Linux subreaper adopts even their
 // grandchildren and reaps zombies before the next tool can touch the tree.
-const reap = `import ctypes, os, signal, subprocess, sys
+export const reap = (after = "") => `import ctypes, os, signal, subprocess, sys
 if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
     sys.exit("Cannot supervise shell processes")
 status = subprocess.call(sys.argv[1:])
-while children := open(f"/proc/self/task/{os.getpid()}/children").read().split():
-    for child in map(int, children):
+# Daytona does not expose /proc/.../children. Only scan when a child lives.
+while True:
+    try:
+        if os.waitpid(-1, os.WNOHANG)[0]:
+            continue
+    except ChildProcessError:
+        break
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
         try:
-            os.kill(child, signal.SIGKILL)
-        except ProcessLookupError:
+            with open("/proc/" + pid + "/stat", "rb") as f:
+                stat = f.read().rsplit(b")", 1)[1].split()
+            if int(stat[1]) == os.getpid():
+                os.kill(int(pid), signal.SIGKILL)
+                os.waitpid(int(pid), 0)
+        except (FileNotFoundError, ProcessLookupError):
             pass
-        os.waitpid(child, 0)
+${after}
 sys.exit(status if status >= 0 else 128 - status)`
 
 // Only the private builder gets a writable base. Its copy can outlive the
@@ -118,7 +130,7 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
   // the writable layer and mounts, including all unchecked edits.
   const restart = host("podman", ["restart", "--time=0", name]).pipe(Effect.asVoid)
   const exec = (argv: string[], input = "", seconds = config.commandSeconds) => {
-    const supervisor = argv[0] === "bash" ? ["nice", "-n", "10", "python3", "-IS", "-c", reap] : []
+    const supervisor = argv[0] === "bash" ? ["nice", "-n", "10", "python3", "-IS", "-c", reap()] : []
     return host("podman", ["exec", "-i", name, ...supervisor,
       "timeout", "--kill-after=2", String(seconds), ...argv], input, (seconds + 30) * 1000).pipe(
       // A killed Podman client leaves the command running inside the guest.
