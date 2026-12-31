@@ -36,6 +36,7 @@ TURTLE, FIRE, MOVE = "src/Enemy/tamaNoko.cpp", "src/Enemy/hinokuri2.cpp", "isCol
 WRONG_STATE = "\t\treturn true;\n\n\tif (mSpine->getCurrentNerve() == &TNerveTamaNokoSleep::theNerve()) {\n"
 SHADE, SHADE_HEAD = "src/MarioUtil/ShadowUtil.cpp", "TModelShadow::TModelShadow(SDLModelData* param_1, void* param_2, int param_3) {\n"
 SHADE_TABLES = "\tconst f32 signX[4] = { 1.0f, 1.0f, -1.0f, -1.0f };\n\tconst f32 signZ[4] = { 1.0f, -1.0f, 1.0f, -1.0f };\n"
+FALL = "} else if (%s) {\n\t\t\tSMSGetMarDirector()->fireStartDemoCamera(\n\t\t\t    \"bgeso_fall_camera2\","
 LOAD_SHADE = "load__19TMBindShadowManagerFR20JSUMemoryInputStream"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
@@ -314,6 +315,11 @@ CASES = {
         lambda: edit("src/Animal/BeeHive.cpp", 'newAndRegisterObjByEventID(itemEventId, "")', 'newAndRegisterObjByEventID(coinEventId, "")'),
         lambda a: a["score_before"] < 100 and any("In load__8TBeeHiveFR20JSUMemoryInputStream in mario/Animal/BeeHive the place" in w for w in a["warnings"]),
         ["--function", "load__8TBeeHiveFR20JSUMemoryInputStream"],
+    ),
+    "a condition turned around, and the names stay where they are": (
+        lambda: edit("src/Enemy/bossgesso.cpp", FALL % "SMSGetMarDirector()->getCurrentScenario() == 4", FALL % "!self->is2ndFightNow()"),
+        lambda a: a["score_after"] < 100 and any('uses constant "bgeso_fall_camera2" where the game has constant "bgeso_fall_camera", and the instructions around' in w for w in a["warnings"]),
+        ["--function", "execute__11TNerveBGDieCFP24TSpineBase<10TLiveActor>"],
     ),
     "two tables of the original that no code uses": (
         lambda: edit(SHADE, SHADE_HEAD, SHADE_HEAD + SHADE_TABLES),

@@ -195,6 +195,14 @@ It warns only about what the edit mixes up, or what shows for the first time bec
 
 In the game at a100887be, 10 of the 1,395 unfinished functions with the right instructions have such a place. Of 1,500 wrong variables put into the game, 51 leave all instructions right, and the check warns about 50 of these. A variable that lives in a register has no place in the stack, so the check cannot see that one.
 
+### A wrong value in an unfinished function
+
+`values` needs a function whose instructions are all right. In any other function whose instructions the edit changes, `gc check` looks at the places where at least five right instructions stand in a row. When one of these uses a number, a string or a name that the original does not use there, `warnings` gives both and the number of the instruction. This never changes `status`.
+
+A wrong value that stood there before the edit gets the warning too, because an edit can turn a condition around and leave its two sides where they were. One edit did that in `TNerveBGDie`: the instructions got better, and the two fights against the boss had swapped their cameras.
+
+Of 71 wrong numbers put into real patches that the check passes, it warns about 63. The 90 real patches themselves get no such warning. A wrong value with fewer than five right instructions around it stays silent, and so do jump tables, because the code that they point to still moves.
+
 ### Tables that no code uses
 
 An array that nothing reads is refused as padding, and an unused static as a trick. But the original keeps the tables of functions that the linker threw away. `TModelShadow::TModelShadow()` is one of these, and its file still holds two tables of four floats.

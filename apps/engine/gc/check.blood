@@ -243,7 +243,11 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
                     let (was, now) = (wrong_operands(old, theirs), wrong_operands(new, theirs))
                     // The instructions were right and still are, so the code did not move.
                     if was is .Some(_) && now is .Some(_) { how = if moves_frame(old, new) { .Stack } else { .Same } }
-                    out.values.append_move(if was is .None && now is .None { lost_values(u.name, g.name, code_of(old, []), code_of(new, []), code_of(theirs, [])) } else { compare_values(u.name, g.name, was, now) })
+                    let near: Vec<str> = if now is .None { near_warnings(u.name, g.name, near_operands(g.name, old, theirs), near_operands(g.name, new, theirs)) } else { [] }
+                    let rows = if was is .None && now is .None { lost_values(u.name, g.name, code_of(old, []), code_of(new, []), code_of(theirs, [])) } else { compare_values(u.name, g.name, was, now) }
+                    // A lost value has its own sentence.
+                    if !rows.any({ r => r.state == "lost" }) { out.warnings.append_move(near) }
+                    out.values.append_move(rows)
                 }
                 if how == .Stack { by_frame.push(g.name.clone()) }
                 if how != .Same {

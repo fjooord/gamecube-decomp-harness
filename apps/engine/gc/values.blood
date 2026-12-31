@@ -19,6 +19,43 @@ pub fn wrong_operands(ours: Body, target: Body) -> Option<Vec<Operand>> {
     .Some(out)
 }
 
+/// The same for a function that has a wrong instruction somewhere: only the instructions in a row of right ones count. The jump tables of such
+/// a function go to places that still move.
+pub fn near_operands(function: str, ours: Body, target: Body) -> Vec<Operand> {
+    let out: Vec<Operand> = []
+    let partners = align(shapes(ours), shapes(target))
+    for i in 0..partners.len() {
+        if !stands_in_a_row(partners, i) { continue }
+        let j = partners[i].to_u64()
+        let kind = hidden_kind(ours, target, i, j)
+        let (x, y) = (refers_to(ours, i), refers_to(target, j))
+        if kind != "" && !x.contains("$function+") { out.push(Operand { at: i, kind, ours: readable(x, ours.words[i]), original: readable(y, target.words[j]) }) }
+    }
+    out
+}
+
+/// The keys of the instructions without what they use.
+priv fn shapes(b: Body) -> Vec<str> {
+    let blank = b.clone()
+    for i in 0..blank.words.len() {
+        if blank.points_to[i] != "" { blank.points_to[i] = "it" }
+        blank.starts[i] = ""
+    }
+    code_of(blank, []).keys.clone()
+}
+
+/// The warnings about an unfinished function that the edit changed: what it uses now, and the original does not. A pair that was there before
+/// can be wrong since the edit, when that turned a condition around.
+pub fn near_warnings(unit: str, function: str, before: Vec<Operand>, now: Vec<Operand>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in now {
+        let was_there = before.any({ b => b.ours == n.ours && b.original == n.original })
+        let text = "$function in $unit uses ${differing(n.ours, n.original, function)} where the game has ${differing(n.original, n.ours, function)}, and the instructions around it are right (instruction ${n.at})${if was_there { ". It stood there before the edit too. When the edit turned a condition around, the two sides must change places" } else { "" }}"
+        if !out.contains(text) { out.push(text) }
+    }
+    out
+}
+
 /// Does any place in the stack differ?
 pub fn moves_frame(x: Body, y: Body) -> bool {
     for i in 0..std.num.min(x.words.len(), y.words.len()) { if x.masks[i] | y.masks[i] == 0 && is_stack_pair(x.words[i], y.words[i]) { return true } }

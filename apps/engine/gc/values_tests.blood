@@ -18,6 +18,35 @@ test "what a function with right instructions uses" {
     assert wrong_operands(other, game) == .None
 }
 
+/// `rlwinm; bl call; lfs f1,value; li r4,1; li r4,2; li r4,3`: the first one is wrong in ours.
+priv fn unfinished(is_ours: bool, value: str, call: str) -> Body {
+    let none: Vec<str> = Vec.filled(6, "")
+    Body {
+        words: [if is_ours { 0x546007FE } else { 0x5460063E }, 0x48000001, 0xC0200000, 0x38800001, 0x38800002, 0x38800003], masks: [0, 0x3FFFFFC, 0x1FFFFF, 0, 0, 0],
+        points_to: ["", "$call|10.0", "$value|109.0", "", "", ""], carries: none.clone(), starts: none.clone(),
+    }
+}
+
+test "a value between right instructions of an unfinished function" {
+    let game = unfinished(false, "constant 0x41f0", "act__3TFoFv")
+    let right = unfinished(true, "constant 0x41f0", "act__3TFoFv")
+    let wrong = unfinished(true, "constant 0x4170", "act__3TFoFv")
+    assert near_operands("f", right, game) == []
+    assert near_operands("f", wrong, game) == [Operand { at: 2, kind: "constant", ours: "15.0", original: "30.0" }]
+    let text = "f in u uses 15.0 where the game has 30.0, and the instructions around it are right (instruction 2)"
+    assert near_warnings("u", "f", near_operands("f", right, game), near_operands("f", wrong, game)) == [text.clone()]
+    // It is older than the edit, or the edit turned the condition in front of it around.
+    let older = "$text. It stood there before the edit too. When the edit turned a condition around, the two sides must change places"
+    assert near_warnings("u", "f", near_operands("f", wrong, game), near_operands("f", wrong, game)) == [older]
+    assert near_warnings("u", "f", near_operands("f", wrong, game), near_operands("f", right, game)) == []
+    // Four in a row can agree by chance.
+    let other = wrong.clone()
+    other.words[5] = 0x546007FE
+    assert near_operands("f", other, game) == []
+    // A jump table of the function itself.
+    assert near_operands("f", unfinished(true, "constant 0 0:f+8 4:f+16", "act__3TFoFv"), unfinished(false, "constant 0 0:f+12 4:f+20", "act__3TFoFv")) == []
+}
+
 priv fn is(at: u64, ours: str) -> Operand { Operand { at, kind: "constant", ours: ours.clone(), original: "1.0" } }
 
 test "what an edit did to a value" {
