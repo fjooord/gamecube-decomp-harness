@@ -16,40 +16,41 @@ stack_only differs from the second opinion: 0 []
 
 == checks (this part ran again later, in 5 parts with 1 CPU each, on a busy box)
 ok    0.0 s an untouched tree: nothing 
-ok    3.4 s a real improvement (upstream 15ffa7ee, CardManager): passed 
-ok    3.4 s the same, badly formatted: passed 
-ok    3.4 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
-ok   30.2 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
-ok    1.7 s a comment only: nothing 
-ok    2.9 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the local `room`, and nothing reads it; src/System/CardManager.cpp:159 adds the padding array `room`; only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by p
-ok    3.3 s an inline getter that only moves the stack, to 100%: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. People read the field itself in 738 methods, and call the getter in 7. With `mPosition` in its place nothing changes in filledInitData__
-ok    3.3 s a new variable that moves the stack the same way, to 100%: rejected src/Player/MarioJump.cpp:679 adds the local `room`, and nothing reads it; only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by place, 0 more by the frame size only, 0 nearer, 0 farther, 0 agai
-ok   28.2 s a loop in place of two equal lines that moves the stack, to 100%: rejected only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by place, 0 more by the frame size only, 0 nearer, 0 farther, 0 against because a right place is wrong now, after 200 tries a wrong edit does 
-ok    1.6 s two declarations that change places, and the original has both variables there: passed 
-ok    1.9 s the same, and a getter: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. People read the field itself in 738 methods, and call the getter in 7. With `mPosition` in its place nothing changes in filledInitData__
-ok    1.6 s an inline getter that only moves the stack, and no function is at 100%: rejected src/Player/MarioRun.cpp:25 calls `getWaterGun()` for `mWaterGun`, a field of its own class. People read the field itself in 30 methods, and call the getter in 0. With `mWaterGun` in its place nothing changes in filledInitData___12
-ok   22.2 s one change that puts the places right in 11 functions, after 20 tries: passed 
-ok   19.6 s the same, and nobody says how many tries it took: rejected execUTurn__8TBaseNPCFv in mario/NPC/NpcWalkTurn went from 99.00833% to 98.925%; zigzagToCurPathNode__11TSpineEnemyFffff in mario/Enemy/enemy went from 98.77742% to 98.73548%; consider__11TEnemyMarioFv in mario/Enemy/enemyMario wen
-ok   22.7 s the same without the repair of a finished function that falls: rejected execute__19TNerveRHGraphWanderCFP24TSpineBase<10TLiveActor> in mario/Enemy/riccohook went from 100% to 99.76087%
-ok   22.4 s one change in 11 functions, after too many tries for the frame alone, with support: passed 
-ok   36.2 s two changes that move frames, and only one of them is proved: rejected include/MoveBG/MapObjBase.hpp:349 calls `getState()` for `mState`, a field of its own class. People read the field itself in 33 methods, and call the getter in 0. With `mState` in its place nothing changes in filledInitData___12TC
-ok   28.9 s a real improvement, and a change that only moves frames: rejected include/MoveBG/MapObjBase.hpp:349 calls `getState()` for `mState`, a field of its own class. People read the field itself in 33 methods, and call the getter in 0. With `mState` in its place nothing changes in filledInitData___12TC
-ok   22.9 s a real improvement, and a change of frames with a proof of its own: passed 
-ok   47.7 s two operators: rejected calcNrm__12TMapObjPlaneFii in mario/MoveBG/MapObjPlane went from 99.829506% to 99.68525%; bind__13TBossHanachanFv in mario/Enemy/BossHanachanMain went from 99.58462% to 99.55385%; only the stack frame supports this edit: operator+
-ok   20.9 s with support, and a finished function falls: rejected execute__19TNerveRHGraphWanderCFP24TSpineBase<10TLiveActor> in mario/Enemy/riccohook went from 100% to 99.76087%
-ok   25.1 s a getter that people really call in its own class, and a clamp that the code shows, to 100%: passed 
-ok   14.9 s an own getter that the instructions prove: passed 
-ok   17.7 s an own getter, and the history does not have the people's revision: rejected getBookmarkInfos___12TCardManagerFv in mario/System/CardManager went from 98.71795% to 98.69231%; only the stack frame supports this edit: 0 of 2 functions with a wrong place come right by place, 0 more by the frame size only, 2 n
-ok   36.1 s an own getter of a class that the source itself declares: rejected src/System/CardManager.cpp:87 calls `getWriteCount()` for `mWriteCount`, a field of its own class. People read the field itself in 2 methods, and call the getter in 0. With `mWriteCount` in its place nothing changes in filledInitD
-ok    2.2 s an accessor that the docs of the game refute: rejected src/Player/MarioPhysics.cpp:102 calls `SMSGetMap()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor refuted; it does not build: FAILED: build/GMSJ01/src/Player/MarioPhysics.o  ### mwcceppc.exe Compiler: #    File: src\Player\
-ok    1.3 s a getter for one of two reads of the same object: rejected barProcess__6TMarioFv in mario/Player/MarioPhysics went from 99.92105% to 99.86184%; only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by place, 0 more by the frame size only, 0 nearer, 0 fart
-ok    1.6 s a named result that nothing reads, in better code: passed 
-ok    1.3 s a reference to a plain value: rejected src/MoveBG/MapObjMamma.cpp:505 makes `mtx` a reference to a plain `MtxPtr`, which only adds a slot to the stack; only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by place, 0 more by the frame
-ok    2.5 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
-ok   17.7 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
-ok    2.6 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
-ok    1.2 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
+ok    3.1 s a real improvement (upstream 15ffa7ee, CardManager): passed 
+ok    3.1 s the same, badly formatted: passed 
+ok    3.1 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
+ok   24.4 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
+ok    1.4 s a comment only: nothing 
+ok    2.4 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the local `room`, and nothing reads it; src/System/CardManager.cpp:159 adds the padding array `room`; only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by p
+ok    2.7 s an inline getter that only moves the stack, to 100%: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. People read the field itself in 738 methods, and call the getter in 7. With `mPosition` in its place nothing changes in filledInitData__
+ok    2.6 s a new variable that moves the stack the same way, to 100%: rejected src/Player/MarioJump.cpp:679 adds the local `room`, and nothing reads it; only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by place, 0 more by the frame size only, 0 nearer, 0 farther, 0 agai
+ok   23.3 s a loop in place of two equal lines that moves the stack, to 100%: rejected only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by place, 0 more by the frame size only, 0 nearer, 0 farther, 0 against because a right place is wrong now, after 200 tries a wrong edit does 
+ok    1.5 s two declarations that change places, and the original has both variables there: passed 
+ok    1.5 s the same, and a getter: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. People read the field itself in 738 methods, and call the getter in 7. With `mPosition` in its place nothing changes in filledInitData__
+ok    1.4 s an inline getter that only moves the stack, and no function is at 100%: rejected src/Player/MarioRun.cpp:25 calls `getWaterGun()` for `mWaterGun`, a field of its own class. People read the field itself in 30 methods, and call the getter in 0. With `mWaterGun` in its place nothing changes in filledInitData___12
+ok   17.8 s one change that puts the places right in 11 functions, after 20 tries: passed 
+ok   17.8 s the same, and nobody says how many tries it took: rejected execUTurn__8TBaseNPCFv in mario/NPC/NpcWalkTurn went from 99.00833% to 98.925%; zigzagToCurPathNode__11TSpineEnemyFffff in mario/Enemy/enemy went from 98.77742% to 98.73548%; consider__11TEnemyMarioFv in mario/Enemy/enemyMario wen
+ok   17.7 s the same without the repair of a finished function that falls: rejected execute__19TNerveRHGraphWanderCFP24TSpineBase<10TLiveActor> in mario/Enemy/riccohook went from 100% to 99.76087%
+ok   18.2 s one change in 11 functions, after too many tries for the frame alone, with support: passed 
+ok   30.0 s two changes that move frames, and only one of them is proved: rejected include/MoveBG/MapObjBase.hpp:349 calls `getState()` for `mState`, a field of its own class. People read the field itself in 33 methods, and call the getter in 0. With `mState` in its place nothing changes in filledInitData___12TC
+ok   23.9 s a real improvement, and a change that only moves frames: rejected include/MoveBG/MapObjBase.hpp:349 calls `getState()` for `mState`, a field of its own class. People read the field itself in 33 methods, and call the getter in 0. With `mState` in its place nothing changes in filledInitData___12TC
+ok   18.5 s a real improvement, and a change of frames with a proof of its own: passed 
+ok   41.8 s two operators: rejected calcNrm__12TMapObjPlaneFii in mario/MoveBG/MapObjPlane went from 99.829506% to 99.68525%; bind__13TBossHanachanFv in mario/Enemy/BossHanachanMain went from 99.58462% to 99.55385%; only the stack frame supports this edit: operator+
+ok   17.2 s with support, and a finished function falls: rejected execute__19TNerveRHGraphWanderCFP24TSpineBase<10TLiveActor> in mario/Enemy/riccohook went from 100% to 99.76087%
+ok   22.0 s a getter that people really call in its own class, and a clamp that the code shows, to 100%: passed 
+ok   14.3 s an own getter that the instructions prove: passed 
+ok   14.6 s an own getter, and the history does not have the people's revision: rejected getBookmarkInfos___12TCardManagerFv in mario/System/CardManager went from 98.71795% to 98.69231%; only the stack frame supports this edit: 0 of 2 functions with a wrong place come right by place, 0 more by the frame size only, 2 n
+ok   29.9 s an own getter of a class that the source itself declares: rejected src/System/CardManager.cpp:87 calls `getWriteCount()` for `mWriteCount`, a field of its own class. People read the field itself in 2 methods, and call the getter in 0. With `mWriteCount` in its place nothing changes in filledInitD
+ok    1.7 s an accessor that the docs of the game refute: rejected src/Player/MarioPhysics.cpp:102 calls `SMSGetMap()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor refuted; it does not build: FAILED: build/GMSJ01/src/Player/MarioPhysics.o  ### mwcceppc.exe Compiler: #    File: src\Player\
+ok    1.5 s a getter for one of two reads of the same object: rejected barProcess__6TMarioFv in mario/Player/MarioPhysics went from 99.92105% to 99.86184%; only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by place, 0 more by the frame size only, 0 nearer, 0 fart
+ok    1.4 s a named result that nothing reads, in better code: passed 
+ok    1.1 s a reference to a plain value: rejected src/MoveBG/MapObjMamma.cpp:505 makes `mtx` a reference to a plain `MtxPtr`, which only adds a slot to the stack; only the stack frame supports this edit: 0 of 0 functions with a wrong place come right by place, 0 more by the frame
+ok    2.1 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
+ok   16.1 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
+ok    2.4 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
+ok    0.9 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
 ok    0.2 s code that does not compile: rejected it does not build: FAILED: build/GMSJ01/src/System/CardManager.o  ### mwcceppc.exe Compiler: #    File: src\System\CardManager.cpp # ----------------------------------- #     139: s32 TCardManager::getLoadIndex(TCardManager::TCrit
+ok    2.7 s gc form, 5 texts in 9 files: {'field': 'right', 'one line': 'nothing', 'reference': 'against', 'turned': 'against', 'wrong': 'error'} 
 ok  gc --help ends with 0 
 ok  gc check --help ends with 0 
 ok  gc check --function filledInitData___12TCardManagerFP12CARDFileInfo --support   ends with 2 
@@ -146,6 +147,16 @@ On 1607 patches with a base that only people wrote, both give the same answers a
   exec__23JPADrawExecRotBillBoard: BOOL isInvisibleParticle() rides along with a repair of the code. 1 different function right, 1 against.
   perform__8TFishoid: two getters in clipBoids and performItem, which are pasted into other functions. 1 function right each.
 Time of patches with one source file: 1.0 s before and after. A patch of 11 files with 5 shared changes and 1 CPU: 21.5 s before, 33.5 s after, 192 MB.
+
+== the words of gc form (measured apart from run.sh, with --tries 0)
+Wrong texts: 120 inline getters and tests of include/ on 15ffa7ee, each used in 3 files or more, with a local copy, another type, another test or a
+second getter. Each in up to 10 files that call it and have nearly finished functions. 455 texts: 201 against, 199 nothing, 52 chance, 3 error.
+Known causes: 64 texts for 11 causes, all refuted before: 44 against, 9 nothing, 7 chance, 3 error, 1 mixed ((void)(result -= other) in TVec3::operator-).
+True texts:
+  TPathNode::getPoint, unk0->mPosition: right (11 different functions, 2 against) with the repairs that it needs kept in /work, mixed (7, 6) without them
+  TVec3::operator= not declared: code (9 functions nearer, 3 farther)
+  MSound::gateCheck: chance (4 functions, all changed by the text itself)
+Time with 1 CPU and 1 GB: 10 texts in 20 files 10.9 s, 5 texts in 9 files 3 s.
 
 == small-1
 small file, mario/JSystem/JKernel/JKRExpHeap, sandbox with 1 CPU

@@ -104,14 +104,17 @@ pub fn apply_patch(folder: str, patch: str, level: u64, scratch: str) needs { st
 }
 
 /// The unified diff from `/work` to `tree` for `files`.
-pub fn tree_diff(tree: str, files: [str]) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+pub fn tree_diff(tree: str, files: [str]) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } { tree_diff_with(tree, files, 3)? }
+
+/// The same with so many lines around each change.
+pub fn tree_diff_with(tree: str, files: [str], around: u64) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let out = ""
     for f in files {
         let was = std.sys.Fs.exists("$WORK/$f")?
         let is_there = std.sys.Fs.exists("$tree/$f")?
         let a = if was { "$WORK/$f" } else { "/dev/null" }
         let b = if is_there { "$tree/$f" } else { "/dev/null" }
-        let run = std.sys.run_bytes(command("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", a, b], tree), 0)?
+        let run = std.sys.run_bytes(command("git", ["diff", "--no-index", "-U$around", "--no-color", "--no-ext-diff", a, b], tree), 0)?
         let text = std.text.from_utf8_lossy(run.stdout)
         // The names in git's own header are those of the two folders.
         let .Some(at) = (try text.find("\n@@ ")).ok() else { continue }

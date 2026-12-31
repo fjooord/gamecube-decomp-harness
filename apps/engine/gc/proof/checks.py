@@ -237,6 +237,20 @@ for name, (change, right, *more) in CASES.items():
     if not ok:
         print("   ", json.dumps(answer)[:1500])
 git("checkout", "-q", "HEAD", "--", ".")
+# The same inline function in five texts, in the files that paste it. The repair of the hook is kept in /work, so it is no part of the answer.
+mend_the_hook()
+UNITS = [f"mario/Enemy/{x}" for x in ("enemy", "walkerEnemy", "bosspakkun", "hamukuri", "elecNokonoko", "fireWanwan", "tobiPuku", "igaiga", "riccohook")]
+TEXTS = {"field": POSITION.replace("getPosition()", "mPosition"), "one line": "\t\t\treturn unk0->getPosition(); // the same\n\n\t\treturn unk4;\n", "reference": "\t\t{\n\t\t\tconst JGeometry::TVec3<f32>& pos = unk0->mPosition;\n\t\t\treturn pos;\n\t\t}\n\n\t\treturn unk4;\n",
+         "turned": "\t\t{\n\t\t}\n\t\telse\n\t\t\treturn unk4;\n\n\t\treturn unk0->mPosition;\n", "wrong": "\t\t\treturn unk0->mPos;\n\n\t\treturn unk4;\n"}
+WORDS = {"field": "right", "one line": "nothing", "reference": "against", "turned": "against", "wrong": "error"}
+with open("/tmp/forms.json", "w", encoding="utf-8") as f:
+    json.dump({"variants": [{"id": k, "edits": [{"path": POINT, "old": POSITION, "new": v}]} for k, v in TEXTS.items()]}, f)
+start = time.time()
+answer = gc(tool, "form", "--batch", "/tmp/forms.json", "--tries", "0", *[w for u in UNITS for w in ("--unit", u)])
+words = {r["id"]: r["word"] for r in answer.get("forms", [])}
+bad += words != WORDS
+print("ok " if words == WORDS else "BAD", f"{time.time() - start:5.1f} s", f"gc form, {len(TEXTS)} texts in {len(UNITS)} files: {words}", "" if words == WORDS else json.dumps(answer)[:3000])
+git("checkout", "-q", "HEAD", "--", ".")
 for words, code in ((["--help"], 0), (["check", "--help"], 0), (["check", "--function", INIT, "--support", " "], 2), (["check", "--support"], 2)):
     run = subprocess.run([tool, *words], cwd="/work", capture_output=True, text=True)
     ok = run.returncode == code and (code or "--tries N" in run.stdout)
