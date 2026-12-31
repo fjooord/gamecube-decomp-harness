@@ -300,7 +300,7 @@ A repair of shared code can show a second mistake in another function. So an unf
 |---|---|---|
 | Needs `--support` | no | yes |
 | What the edit must bring | 3 or more functions become exact, and more than fall by code | 10 functions get better by code for each one that falls |
-| A function may lose | 0.5 points | 0.1 points, also by its frame |
+| A function may lose | 0.5 points, also by its frame when another one falls by code | 0.1 points, also by its frame |
 | Copies | count once among the exact ones | count once on both sides |
 
 These rules never let a finished function fall. When the edit changes some of the falling functions itself, `evidence` says how many.

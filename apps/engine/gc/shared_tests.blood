@@ -118,6 +118,11 @@ test "a small fall by code next to three functions that become exact" {
     moved.push(new_code("half", 90.0, 89.5))
     let (falls, worse, text) = who_falls(moved, false)
     assert falls == ["half code 0"] && worse.is_empty() && text.contains("3 different functions become exact")
+    // An unfinished function that loses as little by its frame falls with it.
+    let framed = moved.clone()
+    framed.append_move([Moved { from: 99.0, to: 98.8, ..a_loser("frame") }, Moved { from: 99.0, to: 98.4, ..a_loser("far") }, Moved { from: 100.0, to: 99.9, ..a_loser("done") }])
+    let (both, left, why) = who_falls(framed, false)
+    assert both == ["half code 0", "frame frame 12"] && left == ["far", "done"] && why.ends_with("2 unfinished functions lose up to 0.5 points, 1 in the code and the others by the frame")
     // Too much, finished or gone.
     moved.append_move([new_code("more", 90.0, 89.4)])
     assert who_falls(moved, false).1 == ["more"]

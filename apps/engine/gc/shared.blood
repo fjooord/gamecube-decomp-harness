@@ -501,7 +501,8 @@ pub fn take_code_falls(moved: Vec<Moved>, e: Edits, supported: bool, mut changes
     // Here a fall by the frame needs as many better ones as a fall by code.
     let by_many = !by_matches && supported && !down.is_empty() && without_copies(up) >= FOR_EACH_FALL * without_copies(down)
     if !FALLS || !(by_matches || by_many) { return "" }
-    let taken = (if by_matches { code } else { down }).filter({ m => m.from - m.to <= (if by_matches { CODE_FALL } else { SMALL_FALL }) }).map({ m => m.clone() })
+    // The same small loss by the frame is no worse than one by code.
+    let taken = down.filter({ m => m.from - m.to <= (if by_matches { CODE_FALL } else { SMALL_FALL }) }).map({ m => m.clone() })
     if taken.is_empty() { return "" }
     changes = changes.filter({ c => !taken.any({ m => is_row(c, m) }) }).map({ c => c.clone() })
     let most = 0.0
@@ -512,7 +513,9 @@ pub fn take_code_falls(moved: Vec<Moved>, e: Edits, supported: bool, mut changes
     let lose = one_or(taken.len(), "unfinished function loses", "unfinished functions lose")
     let own = taken.filter({ m => is_edited(e, m.function) }).len()
     let chosen = if own == 0 { "" } else { ". The edit changes $own of them itself" }
-    if by_matches { return "$exact different functions become exact, and $lose up to ${round_points(most)} points in their code$chosen" }
+    let by_code = taken.filter({ m => m.code }).len()
+    let how = if by_code == taken.len() { "points in their code" } else { "points, $by_code in the code and the others by the frame" }
+    if by_matches { return "$exact different functions become exact, and $lose up to ${round_points(most)} $how$chosen" }
     "Small falls next to many gains: ${without_copies(up)} different functions get better in their code by ${round_points(sum_points(up))} points in all, and $lose ${round_points(sum_points(taken))} points in all, none more than $SMALL_FALL$chosen"
 }
 
