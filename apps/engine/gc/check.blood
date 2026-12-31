@@ -319,7 +319,11 @@ priv fn ask_votes(moved: Vec<Moved>, edits: Edits, claim: Claim, least: u64, uni
     }
     let out = Ballot { texts: votes.filter({ v => !v.passed }).map({ v => v.text.clone() }) }
     out.texts.append_move(notes)
-    for v in votes { if v.passed { out.texts.push(v.text.clone()) } }
+    let by_code = votes.filter({ v => v.support == .Code }).map({ v => v.cause.title.clone() })
+    // The judge reads only 2,400 bytes, and a library import can have 20 of them.
+    let many = by_code.len() > 4
+    for v in votes { if v.passed && !(many && v.support == .Code) { out.texts.push(v.text.clone()) } }
+    if many { out.texts.push("${by_code.len()} shared changes are proved by code: ${some_names(by_code, 500)}") }
     out.votes = move votes
     out
 }

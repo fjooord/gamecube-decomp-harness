@@ -60,6 +60,58 @@ test "two operators, two overloads and two users of a common name are not one ch
     assert causes_in([get, needs]) == ["get of a/Vec.hpp: 0 1", "scale of a/Mtx.hpp: 1"]
 }
 
+const TEXT: str = "bool TEm::canJump() const\n{\n\treturn find(\n\t    a)\n\t    .check();\n}\nvoid TEm::walk()\n{\n\tstep(1);\n}\n"
+
+priv fn edits_in(places: Vec<(str, u64, u64, str, str)>) -> Edits { count_edits(a_diff(places), { f => if f.ends_with(".cpp") { TEXT.clone() } else { NODE.clone() } }, { code => 1 }) }
+
+test "what a change needs has a direction" {
+    let getter: (str, u64, u64, str, str) = ("a/Node.hpp", 9, 9, "", "\tint getNode() const { return mNode; }\n")
+    let head: (str, u64, u64, str, str) = ("a/Em.hpp", 9, 9, "\tBOOL canJump() const;\n", "\tbool canJump() const;\n")
+    let first: (str, u64, u64, str, str) = ("b/em.cpp", 1, 1, "BOOL TEm::canJump() const\n", "bool TEm::canJump() const\n")
+    let last: (str, u64, u64, str, str) = ("b/em.cpp", 5, 5, "\t    .check();\n", "\t    .getNode();\n")
+    let walk: (str, u64, u64, str, str) = ("b/em.cpp", 9, 9, "\tstep(1);\n", "\tstep(2);\n")
+    let e = edits_in([getter, head, first, last, walk])
+    // The declaration, the definition and the last line of its statement are one. The getter takes this user along, and not the other way round.
+    assert find_causes(e).map({ c => "${c.names[0]} ${std.text.join(c.own.map({ i => "$i" }), "")} ${std.text.join(c.hunks.map({ i => "$i" }), "")}" }) == ["getNode 0 0312", "canJump 123 123", "walk 4 4"]
+    // A name alone changes nothing.
+    let name: (str, u64, u64, str, str) = ("a/Node.hpp", 9, 9, "", "class TFoo;\n")
+    assert find_causes(edits_in([name])).is_empty()
+}
+
+test "the compiler says what has to go out too" {
+    let why = "### mwcceppc.exe Compiler:\n#      In: b\\em.cpp\n#    From: b\\all.cpp\n# -----\n#      9: step(2);\n#   Error:   ^\n#   undefined identifier 'getNode'\n"
+    let (file, line, name) = first_error(why)
+    assert file == "b/em.cpp" && line == 9 && name == "getNode"
+    let getter: (str, u64, u64, str, str) = ("a/Node.hpp", 9, 9, "", "\tint getNode() const { return mNode; }\n")
+    let walk: (str, u64, u64, str, str) = ("b/em.cpp", 9, 9, "\tstep(1);\n", "\tstep(2);\n")
+    let e = edits_in([getter, walk])
+    let g = group_hunks(e, e.hunks.map({ h => owner_of(h) }))
+    // First the line itself, then who makes the name.
+    assert who_needs(why, [], e, g) == .Some(1) && who_needs(why, [1], e, g) == .Some(0) && who_needs(why, [0, 1], e, g) is .None
+}
+
+priv fn code_effect(name: str, code: i64) -> Option<Effect> { .Some(Effect { how: .Code, code, worse_frame: false, moved: new_code(name, 90.0, 91.0) }) }
+
+priv fn a_cause(title: str, own: Vec<u64>, hunks: Vec<u64>) -> Cause { Cause { title: title.clone(), names: [], file: "a.hpp", own: own.clone(), hunks: hunks.clone() } }
+
+test "a proof by code counts only for the change that the code needs" {
+    // The getter goes out with the repair, and nothing more gets worse than without the repair alone.
+    let causes: Vec<Cause> = [a_cause("getter", [0], [0, 1]), a_cause("repair", [1], [1])]
+    let nobody: Vec<Vec<str>> = [[], []]
+    let same: Vec<Vec<Option<Effect>>> = [[code_effect("aa", 5), .None], [code_effect("aa", 5), .None]]
+    assert !needs_code(0, causes, same, nobody, []) && needs_code(1, causes, same, nobody, [])
+    // One more function needs the getter itself.
+    let more: Vec<Vec<Option<Effect>>> = [[code_effect("aa", 5), code_effect("bb", 1)], [code_effect("aa", 5), .None]]
+    assert needs_code(0, causes, more, nobody, [])
+    // A function that only came along because of the compiler explains it too.
+    assert !needs_code(0, causes, more, nobody, [[.None, code_effect("bb", 1)]])
+    // Two changes in one line: nobody can tell.
+    let line: Vec<Cause> = [a_cause("one", [0], [0, 2]), a_cause("two", [1], [1, 2])]
+    assert !needs_code(0, line, same, nobody, []) && !needs_code(1, line, same, nobody, [])
+    // A copy of an inline function that only one of them brings.
+    assert needs_code(0, causes, same, [["u set__Fv"], []], []) && !needs_code(0, causes, same, [["u set__Fv"], ["u set__Fv"]], [])
+}
+
 priv fn a_hunk(to: u64, old: str, new: str) -> Hunk { Hunk { file: "x.cpp", at: to, to, old: old.clone(), new: new.clone() } }
 
 test "a hunk goes out and all other lines keep their numbers" {
@@ -79,16 +131,16 @@ test "a function speaks for the one change that it needs" {
     // The first cause and then the second one, for each of the five functions.
     let effects: Vec<Vec<Option<Effect>>> = [[an_effect(a), .None, an_effect(both), an_effect(loser), an_effect(twice)], [.None, an_effect(b), an_effect(both), .None, an_effect(twice)]]
     let nobody = Edits { count: 0, heads: [] }
-    let (first, _) = votes_of(0, effects, [true, true], nobody)
+    let (first, _) = votes_of(0, effects, [true, true], [false, false], nobody)
     assert names_in(first.right) == ["aa__3TFoFv"] && first.against == ["xx__3TFoFv"] && first.touched == 4
     // The first one is proved. So what needs both speaks for the second one now, and against it.
-    let (second, own) = votes_of(1, effects, [false, true], Edits { count: 0, heads: ["TFo::bb()"] })
+    let (second, own) = votes_of(1, effects, [false, true], [false, false], Edits { count: 0, heads: ["TFo::bb()"] })
     assert names_in(second.right) == ["cc__3TFoFv"] && second.against == ["yy__3TFoFv"] && names_in(own.right) == ["bb__3TFoFv"]
 }
 
 test "only a change of frames that passed its vote lets a function fall" {
     let m = Moved { from: 98.0, to: 97.5, ..a_loser("xx") }
-    let cause = Cause { title: "c", names: [], file: "a.hpp", hunks: [] }
+    let cause = Cause { title: "c", names: [], file: "a.hpp", own: [], hunks: [] }
     let e = Edits { count: 1, heads: [] }
     for (support, passed, falls) in [(Support.Frame, true, 1u64), (Support.Frame, false, 0u64), (Support.Code, true, 0u64)] {
         let worse: Vec<Change> = [a_change(m, 98.0)]

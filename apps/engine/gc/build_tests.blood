@@ -40,3 +40,12 @@ test "removing a tree of links leaves what they point to" {
         assert std.sys.Fs.read_text("$kept/deep/file")? == "x"
     }
 }
+
+test "an error counts, and the warnings before it do not" {
+    let warning = "### mwcceppc.exe Compiler:\n#    File: src\\x.cpp\n#     5: int f() { }\n# Warning:           ^\n#   return value expected"
+    let error = "### mwcceppc.exe Compiler:\n#     9: a = b;\n#   Error:   ^\n#   undefined identifier 'b'"
+    let said = only_errors("$warning\n$error\n")
+    // Only the warning says which file it is.
+    assert first_mistake(said) == "undefined identifier 'b'" && said.contains("File: src\\x.cpp\n#     9: a = b;") && !said.contains("return value")
+    assert only_errors("no such file") == "no such file"
+}
