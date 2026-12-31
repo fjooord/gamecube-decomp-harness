@@ -360,7 +360,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           const merged = yield* shared.integrate({ job: id, unit: job.unit, symbol: job.symbol, patch }, result, tries)
           if ("reason" in merged) {
             state.refused = true
-            state.check = { ...result, status: "rejected", reasons: [merged.reason] }
+            state.check = { ...result, status: "rejected", reasons: [merged.detail ?? merged.reason] }
             if (merged.reason === "verification failed") {
               state.stop = "rejected"
               return { status: "rejected", ...merged, ...notices, message: "A clean build failed. Integration is paused. The patch is saved for inspection." }

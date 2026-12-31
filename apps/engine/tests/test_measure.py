@@ -13,11 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "measure"))
 import build
 
 
+def approved(*args):
+    return build.approval_refusal(*args) is None
+
+
 def report(first, second):
     return json.dumps({
         "measures": {"matched_functions": [first, second].count(100), "total_functions": 2,
                      "matched_code": "50", "total_code": "100"},
-        "units": [{"name": unit, "functions": [{"name": "same", "fuzzy_match_percent": score}]}
+        "units": [{"name": unit, "functions": [{"name": "same", "size": 50, "fuzzy_match_percent": score}]}
                   for unit, score in [("a", first), ("b", second)]],
     })
 
@@ -44,8 +48,10 @@ class CombinedBuild(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def attempt(self, output=None, exit_code=0, **options):
+    def attempt(self, output=None, exit_code=0, gate=None, **options):
         def ninja(*args):
+            if args[0] == "/opt/gc/gc":
+                return subprocess.CompletedProcess(args, 0, json.dumps(gate))
             self.assertFalse(self.report.exists())
             if output is not None:
                 self.report.write_text(output)
@@ -60,6 +66,15 @@ class CombinedBuild(unittest.TestCase):
             else:
                 commit.assert_called_once()
             return result
+
+    def test_only_changed_edits_request_a_second_review(self):
+        gate = dict(status="rejected", patch="+old", reasons=["Fall exceeds the owner's limit."])
+        for options, reason in [({"allow": {"rows": []}}, "owner gate failed"),
+                                ({"repair": []}, "repair gate failed"), ({"codeRight": True}, "code-right gate failed")]:
+            self.assertEqual(self.attempt(report(100, 100), gate=gate, patch="+old", recheck=[], **options),
+                             dict(reason=reason, detail=gate["reasons"][0]))
+            self.assertEqual(self.attempt(report(100, 100), gate=gate, patch="+new", recheck=[], **options),
+                             dict(reason="review changed patch"))
 
     def test_refusals_never_advance_the_baseline(self):
         self.assertEqual(self.attempt(report(100, 100), 1)["reason"], "build failed")
@@ -100,9 +115,9 @@ class CombinedBuild(unittest.TestCase):
                 changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"])
                            for r in gains + losses]
                 check = dict(status="passed", patch="edit", better=gains, falls=losses, score_after=95, worse=[])
-                self.assertEqual(build.still_approved(request, check, changes, ["src/example.cpp"]), valid)
-                self.assertFalse(build.still_approved(dict(request, repair=None), check, changes, ["a.h"]))
-                self.assertEqual(build.still_approved(dict(request, mode="replay"), check, changes, ["a.h"]), valid)
+                self.assertEqual(approved(request, check, changes, ["src/example.cpp"]), valid)
+                self.assertFalse(approved(dict(request, repair=None), check, changes, ["a.h"]))
+                self.assertEqual(approved(dict(request, mode="replay"), check, changes, ["a.h"]), valid)
                 self.assertEqual(not build.unexpected_declines(changes, losses, request["allow"]), valid)
                 expected = {(c["unit"], c["symbol"]): c["before"] for c in changes}
                 item = dict(request, rechecked=dict(parent="base", better=gains, falls=losses))
@@ -147,14 +162,14 @@ class CombinedBuild(unittest.TestCase):
         gain = dict(unit="a", symbol="same", before=90, after=99)
         other = dict(unit="b", symbol="same", before=90, after=92)
         scores = {("a", "same"): 90, ("b", "same"): 90}
-        self.assertTrue(build.still_approved(item, check, [gain, other], set()))
+        self.assertTrue(approved(item, check, [gain, other], set()))
         build.replay_scores(scores.copy(), [gain, other], item)
         for changes in ([other], [dict(gain, after=90)], [dict(gain, after=100)], [gain, dict(other, after=89.999)]):
-            self.assertFalse(build.still_approved(item, check, changes, set()))
+            self.assertFalse(approved(item, check, changes, set()))
             with self.assertRaisesRegex(ValueError, "code-right"):
                 build.replay_scores(scores.copy(), changes, item)
         for changed in (dict(patch="other"), dict(score_after=98), dict(falls=[{"change": "frame"}])):
-            self.assertFalse(build.still_approved(item, dict(check, **changed), [gain], set()))
+            self.assertFalse(approved(item, dict(check, **changed), [gain], set()))
 
     def test_shared_repair_recounts_distinct_code_gains_and_refuses_every_loss(self):
         proof = [dict(unit="a", function=str(i), change="code", family=None, **{"from": 90, "to": 95})
@@ -182,7 +197,7 @@ class CombinedBuild(unittest.TestCase):
             check = dict(status="passed", patch="reviewed", score_after=99, worse=[], better=better, falls=list(falls))
             changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"])
                        for r in better + list(falls)]
-            return build.still_approved(request, {**check, **overrides}, changes, files)
+            return approved(request, {**check, **overrides}, changes, files)
 
         self.assertTrue(fits())
         self.assertTrue(fits(falls=[row("loss", 90, 90.4)]))
@@ -212,7 +227,7 @@ class CombinedBuild(unittest.TestCase):
             check = dict(status="passed", patch="reviewed", score_after=91, worse=[], better=list(better), falls=list(falls),
                          sizes=list(sizes), values=list(values))
             changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"]) for r in [*better, *falls]]
-            return build.still_approved({**request, **overrides}, check, changes, files)
+            return approved({**request, **overrides}, check, changes, files)
 
         self.assertTrue(fits())
         self.assertTrue(fits(better=[frame]))

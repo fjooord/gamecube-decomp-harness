@@ -225,64 +225,78 @@ def match_refusal(request, check, scores):
     return refused
 
 
-def still_approved(request, check, changes, paths):
+def approval_refusal(request, check, changes, paths):
     # Only gc can distinguish a change to instructions from a frame movement.
     # The report from the full link must agree with its measurement.
-    if (check.get("status") != "passed" or check.get("patch") != request["patch"]
-            or check.get("formatted") or check.get("worse") != []):
-        return False
+    if not check:
+        return "The compiler check did not run."
+    if check.get("status") != "passed":
+        return " ".join(check.get("reasons", [])) or "The compiler check did not pass."
+    if check.get("patch") != request["patch"] or check.get("formatted"):
+        return "The checked patch differs from the reviewed patch."
+    if check.get("worse") != []:
+        return "Other functions got worse."
     if request.get("repair") is None and not request.get("codeRight"):
-        # A moved exact import cannot turn itself into a partial repair.
-        return (check["score_after"] == 100 and bool(request.get("allow"))
-                and not unexpected_declines(changes, check["falls"], request["allow"]))
+        if check["score_after"] != 100 or not request.get("allow"):
+            return "The approved import no longer matches its target."
+        if unexpected_declines(changes, check["falls"], request["allow"]):
+            return "The losses exceed the approved frame limits."
+        return None
     if check["score_after"] == 100:
-        return False
+        return "The target now needs an exact review."
     if request.get("codeRight"):
-        return (check["falls"] == [] and code_right_scores(request, changes)
-                and any(c["unit"] == request["unit"] and c["symbol"] == request["symbol"]
-                        and (c["before"], c["after"]) == (check["score_before"], check["score_after"]) for c in changes))
+        if check["falls"] or not code_right_scores(request, changes):
+            return "Code right requires a gain below 100% and no losses."
+        if not any(c["unit"] == request["unit"] and c["symbol"] == request["symbol"]
+                   and (c["before"], c["after"]) == (check["score_before"], check["score_after"]) for c in changes):
+            return "The target scores differ from the linked build."
+        return None
     better, falls, facts = check["better"], check["falls"], repaired(facts_of(check))
-    if not repair_scores(request, changes, better, falls, facts_of(check)):
-        return False
+    failure = repair_refusal(request, changes, better, falls, facts_of(check))
+    if failure:
+        return failure
     # The reviewed facts are a proof of their own when all of them are still repaired here.
     reviewed = repaired(request.get("facts"))
     if facts and not falls and (request.get("mode") == "replay" or reviewed and reviewed <= facts):
-        return True
+        return None
     if not enough_gains(changes, better):
-        return False
+        return "Too few distinct functions gained by code."
     gains = {(r["unit"], r["function"]) for r in better if r.get("change") == "code" and r["to"] > r["from"]}
     if all(p.endswith(".cpp") for p in paths) and (
             any(not owner_fall(r, request.get("allow")) for r in falls) or len(gains) != len(better)):
-        return False
+        return "A source-only repair needs code gains and no unapproved losses."
     # A correction can remove the patch that made one of the original gains possible.
-    return request.get("mode") == "replay" or all(
-        (r["unit"], r["function"]) in gains for r in request["repair"])
+    if request.get("mode") != "replay":
+        for row in request["repair"]:
+            if (row["unit"], row["function"]) not in gains:
+                return "Lost the reviewed code gain in " + row["function"] + "."
+    return None
 
 
-def repair_scores(request, changes, better, falls, facts=None):
+def repair_refusal(request, changes, better, falls, facts=None):
     if any(r["to"] <= r["from"] for r in better) or any(r["to"] >= r["from"] for r in falls):
-        return False
+        return "The compiler reported an invalid score change."
     if {(r["unit"], r["function"], r["from"], r["to"]) for r in better + falls} != {
             (c["unit"], c["symbol"], c["before"], c["after"]) for c in changes}:
-        return False
+        return "The compiler changes differ from the linked build."
     if not proved(changes, better, facts, falls):
-        return False
+        return "The repair no longer proves enough gains or corrected facts."
     approved = {(r["unit"], r["function"]): r for r in request.get("falls", [])}
     matches = {r.get("family") or (r["unit"], r["function"]) for r in better if r["from"] < r["to"] == 100}
     for row in falls:
         if row.get("approved") or listed(row, request.get("allow")):
             if not owner_fall(row, request.get("allow")):
-                return False
+                return "The loss exceeds the approved frame limit for " + row["function"] + "."
             continue
         old = approved.get((row["unit"], row["function"]))
         if not old or old.get("approved") or row["from"] >= 100 or row["change"] != old.get("change"):
-            return False
+            return "New or changed loss in " + row["function"] + "."
         drop = Decimal(str(row["from"])) - Decimal(str(row["to"]))
         if drop > Decimal(str(old["from"])) - Decimal(str(old["to"])):
-            return False
+            return "The loss grew in " + row["function"] + "."
         if row["change"] == "code" and (drop > Decimal("0.5") or len(matches) < 3):
-            return False
-    return True
+            return "The code loss in " + row["function"] + " exceeds the repair limit."
+    return None
 
 
 def replay_scores(expected, changes, item):
@@ -298,7 +312,7 @@ def replay_scores(expected, changes, item):
         raise ValueError("Unapproved decline in score history")
     if measured:
         if (measured["parent"] != git("rev-parse", "HEAD") or (repair is None and not allow)
-                or (repair is not None and not repair_scores(item, changes, measured["better"], measured["falls"], measured.get("facts")))):
+                or (repair is not None and repair_refusal(item, changes, measured["better"], measured["falls"], measured.get("facts")))):
             raise ValueError("Unverified corrected repair")
     elif repair is not None and not proved(changes, repair, item.get("facts"), item.get("falls")):
         raise ValueError("Unverified shared repair")
@@ -433,9 +447,13 @@ def measure(request):
                 reason = match_refusal(request, check, after)
                 if reason:
                     return dict(reason=reason)
-            elif not still_approved(request, check, result["changes"], paths):
-                reason = "code-right gate failed" if request.get("codeRight") else "repair gate failed"
-                return dict(reason=reason if mode == "replay" else "review changed patch")
+            elif failure := approval_refusal(request, check, result["changes"], paths):
+                if mode == "add" and (check.get("formatted") or (
+                        check.get("patch") and edits(check["patch"]) != edits(request["patch"]))):
+                    return dict(reason="review changed patch")
+                reason = "code-right gate failed" if request.get("codeRight") else (
+                    "repair gate failed" if repair is not None else "owner gate failed")
+                return dict(reason=reason, detail=failure)
             if request.get("allow") or (mode == "replay" and repair is not None):
                 if repair is not None:
                     repair, facts = check["better"], facts_of(check)

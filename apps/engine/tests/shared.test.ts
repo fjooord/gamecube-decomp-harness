@@ -418,8 +418,11 @@ for (const change of ["unrelated", "void", "fall", "frame"]) test.skipIf(!ready)
           expect(data.integrations).toMatchObject([{ result: { repair: true, exact: 5 } }])
           expect(result.check?.integrated).toBe(shared.latest())
         } else {
-          expect(data.integrations[0].result.reason).toBe("review changed patch")
-          expect(data.reviews.map(r => r.commit)).toEqual([snapshot.commit, parent])
+          const refused = data.integrations[0].result
+          expect(refused.reason).toBe("repair gate failed")
+          expect(refused.detail).toContain(change === "fall" ? "fourth" : change === "void" ? "match3" : "other")
+          expect(result.check?.reasons).toEqual([refused.detail])
+          expect(data.reviews.map(r => r.commit)).toEqual([snapshot.commit])
           expect(shared.latest()).toBe(parent)
         }
       })).pipe(Effect.provide(AgentHost.layer)))
