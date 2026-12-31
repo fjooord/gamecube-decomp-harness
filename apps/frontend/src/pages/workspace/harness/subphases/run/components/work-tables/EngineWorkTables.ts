@@ -90,6 +90,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
 
   const symbol = (label: string, unit: string, job?: Item) => h.div.attr("title", label + " · " + unit).class("min-w-0 truncate").children(
     job ? h.a.class("block truncate text-fg hover:underline").attr("href", href(job.id)).children(label) : label,
+    job?.thinking && job.unit === unit && job.symbol === label ? h.div.class("text-[10px] text-dim").children(job.thinking) : null,
     job && jobs.has(job.id) && job.unit === unit && job.symbol === label
       ? h.div.class("whitespace-normal text-[10px] text-soft").children(codeRightLabel) : null,
     job?.importFile || job?.recheckOf || job?.repairOf || job?.searchSolved ? h.div.class("truncate text-[10px] text-dim").attr("title", originLabel(job)).children(originLabel(job)) : null,
@@ -141,7 +142,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
           h.a.class("block truncate text-fg hover:underline").attr("href", href(r.id))
             .children((s.inferred ? "" : r.place + " · ") + r.symbol),
           h.div.class("truncate text-[10px] " + (quiet(r) || r.wait ? "text-warn" : "text-dim")).children(
-            (r.recheckOf ? "Recheck · " : r.importFile ? "Import · " : "") + (!r.wait && awayFromTools(s, r) ? r.replies + " replies · No tool" : r.step)),
+            (r.thinking ? r.thinking + " · " : "") + (r.recheckOf ? "Recheck · " : r.importFile ? "Import · " : "") + (!r.wait && awayFromTools(s, r) ? r.replies + " replies · No tool" : r.step)),
           r.integration?.reason ? h.div.class("truncate text-[10px] text-warn").children("Refused · " + r.integration.reason) : null),
         cell(score(r.best), "text-soft", r.tests + " tests · Initial " + score(r.initial) +
           (r.lastTest ? " · Last test " + elapsed(s.now - r.lastTest) + " ago" : "")),

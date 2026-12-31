@@ -29,7 +29,11 @@ const probes = Schema.StructWithRest(Schema.Struct({
     label: Schema.String, change: Schema.String, worse: Schema.Number
   }), extra))
 }), extra)
+const origins = Schema.Array(Schema.Tuple([Schema.Int, Schema.Union([
+  Schema.Literal("people"), Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/))
+])]))
 const report = Schema.StructWithRest(Schema.Struct({
+  lineOrigins: Schema.optionalKey(origins),
   job: Schema.String, source: Schema.String, symbol: Schema.String, revision: Schema.String, scoreAfter: Schema.Number,
   state: Schema.String, stackOnly: Schema.Boolean, frameOnly: Schema.NullOr(Schema.Boolean),
   exactByPlace: Schema.NullOr(Schema.Boolean), orderOnly: Schema.Boolean,
@@ -122,32 +126,19 @@ function location(row: Record<string, unknown>, fallback: string) {
     ? row.file + ":" + [...new Set(row.lines)].join("-") : String(row.file ?? fallback)
 }
 
-// A dependent group can explain a patch to the judge, but cannot prove
-// each edit on its own. Inspect every undo before the display limit applies.
-export function unsupportedEdits(report?: Report): string[] {
+// The facts kit can undo a call but fail to compile without its declaration.
+// gc tests the smallest compilable units and keeps separable edits independent.
+export function unsupportedEdits(report: Report | undefined, parts: Check["parts"]): string[] {
   const edits = report?.edits
-  const missing = "Code right needs a complete measurement of each edit on its own."
-  if (!report || !record(edits) || !Array.isArray(edits.rows) || !edits.rows.length || !edits.rows.every(record))
-    return [missing]
-  const rows = editRows(report)
-  const singles = new Set(rows.filter(row => !row.group).map(row => location(row, report.source)))
-  const remove = new Set<string>()
-  const code = (effect: unknown, helps: unknown) => helps !== false && (effect === "instructions" || effect === "registers")
-  for (const row of rows) {
-    if (row.group) {
-      if (!Array.isArray(row.places) || !row.places.length || !row.places.every(record)) return [missing]
-      for (const place of row.places) {
-        const site = location(place, report.source)
-        if (!singles.has(site)) remove.add(site)
-      }
-      continue
-    }
-    if (row.complete !== true || row.dead || row.unmeasuredUsers || row.without === "does not compile" ||
-        !(code(row.target ?? row.without, row.helps) || others(row).some(o => code(o.without, o.helps))))
-      remove.add(location(row, report.source))
+  const reasons: string[] = []
+  if (!record(edits) || edits.complete !== true || !Array.isArray(edits.rows) || !edits.rows.length ||
+      edits.rows.some(row => !record(row) || row.complete !== true || row.unmeasuredUsers) || !parts?.length)
+    reasons.push("Code right needs a complete measurement of the patch and each compilable part.")
+  for (const part of parts ?? []) {
+    if (part.effect === "code" && part.proves.length) continue
+    reasons.push(`Remove the edit at ${part.file}:${part.line} and check again. This part shows no proven code benefit (${part.effect}).\n${part.hunk}`)
   }
-  return [...(edits.complete === true ? [] : [missing]),
-    ...Array.from(remove, site => `Remove the edit at ${site} and check again. Its removal alone shows no proven code benefit.`)]
+  return reasons
 }
 
 function editSummary(r: Report, row: Record<string, unknown>) {
@@ -171,8 +162,12 @@ export function byPlace(evidence?: readonly string[]) {
     /^\d+ edits? puts? \d+ wrong places of .+ right at once \(/.test(line))
 }
 
-export const missing = (reason: string) =>
-  `The measurements are missing: ${reason}. Judge every edit without them and pass nothing that you cannot support.`
+export function incomplete(r: Report) {
+  if (!record(r.edits)) return "missing edit report"
+  const { rows, complete, reason } = r.edits
+  if (complete === true && Array.isArray(rows) && rows.length && rows.every(record)) return
+  return typeof reason === "string" && reason ? reason : Array.isArray(rows) && rows.length ? "incomplete report" : "empty edit report"
+}
 
 // Keep the full measurements in the journal. Only this projection is model-facing.
 export function forJudge(r: Report) {
@@ -194,8 +189,7 @@ export function forJudge(r: Report) {
   const forms = r.forms.filter(record).slice(0, 12).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
     ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))
   const calls = r.calls.filter(record).slice(0, 8).map(({ candidates, ...call }) => call)
-  const reason = typeof measured.reason === "string" ? measured.reason : rows.length ? "incomplete report" : "empty edit report"
-  return { ...(!edits.complete && { missing: missing(reason) }), guide: {
+  return { ...(r.lineOrigins?.length && { lineOrigins: r.lineOrigins }), guide: {
       edits: "What goes wrong when only this edit is taken away.",
       ...(edits.rows.some(row => Array.isArray(row.precedents)) && {
         precedents: precedentGuide
@@ -215,7 +209,7 @@ export function forJudge(r: Report) {
     ...(r.scoreAfter < 100 && { scoreAfter: r.scoreAfter, nearer: r.nearer, farther: r.farther }),
     calls, alternatives: hits(r.alternatives), relocations: hits(r.relocations) }
 }
-// Scorer facts are independent of the optional evidence kit. Keep entire
+// Scorer facts are independent of the evidence kit. Keep entire
 // messages, including any file, line, and count at the end of a warning.
 export function checkFacts(check: Pick<Check, "warnings" | "evidence" | "falls">) {
   function take(items: readonly string[]) {
@@ -250,42 +244,58 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
   if (score === null) return
   const dir = resolve(kit)
   let stage = "installation"
-  const measure = Effect.gen(function* () {
+  const measure = (attempt: number) => Effect.gen(function* () {
+    stage = "installation"
     if (!existsSync(resolve(dir, "facts.py")) || !existsSync(resolve(dir, "gc"))) return
     // The scorer moves allowed declines out of worse. The kit needs all users
     // of a shared inline, even when the target itself is now exact.
     stage = "affected functions"
     const affected = yield* Schema.decodeUnknownEffect(affectedRows)([check.better ?? [], check.worse ?? [], falls ?? []].flat())
     stage = "sandbox"
-    const box = yield* sandbox({ image, game, profile: { facts: dir }, cpus: 1, commandSeconds: 110 })
+    const box = yield* sandbox({ image, game, profile: { facts: dir }, cpus: 1, commandSeconds: 300 })
     stage = "candidate"
     const request = yield* box.exec(["python3", "-IS", "-c", candidate],
-      JSON.stringify({ id, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch, affected,
+      JSON.stringify({ id, attempt, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch, affected,
         ...(score < 100 && { repair: true }) }), 10)
     stage = "measurement"
-    const raw = yield* box.exec(["nice", "-n", "19", "python3", "-B", "/facts/facts.py"], request)
+    const raw = yield* box.exec(["python3", "-B", "/facts/facts.py"], request)
     stage = "report"
     const r = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
     if (r.job !== id || r.symbol !== job.symbol || r.source !== job.source || r.revision !== JSON.parse(request).rev) return
-    if (r.scoreAfter !== score) return
+    if (r.scoreAfter !== score) { stage = "score mismatch"; return }
     if (score < 100 && !Array.isArray(r.nearer)) return
-    return r
-  }).pipe(Effect.scoped, Effect.timeout(120000), Effect.tapError(error => Effect.sync(() => {
+    // Compare in the pinned facts sandbox. A missing parser or a large
+    // patch must not invalidate the compiler evidence already collected.
+    const lineOrigins = yield* Effect.gen(function* () {
+      const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/measure/lines.py").text())
+      const rev = JSON.parse(request).rev
+      const rows = yield* box.exec(["python3", "-IS", "-c", script],
+        JSON.stringify({ base: rev + "^", rev, patch }), 0.8)
+      return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(origins))(rows)
+    }).pipe(Effect.orElseSucceed(() => []))
+    return lineOrigins.length ? { ...r, lineOrigins } : r
+  }).pipe(Effect.scoped, Effect.timeout(330000), Effect.tapError(error => Effect.sync(() => {
     if (error._tag === "TimeoutError" || (error._tag === "SandboxError" && (error.cause as { code?: number })?.code === 124))
       stage = "timeout"
+    else if (error._tag === "SandboxError") {
+      const code = (error.cause as { code?: number })?.code
+      if (typeof code === "number") stage += " (exit " + code + ")"
+    }
   })), Effect.catchCause(() => Effect.succeed(undefined)))
   for (let attempt = 1; attempt <= 2; attempt++) {
     const start = Date.now()
-    const measured = yield* measure
+    const measured = yield* measure(attempt)
     const timing = { commit, ms: Date.now() - start }
     const differences = score < 100 && measured
       ? Array.isArray(measured.farther) ? differentFalls(falls, measured.farther, true) : ["missing farther"]
       : []
-    if (differences.length) {
-      journal.event(id, "facts", { ...timing, failed: "falls", incomplete: true, differences, attempt })
-      continue
+    const failed = !measured ? stage : differences.length ? "falls" : incomplete(measured)
+    if (!failed && measured) {
+      journal.event(id, "facts", { ...timing, attempt, report: measured })
+      return measured
     }
-    journal.event(id, "facts", { ...timing, ...(measured ? { report: measured } : { failed: stage }) })
-    return measured ?? { failed: stage }
+    journal.event(id, "facts", { ...timing, failed, attempt, incomplete: true,
+      ...(differences.length && { differences }), ...(measured && { report: measured }) })
+    if (attempt === 2) return { failed: differences.length ? "inconsistent falls: " + differences.join(", ") : failed ?? stage }
   }
 })

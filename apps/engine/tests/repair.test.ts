@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { imports } from "../jobs"
-import { Journal } from "../store"
+import { scriptedFacts } from "../fake"
+import { auditHistory, Journal } from "../store"
 import { tools } from "../tools"
 import type { Input } from "../review"
 import { emptyUsage } from "../gateway"
@@ -64,6 +65,32 @@ test("one finish runs at most four new extraction checks", async () => {
   const { tried, run } = trial(() => ({ score_after: 95, worse: ["loss"] }))
   await run(header + Array.from({ length: 10 }, (_, n) => part("src/" + n + ".cpp")).join(""))
   expect(tried).toHaveLength(4)
+})
+
+test("worker history finds audit removals without scanning unrelated events", () => {
+  const j = new Journal(":memory:")
+  try {
+    const target = { unit: "demo", symbol: "demo", source: "value.cpp" }
+    const id = j.start(target)
+    for (let i = 0; i < 1000; i++) j.event(id, "message", { role: "assistant" })
+    expect(j.history(target)).toEqual([])
+    const plan = j.db.query("EXPLAIN QUERY PLAN " + auditHistory).all(target.unit, target.symbol)
+    expect(plan).toContainEqual(expect.objectContaining({ detail: expect.stringMatching(/SEARCH e .*audit_removals/) }))
+  } finally { j.db.close() }
+})
+
+test("the audit import requires a reason, distinct losses and no other exception", () => {
+  const item = { source: "a.cpp", unit: "a", symbol: "f", patch: header, note: "audit" }
+  const loss = { unit: "a", function: "f", from: 100, to: 99 }
+  const audit = { by: "audit", reason: "Remove a forced temporary", rows: [loss] }
+  const accepts = (change: object, other = {}) =>
+    Schema.decodeUnknownOption(imports)([{ ...item, takeout: { ...audit, ...change }, ...other }])._tag === "Some"
+  expect(accepts({})).toBe(true)
+  expect(accepts({ rows: [] })).toBe(true)
+  for (const change of [{ reason: " " }, { by: "worker" }, { rows: [loss, loss] }, { rows: [{ ...loss, to: 100 }] },
+    { rows: [{ ...loss, from: 101 }] }]) expect(accepts(change)).toBe(false)
+  for (const other of [{ support: "claim" }, { repair: true }, { code_right: true }])
+    expect(accepts({}, other)).toBe(false)
 })
 
 test("only a supported import can use a fresh, passed repair check with falls", () => {
@@ -150,7 +177,7 @@ test("a supported repair import that finishes the target gets ordinary whole-pat
     const seen: Input[] = []
     const box = { name: "private", exec: () => Effect.succeed("source"), gc: (args: string[]) => {
       expect(args.slice(-2)).toEqual(["--support", support])
-      return Effect.succeed(JSON.stringify({ status: "passed", patch, score_before: 90, score_after: 100,
+      return Effect.succeed(JSON.stringify({ status: "passed", parts_measured: true, frame_parts: [], patch, score_before: 90, score_after: 100,
         reasons: [], falls, repair: true }))
     } }
     const { checkFinish } = tools(job, id, j, box, {
@@ -158,7 +185,7 @@ test("a supported repair import that finishes the target gets ordinary whole-pat
     }, async input => {
       seen.push(input)
       return { text: JSON.stringify({ verdict: "natural", lines: [], why: "All callers checked." }), usage: emptyUsage() }
-    }, () => {}, { repair: true, importSupport: support, second: async input => {
+    }, () => {}, { facts: scriptedFacts, repair: true, importSupport: support, second: async input => {
       expect(input).toEqual(seen[0])
       return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Repair verified." }), usage: emptyUsage() }
     } })

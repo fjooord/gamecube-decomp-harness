@@ -9,7 +9,7 @@ import type { VersionBundle } from "./game-version"
 import { fixture, scripted } from "./fake"
 import { importJobs, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
-import { contextFor } from "./model"
+import { contextFor, efforts } from "./model"
 import { verify } from "./measure/verify"
 import { prepareSwitch } from "./measure/switch"
 import { sharedGame } from "./measure"
@@ -113,14 +113,16 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
     if (!game && (!fake || !pending || command === "import"))
       return yield* new WorkerError({ message: "A prepared game is required for live work and imports." })
     const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("claude-opus-5-6"))
+    const retries: Pending[] = []
     const config = {
+      ...(pending && { batchRetry: (job: Pending) => retries.push(job) }),
       factsTool: yield* Config.String("ENGINE_REVIEW_FACTS").pipe(Config.withDefault("./facts-tool")),
       search: yield* Config.Boolean("ENGINE_SEARCH").pipe(Config.withDefault(true)),
       image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
       commandSeconds: 120,
       model,
       reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer)),
-      thinking: yield* Config.schema(Schema.Literals(["low", "medium", "high", "xhigh"]), "ENGINE_THINKING").pipe(Config.withDefault("high")),
+      thinking: yield* Config.schema(Schema.Literals(efforts), "ENGINE_THINKING").pipe(Config.withDefault("high")),
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(contextFor(model)))
     }
     yield* writerLock(journal.db)
@@ -150,7 +152,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       }
     }))
     const start = Date.now()
-    const counts = { held: 0, matched: 0, "shared repair": 0, "code right": 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const counts = { held: 0, matched: 0, "shared repair": 0, "code right": 0, "taken out by the audit": 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
     const dispatch = (job: Pending, unavailable: (down: boolean) => void, place: number, waiting: number,
       places = Math.min(workers, pending?.length ?? 0)) => Effect.gen(function* () {
@@ -173,21 +175,23 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
           const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
           const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "held" ? "held" : exit.value.status === "clue" ? "clue"
             : exit.value.status === "rejected" ? "rejected" : check?.status !== "passed" ? "nothing"
+            : check.takeout ? "taken out by the audit"
             : check.code_right ? check.integrated ? "code right" : "unsure"
             : check.repair ? check.integrated ? "shared repair" : "unsure"
             : check.score_after === 100 ? check.integrated || !shared ? "matched" : "unsure" : "better"
           counts[outcome]++
           const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
             check ? `${check.score_before}% → ${check.score_after}%` : exit.value.stoppedBy
-          if (imported?.code_right && check?.status === "rejected") console.log(id, check.reasons.join(" "))
+          if ((imported?.code_right || imported?.takeout) && check?.status === "rejected") console.log(id, check.reasons.join(" "))
           console.log(`${id} ${job.symbol} ${outcome} ${detail} ${((Date.now() - began) / 1000).toFixed(1)}s ${formatTokens(t)}`)
         })),
         Effect.catchCause(() => Effect.void)
       )
     }).pipe(Effect.scoped)
-    const task = pending ? queue(pending, workers, dispatch)
+    const task = pending ? queue(pending, workers, dispatch).pipe(
+      Effect.andThen(() => queue(retries, workers, dispatch)))
       : runContinuously(journal.db, resolve(game), values.workers === undefined ? undefined : workers, dispatch, !!fake,
-          values["requeue-nudges"])
+          values["requeue-nudges"], config)
     yield* task.pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
       console.log(`Matched ${counts.matched}, held ${counts.held}, shared repairs ${counts["shared repair"]}, code right ${counts["code right"]}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)

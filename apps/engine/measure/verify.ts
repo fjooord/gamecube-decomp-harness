@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
-import { importApproval } from "../jobs"
+import { importApproval, importTakeout } from "../jobs"
 import { started } from "../agent-home"
 import { sameOwner } from "../lead/schema"
 import { sandbox } from "../sandbox"
@@ -110,7 +110,7 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
     try: () => reserve(), catch: cause => cause instanceof Error ? cause : new Error(String(cause))
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => { complete({ error: "Verification did not complete" }) }))
-  const lookup = db.query<{ unit: string; symbol: string; started: number; patch: string; falls: string | null; repair: string | null; permit: string | null; codeRight: number | null; sizes: string | null; gameValues: string | null }, [string]>(`
+  const lookup = db.query<{ unit: string; symbol: string; started: number; patch: string; audit: string | null; falls: string | null; repair: string | null; permit: string | null; codeRight: number | null; sizes: string | null; gameValues: string | null }, [string]>(`
     SELECT e.data->>'$.unit' unit, j.symbol, j.started, j.result->>'$.check.patch' patch,
       CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.code_right'=1 AND j.result->>'$.check.stack_only'=1
         AND j.result->>'$.check.status'='passed' AND j.result->>'$.check.review.verdict'='natural'
@@ -120,7 +120,7 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
         THEN j.result->>'$.check.falls' END falls,
       CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.repair'=1 AND j.result->>'$.check.status'='passed'
         AND j.result->>'$.check.review.verdict'='natural' THEN j.result->>'$.check.better' END repair,
-      j.result->>'$.check.allow' permit, j.result->>'$.check.sizes' sizes, j.result->>'$.check.values' gameValues
+      j.result->>'$.check.takeout' audit, j.result->>'$.check.allow' permit, j.result->>'$.check.sizes' sizes, j.result->>'$.check.values' gameValues
     FROM job j JOIN event e ON j.id=e.job AND e.kind='start' WHERE j.id=?`)
   const patches = builds.slice(1).map(({ job, hash, result }) => {
     const item = lookup.get(job)
@@ -130,7 +130,9 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
       throw new Error("Missing or inconsistent code-right proof")
     const allow = importApproval(db, job, item?.permit ?? null)
     if (item?.permit && !allow) throw new Error("Missing or inconsistent import approval")
-    return { ...item, allow, falls: JSON.parse(item?.falls ?? "[]"), repair: item?.repair && JSON.parse(item.repair),
+    const takeout = item?.audit && importTakeout(db, job, item.patch, item.audit)
+    if (!!takeout !== !!result.auditProof) throw new Error("Missing or inconsistent audit proof")
+    return { ...item, allow, takeout, auditProof: result.auditProof, falls: JSON.parse(item?.falls ?? "[]"), repair: item?.repair && JSON.parse(item.repair),
       facts: [...JSON.parse(item?.sizes ?? "[]"), ...JSON.parse(item?.gameValues ?? "[]")],
       hash, changes: result.changes, rechecked: result.rechecked }
   })

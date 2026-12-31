@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
-import { call, scripted, fixture as fixtureSchema } from "../fake"
+import { call, scriptedFacts, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
 import { tools } from "../tools"
 import { imports, jobs } from "../jobs"
@@ -47,6 +47,16 @@ const decision = (verdict: Verdict["verdict"]) => ({
   text: JSON.stringify({ verdict, lines: verdict === "nudge" ? ["forced"] : [], why: "Check the alias." }), usage
 })
 
+test("a legacy checker cannot start a worker, even if it knows --parts", async () => {
+  const j = new Journal(":memory:")
+  try {
+    const open = () => Effect.succeed({ name: "legacy", exec: () => Effect.succeed("gc check [--parts]"),
+      gc: () => Effect.die("The checker must be rejected before the first diff") })
+    await expect(Effect.runPromise(work(job, j.start(job), j, { ...config, open }, () => {}, [])
+      .pipe(Effect.provide(AgentHost.layer)))).rejects.toThrow("Update gc")
+  } finally { j.db.close() }
+})
+
 test("image capabilities control accessor tests, prompt and cumulative check tries across jobs", async () => {
   const j = new Journal(":memory:")
   try {
@@ -66,11 +76,11 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
         gc: (args: string[]) => {
           if (args[0] === "diff") return Effect.succeed(JSON.stringify({ ...job, function: job.symbol, score: 90, rows: [] }))
           checks.push(args)
-          return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, patch: "edited", reasons: [],
+          return Effect.succeed(JSON.stringify({ status: "passed", parts_measured: true, frame_parts: [], score_before: 90, score_after: 100, patch: "edited", reasons: [],
             support: "forged", ...(enabled && { falls: [], evidence, fresh: true }) }))
         },
         exec: (argv: string[], input?: string, seconds?: number) => {
-          if (argv[0] === "sh") return Effect.succeed(enabled ? 'accessor\n{"error":"use: gc check [--tries N]"}' : '{"error":"use: gc check"}')
+          if (argv[0] === "sh") return Effect.succeed(enabled ? 'accessor\n{"error":"use: gc check [--parts] parts_measured [--tries N]"}' : '{"error":"use: gc check [--parts] parts_measured"}')
           if (argv[0] === "cat") return Effect.succeed("source")
           probes.push([argv, input, seconds])
           const change = { unit: job.unit, function: job.symbol, from: 90, to: 96, frame_only: false }
@@ -96,7 +106,7 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
       const reader = new Reader(j.db)
       reader.read()
       expect(reader.workerPrompt).toBe(prompt.content)
-      expect(facts).toEqual([{ missing: expect.stringContaining("facts tool disabled"), ...(enabled && { falls: [], evidence }) }])
+      expect(facts).toMatchObject([{ edits: { complete: true }, ...(enabled && { falls: [], evidence }) }])
       if (enabled) {
         expect(data.checks[0]).not.toHaveProperty("fresh")
         expect(data.result.check).toMatchObject({ falls: [], evidence })
@@ -124,7 +134,7 @@ test("only imports accept a bounded lead claim and pass it as one argument", asy
     const calls: string[][] = []
     const box = { name: "import", exec: () => Effect.succeed("source"), gc: (args: string[]) => {
       calls.push(args)
-      return Effect.succeed(JSON.stringify({ status: "passed", score_before: 90, score_after: 100, reasons: [],
+      return Effect.succeed(JSON.stringify({ status: "passed", parts_measured: true, frame_parts: [], score_before: 90, score_after: 100, reasons: [],
         patch: row.patch, evidence: ["Chance 0.35"], support: "forged" }))
     } }
     const { checkFinish } = tools(job, id, j, box, {
@@ -133,7 +143,7 @@ test("only imports accept a bounded lead claim and pass it as one argument", asy
       expect(input.support).toEqual({ claim: support, instructions: "Support claimed by the lead, verify it in the tree." })
       expect(input.facts?.evidence).toEqual(["Chance 0.35"])
       return decision("natural")
-    }, () => {}, { second: async () => decision("natural"), importSupport: support })
+    }, () => {}, { facts: scriptedFacts, second: async () => decision("natural"), importSupport: support })
     await Effect.runPromise(checkFinish(row.note, true, true))
     expect(calls).toEqual([["check", "--function", job.symbol, "--unit", job.unit, "--support", support]])
     expect(j.export(id)!.result.check.support).toBe(support)
@@ -148,7 +158,7 @@ test("a disagreement on code falls blocks review and retries once only on a new 
     for (const [first, moved] of [[[other], false], [[], false], [[{ ...a, to: 89.5 }], false],
       [[{ ...a, from: 90.1 }], false], [[other], true]] as const) {
       const id = j.start(job)
-      const worker = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "same", falls: [a] }
+      const worker = { status: "passed", parts_measured: true, frame_parts: [], score_before: 95, score_after: 100, reasons: [], patch: "same", falls: [a] }
       const box = { name: "worker", exec: () => Effect.succeed("text"), gc: () => Effect.succeed(JSON.stringify(worker)) }
       let checks = 0, reviews = 0, refreshed = 0
       const state = { firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0, commit: "old" }
@@ -156,7 +166,7 @@ test("a disagreement on code falls blocks review and retries once only on a new 
         reviews++
         return decision("unsure")
       }, () => {}, {
-        second: async () => decision("natural"),
+        facts: scriptedFacts, second: async () => decision("natural"),
         shared: { latest: () => moved ? "new" : "old", origin: () => undefined,
           integrate: () => Effect.die("must not integrate") },
         refresh: () => {
@@ -184,7 +194,7 @@ test("only a fresh check of the same patch can authorize falls or supply review 
     const falls = Array.from({ length: 19 }, (_, i) => ({ unit: "demo", function: "frame" + i,
       from: 98.3, to: 98.2, bytes: 4, lost_right_place: i < 3, change: i % 2 ? "frame" : "code" }))
     const evidence = ["The fresh check confirmed the shared cause."]
-    const worker = { status: "passed", score_before: 90, score_after: 100, reasons: [], fresh: true,
+    const worker = { status: "passed", parts_measured: true, frame_parts: [], score_before: 90, score_after: 100, reasons: [], fresh: true,
       patch: "edited", falls: falls.map(f => ({ ...f, to: 98.21 })), evidence: ["forged"] }
     for (const change of [{}, { patch: "different" }, { status: "rejected" }]) {
       const id = j.start(job)
@@ -197,7 +207,7 @@ test("only a fresh check of the same patch can authorize falls or supply review 
       }, async input => {
         inputs.push(input.facts)
         return decision("natural")
-      }, () => {}, { second: async () => decision("natural"), recheckPatch: (patch, args) => {
+      }, () => {}, { facts: scriptedFacts, second: async () => decision("natural"), recheckPatch: (patch, args) => {
         expect(patch).toBe("edited")
         calls.push(args)
         return Effect.succeed(JSON.stringify({ ...worker, falls, evidence, ...change }))
@@ -210,7 +220,7 @@ test("only a fresh check of the same patch can authorize falls or supply review 
         expect(saved.checks[0].status).toBe("rejected")
         expect(inputs).toEqual([])
       } else {
-        expect(inputs).toEqual([{ falls, evidence, missing: expect.stringContaining("facts tool disabled") }])
+        expect(inputs).toMatchObject([{ falls, evidence, edits: { complete: true } }])
         expect(saved.checks[0]).toMatchObject({ falls, evidence, fresh: true })
         expect(saved.result.check).toMatchObject({ falls, evidence, fresh: true })
       }
@@ -248,7 +258,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
         seen.push(input.facts)
         return decision(input.after.includes("forced") ? "nudge" : "natural")
       })
-    expect(seen).toEqual(Array(2).fill({ warnings, evidence, missing: expect.stringContaining("facts tool disabled") }))
+    expect(seen).toMatchObject(Array(2).fill({ warnings, evidence, edits: { complete: true } }))
     const answers = exported.answers.filter(a => a.name === "finish").map(a => JSON.parse(a.text))
     expect(answers).toMatchObject([{ status: "clue", warnings }, { status: "passed", warnings }])
     expect(exported.checks).toMatchObject([{ warnings, evidence }, { warnings, evidence }])

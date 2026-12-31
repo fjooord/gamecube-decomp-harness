@@ -1,0 +1,135 @@
+namespace gc
+
+test "a source is cut into pieces and back" {
+    for text in ["\tif (a) // why\n\t\tf(\"a\\\"b\", 'c', 1.5f);\n", "/* x */ int a;\n", "x->y::z <<= \"レジスタ\";", ""] {
+        let (pieces, end) = pieces_of(text)
+        let again = ""
+        write_pieces(mut again, pieces)
+        assert "$again$end" == text
+    }
+    assert texts_of(pieces_of("f(a->b, 1.5f); // no\n").0) == ["f", "(", "a", "->", "b", ",", "1.5f", ")", ";"]
+}
+
+test "one change of a hunk goes out and the others stay" {
+    let c = cut_hunk("\tint a = f();\n\tg(b);\n", "\ts32 a = f();\n\tint d = 1;\n\tg(c);\n")
+    let changed = Vec.from_fn(c.steps.len(), { i => i }).filter({ i => !c.steps[i].equal })
+    assert changed.map({ i => "${std.text.join(texts_of(c.steps[i].old), " ")} => ${std.text.join(texts_of(c.steps[i].new), " ")}" }) == ["int => s32", " => int d = 1 ;", "b => c"]
+    assert text_without(c, [changed[0]]) == "\tint a = f();\n\tint d = 1;\n\tg(c);\n"
+    assert text_without(c, [changed[1]]) == "\ts32 a = f();\n\tg(c);\n"
+    assert text_without(c, changed) == "\tint a = f();\n\tg(b);\n"
+}
+
+/// The atoms of a file with one hunk for each pair, all in one function unless `places` says more.
+priv fn parts_in(hunks: Vec<(str, str, str)>) -> Vec<str> {
+    let atoms: Vec<Atom> = []
+    let (old, new): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for h in 0..hunks.len() {
+        let (place, a, b) = hunks[h].clone()
+        for t in texts_of(pieces_of(a).0) { let _ = old.insert(t.clone()) }
+        for t in texts_of(pieces_of(b).0) { let _ = new.insert(t.clone()) }
+        let c = cut_hunk(a, b)
+        for k in 0..c.steps.len() { if !c.steps[k].equal { atoms.push(Atom { hunk: h, step: k, old: texts_of(c.steps[k].old), new: texts_of(c.steps[k].new), place: place.clone() }) } }
+    }
+    join_atoms(atoms, old, new).map({ part => std.text.join(part.map({ i => "${atoms[i].hunk}" }), " ") })
+}
+
+test "which changes are one part" {
+    let cases: Vec<(Vec<(str, str, str)>, Vec<str>)> = [
+        // A local and its use, and a change beside them that has nothing to do with it.
+        ([("f", "\ta();\n", "\ta();\n\tint width = b();\n"), ("f", "\tc(b());\n", "\tc(width);\n"), ("f", "\td(1);\n", "\td(2);\n")], ["0 1", "2"]),
+        // A new inline function and a call in another function.
+        ([("h", "", "\tint getWidth() { return w; }\n"), ("f", "\tc(w);\n", "\tc(getWidth());\n")], ["0 1"]),
+        // The same replacement twice in one function, and once more in another one. Each function is a choice of its own.
+        ([("f", "\tc(a.b().d());\n", "\tc(a.d());\n"), ("f", "\te(a.b().d());\n", "\te(a.d());\n"), ("g", "\te(a.b().d());\n\tb();\n", "\te(a.d());\n\tb();\n")], ["0 1", "2"]),
+        // One word for another is a choice of its own in each function.
+        ([("f", "\tint a;\n\ts32 z;\n\tint y;\n", "\ts32 a;\n\ts32 z;\n\tint y;\n"), ("g", "\tint a;\n", "\ts32 a;\n")], ["0", "1"]),
+        // A local with a name that the file has elsewhere joins only the uses in its function.
+        ([("f", "\ta(x.y);\n", "\tint pos = x.y;\n\ta(pos);\n"), ("g", "\tpos = 1;\n\tb();\n", "\tpos = 1;\n\tb(pos);\n")], ["0 0", "1"]),
+        // A call around an expression, and a second one in it. The number beside them is another change.
+        ([("f", "\tg(a.x, 1);\n", "\tg(f32(a.x), 2);\n")], ["0 0", "0"]),
+        ([("f", "\tb = x;\n", "\tb = f(g(x));\n")], ["0 0"]),
+        // What the patch takes away.
+        ([("f", "\tint old = b();\n", ""), ("f", "\tc(old);\n", "\tc(b());\n")], ["0 1"]),
+    ]
+    for (hunks, right) in cases {
+        let found = parts_in(hunks)
+        assert std.text.join(found, ", ") == std.text.join(right, ", ")
+    }
+}
+
+priv fn part_hunk(to: u64, old: str, new: str) -> Hunk { Hunk { file: "a.cpp", at: to, to, old: old.clone(), new: new.clone() } }
+
+priv fn words_in(all: str) -> Vec<str> { texts_of(pieces_of(all).0) }
+
+test "the word inline goes with the declaration, and a replacement at every place of the game is one change" {
+    let atom = Atom { hunk: 0, step: 0, old: [], new: words_in("inline void draw();"), place: "a.hpp" }
+    let mark = Atom { hunk: 1, step: 0, old: [], new: words_in("inline"), place: "a.cpp 3", marks: "draw" }
+    let known: Set<str> = Set.new()
+    for w in words_in("inline void draw calc") { let _ = known.insert(w.clone()) }
+    assert join_atoms([atom.clone(), mark.clone()], known, known).len() == 1
+    assert join_atoms([atom, Atom { marks: "calc", ..mark.clone() }], known, known).len() == 2
+    let one = Atom { marks: "", everywhere: "0", ..mark }
+    assert join_atoms([one.clone(), Atom { hunk: 2, place: "b.cpp 0", ..one.clone() }], known, known).len() == 1
+}
+
+test "how a part is shown" {
+    let (text, line) = diff_of_part([part_hunk(5, "one\ntwo\nthree\nfour\n", "one\ntwo\nTHREE\nfour\n"), part_hunk(20, "", "new\n")])
+    assert line == 7 && text == "--- a/a.cpp\n+++ b/a.cpp\n@@ -5,4 +5,4 @@\n two\n-three\n+THREE\n four\n@@ -20,0 +20,1 @@\n+new\n"
+    let p = FramePart { id: "0a1b2c3d", file: "a.cpp", line: 7, hunk: text, exact: [], moves: 1 }
+    assert part_texts([p.clone()]) == ["Only the stack frame supports this, no other fact is given: part 0a1b2c3d, a.cpp:7: `- three + THREE + new`"]
+    // A long list ends with the ids.
+    let many = part_texts(Vec.filled(30, p))
+    assert many.len() < 15 && many[many.len() - 1].contains("more parts: 0a1b2c3d, ")
+}
+
+test "a larger group says what it leaves of a part that it cuts" {
+    // A local and its use in two hunks next to each other, and a change far below. The first hunk alone cuts the local from its use.
+    let e = Edits { count: 3, heads: [], hunks: [part_hunk(5, "\tint a = b();\n", ""), part_hunk(5, "\tc(a);\n", "\tc(b());\n"), part_hunk(40, "\td(1);\n", "\td(2);\n")] }
+    let atoms = Vec.from_fn(3, { i => Atom { hunk: i, step: 0, old: [], new: [], place: "a.cpp 0" } })
+    let show = whole_groups(e, atoms, [[0, 1], [2]]).map({ g => "${numbers(g.0)}${if g.1.is_empty() { "" } else { " leaves ${std.text.join(g.1.map({ x => numbers(x) }), ", ")}" }}" })
+    assert show == ["0 1 2", "0 leaves 1", "1 leaves 0"]
+    // One place of a change with more places is no group.
+    let two = [Atom { place: "b.cpp 0", ..atoms[0].clone() }, atoms[1].clone(), atoms[2].clone()].to_vec()
+    assert whole_groups(e, two, [[0, 1], [2]]).map({ g => numbers(g.0) }) == ["0 1 2"]
+}
+
+priv fn numbers(all: Vec<u64>) -> str { std.text.join(all.map({ i => "$i" }), " ") }
+
+/// Each part of a patch with one hunk for each of `lines`, as the numbers of the lines. The words `.member` become `.getMember()` in all of them.
+priv fn parts_of_file(file: str, text: str, changed: Vec<u64>) -> Vec<str> fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("$WORK/include")?
+        std.sys.Fs.write("$WORK/$file", std.bytes.of_str(text))?
+        let lines = text.lines()
+        let e = Edits { count: changed.len(), heads: [], hunks: changed.map({ n => Hunk { file: file.clone(), at: n, to: n, old: "${lines[n - 1].replace(".getMember()", ".member")}\n", new: "${lines[n - 1]}\n" } }) }
+        let atoms = find_atoms(e, e.hunks.map({ h => cut_hunk(h.old, h.new) }))
+        let known: Set<str> = Set.new()
+        for h in e.hunks { for p in pieces_of("${h.old}${h.new}").0 { let _ = known.insert(p.text.clone()) } }
+        join_atoms(atoms, known, known).map({ part =>
+            let all: Vec<str> = []
+            for i in part { add_new(mut all, ["${e.hunks[atoms[i].hunk].to}"]) }
+            std.text.join(all, " ")
+        })
+    }
+}
+
+test "each function of a header is a place of its own" {
+    let shape = "class TShape {\npublic:\n\tTShape()\n\t    : a(in.getMember())\n\t{\n\t\tb = in.getMember();\n\t}\n\tint first() const { return in.getMember(); }\n\tint second() const\n\t{\n\t\tif (in.getMember())\n\t\t\treturn 0;\n\t\treturn in.getMember();\n\t}\n\tint a[TIn.getMember()];\n\tint b[TIn.getMember()];\n};\ninline int third(TIn in) { return in.getMember(); }\n"
+    // The constructor, two methods, the fields, and a function outside of the class.
+    assert parts_of_file("include/Shape.hpp", shape, [4, 6, 8, 11, 13, 15, 16, 18])? == ["4 6", "8", "11 13", "15 16", "18"]
+    // A class in a source file. All its lines stand above one `}` at the left.
+    assert parts_of_file("include/shape.cpp", "$shape\nint fourth()\n{\n\tf(in.getMember());\n\tg(in.getMember());\n}\n", [8, 11, 13, 22, 23])? == ["8", "11 13", "22 23"]
+}
+
+test "two functions of a header that a patch brings" {
+    provide { std.sys.MemFs } {
+        let (old, new) = ("\treturn input.member;\n", "\treturn input.getMember();\n")
+        let e = Edits { count: 2, heads: [], hunks: [
+            Hunk { file: "include/Shape.hpp", at: 10, to: 10, old: "    int first() const {\n$old    }\n", new: "    int first() const {\n$new    }\n" },
+            Hunk { file: "include/Shape.hpp", at: 90, to: 90, old: "    int second() const {\n$old    }\n", new: "    int second() const {\n$new    }\n" },
+        ] }
+        let known: Set<str> = Set.new()
+        for source in [old, new] { for p in pieces_of(source).0 { let _ = known.insert(p.text.clone()) } }
+        assert join_atoms(find_atoms(e, e.hunks.map({ h => cut_hunk(h.old, h.new) })), known, known).len() == 2
+    }
+}

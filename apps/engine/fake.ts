@@ -1,4 +1,13 @@
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
+import type { Report } from "./facts"
+
+// Stand-in for the evidence kit in the scripted CLI fixture.
+export const scriptedFacts = () => Effect.succeed<Report>({
+  job: "script", source: "value.txt", symbol: "demo", revision: "script", scoreAfter: 100,
+  state: "code", stackOnly: false, frameOnly: false, exactByPlace: false, orderOnly: false,
+  wrongSlots: [], forms: [], calls: [], edits: { complete: true, rows: [{ complete: true, without: "instructions" }] },
+  alternatives: { tried: 0, exact: [] }, relocations: { tried: 0, exact: [] }
+})
 
 const edits = Schema.NonEmptyArray(Schema.Struct({ path: Schema.String, old: Schema.String, new: Schema.String }))
 export const fixture = Schema.Union([

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { checkFacts, forJudge, unsupportedEdits, type Report } from "../facts"
 import { classify, review, reviewInput, type Input } from "../review"
+import { reviewPair } from "../pair"
 import { Journal } from "../store"
 import { tools } from "../tools"
 import { Reader } from "../view/reader"
@@ -19,7 +20,7 @@ const report = (...rows: object[]): Report => ({
   calls: [], wrongSlots: [], forms: [], alternatives: { tried: 0, exact: [] }, relocations: { tried: 0, exact: [] },
   edits: { rows, complete: true }
 })
-const passed = { status: "passed" as const, patch: "candidate", score_before: 99, score_after: 100, reasons: [] }
+const passed = { status: "passed" as const, parts_measured: true, frame_parts: [], patch: "candidate", score_before: 99, score_after: 100, reasons: [] }
 async function assess(facts?: Report, options: { support?: string; evidence?: string[]; verified?: string[]; trick?: boolean } = {}) {
   const j = new Journal(":memory:")
   try {
@@ -47,7 +48,7 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
 }
 
 test("a worker cannot grant itself permission to lose a match", async () => {
-  const { answer, requests, data } = await assess()
+  const { answer, requests, data } = await assess(report(fake))
   expect(requests[0]).not.toHaveProperty("allow")
   expect(answer).not.toHaveProperty("allow")
   expect(data.checks[0]).not.toHaveProperty("allow")
@@ -103,7 +104,7 @@ test("the judge sees every dead site beside uses of the same form that affect co
   expect(cleanup.requests[0].facts?.guide?.dead).toContain("That alone is no fake.")
   for (const facts of [report({ ...dead, made: [{ form: "Clock::reset", map: true }] }),
     report({ ...invented, cosmetic: true }), report({ ...invented, complete: false }),
-    report({ ...fake, unmeasuredUsers: true }), { ...report(), edits: { complete: false, rows: [fake, dead] } }])
+    report({ ...fake, unmeasuredUsers: true })])
     expect((await assess(facts)).requests).toHaveLength(1)
 })
 
@@ -165,14 +166,13 @@ test("a single read warning names the affected function when only one effect is 
     .toEqual(["ticks is read once, and without it only the stack differs in tick."])
 })
 
-test("missing, empty or incomplete measurements require an explicit independent review", async () => {
+test("missing, empty or incomplete measurements keep the patch away from both judges", async () => {
   for (const [facts, reason] of [[undefined, "facts tool disabled"], [report(), "empty edit report"],
     [{ ...report(), edits: { complete: false, reason: "time limit", rows: [fake] } }, "time limit"]] as const) {
-    const { requests } = await assess(facts, { evidence: ["Keep the scorer's evidence."] })
-    expect(requests).toHaveLength(1)
-    expect(requests[0].facts?.missing).toBe(`The measurements are missing: ${reason}. Judge every edit without them and pass nothing that you cannot support.`)
-    expect(requests[0].facts?.evidence).toEqual(["Keep the scorer's evidence."])
-    if (facts) expect(requests[0].facts?.edits?.complete).toBe(false)
+    const { requests, answer, data } = await assess(facts, { evidence: ["Keep the scorer's evidence."] })
+    expect(requests).toBeEmpty()
+    expect(data.reviews).toBeEmpty()
+    expect(answer).toMatchObject({ status: "rejected", reasons: ["Missing review facts: " + reason] })
   }
   expect((await assess(report({ without: "stack only" }))).requests[0].facts).not.toHaveProperty("missing")
 })
@@ -297,21 +297,59 @@ test("finished examples reach the judge with the edit and do not determine the v
   expect(forJudge(report({ without: "instructions" })).guide).not.toHaveProperty("precedents")
 })
 
-test("code right needs positive code evidence from each individual undo, even past the judge's first twelve rows", () => {
-  const source = { file: "timer.cpp", lines: [3, 4], complete: true, without: "instructions" }
-  const other = { ...source, without: "other functions", target: "stack only", others: [{ without: "registers" }] }
-  expect(unsupportedEdits(report(source, other))).toEqual([])
-  for (const change of [{ without: "nothing changes" }, { without: "stack only" }, { without: "does not compile" },
-    { helps: false }, { complete: false }, { dead: true }, { unmeasuredUsers: true },
-    { ...other, others: [{ without: "instructions", helps: false }] }]) {
-    const invalid = { ...source, ...change, file: "other.cpp", lines: [11, 12] }
-    const issues = unsupportedEdits(report(...Array(15).fill(source), invalid))
+test("code right measures a dependent helper together and names any separable edit with no code benefit", () => {
+  const helper = { id: "12345678", file: "timer.h", line: 3, hunk: "+inline void tick();", effect: "code", proves: ["perform"] } as const
+  const declaration = { file: "timer.h", lines: [3, 3], complete: true, without: "does not compile" }
+  const call = { file: "timer.cpp", lines: [7, 7], complete: true, without: "stack only" }
+  const measured = report(call, { ...declaration, group: "dependent", places: [declaration, call],
+    requiresGroup: [declaration], without: "instructions", helps: true })
+  expect(unsupportedEdits(measured, [helper])).toEqual([])
+  for (const effect of ["none", "map", "frame", "code"] as const) {
+    const extra = { ...helper, file: "timer.cpp", line: 8, hunk: "+padding();", effect, proves: [] }
+    const issues = unsupportedEdits(measured, [...Array(15).fill(helper), extra])
     expect(issues).toHaveLength(1)
-    expect(issues[0]).toContain("other.cpp:11-12")
+    expect(issues[0]).toContain("timer.cpp:8")
+    expect(issues[0]).toContain("+padding();")
   }
-  const second = { file: "timer.cpp", lines: [7, 7] }
-  const group = { ...source, group: "dependent", places: [source, second], requiresGroup: [second] }
-  expect(unsupportedEdits(report(source, group)).join(" ")).toContain("timer.cpp:7")
-  for (const r of [undefined, report(), { ...report(), edits: { complete: false, rows: [source] } }])
-    expect(unsupportedEdits(r)).not.toBeEmpty()
+  for (const r of [undefined, report(), report({ ...call, complete: false }), report({ ...call, unmeasuredUsers: true }),
+    { ...measured, edits: { complete: false, rows: [call] } }])
+    expect(unsupportedEdits(r, [helper])).not.toBeEmpty()
+  expect(unsupportedEdits(measured, undefined)).not.toBeEmpty()
+  expect(unsupportedEdits(measured, [])).not.toBeEmpty()
+})
+
+test("both readers see the line tags, while the journal keeps the unmarked patch", async () => {
+  const patch = "@@ -1,2 +1,2 @@\n-raw = value;\n+set(value);\n keep();"
+  const input = reviewInput(job, patch, "claim", "", "", [], forJudge({
+    ...report(), lineOrigins: [[2, "d2e390c730b38afaee486b1649b033707992e576"], [3, "people"]]
+  }))
+  const j = new Journal(":memory:")
+  try {
+    const id = j.start(job)
+    const seen: Input[] = []
+    const read = async (question: Input) => {
+      seen.push(question)
+      return { text: JSON.stringify({ verdict: "natural", why: "Checked.", lines: [] }), usage: emptyUsage() }
+    }
+    await Effect.runPromise(reviewPair(input, read, read, j, id, { ...passed, patch }, () => {}))
+    expect(seen).toHaveLength(2)
+    expect(seen[1]).toEqual(seen[0])
+    expect(seen[0].patch).toBe("@@ -1,2 +1,2 @@\n-raw = value;  [a worker's line d2e390c730]\n+set(value);  [people's own line]\n keep();")
+    expect(seen[0].facts).not.toHaveProperty("lineOrigins")
+    expect(input.patch).toBe(patch)
+    const row = j.db.query<{ patch: string }, [string]>(
+      "SELECT data->>'$.patch' patch FROM event WHERE job=? AND kind='review-pending'").get(id)
+    expect(row?.patch).toBe(patch)
+  } finally { j.db.close() }
+})
+
+test("a judge quoting tagged lines returns the original text to the worker and journal", async () => {
+  const patch = "-raw = value;\n+  set(value);\n+other();"
+  const input = reviewInput(job, patch, "claim", "", "", [], forJudge({
+    ...report(), lineOrigins: [[1, "d2e390c730b38afaee486b1649b033707992e576"], [2, "people"]]
+  }))
+  const result = await Effect.runPromise(review(input, async reading => ({
+    text: JSON.stringify({ ...forced, lines: reading.patch.split("\n") }), classified: true, usage: emptyUsage()
+  }), () => {}))
+  expect(result.lines).toEqual(patch.split("\n"))
 })

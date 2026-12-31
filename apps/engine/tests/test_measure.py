@@ -13,11 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "measure"))
 import build
 
 
+def approved(*args):
+    return build.approval_refusal(*args) is None
+
+
 def report(first, second):
     return json.dumps({
         "measures": {"matched_functions": [first, second].count(100), "total_functions": 2,
                      "matched_code": "50", "total_code": "100"},
-        "units": [{"name": unit, "functions": [{"name": "same", "fuzzy_match_percent": score}]}
+        "units": [{"name": unit, "functions": [{"name": "same", "size": 50, "fuzzy_match_percent": score}]}
                   for unit, score in [("a", first), ("b", second)]],
     })
 
@@ -44,8 +48,10 @@ class CombinedBuild(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def attempt(self, output=None, exit_code=0, **options):
+    def attempt(self, output=None, exit_code=0, gate=None, **options):
         def ninja(*args):
+            if args[0] == "/opt/gc/gc":
+                return subprocess.CompletedProcess(args, 0, json.dumps(gate))
             self.assertFalse(self.report.exists())
             if output is not None:
                 self.report.write_text(output)
@@ -60,6 +66,71 @@ class CombinedBuild(unittest.TestCase):
             else:
                 commit.assert_called_once()
             return result
+
+    def test_audit_removal_checks_both_scores_and_does_not_waive_other_failures(self):
+        row = {"unit": "a", "function": "same", "from": 100, "to": 99}
+        fall = dict(row, approved=True, change="frame", bytes=4)
+        request = dict(patch="-old", takeout=dict(rows=[row]))
+        gate = dict(status="rejected", score_after=99, patch="-old", reasons=["only the stack frame supports this edit"],
+                    worse=[], map_errors=[], sizes=[], values=[], falls=[fall], parts_measured=True, frame_parts=[])
+        changes = [dict(unit="a", symbol="same", before=100, after=99)]
+        self.assertIsNone(build.audit_refusal(request, gate, changes))
+        self.assertIsNone(build.audit_refusal(request, dict(gate, status="nothing", reasons=[], falls=[]), []))
+        for detail in [dict(parts_measured=False), dict(frame_parts=None), dict(worse=[row]),
+                       dict(map_errors=["lost symbol"]), dict(sizes=[dict(state="lost")]),
+                       dict(values=[dict(state="lost")]), dict(status="nothing", reasons=["lost original name"]),
+                       dict(reasons=gate["reasons"] + ["wrong value"]), dict(falls=[]), dict(patch="-other"),
+                       dict(falls=[dict(fall, approved=False)]), dict(falls=[dict(fall, change="code")])]:
+            self.assertIsNotNone(build.audit_refusal(request, dict(gate, **detail), changes))
+        for target in [dict(row, to=98.95), dict(row, to=99.05), dict(row, **{"from": 99.95})]:
+            self.assertIsNone(build.audit_losses(dict(rows=[target]), changes, [fall]))
+        for target in [dict(row, to=98.949), dict(row, to=99.051), dict(row, **{"from": 99.949}), dict(row, unit="b")]:
+            self.assertIsNotNone(build.audit_losses(dict(rows=[target]), changes, [fall]))
+        self.assertIsNotNone(build.audit_losses(request["takeout"], changes+[dict(changes[0], unit="b")], [fall]))
+
+    def test_only_changed_edits_request_a_second_review(self):
+        gate = dict(status="rejected", patch="+old", reasons=["Fall exceeds the owner's limit."])
+        for options, reason in [({"allow": {"rows": []}}, "owner gate failed"),
+                                ({"repair": []}, "repair gate failed"), ({"codeRight": True}, "code-right gate failed")]:
+            self.assertEqual(self.attempt(report(100, 100), gate=gate, patch="+old", recheck=[], **options),
+                             dict(reason=reason, detail=gate["reasons"][0]))
+            self.assertEqual(self.attempt(report(100, 100), gate=gate, patch="+new", recheck=[], **options),
+                             dict(reason="review changed patch"))
+
+    def test_an_extra_frame_part_on_a_new_parent_needs_its_own_review(self):
+        gate = dict(patch="example", status="passed", reasons=[], score_after=100, parts_measured=True,
+                    frame_parts=[dict(id="12345678"), dict(id="34567890")])
+        result = self.attempt(report(100, 100), gate=gate, recheck=[], reviewedParts=["12345678"])
+        self.assertEqual(result, dict(reason="new frame part"))
+        result = self.attempt(report(100, 100), gate=gate, recheck=[], reviewedParts=["12345678", "34567890"])
+        self.assertNotIn("reason", result)
+
+    def test_frame_rejection_needs_a_completed_measurement_and_answers_on_the_new_parent(self):
+        gate = dict(status="rejected", score_after=100, patch="example", frame_parts=[],
+                    reasons=["only the stack frame supports this edit: one vote short"])
+        for missing in [gate, dict(gate, parts_measured=False), dict(gate, status="passed", reasons=[])]:
+            self.assertIn("reason", self.attempt(report(100, 100), gate=missing, recheck=[]))
+        measured = dict(gate, parts_measured=True, frame_parts=[dict(id="frame-a")])
+        for mode in ("add", "replay"):
+            self.assertEqual(self.attempt(report(100, 100), gate=measured, recheck=[], mode=mode),
+                             dict(reason="new frame part"))
+        self.assertNotIn("reason", self.attempt(report(100, 100), gate=measured, recheck=[], reviewedParts=["frame-a"]))
+
+    def test_old_checker_or_missing_frame_list_cannot_publish(self):
+        with patch.object(build, "run", return_value=subprocess.CompletedProcess([], 0, "gc check [--parts]")):
+            with self.assertRaisesRegex(RuntimeError, "Update gc"):
+                build.measure({"mode": "start"})
+        gate = dict(status="passed", score_after=100, reasons=[], patch="example")
+        for result in [gate, dict(gate, parts_measured=True), dict(gate, frame_parts=[], parts_measured=False)]:
+            self.assertEqual(self.attempt(report(100, 100), gate=result, recheck=[])["reason"],
+                             "compiler check failed on the current game")
+
+    def test_recheck_a_moved_ordinary_match_during_correction(self):
+        item = dict(unit="a", symbol="same", parent="old-parent", reviewedParts=["frame-a"])
+        with (patch.object(build, "git", return_value="new-parent"), patch.object(build, "prepare"),
+              patch.object(build, "measure", return_value=dict(reason="new frame part")) as measure):
+            self.assertEqual(build.replay([item], []), [dict(reason="new frame part")])
+            measure.assert_called_once_with(dict(item, mode="replay", recheck=[]))
 
     def test_refusals_never_advance_the_baseline(self):
         self.assertEqual(self.attempt(report(100, 100), 1)["reason"], "build failed")
@@ -100,9 +171,9 @@ class CombinedBuild(unittest.TestCase):
                 changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"])
                            for r in gains + losses]
                 check = dict(status="passed", patch="edit", better=gains, falls=losses, score_after=95, worse=[])
-                self.assertEqual(build.still_approved(request, check, changes, ["src/example.cpp"]), valid)
-                self.assertFalse(build.still_approved(dict(request, repair=None), check, changes, ["a.h"]))
-                self.assertEqual(build.still_approved(dict(request, mode="replay"), check, changes, ["a.h"]), valid)
+                self.assertEqual(approved(request, check, changes, ["src/example.cpp"]), valid)
+                self.assertFalse(approved(dict(request, repair=None), check, changes, ["a.h"]))
+                self.assertEqual(approved(dict(request, mode="replay"), check, changes, ["a.h"]), valid)
                 self.assertEqual(not build.unexpected_declines(changes, losses, request["allow"]), valid)
                 expected = {(c["unit"], c["symbol"]): c["before"] for c in changes}
                 item = dict(request, rechecked=dict(parent="base", better=gains, falls=losses))
@@ -143,18 +214,20 @@ class CombinedBuild(unittest.TestCase):
 
     def test_code_right_requires_target_gain_below_100_and_no_loss_even_in_the_frame(self):
         item = dict(unit="a", symbol="same", patch="seen", codeRight=True)
-        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=99)
+        part = dict(file="a.cpp", line=7, effect="code", proves=["same"])
+        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=99, parts=[part])
         gain = dict(unit="a", symbol="same", before=90, after=99)
         other = dict(unit="b", symbol="same", before=90, after=92)
         scores = {("a", "same"): 90, ("b", "same"): 90}
-        self.assertTrue(build.still_approved(item, check, [gain, other], set()))
+        self.assertTrue(approved(item, check, [gain, other], set()))
         build.replay_scores(scores.copy(), [gain, other], item)
         for changes in ([other], [dict(gain, after=90)], [dict(gain, after=100)], [gain, dict(other, after=89.999)]):
-            self.assertFalse(build.still_approved(item, check, changes, set()))
+            self.assertFalse(approved(item, check, changes, set()))
             with self.assertRaisesRegex(ValueError, "code-right"):
                 build.replay_scores(scores.copy(), changes, item)
-        for changed in (dict(patch="other"), dict(score_after=98), dict(falls=[{"change": "frame"}])):
-            self.assertFalse(build.still_approved(item, dict(check, **changed), [gain], set()))
+        for changed in (dict(patch="other"), dict(score_after=98), dict(falls=[{"change": "frame"}]),
+                        dict(parts=[]), dict(parts=[part, dict(part, effect="frame")]), dict(parts=[dict(part, proves=[])])):
+            self.assertFalse(approved(item, dict(check, **changed), [gain], set()))
 
     def test_shared_repair_recounts_distinct_code_gains_and_refuses_every_loss(self):
         proof = [dict(unit="a", function=str(i), change="code", family=None, **{"from": 90, "to": 95})
@@ -182,7 +255,7 @@ class CombinedBuild(unittest.TestCase):
             check = dict(status="passed", patch="reviewed", score_after=99, worse=[], better=better, falls=list(falls))
             changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"])
                        for r in better + list(falls)]
-            return build.still_approved(request, {**check, **overrides}, changes, files)
+            return approved(request, {**check, **overrides}, changes, files)
 
         self.assertTrue(fits())
         self.assertTrue(fits(falls=[row("loss", 90, 90.4)]))
@@ -212,7 +285,7 @@ class CombinedBuild(unittest.TestCase):
             check = dict(status="passed", patch="reviewed", score_after=91, worse=[], better=list(better), falls=list(falls),
                          sizes=list(sizes), values=list(values))
             changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"]) for r in [*better, *falls]]
-            return build.still_approved({**request, **overrides}, check, changes, files)
+            return approved({**request, **overrides}, check, changes, files)
 
         self.assertTrue(fits())
         self.assertTrue(fits(better=[frame]))

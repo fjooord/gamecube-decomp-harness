@@ -53,7 +53,7 @@ export type Item = {
 }
 export type Entry = { seq: number; at: number; kind: string; data: string }
 type Usage = { at: number; input: number; cached: number; output: number }
-type Target = { id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null; importFile: string | null }
+type Target = { effort?: string | null; id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null; importFile: string | null }
 type Batch = { origin: string; total: number; waiting: number; active: number; done: number; obsolete: number; removed: number }
 
 // A worker can fix a nudge and try again. Replace the whole decision together,
@@ -98,7 +98,9 @@ function readLead(db: Database, rows: ReadonlyMap<string, Item>) {
       .map(({ origin, ...counts }) => ({ ...counts, ...importOrigin(rows, origin) })) : []
     const waitingImports = batches.reduce((n, b) => n + (b.importFile ? b.waiting : 0), 0)
     const file = hasImports ? "json_extract(imported,'$.from')" : "NULL"
-    const columns = `SELECT id,unit,symbol,note,state,job,${file} importFile FROM lead_target`
+    const effort = db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='thinking'").get()
+      ? "CASE WHEN imported IS NULL AND state='waiting' THEN coalesce(effort,(SELECT thinking FROM lead_settings),'high') ELSE effort END effort," : ""
+    const columns = `SELECT id,unit,symbol,note,state,job,${effort}${file} importFile FROM lead_target`
     const targets = (order: string) => db.query<Target, []>(columns + order).all()
       .map(({ importFile, ...t }) => ({ ...t, ...(importFile && importOrigin(rows, importFile)) }))
     return {
@@ -341,10 +343,15 @@ export class Reader {
     if (kind === "integration") {
       // Only rebuilt jobs have already closed when this event arrives.
       if (this.correction && row.ended !== null) this.correction.through = d.seq
-      row.integration = { seq: d.seq, ...(d.result.reason && { reason: d.result.reason }) }
+      const reason = d.result.detail ?? d.result.reason
+      row.integration = { seq: d.seq, ...(reason && { reason }) }
+      if (d.result.auditProof) {
+        row.initial = d.result.auditProof.before
+        row.final = d.result.auditProof.after
+      }
       if (d.audit && d.result.reason) {
         row.status = "rejected"
-        row.reason = d.result.reason
+        row.reason = reason
         delete row.searchSolved
       }
       row.step = d.result.reason ? "Build refused" : "Integrated"
@@ -379,6 +386,12 @@ export class Reader {
           record?.reason ??
           ([record?.stoppedBy, ...(record?.check?.reasons ?? [])].filter(Boolean).join(" · ") || d.status)
       ).split("\n")[0] ?? ""
+      if (record?.check?.takeout && record.check.integrated) {
+        const scores = record.check.falls.map((f: { function: string; from: number; to: number }) =>
+          `${f.function} ${f.from}% → ${f.to}%`)
+        row.reason = ["taken out by the audit", ...scores, record.check.takeout.reason].join(" · ")
+        row.savedNatural = false
+      }
       if (row.step === "Write-up failed") row.reason += " · Write-up failed"
       if (!row.repairOf) this.active.delete(row.place)
     }

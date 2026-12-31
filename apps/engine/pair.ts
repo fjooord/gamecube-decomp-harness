@@ -1,4 +1,5 @@
 import { Effect } from "effect"
+import { compareParts } from "./frame-parts"
 import { emptyUsage } from "./gateway"
 import { review, type Input, type Reviewer } from "./review"
 import type { Journal } from "./store"
@@ -18,7 +19,9 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
   input: Input, firstReader: Reviewer, secondReader: Reviewer, journal: Journal, id: string, check: Check,
   unavailable: (down: boolean) => void, settlement?: { job: string; patch: string; reason: string }
 ) {
-  if (settlement && sameEdits(settlement.patch, input.patch)) {
+  const parts = input.frame_parts ?? []
+  if (settlement && sameEdits(settlement.patch, input.patch) &&
+      (!parts.length || journal.settledParts(settlement.job, parts))) {
     return { verdict: "natural" as const, why: settlement.reason, lines: [], by: "audit",
       settledJob: settlement.job, usage: emptyUsage(), ms: 0, attempt: 0 }
   }
@@ -28,19 +31,29 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
     unavailable(outage)
     journal.event(id, "review-retry", { attempt, ms })
   }, unreadable)
-  if (first.verdict !== "natural") return first
+  if (!parts.length && first.verdict !== "natural") return first
 
   // Only the final review owns the combined usage. If the process dies
   // before that event, Journal.end converts this checkpoint into a hold.
-  journal.event(id, "review-pending", { function: input.function, patch: input.patch,
-    commit: check.commit, code_right: check.code_right, repair: check.repair, support: check.support, first })
+  const evidence = { support: check.support, code_right: check.code_right, repair: check.repair,
+    ...(parts.length && { frameParts: parts }) }
+  journal.event(id, "review-pending", { function: input.function, patch: input.patch, commit: check.commit, ...evidence, first })
   const result = yield* review(input, secondReader, (attempt, ms) =>
     journal.event(id, "review-retry", { model: secondModel, attempt, ms }), unreadable, 2).pipe(Effect.result)
   const second = result._tag === "Success" ? result.success : undefined
   const usage = { ...first.usage }
   if (second) for (const key of Object.keys(usage) as (keyof typeof usage)[]) usage[key] += second.usage[key]
   const pair = { first, second, usage, ms: first.ms + (second?.ms ?? 0) }
+  if (parts.length && second) {
+    const { disputed, unsupported } = compareParts(parts, first.frame_parts, second.frame_parts)
+    if (disputed.length) return { ...pair, ...evidence, verdict: "held" as const, lines: [],
+      why: "Judges disagree on frame parts " + disputed.map(p => p.id).join(", ") + ".",
+      disputedParts: disputed, ...(unsupported.length && { unsupportedParts: unsupported }) }
+    if (unsupported.length) return { ...pair, verdict: "nudge" as const, class: "trick" as const,
+      why: "Missing outside evidence for frame parts " + unsupported.map(p => p.id).join(", ") + ".",
+      lines: unsupported.map(p => p.hunk), hint: "Remove these hunks and submit the remaining work." }
+    if (first.verdict !== "natural") return { ...first, ...pair }
+  }
   if (second?.verdict === "natural") return { ...first, ...pair }
-  return { ...pair, verdict: "held" as const, lines: [], why: second?.why ?? "no second reading",
-    support: check.support, code_right: check.code_right, repair: check.repair }
+  return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: second?.why ?? "no second reading" }
 })
