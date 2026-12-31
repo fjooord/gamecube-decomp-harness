@@ -131,6 +131,14 @@ The judge can also give a class and evidence. Supported and plausible both mean 
 A trick is a nudge. Its optional hint goes to the worker. The lead can see the classes in `status` and the evidence in `job`.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
+Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the
+slot-reporting `gc` binary). The local builder image needs the searcher's Python packages and the matching recorder.
+After a 100% check, a one-core offline copy of that job's game version compares the checked patch to its parent.
+The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
+The reviewer gets a shorter `facts` field with slot alignment, counts of source forms, possible callees and other exact edits.
+A name and argument count can select the wrong overload. A matching alternative need not be good source.
+A missing kit, timeout or invalid result leaves out the field and review continues. Set `ENGINE_REVIEW_FACTS=false` to skip this step.
+
 A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
 If it cannot find a natural match, the job ends as `clue` and retains its best clean partial patch, if any.
@@ -169,6 +177,7 @@ Use `test_variants` for experiments so each test reaches the journal.
 | `ENGINE_IMAGE` | `gc-worker` |
 | `ENGINE_MODEL` | `claude-opus-5-6` |
 | `ENGINE_REVIEWER_MODEL` | `claude-opus-5-6` |
+| `ENGINE_REVIEW_FACTS` | `./facts-tool` (directory, or `false` to disable) |
 | `ENGINE_SEARCH` | `true` |
 | `ENGINE_SANDBOX` | `daytona` for live workers, `podman` for scripted runs through the local CLI |
 | `ENGINE_THINKING` | `high` |

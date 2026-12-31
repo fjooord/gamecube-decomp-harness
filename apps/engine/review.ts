@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import type { Facts } from "./facts"
 import { emptyUsage } from "./gateway"
 import { retryable, retryDelay } from "./model"
 import type { Job } from "./queue"
@@ -61,11 +62,11 @@ export const diffRows = Schema.Array(Schema.Struct({
 }))
 
 export function reviewInput(job: Job, patch: string, claim: string, before: string, after: string,
-  firstDiff: typeof diffRows.Type = []) {
+  firstDiff: typeof diffRows.Type = [], facts?: Facts) {
   const hunk = /^@@ -(\d+).*?\+(\d+)/m.exec(patch.split("+++ b/" + job.source + "\n")[1] ?? patch)
   return { source: job.source, function: job.symbol, patch, claim,
     before: excerpt(before, job.symbol, Number(hunk?.[1] ?? 1)),
-    after: excerpt(after, job.symbol, Number(hunk?.[2] ?? 1)), firstDiff }
+    after: excerpt(after, job.symbol, Number(hunk?.[2] ?? 1)), firstDiff, ...(facts && { facts }) }
 }
 export type Input = ReturnType<typeof reviewInput>
 export type ReviewResponse = {

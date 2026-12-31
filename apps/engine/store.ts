@@ -212,7 +212,7 @@ export class Journal {
         started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started,
         model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
-      reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
+      facts: events("facts"), reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
       unreadableReviews: events("review-unreadable"),
       integrations: events("integration"), versions: events("version"), imports: events("import"), searches: events("search"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),

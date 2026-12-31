@@ -90,7 +90,8 @@ print("Updated", path)`
 export const callbacks = ManagedRuntime.make(Layer.empty)
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
   reviewer: Reviewer, unavailable: (down: boolean) => void, shared?: SharedGame,
-  refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>) {
+  refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>,
+  facts?: (patch: string) => Effect.Effect<Input["facts"]>) {
   const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
     description: string, parameters: P, action: (input: Static<P>) => Effect.Effect<unknown, unknown>) {
@@ -144,7 +145,8 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const input = reviewInput(job, patch, reason, before, after, state.firstDiff)
+        const evidence = facts && (yield* facts(patch))
+        const input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence)
         const response = yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })

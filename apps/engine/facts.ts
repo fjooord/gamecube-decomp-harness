@@ -1,0 +1,71 @@
+import { existsSync } from "node:fs"
+import { resolve } from "node:path"
+import { Effect, Schema } from "effect"
+import type { Job } from "./queue"
+import { sandbox } from "./sandbox"
+import type { Journal } from "./store"
+
+// The standalone tool compares a commit to its parent. Make that pair in a
+// disposable local copy of the pinned base, without moving even the copy's HEAD.
+const candidate = `import json, subprocess, sys
+r = json.load(sys.stdin)
+def git(*args, data=None):
+    return subprocess.check_output(["git", *args], input=data).decode().strip()
+base = git("rev-parse", "HEAD")
+if r.pop("commit", base) != base:
+    sys.exit("Wrong base")
+git("read-tree", base)
+git("apply", "--cached", "-", data=r.pop("patch").encode())
+r["rev"] = git("commit-tree", git("write-tree"), "-p", base, "-m", "Review candidate")
+print(json.dumps(r))`
+
+const extra = [Schema.Record(Schema.String, Schema.Unknown)] as const
+const probes = Schema.StructWithRest(Schema.Struct({
+  tried: Schema.Number, compiled: Schema.optionalKey(Schema.Number),
+  exact: Schema.Array(Schema.StructWithRest(Schema.Struct({
+    label: Schema.String, change: Schema.String, worse: Schema.Number
+  }), extra))
+}), extra)
+const report = Schema.StructWithRest(Schema.Struct({
+  job: Schema.String, source: Schema.String, symbol: Schema.String, revision: Schema.String, scoreAfter: Schema.Literal(100),
+  state: Schema.String, stackOnly: Schema.Boolean, frameOnly: Schema.NullOr(Schema.Boolean),
+  exactByPlace: Schema.NullOr(Schema.Boolean), orderOnly: Schema.Boolean,
+  wrongSlots: Schema.Array(Schema.Unknown), forms: Schema.Array(Schema.Unknown), calls: Schema.Array(Schema.Unknown),
+  alternatives: probes, relocations: probes
+}), extra)
+
+// Keep the full measurements in the journal. Only this projection is model-facing.
+export function forJudge(r: typeof report.Type) {
+  const hits = ({ tried, compiled, exact }: typeof probes.Type) => ({
+    tried, compiled, matches: exact.length, examples: exact.slice(0, 3).map(({ label, change, worse }) =>
+      ({ label, change: change.slice(0, 400), worse }))
+  })
+  return { state: r.state, stackOnly: r.stackOnly, frameOnly: r.frameOnly, exactByPlace: r.exactByPlace,
+    wrongSlots: r.wrongSlots.slice(0, 8), orderOnly: r.orderOnly, forms: r.forms.slice(0, 12),
+    calls: r.calls.slice(0, 8), alternatives: hits(r.alternatives), relocations: hits(r.relocations) }
+}
+export type Facts = ReturnType<typeof forJudge>
+
+export const measureFacts = Effect.fn("engine.measureFacts")(function* (
+  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string
+) {
+  const start = Date.now()
+  const dir = resolve(kit)
+  let stage = "installation"
+  const measured = yield* Effect.gen(function* () {
+    if (!existsSync(resolve(dir, "facts.py")) || !existsSync(resolve(dir, "gc"))) return
+    stage = "sandbox"
+    const box = yield* sandbox({ image, game, profile: { facts: dir }, cpus: 1, commandSeconds: 110 })
+    stage = "candidate"
+    const request = yield* box.exec(["python3", "-IS", "-c", candidate],
+      JSON.stringify({ id, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch }), 10)
+    stage = "measurement"
+    const raw = yield* box.exec(["nice", "-n", "19", "python3", "-B", "/facts/facts.py"], request)
+    stage = "report"
+    const r = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
+    if (r.job !== id || r.symbol !== job.symbol || r.source !== job.source || r.revision !== JSON.parse(request).rev) return
+    return r
+  }).pipe(Effect.scoped, Effect.timeout(120000), Effect.catchCause(() => Effect.succeed(undefined)))
+  journal.event(id, "facts", { commit, ms: Date.now() - start, ...(measured ? { report: measured } : { failed: stage }) })
+  return measured && forJudge(measured)
+})

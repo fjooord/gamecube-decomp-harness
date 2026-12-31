@@ -57,7 +57,7 @@ export interface SandboxConfig {
   game?: string
   bundle?: ReturnType<typeof versionBundle>
   commandSeconds: number
-  profile?: "worker" | "build"
+  profile?: "worker" | "build" | { facts: string }
   cpus?: number
 }
 
@@ -111,6 +111,10 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
     yield* Effect.uninterruptible(host("cp", ["-a", "--reflink=always", "--", game, dir]))
     volumes.push("--volume", `${dir}:/work`)
     if (!version) volumes.push("--volume", `${game}/build/gc-base:/work/build/gc-base:ro`)
+  }
+  if (typeof config.profile === "object") {
+    const kit = config.profile.facts
+    volumes.push("--volume", `${kit}:/facts:ro`, "--volume", `${kit}/gc:/opt/gc/gc:ro`)
   }
   // Register this before run. Podman can create a container even when run fails.
   yield* Effect.addFinalizer(() => remove(name).pipe(Effect.orDie))

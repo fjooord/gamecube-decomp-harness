@@ -122,6 +122,61 @@ test("one writer owns a journal and readers can open it", async () => {
   } finally { journal.db.close(); rmSync(dir, { recursive: true }) }
 })
 
+// This kit uses the same commit protocol as the offline evidence tool. It
+// deliberately damages its own checkout so a shared working tree fails the test.
+function factsKit(dir: string) {
+  const kit = resolve(mkdtempSync(resolve(dir, "kit-")))
+  writeFileSync(resolve(kit, "gc"), "")
+  writeFileSync(resolve(kit, "facts.py"), `import json, sys, subprocess
+from pathlib import Path
+r = json.load(sys.stdin)
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+assert git("rev-parse", r["rev"] + "^") == git("rev-parse", "HEAD")
+assert git("show", r["rev"] + "^:src/value.c") == "base"
+current = git("show", r["rev"] + ":src/value.c")
+if current == "forced":
+    assert git("show", "HEAD:src/other.c") == "base"
+else:
+    assert current == "right" and git("show", "HEAD:src/other.c") == "right"
+Path("src/value.c").write_text("damaged")
+print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
+    scoreAfter=100, state="stack only", stackOnly=True, frameOnly=False, exactByPlace=True,
+    orderOnly=False, wrongSlots=[], forms=[], calls=[], compiler=current,
+    alternatives=dict(tried=2, compiled=1, exact=[dict(label="move", change="test", worse=0)], tests=[["move",100]]),
+    relocations=dict(tried=0,exact=[]))))
+`)
+  return kit
+}
+
+test.skipIf(!ready)("a broken or disabled facts kit cannot block review, and partial patches skip it", async () => {
+  const dir = mkdtempSync("./test-evidence-")
+  const game = resolve(mkdtempSync(resolve(dir, "game-")))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(game)
+    const kit = factsKit(dir)
+    for (const [factsTool, value, failed] of [
+      [kit, "right", "measurement"], [kit, "right", "report"], ["false", "right", undefined], [kit, "near", undefined]
+    ] as const) {
+      writeFileSync(resolve(kit, "facts.py"), failed === "report" ? 'print("{}")' : "raise RuntimeError('failed')")
+      const id = j.start(job)
+      const imported = { patch: patch("src/value.c", value), note: "test" }
+      let count = 0
+      const result = await Effect.runPromise(work(job, id, j, { ...config, game, factsTool, imported },
+        () => {}, [], async input => {
+          count++
+          expect(input).not.toHaveProperty("facts")
+          return { text: JSON.stringify({ verdict: "natural", lines: [], why: "clean" }),
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+        }).pipe(Effect.provide(AgentHost.layer)))
+      expect(result.status).toBe("passed")
+      expect(count).toBe(value === "right" ? 1 : 0)
+      expect(j.export(id)!.facts.map(f => f.failed)).toEqual(failed ? [failed] : [])
+    }
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 60000)
+
 test.skipIf(!ready)("a refused combination moves the same worker to the latest copy, then restart repairs a missing build row", async () => {
   const dir = mkdtempSync("./test-shared-")
   const base = resolve(mkdtempSync(resolve(dir, "game-")))
@@ -152,13 +207,23 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
         yield* Effect.addFinalizer(() => Effect.sync(() => { busy = false; calls.push("close") }))
         return yield* sandbox({ ...config, game }).pipe(Effect.orDie)
       })
-      const result = yield* work(job, id, j, { ...config, shared, ...snapshot, open }, () => {}, [
+      const seen: unknown[] = []
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot, open, factsTool: factsKit(dir) }, () => {}, [
         call("test_variants", { idea: "first", expect: "match", variants: [
           { id: "a", edits: [{ path: job.source, old: "base", new: "forced" }] }
         ] }), call("keep_variant", { test_id: "$a" }), finish,
         call("bash", { command: "grep -qx right src/other.c && grep -qx forced value.txt" }),
         call("edit", { path: job.source, old: "forced", replacement: "right" }), finish, { text: "Done" }
-      ])
+      ], async input => {
+        seen.push(input.facts)
+        return { text: JSON.stringify({ verdict: "natural", lines: [], why: "clean" }),
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }
+      })
+      expect(seen).toHaveLength(2)
+      for (const facts of seen) expect(facts).toMatchObject({
+        exactByPlace: true, alternatives: { tried: 2, compiled: 1, matches: 1, examples: [{ label: "move", change: "test", worse: 0 }] }
+      })
+      expect(JSON.stringify(seen)).not.toContain('"tests"')
       expect(result.status).toBe("passed")
       expect(calls).toEqual(["open", "close", "open", "close"])
       expect(result.check?.integrated).toBe(shared.latest())
@@ -166,6 +231,8 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       expect(data.job.commit).toBe(before)
       expect(data.tests[0].commit).toBe(before)
       expect(data.checks.map(c => c.commit)).toEqual([before, newest])
+      expect(data.facts.map(f => [f.commit, f.report.compiler])).toEqual([[before, "forced"], [newest, "right"]])
+      expect(data.facts[0].report.alternatives.tests).toEqual([["move", 100]])
       expect(data.versions[0].commit).toBe(newest)
       expect(data.integrations[0].result.reason).toBe("made others worse")
       expect(data.integrations[1].result.exact).toBe(2)

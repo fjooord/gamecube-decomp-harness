@@ -1,5 +1,6 @@
 import { Cause, Data, Effect, Exit, Schema, Scope } from "effect"
 import { conversation } from "./agent"
+import { measureFacts } from "./facts"
 import type { Script } from "./fake"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
@@ -64,6 +65,7 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
 
 export type WorkerConfig = SandboxConfig & ModelConfig & {
   search?: boolean
+  factsTool?: string
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
@@ -84,6 +86,7 @@ export const work = Effect.fn("engine.work")(function* (
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
     config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
       : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" })
+  let base = config.game
   let box = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
@@ -115,6 +118,7 @@ export const work = Effect.fn("engine.work")(function* (
       fi
       git reset -q
     `], patch)
+    base = next.game
     box = replacement
     first = original
     state.firstDiff = original.rows
@@ -148,7 +152,9 @@ export const work = Effect.fn("engine.work")(function* (
     }
   })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, config.shared,
-    config.shared ? refresh : undefined)
+    config.shared ? refresh : undefined, patch => base && config.factsTool && config.factsTool !== "false"
+      ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit)
+      : Effect.succeed(undefined))
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   if (config.imported) {
     const { patch, note } = config.imported
