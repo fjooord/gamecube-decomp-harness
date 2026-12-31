@@ -3,8 +3,24 @@ import { Effect } from "effect"
 import { search } from "../search"
 import { SandboxError, type Sandbox } from "../sandbox"
 import { Journal } from "../store"
+import { prepare } from "../lead/schema"
 
 const job = { unit: "unit", symbol: "demo", source: "src/unit.cpp" }
+
+test("the lead sees failed checks and search never reuses an isolation failure", () => {
+  const j = new Journal(":memory:")
+  try {
+    const id = j.start(job)
+    j.event(id, "search", { unit: job.unit, file: "original", status: "refused", text: "not checked",
+      reasons: ["unshare: Operation not permitted"] })
+    prepare(j.db, "/game")
+    expect(j.previousSearch(job, "original")).toBeNull()
+    j.event(id, "search", { status: "error", reason: "Cannot run gc check" })
+    j.event(id, "search", { status: "refused", reasons: ["own getter"] })
+    prepare(j.db, "/game")
+    expect(j.db.query("SELECT kind FROM lead_fault").all()).toEqual([{ kind: "search-error" }, { kind: "search-error" }])
+  } finally { j.db.close() }
+})
 
 test("partial and refused results stay unapplied, and a file change invalidates a cached search", async () => {
   const journal = new Journal(":memory:")

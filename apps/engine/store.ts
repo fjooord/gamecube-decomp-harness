@@ -148,6 +148,7 @@ export class Journal {
       SELECT job,data->>'$.text' text,data->>'$.reason' reason,data->>'$.patch' patch,data->>'$.score' score
       FROM event e JOIN job j ON j.id=e.job
       WHERE e.kind='search' AND j.symbol=? AND j.source=? AND data->>'$.unit'=? AND data->>'$.file'=?
+        AND data->>'$.status'!='error' AND coalesce(data->>'$.reasons[0]','') NOT LIKE 'unshare:%'
         AND data->>'$.text' IS NOT NULL ORDER BY e.rowid DESC LIMIT 1`).get(symbol, source, unit, file)
   }
 

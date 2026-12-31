@@ -402,14 +402,28 @@ def make_patch(path, old, new):
 
 def check(unit, function, path, new, cores):
     """`gc check` on a second /work that shares all files with the first one and keeps its own changes in memory."""
-    with tempfile.NamedTemporaryFile(suffix=".cpp") as f:
-        f.write(new)
-        f.flush()
-        made = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", HERE / "check.sh", f.name, path, TOOLS / "gc", unit, function, str(cores)], capture_output=True, text=True)
+    if os.environ.get("GC_SEARCH_PRIVATE") == "1":
+        # Daytona mounted a disposable tree for this search. Each candidate
+        # starts from the original source, even after a rejected check.
+        source = WORK / path
+        original = source.read_bytes()
+        try:
+            source.write_bytes(new)
+            made = subprocess.run([TOOLS / "gc", "check", "--unit", unit, "--function", function, "--jobs", str(cores)], capture_output=True, text=True)
+        finally:
+            source.write_bytes(original)
+    else:
+        with tempfile.NamedTemporaryFile(suffix=".cpp") as f:
+            f.write(new)
+            f.flush()
+            made = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "sh", HERE / "check.sh", f.name, path, TOOLS / "gc", unit, function, str(cores)], capture_output=True, text=True)
     try:
-        return json.loads(made.stdout)
+        result = json.loads(made.stdout)
     except ValueError:
-        return {"status": "error", "reasons": [(made.stderr or made.stdout)[-500:]]}
+        raise Wrong("Cannot run gc check: " + (made.stderr or made.stdout)[-500:])
+    if made.returncode or result["status"] == "error":
+        raise Wrong("gc check failed: " + str(result.get("reasons", []))[:500])
+    return result
 
 
 def score(unit, function, changes):
