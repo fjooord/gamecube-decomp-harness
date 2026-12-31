@@ -76,7 +76,8 @@ export class Journal {
   }
 
   accept(id: string, check: object) {
-    this.db.run("UPDATE job SET result=? WHERE id=?", [JSON.stringify({ check }), id])
+    const search = "origin" in check && check.origin === "search" && "integrated" in check && !!check.integrated
+    this.db.run("UPDATE job SET result=? WHERE id=?", [JSON.stringify({ check, ...(search && { origin: "search" }) }), id])
   }
 
   end(id: string, status: string, result: object) {
@@ -130,10 +131,17 @@ export class Journal {
   }
 
   previousSearch({ symbol, unit, source }: Job, file: string) {
-    return this.db.query<{ job: string; hint: string }, [string, string, string, string]>(`
-      SELECT job, data->>'$.hint' hint FROM event e JOIN job j ON j.id=e.job
+    return this.db.query<{ job: string; text: string; reason: string; patch: string | null; score: number | null },
+      [string, string, string, string]>(`
+      SELECT job,data->>'$.text' text,data->>'$.reason' reason,data->>'$.patch' patch,data->>'$.score' score
+      FROM event e JOIN job j ON j.id=e.job
       WHERE e.kind='search' AND j.symbol=? AND j.source=? AND data->>'$.unit'=? AND data->>'$.file'=?
-        AND data->>'$.hint' IS NOT NULL ORDER BY e.rowid DESC LIMIT 1`).get(symbol, source, unit, file)
+        AND data->>'$.text' IS NOT NULL ORDER BY e.rowid DESC LIMIT 1`).get(symbol, source, unit, file)
+  }
+
+  searchCount() {
+    return this.db.query<{ n: number }, []>(`SELECT count(*) n FROM job
+      WHERE result->>'$.origin'='search' AND result->>'$.check.integrated' IS NOT NULL`).get()!.n
   }
 
   save(job: string, table: Entry, data: object) {

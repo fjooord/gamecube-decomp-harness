@@ -343,3 +343,58 @@ test.skipIf(!ready)("the switch reuses a measured prefix, applies corrections an
     })))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
+
+for (const mode of ["natural", "nudge", "off"]) {
+  test.skipIf(!ready)("search before a worker: " + mode, async () => {
+    const dir = mkdtempSync("./test-search-")
+    const base = mkdtempSync(resolve(dir, "game-"))
+    const j = new Journal(resolve(dir, "test.db"))
+    try {
+      const value = mode === "nudge" ? "forced" : "right"
+      const patch = fixture(base)("src/value.c", value)
+      await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const shared = yield* sharedGame(j, base, image)
+        const { id, snapshot } = yield* shared.dispatch(job)
+        const open = (game: string) => Effect.gen(function* () {
+          const box = yield* sandbox({ ...config, game }).pipe(Effect.orDie)
+          return { ...box, exec: (argv: string[], input?: string, seconds?: number) =>
+            argv[0] !== "/opt/gc/search" ? box.exec(argv, input, seconds) :
+              Effect.succeed(JSON.stringify({ status: "matched", score: 100, score_before: 90, patch,
+                edits: [{ path: job.source, old: "base", new: value }], text: "Tried a getter", helped: [] })) }
+        })
+        const result = yield* work(job, id, j, { ...config, shared, ...snapshot, open, search: mode !== "off" },
+          () => {}, mode === "natural" ? [] : [
+            call("read", { path: job.source }),
+            call("edit", { path: job.source, old: "base", replacement: "right" }), finish, { text: "Done" }
+          ], async input => {
+            const forced = input.after.includes("forced")
+            return { text: JSON.stringify({ verdict: forced ? "nudge" : "natural",
+              lines: forced ? ["forced"] : [], why: forced ? "An unnecessary alias." : "A field matches." }),
+              usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }
+          })
+        const data = j.export(id)!
+        expect(result.check?.integrated).toBe(shared.latest())
+        expect(data.searches).toHaveLength(mode === "off" ? 0 : 1)
+        expect(data.integrations).toHaveLength(1)
+        expect(j.searchCount()).toBe(mode === "natural" ? 1 : 0)
+        if (mode === "natural") {
+          expect(data.job.origin).toBe("search")
+          expect(data.messages).toBeEmpty()
+          expect(data.checks[0].origin).toBe("search")
+          expect(data.reviews[0].origin).toBe("search")
+          expect(data.searches[0].solved).toBe(true)
+        } else {
+          expect(data.job.origin).toBeUndefined()
+          expect(data.answers[0].text).toContain("base")
+          if (mode === "nudge") {
+            expect(data.reviews.map(r => r.verdict)).toEqual(["nudge", "natural"])
+            const prompt = data.messages.find(m => m.role === "user").content[0].text
+            expect(prompt).toContain("An unnecessary alias.")
+            expect(prompt).toContain("100%, not applied")
+            expect(prompt).toContain("+forced")
+          }
+        }
+      })).pipe(Effect.provide(AgentHost.layer)))
+    } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+  }, 120000)
+}

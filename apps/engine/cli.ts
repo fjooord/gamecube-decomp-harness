@@ -67,7 +67,10 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
       return yield* verify(journal.db, game, image, true)
     }
-    if (command === "status") return console.table(journal.status())
+    if (command === "status") {
+      console.table(journal.status())
+      return console.log(`Functions solved by search: ${journal.searchCount()}`)
+    }
     if (command === "export" && id) {
       const data = journal.export(id)
       if (!data) return yield* new WorkerError({ message: "Unknown job." })

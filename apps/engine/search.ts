@@ -14,7 +14,7 @@ type Answer = typeof answer.Type
 
 const advice = "A search without a model already tried small edits on this function. Do not test those single edits again. Look for what it cannot do: a missing inline function, a wrong type in a header, or another structure."
 
-function hint(a: Answer, reason: string) {
+function hint(a: Pick<Answer, "text" | "score" | "patch">, reason: string) {
   return [advice, a.text, reason,
     a.patch && `Best search patch${a.score === null ? "" : ", " + a.score + "%"}, not applied:\n${a.patch}`
   ].filter(line => line !== null && line !== "").join("\n")
@@ -29,7 +29,7 @@ export const search = Effect.fn("engine.search")(function* (job: Job, id: string
   const saved = journal.previousSearch(job, file)
   if (saved) {
     journal.event(id, "search", { unit: job.unit, file, commit, status: "reused", previous: saved.job, ms: 0 })
-    return saved.hint
+    return hint(saved, saved.reason)
   }
   const start = Date.now()
   const response = yield* box.exec(["/opt/gc/search", ...targetArgs(job)], "", 30).pipe(
@@ -57,7 +57,6 @@ export const search = Effect.fn("engine.search")(function* (job: Job, id: string
     if (!solved) yield* current().exec(["sh", "-ec",
       'git restore --source=HEAD --worktree -- "$(realpath --relative-to=. -- "$1")"', "restore", job.source])
   }
-  const guidance = solved ? "" : hint(a, reason)
-  journal.event(id, "search", { ...a, ...meta, solved, reason, hint: guidance })
-  return guidance
+  journal.event(id, "search", { ...a, ...meta, solved, reason })
+  return solved ? "" : hint(a, reason)
 })

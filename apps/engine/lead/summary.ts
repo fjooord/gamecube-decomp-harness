@@ -22,6 +22,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
     lastHour: {
       results: db.query(`SELECT status,count(*) jobs FROM job WHERE ended>=? GROUP BY status`).all(hour),
       scores: db.query(`SELECT count(*) FILTER(WHERE result->>'$.check.score_after'=100) exact,
+        count(*) FILTER(WHERE result->>'$.origin'='search' AND result->>'$.check.integrated' IS NOT NULL) search,
         count(*) FILTER(WHERE result->>'$.check.score_after'<100) partial FROM job
         WHERE ended>=? AND result->>'$.check.status'='passed'`).get(hour),
       tokens: db.query(`SELECT coalesce(sum(fresh),0) newInput, coalesce(sum(cached),0) cachedInput,
@@ -39,7 +40,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
 }
 
 export function job(db: Database, id: string) {
-  const row = db.query(`SELECT id,unit,symbol,source,started,ended,status,initial,best,substr(note,1,300) note,
+  const row = db.query(`SELECT id,unit,symbol,source,started,ended,status,initial,best,result->>'$.origin' origin,substr(note,1,300) note,
     substr(coalesce(result->>'$.error',result->>'$.reason',result->>'$.stoppedBy',status),1,300) reason,
     CASE WHEN result->>'$.check.status'='passed' THEN result->>'$.check.score_after' END savedScore FROM job j JOIN lead_attempt a ON a.job=j.id WHERE j.id=?`).get(id)
   if (!row) throw new Error("Use an id from status.running or status.latest, or lastJob on a previously tried target.")
