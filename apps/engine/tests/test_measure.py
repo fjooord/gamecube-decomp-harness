@@ -80,7 +80,8 @@ class CombinedBuild(unittest.TestCase):
         self.assertIsNone(build.audit_refusal(request, dict(gate, reasons=shared), changes))
         self.assertIsNotNone(build.audit_refusal(request, dict(gate, reasons=shared + ["wrong value"]), changes))
         self.assertIsNone(build.audit_refusal(request, dict(gate, status="nothing", reasons=[], falls=[]), []))
-        for detail in [dict(parts_measured=False), dict(frame_parts=None), dict(worse=[row]),
+        self.assertIsNone(build.audit_refusal(request, dict(gate, parts_measured=False, frame_parts=[]), changes))
+        for detail in [dict(worse=[row]),
                        dict(map_errors=["lost symbol"]), dict(sizes=[dict(state="lost")]),
                        dict(values=[dict(state="lost")]), dict(status="nothing", reasons=["lost original name"]),
                        dict(reasons=gate["reasons"] + ["wrong value"]), dict(falls=[]), dict(patch="-other"),
@@ -135,6 +136,9 @@ class CombinedBuild(unittest.TestCase):
               patch.object(build, "measure", return_value=dict(reason="new frame part")) as measure):
             self.assertEqual(build.replay([item], []), [dict(reason="new frame part")])
             measure.assert_called_once_with(dict(item, mode="replay", recheck=[]))
+            logged = dict(item, support="The original symbol", logArgs=["--log", "/tries/original", "--fact", "helper"])
+            build.replay([logged], [])
+            measure.assert_called_with(dict(logged, mode="replay", recheck=["--support", logged["support"], *logged["logArgs"]]))
 
     def test_refusals_never_advance_the_baseline(self):
         self.assertEqual(self.attempt(report(100, 100), 1)["reason"], "build failed")

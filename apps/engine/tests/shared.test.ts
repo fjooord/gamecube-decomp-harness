@@ -21,6 +21,7 @@ import { Journal } from "../store"
 import { sandbox } from "../sandbox"
 import { work } from "../worker"
 import { importJobs } from "../jobs"
+import { importEvidence, importLog, logArgs, logDirectory } from "../tries"
 
 const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", image]).success
@@ -1249,17 +1250,59 @@ for (const mode of ["natural", "nudge", "off"]) {
   }, 120000)
 }
 
+test("a later import may append tries but cannot replace a byte, truncate or lose the log", async () => {
+  const dir = mkdtempSync("./test-tries-")
+  const j = new Journal(resolve(dir, "test.db"))
+  const old = process.env.ENGINE_TRIES_LOG
+  const path = resolve(dir, "tries.jsonl")
+  const first = '{"body":"original"}\n'
+  try {
+    process.env.ENGINE_TRIES_LOG = path
+    writeFileSync(path, first)
+    const id = j.start(job)
+    const original = await Effect.runPromise(importLog(j.db, "tick"))
+    j.event(id, "import", original)
+    expect(logArgs(original)).toEqual(["--log", "/tries/" + new Bun.CryptoHasher("sha256").update(first).digest("hex"), "--fact", "tick"])
+    writeFileSync(path, first + first)
+    const latest = await Effect.runPromise(importLog(j.db))
+    expect(logArgs(latest)).toHaveLength(2)
+    j.event(j.start(job), "import", latest)
+    j.event(j.start(job), "import", original)
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const replay = yield* logDirectory(j.db, "replay")
+      expect(readFileSync(resolve(replay!, logArgs(original)[1]!.slice(7)), "utf8")).toBe(first)
+    })))
+    for (const bytes of [first, first + first.replace("original", "altered!"), ""]) {
+      writeFileSync(path, bytes)
+      await expect(Effect.runPromise(importLog(j.db))).rejects.toThrow("missing or was cut")
+    }
+    delete process.env.ENGINE_TRIES_LOG
+    await expect(Effect.runPromise(importLog(j.db))).rejects.toThrow("missing or was cut")
+  } finally {
+    if (old === undefined) delete process.env.ENGINE_TRIES_LOG
+    else process.env.ENGINE_TRIES_LOG = old
+    j.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!ready)(
   "a held " + kind + " import only publishes after settlement and a new check on the moved base", async () => {
   const code_right = kind === "code right", repair = kind === "size-only repair"
   const dir = mkdtempSync("./test-held-")
+  const old = process.env.ENGINE_TRIES_LOG
+  const log = resolve(dir, "tries.jsonl")
+  if (repair) {
+    writeFileSync(log, '{"body":"original"}\n')
+    process.env.ENGINE_TRIES_LOG = log
+  }
   const base = mkdtempSync(resolve(dir, "game-"))
   const j = new Journal(resolve(dir, "test.db"))
   try {
     const change = fixture(base, false, true)
     const target = { ...job, source: "src/value.c" }
     const patch = repair ? change("src/other.c", "size-only") : change(target.source, code_right ? "stack" : "right")
-    const support = "Compare helper with its linker map entry."
+    const support = "Check the named fact."
     const factsTool = factsKit(dir)
     const other = { ...job, source: "src/concurrent.cpp", symbol: "concurrent" }
     const advance = change(other.source, "done")
@@ -1268,7 +1311,7 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       const shared = yield* sharedGame(j, base, image)
       const { id, snapshot } = yield* shared.dispatch({ ...target, origin: "import" })
       const inputs: import("../review").Input[] = []
-      const importedPatch = { patch, code_right, note: "test", ...(repair && { repair, support }) }
+      const importedPatch = { patch, code_right, note: "test", ...(repair && { repair, support, fact: "include/repair.h:1" }) }
       const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool, imported: importedPatch },
         () => {}, [], async input => {
           inputs.push(structuredClone(input))
@@ -1302,6 +1345,7 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       j.end(previous, "passed", {})
       const moved = shared.latest()
       expect(moved).not.toBe(snapshot.commit)
+      if (repair) writeFileSync(log, '{"body":"appended"}\n', { flag: "a" })
       settle(j.db, id, "accept", "Independent audit confirmed the type.")
       expect(shared.latest()).toBe(moved)
       const queued = j.db.query<{ imported: string }, []>("SELECT imported FROM lead_target WHERE state='waiting'").get()!
@@ -1311,6 +1355,7 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       if (repair) expect(imported).toMatchObject({ repair: true, support })
       const retry = yield* shared.dispatch({ ...target, origin: "import", from: imported.from })
       const done = yield* work(target, retry.id, j, { ...config, shared, ...retry.snapshot, factsTool, imported }, () => {}, [])
+      if (repair) expect(importEvidence(j.db, retry.id)).toEqual(importEvidence(j.db, id))
       expect(j.export(retry.id)!.checks[0].commit).toBe(moved)
       expect(j.export(retry.id)!.reviews[0]).toMatchObject({ by: "audit", settledJob: id })
       expect(done.check?.score_after).toBe(repair ? 90 : code_right ? 99 : 100)
@@ -1319,7 +1364,12 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       expect(shared.latest()).not.toBe(moved)
       expect(held(j.db).total).toBe(0)
     })).pipe(Effect.provide(AgentHost.layer)))
-  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+  } finally {
+    if (old === undefined) delete process.env.ENGINE_TRIES_LOG
+    else process.env.ENGINE_TRIES_LOG = old
+    j.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 }, 45000)
 
 test.skipIf(!ready)("code gain uses both judges, stays open across restart and accepts a better import", async () => {

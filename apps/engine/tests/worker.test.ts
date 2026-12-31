@@ -125,6 +125,10 @@ test("only imports accept a bounded lead claim and pass it as one argument", asy
   const support = "Check the other caller's alias.\n" + "x".repeat(1468)
   const row = { ...job, patch: "edited", note: "claim", support }
   expect(Schema.decodeUnknownSync(imports)([row])[0].support).toBe(support)
+  const named = { ...row, fact: "src/file.cpp:12", log: "/tmp/untrusted", triesLog: { bytes: 1 } }
+  expect(Schema.decodeUnknownSync(imports)([named])[0]).toEqual({ ...row, fact: named.fact })
+  for (const invalid of [{ support: undefined }, { fact: "--log" }, { fact: "name\nmore" }])
+    expect(Schema.decodeUnknownOption(imports)([{ ...named, ...invalid }])._tag).toBe("None")
   expect(Schema.decodeUnknownSync(jobs)([row])[0]).not.toHaveProperty("support")
   for (const value of ["x".repeat(1501), " ", "one\0two", 5])
     expect(Schema.decodeUnknownOption(imports)([{ ...row, support: value }])._tag).toBe("None")

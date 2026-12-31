@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect"
 import { importApproval, importTakeout, readJson, writeJson, type Approval, type Takeout } from "../jobs"
 import { completeTargets, upgradeQueue } from "../lead/schema"
 import { consistent, decisionFields, reviewFields, type Verdict } from "../review"
+import { importEvidence, logArgs, logDirectory } from "../tries"
 import { sandbox, type Sandbox } from "../sandbox"
 import type { Journal } from "../store"
 import { anchor, outcome, report, type Entry, type Measurement, type Outcome } from "./history"
@@ -85,13 +86,13 @@ function plan(db: Database, file: string) {
       }
       if (accepted.size) return yield* Effect.fail(new Error("Missing publication in the journal"))
     }
-    return { first, exact, patches, prefix, prior, previousMatches, changes, digest: hash(JSON.stringify(edits)) }
+    return { db, first, exact, patches, prefix, prior, previousMatches, changes, digest: hash(JSON.stringify(edits)) }
   })
 }
 
 type Plan = Effect.Success<ReturnType<typeof plan>>
 
-function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, base: Measurement, file?: string) {
+function replay(box: Sandbox, script: string, { db, patches, first, prefix }: Plan, base: Measurement, file?: string) {
   return Effect.gen(function* () {
     if (file) {
       const prior = yield* Schema.decodeUnknownEffect(prepared)(yield* readJson(file))
@@ -109,7 +110,7 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
       patches: patches.map(({ job, symbol, unit, patch, started, frames, falls, repair, codeRight, codeGain, parent, support, allow, takeout, sizes, gameValues }) =>
-        ({ job, symbol, unit, patch, started, codeRight, codeGain, parent, support, allow, takeout, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
+        ({ job, symbol, unit, patch, started, codeRight, codeGain, parent, support, allow, takeout, logArgs: logArgs(importEvidence(db, job)), falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
           reviewedParts: (JSON.parse(frames ?? "[]") as { id: string }[]).map(p => p.id),
           facts: [...JSON.parse(sizes ?? "[]"), ...JSON.parse(gameValues ?? "[]")] })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
@@ -129,7 +130,8 @@ export const prepareSwitch = Effect.fn("engine.prepareSwitch")(function* (
   const work = yield* plan(journal.db, verdicts)
   // The compiler compares a moved partial result against its actual replay parent.
   // Only the disposable builder's own copy of gc-base can be refreshed.
-  const box = yield* sandbox({ game, image, commandSeconds: 300 }, yield* Effect.scope)
+  const triesDirectory = yield* logDirectory(journal.db, "replay")
+  const box = yield* sandbox({ game, image, commandSeconds: 300, triesDirectory }, yield* Effect.scope)
   const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/build.py").text())
   const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "start" }))
   const base = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)

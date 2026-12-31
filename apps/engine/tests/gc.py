@@ -51,6 +51,15 @@ elif op == "keep":
         value.write_text(value.read_text().replace(edit["old"], edit["new"]))
     result = dict(kept=True, files=[source])
 elif op == "check":
+    if "--support" in args and args[args.index("--support") + 1] == "Check the named fact.":
+        assert args[args.index("--fact") + 1] == "include/repair.h:1"
+        log = pathlib.Path(args[args.index("--log") + 1])
+        assert log.read_bytes() == b'{"body":"original"}\n'
+        try:
+            log.open("ab").close()
+            raise AssertionError("The log must be read only.")
+        except OSError:
+            pass
     fail = pathlib.Path("/tmp/fail-check-once")
     if fail.exists():
         fail.unlink()
@@ -64,7 +73,11 @@ elif op == "check":
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[], frame_parts=[], parts_measured=True,
                   reasons=["The score fell."] if after < 90 else [], files=[source],
                   patch=subprocess.check_output(["git", "diff", "HEAD"], text=True))
+    if "--no-parts" in args:
+        assert "--allow" in args and "--parts" not in args
+        result["parts_measured"] = False
     if "--allow" in args and value.read_text().strip() == "stack":
+        assert "--no-parts" in args
         allowed = json.loads(pathlib.Path(args[args.index("--allow") + 1]).read_text())
         assert allowed == [{"unit": "demo", "function": "demo", "to": 99, "change": "frame"}]
         result.update(status="rejected", score_before=100, reasons=["only the stack frame supports this edit"],

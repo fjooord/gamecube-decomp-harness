@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
+import { importEvidence, logArgs, logDirectory } from "../tries"
 import { sandbox, type Sandbox } from "../sandbox"
 import { importApproval, importTakeout } from "../jobs"
 import { completeTargets } from "../lead/schema"
@@ -167,7 +168,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     run(box, mode, c, falls).pipe(Effect.flatMap(Schema.decodeUnknownEffect(outcome)))
   const initial = yield* Scope.fork(owner)
   const { base, version } = yield* Effect.scoped(Effect.gen(function* () {
-    const box = yield* sandbox({ game, image, commandSeconds: 300 }, initial)
+    const triesDirectory = verdicts ? yield* logDirectory(db, "replay") : undefined
+    const box = yield* sandbox({ game, image, commandSeconds: 300, triesDirectory }, initial)
     const base = yield* build(box, "start")
     if ("reason" in base) return yield* Effect.fail(new Error("Baseline: " + base.reason))
     const original = log?.saved[0]?.result
@@ -256,16 +258,19 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
       const built = checks.blocked() ? { result: { reason: "verification failed" as const }, dir: "" } :
         !takeout && log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
         yield* Effect.scoped(Effect.gen(function* () {
-          const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
+          const evidence = importEvidence(db, c.job)
+          const triesDirectory = yield* logDirectory(db, evidence)
+          const box = yield* sandbox({ game: current.game, image, commandSeconds: 300, triesDirectory }, next)
           const { job, unit, symbol, patch } = c
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
           if (codeRight) candidate.codeRight = 1
           if (codeGain) candidate.codeGain = 1
           if (allow) candidate.allow = allow
           if (takeout) candidate.takeout = takeout
-          if (codeGain || allow || check.reasons.length || check.commit !== current.commit) {
+          if (triesDirectory || codeGain || allow || check.reasons.length || check.commit !== current.commit) {
             candidate.reviewedParts = check.frame_parts?.map(p => p.id) ?? []
-            candidate.recheck = typeof check.support === "string" ? [...tries, "--support", check.support] : tries
+            const support = typeof check.support === "string" ? ["--support", check.support] : []
+            candidate.recheck = [...tries, ...support, ...logArgs(evidence)]
           }
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))

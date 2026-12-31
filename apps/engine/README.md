@@ -157,7 +157,7 @@ The engine refuses new submissions without a completed measurement. Old journal 
 Each judge must give an outside fact and its source for each id, or answer `none`.
 An import's support text is a claim to check. It cannot supply that fact.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
-Imports use the scorer's default because the journal lacks their earlier experiments.
+External imports use the scorer's default for this number. The shared text rule separately counts bodies from the miner's log.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
 It can inspect the finished game source read-only. Each judge gets up to 40 inspections, 50 model calls and five minutes per attempt. After 30 inspections the engine asks for a decision.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
@@ -426,6 +426,15 @@ The next worker sees the remaining count in history and starts from the improved
 
 Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
 An import can also include `support` with up to 1,500 characters of outside evidence.
+
+To use the shared text rule, set `ENGINE_TRIES_LOG` on the engine to the miner's append-only JSON Lines file.
+Only the miner writes this file. Include every body it tried, even when the body did not compile.
+An import can name a linker symbol or a source line with `"fact": "include/Example.h:42"`. Explain the fact in `support`.
+The compiler looks it up. The import cannot supply the log or its path.
+
+The engine saves the byte length and SHA-256 in the import event. It mounts that prefix read-only for the private check and shared build.
+A retry, settlement or correction uses the original prefix. Appending lines is safe. A missing, shorter or changed log stops the check.
+Without a configured log, new journals can run ordinary imports without the shared text rule. A named fact requires the log.
 The engine passes it to `gc check --support` in the private import sandbox and saves it with the check.
 The judge must verify the lead's claim in the tree. Workers cannot set this field.
 
@@ -449,7 +458,7 @@ Use `cli.ts import` with the usual target, source, note and patch. Add only this
 
 Use an empty list when no function loses points. The private builder compiles the whole game and checks the current parent.
 Only listed frame losses may pass. Both scores must be within 0.05 points of the listed scores.
-The removal must preserve code, map sizes, values and names. It needs no gain and calls no judge.
+The removal must preserve code, map sizes, values and names. Only audit removals skip the per-part check with `--no-parts`. They need no gain and call no judge.
 The journal records the audit decision. Each affected function reopens with the reason in its history.
 
 Add `"code_gain": true` to submit [better code below 100%](#better-code-not-finished). Use it alone, without a repair or approval.
