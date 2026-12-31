@@ -2,7 +2,7 @@ import { byPlace, checkFacts, forJudge, ruleNudge, type Report } from "./facts"
 import { Value } from "typebox/value"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
-import { Effect, Layer, ManagedRuntime, Schema } from "effect"
+import { Effect, Layer, ManagedRuntime, Result, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
 import { decisionFields, review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import type { Sandbox } from "./sandbox"
@@ -226,12 +226,12 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
           [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior
-        const response = yield* (rule ? Effect.succeed(rule) : review(input, reviewer, (attempt, ms, outage) => {
+        const response = rule ? Result.succeed(rule) : yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })
         }, (attempt, reply) => {
           journal.event(id, "review-unreadable", { attempt, ...reply })
-        })).pipe(Effect.result)
+        }).pipe(Effect.result)
         if (response._tag === "Failure") {
           state.stop = "review-error"
           state.reviewerError = response.failure.message
