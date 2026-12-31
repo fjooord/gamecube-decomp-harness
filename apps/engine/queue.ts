@@ -7,15 +7,15 @@ export const targetArgs = (job: Job) => ["--function", job.symbol, "--unit", job
 
 // Each slot takes the oldest runnable job. Check and reserve the file together,
 // without yielding. A release wakes all slots, including those waiting on files.
-export const queue = <T extends Job>(
+export const queue = <T extends Job, R = never>(
   jobs: readonly T[], workers: number,
-  run: (job: T, unavailable: (down: boolean) => void) => Effect.Effect<void>
+  run: (job: T, unavailable: (down: boolean) => void, place: number, waiting: number) => Effect.Effect<void, never, R>
 ) => Effect.gen(function* () {
   const pending = [...jobs]
   const files = new Set<string>()
   const waiting = new Set<T>()
   const changed = yield* Latch.make()
-  const slot = Effect.gen(function* () {
+  const slot = (place: number) => Effect.gen(function* () {
     while (pending.length) {
       const index = waiting.size ? -1 : pending.findIndex(job => !files.has(job.source))
       if (index < 0) {
@@ -29,14 +29,14 @@ export const queue = <T extends Job>(
         if (down) waiting.add(job)
         else if (waiting.delete(job)) changed.openUnsafe()
       }
-      yield* run(job, unavailable).pipe(Effect.ensuring(Effect.sync(() => {
+      yield* run(job, unavailable, place, pending.length).pipe(Effect.ensuring(Effect.sync(() => {
         waiting.delete(job)
         files.delete(job.source)
         changed.openUnsafe()
       })))
     }
   })
-  yield* Effect.all(Array.from({ length: Math.min(jobs.length, workers) }, () => slot), {
+  yield* Effect.all(Array.from({ length: Math.min(jobs.length, workers) }, (_, i) => slot(i + 1)), {
     concurrency: "unbounded", discard: true
   })
 })

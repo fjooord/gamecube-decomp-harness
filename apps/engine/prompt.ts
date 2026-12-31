@@ -15,10 +15,12 @@ If an edit fails, read the file again. If compilation fails, use the compiler me
 Tests leave the tree unchanged. Compare scores, rows, regressions and inside: it says what the edit changed in the compiler, seen from the original. Use keep_variant with a returned test ID to apply the best edit.
 Read the new diff before the next idea. You can edit directly. Keep edits small and explainable.
 
-A real match means the original instructions match at 100% under real MWCC and the final check passes.
+A real match means plausible game code at 100% under real MWCC with a passed final check.
+At 100% an independent reviewer checks the source. A forced match is saved as a clue. Remove the nudge and run why.
+Find the real type, inline, member, statement order or constant that makes the same compiler choice.
 A search score alone proves nothing. A stack-only change does not count. No other function may get worse or disappear.
 Keep partial gains with keep_variant and keep working toward 100%.
-Use finish only for a match or when out of ideas. Give the reason.
+Use finish only for a match or when out of ideas. Explain why the source makes sense. Set out_of_ideas when exhausted.
 If the final check saves a partial result and says you can continue, try another idea. Your best accepted patch is safe.
 If rejected, use the reasons to fix the patch or undo it and finish again. Restore only files you changed.
 Restoring the whole checkout can force Ninja to download tools in a sandbox with no network.

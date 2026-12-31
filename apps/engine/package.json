@@ -2,15 +2,9 @@
   "name": "@decomp-orchestrator/engine",
   "private": true,
   "type": "module",
-  "imports": {
-    "#pi/session": "@earendil-works/pi-coding-agent",
-    "#pi/model": "@earendil-works/pi-ai"
-  },
   "bin": { "engine": "./cli.ts" },
   "scripts": { "check": "tsc --noEmit", "test": "bun test ./" },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.0.4",
-    "@earendil-works/pi-coding-agent": "1.0.4",
     "@effect/platform-bun": "4.1.6",
     "effect": "4.1.6",
     "typebox": "1.3.27"

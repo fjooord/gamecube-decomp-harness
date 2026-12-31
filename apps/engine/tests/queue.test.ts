@@ -8,9 +8,11 @@ test("a freed slot takes the oldest unlocked file, but a gateway pause holds all
   const start: string[] = []
   const jobs = ["a", "a", "b", "c", "d"].map((source, i) => ({ source, unit: source, symbol: String(i) }))
   const log: string[] = []
+  const slots: [number, number][] = []
   const twoStarted = Latch.makeUnsafe()
   const fourStarted = Latch.makeUnsafe()
-  await Effect.runPromise(queue(jobs, 2, (job, pause) => Effect.gen(function* () {
+  await Effect.runPromise(queue(jobs, 2, (job, pause, place, waiting) => Effect.gen(function* () {
+    slots.push([place, waiting])
     const id = job.symbol
     start.push(id)
     log.push("+" + id)
@@ -30,6 +32,8 @@ test("a freed slot takes the oldest unlocked file, but a gateway pause holds all
     log.push("-" + id)
   })))
   expect(start).toEqual(["0", "2", "3", "4", "1"])
+  expect(slots.map(([, waiting]) => waiting)).toEqual([4, 3, 2, 1, 0])
+  expect(slots.slice(0, 2).map(([place]) => place).sort()).toEqual([1, 2])
   expect(log.indexOf("+3")).toBeGreaterThan(log.indexOf("resume"))
   expect(log.indexOf("+3")).toBeLessThan(log.indexOf("-0"))
   expect(log.indexOf("+1")).toBeGreaterThan(log.indexOf("-0"))
