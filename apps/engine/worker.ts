@@ -200,8 +200,8 @@ export const work = Effect.fn("engine.work")(function* (
     ...(config.imported?.repair && { repair: true }),
     ...(!config.imported && config.shared && { tryRepair }),
     recheckPatch: recheck,
-    facts: (patch, score, falls) => base && config.factsTool && config.factsTool !== "false"
-      ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit, score, falls)
+    facts: check => base && config.factsTool && config.factsTool !== "false"
+      ? measureFacts(job, id, journal, config.image, base, config.factsTool, check, state.commit)
       : Effect.succeed(undefined)
   })
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })

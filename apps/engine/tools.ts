@@ -134,7 +134,7 @@ function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepai
 type CheckOptions = {
   shared?: Pick<SharedGame, "latest" | "integrate" | "origin">
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
-  facts?: (patch: string, score: number, falls: Check["falls"]) => Effect.Effect<Report | { failed: string } | undefined>
+  facts?: (check: Check) => Effect.Effect<Report | { failed: string } | undefined>
   recheckPatch?: Recheck
   importSupport?: string
   repair?: boolean
@@ -256,7 +256,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const measurement = facts && (yield* facts(patch, result.score_after, result.falls))
+        const measurement = facts && (yield* facts(result))
         const report = measurement && "scoreAfter" in measurement ? measurement : undefined
         if (proof && !report) {
           state.stop = "review-error"
