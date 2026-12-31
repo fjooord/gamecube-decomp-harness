@@ -327,18 +327,32 @@ priv fn part_id(e: Edits, atoms: Vec<Atom>, part: Vec<u64>, used: Vec<str>) -> s
     id
 }
 
-/// The changes of a patch, and which of them belong together.
+/// The first and the last line of each function in some source. `inside`: only those that stand inside of a class.
+priv fn function_lines(source: str, inside: bool) -> Vec<(u64, u64)> {
+    let ts = tokens(source)
+    blocks(ts).filter({ b => b.whole && (b.class != "" || !inside) }).map({ b => (ts[b.from].line, if b.close < ts.len() { ts[b.close].line } else { std.u64.MAX }) })
+}
+
+/// The changes of a patch, and which of them belong together. In a header each function is a place of its own, and so is one that stands inside
+/// of a class in a source file. All other code of a header is one place.
 priv fn find_atoms(e: Edits, cuts: Vec<Cut>) -> Vec<Atom> needs { std.sys.Fs } {
     let out: Vec<Atom> = []
     for h in 0..cuts.len() {
         let hunk = e.hunks[h]
         if !is_source(hunk.file) { continue }
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${hunk.file}") ?? [])
+        // Without the file, the hunk itself can still hold whole functions.
+        let shift = if text == "" { hunk.to - std.num.min(hunk.to, 1) } else { 0 }
+        let functions = function_lines(if text == "" { hunk.new } else { text }, !is_included(hunk.file))
         // In a source file each function starts and ends at the left.
         let above: u64 = 0
         if !is_included(hunk.file) {
-            let lines = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/${hunk.file}") ?? []).lines()
+            let lines = text.lines()
             for i in 0..std.num.min(hunk.to, lines.len()) { if lines[i].starts_with("}") { above += 1 } }
         }
+        // The line in the new file where the next piece stands.
+        let line = hunk.to
+        let any = false
         for k in 0..cuts[h].steps.len() {
             let s = cuts[h].steps[k]
             if !s.equal {
@@ -355,7 +369,18 @@ priv fn find_atoms(e: Edits, cuts: Vec<Cut>) -> Vec<Atom> needs { std.sys.Fs } {
                     let r = e.everywhere[x]
                     if " ${std.text.join(r.old, " ")} ".contains(" ${std.text.join(was, " ")} ") && " ${std.text.join(r.new, " ")} ".contains(" ${std.text.join(now, " ")} ") { everywhere = "$x" }
                 }
-                out.push(Atom { hunk: h, step: k, old: was, new: now, place: "${hunk.file} $above", marks, everywhere })
+                // What only goes away stood in front of the next piece, or behind the last one. When its lines are all gone, the function must
+                // have a line on both sides.
+                let next = Vec.from_fn(cuts[h].steps.len(), { q => q }).find_index({ q => q >= k && !cuts[h].steps[q].new.is_empty() })
+                let at = line + (if next is .Some(q) { cuts[h].steps[q].new[0].space.split("\n").len() - 1 } else { 0 })
+                let first = if next is .None && !any { std.num.max(at, 1) - 1 } else { at }
+                let mine = functions.find_index({ f => f.0 + shift <= first && at <= f.1.saturating_add(shift) })
+                let inside = if mine is .Some(i) { " function ${functions[i].0 + shift}" } else { "" }
+                out.push(Atom { hunk: h, step: k, old: was, new: now, place: "${hunk.file} $above$inside", marks, everywhere })
+            }
+            for p in s.new {
+                line += p.space.split("\n").len() - 1
+                any = true
             }
             for p in s.new { if p.space.contains("\n") && p.text == "}" && p.space.ends_with("\n") { above += 1 } }
         }
