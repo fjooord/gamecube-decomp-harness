@@ -75,6 +75,8 @@ export class Journal {
       CREATE INDEX IF NOT EXISTS code_gains ON event(data->>'$.result.codeGain.unit', data->>'$.result.codeGain.symbol')
         WHERE kind='integration' AND data->>'$.result.codeGain' IS NOT NULL;
       CREATE INDEX IF NOT EXISTS held_jobs ON job(symbol) WHERE status='held';
+      CREATE INDEX IF NOT EXISTS tried_bodies ON event(data->>'$.triesLog.bytes')
+        WHERE kind='import' AND data->>'$.triesLog' IS NOT NULL;
       CREATE INDEX IF NOT EXISTS searches ON event(job) WHERE kind='search';
       CREATE INDEX IF NOT EXISTS tests ON test(job);`)
     for (const table of tables) db.run(`CREATE TABLE IF NOT EXISTS ${table} (

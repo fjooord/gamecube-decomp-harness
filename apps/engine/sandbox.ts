@@ -57,6 +57,7 @@ export interface SandboxConfig {
   game?: string
   bundle?: ReturnType<typeof versionBundle>
   commandSeconds: number
+  triesDirectory?: string | undefined
   profile?: "worker" | "build" | { facts: string }
   cpus?: number
 }
@@ -112,6 +113,8 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
     volumes.push("--volume", `${dir}:/work`)
     if (!version) volumes.push("--volume", `${game}/build/gc-base:/work/build/gc-base:ro`)
   }
+  if (config.triesDirectory && config.profile !== "worker")
+    volumes.push("--volume", config.triesDirectory + ":/tries:ro")
   if (typeof config.profile === "object") {
     const kit = config.profile.facts
     volumes.push("--volume", `${kit}:/facts:ro`, "--volume", `${kit}/gc:/opt/gc/gc:ro`)
