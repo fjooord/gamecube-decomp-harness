@@ -123,15 +123,16 @@ Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
-At 100%, the engine first checks every measured edit in a complete facts report, including changes in other functions.
-It returns a `clearFake` edit as a trick with `by: "rule"` and records a zero-token nudge without a model call.
+At 100%, the judge reviews the whole patch. The engine shows edits marked `clearFake` first.
+The flag warns that removing an invented helper at that site changed only the stack.
+Another use of the same helper can change instructions or registers. The judge decides whether to refuse the patch.
+Older journal entries with `by: "rule"` still identify refusals from the former rule.
 A `dead` edit goes to the judge. For each new function absent from the linker map, `edits.sites` lists where
 the edit does nothing and where the same function changes instructions or registers.
 When `helps` is false, removing the edit improves that function. The judge sees this direction even in a summary.
 Those losses give the form no support in `edits.sites`.
-Supported imports, shared repairs and confirmed by-place proofs always go to the judge.
 A local read once with only a stack difference adds a warning to the judge's edit facts.
-For all cases left to the judge, an independent CLI session reviews the patch and its source context through Token Gateway.
+An independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
 It gets up to eight distinct sets of changed lines from exact tests on the same job and revision.
 Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.

@@ -24,7 +24,7 @@ export const judgeLabel = (grade: unknown) =>
 // The first withdrawals predate judge classes. Keep the original note and
 // verdict in the journal, and apply the display fallback only to withdrawals.
 export const displayClass = (row: Item) => row.judgeClass ?? (row.status === "withdrawn" ? "trick" : undefined);
-export const reviewLabels = { all: "All", rule: "Fake · fixed rule", reviewer: "Fake · reviewer" };
+export const reviewLabels = { all: "All", rule: "Fake · former rule", reviewer: "Fake · reviewer" };
 const fakeSource = (grade: unknown, by: unknown) =>
   grade === "trick" ? by === "rule" ? "rule" : "reviewer" : undefined;
 export function reviewLabel(grade: unknown, by: unknown) {

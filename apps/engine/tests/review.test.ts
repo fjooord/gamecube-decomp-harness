@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { checkFacts, forJudge, ruleNudge, type Report } from "../facts"
+import { checkFacts, forJudge, type Report } from "../facts"
 import { classify, review, reviewInput, type Input } from "../review"
 import { Journal } from "../store"
 import { tools } from "../tools"
@@ -20,7 +20,7 @@ const report = (...rows: object[]): Report => ({
   edits: { rows, complete: true }
 })
 const passed = { status: "passed" as const, patch: "candidate", score_before: 99, score_after: 100, reasons: [] }
-async function assess(facts?: Report, options: { support?: string; evidence?: string[]; verified?: string[] } = {}) {
+async function assess(facts?: Report, options: { support?: string; evidence?: string[]; verified?: string[]; trick?: boolean } = {}) {
   const j = new Journal(":memory:")
   try {
     const id = j.start(job)
@@ -31,7 +31,8 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
       firstDiff: [], writing: false, budgetMs: 10, deadline: 10, repeats: 0
     }, async input => {
       requests.push(input)
-      return { text: JSON.stringify({ verdict: "natural", why: "Checked.", lines: [] }), usage: emptyUsage() }
+      const decision = options.trick ? forced : { class: "plausible", why: "Checked.", lines: [], hint: "" }
+      return { text: JSON.stringify(decision), classified: true, usage: emptyUsage() }
     }, () => {}, {
       facts: () => Effect.succeed(facts),
       recheckPatch: () => Effect.succeed(JSON.stringify({ ...passed, evidence: options.verified ?? options.evidence })),
@@ -44,33 +45,33 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
   } finally { j.db.close() }
 }
 
-test("a clear fake after the first 12 edits goes straight back to the worker and viewer", async () => {
-  const facts = report(...Array(12).fill({ without: "stack only" }), fake)
-  expect(forJudge(facts).edits.omitted).toBe(1)
-  const { answer, requests, data, row } = await assess(facts, { evidence: ["No proof by place."] })
-  expect(requests).toHaveLength(0)
-  const decision = { verdict: "nudge", class: "trick", by: "rule", lines: ["timer.cpp:5-6"],
-    why: "Without this edit only the stack differs, and nobody but our workers wrote Clock::getTicks.",
-    hint: "Take this edit out. Keep the others." }
-  expect(answer).toMatchObject({ status: "clue", ...decision })
-  expect(data.clues).toMatchObject([{ ...decision, usage: emptyUsage(), attempt: 0 }])
-  expect(row).toMatchObject({ verdict: "nudge", judgeClass: "trick", hint: decision.hint })
+test("a stack-only site stays visible without overruling another use of the same helper", async () => {
+  const code = { ...fake, lines: [9, 9], without: "instructions", clearFake: false }
+  const facts = report(code, ...Array(11).fill({ without: "stack only" }), fake)
+  const { answer, requests, row } = await assess(facts)
+  expect(requests).toHaveLength(1)
+  const edits = requests[0].facts?.edits
+  expect(edits?.rows[0]).toEqual(fake)
+  expect(edits?.summaries).toEqual(["timer.cpp:9 | tick | instructions"])
+  expect(answer).toMatchObject({ status: "passed", review: { verdict: "natural", class: "plausible" } })
+  expect(row).toMatchObject({ verdict: "natural", judgeClass: "plausible" })
+  expect(row.reviewBy).toBeUndefined()
 })
 
-test("a sound target cannot hide an invented stack helper in another file", async () => {
+test("the reviewer can still refuse a flagged helper in another file", async () => {
   const side = { ...fake, side: true, complete: true, file: "actor.cpp", target: "nothing changes",
     without: "other functions", made: [{ form: "MActor::resetFrameRate", map: false }],
     others: [{ unit: "actor", function: "startAnimation", without: "stack only", score: 99.8 }], othersCount: 1 }
   const sound = { file: "timer.cpp", without: "instructions", dead: false, clearFake: false }
   const group = { ...side, group: "repeated", places: [sound, side] }
   const facts = report(sound, ...Array(12).fill({ without: "stack only" }), group, side)
-  const { answer, requests } = await assess(facts)
-  expect(requests).toHaveLength(0)
-  expect(answer).toMatchObject({ by: "rule", verdict: "nudge", lines: ["actor.cpp:5-6"] })
-  expect(answer.hint).toContain("MActor::resetFrameRate")
-  expect(answer.hint).toContain("startAnimation")
-  const reviewed = await assess(facts, { support: "Check the other units." })
-  expect(reviewed.requests[0].facts?.edits?.rows.slice(0, 2)).toEqual([group, side])
+  const { answer, requests, row, data } = await assess(facts, { trick: true })
+  expect(requests).toHaveLength(1)
+  expect(requests[0].facts?.edits?.rows.slice(0, 2)).toEqual([group, side])
+  expect(answer).toMatchObject({ status: "clue", verdict: "nudge", why, lines: forced.lines, hint: forced.hint })
+  expect(data.clues).toMatchObject([{ why, attempt: 1 }])
+  expect(row).toMatchObject({ verdict: "nudge", judgeClass: "trick", hint: forced.hint })
+  expect(row.reviewBy).toBeUndefined()
 })
 
 test("the judge sees every dead site beside uses of the same form that affect code", async () => {
@@ -130,16 +131,13 @@ test("a supported import goes to the judge even when a row is marked clearFake",
   expect(requests[0].support?.claim).toBe("Check the other caller.")
 })
 
-test("a shared repair is for the judge", () => {
-  expect(ruleNudge(report(fake), { ...passed, repair: true })).toBeUndefined()
-})
-
-test("only confirmed single or shared by-place proofs exempt a fake, even past the display limit", async () => {
+test("the judge gets the clean check when a worker claims proof beyond the display limit", async () => {
   for (const proof of ["1 edit puts 3 wrong places of tick right at once (+4, +4, +8 bytes), after 20 tries a wrong edit does as well once in 68",
     "Shared by many functions: 11 of 28 functions with a wrong place come right by place (6 without copies)"]) {
     const evidence = [...Array(12).fill("other"), proof]
-    expect((await assess(report(fake), { evidence })).requests).toHaveLength(1)
-    expect((await assess(report(fake), { evidence, verified: [] })).requests).toHaveLength(0)
+    const { requests } = await assess(report(fake), { evidence, verified: ["Clean check."] })
+    expect(requests).toHaveLength(1)
+    expect(requests[0].facts?.evidence).toEqual(["Clean check."])
   }
 })
 

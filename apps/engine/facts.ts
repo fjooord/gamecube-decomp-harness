@@ -5,7 +5,6 @@ import type { Job } from "./queue"
 import { sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { Check } from "./tools"
-import { emptyUsage } from "./gateway"
 import { precedentGuide } from "./review"
 import { differentFalls } from "./repair"
 
@@ -137,29 +136,11 @@ function editSummary(r: Report, row: Record<string, unknown>) {
     [...effects].join(", "), ...flags].join(" | ")
 }
 
-// Only the two successful by-place proofs from gc check grant this exception.
+// Confirm placement claims from the worker in a clean checkout before review.
 export function byPlace(evidence?: readonly string[]) {
   return evidence?.some(line =>
     /^Shared by many functions: \d+ of \d+ functions with a wrong place come right by place\b/.test(line) ||
     /^\d+ edits? puts? \d+ wrong places of .+ right at once \(/.test(line))
-}
-
-// Inspect the whole report before limiting the rows shown to the judge.
-export function ruleNudge(r: Report, check: Check) {
-  if (!record(r.edits) || r.edits.complete !== true || check.support || check.repair === true || byPlace(check.evidence)) return
-  // Prefer a single measured edit to a group that also undoes unrelated lines.
-  const rows = editRows(r).filter(x => x.complete === true && !x.unmeasuredUsers)
-    .sort((a, b) => Number(!!a.group) - Number(!!b.group))
-  const row = rows.find(x => x.clearFake === true)
-  if (!row) return
-  const name = invented(row)[0] ?? "this function"
-  const places = Array.isArray(row.places) && row.places.length ? row.places.filter(record) : [row]
-  const lines = places.map(p => location(p, r.source))
-  const affected = others(row)[0]?.function ?? r.symbol
-  return { verdict: "nudge" as const, class: "trick" as const, by: "rule" as const, lines,
-    why: `Without this edit only the stack differs, and nobody but our workers wrote ${name}.`,
-    hint: row.side ? `Take out ${name} in ${affected}. Keep the other edits.` : "Take this edit out. Keep the others.",
-    usage: emptyUsage(), ms: 0, attempt: 0 }
 }
 
 export const missing = (reason: string) =>

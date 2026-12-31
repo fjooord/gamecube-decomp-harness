@@ -1,8 +1,8 @@
-import { byPlace, checkFacts, forJudge, missing, ruleNudge, type Report } from "./facts"
+import { byPlace, checkFacts, forJudge, missing, type Report } from "./facts"
 import { Value } from "typebox/value"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
-import { Effect, Layer, ManagedRuntime, Result, Schema } from "effect"
+import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
 import { decisionFields, review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import type { Sandbox } from "./sandbox"
@@ -111,7 +111,7 @@ export const callbacks = ManagedRuntime.make(Layer.empty)
 type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
 
 // A worker can replace its own scorer. Recheck both falls and by-place
-// exceptions against the exact patch in isolation.
+// claims against the exact patch in isolation.
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
 function confirmed(box: Sandbox, args: string[], recheck?: Recheck, privateRepair = false, force = false) {
   return Effect.gen(function* () {
@@ -264,7 +264,6 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           state.check = { ...result, status: "rejected", reasons: [state.reviewerError] }
           return state.check
         }
-        const rule = report && ruleNudge(report, result)
         const measured = report ? forJudge(report) : { missing: missing(String(measurement?.failed ?? "facts tool disabled")) }
         const evidence = { ...measured, ...checkFacts(result) }
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
@@ -275,7 +274,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
           [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior
-        const response = rule ? Result.succeed(rule) : yield* review(input, reviewer, (attempt, ms, outage) => {
+        const response = yield* review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })
         }, (attempt, reply) => {
@@ -289,7 +288,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const decision = response.success
         journal.event(id, "review", { function: job.symbol, patch, ...version(), ...(origin && { origin }), ...decision })
         const { verdict, lines, why } = decision
-        const details = { ...decisionFields(decision), lines, ...(rule && { by: rule.by }) }
+        const details = { ...decisionFields(decision), lines }
         if (verdict === "nudge") {
           clues.set(patch, details)
           state.clue = { ...details, patch }

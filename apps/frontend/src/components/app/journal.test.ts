@@ -119,7 +119,7 @@ describe("the dashboard journal", () => {
     const reviewer: Item = { ...clue, id: "review", judgeClass: "trick" };
     const rule: Item = { ...reviewer, id: "rule", reviewBy: "rule" };
     const rows = [rule, reviewer, clue, { ...clue, id: "unknown", status: "withdrawn" }];
-    expect(rows.map(gateLabel)).toEqual(["Fake · fixed rule", "Fake · reviewer", "", "fake"]);
+    expect(rows.map(gateLabel)).toEqual(["Fake · former rule", "Fake · reviewer", "", "fake"]);
     expect(reviewGroups(rows)).toEqual({ all: rows, rule: [rule], reviewer: [reviewer] });
     const updated = mergeJournal({ ...blank(), rows }, { ...blank(), rows: [item("rule", 2)] });
     expect(reviewGroups(updated.rows)).toMatchObject({ rule: [], reviewer: [reviewer] });
