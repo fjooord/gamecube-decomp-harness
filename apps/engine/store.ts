@@ -52,7 +52,7 @@ export class Journal {
       job TEXT REFERENCES job, at INTEGER, data TEXT)`)
   }
 
-  start(job: Job & { place?: number; places?: number; waiting?: number; commit?: string; origin?: string; note?: string }) {
+  start(job: Job & { place?: number; places?: number; waiting?: number; commit?: string; origin?: string; from?: string; note?: string }) {
     const id = crypto.randomUUID()
     this.db.transaction(() => {
       this.db.run("INSERT INTO job VALUES (?,?,?,?,NULL,'running',NULL,?)",
@@ -77,9 +77,11 @@ export class Journal {
     // A saved check survives both interruption and a failure in write-up.
     const row = this.db.query<{ result: string | null }, [string]>("SELECT result FROM job WHERE id=?").get(id)
     const ended = Date.now()
-    this.db.run("UPDATE job SET status=?, result=?, ended=? WHERE id=?",
-      [status, JSON.stringify({ ...result, ...JSON.parse(row?.result ?? "{}") }), ended, id])
-    this.event(id, "closed", { status }, 0, ended)
+    this.db.transaction(() => {
+      this.db.run("UPDATE job SET status=?, result=?, ended=? WHERE id=?",
+        [status, JSON.stringify({ ...result, ...JSON.parse(row?.result ?? "{}") }), ended, id])
+      this.event(id, "closed", { status }, 0, ended)
+    })()
   }
 
   event(job: string, kind: string, data: unknown, tokens = 0, at = Date.now()) {
@@ -186,7 +188,7 @@ export class Journal {
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
       reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
       unreadableReviews: events("review-unreadable"),
-      integrations: events("integration"), versions: events("version"),
+      integrations: events("integration"), versions: events("version"), imports: events("import"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),
       messages: events("message"), calls: events("call"), answers: events("answer")
     }

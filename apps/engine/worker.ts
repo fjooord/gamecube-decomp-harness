@@ -63,6 +63,7 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
 
 export type WorkerConfig = SandboxConfig & ModelConfig & {
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
+  releaseVersion?: Effect.Effect<void>
   imported?: { patch: string; note: string }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
@@ -76,6 +77,7 @@ export const work = Effect.fn("engine.work")(function* (
   const host = yield* AgentHost
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
+  if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
   const box = yield* sandbox(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
   const raw = yield* box.gc(["diff", ...targetArgs(job)])
@@ -121,7 +123,7 @@ export const work = Effect.fn("engine.work")(function* (
     }
     pauseQueue(down)
   }
-  const reviewModel = config.reviewerModel ?? defaultReviewer
+  const reviewModel = config.reviewerModel ?? defaultReviewer(config.model)
   const reviewer: Reviewer = script ? scriptedReviewer ?? (async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
@@ -140,7 +142,7 @@ export const work = Effect.fn("engine.work")(function* (
   if (config.imported) {
     const { patch, note } = config.imported
     journal.event(id, "import", { note, patch })
-    const applied = yield* box.exec(["git", "apply", "--3way", "-"], patch).pipe(Effect.result)
+    const applied = yield* box.exec(["sh", "-ec", "git apply --3way - && git reset -q"], patch).pipe(Effect.result)
     if (applied._tag === "Failure") {
       journal.event(id, "import-error", applied.failure.message)
       return { status: "rejected", stoppedBy: "conflict", check: undefined }

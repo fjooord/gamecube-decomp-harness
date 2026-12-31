@@ -386,6 +386,23 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(events("write-up")[0]).toContain("97%")
   })
 
+  test("a better saved partial appears in the next first message without changing the checkout", async () => {
+    const journal = new Journal(":memory:")
+    try {
+      for (const score of [97.535, 91, 100]) {
+        const previous = journal.start(job)
+        journal.end(previous, "passed", { check: { status: "passed", score_after: score, patch: "earlier-" + score } })
+      }
+      const id = journal.start(job)
+      const result = await Effect.runPromise(work(job, id, journal, config, () => {}, [finish(), done()])
+        .pipe(Effect.provide(AgentHost.layer)))
+      const text = journal.export(id)!.messages.find(m => m.role === "user").content[0].text
+      expect(text).toContain("Best earlier patch, 97.535%, not applied:\nearlier-97.535")
+      expect(text).not.toContain("earlier-91")
+      expect(result.status).toBe("nothing")
+    } finally { journal.db.close() }
+  })
+
   test("two plain replies trigger one reminder, a real check and the same review gate", async () => {
     const { events, result } = await run([edit("base", "forced"), done(), done(), done()],
       config, 1, async () => decision("nudge"))

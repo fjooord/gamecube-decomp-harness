@@ -33,15 +33,13 @@ const run = Effect.gen(function* () {
   const shared = yield* sharedGame(journal, game, image)
   let count = 0
   yield* queue(jobs, 20, ({ patch, ...job }, pause, place, waiting) => Effect.gen(function* () {
-    const { game, commit } = yield* shared.checkout
-    const id = journal.start({ ...job, place, places: 20, waiting, commit })
-    shared.started()
+    const { id, snapshot } = yield* shared.dispatch({ ...job, place, places: 20, waiting })
     const script = [
       { waitMs: Math.floor(Math.random() * 1000) },
       call("bash", { command: "git apply --3way - <<'PATCH'\n" + patch + "\nPATCH\n" }),
       call("finish", { reason: "Replay a recorded match." }), { text: "Done." }
     ]
-    const result = yield* work(job, id, journal, { ...config, shared, game, commit }, pause, script).pipe(Effect.exit)
+    const result = yield* work(job, id, journal, { ...config, shared, ...snapshot }, pause, script).pipe(Effect.exit)
     console.log(++count, Math.round((Date.now() - started) / 1000), id, job.symbol,
       result._tag === "Success" ? result.value.check?.integrated ?? result.value.status : "failed")
   }).pipe(Effect.scoped))

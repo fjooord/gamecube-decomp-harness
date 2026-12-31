@@ -1,0 +1,169 @@
+import { expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { Effect } from "effect"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { resolve } from "node:path"
+import { call } from "../fake"
+import { AgentHost } from "../mcp"
+import { sharedGame, writerLock } from "../measure"
+import { historyPath, readBuilds } from "../measure/history"
+import { Journal } from "../store"
+import { work } from "../worker"
+
+const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
+const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", image]).success
+const job = { symbol: "demo", unit: "demo", source: "value.txt" }
+const config = { image, commandSeconds: 10, model: "script", thinking: "high" as const, contextWindow: 272000 }
+const finish = call("finish", { reason: "Check the result." })
+
+// The two edits each pass alone. Together, 'forced' breaks the other match.
+function fixture(root: string) {
+  const run = (cmd: string[]) => {
+    const result = Bun.spawnSync(cmd, { cwd: root })
+    if (result.exitCode) throw new Error(result.stderr.toString())
+    return result.stdout.toString()
+  }
+  writeFileSync(resolve(root, "score.py"), `import json
+from pathlib import Path
+v = Path('src/value.c').read_text().strip()
+other = Path('src/other.c').read_text().strip()
+scores = [100 if v != 'base' else 90, 100 if other == 'right' and v != 'forced' else 90]
+print(json.dumps(dict(measures=dict(matched_functions=scores.count(100), total_functions=2,
+    matched_code=sum(scores), total_code=200), units=[dict(name="demo", functions=[
+    dict(name=name, fuzzy_match_percent=n) for name,n in zip(["demo","other"],scores)])])))
+`)
+  writeFileSync(resolve(root, "build.ninja"), `rule report
+  command = python3 score.py > $out
+build build/GMSJ01/report.json: report src/value.c src/other.c
+default build/GMSJ01/report.json
+`)
+  run(["sh", "-ec", `
+    git init -q
+    git config core.checkStat minimal; git config core.trustctime false
+    mkdir -p src include libs build/GMSJ01/src build/gc-base/build/GMSJ01
+    echo base > src/value.c; echo base > src/other.c
+    ln -s src/value.c value.txt
+    echo '{}' > objdiff.json
+    printf 'build/\\n.ninja_*\\n' > .gitignore
+    git add -A; git -c user.name=Test -c user.email=test@example.invalid commit -qm base
+    cp -a src include libs value.txt objdiff.json build/gc-base/
+    cp -a build/GMSJ01/src build/gc-base/build/GMSJ01/
+    git rev-parse HEAD >build/gc-base/revision
+    python3 score.py >build/gc-base/report.json
+    touch build/gc-base/like.pickle
+  `])
+  return (file: string, text: string) => {
+    writeFileSync(resolve(root, file), text + "\n")
+    const patch = run(["git", "diff"])
+    run(["git", "restore", file])
+    return patch
+  }
+}
+
+test("one writer owns a journal and readers can open it", async () => {
+  const dir = mkdtempSync("./test-writer-")
+  const journal = new Journal(resolve(dir, "test.db"))
+  try {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      yield* writerLock(journal.db)
+      const second = yield* Effect.exit(writerLock(journal.db))
+      expect(second._tag).toBe("Failure")
+      const reader = new Journal(journal.db.filename, true)
+      reader.db.close()
+    })))
+    await Effect.runPromise(Effect.scoped(writerLock(journal.db)))
+  } finally { journal.db.close(); rmSync(dir, { recursive: true }) }
+})
+
+test.skipIf(!ready)("a refused combination moves the same worker to the latest copy, then restart repairs a missing build row", async () => {
+  const dir = mkdtempSync("./test-shared-")
+  const base = resolve(mkdtempSync(resolve(dir, "game-")))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(base)
+    const before = readFileSync(resolve(base, "build/gc-base/revision"), "utf8").trim()
+    const head = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      const { id, snapshot } = yield* shared.dispatch(job)
+      const other = { symbol: "other", unit: "demo", source: "src/other.c" }
+      const second = j.start({ ...other, commit: before })
+      const change = patch(other.source, "right")
+      const checked = { patch: change, status: "passed" as const, score_before: 90, score_after: 100, reasons: [],
+        review: { verdict: "natural" } }
+      const firstBuild = yield* shared.integrate({ ...other, job: second, patch: change }, checked)
+      j.end(second, "passed", {})
+      expect(firstBuild).toMatchObject({ exact: 1 })
+      const newest = shared.latest()
+      expect(newest).not.toBe(before)
+      expect(existsSync(snapshot.game)).toBe(true)
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot }, () => {}, [
+        call("test_variants", { idea: "first", expect: "match", variants: [
+          { id: "a", edits: [{ path: job.source, old: "base", new: "forced" }] }
+        ] }), call("keep_variant", { test_id: "$a" }), finish,
+        call("bash", { command: "grep -qx right src/other.c && grep -qx forced value.txt" }),
+        call("edit", { path: job.source, old: "forced", replacement: "right" }), finish, { text: "Done" }
+      ])
+      expect(result.status).toBe("passed")
+      expect(result.check?.integrated).toBe(shared.latest())
+      const data = j.export(id)!
+      expect(data.job.commit).toBe(before)
+      expect(data.tests[0].commit).toBe(before)
+      expect(data.checks.map(c => c.commit)).toEqual([before, newest])
+      expect(data.versions[0].commit).toBe(newest)
+      expect(data.integrations[0].result.reason).toBe("made others worse")
+      expect(data.integrations[1].result.exact).toBe(2)
+      expect(data.answers[2].text).toContain("made others worse")
+      expect(data.messages.filter(m => m.role === "user")).toHaveLength(2)
+      expect(existsSync(snapshot.game)).toBe(false)
+      const after = yield* shared.checkout
+      expect(after.commit).toBe(shared.latest())
+      expect(readFileSync(resolve(after.game, "build/gc-base/src/value.c"), "utf8")).toBe("right\n")
+      return after.commit
+    })).pipe(Effect.provide(AgentHost.layer)))
+    // Simulate a kill after the journal transaction but before the projection.
+    const history = new Database(historyPath(j.db))
+    history.run("DELETE FROM build WHERE seq=4")
+    history.close()
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      expect(shared.latest()).toBe(head)
+      expect(readBuilds(j.db, 0).builds).toHaveLength(4)
+    })))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 30000)
+
+test.skipIf(!ready)("import uses no worker session, keeps clues and gates unchecked work at the context limit", async () => {
+  const dir = mkdtempSync("./test-import-")
+  const base = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(base)("src/value.c", "right")
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, base, image)
+      for (const verdict of ["nudge", "unsure"]) {
+        const note = "External edit"
+        const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import", note })
+        const result = yield* work(job, id, j, { ...config, shared, ...snapshot, imported: { patch, note } },
+          () => {}, [], async input => {
+            expect(input.claim).toBe(note)
+            return { text: JSON.stringify({ verdict, lines: ["right"], why: "Test." }),
+              usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0 } }
+          })
+        expect(result.status).toBe(verdict === "nudge" ? "clue" : "passed")
+        const data = j.export(id)!
+        expect(data.job.origin).toBe("import")
+        expect(data.messages).toBeEmpty()
+        expect(data.clues).toHaveLength(verdict === "nudge" ? 1 : 0)
+        expect(data.integrations).toBeEmpty()
+        expect(shared.latest()).toBe(snapshot.commit)
+      }
+      const { id, snapshot } = yield* shared.dispatch(job)
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot, contextWindow: 1500 }, () => {}, [
+        call("edit", { path: job.source, old: "base", replacement: "right" }), { text: "Done" }, { text: "Done" }
+      ])
+      expect(result.stoppedBy).toBe("context")
+      expect(result.check?.integrated).toBe(shared.latest())
+      expect(j.export(id)!.integrations).toHaveLength(1)
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 30000)

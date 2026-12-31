@@ -3,7 +3,7 @@ import { emptyUsage } from "./gateway"
 import { retryable, retryDelay } from "./model"
 import type { Job } from "./queue"
 
-export const defaultReviewer = "claude-opus-5-6"
+export const defaultReviewer = (worker: string) => worker.startsWith("claude-") ? "gpt-6.3-astra" : "claude-opus-5-6"
 export const reviewerEffort = (model: string) => model.startsWith("gpt-") ? "low" : "medium"
 export const inspection = `For a nudge cite a line added by the patch that affects this specific function. Nearby code is context only.
 The first diff compares the original target to the code before the patch. A larger original stack frame or extra copy can support a temporary, by-value getter or inline. Register numbers alone do not.

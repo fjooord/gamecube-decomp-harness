@@ -62,7 +62,7 @@ export function recorder(history: Database, first: string) {
     if (c && "report" in result) remember(c)
     return row
   }
-  return { saved, record, append, remember, seen: (c: Candidate) => jobs.has(c.job),
+  return { saved, record, append, remember, empty: () => seq === 0, seen: (c: Candidate) => jobs.has(c.job),
     duplicate: (c: Candidate) => functions.has(target(c)) || hashes.has(hash(c.patch)) }
 }
 
@@ -143,16 +143,30 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
   // A new journal gets its anchor from its first real job.
   function started() {
     log ??= openHistory(journal, history, anchor(db)!)
-    if (!log.seen({ job: "", unit: "", symbol: "", patch: "" })) log.record(null, base)
+    if (log.empty()) log.record(null, base)
   }
   if (first) started()
-  const checkout = Effect.acquireRelease(Effect.sync(() => {
-    current.users++
-    return current
-  }), release)
+  const checkout = Effect.gen(function* () {
+    const lease = yield* Scope.fork(yield* Effect.scope)
+    const { game, commit } = yield* Effect.acquireRelease(Effect.sync(() => {
+      current.users++
+      return current
+    }), release).pipe(Scope.provide(lease))
+    return { game, commit, releaseVersion: Scope.close(lease, Exit.void) }
+  })
+  const dispatch = (job: Parameters<Journal["start"]>[0]) => Effect.gen(function* () {
+    const snapshot = yield* checkout
+    const id = journal.start({ ...job, commit: snapshot.commit })
+    started()
+    return { id, snapshot }
+  })
   const writer = yield* Semaphore.make(1)
   let broken = false
   const integrate = (c: Candidate, check: Check) => writer.withPermit(Effect.gen(function* () {
+    const review = check.review
+    if (check.status !== "passed" || check.score_after !== 100 || check.patch !== c.patch || !review ||
+        typeof review !== "object" || !("verdict" in review) || review.verdict !== "natural")
+      return yield* Effect.fail(new Error("Integration requires the exact, naturally reviewed patch"))
     if (broken || !log) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))
     const next = yield* Scope.fork(owner)
     let published = false
@@ -184,7 +198,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
       if (!published) yield* Effect.uninterruptible(Scope.close(next, Exit.void))
     }
   }))
-  return { checkout, started, integrate, latest: () => current.commit }
+  return { checkout, dispatch, integrate, latest: () => current.commit }
 })
 
 export type SharedGame = Effect.Success<ReturnType<typeof sharedGame>>

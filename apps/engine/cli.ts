@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util"
-import { resolve } from "node:path"
+import { basename, resolve } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
 import { fixture, scripted } from "./fake"
@@ -67,12 +67,14 @@ const program = Effect.gen(function* () {
       ? (yield* Schema.decodeUnknownEffect(imports)(yield* readJson(file))).map(({ patch, note, ...job }) => ({ ...job, imported: { patch, note } }))
       : yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(file))
     const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* readJson(values.fake)) : undefined
-    const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("gpt-6.3-astra"))
+    if (!game && (!fake || command === "import"))
+      return yield* new WorkerError({ message: "A prepared game is required for live work and imports." })
+    const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("claude-opus-5-6"))
     const config = {
       image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
       commandSeconds: 120,
       model,
-      reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer)),
+      reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer(model))),
       thinking: yield* Config.schema(Schema.Literals(["low", "medium", "high", "xhigh"]), "ENGINE_THINKING").pipe(Config.withDefault("high")),
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(contextFor(model)))
     }
@@ -81,17 +83,15 @@ const program = Effect.gen(function* () {
     journal.recover(ownerAlive)
     const shared = game ? yield* sharedGame(journal, game, config.image, command === "run" ? values.from : undefined) : undefined
     const start = Date.now()
-    const counts = { matched: 0, unsure: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const counts = { matched: 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
     yield* queue(pending, workers, (job, unavailable, place, waiting) => Effect.gen(function* () {
-      const snapshot = shared ? yield* shared.checkout : undefined
       const { imported, ...target } = job
-      const id = journal.start({ ...target, place, waiting, places: Math.min(workers, pending.length),
-        ...(snapshot && { commit: snapshot.commit }), ...(imported && { origin: "import", note: imported.note }) })
-      shared?.started()
+      const start = { ...target, place, waiting, places: Math.min(workers, pending.length),
+        ...(imported && { origin: "import", from: basename(file), note: imported.note }) }
+      const { id, snapshot } = shared ? yield* shared.dispatch(start) : { id: journal.start(start), snapshot: undefined }
       const began = Date.now()
-      yield* work(target, id, journal, { ...config, ...(imported && { imported }),
-        ...(shared && snapshot && { shared, game: snapshot.game, commit: snapshot.commit }) },
+      yield* work(target, id, journal, { ...config, ...(imported && { imported }), ...snapshot, ...(shared && { shared }) },
         unavailable, fake && scripted(fake)).pipe(
         Effect.onExit(exit => Effect.sync(() => {
           const t = journal.usage(id)
@@ -100,7 +100,8 @@ const program = Effect.gen(function* () {
           total.output += t.output
           const check = Exit.isSuccess(exit) ? exit.value.check : undefined
           const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-          const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "clue" ? "clue" : check?.status !== "passed" ? "nothing"
+          const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "clue" ? "clue"
+            : exit.value.status === "rejected" ? "rejected" : check?.status !== "passed" ? "nothing"
             : check.score_after === 100 ? check.integrated || !shared ? "matched" : "unsure" : "better"
           counts[outcome]++
           const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
@@ -111,7 +112,7 @@ const program = Effect.gen(function* () {
       )
     }).pipe(Effect.scoped)).pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
-      console.log(`Matched ${counts.matched}, unsure ${counts.unsure}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
+      console.log(`Matched ${counts.matched}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))
     if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
   })

@@ -21,7 +21,7 @@ apps/engine/image/prepare-game.sh "$PWD/game" 15ffa7ee5fa9a29f19189bc630e52a0c7d
 
 Each job gets a private clone under `runtime/gc-engine`.
 Podman mounts it at `/work` and mounts the original `build/gc-base` read-only.
-Keep the old prepared game until its last job ends. Change `ENGINE_GAME` for new batches.
+Keep the original prepared game for the lifetime of its journal. The engine uses it to recover accepted commits.
 Each container has four CPUs, 2 GiB of RAM, no network and no gateway key.
 Ctrl-C closes all active jobs. After a crash, the next run removes stale containers and copies.
 
@@ -107,11 +107,13 @@ Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the original instruction differences, the worker's claim and both versions of the function.
 It can inspect the finished game source read-only. Each attempt allows up to six model calls and 90 seconds.
-The reviewer runs Opus 5.6 at medium effort by default. The optional Astra reviewer uses low effort.
+By default Claude Code runs Opus 5.6 at high effort and Codex reviews it with Astra at low effort.
+Set `ENGINE_MODEL=gpt-6.3-astra` to run Astra at high effort and review with Opus 5.6 at medium effort.
+`ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
 Each review records the CLI version, model, effort, time, tokens and verdict.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
 
-A natural verdict accepts the match. An unsure verdict accepts it and records a reason for the lead.
+A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
 If it cannot find a natural match, the job ends as `clue` and retains its best clean partial patch, if any.
 The export distinguishes raw compiler `checks`, source `reviews`, and `clues`. Later workers receive clues in their initial history.
@@ -127,10 +129,12 @@ The export includes them in `unreadableReviews`. Gateway errors do not count tow
 
 After an early partial pass, the worker can continue if more than a third of the budget remains and the difference goes beyond the stack.
 Two consecutive such passes without a new best end coding. A new best resets the count.
-The engine keeps the best accepted patch through lower scores, resets and interruptions. It never merges the patch.
+The engine keeps the best accepted patch through lower scores, resets and interruptions. Only a successful shared build counts as a match.
 When the CLI stops without an accepted finish, the engine sends one reminder. A second stop triggers the final check.
 The engine also ends coding at the deadline or 75% of the configured context window.
+The engine checks any remaining unchecked edits once, including at both limits. An exact result still needs review and integration.
 The remaining context leaves room for write-up without depending on the CLI's automatic compaction.
+A worker sees the best earlier checked partial patch for its target if it beats the starting score. The worker decides whether to apply it.
 The engine removes the container and game copy before it resumes the same conversation for write-up.
 Write-up has five minutes. A timeout or failure records `write-up-error` and leaves the coding outcome intact.
 Astra uses the fast service tier.
@@ -140,10 +144,10 @@ Each command has a 120-second limit.
 | --- | --- |
 | `ENGINE_GAME` | `./game` |
 | `ENGINE_IMAGE` | `gc-worker` |
-| `ENGINE_MODEL` | `gpt-6.3-astra` |
-| `ENGINE_REVIEWER_MODEL` | `claude-opus-5-6` |
+| `ENGINE_MODEL` | `claude-opus-5-6` |
+| `ENGINE_REVIEWER_MODEL` | Astra for Claude workers, Opus for GPT workers |
 | `ENGINE_THINKING` | `high` |
-| `ENGINE_CONTEXT` | 272000 tokens |
+| `ENGINE_CONTEXT` | 1000000 tokens for Opus 5.6, 272000 for Astra |
 | `ENGINE_DB` | `engine.sqlite` for live jobs, `fake.sqlite` for scripted jobs |
 
 ## Watch workers in the dashboard
@@ -175,40 +179,44 @@ Tokens use message time. Today starts at local midnight. Open jobs remain visibl
 A test can reach 100% more than once. A compiler check can pass and still yield a
 nudge or an uncertain review. Only the build report moves the chart.
 
-## Measure combined progress
+## Shared game
 
-On a Linux engine host, point `ENGINE_GAME` at the clean prepared Sunshine game
-and `ENGINE_IMAGE` at the installed worker image. Start after the first job starts.
+Each journal has one writer. Reads and the dashboard stay available. Start a new journal to change the upstream revision.
+The engine records the starting commit of every job, test and check. The latest accepted commit becomes the base of the next job.
+A running job keeps its original read-only base until it changes checkout or ends coding.
+When the last worker releases an old version, the engine removes its copy.
+
+After a natural exact review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
+Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
+incomparable reports, missed targets and any drop in another score. A refusal leaves the latest version intact.
+The worker receives the reason and a fresh checkout with its changes applied where possible. It keeps its remaining coding time.
+A successful build updates the baseline sources, objects and report. The engine refreshes the similarity index at most once per ten minutes.
+
+Keep the journal and its `.builds.sqlite` history together. The writer uses an adjacent `.writer.sqlite` lock.
+Restart replays successful commits in order and checks the final revision and report digest.
+The journal saves the decision and accepted patch together. Startup repairs a missing trailing history entry after a crash.
+The dashboard reads the same build sequence as before. Each row records one attempt, so a job can appear more than once.
+Pass `--from open.json` to the first batch to record the optional initial target count.
+
+## Import outside patches
+
+Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
 
 ```sh
-bun apps/engine/cli.ts measure --db engine.sqlite --follow
+node_modules/.bin/engine import --from patches.json --workers 5
 ```
 
-Omit `--follow` for a single pass. The optional `--from open.json` verifies the
-input scores against the original report and records the initial non-stack target
-count. This is a historical selector input, separate from the report denominator.
+Every entry becomes a job with its source filename and note. It runs the real check, review and shared build without a worker conversation.
+A nudge saves a clue. An unsure verdict saves a patch for inspection. A rejected import ends with the reason in its journal.
+Only the reviewer contacts Token Gateway. For an offline test, use a separate journal and `--fake apps/engine/tests/nothing.json`.
+This replaces review with a scripted natural verdict. Never mix that test journal with a live run.
 
-The collector reads the journal without writing to it. It creates a private
-`engine.sqlite.builds.sqlite` beside it. Keep these files together. Use one
-collector per journal. On restart it rebuilds the baseline in a disposable copy,
-reapplies the previously measured patches and checks the last report digest.
+To replay the 47 accepted patches of the first recording in random order, set `ENGINE_GAME` and `ENGINE_IMAGE`.
+Use a copy of the recording and a new output path. The test uses 20 scripted CLI workers and the real compiler.
 
-A closed job qualifies only with a saved, passed 100% check and a natural review
-on that check. A failed write-up can leave a valid saved check. Every changed
-file must be a source or header that Ninja lists as a build input or a valid
-compiler dependency. Renames and deletions are refused. Repeated successful
-unit/symbol pairs and identical patches are skipped. A conflict, failed build,
-missing or incomparable report, missed target, or any drop in a function score leaves
-the last measurement intact. History records refusals and lists each function
-that lost ground. A new job can retry a refused patch.
-
-Each step applies one more qualifying patch in the same private game copy, runs
-the default Ninja build and regenerates the whole GMSJ01 objdiff report. Exact
-counts functions scored at 100%. Matched code divides matched code bytes by total
-code bytes. Neither metric is a fuzzy average, a count of selected jobs or proof
-of a byte-identical game image. The report includes collateral changes. The chart also shows any decline
-in previously recorded measurements. Measurements reflect the combined copy at build time, independent of the
-worker timestamps and the upstream repository.
+```sh
+bun apps/engine/tests/replay-matches.ts recording.db proof.db
+```
 
 ## Replay a recording
 
