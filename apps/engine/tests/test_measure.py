@@ -101,6 +101,7 @@ class CombinedBuild(unittest.TestCase):
                            for r in gains + losses]
                 check = dict(status="passed", patch="edit", better=gains, falls=losses, score_after=95, worse=[])
                 self.assertEqual(build.still_approved(request, check, changes, ["src/example.cpp"]), valid)
+                self.assertFalse(build.still_approved(dict(request, repair=None), check, changes, ["a.h"]))
                 self.assertEqual(build.still_approved(dict(request, mode="replay"), check, changes, ["a.h"]), valid)
                 self.assertEqual(not build.unexpected_declines(changes, losses, request["allow"]), valid)
                 expected = {(c["unit"], c["symbol"]): c["before"] for c in changes}
