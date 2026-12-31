@@ -1,10 +1,18 @@
 import { Database } from "bun:sqlite"
 import { Effect } from "effect"
+import { realpathSync } from "node:fs"
+import { started } from "../agent-home"
+
+export function sameOwner(owner: number | null, start: string | null) {
+  if (!owner || !start) return false
+  try { return started(owner) === start }
+  catch { return false }
+}
 
 // Held by the engine (including batch mode), never by the lead. A crash
 // releases the lock without relying on clocks, heartbeats or PID reuse.
 export const writerLock = (db: Database) => Effect.acquireRelease(Effect.try(() => {
-  const lock = new Database(db.filename + ".writer.sqlite", { create: true })
+  const lock = new Database(realpathSync(db.filename) + ".writer.sqlite", { create: true })
   try { lock.run("BEGIN IMMEDIATE") }
   catch { lock.close(); throw new Error("Another engine owns this journal. Connect with engine lead.") }
   return lock
@@ -22,14 +30,16 @@ function project(db: Database, name: string, when: string, sql: string) {
 export function prepare(db: Database, game: string) {
   db.transaction(() => {
     db.run(`CREATE TABLE IF NOT EXISTS lead_settings (
-      id INTEGER PRIMARY KEY CHECK(id=1), workers INTEGER NOT NULL, game TEXT NOT NULL, owner INTEGER
+      id INTEGER PRIMARY KEY CHECK(id=1), workers INTEGER NOT NULL, game TEXT NOT NULL, owner INTEGER, owner_start TEXT
     )`)
+    if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='owner_start'").get())
+      db.run("ALTER TABLE lead_settings ADD COLUMN owner_start TEXT")
     const settings = db.query<{ game: string }, []>("SELECT game FROM lead_settings").get()
     if (settings) {
       if (game !== settings.game) throw new Error("Use the original ENGINE_GAME for this journal.")
       return
     }
-    db.run("INSERT INTO lead_settings VALUES(1,0,?,NULL)", [game])
+    db.run("INSERT INTO lead_settings(id,workers,game) VALUES(1,0,?)", [game])
     db.run(`
       CREATE TABLE lead_target (
         id INTEGER PRIMARY KEY, unit TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL,

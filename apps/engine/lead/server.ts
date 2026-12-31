@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { realpathSync } from "node:fs"
 import { createInterface } from "node:readline"
 import { Effect } from "effect"
 import { Type as T, type Static, type TSchema } from "typebox"
@@ -31,7 +32,7 @@ export function leadTools(db: Database) {
   if (!settings) throw new Error("Start engine run --workers N on this journal first.")
   const catalog = new Catalog(db, settings.game)
   return [
-    tool("status", "See game progress today, capacity, recent results, faults and jobs with no better test for three minutes. Use offset to page through active jobs.",
+    tool("status", "See game gains today, capacity, results, faults, stalled jobs and tokens for about the last hour. Use offset to page through active jobs.",
       T.Object({ offset: page.offset }, strict), a => db.transaction(() => status(db, catalog, a.offset))()),
     tool("open_targets", "List available functions, nearest to 100% first. Filter by tried, file substring or score range and pass next as offset.",
       T.Object({ filter: T.Optional(filter), ...page }, strict),
@@ -63,13 +64,13 @@ export function leadTools(db: Database) {
         cursor: T.Optional(T.Object({ fault: integer(0), refused: integer(0) }, strict)) }, strict),
       async (a, abort) => {
         const start = a.cursor ?? signal(db, catalog)
-        const end = Date.now() + (a.minutes ?? 3) * 60000
+        const end = performance.now() + (a.minutes ?? 3) * 60000
         while (!abort.aborted) {
           const { waiting, ...cursor } = signal(db, catalog)
           const reason = cursor.fault > start.fault || cursor.refused > start.refused ? "fault" :
-            waiting <= (a.low ?? 0) ? "low" : Date.now() >= end ? "timeout" : null
+            waiting <= (a.low ?? 0) ? "low" : performance.now() >= end ? "timeout" : null
           if (reason) return { reason, waiting, cursor }
-          await Bun.sleep(Math.min(500, Math.max(0, end - Date.now())))
+          await Bun.sleep(Math.min(500, Math.max(0, end - performance.now())))
         }
         throw new Error("Wait cancelled. Read status to resume.")
       })
@@ -79,7 +80,7 @@ export function leadTools(db: Database) {
 // Reuse the worker protocol without binding a socket. Independent requests
 // keep a pending wait from blocking control calls on this same connection.
 export const serveLead = Effect.fn("engine.lead")(function* (path: string) {
-  const db = yield* Effect.acquireRelease(Effect.try(() => new Database(path, { readwrite: true, strict: true })),
+  const db = yield* Effect.acquireRelease(Effect.try(() => new Database(realpathSync(path), { readwrite: true, strict: true })),
     db => Effect.sync(() => db.close()))
   const tools = yield* Effect.try(() => {
     db.run("PRAGMA busy_timeout=5000")

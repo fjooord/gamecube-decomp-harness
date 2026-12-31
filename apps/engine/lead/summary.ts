@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { ownerAlive } from "../sandbox"
+import { sameOwner } from "./schema"
 import type { Catalog } from "./report"
 
 export function signal(db: Database, catalog: Catalog) {
@@ -13,11 +13,11 @@ export function signal(db: Database, catalog: Catalog) {
 export function status(db: Database, catalog: Catalog, offset = 0) {
   const hour = Date.now() - 3600000
   const { waiting, ...cursor } = signal(db, catalog)
-  const settings = db.query<{ workers: number; owner: number | null }, []>("SELECT workers,owner FROM lead_settings").get()!
+  const settings = db.query<{ workers: number; owner: number | null; owner_start?: string }, []>("SELECT * FROM lead_settings").get()!
   const { busy } = db.query<{ busy: number }, []>("SELECT count(*) busy FROM job WHERE ended IS NULL").get()!
   const recent = catalog.refused.filter(r => r.at >= hour)
   return {
-    game: catalog.progress(), online: !!settings.owner && ownerAlive(settings.owner),
+    game: catalog.progress(), online: sameOwner(settings.owner, settings.owner_start ?? null),
     workers: settings.workers, busy, free: Math.max(0, settings.workers - busy), waiting, cursor,
     lastHour: {
       results: db.query(`SELECT status,count(*) jobs FROM job WHERE ended>=? GROUP BY status`).all(hour),
@@ -42,7 +42,7 @@ export function job(db: Database, id: string) {
   const row = db.query(`SELECT id,unit,symbol,source,started,ended,status,initial,best,substr(note,1,300) note,
     substr(coalesce(result->>'$.error',result->>'$.reason',result->>'$.stoppedBy',status),1,300) reason,
     CASE WHEN result->>'$.check.status'='passed' THEN result->>'$.check.score_after' END savedScore FROM job j JOIN lead_attempt a ON a.job=j.id WHERE j.id=?`).get(id)
-  if (!row) throw new Error("Use a job id from status or open_targets.")
+  if (!row) throw new Error("Use an id from status.running or status.latest, or lastJob on a previously tried target.")
   const ideas = db.query(`SELECT substr(idea,1,160) idea,max(score) best,count(*) tests
     FROM test WHERE job=? GROUP BY idea ORDER BY max(rowid) DESC LIMIT 12`).all(id)
   const checks = db.query(`SELECT kind,at,data->>'$.status' status,data->>'$.score_before' before,

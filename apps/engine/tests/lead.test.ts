@@ -1,11 +1,11 @@
 import { Database } from "bun:sqlite"
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect, Fiber } from "effect"
 import { leadTools } from "../lead/server"
-import { prepare } from "../lead/schema"
+import { prepare, writerLock } from "../lead/schema"
 import { runContinuously } from "../lead/run"
 import { recorder } from "../measure"
 import { historyPath } from "../measure/history"
@@ -172,4 +172,81 @@ test("128 workers can journal while a second connection controls the queue", asy
     expect(lead.query(`SELECT count(distinct data->>'$.place') slots,
       sum((data->>'$.places')!=128) wrong FROM event WHERE kind='start'`).get()).toEqual({ slots: 128, wrong: 0 })
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
+test("a symlink uses the same engine lock and combined report", async () => {
+  const { db, dir } = setup()
+  const link = join(dir, "alias.sqlite")
+  symlinkSync(db.filename, link)
+  const alias = new Journal(link)
+  clean.push(() => alias.db.close())
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    yield* writerLock(db)
+    const second = yield* Effect.exit(writerLock(alias.db))
+    expect(second._tag).toBe("Failure")
+  })))
+  expect(historyPath(alias.db)).toBe(historyPath(db))
+})
+
+test("restart recovers a former owner's job even when the PID is live", async () => {
+  const { db, dir, journal } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  await call("add_targets", { names: ["alpha"] })
+  db.run("UPDATE lead_target SET state='active'")
+  const id = journal.start({ ...first, targetId: 1 })
+  journal.accept(id, { status: "passed", score_after: 96 })
+  db.run("UPDATE lead_settings SET owner=?,owner_start='previous-start'", [process.pid])
+  journal.recover(() => true)
+  expect((await call("status")).online).toBe(false)
+  const fiber = Effect.runFork(Effect.scoped(Effect.gen(function* () {
+    yield* writerLock(db)
+    yield* runContinuously(db, dir, 0, () => Effect.void)
+  })))
+  try {
+    await Bun.sleep(80)
+    expect(await call("status")).toMatchObject({ busy: 0, waiting: 1 })
+    expect(await call("job", { id })).toMatchObject({ status: "interrupted", savedScore: 96, ended: expect.any(Number) })
+    expect(db.query("SELECT state,job FROM lead_target").get()).toEqual({ state: "waiting", job: null })
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
+test("wait expires after a backward wall clock jump", async () => {
+  const { db, dir } = setup()
+  prepare(db, dir)
+  await client(db)("add_targets", { names: ["alpha"] })
+  const clock = Date.now
+  const controller = new AbortController()
+  const wait = leadTools(db).find(t => t.name === "wait")!
+  const pending = wait.execute({ minutes: 0.001 }, controller.signal)
+  try {
+    Date.now = () => clock() - 3600000
+    const result = await Promise.race([pending, Bun.sleep(350).then(() => "{}")])
+    expect(JSON.parse(result).reason).toBe("timeout")
+  } finally {
+    Date.now = clock
+    controller.abort()
+    await pending.catch(() => {})
+  }
+})
+
+test("a live reader sees adds and removes without a new start event", async () => {
+  const { db, dir, journal } = setup()
+  const reader = new Reader(db)
+  prepare(db, dir)
+  const call = client(db)
+  await call("add_targets", { names: ["alpha", "beta"] })
+  expect(reader.read().waiting).toBe(2)
+  journal.start({ unit: "c", symbol: "gamma", source: "c.cpp", waiting: 2 })
+  const { cursor } = reader.read()
+  await call("remove_targets", { names: ["alpha"] })
+  expect(reader.read(cursor)).toMatchObject({ cursor, waiting: 1 })
+  expect(new Reader(db, true).read().waiting).toBe(2)
+})
+
+test("wrong job ids point to real ids and status describes approximate tokens", async () => {
+  const { db, dir } = setup()
+  prepare(db, dir)
+  await expect(client(db)("job", { id: "alpha" })).rejects.toThrow("status.running")
+  expect(leadTools(db).find(t => t.name === "status")!.description).toContain("about")
 })

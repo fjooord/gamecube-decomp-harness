@@ -2,7 +2,9 @@ import type { Database } from "bun:sqlite"
 import { Cause, Effect, Exit, type Fiber } from "effect"
 import type { Job } from "../queue"
 import { Catalog } from "./report"
-import { prepare } from "./schema"
+import { prepare, sameOwner } from "./schema"
+import { started } from "../agent-home"
+import { Journal } from "../store"
 
 type Reservation = Job & { targetId: number; note: string | null; budget: number | null }
 type Slot = { target: number; fiber: Fiber.Fiber<void> }
@@ -42,16 +44,22 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
   yield* Effect.try(() => {
     catalog.refresh()
     prepare(db, game)
-    // journal.recover has closed any interrupted job. A crash just before
-    // dispatch has no job yet. Never replay an explicit stop or a closed result.
+    // The writer lock is held through cleanup. A live PID alone can belong to
+    // another process after a crash. Close abandoned jobs before requeueing.
     db.transaction(() => {
-      db.run(`UPDATE lead_target SET state='done' WHERE state='active' AND
-        (stop=1 OR job IN (SELECT id FROM job WHERE status!='interrupted'))`)
+      const previous = db.query<{ owner: number | null; owner_start: string | null }, []>(
+        "SELECT owner,owner_start FROM lead_settings").get()!
+      if (sameOwner(previous.owner, previous.owner_start))
+        throw new Error("Another engine owns this journal. Connect with engine lead.")
+      new Journal(db).recover(() => false)
+      db.run(`UPDATE lead_target SET state='done' WHERE state='active' AND EXISTS
+        (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL AND (status!='interrupted' OR lead_target.stop=1))`)
       db.run("UPDATE lead_target SET state='waiting', job=NULL WHERE state='active'")
-      db.run("UPDATE lead_settings SET owner=?, workers=coalesce(?,workers)", [process.pid, initial ?? null])
+      db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers)",
+        [process.pid, process.platform === "linux" ? started(process.pid) : null, initial ?? null])
     }).immediate()
   })
-  yield* Effect.addFinalizer(() => Effect.sync(() => db.run("UPDATE lead_settings SET owner=NULL")))
+  yield* Effect.addFinalizer(() => Effect.sync(() => db.run("UPDATE lead_settings SET owner=NULL,owner_start=NULL")))
   const busy = new Map<number, Slot>()
   const paused = new Set<number>()
   for (;;) {
@@ -59,7 +67,9 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
       const ended = slot.fiber.pollUnsafe()
       if (!ended) continue
       if (Exit.isFailure(ended) && !Cause.hasInterruptsOnly(ended.cause)) return yield* Effect.failCause(ended.cause)
-      db.run("UPDATE lead_target SET state='done' WHERE id=?", [slot.target])
+      const closed = db.run(`UPDATE lead_target SET state='done' WHERE id=? AND EXISTS
+        (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL)`, [slot.target])
+      if (!closed.changes) throw new Error("Worker exited without closing its job. Restart the engine to recover it.")
       busy.delete(place)
       paused.delete(place)
     }
