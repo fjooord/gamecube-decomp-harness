@@ -14,7 +14,7 @@ import { GrainOverlay } from "@/components/app/_components/GrainOverlay";
 import { planAction, type ActionPlan, type ActionPost } from "@/components/app/_lib/actionPlan";
 import { clampDetailsWidth } from "@/components/app/_lib/railState";
 import { runConfigurationFormPatch, saveRunSettings, schedulingForWorkers } from "@/components/app/_lib/runSettings";
-import { JournalState, journalKey, journalStream } from "@/components/app/journal";
+import { JournalState, journalKey, journalStatus, journalStream } from "@/components/app/journal";
 import { BrowserLocation, DashboardEvents, DevReloads, dashboardQueryString, fetchDashboardEffect, type DashboardTick } from "@/components/app/browser";
 import {
   DashboardActionSchema,
@@ -616,6 +616,7 @@ export const AppNoDeps = AppDef.make({
     // The details track yields before the center track drops below 480px.
     const detailsRailWidth = `min(${model.detailsWidth}px, 56vw, calc(100vw - ${sidebarTrack} - 480px))`;
     const journal = model.journal;
+    const status = journal && journalStatus(journal);
     const pageProps: WorkspacePageProps = {
       ...(journal ? { journal } : {}),
       route,
@@ -633,7 +634,7 @@ export const AppNoDeps = AppDef.make({
     };
 
     return h.main
-      .class(`app-shell ${styleEffectClass(model.grainSettings)} ${model.detailsResizing ? "app-shell-resizing" : ""} grid h-screen min-h-[620px] bg-ink text-fg max-[1180px]:h-auto max-[780px]:block max-[780px]:min-h-0`)
+      .class(`app-shell ${styleEffectClass(model.grainSettings)} ${model.detailsResizing ? "app-shell-resizing" : ""} ${status ? "grid-rows-[max-content]" : ""} grid h-screen min-h-[620px] bg-ink text-fg max-[1180px]:h-auto max-[780px]:block max-[780px]:min-h-0`)
       .style({
         ...styleSofteningVars(model.grainSettings),
         "--app-grid-columns": `${sidebarTrack} minmax(0, 1fr) ${model.detailsCollapsed ? "52px" : detailsRailWidth}`,
@@ -641,6 +642,9 @@ export const AppNoDeps = AppDef.make({
         "--details-rail-width": detailsRailWidth,
       })
       .children(
+        status ? h.div.attr("role", "status")
+          .class(`col-span-full border-b border-line2 bg-ink px-4 py-1.5 text-center text-base font-bold tabular-nums ${status.tone}`)
+          .children(status.label) : null,
         WorkspaceSidebar(h, {
           journal: Boolean(journal),
           collapsed: model.sidebarCollapsed,
