@@ -24,7 +24,7 @@ function catalog({ model, thinking, prompt, contextWindow }: Agent) {
     slug: model, display_name: model, description: model, supported_in_api: true, priority: 1, visibility: "list",
     shell_type: "disabled", tool_mode: "direct", base_instructions: prompt, default_reasoning_summary: "none",
     supported_reasoning_levels: [{ effort: thinking, description: thinking }], support_verbosity: false,
-    service_tiers: [{ id: "priority", name: "Fast", description: "Fast" }],
+    service_tiers: [],
     truncation_policy: { mode: "tokens", limit: 10000 }, context_window: Math.max(272000, contextWindow),
     experimental_supported_tools: [], input_modalities: ["text"]
   }] }
@@ -50,9 +50,9 @@ async function command(agent: Agent, home: string, url: string, session: string 
       'model_provider="gate"',
       `model_providers.gate={name="Gateway",base_url="${url}/backend-api/codex",wire_api="responses",request_max_retries=0,stream_max_retries=0}`,
       `mcp_servers.engine={url="${url}/mcp",required=true,default_tools_approval_mode="approve",tool_timeout_sec=3600}`,
-      'sandbox_mode="read-only"', 'approval_policy="never"', 'web_search="disabled"', 'service_tier="fast"',
+      'sandbox_mode="read-only"', 'approval_policy="never"', 'web_search="disabled"',
       "project_doc_max_bytes=0", "skills.bundled.enabled=false", "analytics.enabled=false", "agents.enabled=false",
-      "features.fast_mode=true", ...off.map(name => "features." + name + "=false")
+      "features.fast_mode=false", ...off.map(name => "features." + name + "=false")
     ]
     await writeFile(join(home, "config.toml"), config.join("\n"))
     return { env: { ...env, CODEX_HOME: home }, cmd: [

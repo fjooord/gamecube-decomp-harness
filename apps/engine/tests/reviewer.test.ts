@@ -109,6 +109,8 @@ for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-
       await session.turn("Read this candidate.", { tools: [], retry: () => { throw new Error("Unexpected retry") } },
         new AbortController().signal)
       const sent = JSON.parse(requests[0])
+      expect(sent).not.toHaveProperty("service_tier")
+      expect(sent).not.toHaveProperty("speed")
       const instructions = cli === "codex" ? sent.instructions : sent.system.map((s: { text: string }) => s.text).join("\n")
       expect(instructions).toContain(reviewPrompt)
     } finally {
@@ -168,10 +170,12 @@ for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-
       for (const [i, body] of requests.entries()) {
         const b = JSON.parse(body)
         if (cli === "codex") {
-          expect(b).toMatchObject({ reasoning: { effort: "high" }, service_tier: "priority", instructions: workerPrompt({ accessor: true, tries: true }) })
+          expect(b).toMatchObject({ reasoning: { effort: "high" }, instructions: workerPrompt({ accessor: true, tries: true }) })
           expect(b.input.some((m: { role: string }) => m.role === "developer")).toBe(false)
           expect(b.tools.map((t: { name: string }) => t.name)).toEqual(["mcp__engine"])
         }
+        expect(b).not.toHaveProperty("service_tier")
+        expect(b).not.toHaveProperty("speed")
         if (cli === "claude") expect(JSON.stringify(b.system)).toContain("groupID + 0")
         const names = cli === "codex" ? b.tools[0].tools.map((t: { name: string }) => t.name)
           : b.tools.map((t: { name: string }) => t.name.replace(/^mcp__engine__/, ""))

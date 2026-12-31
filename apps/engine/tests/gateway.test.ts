@@ -57,7 +57,8 @@ test("a partial stream with a tool call is discarded and retried with identical 
   const item = `data: ${JSON.stringify({ type: "response.output_item.done", item: call })}\n\n`
   const end = 'data: {"type":"response.completed","response":{"usage":{"input_tokens":150,"input_tokens_details":{"cached_tokens":120},"output_tokens":8}}}\n\n'
   const req = new Request("http://localhost/abc", { method: "POST", body: JSON.stringify({
-    model: "gpt-test", stream: true, input: [{ role: "developer", content: "host" }],
+    model: "gpt-test", stream: true, service_tier: "priority", reasoning: { effort: "medium" },
+    input: [{ role: "developer", content: "host" }],
     tools: [{ name: "exec" }, { name: "mcp__engine", tools: [{ name: "read" }] }]
   }) })
   await forward({ model: "gpt-test", prompt: "Test.", names: ["read"], reply: m => replies.push(m),
@@ -67,7 +68,8 @@ test("a partial stream with a tool call is discarded and retried with identical 
     } }, req, new AbortController().signal)
   expect(requests).toHaveLength(2)
   expect(requests[0]).toBe(requests[1])
-  expect(JSON.parse(requests[0])).toMatchObject({ instructions: "Test.", input: [], tools: [{ name: "mcp__engine" }] })
+  expect(JSON.parse(requests[0])).not.toHaveProperty("service_tier")
+  expect(JSON.parse(requests[0])).toMatchObject({ reasoning: { effort: "medium" }, instructions: "Test.", input: [], tools: [{ name: "mcp__engine" }] })
   expect(attempts).toEqual([1])
   expect(replies).toEqual([{ usage: { input: 30, cacheRead: 120, output: 8, cacheWrite: 0 },
     content: [{ type: "toolCall", name: "read", id: "a", arguments: {} }] }])
@@ -78,7 +80,7 @@ test("a 429 and an outage pause new work until the same request succeeds", async
   const bodies = new Set<string>()
   const replies: unknown[] = []
   const req = new Request("http://localhost/abc", { method: "POST", body: JSON.stringify({
-    model: "claude-test", stream: true, tools: [{ name: "mcp__engine__read" }]
+    model: "claude-test", stream: true, speed: "fast", tools: [{ name: "mcp__engine__read" }]
   }) })
   const result = await forward({ model: "claude-test", prompt: "Test.", names: ["read"], reply: m => replies.push(m),
     retry: n => attempts.push(n), send: async (_, __, body) => {
@@ -94,6 +96,7 @@ test("a 429 and an outage pause new work until the same request succeeds", async
   expect(result.ok).toBe(true)
   expect(attempts).toEqual([1, 2])
   expect(bodies.size).toBe(1)
+  expect(JSON.parse([...bodies][0])).not.toHaveProperty("speed")
   expect(replies).toEqual([{ content: [], responseId: "m", rawStopReason: "end_turn",
     usage: { input: 2, output: 4, cacheRead: 55, cacheWrite: 10 } }])
 }, 8000)

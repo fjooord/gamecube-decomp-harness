@@ -248,7 +248,7 @@ The remaining context leaves room for write-up without depending on the CLI's au
 A worker sees the best earlier checked partial patch for its target if it beats the starting score. The worker decides whether to apply it.
 The engine removes the container and game copy before it resumes the same conversation for write-up.
 Write-up has five minutes. A timeout or failure records `write-up-error` and leaves the coding outcome intact.
-Astra uses the fast service tier.
+Workers and reviewers use normal service priority, including resumed turns. Reasoning effort is independent of priority.
 Commands normally have a 120-second limit. The low-priority Bash tool stops after 20 seconds.
 The sandbox kills and reaps background jobs before returning. If a process limit prevents the final check,
 the engine restarts that container with the same edits and retries the check once.
