@@ -306,7 +306,7 @@ pub fn check(function: str, wanted: str, at_once: u64, tries: Option<u64>, tools
     let units = read_units()?
     let map = linker_map(units[0].base_path)?
     let changes = added_lines(work_diff(revision, scratch, ["-U0"])?)
-    let fakes = look_for_fakes(changes, scratch)?
+    let fakes = prove_getters(look_for_fakes(changes, scratch)?, function, unit, tools, scratch)?
     out.reasons.append_move(fakes.reasons)
     out.warnings = fakes.warnings
     for (file, lines) in changes {

@@ -107,7 +107,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 | Lint | In `reasons`, so the edit is refused | In `warnings`, a fact for the judge |
 |---|---|---|
-| A getter for a field of the own class or of a base class, on `this` | People read the field itself in more than 4 of 5 methods | People call this getter more often, such as `getMActor()` |
+| A getter for a field of the own class or of a base class, on `this` | People read the field itself in more than 4 of 5 methods | People call this getter more often, such as `getMActor()`, or the instructions prove it |
 | An accessor that the table "Known accessor verdicts" of `docs/AGENT_MATCHING_TIPS.md` calls fake or refuted | On `this`, and each refuted one | A fake one on another object, such as `actor->getPosition()`: it can explain a real instruction |
 | A getter where the same function still reads that member of that object itself | never | always |
 | A local that nothing reads, or a last store to a local that nothing reads after it | The value has no call | The value has a call, which the game can need |
@@ -115,6 +115,8 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 - Each sentence has the file and the line. For an own getter it also says in how many methods people read the field, and in how many they call the getter.
 - `warnings` never changes `status`.
+- **Instructions can prove an own getter.** Before it refuses one, `gc check` builds the file of the function once more with real MWCC, with the field in place of the getter at all its new places, in headers too. When more instructions of the function differ from the original then, the getter becomes a warning, and the sentence says how many. A place in the stack does not count. It stays refused when only the stack frame changes, when nothing changes, or when the file does not compile with the field. Each getter is tried alone. Another function of the file proves nothing for this one.
+- Such a proof says that the field itself is wrong there. A named local can give the same instructions, so the judge still reads the code.
 - A getter is a method in a class with the body `return mX;`, `return &mX;`, `return mX.y;` or `return mX[0];`. A virtual one does not count.
 - There is no type check. The class of an object comes from its declaration in the function, or from the fields of that name. When it stays unknown, there is no warning. A store before a loop, in a loop or to a variable whose address is taken is never called dead.
 - The counts come from the newest upstream revision, `PEOPLE` in `fakes.blood`, which `gc check` takes out of the git history of `/work`. The base of a shared game also holds matches of workers, and they do not count. When the history does not have that revision, `warnings` says so and an own getter is only a warning. Raise `PEOPLE` by hand, and only to a revision of github.com/doldecomp/sms. `gc people` prints it for `like.py`, which makes the index of the people's code.
@@ -123,7 +125,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks` and `fakes` hold the final check, and `shared` what the frames of all functions prove together.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks`, `fakes` and `prove` hold the final check, and `shared` what the frames of all functions prove together.
 
 ## Build and test
 

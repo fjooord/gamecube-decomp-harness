@@ -69,10 +69,11 @@ priv fn fakes_with(header: str, before: str, after: str, has_people: bool) -> st
             text.push("${l[1..]}\n")
         } else { text.push("$l\n") }
     }
-    let out = Fakes { reasons: [], warnings: [] }
+    let out = Fakes {}
     find_fakes(classes, read_verdicts(DOCS), people, "x.cpp", before, text, added, mut out)
     let all: Vec<str> = []
     for r in out.reasons { all.push("refused $r") }
+    for o in out.own { all.push("refused ${o.text}") }
     for w in out.warnings { all.push("warned $w") }
     std.text.join(all, "\n")
 }
