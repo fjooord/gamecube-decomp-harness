@@ -456,6 +456,20 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(events("message").filter(m => m.role === "user")).toHaveLength(2)
   })
 
+  test.each(["context", "timeout"])("%s saves an unchecked kept gain exactly once", async stop => {
+    const { events, result } = await run([
+      call("test_variants", { idea: "keep", expect: "better", variants: [
+        { id: "candidate", edits: [{ path: "value.txt", old: "base", new: "near" }] }
+      ] }), call("keep_variant", { test_id: "$candidate" }),
+      ...(stop === "timeout" ? [{ waitMs: 3000 }] : []), done(), done()
+    ], stop === "context" ? { ...config, contextWindow: 1500 } : config, 0.025)
+    expect(result.stoppedBy).toBe(stop)
+    expect(result.status).toBe("passed")
+    expect(result.check?.patch).toContain("+near")
+    expect(events("check")).toHaveLength(1)
+    expect(events("write-up")[0]).toContain("97%")
+  }, 10000)
+
   test("the coding deadline interrupts a command and prompts write-up in the same session", async () => {
     const { result, events } = await run([
       call("bash", { command: "sleep 10" }), done()

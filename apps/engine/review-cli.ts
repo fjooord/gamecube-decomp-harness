@@ -1,5 +1,6 @@
 import { conversation, version } from "./agent"
 import { inspectionTools, type AgentHost, type Tool } from "./mcp"
+import { contextFor } from "./model"
 import type { Reviewer } from "./review"
 
 const schema = JSON.stringify({
@@ -18,7 +19,7 @@ type Options = {
 export const cliReviewer = (options: Options): Reviewer => async (input, signal) => {
   const { model, effort, host, prompt, retry } = options
   const cli = await version(model)
-  const session = await conversation(host, { model, thinking: effort, prompt, schema, contextWindow: 272000 })
+  const session = await conversation(host, { model, thinking: effort, prompt, schema, contextWindow: contextFor(model) })
   try {
     const { text, calls, usage } = await session.turn(JSON.stringify(input), {
       tools: inspectionTools(options.tools()), retry, reply: options.reply, maxCalls: 6

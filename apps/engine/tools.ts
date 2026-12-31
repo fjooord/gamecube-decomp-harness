@@ -6,6 +6,7 @@ import { targetArgs, type Job } from "./queue"
 import { review, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
+import type { SharedGame } from "./measure"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -44,7 +45,7 @@ const check = Schema.StructWithRest(Schema.Struct({
 }), extra)
 export type Check = typeof check.Type
 export type Progress = {
-  readonly firstDiff: Input["firstDiff"]
+  firstDiff: Input["firstDiff"]; commit?: string; refused?: boolean
   writing: boolean; unchecked?: boolean; check?: Check; best?: Check; stop?: string
   reviewing?: boolean; clue?: Verdict & { patch: string }; reviewerError?: string
   budgetMs: number; deadline: number; repeats: number
@@ -81,7 +82,9 @@ print("Updated", path)`
 // MCP callbacks share one runtime. Pass turn cancellation through to sandbox exec.
 export const callbacks = ManagedRuntime.make(Layer.empty)
 export function tools(job: Job, id: string, journal: Journal, box: Sandbox, state: Progress,
-  reviewer: Reviewer, unavailable: (down: boolean) => void) {
+  reviewer: Reviewer, unavailable: (down: boolean) => void, shared?: SharedGame,
+  refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string }, unknown>) {
+  const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
     description: string, parameters: P, action: (input: Static<P>) => Effect.Effect<unknown, unknown>) {
     return {
@@ -109,15 +112,16 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     if (parsed.results.length !== patches.size || new Set(parsed.results.map(r => r.id)).size !== patches.size ||
       parsed.results.some(r => !patches.has(r.id))) return "The scorer returned unexpected variant IDs."
     return { results: parsed.results.map(({ patch, ...r }) => ({
-      ...r, variant: r.id, id: journal.test(id, idea, args.expect, patch, { ...r, edits: patches.get(r.id)! })
+      ...r, variant: r.id, id: journal.test(id, idea, args.expect, patch, { ...r, ...version(), edits: patches.get(r.id)! })
     })) }
   })
 
   const clues = new Map<string, Verdict>()
-  const checkFinish = (reason: string, out_of_ideas = false) => Effect.gen(function* () {
+  const checkFinish = (reason: string, out_of_ideas = false, terminal = false) => Effect.gen(function* () {
     const raw = yield* box.gc(["check", ...target])
-    let result = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw)
+    let result: Check = { ...yield* Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw), ...version() }
     state.unchecked = false
+    state.refused = false
     journal.event(id, "check", { reason, ...result })
     if (result.status === "passed" && result.score_after === 100) {
       const patch = result.patch
@@ -145,7 +149,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           return state.reviewerError
         }
         const decision = response.success
-        journal.event(id, "review", { function: job.symbol, patch, ...decision })
+        journal.event(id, "review", { function: job.symbol, patch, ...version(), ...decision })
         const { verdict, lines, why } = decision
         if (verdict === "nudge") {
           clues.set(patch, { verdict, lines, why })
@@ -155,6 +159,20 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
             "Clue saved. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
         }
         result = { ...result, review: { verdict, lines, why } }
+        if (shared && verdict === "natural") {
+          const began = Date.now()
+          const merged = yield* shared.integrate({ job: id, unit: job.unit, symbol: job.symbol, patch }, result)
+          if ("reason" in merged) {
+            state.refused = true
+            state.check = { ...result, status: "rejected", reasons: [merged.reason] }
+            const moved = refresh && !terminal ? yield* refresh(patch) : undefined
+            if (moved) box = moved.box
+            state.deadline += Date.now() - began
+            return { status: "rejected", ...merged, ...version(), applied: moved?.applied,
+              message: "Shared build refused the patch. Inspect the new checkout, fix it and try again." }
+          }
+          result = { ...result, integrated: merged.revision }
+        }
       } finally {
         state.reviewing = false
         unavailable(false)

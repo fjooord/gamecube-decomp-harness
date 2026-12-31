@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { forward } from "../gateway"
-import { retryable, retryDelay } from "../model"
+import { contextFor, retryable, retryDelay } from "../model"
 import { defaultReviewer, review, reviewerEffort, reviewInput } from "../review"
 
 test("the default Opus reviewer and the Astra override use their measured effort levels", () => {
+  expect(contextFor("claude-opus-5-6")).toBe(1_000_000)
+  expect(contextFor("gpt-6.3-astra")).toBe(272_000)
   expect(defaultReviewer).toBe("claude-opus-5-6")
   expect(reviewerEffort(defaultReviewer)).toBe("medium")
   expect(reviewerEffort("gpt-6.3-astra")).toBe("low")

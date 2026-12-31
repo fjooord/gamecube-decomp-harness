@@ -52,11 +52,13 @@ export class Journal {
       job TEXT REFERENCES job, at INTEGER, data TEXT)`)
   }
 
-  start(job: Job & { place?: number; places?: number; waiting?: number; commit?: string }) {
+  start(job: Job & { place?: number; places?: number; waiting?: number; commit?: string; origin?: string; note?: string }) {
     const id = crypto.randomUUID()
-    this.db.run("INSERT INTO job VALUES (?,?,?,?,NULL,'running',NULL,?)",
-      [id, job.symbol, job.source, Date.now(), process.pid])
-    this.event(id, "start", job)
+    this.db.transaction(() => {
+      this.db.run("INSERT INTO job VALUES (?,?,?,?,NULL,'running',NULL,?)",
+        [id, job.symbol, job.source, Date.now(), process.pid])
+      this.event(id, "start", job)
+    })()
     return id
   }
 
@@ -108,6 +110,15 @@ export class Journal {
       WHERE symbol=? AND source=? AND kind='review' AND json_extract(data,'$.verdict')='nudge'
       ORDER BY event.rowid DESC LIMIT 5`).all(symbol, source)
     return [...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
+  }
+
+  earlier({ symbol, unit }: Job) {
+    return this.db.query<{ score: number; patch: string }, [string, string]>(`
+      SELECT json_extract(result,'$.check.score_after') score, json_extract(result,'$.check.patch') patch
+      FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
+      WHERE j.symbol=? AND json_extract(e.data,'$.unit')=? AND j.ended IS NOT NULL
+        AND json_extract(result,'$.check.status')='passed' AND score < 100 AND length(patch)>0
+      ORDER BY score DESC,j.ended DESC LIMIT 1`).get(symbol, unit)
   }
 
   save(job: string, table: Entry, data: object) {
@@ -175,6 +186,7 @@ export class Journal {
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
       reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
       unreadableReviews: events("review-unreadable"),
+      integrations: events("integration"), versions: events("version"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),
       messages: events("message"), calls: events("call"), answers: events("answer")
     }

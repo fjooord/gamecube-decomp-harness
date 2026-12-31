@@ -4,10 +4,11 @@ import { resolve } from "node:path"
 import { BunRuntime } from "@effect/platform-bun"
 import { Cause, Config, ConfigProvider, Effect, Exit, Schema } from "effect"
 import { fixture, scripted } from "./fake"
-import { jobs, readJson, selectJobs, writeJson } from "./jobs"
+import { imports, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
-import { measure } from "./measure"
-import { queue } from "./queue"
+import { contextFor } from "./model"
+import { sharedGame, writerLock } from "./measure"
+import { queue, type Job } from "./queue"
 import { defaultReviewer } from "./review"
 import { ownerAlive, sweep } from "./sandbox"
 import { formatTokens, Store } from "./store"
@@ -21,7 +22,6 @@ const program = Effect.gen(function* () {
   const { values, positionals } = yield* Effect.try(() => parseArgs({
     args: Bun.argv.slice(2), allowPositionals: true, options: {
       snapshot: { type: "boolean" }, db: { type: "string" }, port: { type: "string" }, host: { type: "string" },
-      follow: { type: "boolean" },
       jobs: { type: "string" }, workers: { type: "string", default: "1" }, fake: { type: "string" },
       from: { type: "string" }, count: { type: "string" }, out: { type: "string" },
       min: { type: "string", default: "0" }, max: { type: "string", default: "100" }
@@ -46,10 +46,6 @@ const program = Effect.gen(function* () {
   }
   const run = Effect.gen(function* () {
     const journal = yield* Store
-    if (command === "measure") {
-      const image = yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker"))
-      return yield* measure(journal.db, game, image, !!values.follow, values.from)
-    }
     if (command === "status") return console.table(journal.status())
     if (command === "export" && id) {
       const data = journal.export(id)
@@ -64,34 +60,39 @@ const program = Effect.gen(function* () {
       return console.log(text)
     }
     const workers = Number(values.workers)
-    if (command !== "run" || !values.jobs || !Number.isSafeInteger(workers) || workers < 1 || positionals.length !== 1)
-      return yield* new WorkerError({ message: "engine run --jobs FILE --workers N [--fake FILE] | jobs | show ID | export ID | status" })
-
-    const pending = yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(values.jobs))
+    const file = command === "import" ? values.from : command === "run" ? values.jobs : undefined
+    if (!file || !Number.isSafeInteger(workers) || workers < 1 || positionals.length !== 1)
+      return yield* new WorkerError({ message: "engine run --jobs FILE | import --from FILE [--workers N] | jobs | show ID | export ID | status" })
+    const pending: readonly (Job & { imported?: { patch: string; note: string } })[] = command === "import"
+      ? (yield* Schema.decodeUnknownEffect(imports)(yield* readJson(file))).map(({ patch, note, ...job }) => ({ ...job, imported: { patch, note } }))
+      : yield* Schema.decodeUnknownEffect(jobs)(yield* readJson(file))
     const fake = values.fake !== undefined ? yield* Schema.decodeUnknownEffect(fixture)(yield* readJson(values.fake)) : undefined
+    const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("gpt-6.3-astra"))
     const config = {
       image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
       commandSeconds: 120,
-      model: yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("gpt-6.3-astra")),
+      model,
       reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer)),
       thinking: yield* Config.schema(Schema.Literals(["low", "medium", "high", "xhigh"]), "ENGINE_THINKING").pipe(Config.withDefault("high")),
-      contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(272000))
+      contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(contextFor(model)))
     }
+    yield* writerLock(journal.db)
     yield* sweep
     journal.recover(ownerAlive)
+    const shared = game ? yield* sharedGame(journal, game, config.image, command === "run" ? values.from : undefined) : undefined
     const start = Date.now()
-    const counts = { matched: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const counts = { matched: 0, unsure: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
     yield* queue(pending, workers, (job, unavailable, place, waiting) => Effect.gen(function* () {
-      // Capture a prepared checkout per dispatch. The immutable base has
-      // the commit written by prepare-game.sh, before any worker edits.
-      const snapshot = { game }
-      const commit = snapshot.game && (yield* Effect.tryPromise(() =>
-        Bun.file(resolve(snapshot.game, "build/gc-base/revision")).text()
-      ).pipe(Effect.orElseSucceed(() => ""))).trim()
-      const id = journal.start({ ...job, place, waiting, places: Math.min(workers, pending.length), ...(commit && { commit }) })
+      const snapshot = shared ? yield* shared.checkout : undefined
+      const { imported, ...target } = job
+      const id = journal.start({ ...target, place, waiting, places: Math.min(workers, pending.length),
+        ...(snapshot && { commit: snapshot.commit }), ...(imported && { origin: "import", note: imported.note }) })
+      shared?.started()
       const began = Date.now()
-      yield* work(job, id, journal, { ...config, ...snapshot }, unavailable, fake && scripted(fake)).pipe(
+      yield* work(target, id, journal, { ...config, ...(imported && { imported }),
+        ...(shared && snapshot && { shared, game: snapshot.game, commit: snapshot.commit }) },
+        unavailable, fake && scripted(fake)).pipe(
         Effect.onExit(exit => Effect.sync(() => {
           const t = journal.usage(id)
           total.new_input += t.new_input
@@ -100,7 +101,7 @@ const program = Effect.gen(function* () {
           const check = Exit.isSuccess(exit) ? exit.value.check : undefined
           const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
           const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "clue" ? "clue" : check?.status !== "passed" ? "nothing"
-            : check.score_after === 100 ? "matched" : "better"
+            : check.score_after === 100 ? check.integrated || !shared ? "matched" : "unsure" : "better"
           counts[outcome]++
           const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
             check ? `${check.score_before}% → ${check.score_after}%` : exit.value.stoppedBy
@@ -108,13 +109,13 @@ const program = Effect.gen(function* () {
         })),
         Effect.catchCause(() => Effect.void)
       )
-    })).pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
+    }).pipe(Effect.scoped)).pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
-      console.log(`Matched ${counts.matched}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
+      console.log(`Matched ${counts.matched}, unsure ${counts.unsure}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))
     if (counts.failed) return yield* new WorkerError({ message: `${counts.failed} failed jobs.` })
   })
-  yield* run.pipe(Effect.provide(Store.layer(command === "measure" ? values.db ?? path : path, command !== "run")))
+  yield* run.pipe(Effect.scoped, Effect.provide(Store.layer(values.db ?? path, command !== "run" && command !== "import")))
 })
 
 program.pipe(

@@ -1,11 +1,13 @@
 import { Effect, Schema } from "effect"
 import type { Job } from "./queue"
 
-export const jobs = Schema.NonEmptyArray(Schema.Struct({
+const job = {
   source: Schema.String.check(Schema.isPattern(/^(?!\/)(?!.*(?:^|\/)\.{1,2}\/)(?!.*\/\/).+\S$/)),
   symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString,
   budget_minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0)))
-}))
+}
+export const jobs = Schema.NonEmptyArray(Schema.Struct(job))
+export const imports = Schema.NonEmptyArray(Schema.Struct({ ...job, patch: Schema.NonEmptyString, note: Schema.String }))
 
 const functions = Schema.Array(Schema.Struct({
   symbol: Schema.NonEmptyString, unit: Schema.NonEmptyString, score: Schema.Number,
