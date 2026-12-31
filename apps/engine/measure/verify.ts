@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
+import { importApproval } from "../jobs"
 import { started } from "../agent-home"
 import { sameOwner } from "../lead/schema"
 import { sandbox } from "../sandbox"
@@ -127,7 +128,9 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
     if (!!result.codeRight !== !!item?.codeRight || (result.codeRight &&
         (result.codeRight.unit !== item?.unit || result.codeRight.symbol !== item.symbol)))
       throw new Error("Missing or inconsistent code-right proof")
-    return { ...item, allow: item?.permit && JSON.parse(item.permit), falls: JSON.parse(item?.falls ?? "[]"), repair: item?.repair && JSON.parse(item.repair),
+    const allow = importApproval(db, job, item?.permit ?? null)
+    if (item?.permit && !allow) throw new Error("Missing or inconsistent import approval")
+    return { ...item, allow, falls: JSON.parse(item?.falls ?? "[]"), repair: item?.repair && JSON.parse(item.repair),
       facts: [...JSON.parse(item?.sizes ?? "[]"), ...JSON.parse(item?.gameValues ?? "[]")],
       hash, changes: result.changes, rechecked: result.rechecked }
   })

@@ -36,7 +36,7 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
     }, () => {}, {
       second: async () => ({ text: JSON.stringify({ verdict: "natural", why: "Second opinion.", lines: [] }), usage: emptyUsage() }),
       facts: () => Effect.succeed(facts),
-      recheckPatch: () => Effect.succeed(JSON.stringify({ ...passed, evidence: options.verified ?? options.evidence })),
+      recheckPatch: () => Effect.succeed(JSON.stringify({ ...passed, allow: { by: "worker" }, evidence: options.verified ?? options.evidence })),
       ...(options.support && { importSupport: options.support })
     })
     const finish = customTools.find(t => t.name === "finish")!

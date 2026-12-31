@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
 import { sandbox, type Sandbox } from "../sandbox"
+import { importApproval } from "../jobs"
 import { completeTargets } from "../lead/schema"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
@@ -224,12 +225,9 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   let broken = false
   const integrate = (c: Candidate, check: Check, tries: string[] = []) => writer.withPermit(Effect.gen(function* () {
     const review = check.review
-    if (check.allow) {
-      const original = db.query<{ permit: string }, [string]>(
-        "SELECT data->>'$.allow' permit FROM event WHERE job=? AND kind='import' LIMIT 1").get(c.job)
-      if (!check.fresh || check.code_right || original?.permit !== JSON.stringify(check.allow))
-        return yield* Effect.fail(new Error("Only the original import can authorize frame losses"))
-    }
+    const allow = check.allow && importApproval(db, c.job, JSON.stringify(check.allow))
+    if (check.allow && (!check.fresh || check.code_right || !allow))
+      return yield* Effect.fail(new Error("Only the original import can authorize frame losses"))
     const repair = check.repair === true && check.fresh === true ? repairProof(check) : undefined
     const codeRight = check.code_right === true && check.fresh === true && check.stack_only === true &&
       !check.repair && check.score_before !== null && check.score_after !== null &&
@@ -251,7 +249,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           const { job, unit, symbol, patch } = c
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
           if (codeRight) candidate.codeRight = 1
-          if (check.allow) candidate.allow = check.allow
+          if (allow) candidate.allow = allow
           if (check.allow || ((repair || codeRight) && check.commit !== current.commit))
             candidate.recheck = typeof check.support === "string" ? ["--support", check.support] : tries
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }

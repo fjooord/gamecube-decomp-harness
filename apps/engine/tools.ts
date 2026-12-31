@@ -119,11 +119,12 @@ type Recheck = (patch: string, args: string[], stock?: boolean) => Effect.Effect
 
 // A worker can replace its own scorer. Recheck both falls and by-place
 // claims against the exact patch in isolation.
-const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
+const decodeCheck = (raw: string) => Schema.decodeUnknownEffect(Schema.fromJsonString(check))(raw).pipe(
+  Effect.map(({ fresh, integrated, review, support, repair, code_right, allow, origin, ...scored }) => scored))
 function confirmed(box: Sandbox, args: string[], target: string[], recheck?: Recheck, privateRepair = false,
   force = false, codeRight?: CheckOptions["codeRight"]) {
   return Effect.gen(function* () {
-    const { fresh, integrated, review, support, repair, code_right, allow, origin, ...scored } = yield* decodeCheck(yield* box.gc(args))
+    const scored = yield* decodeCheck(yield* box.gc(args))
     const worker = { ...scored, stack_only: scored.stack_only }
     // Extraction and repair imports already run the isolated checker on the staged patch.
     if (privateRepair) return { check: { ...worker, fresh: true } }

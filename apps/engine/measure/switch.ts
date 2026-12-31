@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Schema } from "effect"
-import { readJson, writeJson } from "../jobs"
+import { importApproval, readJson, writeJson, type Approval } from "../jobs"
 import { completeTargets, upgradeQueue } from "../lead/schema"
 import { consistent, decisionFields, reviewFields, type Verdict } from "../review"
 import { sandbox, type Sandbox } from "../sandbox"
@@ -19,7 +19,7 @@ const prepared = Schema.Struct({
 const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex")
 type Patch = { job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
   integrated: string | null; review: string | null; falls: string | null; repair: string | null
-  permit: string | null; codeRight: number | null; parent: string | null; support: string | null; sizes: string | null; gameValues: string | null }
+  permit: string | null; allow?: Approval; codeRight: number | null; parent: string | null; support: string | null; sizes: string | null; gameValues: string | null }
 
 // Read the same snapshot as the old measurement loop, including saved checks
 // from interrupted write-ups. Only an explicit correction changes a verdict.
@@ -48,6 +48,11 @@ function plan(db: Database, file: string) {
       WHERE (j.ended IS NOT NULL OR integrated IS NOT NULL) AND j.result->>'$.check.status'='passed'
         AND (j.result->>'$.check.score_after'=100 OR repair IS NOT NULL OR codeRight=1) AND length(j.result->>'$.check.patch')>0
       ORDER BY j.ended,j.rowid`).all()
+    for (const p of exact) if (p.permit) {
+      const allow = importApproval(db, p.job, p.permit)
+      if (!allow) return yield* Effect.fail(new Error("Missing or inconsistent import approval"))
+      p.allow = allow
+    }
     if (changes.size !== edits.length || exact.filter(p => changes.has(p.job)).length !== edits.length)
       return yield* Effect.fail(new Error("Each correction must name a different saved match, repair or code-right result in this journal"))
     const natural = (p: Patch) => (changes.get(p.job)?.verdict ?? p.verdict) === "natural"
@@ -97,8 +102,8 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, codeRight, parent, support, permit, sizes, gameValues }) =>
-        ({ job, symbol, unit, patch, started, codeRight, parent, support, allow: permit && JSON.parse(permit), falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
+      patches: patches.map(({ job, symbol, unit, patch, started, falls, repair, codeRight, parent, support, allow, sizes, gameValues }) =>
+        ({ job, symbol, unit, patch, started, codeRight, parent, support, allow, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
           facts: [...JSON.parse(sizes ?? "[]"), ...JSON.parse(gameValues ?? "[]")] })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
     if (results.length !== patches.length) return yield* Effect.fail(new Error("Incomplete switch results"))
@@ -213,10 +218,11 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
           '$.stoppedBy',?) WHERE id=?`, [row.result.reason, row.job])
       } else if (row.result.reason === "review changed patch") {
         const note = "Check and review the remaining changes after merging onto the shared game."
+        const { unit, patch, codeRight, allow, support, repair } = work.patches[i]
         db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)
-          SELECT ?,symbol,source,?,? FROM job WHERE id=?`, [work.patches[i].unit, note,
-          JSON.stringify({ patch: work.patches[i].patch, note, from: row.job, code_right: !!work.patches[i].codeRight,
-            ...(work.patches[i].permit && { allow: JSON.parse(work.patches[i].permit!) }) }), row.job])
+          SELECT ?,symbol,source,?,? FROM job WHERE id=?`, [unit, note,
+          JSON.stringify({ patch, note, from: row.job, code_right: !!codeRight,
+            ...(allow && { allow, support, repair: !!repair }) }), row.job])
       }
     })
     // A retired waiting entry never had a worker job. Restore its original

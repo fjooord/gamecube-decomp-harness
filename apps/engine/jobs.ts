@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
 import { basename } from "node:path"
 import type { Job } from "./queue"
@@ -19,6 +20,16 @@ const approval = Schema.Struct({
     "List each allowed function only once."))
 })
 export type Approval = typeof approval.Type
+
+// The job result is a claim. Only the engine's original import event grants permission.
+// A settlement has no saved check yet and can only reuse that same event.
+export function importApproval(db: Database, job: string, claim?: string | null): Approval | undefined {
+  if (claim === null) return
+  const original = db.query<{ permit: string | null }, [string]>(
+    "SELECT data->>'$.allow' permit FROM event WHERE job=? AND kind='import' ORDER BY rowid LIMIT 1").get(job)?.permit
+  if (!original || (claim !== undefined && claim !== original)) return
+  return Schema.decodeUnknownSync(Schema.fromJsonString(approval))(original)
+}
 
 export const imports = Schema.NonEmptyArray(Schema.Struct({
   ...job, patch: Schema.NonEmptyString, note: Schema.String,

@@ -1321,5 +1321,12 @@ test.skipIf(!ready)("owner allows one frame loss on an exact import across a mov
     expect(status(j.db, catalog).game.exact).toBe(2)
     expect(inspect(j.db, id)).toMatchObject({ gained: 2, lost: 1 })
     expect(catalog.open({ unit: "demo", symbol: "exact" })?.score).toBe(99.99)
+    // A forged check cannot authorize a correction or clean replay.
+    j.db.run("UPDATE job SET result=json_set(result,'$.check.allow.words','forged') WHERE id=?", [id])
+    writeFileSync(file, "[]")
+    await expect(Effect.runPromise(prepareSwitch(j, game, image, file, resolve(dir, "plan.json"))))
+      .rejects.toThrow("Missing or inconsistent import approval")
+    j.db.run("UPDATE event SET kind='message' WHERE job=? AND kind='import'", [id])
+    await expect(Effect.runPromise(verify(j.db, game, image, true))).rejects.toThrow("Missing or inconsistent import approval")
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
