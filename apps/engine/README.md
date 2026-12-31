@@ -458,7 +458,7 @@ Use `cli.ts import` with the usual target, source, note and patch. Add only this
 
 Use an empty list when no function loses points. The private builder compiles the whole game and checks the current parent.
 Only listed frame losses may pass. Both scores must be within 0.05 points of the listed scores.
-The removal must preserve code, map sizes, values and names. It needs no gain and calls no judge.
+The removal must preserve code, map sizes, values and names. Only audit removals skip the per-part check with `--no-parts`. They need no gain and call no judge.
 The journal records the audit decision. Each affected function reopens with the reason in its history.
 
 Add `"code_gain": true` to submit [better code below 100%](#better-code-not-finished). Use it alone, without a repair or approval.

@@ -80,7 +80,8 @@ class CombinedBuild(unittest.TestCase):
         self.assertIsNone(build.audit_refusal(request, dict(gate, reasons=shared), changes))
         self.assertIsNotNone(build.audit_refusal(request, dict(gate, reasons=shared + ["wrong value"]), changes))
         self.assertIsNone(build.audit_refusal(request, dict(gate, status="nothing", reasons=[], falls=[]), []))
-        for detail in [dict(parts_measured=False), dict(frame_parts=None), dict(worse=[row]),
+        self.assertIsNone(build.audit_refusal(request, dict(gate, parts_measured=False, frame_parts=[]), changes))
+        for detail in [dict(worse=[row]),
                        dict(map_errors=["lost symbol"]), dict(sizes=[dict(state="lost")]),
                        dict(values=[dict(state="lost")]), dict(status="nothing", reasons=["lost original name"]),
                        dict(reasons=gate["reasons"] + ["wrong value"]), dict(falls=[]), dict(patch="-other"),
