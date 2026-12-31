@@ -240,7 +240,7 @@ pub fn check(function: str, wanted: str, at_once: u64, tools: str, scratch: str)
     let units = read_units()?
     let map = linker_map(units[0].base_path)?
     let changes = added_lines(work_diff(revision, scratch, ["-U0"])?)
-    let fakes = look_for_fakes(changes)?
+    let fakes = look_for_fakes(changes, scratch)?
     out.reasons.append_move(fakes.reasons)
     out.warnings = fakes.warnings
     for (file, lines) in changes {

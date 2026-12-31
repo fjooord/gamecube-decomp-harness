@@ -1,7 +1,7 @@
 """Proof 2 of the contract: what `gc check` answers. Runs in a sandbox on a game prepared at 103286f4, the parent of two real improvements:
 python3 checks.py GC [CASE...]
 """
-import json, subprocess, sys, time
+import json, os, shutil, subprocess, sys, time
 
 from real import gc
 
@@ -26,6 +26,24 @@ def edit(path, old, new):
     text = open(f"/work/{path}", encoding="utf-8").read()
     assert text.count(old) >= 1, (path, old)
     open(f"/work/{path}", "w", encoding="utf-8").write(text.replace(old, new, 1))
+
+
+def forget_people():
+    """A history that has only the base, as when the game starts from another repository."""
+    base = git("rev-parse", "HEAD").strip()
+    shutil.move("/work/.git", "/tmp/whole.git")
+    git("init", "-q")
+    git("config", "core.checkStat", "minimal")
+    git("fetch", "-q", "--depth", "1", "file:///tmp/whole.git", base)
+    # Only HEAD and the index: a file that git writes again is new for ninja.
+    git("update-ref", "--no-deref", "HEAD", base)
+    git("reset", "-q")
+
+
+def remember_people():
+    if os.path.exists("/tmp/whole.git"):
+        shutil.rmtree("/work/.git")
+        shutil.move("/tmp/whole.git", "/work/.git")
 
 
 def says(answer, *parts):
@@ -81,6 +99,10 @@ CASES = {
         lambda: (edit(WANWAN, TARGET, TARGET.replace("mCurrentTarget", "getCurrentTarget()")), edit(WANWAN, CLAMP, "diff = MsMax(diff, -turnSpeed);")),
         lambda a: a["status"] == "passed" and a["better"][0]["to"] == 100 and len(a["warnings"]) == 1 and "calls `getCurrentTarget()` for `mCurrentTarget`" in a["warnings"][0],
     ),
+    "an own getter, and the history does not have the people's revision": (
+        lambda: (forget_people(), edit(CARD, "s32 writeCount   = mWriteCount;", "s32 writeCount   = getWriteCount();")),
+        lambda a: any(NEXT in w and "not counted" in w for w in a["warnings"]) and any(w.endswith("`mWriteCount`, a field of its own class") for w in a["warnings"]) and not any("getWriteCount" in r for r in a["reasons"]),
+    ),
     "an own getter of a class that the source itself declares": (
         lambda: edit(CARD, "s32 writeCount   = mWriteCount;", "s32 writeCount   = getWriteCount();"),
         lambda a: says(a, "CardManager.cpp:87 calls `getWriteCount()` for `mWriteCount`, a field of its own class"),
@@ -127,6 +149,7 @@ for name, (change, right) in CASES.items():
     start = time.time()
     answer = gc(tool, "check", "--function", INIT)
     took = time.time() - start
+    remember_people()
     ok = "error" not in answer and right(answer)
     bad += not ok
     print("ok " if ok else "BAD", f"{took:5.1f} s", f"{name}: {answer.get('status')}", "; ".join(answer.get("reasons", []))[:230].replace("\n", " "))
