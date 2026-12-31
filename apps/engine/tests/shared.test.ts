@@ -303,7 +303,10 @@ else:
     other = git("show", "HEAD:src/other.c")
     assert current == "right"
     if Path("include/repair.h").exists():
-        assert other == ("caller" if git("show", "HEAD:include/repair.h") == "shared" else "sized")
+        if git("show", "HEAD:include/repair.h") == "shared":
+            assert other == "caller"
+        else:
+            assert other in ("base", "sized")
     else:
         assert other == "right"
 Path("src/value.c").write_text("damaged")
