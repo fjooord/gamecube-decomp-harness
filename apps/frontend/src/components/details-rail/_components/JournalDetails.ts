@@ -35,7 +35,7 @@ export function JournalDetails<M>(h: Html.H<M>, journal: JournalState) {
       ["Unsure", s.gate ? jobs(finished.filter(r => r.verdict === "unsure").length) : "Not recorded"],
     ]) : null,
     measured ? section("Combined build · GMSJ01", [
-      [s.afterRun ? "Run time" : "Measured", stamp(measured.latest.at)],
+      [s.recorded ? "Run time" : "Measured", stamp(measured.latest.at)],
       ["Baseline", base && "revision" in base && base.revision ? base.revision.slice(0, 12) : "Unknown"],
       ["Initial targets", base && "targets" in base && base.targets !== undefined ? num(base.targets) : "Not recorded"],
       ["Exact", num(measured.latest.result.exact) + " / " + num(measured.latest.result.total)],

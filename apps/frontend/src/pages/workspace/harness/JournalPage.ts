@@ -30,11 +30,11 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   if (!rows.length) return EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No builds in this period." });
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
     h.table.class("min-w-[800px]").children(
-      h.thead.children(h.tr.children([s.afterRun ? "Run time" : "Measured", "Patch", "Exact", "Matched code", "Changes"].map(label =>
+      h.thead.children(h.tr.children([s.recorded ? "Run time" : "Measured", "Patch", "Exact", "Matched code", "Changes"].map(label =>
         h.th.key(label).children(label)))),
       h.tbody.children(rows.map(({ at, job, seq, result }) =>
         h.tr.key(String(seq)).class("row-rhythm-1").children(
-          h.td.children(stamp(at)),
+          h.td.children(stamp(at) + (!s.afterRun && s.recorded && (!job || jobs.get(job)?.afterRun) ? " · Recorded" : "")),
           h.td.children(job ? h.a.attr("href", href(job)).class("text-fg hover:underline").children(jobs.get(job)?.symbol ?? "#" + seq) : "Baseline"),
           "reason" in result ? h.td.attr("colspan", "3").class("whitespace-normal break-words text-warn").children(
             result.reason,
@@ -120,7 +120,7 @@ export const JournalPage = definition.make({
         : EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No combined build measured yet." }),
       h.div.class("flex flex-wrap items-center gap-3 px-3 py-2 text-[11px] text-dim").children(
         measured ? h.span.children((measured.points.length ? "" : "No builds in range · ") +
-          (s.afterRun ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
+          (s.recorded ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
@@ -172,7 +172,8 @@ export const JournalPage = definition.make({
         ),
       ];
     };
-    const recording = s.afterRun ? " · Gate and builds added after the run" : "";
+    const recording = s.afterRun ? " · Gate and builds added after the run"
+      : !detail && s.recorded ? " · Gate and builds added after the run for " + num(s.recorded) + " earlier jobs" : "";
     return h.div.class("contents").children(
       PageHeader(h, {
         kicker: job?.unit ?? "Super Mario Sunshine",

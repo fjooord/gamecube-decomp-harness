@@ -161,6 +161,23 @@ test("CLI write-up errors stay visible without losing a saved natural patch", ()
   journal.db.close()
 })
 
+test("new jobs appended to a recording keep their own live provenance", () => {
+  const journal = new Journal(":memory:")
+  const old = journal.start(job)
+  journal.db.run("UPDATE event SET data=json_set(data,'$.afterRun',json('true')) WHERE kind='start'")
+  journal.end(old, "passed", { check })
+  const reader = new Reader(journal.db)
+  const before = reader.read()
+  expect(before).toMatchObject({ afterRun: true, recorded: 1 })
+  const live = journal.start(job)
+  const next = reader.read(before.cursor)
+  expect(next).toMatchObject({ afterRun: false, recorded: 1 })
+  expect(next.rows).toHaveLength(1)
+  expect(reader.read(0, old).afterRun).toBe(true)
+  expect(reader.read(0, live).afterRun).toBe(false)
+  journal.db.close()
+})
+
 test("a test hit, a check, a review and a saved natural patch are distinct facts", () => {
   const journal = new Journal(":memory:")
   const id = journal.start(job)

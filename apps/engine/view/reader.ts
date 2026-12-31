@@ -26,6 +26,7 @@ export type Item = {
   verdict: string
   exact: boolean
   savedNatural: boolean
+  afterRun: boolean
   revision: number
 }
 export type Entry = { seq: number; at: number; kind: string; data: string }
@@ -50,7 +51,7 @@ export class Reader {
   private places = 0
   private waiting: number | null = null
   private gate = false
-  private afterRun = false
+  private recorded = 0
   private inferred = false
   private replay: boolean
   private generation = 0
@@ -80,7 +81,7 @@ export class Reader {
   private apply({ job, at, kind, data, seq }: Entry & { job: string }) {
     const d = JSON.parse(data)
     if (kind === "start") {
-      this.afterRun ||= d.afterRun === true
+      if (d.afterRun === true) this.recorded++
       let place = d.place ?? 1
       while (this.active.has(place)) place++
       this.active.add(place)
@@ -113,6 +114,7 @@ export class Reader {
         verdict: "",
         exact: false,
         savedNatural: false,
+        afterRun: d.afterRun === true,
         revision: seq
       })
     }
@@ -224,7 +226,8 @@ export class Reader {
       this.rows.clear()
       this.usage = []
       this.active.clear()
-      this.gate = this.inferred = this.afterRun = false
+      this.gate = this.inferred = false
+      this.recorded = 0
       this.waiting = null
       this.cursor = this.places = this.last = after = 0
     }
@@ -267,8 +270,9 @@ export class Reader {
       places: this.places,
       waiting: this.waiting,
       inferred: this.inferred,
-      gate: this.gate || this.afterRun,
-      afterRun: this.afterRun,
+      gate: this.gate || this.recorded > 0,
+      afterRun: row ? row.afterRun : this.recorded > 0 && this.recorded === this.rows.size,
+      recorded: this.recorded,
       rows: id ? (row ? [row] : []) : [...this.rows.values()].filter((r) => r.revision > after),
       events,
       result: events.length ? this.result(id) : undefined

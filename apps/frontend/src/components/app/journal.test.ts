@@ -8,12 +8,12 @@ const item = (id: string, ended: number | null): Item => ({
   id, ended, unit: "one", source: "demo.c", symbol: "repeat", started: 0, place: 1, last: 179000,
   lastCall: 1000, lastTest: 2000, replies: 2, maxReplies: 2, gapMs: 178000, step: "Looking",
   idea: "", tests: 2, perfectTests: 1, initial: 90, best: 100, final: 100, status: ended ? "passed" : "running",
-  reason: "", verdict: "natural", exact: true, savedNatural: true, revision: 1,
+  reason: "", verdict: "natural", exact: true, savedNatural: true, afterRun: false, revision: 1,
 });
 const blank = (): Snapshot => ({
   instance: "01234567-0000-0000-0000-000000000000", cursor: 1, state: "ok", builds: [], now: 182000,
   last: 179000, since: 0, first: 0, rows: [], tries: [], events: [], tokens: { input: 0, cached: 0, output: 0 },
-  snapshot: false, finished: false, replay: false, afterRun: false, places: 1, waiting: null, inferred: false, gate: true, result: undefined,
+  snapshot: false, finished: false, replay: false, afterRun: false, recorded: 0, places: 1, waiting: null, inferred: false, gate: true, result: undefined,
 });
 
 describe("the dashboard journal", () => {
