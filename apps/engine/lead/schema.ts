@@ -34,16 +34,20 @@ export function prepare(db: Database, game: string) {
     )`)
     if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='owner_start'").get())
       db.run("ALTER TABLE lead_settings ADD COLUMN owner_start TEXT")
+    if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='scripted'").get())
+      db.run("ALTER TABLE lead_settings ADD COLUMN scripted INTEGER NOT NULL DEFAULT 0")
     const settings = db.query<{ game: string }, []>("SELECT game FROM lead_settings").get()
     if (settings) {
       if (game !== settings.game) throw new Error("Use the original ENGINE_GAME for this journal.")
+      if (!db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='imported'").get())
+        db.run("ALTER TABLE lead_target ADD COLUMN imported TEXT")
       return
     }
     db.run("INSERT INTO lead_settings(id,workers,game) VALUES(1,0,?)", [game])
     db.run(`
       CREATE TABLE lead_target (
         id INTEGER PRIMARY KEY, unit TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL,
-        note TEXT, budget REAL, state TEXT NOT NULL DEFAULT 'waiting', job TEXT, stop INTEGER DEFAULT 0
+        note TEXT, budget REAL, state TEXT NOT NULL DEFAULT 'waiting', job TEXT, stop INTEGER DEFAULT 0, imported TEXT
       );
       CREATE UNIQUE INDEX lead_pending ON lead_target(unit,symbol) WHERE state IN ('waiting','active');
       CREATE UNIQUE INDEX lead_file ON lead_target(source) WHERE state='active';

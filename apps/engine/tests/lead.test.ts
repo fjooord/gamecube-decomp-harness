@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { Effect, Fiber } from "effect"
 import { leadTools } from "../lead/server"
 import { prepare, writerLock } from "../lead/schema"
-import { runContinuously } from "../lead/run"
+import { enqueueImports, runContinuously } from "../lead/run"
 import { recorder } from "../measure"
 import { historyPath } from "../measure/history"
 import { Journal } from "../store"
@@ -208,6 +208,29 @@ test("restart recovers a former owner's job even when the PID is live", async ()
     expect(await call("status")).toMatchObject({ busy: 0, waiting: 1 })
     expect(await call("job", { id })).toMatchObject({ status: "interrupted", savedScore: 96, ended: expect.any(Number) })
     expect(db.query("SELECT state,job FROM lead_target").get()).toEqual({ state: "waiting", job: null })
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
+test.skipIf(process.platform !== "linux")("online imports use the owner's queue and cannot change review mode", async () => {
+  const { db, dir, journal } = setup()
+  prepare(db, dir)
+  const imported = { patch: "external change", note: "claimed gain", from: "changes.json" }
+  const pending = [{ ...first, imported }]
+  expect(enqueueImports(db, pending, true)).toBe(false)
+  const seen: unknown[] = []
+  const fiber = Effect.runFork(runContinuously(db, dir, 1, job => Effect.sync(() => {
+    seen.push(job.imported)
+    journal.end(journal.start(job), "nothing", {})
+  }), true))
+  try {
+    const leads = client(db)
+    for (let n = 0; n < 100 && !(await leads("status")).online; n++) await Bun.sleep(10)
+    expect(() => enqueueImports(db, pending, false)).toThrow("--fake")
+    expect(() => enqueueImports(db, [...pending, ...pending], true)).toThrow()
+    expect((await leads("status")).waiting).toBe(0)
+    expect(enqueueImports(db, pending, true)).toBe(true)
+    for (let n = 0; n < 100 && !seen.length; n++) await Bun.sleep(20)
+    expect(seen).toEqual([imported])
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 

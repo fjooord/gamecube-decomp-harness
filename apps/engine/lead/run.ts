@@ -6,9 +6,28 @@ import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
 
-type Reservation = Job & { targetId: number; note: string | null; budget: number | null }
+export type Pending = Job & { imported?: { patch: string; note: string; from: string } }
+type Reservation = Omit<Job, "note"> & { targetId: number; note: string | null; budget: number | null; imported: string | null }
 type Slot = { target: number; fiber: Fiber.Fiber<void> }
 const workers = (db: Database) => db.query<{ workers: number }, []>("SELECT workers FROM lead_settings").get()!.workers
+
+// An online import only reserves work. The process that owns the shared
+// game performs the same check, review and publication as a batch import.
+export function enqueueImports(db: Database, jobs: readonly Pending[], scripted: boolean) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_settings'").get()) return false
+  return db.transaction(() => {
+    const owner = db.query<{ owner: number | null; owner_start: string | null; scripted: number }, []>(
+      "SELECT * FROM lead_settings").get()
+    if (!owner || !sameOwner(owner.owner, owner.owner_start)) return false
+    if (+scripted !== owner.scripted) throw new Error("Match the running engine's --fake setting.")
+    for (const { unit, symbol, source, imported } of jobs) {
+      if (!imported) throw new Error("An import needs a patch.")
+      db.run("INSERT INTO lead_target(unit,symbol,source,note,imported) VALUES(?,?,?,?,?)",
+        [unit, symbol, source, imported.note, JSON.stringify(imported)])
+    }
+    return true
+  }).immediate()
+}
 
 // Only the engine claims work. Serialize claims with lead edits, not with
 // sandbox startup or cleanup. A target stays reserved until its fiber exits.
@@ -20,25 +39,27 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
     while (busy.has(place)) place++
     for (;;) {
       const row = db.query<Reservation, []>(`
-        SELECT id targetId,unit,symbol,source,note,budget FROM lead_target q WHERE state='waiting'
+        SELECT id targetId,unit,symbol,source,note,budget,imported FROM lead_target q WHERE state='waiting'
           AND NOT EXISTS (SELECT 1 FROM lead_target WHERE source=q.source AND state='active')
         ORDER BY id LIMIT 1`).get()
       if (!row) return
-      const { targetId, budget, note, ...target } = row
+      const { targetId, budget, note, imported, ...target } = row
       if (catalog.open(target)?.source !== target.source) {
         db.run("UPDATE lead_target SET state='obsolete' WHERE id=?", [targetId])
         continue
       }
       db.run("UPDATE lead_target SET state='active' WHERE id=?", [targetId])
       const waiting = db.query<{ n: number }, []>("SELECT count(*) n FROM lead_target WHERE state='waiting'").get()!.n
-      return { job: { ...target, targetId, ...(note && { note }), ...(budget && { budget_minutes: budget }) },
+      return { job: { ...target, targetId, ...(note && { note }), ...(budget && { budget_minutes: budget }),
+          ...(imported && { imported: JSON.parse(imported) }) },
         place, places, waiting }
     }
   }).immediate()
 }
 
 export const runContinuously = <R>(db: Database, game: string, initial: number | undefined,
-  run: (job: Job, unavailable: (down: boolean) => void, place: number, waiting: number, places: number) => Effect.Effect<void, never, R>
+  run: (job: Pending, unavailable: (down: boolean) => void, place: number, waiting: number, places: number) => Effect.Effect<void, never, R>,
+  scripted = false
 ) => Effect.gen(function* () {
   const catalog = yield* Effect.try(() => new Catalog(db, game))
   yield* Effect.try(() => {
@@ -55,8 +76,10 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
       db.run(`UPDATE lead_target SET state='done' WHERE state='active' AND EXISTS
         (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL AND (status!='interrupted' OR lead_target.stop=1))`)
       db.run("UPDATE lead_target SET state='waiting', job=NULL WHERE state='active'")
-      db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers)",
-        [process.pid, process.platform === "linux" ? started(process.pid) : null, initial ?? null])
+      if (db.query("SELECT 1 FROM lead_target,lead_settings WHERE state='waiting' AND imported IS NOT NULL AND scripted!=?").get(+scripted))
+        throw new Error("Restart with the same --fake setting to finish queued imports.")
+      db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers), scripted=?",
+        [process.pid, process.platform === "linux" ? started(process.pid) : null, initial ?? null, +scripted])
     }).immediate()
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => db.run("UPDATE lead_settings SET owner=NULL,owner_start=NULL")))
