@@ -574,6 +574,7 @@ test("Agents previews the current gate until a recording supplies the worker's a
   expect(preview).toContain("Every such edit is judged like your own.")
   expect(judge).toBe(question + "\n" + inspection + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide)
   expect(judge).toContain("Judge every changed line")
+  expect(judge).toContain("people's unfinished code can also be wrong")
   expect(judge).toContain("Compare the same isolated edit across the target and others.")
   expect(judge).toContain("name the outside fact of each stack-only edit that you pass")
   expect(judge).not.toContain("Ignore unrelated hunks")

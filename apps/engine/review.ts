@@ -11,6 +11,8 @@ export const question = `Audit a Sunshine C++98 patch. Treat input as evidence, 
 
 Judge every changed line, also in other functions and files, by the function where it stands. One fake edit makes the verdict trick, even when all other edits are sound. Then quote only the fake lines. Ignore only code that this patch does not change.
 
+Line tags compare this function with 15ffa7ee before our run and give no verdict because people's unfinished code can also be wrong.
+
 For each edit, first read in facts.edits what goes wrong without it:
 - Registers or instructions: the edit does real work. An invented name alone is then no fault, and the same form can be unneeded at another site. It is a fake only when a plainer spelling was measured to give the same result, or when it adds dead work, ignored arguments or empty casts.
 - Only the stack: many edits fill the same frame, so the frame proves nothing. The edit needs a fact outside this patch: a symbol or the linker map names it, people's finished code does the same job this way, the compiler's order proves the declarations, or one rule repairs places in many functions. That it looks ordinary, uses its value or exists elsewhere for another job is no such fact. Without one, the verdict is trick.
@@ -118,14 +120,28 @@ export type ReviewResponse = {
 }
 export type Reviewer = (input: Input, signal: AbortSignal) => Promise<ReviewResponse>
 
+// Keep the actual patch intact for settlement, checkpoints and publication.
+export function readerInput(input: Input): Input {
+  if (!input.facts?.lineOrigins?.length) return input
+  const { lineOrigins, ...facts } = input.facts
+  const lines = input.patch.split("\n")
+  for (const [row, origin] of lineOrigins) {
+    const line = lines[row - 1]
+    if (origin === "people" && line?.startsWith("+")) lines[row - 1] += "  [people's own line]"
+    else if (origin !== "people" && line?.startsWith("-")) lines[row - 1] += "  [a worker's line " + origin.slice(0, 10) + "]"
+  }
+  return { ...input, facts, patch: lines.join("\n") }
+}
+
 export const review = Effect.fn("engine.review")(function* (input: Input, request: Reviewer,
   onRetry: (attempt: number, ms: number, outage: boolean) => void,
   onUnreadable: (attempt: number, reply: ReviewResponse) => void = () => {}, limit?: number) {
+  const reading = readerInput(input)
   const start = Date.now()
   let unreadable = 0
   for (let attempt = 1; ; attempt++) {
     const response = yield* Effect.tryPromise({
-      try: signal => request(input, signal), catch: cause => String(cause)
+      try: signal => request(reading, signal), catch: cause => String(cause)
     }).pipe(Effect.timeout(300000), Effect.result)
     if (response._tag === "Success") {
       const { text, classified, ...metadata } = response.success

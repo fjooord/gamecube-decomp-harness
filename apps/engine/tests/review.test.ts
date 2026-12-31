@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { checkFacts, forJudge, unsupportedEdits, type Report } from "../facts"
 import { classify, review, reviewInput, type Input } from "../review"
+import { reviewPair } from "../pair"
 import { Journal } from "../store"
 import { tools } from "../tools"
 import { Reader } from "../view/reader"
@@ -314,4 +315,29 @@ test("code right needs positive code evidence from each individual undo, even pa
   expect(unsupportedEdits(report(source, group)).join(" ")).toContain("timer.cpp:7")
   for (const r of [undefined, report(), { ...report(), edits: { complete: false, rows: [source] } }])
     expect(unsupportedEdits(r)).not.toBeEmpty()
+})
+
+test("both readers see the line tags, while the journal keeps the unmarked patch", async () => {
+  const patch = "@@ -1,2 +1,2 @@\n-raw = value;\n+set(value);\n keep();"
+  const input = reviewInput(job, patch, "claim", "", "", [], forJudge({
+    ...report(), lineOrigins: [[2, "d2e390c730b38afaee486b1649b033707992e576"], [3, "people"]]
+  }))
+  const j = new Journal(":memory:")
+  try {
+    const id = j.start(job)
+    const seen: Input[] = []
+    const read = async (question: Input) => {
+      seen.push(question)
+      return { text: JSON.stringify({ verdict: "natural", why: "Checked.", lines: [] }), usage: emptyUsage() }
+    }
+    await Effect.runPromise(reviewPair(input, read, read, j, id, { ...passed, patch }, () => {}))
+    expect(seen).toHaveLength(2)
+    expect(seen[1]).toEqual(seen[0])
+    expect(seen[0].patch).toBe("@@ -1,2 +1,2 @@\n-raw = value;  [a worker's line d2e390c730]\n+set(value);  [people's own line]\n keep();")
+    expect(seen[0].facts).not.toHaveProperty("lineOrigins")
+    expect(input.patch).toBe(patch)
+    const row = j.db.query<{ patch: string }, [string]>(
+      "SELECT data->>'$.patch' patch FROM event WHERE job=? AND kind='review-pending'").get(id)
+    expect(row?.patch).toBe(patch)
+  } finally { j.db.close() }
 })

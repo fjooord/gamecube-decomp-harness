@@ -29,7 +29,11 @@ const probes = Schema.StructWithRest(Schema.Struct({
     label: Schema.String, change: Schema.String, worse: Schema.Number
   }), extra))
 }), extra)
+const origins = Schema.Array(Schema.Tuple([Schema.Int, Schema.Union([
+  Schema.Literal("people"), Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/))
+])]))
 const report = Schema.StructWithRest(Schema.Struct({
+  lineOrigins: Schema.optionalKey(origins),
   job: Schema.String, source: Schema.String, symbol: Schema.String, revision: Schema.String, scoreAfter: Schema.Number,
   state: Schema.String, stackOnly: Schema.Boolean, frameOnly: Schema.NullOr(Schema.Boolean),
   exactByPlace: Schema.NullOr(Schema.Boolean), orderOnly: Schema.Boolean,
@@ -195,7 +199,7 @@ export function forJudge(r: Report) {
     ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))
   const calls = r.calls.filter(record).slice(0, 8).map(({ candidates, ...call }) => call)
   const reason = typeof measured.reason === "string" ? measured.reason : rows.length ? "incomplete report" : "empty edit report"
-  return { ...(!edits.complete && { missing: missing(reason) }), guide: {
+  return { ...(r.lineOrigins?.length && { lineOrigins: r.lineOrigins }), ...(!edits.complete && { missing: missing(reason) }), guide: {
       edits: "What goes wrong when only this edit is taken away.",
       ...(edits.rows.some(row => Array.isArray(row.precedents)) && {
         precedents: precedentGuide
@@ -269,7 +273,16 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
     if (r.job !== id || r.symbol !== job.symbol || r.source !== job.source || r.revision !== JSON.parse(request).rev) return
     if (r.scoreAfter !== score) return
     if (score < 100 && !Array.isArray(r.nearer)) return
-    return r
+    // Compare in the pinned facts sandbox. A missing parser or a large
+    // patch must not invalidate the compiler evidence already collected.
+    const lineOrigins = yield* Effect.gen(function* () {
+      const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/measure/lines.py").text())
+      const rev = JSON.parse(request).rev
+      const rows = yield* box.exec(["python3", "-IS", "-c", script],
+        JSON.stringify({ base: rev + "^", rev, patch }), 0.8)
+      return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(origins))(rows)
+    }).pipe(Effect.orElseSucceed(() => []))
+    return lineOrigins.length ? { ...r, lineOrigins } : r
   }).pipe(Effect.scoped, Effect.timeout(120000), Effect.tapError(error => Effect.sync(() => {
     if (error._tag === "TimeoutError" || (error._tag === "SandboxError" && (error.cause as { code?: number })?.code === 124))
       stage = "timeout"
