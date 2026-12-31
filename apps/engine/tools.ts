@@ -207,8 +207,12 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       ({ pattern, path = "." }) => box.exec(["rg", "-n", "--", pattern, path])),
     tool("coding", "glob", "List files by glob.", T.Object({ pattern: text }),
       ({ pattern }) => box.exec(["rg", "--files", "-g", pattern])),
-    tool("coding", "bash", "Run a shell command in /work.", T.Object({ command: text }),
-      ({ command }) => box.exec(["bash", "-c", command])),
+    // A shell script can compile hundreds of variants that no journal, viewer or later worker sees.
+    // The low priority keeps the tools of the other workers fast.
+    tool("coding", "bash", "Read files and search the game. Stops after 20 seconds. Do not compile here: test_variants saves each test, the shell does not.",
+      T.Object({ command: text }), ({ command }) => box.exec(["nice", "-n", "10", "bash", "-c", command], "", 20).pipe(
+        Effect.catchIf(error => (error.cause as { code?: number } | undefined)?.code === 124, () =>
+          Effect.succeed("Stopped after 20 seconds. Read less at once, or use test_variants to compile.")))),
     tool("coding", "diff", "Compare this function with its target.", T.Object({ rows: T.Optional(T.Integer({ minimum: 1 })) }),
       ({ rows = 24 }) => box.gc(["diff", ...target, "--rows", String(rows)])),
     tool("coding", "draft", "Decompile the original and your current file, and show the lines where they say something different.", T.Object({}),

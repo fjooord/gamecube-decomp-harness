@@ -92,6 +92,13 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(exported.clues[0].patch).toContain("+forced")
   })
 
+  test("a shell command that runs out of time tells the worker what to use", async () => {
+    // The guest `timeout` ends with 124. No need to wait for the real limit.
+    const { events } = await run([call("bash", { command: "exit 124" }), edit("base", "right"), finish(), done()])
+    expect(events("answer")[0]).toMatchObject({ name: "bash", error: false })
+    expect(events("answer")[0].text).toContain("test_variants")
+  })
+
   test("an exhausted worker keeps the clean partial, never the forced match", async () => {
     const { result, exported } = await run([
       edit("base", "near"), finish(), edit("near", "forced"), finish(),
