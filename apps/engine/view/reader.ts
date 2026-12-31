@@ -9,6 +9,7 @@ export type Item = {
   thinking?: string
   note?: string
   importFile?: string
+  recheckOf?: string
   searchSolved?: boolean
   commit?: string
   integration?: { seq: number; reason?: string }
@@ -40,10 +41,18 @@ export type Item = {
 export type Entry = { seq: number; at: number; kind: string; data: string }
 type Usage = { at: number; input: number; cached: number; output: number }
 type Target = { id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null; importFile: string | null }
+type Batch = { origin: string; total: number; waiting: number; active: number; done: number; obsolete: number; removed: number }
+
+// switchGame uses the import queue to recheck a changed patch. Its source
+// is the rejected job, not a file. Resolve the actual decision, not an ID pattern.
+function importOrigin(rows: ReadonlyMap<string, Item>, source: string): { importFile?: string; recheckOf?: string } {
+  return rows.get(source)?.integration?.reason === "review changed patch"
+    ? { recheckOf: source } : { importFile: source || "Unknown file" }
+}
 
 // The lead can change capacity and add or remove work without any worker
 // events. Read bounded slices in one snapshot, even on an empty poll.
-function readLead(db: Database) {
+function readLead(db: Database, rows: ReadonlyMap<string, Item>) {
   if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()) return
   return db.transaction(() => {
     const settings = db.query<{ workers: number; waiting: number }, []>(`SELECT workers,
@@ -51,14 +60,20 @@ function readLead(db: Database) {
     if (!settings) return
     // Older queues predate imports. Never send the patch in the imported column.
     const hasImports = db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='imported'").get()
-    const waitingImports = hasImports ? db.query<{ n: number }, []>(
-      "SELECT count(*) n FROM lead_target WHERE state='waiting' AND imported IS NOT NULL").get()!.n : 0
+    const batches = hasImports ? db.query<Batch, []>(`SELECT imported->>'$.from' AS origin, count(*) total,
+      sum(state='waiting') waiting, sum(state='active') active, sum(state='done') done,
+      sum(state='obsolete') obsolete, sum(state='removed') removed
+      FROM lead_target WHERE imported IS NOT NULL GROUP BY origin ORDER BY min(id)`).all()
+      .map(({ origin, ...counts }) => ({ ...counts, ...importOrigin(rows, origin) })) : []
+    const waitingImports = batches.reduce((n, b) => n + (b.importFile ? b.waiting : 0), 0)
     const file = hasImports ? "json_extract(imported,'$.from')" : "NULL"
     const columns = `SELECT id,unit,symbol,note,state,job,${file} importFile FROM lead_target`
+    const targets = (order: string) => db.query<Target, []>(columns + order).all()
+      .map(({ importFile, ...t }) => ({ ...t, ...(importFile && importOrigin(rows, importFile)) }))
     return {
-      ...settings, waitingImports,
-      latest: db.query<Target, []>(columns + " ORDER BY id DESC LIMIT 20").all(),
-      queued: db.query<Target, []>(columns + " WHERE state='waiting' ORDER BY id LIMIT 20").all()
+      ...settings, waitingImports, batches,
+      latest: targets(" ORDER BY id DESC LIMIT 20"),
+      queued: targets(" WHERE state='waiting' ORDER BY id LIMIT 20")
     }
   })()
 }
@@ -143,7 +158,7 @@ export class Reader {
         symbol: d.symbol,
         source: d.source,
         ...(d.note && { note: d.note }),
-        ...(d.origin === "import" && { importFile: d.from || "Unknown file" }),
+        ...(d.origin === "import" && importOrigin(this.rows, d.from)),
         ...(d.commit && { commit: d.commit }),
         started: at,
         ended: null,
@@ -326,7 +341,7 @@ export class Reader {
     const instance = this.instance
     this.refresh()
     if (this.instance !== instance) after = 0
-    const lead = !this.snapshot && !this.replay ? readLead(this.db) : undefined
+    const lead = !this.snapshot && !this.replay ? readLead(this.db, this.rows) : undefined
     const now = replay?.clock ?? (this.snapshot && this.last ? this.last : Date.now())
     const first = this.rows.values().next().value?.started ?? now
     const since =

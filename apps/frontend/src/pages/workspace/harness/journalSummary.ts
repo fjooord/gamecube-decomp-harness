@@ -18,7 +18,8 @@ export const awayFromTools = (s: Snapshot, r: Item) =>
   r.replies >= 2 && s.now - (r.lastCall ?? r.started) >= 180_000;
 export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.stringify([r.unit, r.symbol]))).size;
 export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
-export const originLabel = (row: Item) => row.importFile ? "Import · " + row.importFile : row.searchSolved ? "Search" : "Worker";
+export const originLabel = (row: Item) => row.recheckOf ? "Patch recheck"
+  : row.importFile ? "Import · " + row.importFile : row.searchSolved ? "Search" : "Worker";
 
 export function verificationLabel(s: Snapshot, latest?: number) {
   const v = s.verification;
@@ -53,20 +54,22 @@ export function lastHour(s: Snapshot) {
   const rate = s.state === "ok" && measured && measured.start.at <= since && measured.points.length &&
     measured.points.every(b => b.result.total === measured.start.result.total) ? measured.exact : null;
   const jobs = new Map(s.rows.map(r => [r.id, r]));
-  let fromImports = 0, fromSearch = 0, unknown = 0;
+  let fromImports = 0, fromRechecks = 0, fromSearch = 0, unknown = 0;
   if (rate !== null && measured) {
     let previous = measured.start.result.exact;
     for (const b of measured.points) {
       const delta = b.result.exact - previous;
       const job = jobs.get(b.job);
       if (job?.importFile) fromImports += delta;
+      else if (job?.recheckOf) fromRechecks += delta;
       else if (job?.searchSolved) fromSearch += delta;
       else if (!job) unknown += delta;
       previous = b.result.exact;
     }
   }
   return {
-    rate, fromImports, fromSearch, unknown, jobs: done.length, imports: done.filter(r => r.importFile).length,
+    rate, fromImports, fromRechecks, fromSearch, unknown, jobs: done.length,
+    imports: done.filter(r => r.importFile).length, rechecks: done.filter(r => r.recheckOf).length,
     searches: done.filter(r => r.searchSolved).length,
     natural: uniqueTargets(done.filter(r => r.savedNatural)),
     nudges: done.filter(r => r.verdict === "nudge").length,
