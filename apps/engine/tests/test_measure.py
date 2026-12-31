@@ -75,6 +75,10 @@ class CombinedBuild(unittest.TestCase):
                     worse=[], map_errors=[], sizes=[], values=[], falls=[fall], parts_measured=True, frame_parts=[])
         changes = [dict(unit="a", symbol="same", before=100, after=99)]
         self.assertIsNone(build.audit_refusal(request, gate, changes))
+        # gc names a shared change in other words. It is the same frame vote.
+        shared = ["only the stack frame supports a shared change of this edit: getRadius fails alone"]
+        self.assertIsNone(build.audit_refusal(request, dict(gate, reasons=shared), changes))
+        self.assertIsNotNone(build.audit_refusal(request, dict(gate, reasons=shared + ["wrong value"]), changes))
         self.assertIsNone(build.audit_refusal(request, dict(gate, status="nothing", reasons=[], falls=[]), []))
         for detail in [dict(parts_measured=False), dict(frame_parts=None), dict(worse=[row]),
                        dict(map_errors=["lost symbol"]), dict(sizes=[dict(state="lost")]),
