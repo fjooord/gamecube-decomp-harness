@@ -147,7 +147,9 @@ Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`fact
 slot-reporting `gc` binary). The local builder image needs the searcher's Python packages and the matching recorder.
 After a 100% check, a one-core offline copy of that job's game version compares the checked patch to its parent.
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
-The reviewer gets a shorter `facts` field with slot alignment, counts of source forms, possible callees and other exact edits.
+The reviewer gets a shorter `facts` field with slot alignment, possible callees and other exact edits.
+It shows up to 12 individual edit effects with stack-only results first. The judge sees only pre-run form counts.
+`onlyThisRun` marks forms without an earlier example. A changed callee carries its origin.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
 A missing kit, timeout or invalid result leaves out its measurements. Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
 

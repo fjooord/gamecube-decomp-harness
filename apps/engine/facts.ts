@@ -42,9 +42,24 @@ export function forJudge(r: typeof report.Type) {
       .map(({ label, change, worse }) => ({ label, change, worse }))
     return { tried, compiled, matches: exact.length, omitted: exact.length - examples.length, examples }
   }
-  return { state: r.state, stackOnly: r.stackOnly, frameOnly: r.frameOnly, exactByPlace: r.exactByPlace,
-    wrongSlots: r.wrongSlots.slice(0, 8), orderOnly: r.orderOnly, forms: r.forms.slice(0, 12),
-    calls: r.calls.slice(0, 8), alternatives: hits(r.alternatives), relocations: hits(r.relocations) }
+  const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
+  const measured = record(r.edits) ? r.edits : {}
+  const rows = Array.isArray(measured.rows) ? measured.rows.filter(record) : []
+  const stack = (x: Record<string, unknown>) => x.without === "stack only" || x.target === "stack only"
+  const edits = { complete: measured.complete === true, omitted: Math.max(0, rows.length - 12),
+    rows: [...rows.filter(stack), ...rows.filter(x => !stack(x))].slice(0, 12) }
+  // Never use counts from a worker's tree, even when reading an older journal.
+  const forms = r.forms.filter(record).slice(0, 12).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
+    ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))
+  const calls = r.calls.filter(record).slice(0, 8).map(({ candidates, ...call }) => call)
+  return { guide: {
+      edits: "What goes wrong when only this edit is taken away.",
+      people: "Count in code that people finished before this run.",
+      onlyThisRun: "Our workers made this form in this run. It gives no independent support."
+    },
+    state: r.state, stackOnly: r.stackOnly, frameOnly: r.frameOnly, exactByPlace: r.exactByPlace,
+    wrongSlots: r.wrongSlots.slice(0, 8), orderOnly: r.orderOnly, forms, edits,
+    calls, alternatives: hits(r.alternatives), relocations: hits(r.relocations) }
 }
 // Scorer facts are independent of the optional evidence kit. Keep entire
 // messages, including any file, line, and count at the end of a warning.

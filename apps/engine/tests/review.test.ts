@@ -71,6 +71,24 @@ test("exact alternatives and placements are always complete and count all omissi
     expect(hits).toMatchObject({ matches: 5, omitted: 2, examples: [short, short, short] })
 })
 
+test("the judge sees stack-only edits first and only counts from before the run", () => {
+  const probe = { tried: 0, exact: [] }
+  const rows = [...Array.from({ length: 12 }, (_, i) => ({ i, without: "code" })),
+    { i: 12, without: "stack only" }, { i: 13, target: "stack only" }]
+  const facts = forJudge({ job: "one", symbol: "tick", source: "timer.cpp", scoreAfter: 100, revision: "abc",
+    state: "order", frameOnly: false, stackOnly: false, exactByPlace: false, orderOnly: false,
+    calls: [{ origin: "changed this run", candidates: 909 }], wrongSlots: [], edits: { complete: true, rows },
+    forms: [{ form: "getX()", people: 0, peopleAny: 0, onlyThisRun: true, file: 909, sameClass: 909, game: 909 },
+      { form: "getY()", game: 909 }], alternatives: probe, relocations: probe })
+  const text = JSON.stringify(reviewInput(job, "", "", "", "", [], facts))
+  const shown = JSON.parse(text).facts
+  expect(shown.edits).toEqual({ complete: true, omitted: 2, rows: [...rows.slice(12), ...rows.slice(0, 10)] })
+  expect(shown.forms).toEqual([{ form: "getX()", people: 0, peopleAny: 0, onlyThisRun: true }, { form: "getY()" }])
+  expect(shown.calls).toEqual([{ origin: "changed this run" }])
+  expect(shown.guide.onlyThisRun).toContain("no independent support")
+  expect(text).not.toContain("909")
+})
+
 test("scorer facts omit whole messages, count each omission and preserve earlier image support", () => {
   const items = Array.from({ length: 15 }, (_, i) => "source.cpp:" + i + ": raw field read")
   const warnings = ["x".repeat(2401), ...items]
