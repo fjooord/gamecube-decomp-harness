@@ -13,6 +13,26 @@ const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
 const check = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "+return a+b;" }
 
+test("a shared repair job shares its worker's place while a standalone import occupies its own", () => {
+  const journal = new Journal(":memory:")
+  try {
+    const reader = new Reader(journal.db)
+    const worker = journal.start({ ...job, places: 2, waiting: 8 })
+    const child = journal.start({ unit: job.unit, source: job.source, symbol: job.symbol, origin: "shared repair", from: worker })
+    const running = reader.read()
+    expect(running).toMatchObject({ activeCount: 1, places: 2, waiting: 8, inferred: false })
+    expect(running.rows[1]).toMatchObject({ repairOf: worker, place: 1 })
+    expect(reader.read(0, worker).tries[0].id).toBe(child)
+    journal.end(child, "passed", { check: { ...check, repair: true, score_after: 98, integrated: "abc" } })
+    expect(reader.read(running.cursor)).toMatchObject({ activeCount: 1, rows: [{ final: 98, savedNatural: false }] })
+    const imported = journal.start({ ...job, place: 2, places: 2, origin: "import", from: "library.json" })
+    expect(reader.read().activeCount).toBe(2)
+    journal.end(imported, "nothing", {})
+    journal.end(worker, "nothing", {})
+    expect(reader.read().activeCount).toBe(0)
+  } finally { journal.db.close() }
+})
+
 test("overwriting a journal in place resets cached rows and both browser cursors", () => {
   const dir = mkdtempSync(join(tmpdir(), "journal-copy-"))
   const path = join(dir, "run.sqlite"), replacement = join(dir, "new.sqlite")

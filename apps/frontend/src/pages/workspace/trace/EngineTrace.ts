@@ -1,7 +1,7 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { displayClass, finished, finishedLabel, formatScore, judgeLabel, originLabel, stamp, withdrawalReason,
+import { displayClass, finished, finishedLabel, formatScore, judgeLabel, nearer, originLabel, repairLabel, sharedRepair, stamp, withdrawalReason,
   workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
@@ -19,15 +19,21 @@ export function compilerDeclines(falls: unknown) {
   });
 }
 
+function movement(data: Record<string, unknown>) {
+  return Array.isArray(data.nearer) && Array.isArray(data.farther)
+    ? data.nearer.length + " nearer · " + data.farther.length + " farther" : "";
+}
+
 export function editEvidence(raw: unknown) {
   const report = asObject(raw);
   const edits = asObject(report.edits);
   const rows = asArray(edits.rows).map(asObject).map((e, i) => {
     const location = [text(e.file), asArray(e.lines).join("–")].filter(Boolean).join(" ");
     const name = [location, text(e.text)].filter(Boolean).join(" · ") || "Edit " + (i + 1);
+    const moves = movement(e);
     const effect = e.without === "other functions" && e.target
-      ? text(e.target) + " on target · other functions got worse" : text(e.without, "not measured");
-    return name + "\n" + (e.group ? "Without these edits" : "Without this edit") + " · " + effect;
+      ? text(e.target) + " on target" + (moves ? "" : " · other functions got worse") : text(e.without, "not measured");
+    return name + "\n" + [e.group ? "Without these edits" : "Without this edit", effect, moves].filter(Boolean).join(" · ");
   });
   if (edits.complete === false) rows.push("Some edits were not measured.");
   const forms = asArray(report.forms).map(asObject).flatMap(f => {
@@ -45,7 +51,7 @@ export function measurementSummary(raw: unknown) {
     return typeof tried === "number" && tried > 0 && Array.isArray(exact)
       ? exact.length + " of " + tried + " " + noun + (tried === 1 ? "" : "s") + " matched" : "";
   };
-  return [probes(report.alternatives, "alternative edit"), probes(report.relocations, "relocation")]
+  return [movement(report), probes(report.alternatives, "alternative edit"), probes(report.relocations, "relocation")]
     .filter(Boolean).join(" · ") || text(report.state);
 }
 
@@ -63,9 +69,11 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const build = s.builds.findLast((b) => b.job === job.id);
   const changes = !withdrawn && build && "changes" in build.result ? build.result.changes : [];
   const gained = changes.filter(finished).length;
+  const repair = build && "report" in build.result && sharedRepair(build.result);
   const integrated = !build ? (job.integration?.reason ? "Previously refused · " + job.integration.reason : "")
     : "reason" in build.result ? "Not integrated · " + build.result.reason
-    : ["Integrated", gained ? finishedLabel(gained) : "", `${build.result.exact}/${build.result.total} exact`, stamp(build.at)].filter(Boolean).join(" · ");
+    : ["Integrated", repair ? repairLabel(changes.filter(nearer).length) : gained ? finishedLabel(gained) : "",
+      `${build.result.exact}/${build.result.total} exact`, stamp(build.at)].filter(Boolean).join(" · ");
   const fold = (label: string, body: string) =>
     h.details.key(label).class("min-w-0 text-soft").children(
       h.summary.class("cursor-pointer hover:text-fg").children(label),
@@ -98,7 +106,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "search": return row(d.solved ? (withdrawn ? "Earlier search result · withdrawn" : "Solved by search") : "Search · " + text(d.status),
         [typeof d.score === "number" ? pct(d.score) : "", text(d.reason), typeof d.ms === "number" ? d.ms + " ms" : ""]
           .filter(Boolean).join(" · "), d.solved && !withdrawn ? "text-up" : "text-soft");
-      case "import": return job.recheckOf ? row("Rechecking changed patch") : row("Imported patch", job.importFile);
+      case "import": return job.repairOf ? row("Checking a shared edit from the worker")
+        : job.recheckOf ? row("Rechecking changed patch") : row("Imported patch", job.importFile);
       case "import-error": return row("Import failed", text(raw), "text-down");
       case "version": return row("Updated checkout", text(d.commit).slice(0, 12) + " · " + pct(d.score));
       case "integration": {
@@ -106,7 +115,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         const label = (s.correction && Number(d.seq) <= s.correction.through ? "Rebuilt #" : "Shared build #") + d.seq;
         if (decision.reason) return row(label + " refused", text(decision.reason), "text-warn");
         if (withdrawn) return row("Earlier build #" + d.seq + " · withdrawn", "", "text-warn");
-        return row(label + " integrated", decision.exact + "/" + decision.total + " exact", "text-up");
+        return row(label + (decision.repair === true ? " · shared repair integrated" : " integrated"),
+          decision.exact + "/" + decision.total + " exact", "text-up");
       }
       case "facts": {
         if (d.failed || !d.report) return row("Judge measurements unavailable", text(d.failed), "text-warn");
@@ -174,6 +184,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
   if (job.best !== null) rows.push(["Best test", pct(job.best)]);
   if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
+  if (s.repairGains !== undefined) rows.push(["Independent code gains",
+    s.repairGains + " at compiler check · template copies count once"]);
   if (job.verdict) rows.push(["Gate", withdrawn ? judgeLabel(displayClass(job)) : job.verdict]);
   if (job.final !== null) rows.push(["Saved", pct(job.final)]);
   if (integrated && !withdrawn) rows.push(["Full build", integrated]);
@@ -211,7 +223,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         h.div.key("decline-" + i).class("break-words py-1 text-down")
           .children(c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after))),
       ...s.tries.map((other) => h.a.key(other.id).class("block py-1 text-soft underline hover:text-fg")
-        .attr("href", href(other.id)).children((job.recheckOf === other.id ? "Original job" : "Other attempt") +
+        .attr("href", href(other.id)).children((job.repairOf === other.id ? "Worker trace" : other.repairOf === job.id ? "Shared repair attempt"
+          : job.recheckOf === other.id ? "Original job" : "Other attempt") +
           ` · ${stamp(other.started)} · ${other.ended === null ? other.step : other.status}`)),
       check.patch ? fold(withdrawn ? "Withdrawn diff" : "Final diff", text(check.patch)) : null,
       h.details.key("messages").class("py-1 text-soft").children(

@@ -10,7 +10,8 @@ import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
 import { activity, buildQueue, codePercent, correctionLabel, displayClass, finished, finishedLabel, formatScore, judgeLabel,
-  lastHour, originLabel, signed, stamp, summary, uniqueTargets, verificationLabel, withdrawalReason, type Snapshot } from "./journalSummary";
+  lastHour, nearer, originLabel, publishedRepairs, repairLabel, sharedRepair, signed, stamp, summary, uniqueTargets, verificationLabel,
+  withdrawalReason, type Snapshot } from "./journalSummary";
 
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
@@ -108,7 +109,8 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
             h.td.key("exact").children(num(result.exact)),
             h.td.key("code").children(codePercent(result).toFixed(3) + "%"),
             h.td.key("changes").class("whitespace-normal break-words").children(h.details.children(
-              h.summary.class("cursor-pointer").children(result.changes.some(finished) ? finishedLabel(result.changes.filter(finished).length)
+              h.summary.class("cursor-pointer").children(sharedRepair(result) ? repairLabel(result.changes.filter(nearer).length)
+                : result.changes.some(finished) ? finishedLabel(result.changes.filter(finished).length)
                 : num(result.changes.length) + " changed"),
               result.changes.map((c, i) => h.div.key(String(i)).class(c.after < c.before ? "text-down" : "text-up")
                 .children(c.unit + " · " + c.symbol + " " + formatScore(c.before) + " → " + formatScore(c.after))),
@@ -121,6 +123,9 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 }
 
 function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, reviews: boolean) {
+  const repairs = publishedRepairs(s);
+  const origin = (r: Snapshot["rows"][number]) => repairs.has(r.id)
+    ? "Shared repair · " + (r.repairOf ? "Worker" : originLabel(r)) : originLabel(r);
   const gate = (r: Snapshot["rows"][number]) => {
     const label = judgeLabel(displayClass(r)) || r.verdict || (r.exact ? "No verdict" : "–");
     if (r.status !== "withdrawn" && !r.hint) return label;
@@ -131,7 +136,7 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, revie
     );
   };
   const rows = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
-    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, judgeLabel(displayClass(r)), originLabel(r)]
+    [r.unit, r.symbol, r.source, r.id, r.verdict, r.status, r.judgeClass, judgeLabel(displayClass(r)), origin(r)]
       .join(" ").toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.last - a.last);
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
@@ -140,7 +145,8 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, revie
         h.th.key(label).children(label)))),
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
         h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol),
-          r.importFile || r.recheckOf || r.searchSolved ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
+          r.importFile || r.recheckOf || r.repairOf || r.searchSolved || repairs.has(r.id)
+            ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(origin(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
         h.td.class("whitespace-normal wrap-anywhere").children(gate(r)),
         h.td.class(r.status === "withdrawn" ? "text-warn" : "").children(r.ended === null ? r.step : r.status),
@@ -173,6 +179,7 @@ export const JournalPage = definition.make({
     const href = (id: string) => "/harness/run/attempt/" + encodeURIComponent(id) + "?range=" + journal.range;
     const open = (section: WorkspaceSection, history = false) => Message.Open({ section, history });
     const { measured, below100, active, finished, saved, checked, models } = summary(s);
+    const repairs = measured?.points.filter(b => sharedRepair(b.result)).length;
     const metric = measured?.latest.result;
     const { pending, reasons } = buildQueue(s);
     const title = WORKSPACE_SECTIONS.find(i => i.id === section)?.label ?? "Harness";
@@ -201,6 +208,8 @@ export const JournalPage = definition.make({
           (s.recorded || (s.correction && measured.latest.seq <= s.correction.through) ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
         below100 !== null ? h.span.children(below100.toLocaleString() + " below 100% (includes stack-only differences)") : null,
+        repairs ? h.button.attr("type", "button").class("text-soft hover:underline")
+          .on("click", open("harness", true)).children(num(repairs) + (repairs === 1 ? " shared repair" : " shared repairs")) : null,
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
           .on("click", open("harness", true)).children(num(measured.refused.length) + " refused" + (reasons ? " · " + reasons : "")) : null,

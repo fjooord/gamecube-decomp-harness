@@ -9,6 +9,7 @@ export type Item = {
   thinking?: string
   note?: string
   importFile?: string
+  repairOf?: string
   recheckOf?: string
   searchSolved?: boolean
   commit?: string
@@ -152,12 +153,19 @@ export class Reader {
     }
     if (kind === "start") {
       if (d.afterRun === true) this.recorded++
+      // A worker checks a shared edit under a separate job but keeps its
+      // reservation. A standalone import still occupies its own slot.
+      const repairOf = d.origin === "shared repair" && d.from
       let place = d.place ?? 1
-      while (this.active.has(place)) place++
-      this.active.add(place)
-      this.inferred ||= !d.place
-      this.places = Math.max(this.places, d.places ?? place, place)
-      this.waiting = d.waiting ?? null
+      if (repairOf) {
+        place = this.rows.get(repairOf)?.place ?? place
+      } else {
+        while (this.active.has(place)) place++
+        this.active.add(place)
+        this.inferred ||= !d.place
+        this.places = Math.max(this.places, d.places ?? place, place)
+        this.waiting = d.waiting ?? null
+      }
       this.rows.set(job, {
         id: job,
         unit: d.unit,
@@ -165,6 +173,7 @@ export class Reader {
         source: d.source,
         ...(d.note && { note: d.note }),
         ...(d.origin === "import" && importOrigin(this.rows, d.from)),
+        ...(repairOf && { repairOf }),
         ...(d.commit && { commit: d.commit }),
         started: at,
         ended: null,
@@ -329,7 +338,7 @@ export class Reader {
           ([record?.stoppedBy, ...(record?.check?.reasons ?? [])].filter(Boolean).join(" · ") || d.status)
       ).split("\n")[0] ?? ""
       if (row.step === "Write-up failed") row.reason += " · Write-up failed"
-      this.active.delete(row.place)
+      if (!row.repairOf) this.active.delete(row.place)
     }
   }
 
@@ -423,6 +432,7 @@ export class Reader {
 }
 export type Snapshot = ReturnType<Reader["read"]> & ReturnType<typeof import("../measure/history").readBuilds> & {
   judgePending?: boolean
+  repairGains?: number
   prompts?: string[]
   library?: Record<string, unknown>[]
 }

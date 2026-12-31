@@ -26,39 +26,59 @@ export const judgeLabel = (grade: unknown) =>
 export const displayClass = (row: Item) => row.judgeClass ?? (row.status === "withdrawn" ? "trick" : undefined);
 export const withdrawalReason = (row: Item) => row.judgeClass && row.reason ? row.reason
   : "Judge reason not recorded" + (row.reason ? " · Earlier withdrawal · " + row.reason : "");
-export const originLabel = (row: Item) => row.recheckOf ? "Patch recheck"
+export const originLabel = (row: Item) => row.repairOf ? "Worker repair" : row.recheckOf ? "Patch recheck"
   : row.importFile ? "Import · " + row.importFile : row.searchSolved ? "Search" : "Worker";
 
 type Change = Measurement["changes"][number];
 export const finished = (c: Change) => c.before < 100 && c.after === 100;
 export const finishedLabel = (count: number) => count + (count === 1 ? " function finished" : " functions finished");
+export const repairLabel = (count: number) => "Shared repair · " + count + (count === 1 ? " function nearer" : " functions nearer");
+export const nearer = (c: Change) => c.after > c.before && c.after < 100;
+// Use the publication decision, never a worker request or a count of improvements.
+export const sharedRepair = (m: Measurement) => m.repair === true;
+export const publishedRepairs = (s: Snapshot) => new Set(s.builds.flatMap(b =>
+  "report" in b.result && sharedRepair(b.result) ? [b.job] : []));
+export const activeWorker = (row: Item) => row.ended === null && !row.repairOf;
 
 /** The current build series already replaces superseded publications. Match
  * the whole fix before filtering, so finding a sibling preserves its context. */
 export function confirmedChanges(s: Snapshot, found: (...fields: string[]) => boolean) {
-  type Row = Change & { seq: number; job: Item | undefined; changes?: readonly Change[] };
+  type Row = Change & { seq: number; job: Item | undefined; changes?: readonly Change[]; repair?: boolean };
   const matches: Row[] = [], gains: Row[] = [], breakages: Row[] = [];
   const jobs = new Map(s.rows.map(r => [r.id, r]));
-  let count = 0;
+  let count = 0, gainCount = 0;
   for (const { at, seq, job: id, result } of s.builds.toReversed()) {
     if (!id || at < s.since || !("changes" in result)) continue;
     const job = jobs.get(id);
     const changes = result.changes.filter(c => c.before !== c.after);
+    const repair = sharedRepair(result);
     const visible = changes.filter(c => found(c.symbol, c.unit, id, job?.symbol ?? "",
-      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass)));
+      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass), repair ? "shared repair" : ""));
     if (!visible.length) continue;
+    const isTarget = (c: Change) => c.unit === job?.unit && c.symbol === job.symbol;
+    if (repair) {
+      const improvements = changes.filter(nearer);
+      const primary = improvements.find(isTarget) ?? improvements[0];
+      if (primary) {
+        gainCount += improvements.length;
+        gains.push({ ...primary, job, seq, changes, repair: true });
+      }
+    }
     const exact = changes.filter(finished);
-    const target = exact.find(c => c.unit === job?.unit && c.symbol === job.symbol) ?? exact[0];
+    const target = exact.find(isTarget) ?? exact[0];
     if (target) {
       count += exact.length;
       matches.push({ ...target, job, seq, changes });
     }
     for (const c of visible) {
       if (c.after < c.before) breakages.push({ ...c, job, seq });
-      else if (!finished(c)) gains.push({ ...c, job, seq });
+      else if (!repair && nearer(c)) {
+        gainCount++;
+        gains.push({ ...c, job, seq });
+      }
     }
   }
-  return { matches, gains, breakages, count };
+  return { matches, gains, breakages, count, gainCount };
 }
 
 export function verificationLabel(s: Snapshot, latest?: number) {
@@ -136,7 +156,7 @@ export function buildQueue(s: Snapshot) {
 }
 
 export function summary(s: Snapshot) {
-  const active = s.rows.filter(r => r.ended === null);
+  const active = s.rows.filter(activeWorker);
   const finished = s.rows.filter(r => r.ended !== null && r.ended >= s.since);
   const saved = finished.filter(r => r.savedNatural);
   const checked = finished.filter(r => r.exact);

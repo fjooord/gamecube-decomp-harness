@@ -4,7 +4,7 @@ import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
 import { awayFromTools, buildQueue, confirmedChanges, correctionLabel, displayClass, finishedLabel, judgeLabel, lastHour,
-  originLabel, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
+  originLabel, publishedRepairs, repairLabel, summary, uniqueTargets, verificationLabel, withdrawalReason } from "@/pages/workspace/harness/journalSummary";
 import { compilerDeclines, editEvidence, measurementSummary } from "@/pages/workspace/trace/EngineTrace";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
@@ -22,6 +22,38 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("groups an integrated repair in Gains while keeping the exact count and ordinary improvements independent", () => {
+    const s = blank();
+    const job = { ...item("repair", 2), final: 98, savedNatural: false, exact: false };
+    s.rows.push(job);
+    const changes = ["a", "b", job.symbol].map(symbol => ({ unit: job.unit, symbol, before: 90, after: 98 }));
+    const base = { exact: 5, total: 10, matchedBytes: 50, codeBytes: 100, report: "base", changes: [] };
+    const result = { ...base, report: "next", changes, repair: true, matchedBytes: 56 };
+    s.builds.push({ seq: 1, at: 1, job: "", hash: "", result: base },
+      { seq: 2, at: 2, job: job.id, hash: "", result },
+      { seq: 3, at: 3, job: "retry", hash: "", result: { reason: "duplicate" } });
+    const group = confirmedChanges(s, () => true);
+    expect(group.gains).toEqual([{ ...changes[2], changes, seq: 2, job, repair: true }]);
+    expect(repairLabel(group.gainCount)).toBe("Shared repair · 3 functions nearer");
+    expect(confirmedChanges(s, symbol => symbol === "b").gains).toEqual(group.gains);
+    expect(group.matches).toEqual([]);
+    expect([...publishedRepairs(s)]).toEqual([job.id]);
+    expect(summary(s).measured).toMatchObject({ exact: 0, code: 6 });
+    s.builds[1] = { ...s.builds[1]!, result: { ...base, changes } };
+    expect(publishedRepairs(s).size).toBe(0);
+    expect(confirmedChanges(s, () => true).gains).toHaveLength(3);
+  });
+
+  it("keeps a repair with its worker and clears the compiler count on a replacement result", () => {
+    const s = blank();
+    const worker = item("worker", null);
+    s.rows.push(worker, { ...item("child", null), repairOf: worker.id });
+    expect(summary(s).active).toEqual([worker]);
+    const detail = { ...s, repairGains: 3, result: { check: { repair: true } } };
+    expect(mergeJournal(detail, blank()).repairGains).toBe(3);
+    expect(mergeJournal(detail, { ...blank(), result: {} }).repairGains).toBeUndefined();
+  });
+
   it("shows measured edit effects and never treats worker examples as independent support", () => {
     const evidence = editEvidence({ edits: { complete: false, rows: [
       { text: "local", without: "stack only" }, { text: "swap", without: "registers" },
@@ -34,6 +66,16 @@ describe("the dashboard journal", () => {
     expect(evidence).toContain("call() · made in this run, no support");
     expect(evidence).toContain("read() · 4 in earlier human code");
     expect(editEvidence({ forms: [{ form: "legacy", game: 99 }] })).toBe("");
+  });
+
+  it("separates gains from applying a repair from changes measured when removing each edit", () => {
+    const report = { nearer: [{}, {}, {}, {}, {}], farther: [], edits: { complete: true, rows: [
+      { without: "other functions", target: "instructions", nearer: [{}], farther: [{}, {}, {}] },
+      { without: "does not compile", nearer: null, farther: null },
+    ] } };
+    expect(measurementSummary(report)).toBe("5 nearer · 0 farther");
+    expect(editEvidence(report)).toContain("Without this edit · instructions on target · 1 nearer · 3 farther");
+    expect(editEvidence(report)).toMatch(/Without this edit · does not compile$/);
   });
 
   it("keeps code and stack changes separate and leaves older compiler declines unclassified", () => {
