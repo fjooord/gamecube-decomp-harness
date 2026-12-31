@@ -9,7 +9,7 @@ export const EngineSeries = Schema.Struct({
   tests: Schema.optionalKey(Schema.Boolean),
   points: Schema.Array(Schema.Struct({
     seq: Schema.Number, at: Schema.Number, plottedAt: Schema.Number,
-    value: Schema.Number, reductions: Schema.Number, baseline: Schema.Boolean,
+    value: Schema.Number, reductions: Schema.Number, baseline: Schema.Boolean, audit: Schema.optionalKey(Schema.Boolean),
   })),
 });
 
@@ -23,6 +23,7 @@ export function engineSeries(builds: readonly Entry[], since: number, byCode: bo
     if (at < since) points.length = 0;
     points.push({
       seq, at, plottedAt: Math.max(at, since), baseline: job === "", value,
+      ...(result.auditProof && { audit: true }),
       reductions: result.changes.filter(({ before, after }) => after < before).length,
     });
   }
@@ -51,7 +52,8 @@ export function engineChartModel({ byCode, points, tests }: typeof EngineSeries.
       x: 6 + 88 * (point.plottedAt - first) / Math.max(1, last - first),
       y: 0,
       kind: carried || point.baseline ? "baseline" : "build",
-      heading: tests ? (point.baseline ? "Initial" : `Test ${point.seq}`) : carried ? "Carried in" : point.baseline ? "Baseline" : `Build #${point.seq}`,
+      heading: tests ? (point.baseline ? "Initial" : `Test ${point.seq}`) : carried ? "Carried in" : point.baseline ? "Baseline"
+        : point.audit ? `Audit correction #${point.seq}` : `Build #${point.seq}`,
       when: timestamp.format(point.at),
       matched: point.value,
       diff: previous ? point.value - previous.value : NaN,

@@ -7,7 +7,7 @@ import { activity, awayFromTools, stamp, summary, uniqueTargets } from "@/pages/
 export function JournalDetails<M>(h: Html.H<M>, journal: JournalState) {
   const s = journal.snapshot;
   if (!s) return h.p.class("p-3 text-dim").children("Reading journal…");
-  const { active, finished, saved, checked, held, measured, below100 } = summary(s);
+  const { active, finished, saved, checked, held, measured, below100, corrections, corrected } = summary(s);
   const base = s.builds[0]?.result;
   const job = journal.key.startsWith("job=") ? s.rows[0] : undefined;
   const jobs = (n: number) => num(n) + (n === 1 ? " job" : " jobs");
@@ -17,6 +17,7 @@ export function JournalDetails<M>(h: Html.H<M>, journal: JournalState) {
   return h.div.children(
     job ? section("Worker", [
       ["Function", job.symbol], ["Unit", job.unit], ["Source", job.source],
+      ...(job.thinking ? [["Thinking", job.thinking] as [string, string]] : []),
       ["Started", stamp(job.started)], ["Last event", stamp(job.last)], ["Status", job.ended ? job.status : job.step],
     ]) : section("Now", [
       ["Journal", activity(s)], ["Last event", s.last ? stamp(s.last) : "None"],
@@ -43,7 +44,9 @@ export function JournalDetails<M>(h: Html.H<M>, journal: JournalState) {
       [s.judgePending ? "Exact · not final" : "Exact", num(measured.latest.result.exact) + " / " + num(measured.latest.result.total)],
       ["Below 100%", num(below100)],
       ["Code bytes", num(measured.latest.result.matchedBytes) + " / " + num(measured.latest.result.codeBytes)],
-      ["Declines", num(measured.drops.length)], ["Refused", num(measured.refused.length)], ["Duplicates", num(measured.duplicates.length)],
+      ...(corrections.length ? [["Audit corrections", num(corrections.length)] as [string, string]] : []),
+      [corrected.length ? "Other declines" : "Declines", num(measured.drops.length - corrected.length)],
+      ["Refused", num(measured.refused.length)], ["Duplicates", num(measured.duplicates.length)],
     ]) : null,
     section("Tokens · " + journal.range, [
       ["New input", num(s.tokens.input)], ["Cached input", num(s.tokens.cached)], ["Output", num(s.tokens.output)],
