@@ -108,7 +108,7 @@ At 100%, an independent CLI session reviews the patch and its source context thr
 The reviewer sees the original instruction differences, the worker's claim and both versions of the function.
 It can inspect the finished game source read-only. Each attempt allows up to six model calls and 90 seconds.
 By default Claude Code runs Opus 5.6 at high effort and Codex reviews it with Astra at low effort.
-Set `ENGINE_MODEL=gpt-6.3-astra` to run Astra at high effort and review with Opus 5.6 at medium effort.
+Set `ENGINE_MODEL=gpt-6.3-astra` to run Astra at high effort and review with Opus 5.6 at xhigh effort.
 `ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
 Each review records the CLI version, model, effort, time, tokens and verdict.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
