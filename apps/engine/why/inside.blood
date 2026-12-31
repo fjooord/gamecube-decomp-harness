@@ -151,7 +151,7 @@ priv fn list_places(names: Vec<str>) -> str {
 priv fn first_room(r: Record, ours: Code, target: Code) -> str {
     let gaps = slot_changes(r, ours, target)
     if !gaps.is_empty() { return gaps[0].split(": ")[0].clone() }
-    let (_, room) = frame_room(r, ours, target, frame_of(target) - frame_of(ours))
+    let room = frame_room(r, ours, target, frame_of(target) - frame_of(ours))
     if room.contains(MORE_ABOVE) { room.split(": ")[0].clone() } else { "" }
 }
 

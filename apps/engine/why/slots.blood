@@ -5,7 +5,7 @@
 /// the optimizer removed keeps its place. So the place of a gap says which source is missing, also when all other code is equal.
 namespace gc
 
-/// In an answer where declared variables take the room. No other form of the code helps there.
+/// In the text of a room that lies above a name.
 pub const MORE_ABOVE: str = "bytes more above "
 
 /// The place that an instruction reads, writes or calculates from r1.
@@ -131,13 +131,13 @@ priv fn next_name(r: Record, from: u64, to: u64) -> Option<u64> {
 
 /// The room that no gap shows, for a frame that is `more` bytes larger than ours. A frame is a multiple of 8, so it is a range.
 /// A name that stands at the same place in both has all of it above.
-pub fn frame_room(r: Record, ours: Code, target: Code, more: i64) -> (i64, str) {
-    if r.slots.is_empty() { return (0, "") }
+pub fn frame_room(r: Record, ours: Code, target: Code, more: i64) -> str {
+    if r.slots.is_empty() { return "" }
     let last = r.slots[r.slots.len() - 1]
     let end = last.at + last.size
     let most = more + (end + 7) / 8 * 8 - end
     let least = most - 7
-    if least <= 0 && most >= 0 { return (0, "") }
+    if least <= 0 && most >= 0 { return "" }
     let size = if least > 0 { "the original has $least to $most bytes more" } else { "ours has ${-most} to ${-least} bytes more" }
     let theirs = places(r, ours, target)
     let k = r.slots.len()
@@ -149,7 +149,7 @@ pub fn frame_room(r: Record, ours: Code, target: Code, more: i64) -> (i64, str) 
         if name == "" || (!r.slots[k].name.starts_with("@") && !is_declared(r, k)) { continue }
         if y != r.slots[k].at { break }
         let place = if r.origins.get_view(r.slots[k].name) is .Some(o) { "the variables of the pasted `${plain_name(o.function)}`" } else { name }
-        return (least, "$size above $place: most often a variable that the function declares${if is_declared(r, k) { " before it${or_type(r, .Some(k), least > 0)}" } else { "" }}")
+        return "$size above $place: most often a variable that the function declares${if is_declared(r, k) { " before it${or_type(r, .Some(k), least > 0)}" } else { "" }}"
     }
-    (least, "$size for variables and temporaries. No instruction shows where")
+    "$size for variables and temporaries. No instruction shows where${if least > 16 { ". One pasted call takes 4 to 12 bytes most often, so more than one thing is missing" } else { "" }}"
 }
