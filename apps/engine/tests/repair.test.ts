@@ -5,7 +5,7 @@ import { Journal } from "../store"
 import { tools } from "../tools"
 import type { Input } from "../review"
 import { emptyUsage } from "../gateway"
-import { codeGains, countGains, differentFalls, repairSearch, repairProof } from "../repair"
+import { assessRepair, codeGains, countGains, differentFalls, repairSearch, repairProof } from "../repair"
 import type { Check } from "../tools"
 
 const part = (path: string) => `diff --git a/${path} b/${path}
@@ -78,6 +78,20 @@ test("only a supported import can use a fresh, passed repair check with falls", 
     reasons: [], fresh: true, better, worse: [], falls }
   expect(repairProof(check)).toEqual(better)
   for (const change of [{ support: undefined }, { fresh: false }, { status: "rejected" as const }])
+    expect(repairProof({ ...check, ...change })).toBeUndefined()
+})
+
+test("only a prepared .cpp repair can skip the header, and every change must improve code", () => {
+  const better = ["a", "b", "c", "d", "e"].map(name =>
+    ({ unit: "demo", function: name, from: 90, to: 99, change: "code" as const }))
+  const check = { status: "passed" as const, patch: body + caller, score_before: 90, score_after: 99,
+    reasons: [], fresh: true, support: "Check all callers.", better, worse: [], falls: [] }
+  expect(repairProof(check)).toEqual(better)
+  expect(assessRepair({ ...check, support: undefined }).reason).toContain("shared header")
+  expect(assessRepair({ ...check, better: better.slice(0, 2) }).reason).toContain("three independent")
+  for (const change of [{ fresh: false }, { patch: body + part("src/other.c") }, { worse: [better[0]] },
+    { falls: [{ ...better[0], function: "other", to: 89.99, bytes: 0 }] },
+    ...["frame", undefined].map(change => ({ better: [...better.slice(1), { ...better[0], change }] }))])
     expect(repairProof({ ...check, ...change })).toBeUndefined()
 })
 

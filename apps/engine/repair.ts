@@ -63,14 +63,29 @@ const header = /\.(?:h|hpp|inc)$/
 const pathOf = (part: string) => /^\+\+\+ b\/(.+)$/m.exec(part)?.[1] ?? ""
 const parts = (patch: string) => patch.split(/(?=^diff --git )/m)
 
-export function repairProof(check: Check) {
-  if (check.status !== "passed" || check.score_after === null || check.score_after >= 100 ||
-      (check.falls?.length && (!check.support || check.fresh !== true)) ||
-      !Array.isArray(check.worse) || check.worse.length ||
-      !parts(check.patch).some(part => header.test(pathOf(part)))) return
+export function assessRepair(check: Check) {
+  if (check.status !== "passed" || check.score_after === null)
+    return { reason: "A shared repair must pass the compiler check." }
+  if (check.score_after >= 100) return { reason: "A shared repair needs an unfinished target." }
+  if (!Array.isArray(check.worse) || check.worse.length)
+    return { reason: "A shared repair must have no unapproved losses." }
+  // Only the engine supplies support, and only for a prepared import.
+  const prepared = !!check.support && check.fresh === true
+  if (check.falls?.length && !prepared) return { reason: "A worker repair cannot lower any score." }
+  const paths = parts(check.patch).map(pathOf)
   const rows = codeGains(check.better)
-  if (countGains(rows) >= 3) return rows
+  if (!paths.some(path => header.test(path))) {
+    if (!prepared) return { reason: "A worker repair must change a shared header." }
+    if (!paths.every(path => path.endsWith(".cpp")))
+      return { reason: "A repair import without a shared header can change only .cpp files." }
+    if (check.falls?.length || !Array.isArray(check.better) || rows.length !== check.better.length)
+      return { reason: "A .cpp-only repair must improve every changed function by code and cannot lower any score." }
+  }
+  if (countGains(rows) < 3) return { reason: "A shared repair needs three independent code gains." }
+  return { proof: rows }
 }
+
+export const repairProof = (check: Check) => assessRepair(check).proof
 
 // Preserve the worker's target file. Only add callers after a regression or
 // a failed build. The compiler can name a source file or its Ninja object.

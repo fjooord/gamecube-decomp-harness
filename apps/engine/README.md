@@ -346,6 +346,7 @@ The judge must verify the lead's claim in the tree. Workers cannot set this fiel
 
 Use `"repair": true` for a shared header and its callers that improve the game while the target stays below 100%.
 This import requires `support`. Supply the target's source or an edited header. The engine looks up the target unit in `objdiff.json`.
+An import can also change only `.cpp` files if every changed function improves by code and no score falls.
 The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
 Copies of a template count once. Frame changes and gains without a change type do not count.
 The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.

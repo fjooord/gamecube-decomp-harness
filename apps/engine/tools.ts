@@ -9,7 +9,7 @@ import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
 import { annotate, summarize } from "./measure/origin"
-import { codeGains, countGains, differentFalls, missingRepairFacts, repairProof } from "./repair"
+import { assessRepair, codeGains, countGains, differentFalls, missingRepairFacts } from "./repair"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -215,11 +215,11 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // A supported import can finish its own target as well. In that case
     // review and record the whole patch as an ordinary match.
     const repair = options.repair && !(importSupport && result.score_after === 100)
-    const proof = repair && repairProof(result)
-    if (repair) {
-      result = proof ? { ...result, fresh: true, repair: true }
-        : { ...result, status: "rejected", reasons: [...result.reasons,
-          "A shared repair needs three independent code gains, no unapproved losses and an unfinished target."] }
+    const assessment = repair ? assessRepair(result) : undefined
+    const proof = assessment?.proof
+    if (assessment) {
+      result = assessment.proof ? { ...result, fresh: true, repair: true }
+        : { ...result, status: "rejected", reasons: [...result.reasons, assessment.reason] }
     }
     journal.event(id, "check", { reason, ...result })
     if (mismatch) {
