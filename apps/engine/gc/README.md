@@ -136,12 +136,12 @@ A real case: a patch with `getSaveParam2()`, `getPoint()` and three small change
 
 ### Parts that only a frame supports
 
-A repair of the code must not speak for a change beside it that only moves a stack frame. The votes cover shared changes. But most changes stand inside of one normal function: a named local, `s32` in place of `int`, a getter. So when a patch passes, `gc check` takes it apart once more. A part is one change with all its places, such as a local and its uses, a new inline function and its calls, or the same replacement at many places. Each part goes out alone, all others stay, and the files that moved are built again, with every function of the changed source files.
+A repair of the code must not speak for a change beside it that only moves a stack frame. The votes cover shared changes. But most changes stand inside of one normal function: a named local, `s32` in place of `int`, a getter. So when a patch passes, or when only its frames refuse it, `gc check` takes it apart once more. A part is one change with all its places, such as a local and its uses, a new inline function and its calls, or a replacement that was made at every place of the game. Each part goes out alone, all others stay, and the files that moved are built again, with every function of the changed source files.
 
 `frame_parts` names each part without which no instruction, size of the map, symbol or data gets worse, and only frames move:
 
 ```json
-{"id": "3f9a1c02", "file": "src/Enemy/pakkun.cpp", "line": 1031, "hunk": "--- a/src/Enemy/pakkun.cpp\n...", "exact": ["execute__20TNervePakkunWaitCFP24TSpineBase<10TLiveActor>"], "moves": 1}
+{"id": "3f9a1c02", "file": "src/Enemy/pakkun.cpp", "line": 1031, "hunk": "--- a/src/Enemy/pakkun.cpp\n...", "exact": ["execute__20TNervePakkunWaitCFP24TSpineBase<10TLiveActor>"], "moves": 1, "same_edit_proved_in": []}
 ```
 
 - `id` comes from the file and the changed words, so it stays the same on a newer game. No two parts of one check have the same.
@@ -150,7 +150,8 @@ A repair of the code must not speak for a change beside it that only moves a sta
 - A part that one of the rules above proves is not in the list. One that passes only with `--support` is.
 - Larger groups go out first: all changes of a function, those that stand close together, and those of one hunk. When such a group moves only frames, it is one part. Four similar new locals can be laid next to the old lines with a shift, and then each of them looks as if the code needs it.
 - Some parts do not compile when they go out alone. The compiler then says which others must go too, and each of those goes back when it can. Only what gets worse with the part itself out counts for it, so a neighbour cannot prove it. A part that shows nothing of its own goes with the neighbour that code proves.
-- The field is empty for a patch that does not pass.
+- A change with more places can be needed by code in one function and only move the frame in another, such as the second call of a new getter. Then the second function has a row of its own, and `same_edit_proved_in` names up to 3 functions where code needs the same edit.
+- `parts_measured` is true when each change was looked at, so an empty list means that there is none. It is false for a patch that is refused for another reason, and for one without a changed source. A measurement that cannot end makes the whole check fail with an error.
 
 `--parts` adds `parts`, a row for every change of the patch, with `id`, `file`, `line`, `hunk`, `proves` and `effect`:
 
@@ -160,6 +161,7 @@ A repair of the code must not speak for a change beside it that only moves a sta
 | `map` | A size of the linker map, the data or the order of the functions is worse |
 | `frame` | Only stack frames move |
 | `unproved` | Instructions change and none is farther, or nobody can tell because the patch never compiles |
+| `kept` | Only stack frames move, of open functions that the whole patch leaves as they were. This happens next to a changed shared function. Such a part is not in `frame_parts` |
 | `none` | The objects stay the same |
 
 Each change stands in exactly one part. Comments and blanks are in none.

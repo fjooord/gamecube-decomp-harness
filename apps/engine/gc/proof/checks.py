@@ -40,7 +40,9 @@ FALL = "} else if (%s) {\n\t\t\tSMSGetMarDirector()->fireStartDemoCamera(\n\t\t\
 LOAD_SHADE = "load__19TMBindShadowManagerFR20JSUMemoryInputStream"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
-LAG, ZERO = "src/MarioUtil/MtxUtil.cpp", "\t\tVec v = { 0.0f, 0.0f, 0.0f };\n\t\tunk08 = v;\n"
+GATE, READS = "src/Map/MapEventDolpic.cpp", "\tstream >> unused;\n\tstream >> mMarioStartAngle;\n"
+JPA, LENGTHS = "libs/JSystem/src/JParticle/JPAMath.cpp", "JPAGetSVecElement(MtxPtr, JGeometry::TVec3<f32>&) { }"
+LONG, LONG_END = "JPAGetRMtx", "VecElement__FPA4_fPA4_fRQ29JGeometry8TVec3<f>RQ29JGeometry8TVec3<f>"
 ALLOW, WANDER = "/tmp/allow.json", "execute__19TNerveRHGraphWanderCFP24TSpineBase<10TLiveActor>"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
@@ -53,6 +55,19 @@ def ask_for_the_right_state():
 def improve():
     git("checkout", NEXT, "--", CARD, CARD_H)
     git("reset", "-q")
+
+
+def call_the_length_function():
+    """The linker map has the function, and its body stands in two others."""
+    names = ("param_3", "scale")
+    text = open(f"/work/{JPA}", encoding="utf-8").read()
+    row = lambda k: f"param_1[0][{k}] * param_1[0][{k}] + param_1[1][{k}] * param_1[1][{k}]\n\t          + param_1[2][{k}] * param_1[2][{k}]"
+    body = "".join(f"\t{'f32 ' if k == 0 else ''}sum = {row(k)};\n\tparam_2.{x} = std::sqrtf(sum);\n" for k, x in enumerate("xyz"))
+    text = text.replace(LENGTHS, "JPAGetSVecElement(MtxPtr param_1, JGeometry::TVec3<f32>& param_2)\n{\n" + body + "}")
+    for name in names:
+        text, n = re.subn(r"\t%s\.x = std::sqrtf\(.*?\t%s\.z = std::sqrtf\(.*?\);\n" % (name, name), f"\tJPAGetSVecElement(param_1, {name});\n", text, count=1, flags=re.S)
+        assert n == 1, name
+    open(f"/work/{JPA}", "w", encoding="utf-8").write(text)
 
 
 def edit(path, old, new):
@@ -178,9 +193,20 @@ CASES = {
     "an untouched tree": (lambda: None, lambda a: a["status"] == "nothing" and a["files"] == [] and a["patch"] == ""),
     "a real improvement (upstream 15ffa7ee, CardManager)": (improve, lambda a: a["status"] == "passed" and a["score_after"] > a["score_before"] and a["patch"].startswith("diff --git") and not a["worse"] and not a["warnings"]),
     "the same, and beside it a change that only moves a frame": (
-        lambda: (improve(), edit(LAG, ZERO, "\t\tunk08 = (Vec) { 0.0f, 0.0f, 0.0f };\n")),
-        lambda a: a["status"] == "passed" and [(p["file"], p["exact"], p["moves"]) for p in a["frame_parts"]] == [(LAG, ["calc__11TMtxTimeLagFPA4_f"], 1)]
-        and a["evidence"][0].startswith(f"Only the stack frame supports this, no other fact is given: part {a['frame_parts'][0]['id']}, {LAG}:"),
+        lambda: (improve(), edit(GATE, READS, "\tstream >> unused >> mMarioStartAngle;\n")),
+        lambda a: a["status"] == "passed" and a["parts_measured"] and [(p["file"], p["same_edit_proved_in"]) for p in a["frame_parts"]] == [(GATE, [])] and a["frame_parts"][0]["moves"] == 1
+        and a["evidence"][0].startswith(f"Only the stack frame supports this, no other fact is given: part {a['frame_parts'][0]['id']}, {GATE}:")
+        and {p["effect"] for p in a["parts"]} >= {"code", "frame"} and len({p["id"] for p in a["parts"]}) == len(a["parts"]),
+        ["--parts"],
+    ),
+    "one edit in two functions: code needs it in one, and it only moves the frame of the other": (
+        call_the_length_function,
+        lambda a: a["status"] == "passed" and [(p["exact"], p["moves"]) for p in a["frame_parts"]] == [([LONG + "ST" + LONG_END], 1)] and any(f.startswith(LONG + "TVec") for f in a["frame_parts"][0]["same_edit_proved_in"]),
+        ["--function", LONG + "TVecElement__FPA4_fPA4_fRQ29JGeometry8TVec3<f>"],
+    ),
+    "a change that only moves a frame, alone: refused, and measured all the same": (
+        lambda: edit(GATE, READS, "\tstream >> unused >> mMarioStartAngle;\n"),
+        lambda a: says(a, FRAME) and len(a["reasons"]) == 1 and a["parts_measured"] and [p["file"] for p in a["frame_parts"]] == [GATE],
     ),
     "the same, badly formatted": (
         lambda: (improve(), edit(CARD, "void TCardManager::format() { issue(CMD_FORMAT); }", "void   TCardManager::format( ) {\n issue( CMD_FORMAT ) ; }")),
@@ -253,7 +279,7 @@ CASES = {
     ),
     "one change in 11 functions, after too many tries for the frame alone, with support": (
         lambda: (read_the_field(), mend_the_hook()),
-        lambda a: a["status"] == "passed" and len(a["falls"]) == 19 and len(a["frame_parts"]) == 1 and a["evidence"][1] == SUPPORT and "The frame alone does not prove this edit" in a["evidence"] and sum(map(len, a["evidence"])) < 2400,
+        lambda a: a["status"] == "passed" and len(a["falls"]) == 19 and SUPPORT in a["evidence"] and a["frame_parts"] and "The frame alone does not prove this edit" in a["evidence"] and sum(map(len, a["evidence"])) < 2400,
         ["--support", SUPPORT],
     ),
     "two changes that move frames, and only one of them is proved": (

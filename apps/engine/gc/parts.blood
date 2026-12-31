@@ -17,15 +17,17 @@ pub struct CutStep { equal: bool, old: Vec<Piece>, new: Vec<Piece> }
 pub struct Cut { steps: Vec<CutStep>, end: (str, str) }
 
 /// One change of the patch: a step of a hunk. `place` tells which function it stands in. `marks` is the function whose definition only gets or
-/// loses the word `inline`, or "".
-pub struct Atom { hunk: u64, step: u64, old: Vec<str>, new: Vec<str>, place: str, marks: str = "" }
+/// loses the word `inline`, or "". `everywhere` names a replacement that was made at every place of the game, or is "".
+pub struct Atom { hunk: u64, step: u64, old: Vec<str>, new: Vec<str>, place: str, marks: str = "", everywhere: str = "" }
 
-/// A part of a patch that only a frame supports. `exact` are the functions that are at 100% only with it, and `moves` is how many get another frame.
+/// A part of a patch that only a frame supports. `exact` are the functions that are at 100% only with it, and `moves` is how many get another
+/// frame. `same_edit_proved_in` are functions where code needs the same edit.
 @derive(std.Json)
-pub struct FramePart { id: str, file: str, line: u64, hunk: str, exact: Vec<str>, moves: u64 }
+pub struct FramePart { id: str, file: str, line: u64, hunk: str, exact: Vec<str>, moves: u64, same_edit_proved_in: Vec<str> = [] }
 
 /// Any part of a patch, for `--parts`. `effect` is `code` when some instruction needs it, `map` for a size of the linker map, the data or the
-/// order of the functions, `frame` when only stack frames move, `unproved` when instructions change and none gets nearer, and `none` when the objects stay the
+/// order of the functions, `frame` when only stack frames move, `kept` when the only
+/// functions that need it are open and stay as they were in the base, `unproved` when instructions change and none gets nearer, and `none` when the objects stay the
 /// same. `proves` are functions that need it.
 @derive(std.Json)
 pub struct PatchPart { id: str, file: str, line: u64, hunk: str, effect: str, proves: Vec<str> }
@@ -182,18 +184,17 @@ priv fn open_brackets(code: Vec<str>) -> i64 {
 }
 
 /// Which atoms belong together. `old` and `new` are the words of all changed files on each side. Two atoms are one change when both use a
-/// name that the patch makes or takes away, when both replace the same by the same, or when one opens a bracket that the other closes: a call
-/// around an expression is a name in front of it and a bracket behind it.
+/// name that the patch makes or takes away, when both replace the same by the same in one function or everywhere, or when one opens a bracket
+/// that the other closes: a call around an expression is a name in front of it and a bracket behind it.
 pub fn join_atoms(atoms: Vec<Atom>, old: Set<str>, new: Set<str>) -> Vec<Vec<u64>> {
     let keys = atoms.map({ a =>
         let (was, now) = (only_words(a.old), only_words(a.new))
         let mine: Vec<str> = []
         for w in now { if !was.contains(w) { add_new(mut mine, [if old.contains(w) { "" } else { "new $w" }]) } }
         for w in was { if !now.contains(w) { add_new(mut mine, [if new.contains(w) { "" } else { "old $w" }]) } }
-        if !was.is_empty() || !now.is_empty() {
-            let small = a.old.len() == 1 && a.new.len() == 1
-            mine.push("${if small { a.place.clone() } else { "" }} ${std.text.join(a.old, " ")} => ${std.text.join(a.new, " ")}")
-        }
+        if !was.is_empty() || !now.is_empty() { mine.push("${a.place} ${std.text.join(a.old, " ")} => ${std.text.join(a.new, " ")}") }
+        // Nobody chose the places when none is left.
+        if a.everywhere != "" { mine.push("everywhere ${a.everywhere}") }
         // The word `inline` in front of a definition belongs to its declaration.
         if a.marks != "" { mine.push("inline ${a.marks}") }
         if a.new.contains("inline") != a.old.contains("inline") { for n in names_declared(if a.new.contains("inline") { a.new } else { a.old }) { mine.push("inline $n") } }
@@ -349,7 +350,12 @@ priv fn find_atoms(e: Edits, cuts: Vec<Cut>) -> Vec<Atom> needs { std.sys.Fs } {
                     let at = rest.find_index({ t => t == "(" }) ?? 0
                     if at > 0 { marks = rest[at - 1].clone() }
                 }
-                out.push(Atom { hunk: h, step: k, old: was, new: now, place: "${hunk.file} $above", marks })
+                let everywhere = ""
+                for x in hunk.replaces {
+                    let r = e.everywhere[x]
+                    if " ${std.text.join(r.old, " ")} ".contains(" ${std.text.join(was, " ")} ") && " ${std.text.join(r.new, " ")} ".contains(" ${std.text.join(now, " ")} ") { everywhere = "$x" }
+                }
+                out.push(Atom { hunk: h, step: k, old: was, new: now, place: "${hunk.file} $above", marks, everywhere })
             }
             for p in s.new { if p.space.contains("\n") && p.text == "}" && p.space.ends_with("\n") { above += 1 } }
         }
@@ -424,7 +430,8 @@ priv fn beyond(with_it: Removal, alone: Removal) -> Removal {
 }
 
 /// One part and what it does. `loose`: it cannot go out alone, and with its neighbours out too it changes nothing. `group` are these neighbours.
-priv struct Judged { atoms: Vec<u64>, group: Vec<u64> = [], loose: bool = false, r: Removal = Removal {}, error: str = "" }
+/// `proved_in` is for one place of a change that code needs at another one: the functions there.
+priv struct Judged { atoms: Vec<u64>, group: Vec<u64> = [], loose: bool = false, r: Removal = Removal {}, error: str = "", proved_in: Vec<str> = [] }
 
 /// Takes one part out, with what must go too.
 priv fn judge_part(first: Vec<u64>, parts: Vec<Vec<u64>>, e: Edits, cuts: Vec<Cut>, atoms: Vec<Atom>, moved: Vec<Moved>, b: Workshop) -> Judged needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
@@ -451,16 +458,16 @@ priv fn judge_part(first: Vec<u64>, parts: Vec<Vec<u64>>, e: Edits, cuts: Vec<Cu
 /// So many equal lines between two hunks keep them together.
 const CLOSE_LINES: u64 = 3
 
-/// Larger groups than the parts: the atoms of each function, of hunks that stand close together, and of each hunk, the largest first. Each
-/// also with all places of its parts.
-priv fn whole_groups(e: Edits, atoms: Vec<Atom>, parts: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+/// Larger groups than the parts: the changes of each function, of hunks that stand close together, and of each hunk, the largest first. Each
+/// also with all places of its parts. The second list has, for each part that a group cuts, the groups with the other half.
+priv fn whole_groups(e: Edits, atoms: Vec<Atom>, parts: Vec<Vec<u64>>) -> Vec<(Vec<u64>, Vec<Vec<u64>>)> {
     let near: Vec<u64> = []
     for h in 0..e.hunks.len() {
         let last = if h == 0 { h } else { h - 1 }
         let joined = h > 0 && e.hunks[last].file == e.hunks[h].file && e.hunks[h].to <= e.hunks[last].to + e.hunks[last].new.lines().len() + CLOSE_LINES
         near.push(if joined { near[last] } else { h })
     }
-    let out: Vec<Vec<u64>> = []
+    let out: Vec<(Vec<u64>, Vec<Vec<u64>>)> = []
     for level in 0..3u64 {
         let seen: Vec<str> = []
         let key = atoms.map({ a => if level == 0 { a.place.clone() } else if level == 1 { "${near[a.hunk]}" } else { "${a.hunk}" } })
@@ -469,23 +476,58 @@ priv fn whole_groups(e: Edits, atoms: Vec<Atom>, parts: Vec<Vec<u64>>) -> Vec<Ve
             seen.push(k.clone())
             let mine = Vec.from_fn(atoms.len(), { i => i }).filter({ i => key[i] == k }).map({ i => i })
             let wide: Vec<u64> = []
-            for p in parts { if p.any({ i => key[i] == k }) { wide.append_cloned(p) } }
+            // A group may cut a part inside of one function: there the lines can be laid next to each other wrongly. It may not take one place
+            // out of a change that has more of them.
+            let whole = true
+            let left: Vec<Vec<u64>> = []
+            for p in parts {
+                if !p.any({ i => key[i] == k }) { continue }
+                wide.append_cloned(p)
+                if !p.any({ i => key[i] != k }) { continue }
+                // With all that stands beside the other half: single words of a hunk may be laid wrongly, whole hunks are not.
+                left.push(Vec.from_fn(atoms.len(), { i => i }).filter({ i => key[i] != k && p.any({ q => key[q] == key[i] }) }).map({ i => i }))
+                if p.any({ i => atoms[i].place != atoms[p[0]].place }) { whole = false }
+            }
             wide.sort_by({ (x: u64, y: u64) -> Ordering => x.cmp(y) })
-            for g in [mine, wide] { if g.len() > 1 && !parts.contains(g) && !out.contains(g) { out.push(g.clone()) } }
+            if whole && !parts.contains(mine) && !out.any({ x => x.0 == mine }) { out.push((mine, left)) }
+            if !parts.contains(wide) && !out.any({ x => x.0 == wide }) { out.push((wide, [])) }
         }
     }
     out
 }
 
-/// Takes a whole group out. When the patch does not compile without it, the single parts must tell.
-priv fn judge_whole(number: u64, group: Vec<u64>, e: Edits, cuts: Vec<Cut>, atoms: Vec<Atom>, moved: Vec<Moved>, b: Workshop) -> Judged needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
-    try { Judged { atoms: group.clone(), r: try_without("whole$number", hunks_without(e, cuts, atoms, group), moved, true, b)? } } catch {
+/// Takes a whole group out. When the patch does not compile without it, the single parts must tell. So it is when one of `left` cannot go out
+/// alone: then the group has cut a change in two, such as a local from its use.
+priv fn judge_whole(name: str, group: Vec<u64>, left: Vec<Vec<u64>>, e: Edits, cuts: Vec<Cut>, atoms: Vec<Atom>, moved: Vec<Moved>, b: Workshop) -> Judged needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
+    try {
+        let r = try_without(name, hunks_without(e, cuts, atoms, group), moved, true, b)?
+        if effect_of(r) == "frame" {
+            for i in 0..left.len() {
+                let rest = try_without("$name-left$i", hunks_without(e, cuts, atoms, left[i]), moved, true, b)?
+                if rest.why != "" { r.why = rest.why.clone() }
+            }
+        }
+        Judged { atoms: group.clone(), r }
+    } catch {
         Failed { why, .. } | Wrong { why } => Judged { atoms: group.clone(), error: why },
         std.sys.IoError { path, kind } => Judged { atoms: group.clone(), error: "$path: ${kind.message()}" },
     }
 }
 
 priv fn is_kind(x: Option<Effect>, how: Difference) -> bool { if x is .Some(f) { f.how == how } else { false } }
+
+/// The same words in the place of the same words. A sign alone is in many edits.
+priv fn is_same_edit(a: Atom, b: Atom) -> bool { a.old == b.old && a.new == b.new && (a.old.any({ t => starts_word(t) }) || a.new.any({ t => starts_word(t) })) }
+
+/// Up to 3 functions whose code needs a part.
+priv fn proves_of(r: Removal) -> Vec<str> {
+    let out: Vec<str> = []
+    // `gone` has the unit in front.
+    for g in r.gone { add_new(mut out, [g.split(" ")[1].clone()]) }
+    for x in r.effects { if x is .Some(f) && f.needed { add_new(mut out, [f.moved.function.clone()]) } }
+    out.truncate(3)
+    out
+}
 
 /// What the patch loses without a part. When it never compiles without it, nobody could look, so it is not proved.
 priv fn effect_of(r: Removal) -> str {
@@ -496,8 +538,9 @@ priv fn effect_of(r: Removal) -> str {
     if r.effects.any({ x => is_kind(x, .Stack) }) { "frame" } else { "none" }
 }
 
-/// Takes each part out alone. `proved` are the hunks that a rule for frames has proved already. `moved` ends with a row for each of `b.sizes`.
-priv fn find_parts(e: Edits, moved: Vec<Moved>, proved: Vec<u64>, tries: u64, b: Workshop) -> (Vec<FramePart>, Vec<PatchPart>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
+/// Takes each part out alone. `proved` are the hunks that a rule for frames has proved already. `moved` ends with a row for each of `b.sizes`, and
+/// from `quiet` on it has functions that the whole patch leaves as they are.
+priv fn find_parts(e: Edits, moved: Vec<Moved>, quiet: u64, proved: Vec<u64>, tries: u64, b: Workshop) -> (Vec<FramePart>, Vec<PatchPart>) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Failed, Wrong, std.sys.IoError } {
     let cuts = e.hunks.map({ h => cut_hunk(h.old, h.new) })
     let atoms = find_atoms(e, cuts)
     let old: Set<str> = Set.new()
@@ -515,7 +558,7 @@ priv fn find_parts(e: Edits, moved: Vec<Moved>, proved: Vec<u64>, tries: u64, b:
     // it, and only all of them together show that it does not.
     let judged: Vec<Judged> = []
     let whole = whole_groups(e, atoms, parts)
-    let tried = std.tasks.for_n_bounded(whole.len(), b.at_once, { i => judge_whole(i, whole[i], e, cuts, atoms, moved, one) })
+    let tried = std.tasks.for_n_bounded(whole.len(), b.at_once, { i => judge_whole("whole$i", whole[i].0, whole[i].1, e, cuts, atoms, moved, one) })
     let done: Vec<bool> = Vec.filled(atoms.len(), false)
     for j in tried {
         if j.error != "" { fail Failed { why: j.error.clone() } }
@@ -537,6 +580,24 @@ priv fn find_parts(e: Edits, moved: Vec<Moved>, proved: Vec<u64>, tries: u64, b:
         let k = judged.find_index({ x => effect_of(x.r) == "code" && x.atoms.any({ i => j.group.contains(i) }) })
         if k is .Some(at) { judged[at].atoms.append_cloned(j.atoms) } else { judged.push(Judged { r: Removal { why: "loose" }, ..j.clone() }) }
     }
+    // A change with more places can be needed by code in one function and only move the frame in another. Each function is a choice of its own.
+    let places: Vec<(u64, Vec<u64>)> = []
+    for k in 0..judged.len() {
+        if effect_of(judged[k].r) != "code" { continue }
+        let seen: Vec<str> = []
+        for i in judged[k].atoms { add_new(mut seen, [atoms[i].place.clone()]) }
+        if seen.len() < 2 { continue }
+        for p in seen { places.push((k, judged[k].atoms.filter({ i => atoms[i].place == p }).map({ i => i }))) }
+    }
+    let there = std.tasks.for_n_bounded(places.len(), b.at_once, { i => judge_whole("place$i", places[i].1, [], e, cuts, atoms, moved, one) })
+    for i in 0..places.len() {
+        if there[i].error != "" { fail Failed { why: there[i].error.clone() } }
+        if effect_of(there[i].r) != "frame" { continue }
+        let k = places[i].0
+        judged[k].atoms = judged[k].atoms.filter({ x => !there[i].atoms.contains(x) }).map({ x => x })
+        judged.push(Judged { proved_in: proves_of(judged[k].r), ..there[i].clone() })
+    }
+    judged = judged.filter({ j => !j.atoms.is_empty() }).map({ j => j.clone() })
     for i in 0..judged.len() { judged[i].atoms.sort_by({ (x: u64, y: u64) -> Ordering => x.cmp(y) }) }
     judged.sort_by({ (x: Judged, y: Judged) -> Ordering => x.atoms[0].cmp(y.atoms[0]) })
     let out: Vec<FramePart> = []
@@ -544,9 +605,9 @@ priv fn find_parts(e: Edits, moved: Vec<Moved>, proved: Vec<u64>, tries: u64, b:
     let ids: Vec<str> = []
     for j in judged {
         let effect = effect_of(j.r)
-        let proves = j.r.gone.clone()
-        for x in j.r.effects { if x is .Some(f) && f.needed { proves.push(f.moved.function.clone()) } }
-        proves.truncate(3)
+        // The patch claims nothing for an open function that is the same as before.
+        if effect == "frame" && !Vec.from_fn(j.r.effects.len(), { i => i }).any({ i => if j.r.effects[i] is .Some(f) { f.how == .Stack && (i < quiet || f.moved.after.exact) } else { false } }) { effect = "kept" }
+        let proves = proves_of(j.r)
         let id = part_id(e, atoms, j.atoms, ids)
         ids.push(id.clone())
         let hunks = hunks_without(e, cuts, atoms, j.atoms)
@@ -558,7 +619,12 @@ priv fn find_parts(e: Edits, moved: Vec<Moved>, proved: Vec<u64>, tries: u64, b:
         if frames.any({ x => if x is .Some(f) { single_proof(f.moved, Edits { count: j.atoms.len(), heads: [] }, tries) is .Some(_) } else { false } }) { continue }
         let exact: Vec<str> = []
         for x in frames { if x is .Some(f) && f.moved.after.exact && !f.moved.before.exact { exact.push(f.moved.function.clone()) } }
-        out.push(FramePart { id, file: hunks[0].file.clone(), line, hunk: shown, exact, moves: frames.len() })
+        let same = j.proved_in.clone()
+        for k in judged {
+            if effect_of(k.r) == "code" && k.atoms.any({ x => j.atoms.any({ i => is_same_edit(atoms[i], atoms[x]) }) }) { add_new(mut same, proves_of(k.r)) }
+        }
+        same.truncate(3)
+        out.push(FramePart { id, file: hunks[0].file.clone(), line, hunk: shown, exact, moves: frames.len(), same_edit_proved_in: same })
     }
     (out, all)
 }
