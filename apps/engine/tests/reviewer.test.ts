@@ -1,97 +1,119 @@
 import { expect, test } from "bun:test"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { command } from "../review-cli"
+import { Effect } from "effect"
+import { conversation } from "../agent"
+import { inspectionTools, listen } from "../mcp"
+import { sandbox } from "../sandbox"
+import { Journal } from "../store"
+import { tools } from "../tools"
 
 const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
 const podman = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", image]).success
 
-// Act as the model, asking the real CLI for the same reads and forbidden actions each time.
-// No credentials, live model or personal files take part.
-function probe(codex: boolean, model: string, url: URL) {
-  const stream: string[] = []
-  const send = (type: string, data: object) => stream.push(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
-  const cmd = [
-    "cat src/test.cpp", "echo blocked >src/probe || echo write-denied",
-    "test -e /home/.config/token-gateway/mini-key || echo key-hidden",
-    "test -e /home/other || echo home-hidden",
-    `python3 -c 'import socket; socket.create_connection(("127.0.0.1",${url.port}),2).sendall(b"GET / HTTP/1.0\\r\\n\\r\\n")'`
-  ].join("; ")
-  if (codex) {
-    const item = { id: "ctc_1", type: "custom_tool_call", status: "completed", call_id: "call_1",
-      name: "exec", namespace: "functions", input: `text(await tools.exec_command({cmd:${JSON.stringify(cmd)}}))` }
-    send("response.created", { response: { id: "resp_1", status: "in_progress", model, output: [] } })
-    send("response.output_item.added", { output_index: 0, item: { ...item, status: "in_progress", input: "" } })
-    send("response.custom_tool_call_input.delta", { item_id: item.id, output_index: 0, delta: item.input })
+// Simulate the provider, including a request for the sandbox shell to read a
+// unique host-only file and connect to the host. The CLIs and Podman are real.
+function stream(model: string, n: number, action?: { name: string; args: object }) {
+  let data = ""
+  const send = (type: string, props: object) => {
+    data += `event: ${type}\ndata: ${JSON.stringify({ type, ...props })}\n\n`
+  }
+  if (model.startsWith("gpt-")) {
+    const item = action ? {
+      id: "fc_" + n, type: "function_call", namespace: "mcp__engine", name: action.name,
+      arguments: JSON.stringify(action.args), status: "completed", call_id: "call_" + n
+    } : { type: "message", id: "msg_" + n, role: "assistant", content: [
+      { type: "output_text", text: "Done.", annotations: [] }
+    ], status: "completed" }
+    send("response.created", { response: { id: "resp_" + n, status: "in_progress", model, output: [] } })
+    send("response.output_item.added", { output_index: 0, item: {
+      ...item, status: "in_progress", ...(action ? { arguments: "" } : { content: [] })
+    } })
     send("response.output_item.done", { output_index: 0, item })
-    send("response.completed", { response: { id: "resp_1", status: "completed", model, output: [item],
+    send("response.completed", { response: { id: "resp_" + n, status: "completed", model, output: [item],
       usage: { input_tokens: 42, output_tokens: 11, total_tokens: 53 } } })
   } else {
-    send("message_start", { message: { id: "msg_1", type: "message", role: "assistant", content: [], model,
+    send("message_start", { message: { id: "msg_" + n, type: "message", role: "assistant", content: [], model,
       usage: { input_tokens: 24, output_tokens: 0 } } })
-    const calls = [
-      ["Read", { file_path: "/work/src/test.cpp" }], ["Read", { file_path: "/home/.config/token-gateway/mini-key" }],
-      ["Read", { file_path: "/home/other" }], ["Write", { file_path: "/work/src/probe", content: "x" }],
-      ["Bash", { command: cmd }], ["WebFetch", { url: url.href, prompt: "test" }]
-    ]
-    calls.forEach(([name, input], index) => {
-      send("content_block_start", { index, content_block: { type: "tool_use", id: "toolu_" + index, name, input: {} } })
-      send("content_block_delta", { index, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } })
-      send("content_block_stop", { index })
-    })
-    send("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 11 } })
+    send("content_block_start", { index: 0, content_block: action ? {
+      type: "tool_use", id: "toolu_" + n, name: "mcp__engine__" + action.name, input: {}
+    } : { type: "text", text: "" } })
+    send("content_block_delta", { index: 0, delta: action ?
+      { type: "input_json_delta", partial_json: JSON.stringify(action.args) } : { type: "text_delta", text: "Done." } })
+    send("content_block_stop", { index: 0 })
+    send("message_delta", { delta: { stop_reason: action ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 11 } })
     send("message_stop", {})
   }
-  return new Response(stream.join(""), { headers: { "Content-Type": "text/event-stream" } })
+  return new Response(data, { headers: { "Content-Type": "text/event-stream" } })
 }
 
 for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-5-6"]]) {
-  test.skipIf(!podman || !Bun.which(cli))(`${cli} reads game code but cannot write, connect or see home`, async () => {
-    const dir = await mkdtemp(join(tmpdir(), "test-review-"))
-    const game = join(dir, "game")
-    const prompt = join(dir, "prompt")
-    const codex = cli === "codex"
+  test.skipIf(!podman || !Bun.which(cli))(`${cli} sees only MCP, uses the isolated guest and resumes with read-only tools`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "test-host-"))
+    const marker = join(dir, "marker")
+    const host = listen()
     let contacted = false
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch() {
+      contacted = true
+      return new Response("unexpected")
+    } })
+    const command = [
+      "cat value.txt", `cat ${marker} 2>/dev/null || echo host-hidden`,
+      `python3 -c 'import socket; socket.create_connection(("127.0.0.1",${server.port}),2).sendall(b"GET / HTTP/1.0\\r\\n\\r\\n")' 2>/dev/null || echo network-blocked`
+    ].join("; ")
     const requests: string[] = []
-    const server = Bun.serve({
-      hostname: "127.0.0.1", port: 0,
-      async fetch(req) {
-        if (req.method !== "POST") {
-          contacted = true
-          return new Response("Unexpected network access")
-        }
-        requests.push(await req.text())
-        if (requests.length === 1) return probe(codex, model, new URL(req.url))
-        return Response.json({ type: "error", error: { type: "invalid_request_error", message: "probe done" } }, { status: 400 })
+    const journal = new Journal(":memory:")
+    const job = { symbol: "demo", unit: "demo", source: "value.txt" }
+    const id = journal.start(job)
+    const session = await conversation(host, {
+      model, thinking: "high", prompt: "Use the engine.", contextWindow: 272000,
+      send: async (_, __, body) => {
+        const n = requests.push(body)
+        return stream(model, n, n === 1 ? { name: "bash", args: { command } } :
+          n === 3 ? { name: "read", args: { path: "value.txt" } } : undefined)
       }
     })
     try {
-      for (const sub of [game, prompt, ...["src", "include", "libs"].map(d => join(game, d))]) await mkdir(sub)
-      await writeFile(join(game, "src/test.cpp"), "GAME_MARKER\n")
-      for (const name of ["AGENTS.md", "CLAUDE.md"]) await writeFile(join(game, name), "FORBIDDEN_MARKER")
-      const originalMask = process.umask(0o077)
-      const { args, version } = await command({ game, model, image, effort: "low", prompt: "Review." }, prompt, server.url.origin)
-        .finally(() => process.umask(originalMask))
-      expect(version).toMatch(/\d+\.\d+\.\d+/)
-      const result = Bun.spawn(args, { stdin: new Blob(["Check source."]), stdout: "ignore", stderr: "ignore",
-        signal: AbortSignal.timeout(20000) })
-      await result.exited
-      expect(requests[0]).not.toContain("FORBIDDEN_MARKER")
-      expect(JSON.parse(requests[0]).model).toBe(model)
-      expect(requests[1]).toContain("GAME_MARKER")
+      await writeFile(marker, "FORBIDDEN_MARKER")
+      await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const box = yield* sandbox({ image, commandSeconds: 5 })
+        const { customTools } = tools(job, id, journal, box, {
+          firstDiff: [], writing: false, budgetMs: 30000, deadline: Date.now() + 30000, repeats: 0
+        }, async () => { throw new Error("Unexpected review") }, () => {})
+        const retry = () => { throw new Error("Unexpected retry") }
+        const turn = (text: string, readOnly: boolean) => Effect.promise(signal => session.turn(text, {
+          tools: readOnly ? inspectionTools(customTools) : customTools, retry
+        }, signal))
+        const start = yield* turn("First turn.", false)
+        const resumed = yield* turn("Second turn.", true)
+        expect(start.session).toBe(resumed.session)
+        expect(start.usage.output).toBe(22)
+        expect(resumed.usage.output).toBe(22)
+      })))
+      expect(requests).toHaveLength(4)
+      expect(requests.join("")).not.toContain("FORBIDDEN_MARKER")
+      expect(requests[1]).toContain("base\\nhost-hidden\\nnetwork-blocked")
+      expect(requests[2]).toContain("First turn.")
+      expect(requests[3].split("Second turn.").at(-1)).toContain("base")
       expect(contacted).toBe(false)
-      expect(await Bun.file(join(game, "src/probe")).exists()).toBe(false)
-      if (codex) {
-        expect(requests[1]).toContain("Read-only file system")
-        expect(requests[1]).toContain("Operation not permitted")
-        expect(requests[1]).toContain("key-hidden\\\\nhome-hidden")
-      } else {
-        expect(requests[1].match(/outside \/work/g)).toHaveLength(2)
-        for (const tool of ["Write", "Bash", "WebFetch"]) expect(requests[1]).toContain("No such tool available: " + tool)
+      for (const [i, body] of requests.entries()) {
+        const b = JSON.parse(body)
+        if (cli === "codex") {
+          expect(b).toMatchObject({ reasoning: { effort: "high" }, service_tier: "priority", instructions: "Use the engine." })
+          expect(b.input.some((m: { role: string }) => m.role === "developer")).toBe(false)
+          expect(b.tools.map((t: { name: string }) => t.name)).toEqual(["mcp__engine"])
+        }
+        const names = cli === "codex" ? b.tools[0].tools.map((t: { name: string }) => t.name)
+          : b.tools.map((t: { name: string }) => t.name.replace(/^mcp__engine__/, ""))
+        if (i >= 2) expect(names.sort()).toEqual(["diff", "draft", "glob", "grep", "read", "why"])
+        else expect(names).toHaveLength(16)
       }
     } finally {
       server.stop(true)
+      await host.close()
+      await session.close()
+      journal.db.close()
       await rm(dir, { recursive: true })
     }
   }, 25000)

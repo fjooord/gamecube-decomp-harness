@@ -7,9 +7,9 @@ export const targetArgs = (job: Job) => ["--function", job.symbol, "--unit", job
 
 // Each slot takes the oldest runnable job. Check and reserve the file together,
 // without yielding. A release wakes all slots, including those waiting on files.
-export const queue = <T extends Job>(
+export const queue = <T extends Job, R = never>(
   jobs: readonly T[], workers: number,
-  run: (job: T, unavailable: (down: boolean) => void, place: number, waiting: number) => Effect.Effect<void>
+  run: (job: T, unavailable: (down: boolean) => void, place: number, waiting: number) => Effect.Effect<void, never, R>
 ) => Effect.gen(function* () {
   const pending = [...jobs]
   const files = new Set<string>()
