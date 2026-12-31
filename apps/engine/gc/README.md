@@ -6,6 +6,7 @@ One small Blood program that tests, keeps and checks code edits for a decompilat
 |---|---|---|
 | `gc diff --function F [--rows 24]` | Scores the file as it is now and shows the rows that differ | Blood |
 | `gc test --function F --batch FILE` | Scores up to many patches at once, best first. `/work` stays the same | Blood, and real MWCC again for each 100% |
+| `gc form --batch FILE --unit U ...` | Says [which text of one inline function](#which-text-of-an-inline-function-is-right) fits the files that paste it | Blood |
 | `gc why --function F` | Says which choice of the compiler makes the code differ, and what kind of edit changes it. See [why](../why/README.md) | the recorder |
 | `gc keep --patch FILE` or `--edits FILE` | Puts one change into `/work`, all of it or nothing | none |
 | `gc check --function F [--tries N] [--support TEXT]` | The final check against the base revision | real MWCC only |
@@ -166,6 +167,40 @@ A real case next to that limit: an edit of `TVec3::cross` makes 26 functions bet
 
 Neither changes `status`.
 
+## Which text of an inline function is right
+
+`gc form` is for a job on one inline function, not on one function that uses it. It takes many texts, compiles a few files that paste the function with each of them, and changes nothing in `/work`. Edits that `gc keep` already put there count as given.
+
+```sh
+gc form --batch texts.json --unit mario/Enemy/enemy --unit mario/Enemy/igaiga --tries 30
+```
+
+`--units FILE` takes the names of the files from a file, one on each line. `texts.json` has the texts for one place, or `variants` as in `gc test` when a text needs more than one edit:
+
+```json
+{"path": "include/Enemy/PathNode.hpp", "old": "the text as it is", "forms": ["one text", "another text"]}
+```
+
+Each text gets a short row with its counts, the names behind them, and one word:
+
+| Word | Meaning |
+|---|---|
+| `code` | Some instruction needs it: more code comes nearer than gets worse, 2 for each 1 |
+| `right` | Only frames change, and it would pass [its vote](#each-shared-change-has-its-own-vote) |
+| `mixed` | It fits far better than by chance, but too many functions speak against it. Look at those: each needs a repair of its own, or the text is only a part |
+| `chance` | It fits not better than a wrong text does after so many tries |
+| `nothing` | No function changes |
+| `against` | More gets worse than better |
+| `error` | It does not compile, or the edit does not fit |
+
+- **`--tries N`** is how many texts were tried before this call. The texts of the call are added. Without it, 200 are assumed.
+- **`same_as`** names the first text with the same objects. Two of those cannot be told apart, and neither can two texts that are `right` by the frame. Then only something outside of the frame decides.
+- **It is only a sample.** `gc check` must still pass for the text that you keep.
+
+**How good the words are:** of 455 wrong texts for 120 small inline functions of the game, in up to 10 files each, none got `code`, `right` or `mixed`. Of 64 texts for 11 known causes that had been refuted before, none got `code` or `right`, and one got `mixed`: `(void)(result -= other)` in `TVec3::operator-`, a probe that makes the right number of bytes and that nobody would write. The true text of `TPathNode::getPoint` is `right` when the repairs that it needs are kept, and `mixed` without them. Leaving out `TVec3::operator=` is `code`. The true text of `MSound::gateCheck` is only `chance`: it changes the functions that use it, all in one file, so the frame cannot prove it.
+
+**Time:** about 0.1 s for a text in a file. 10 texts in 20 files take 11 s with 1 CPU.
+
 ## Fakes that `gc check` finds
 
 The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes` looks for it in the lines that the edit adds. What the base has just as often, for example in a line that moved, is not new.
@@ -190,7 +225,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks`, `fakes` and `prove` hold the final check, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks`, `fakes` and `prove` hold the final check, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function.
 
 ## Build and test
 

@@ -1,0 +1,218 @@
+/// `gc form`: which text of one inline function fits the functions that paste it. It compiles a few files for each text, and nothing of `/work`
+/// changes. `gc check` builds the whole game and stays the final word.
+namespace gc
+
+/// Many texts for one place, or whole edits as in `gc test`.
+@derive(std.Json)
+pub struct FormBatch { path: str = "", old: str = "", forms: Vec<str> = [], variants: Vec<Variant> = [] }
+
+/// `different` are the functions that come right by place without copies. `finished` were right before and are not any more. They are in
+/// `against` too, as is each function with a right place that is wrong now.
+@derive(std.Json)
+pub struct FormRow {
+    id: str, word: str, right: u64 = 0, different: u64 = 0, against: u64 = 0, exact: u64 = 0, nearer: u64 = 0, farther: u64 = 0,
+    code_better: u64 = 0, code_worse: u64 = 0, finished: u64 = 0, chance: str = "",
+    /// The first text that gives the same objects.
+    @std.Json(omit_empty) same_as: Option<str> = .None,
+    @std.Json(omit_empty) names: Option<str> = .None,
+    @std.Json(omit_empty) error: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct FormAnswer { forms: Vec<FormRow>, units: u64, tries: u64, ms: u64, note: str }
+
+/// What a text does to one function, from `/work` as it is to the text.
+pub struct FormEffect { moved: Moved, how: Difference, code: (u64, u64), frame: (u64, u64), exact: (bool, bool) }
+
+/// One text in one file. `object` tells if two texts give the same.
+priv struct FormLook { error: str = "", object: str = "", effects: Vec<FormEffect> = [] }
+
+/// The texts as edits. A text of `forms` gets its number as id.
+pub fn form_variants(b: FormBatch) -> Vec<Variant> fails { Wrong } {
+    if b.forms.is_empty() == b.variants.is_empty() { fail Wrong { why: "--batch needs `forms` with `path` and `old`, or `variants` as in gc test" } }
+    if b.forms.is_empty() { return b.variants.clone() }
+    let out: Vec<Variant> = []
+    for i in 0..b.forms.len() { out.push(Variant { id: "${i + 1}", edits: [Edit { path: b.path.clone(), old: b.old.clone(), new: b.forms[i].clone() }] }) }
+    out
+}
+
+/// The one word for a text. An instruction says more than a frame, and what gets worse counts double.
+pub fn form_word(effects: Vec<FormEffect>, e: Edits, tries: u64) -> FormRow {
+    let row = FormRow { id: "", word: "nothing" }
+    let shared = Counts {}
+    let own = Counts {}
+    let better: Vec<Moved> = []
+    let bad: Vec<str> = []
+    let broken: u64 = 0
+    for f in effects {
+        let m = f.moved
+        if f.exact.1 && !f.exact.0 { row.exact += 1 }
+        if f.exact.0 && !f.exact.1 { row.finished += 1 }
+        if f.how == .Code {
+            if f.code.1 < f.code.0 { better.push(m.clone()) }
+            if f.code.1 > f.code.0 { row.code_worse += 1 }
+            if f.code.1 > f.code.0 || (f.exact.0 && !f.exact.1) { bad.push(m.function.clone()) }
+            continue
+        }
+        if f.frame.1 < f.frame.0 && !f.exact.1 { row.nearer += 1 }
+        if f.frame.1 > f.frame.0 { row.farther += 1 }
+        if !m.is_alone() { continue }
+        let s = Counts { touched: if !m.before.exact && m.before.wrong_place() { 1 } else { 0 } }
+        if m.by_place() { s.right.push(m.clone()) }
+        let falls = f.exact.0 && !f.exact.1
+        if falls || (!m.after.exact && loses_place(m.before, m.after)) { s.against.push(m.function.clone()) }
+        if falls { broken += 1 }
+        if is_edited(e, m.function) { add_counts(mut own, s) } else { add_counts(mut shared, s) }
+    }
+    row.right = shared.right.len() + own.right.len()
+    row.against = shared.against.len() + own.against.len()
+    row.code_better = better.len()
+    // An instruction that goes wrong speaks against the text as much as a place does.
+    shared.against.append_cloned(bad)
+    shared.against.append_cloned(own.against)
+    let limits = limits_of(shared, Counts {}, e.count, tries, false)
+    let all = shared.right.clone()
+    all.append_cloned(own.right)
+    row.different = without_copies(all)
+    row.chance = one_in(limits.chance)
+    let worse = shared.against.len()
+    if effects.is_empty() { return row }
+    let by_code = without_copies(better)
+    let likely = limits.chance * ONE_IN < 1.0
+    row.word = if by_code > 0 && by_code >= FOR_EACH_AGAINST * (bad.len() + broken) { "code" }
+        else if limits.lacks.is_empty() { "right" }
+        else if by_code > bad.len() + broken || (likely && limits.different > worse) { "mixed" }
+        else if worse > 0 && (by_code > 0 || limits.different < FOR_EACH_AGAINST * worse) { "against" }
+        else { "chance" }
+    let names: Vec<str> = []
+    for (title, list) in [("code", better.map({ m => m.function.clone() })), ("right", all.map({ m => m.function.clone() })), ("against", shared.against)] {
+        if !list.is_empty() { names.push("$title: ${some_names(list, 120)}") }
+    }
+    if !names.is_empty() { row.names = .Some(std.text.join(names, ". ")) }
+    row
+}
+
+/// Compiles one file with a text and compares each function with `before`, the object without it, and with the original.
+priv fn look_at_form(u: Unit, before: str, tree: str, object: str, tools: str) -> FormLook needs { std.sys.Process, std.sys.Fs } {
+    let out = FormLook {}
+    try {
+        let _ = compile(u, tree, object, false, tools, [])?
+        let new = std.sys.Fs.read(object)?
+        let old = std.sys.Fs.read(before)?
+        std.sys.Fs.remove(object)?
+        out.object = std.text.to_hex(std.crypto.sha256(new).to_vec())
+        if new == old { return out }
+        let a = Object.parse(move old)?
+        let b = Object.parse(move new)?
+        let target = Object.parse(std.sys.Fs.read("$WORK/${u.target}")?)?
+        for g in target.functions {
+            let x = a.function(g.name)
+            let y = b.function(g.name)
+            if x is .None && y is .None { continue }
+            let theirs = code_of(read_body(target, g), [])
+            let nobody = theirs.keys.len()
+            let named = Moved { unit: u.name.clone(), function: g.name.clone(), code: true, from: 0.0, to: 0.0, before: NO_FRAME, after: NO_FRAME, keys: theirs.keys.clone() }
+            // An inline function gets an own copy only when somebody calls it. The original has this one.
+            let .Some(f) = x else {
+                if y is .Some(k) { out.effects.push(FormEffect { moved: named, how: .Code, code: (nobody, 0), frame: (0, 0), exact: (false, compare_functions(b, k, target, g) == .Same) }) }
+                continue
+            }
+            let .Some(k) = y else {
+                out.effects.push(FormEffect { moved: named, how: .Code, code: (0, nobody), frame: (0, 0), exact: (compare_functions(a, f, target, g) == .Same, false) })
+                continue
+            }
+            let how = compare_functions(a, f, b, k)
+            if how == .Same { continue }
+            let was = count_wrong(code_of(read_body(a, f), []), theirs)
+            let is_now = count_wrong(code_of(read_body(b, k), []), theirs)
+            out.effects.push(FormEffect {
+                moved: Moved { unit: u.name.clone(), ..read_move(a, f, b, k, target, g, how == .Code) }, how, code: (was.0, is_now.0), frame: (was.1, is_now.1),
+                exact: (compare_functions(a, f, target, g) == .Same, compare_functions(b, k, target, g) == .Same),
+            })
+        }
+    } catch {
+        std.sys.IoError { path, kind } => { out.error = "$path: ${kind.message()}" }
+        BadObject { why } | Failed { why, .. } => { out.error = "${u.source}: ${first_mistake(why)}" }
+    }
+    out
+}
+
+/// A text, ready to compile: its folder, and what it changes.
+priv struct FormTree { error: str = "", tree: str = "", edits: Edits = Edits { count: 0, heads: [] } }
+
+/// Without a text it is `/work` as it is. That has a folder of its own when its precompiled header is too old.
+priv fn open_form(j: Job, name: str, v: Option<view Variant>, units: Vec<Unit>) -> FormTree needs { std.sys.Process, std.sys.Fs } {
+    try {
+        let made = make_variant(j, name, v)?
+        if made.tree == WORK { return FormTree { tree: WORK.clone() } }
+        let real = made.real.clone()
+        for u in units { open_folder(made.tree, std.path.parent(u.source) ?? "", mut real)? }
+        if made.new_pch && j.pch is .Some(p) { compile_pch(p, made.tree, j.tools)? }
+        let files = diff_parts(made.patch).map({ p => p.0.clone() })
+        let edits = count_edits(tree_diff_with(made.tree, files, 0)?, { f => std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f") ?? []) }, { _code => 1 })
+        FormTree { tree: made.tree, edits }
+    } catch {
+        std.sys.IoError { path, kind } => FormTree { error: "$path: ${kind.message()}" },
+        Failed { why, .. } => FormTree { error: first_mistake(why) },
+    }
+}
+
+/// Compiles every text in every file. `tries` is how many texts were tried before this call.
+pub fn try_forms(variants: Vec<Variant>, names: Vec<str>, tries: Option<u64>, at_once: u64, tools: str, scratch: str) -> FormAnswer needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
+    let start = std.perf.now_ns()
+    let ninja = read_text("$WORK/build.ninja")?
+    let all = read_units()?
+    let units: Vec<Unit> = []
+    for n in names {
+        let .Some(i) = all.find_index({ u => u.name == n }) else { fail Wrong { why: "objdiff.json has no unit $n" } }
+        units.push(read_unit(all[i], ninja)?)
+    }
+    // All files that start with the precompiled header start with the same one.
+    let lead = units[units.find_index({ u => u.pch != "" }) ?? 0].clone()
+    let j = Job { function: "", unit: lead, pch: read_pch(lead, ninja)?, tools: tools.clone(), scratch: scratch.clone() }
+    let n = units.len()
+    // Edits that are kept already stand on both sides. Without any, the objects of the base are there.
+    let kept = std.sys.Process.run_status(command("git", ["status", "--porcelain", "--", "src", "include", "libs"], WORK))?.stdout != ""
+    if kept {
+        let now = open_form(j, "now", .None, units)
+        if now.error != "" { fail Wrong { why: now.error } }
+        let failed = std.tasks.for_n_bounded(n, at_once, { k => try { let _ = compile(units[k], now.tree, "$scratch/now-$k.o", false, tools, [])?; "" } catch { Failed { why, .. } => first_mistake(why) } })
+        for k in 0..n { if failed[k] != "" { fail Wrong { why: "${units[k].source} does not compile as it is now: ${failed[k]}" } } }
+    }
+    let trees = std.tasks.for_n_bounded(variants.len(), at_once, { i => open_form(j, "f$i", .Some(variants[i]), units) })
+    let looks = std.tasks.for_n_bounded(variants.len() * n, at_once, { q =>
+        let t = trees[q / n]
+        if t.error != "" || t.edits.count == 0 { FormLook {} } else { look_at_form(units[q % n], if kept { "$scratch/now-${q % n}.o" } else { "$BASE/${units[q % n].object}" }, t.tree, "$scratch/f${q / n}-${q % n}.o", tools) }
+    })
+    let count = (tries ?? TRIES) + variants.len()
+    let rows: Vec<FormRow> = []
+    let keys: Vec<str> = []
+    for i in 0..variants.len() {
+        let mine = looks[i * n..(i + 1) * n]
+        let effects: Vec<FormEffect> = []
+        let error = trees[i].error.clone()
+        let key = ""
+        for l in mine {
+            effects.append_cloned(l.effects)
+            if error == "" { error = l.error.clone() }
+            key.push(l.object)
+        }
+        let row = if error != "" { FormRow { id: "", word: "error", error: .Some(error.clone()) } } else { form_word(effects, trees[i].edits, count) }
+        row.id = variants[i].id.clone()
+        if error == "" && keys.find_index({ k => k == key }) is .Some(k) { row.same_as = .Some(variants[k].id.clone()) }
+        keys.push(if error == "" { key } else { "error $i" })
+        rows.push(row)
+    }
+    let rights = rows.filter({ r => r.word == "right" && r.same_as is .None }).len()
+    let order: Vec<str> = ["code", "right", "mixed", "chance", "nothing", "against", "error"]
+    rows.sort_by({ (a: FormRow, b: FormRow) -> Ordering =>
+        let x = order.find_index({ w => w == a.word }) ?? 0
+        let y = order.find_index({ w => w == b.word }) ?? 0
+        if x != y { x.cmp(y) } else { (b.different + b.code_better).cmp(a.different + a.code_better) }
+    })
+    let note = "These files are only a sample. A text counts when `gc check` passes too."
+    if rights > 1 { note = "$note $rights texts are right by the frame, and it cannot choose between them. Something else must." }
+    if !rows.any({ r => r.word != "nothing" && r.word != "error" }) { note = "$note No text changes a function here. Do these files paste it?" }
+    if tries is .None { note = "$note The number of texts tried before was not given (`--tries`), so $TRIES are assumed." }
+    FormAnswer { forms: rows, units: n, tries: count, ms: (std.perf.now_ns() - start) / 1_000_000, note }
+}
