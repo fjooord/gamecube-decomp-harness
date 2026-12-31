@@ -10,6 +10,7 @@ import { sharedGame } from "../measure"
 import { prepareSwitch } from "../measure/switch"
 import { prepare, writerLock } from "../lead/schema"
 import { Catalog } from "../lead/report"
+import { add } from "../lead/targets"
 import { job as inspect, status } from "../lead/summary"
 import { versionBundle } from "../measure/bundle"
 import { historyPath, readBuilds } from "../measure/history"
@@ -42,7 +43,7 @@ names = ["demo","other"]
 if Path("include/repair.h").exists():
     shared = Path("include/repair.h").read_text().strip() == "shared"
     names += ["third", "fourth"]
-    scores = [100 if v == "right" else 95 if shared else 90, 95 if shared else 90, 95 if shared else 90,
+    scores = [100 if v == "right" else 99 if v == "stack" else 95 if shared else 90, 95 if shared else 90, 95 if shared else 90,
               85 if shared and other not in ("caller", "supported") else 90]
     names += ["match" + str(i) for i in range(4)] + ["fall" + str(i) for i in range(3)]
     scores += [100] * 4 + [89.91] * 3 if shared and other == "supported" else [90] * 7
@@ -257,8 +258,17 @@ r = json.load(sys.stdin)
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 assert git("rev-parse", r["rev"] + "^") == git("rev-parse", "HEAD")
-assert git("show", r["rev"] + "^:src/value.c") == "base"
+assert git("show", r["rev"] + "^:src/value.c") in ("base", "stack")
 current = git("show", r["rev"] + ":src/value.c")
+if current == "stack":
+    assert r.get("repair") and len(r["affected"]) == 1
+    effect = "stack only" if git("show", r["rev"] + ":src/other.c") == "extra" else "registers"
+    print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
+        scoreAfter=99, nearer=r["affected"], farther=[], state="stack only", stackOnly=True, frameOnly=False,
+        exactByPlace=False, orderOnly=False, wrongSlots=[], forms=[], calls=[],
+        edits=dict(complete=True, rows=[dict(complete=True, file="src/value.c", lines=[1,1], without=effect)]),
+        alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
+    sys.exit(0)
 if r.get("repair"):
     assert current == "base"
     assert git("show", r["rev"] + ":include/repair.h") == "shared"
@@ -1032,3 +1042,104 @@ for (const mode of ["natural", "nudge", "off"]) {
     } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
   }, 120000)
 }
+
+for (const mode of ["worker", "import"]) test.skipIf(!ready)("code right via " + mode + " stays open through restart, correction and a later exact match", async () => {
+  const dir = mkdtempSync("./test-code-right-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const target = { ...job, source: "src/value.c" }
+  const file = resolve(dir, "verdicts.json"), plan = resolve(dir, "plan.json")
+  try {
+    const patch = fixture(game, false, true)
+    prepare(j.db, game)
+    j.end(j.start(target), "nothing", {})
+    writeFileSync(file, "[]")
+    const whole = patch(target.source, "stack")
+    const incoming = resolve(dir, "incoming.json")
+    writeFileSync(incoming, JSON.stringify([{ ...target, patch: whole, note: "new body", code_right: true }]))
+    const [row] = await Effect.runPromise(importJobs(incoming, game))
+    expect(row.imported.code_right).toBe(true)
+    const factsTool = factsKit(dir)
+    const edit = (path: string, old: string, replacement: string) => call("edit", { path, old, replacement })
+    const other = { ...job, symbol: "concurrent", source: "src/concurrent.cpp" }
+    const next = patch(other.source, "unrelated")
+    const { id, previous } = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image, undefined, file)
+      const { id, snapshot } = yield* shared.dispatch(target)
+      let previous = ""
+      const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool, search: false,
+        ...(mode === "import" && { imported: row.imported }) }, () => {}, mode === "import" ? [] : [
+        edit(target.source, "base", "stack"), edit("src/other.c", "base", "extra"), finish,
+        edit("src/other.c", "extra", "base"), finish, { text: "Done" }
+      ], async input => {
+        expect(input.codeRight).toContain("not exact")
+        expect(input.codeRight).toContain("stack argument")
+        expect(input.patch).toBe(whole)
+        previous = j.start(other)
+        await Effect.runPromise(shared.integrate({ ...other, job: previous, patch: next }, {
+          patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+        }))
+        j.end(previous, "passed", {})
+        return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Register change." }),
+          usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+      })
+      expect(result.check).toMatchObject({ code_right: true, fresh: true, stack_only: true, score_after: 99, integrated: shared.latest() })
+      const data = j.export(id)!
+      expect(data.integrations).toMatchObject([{ result: { exact: 1, codeRight: { unit: "demo", symbol: "demo", bytes: 100 } } }])
+      expect(data.integrations[0].result.codeRight.parent).not.toBe(snapshot.commit)
+      expect(data.reviews).toHaveLength(1)
+      if (mode === "worker") expect(data.answers.find(a => a.name === "finish")?.text).toContain("src/value.c:1")
+      return { id, previous }
+    })).pipe(Effect.provide(AgentHost.layer)))
+    const catalog = new Catalog(j.db, game)
+    expect(status(j.db, catalog).lastHour.scores).toMatchObject({ codeRight: 1, exact: 1, repairs: 0 })
+    expect(catalog.open(target)?.score).toBe(99)
+    expect(add(j.db, catalog, { names: [target], note: "New frame evidence." }).added).toBe(1)
+    await Effect.runPromise(verify(j.db, game, image, true))
+    writeFileSync(file, JSON.stringify([{ job: previous, verdict: "nudge", why: "Withdraw the unrelated change." }]))
+    await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ job: id, result: { exact: 0, codeRight: { bytes: 100 } } }])
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image)
+      const { id, snapshot } = yield* shared.dispatch(target)
+      expect(readFileSync(resolve(snapshot.game, target.source), "utf8")).toBe("stack\n")
+      const result = yield* work(target, id, j, { ...config, shared, ...snapshot, search: false }, () => {}, [
+        edit(target.source, "stack", "right"), finish, { text: "Done" }
+      ])
+      expect(result.check).toMatchObject({ score_after: 100, integrated: shared.latest() })
+    })).pipe(Effect.provide(AgentHost.layer)))
+    catalog.refresh()
+    expect(catalog.open(target)).toBeUndefined()
+    expect(catalog.progress().exact).toBe(1)
+    await Effect.runPromise(verify(j.db, game, image, true))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("code right ignores a false frame hint, requires undo evidence and accepts only a natural verdict", async () => {
+  const dir = mkdtempSync("./test-code-right-refusals-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const target = { ...job, source: "src/value.c" }
+  try {
+    const patch = fixture(game, false, true)
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image)
+      for (const mode of ["wrong diff", "disabled", "untagged", "unsure", "nudge"]) {
+        const { id, snapshot } = yield* shared.dispatch({ ...target, origin: "import" })
+        const imported = { patch: patch(target.source, mode === "wrong diff" ? "near" : "stack"), note: "check",
+          code_right: mode !== "untagged" }
+        const result = yield* work(target, id, j, { ...config, shared, ...snapshot, imported,
+          factsTool: mode === "disabled" ? "false" : factsKit(dir) }, () => {}, [], async () => ({
+            text: JSON.stringify({ verdict: mode, lines: ["extra"], why: "Check the body." }),
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }
+          }))
+        expect(shared.latest()).toBe(snapshot.commit)
+        expect(j.export(id)!.reviews).toHaveLength(["unsure", "nudge"].includes(mode) ? 1 : 0)
+        if (mode === "wrong diff") expect(result.check?.reasons.join(" ")).toContain("Stock MWCC")
+        if (mode === "disabled") expect(result.check?.reasons.join(" ")).toContain("complete measurement")
+        if (mode === "untagged") expect(result.check?.code_right).toBeUndefined()
+      }
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 60000)

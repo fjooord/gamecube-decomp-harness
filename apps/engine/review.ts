@@ -106,6 +106,7 @@ export function reviewInput(job: Job, patch: string, claim: string, before: stri
 export type Input = ReturnType<typeof reviewInput> & {
   support?: { claim: string; instructions: string }
   madeInThisRun?: ShownOrigin
+  codeRight?: string
   repair?: { description: string; functions: number; scoreAfter: number }
 }
 export type ReviewResponse = {

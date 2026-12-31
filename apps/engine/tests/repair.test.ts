@@ -71,6 +71,7 @@ test("only a supported import can use a fresh, passed repair check with falls", 
   const support = "Independent proof."
   expect(Schema.decodeUnknownOption(imports)([row])._tag).toBe("None")
   expect(Schema.decodeUnknownOption(imports)([{ ...row, support }])._tag).toBe("Some")
+  expect(Schema.decodeUnknownOption(imports)([{ ...row, support, code_right: true }])._tag).toBe("None")
   const movement = { unit: "demo", change: "code" as const, from: 90 }
   const better = ["a", "b", "c", "d"].map(name => ({ ...movement, function: name, to: 100 }))
   const falls = ["e", "f", "g"].map(name => ({ ...movement, function: name, to: 89.91, bytes: 0 }))
