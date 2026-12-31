@@ -231,9 +231,12 @@ def still_approved(request, check, changes, paths):
     if (check.get("status") != "passed" or check.get("patch") != request["patch"]
             or check.get("formatted") or check.get("worse") != []):
         return False
-    if check["score_after"] == 100:
-        return (bool(request.get("allow")) and request.get("repair") is None and not request.get("codeRight")
+    if request.get("repair") is None and not request.get("codeRight"):
+        # A moved exact import cannot turn itself into a partial repair.
+        return (check["score_after"] == 100 and bool(request.get("allow"))
                 and not unexpected_declines(changes, check["falls"], request["allow"]))
+    if check["score_after"] == 100:
+        return False
     if request.get("codeRight"):
         return (check["falls"] == [] and code_right_scores(request, changes)
                 and any(c["unit"] == request["unit"] and c["symbol"] == request["symbol"]
