@@ -450,7 +450,32 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     await Effect.runPromise(prepareSwitch(j, original, image, file, plan))
     expect(j.export(first)?.result.check.integrated).toBeDefined()
     expect(JSON.parse(readFileSync(plan, "utf8")).rows.map((r: { job: string }) => r.job)).toEqual([kept])
-    const corrected = await open(file, plan)
+    const verifying = new Database(historyPath(j.db))
+    const done = verifications(verifying).begin(4, initial, true)
+    try {
+      await expect(open(file, plan)).rejects.toThrow("Finish clean verification")
+      expect(j.export(first)?.result.check.integrated).toBeDefined()
+    } finally {
+      done({ revision: initial, equal: true, differences: [] })
+      verifying.close()
+    }
+    // Force the verifier's first write into the gap between approval and projection.
+    const otherConnection = new Database(historyPath(j.db))
+    otherConnection.run("PRAGMA busy_timeout=0")
+    const event = j.event.bind(j)
+    let locked = false
+    j.event = (...args) => {
+      if (args[1] === "switch") {
+        try { otherConnection.run("BEGIN IMMEDIATE; ROLLBACK") }
+        catch (error) {
+          if (!(error instanceof Error && /locked|busy/i.test(error.message))) throw error
+          locked = true
+        }
+      }
+      event(...args)
+    }
+    const corrected = await open(file, plan).finally(() => { j.event = event; otherConnection.close() })
+    expect(locked).toBe(true)
     expect(corrected).not.toBe(initial)
     expect(j.export(first)?.result.check.integrated).toBeUndefined()
     expect(j.export(first)?.job.status).toBe("clue")
@@ -463,6 +488,7 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     expect(readBuilds(j.db, 0, undefined, 2)).toMatchObject({ beforeCorrection: 2, verification: { covered: 0 } })
     cpSync(old, historyPath(j.db))
     expect(readBuilds(j.db, 0, undefined, 2, next.correction?.generation).state).toBe("unavailable")
+    await expect(Effect.runPromise(verify(j.db, original, image, true))).rejects.toThrow("corrected build history")
     expect(await open()).toBe(corrected)
     expect(readBuilds(j.db, 0).builds.map(b => b.job)).toEqual(["", kept])
     expect(await open(file, plan)).toBe(corrected)

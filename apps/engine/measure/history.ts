@@ -27,6 +27,11 @@ export function projection(history: Database) {
   return history.query("SELECT 1 FROM sqlite_master WHERE name='build_switch'").get()
     ? history.query<{ event: number }, []>("SELECT event FROM build_switch").get()?.event : undefined
 }
+// The first switch predates the generation marker. Later audits always have one.
+export function needsProjection(history: Database, change: { seq: number; previous?: number }) {
+  return change.previous ? projection(history) !== change.seq :
+    !history.query("SELECT 1 FROM sqlite_master WHERE name='before_switch'").get()
+}
 export function anchor(db: Database) {
   return db.query<{ id: string }, []>("SELECT id FROM job ORDER BY rowid LIMIT 1").get()?.id
 }
@@ -88,28 +93,30 @@ export function readBuilds(db: Database, after: number, through?: number, correc
     try {
       const first = anchor(db)
       if (!first && through !== undefined) return { state: "ok", builds: [] }
-      const head = history.query<{ journal: string }, []>("SELECT journal FROM build WHERE seq=1").get()
-      if (!first || (head && head.journal !== first)) throw new Error("Unrelated journal")
-      const generation = projection(history)
-      if (expectedGeneration && generation !== expectedGeneration) return { state: "unavailable", builds: [] }
-      let before: { exact: number } | null = null
-      if (correctedThrough !== undefined) {
-        // The switch commits before the corrected build rows are copied.
-        // Never present the temporary baseline as a loss of all progress.
-        if (!history.query("SELECT 1 FROM sqlite_master WHERE name='before_switch'").get() ||
-            !history.query("SELECT 1 FROM build WHERE seq=?").get(correctedThrough))
-          return { state: "unavailable", builds: [] }
-        before = history.query<{ exact: number }, [string]>(`SELECT result->>'$.exact' exact FROM before_switch
-          WHERE journal=? AND result->>'$.report' IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(first)
-      }
-      const builds = entries(history, first, after, through)
-      let verification
-      // A broken verification row must not hide a readable build series.
-      if (through === undefined) {
-        try { verification = readVerification(history) } catch { verification = null }
-      }
-      return { state: "ok" as const, builds, verification, ...(generation && { generation }),
-        ...(before && { beforeCorrection: before.exact }) }
+      return history.transaction(() => {
+        const head = history.query<{ journal: string }, []>("SELECT journal FROM build WHERE seq=1").get()
+        if (!first || (head && head.journal !== first)) throw new Error("Unrelated journal")
+        const generation = projection(history)
+        if (expectedGeneration && generation !== expectedGeneration) return { state: "unavailable" as const, builds: [] }
+        let before: { exact: number } | null = null
+        if (correctedThrough !== undefined) {
+          // The switch commits before the corrected build rows are copied.
+          // Never present the temporary baseline as a loss of all progress.
+          if (!history.query("SELECT 1 FROM sqlite_master WHERE name='before_switch'").get() ||
+              !history.query("SELECT 1 FROM build WHERE seq=?").get(correctedThrough))
+            return { state: "unavailable" as const, builds: [] }
+          before = history.query<{ exact: number }, [string]>(`SELECT result->>'$.exact' exact FROM before_switch
+            WHERE journal=? AND result->>'$.report' IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(first)
+        }
+        const builds = entries(history, first, after, through)
+        let verification
+        // A broken verification row must not hide a readable build series.
+        if (through === undefined) {
+          try { verification = readVerification(history) } catch { verification = null }
+        }
+        return { state: "ok" as const, builds, verification, ...(generation && { generation }),
+          ...(before && { beforeCorrection: before.exact }) }
+      })()
     } finally { history.close() }
   } catch {
     return { state: "unavailable" as const, builds: [] }

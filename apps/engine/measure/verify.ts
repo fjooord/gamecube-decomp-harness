@@ -3,7 +3,8 @@ import { Effect, Schema } from "effect"
 import { started } from "../agent-home"
 import { sameOwner } from "../lead/schema"
 import { sandbox } from "../sandbox"
-import { anchor, entries, historyPath, type Entry, type Measurement } from "./history"
+import { switched } from "./switch"
+import { anchor, entries, historyPath, needsProjection, type Entry, type Measurement } from "./history"
 
 const result = Schema.Struct({
   revision: Schema.String, equal: Schema.Boolean, error: Schema.optionalKey(Schema.String),
@@ -18,9 +19,23 @@ type Result = typeof result.Type
 
 // Verification never writes the worker journal or holds a transaction during a build.
 export function verifications(history: Database) {
-  history.run(`CREATE TABLE IF NOT EXISTS verification (
-    id INTEGER PRIMARY KEY, build INTEGER NOT NULL, revision TEXT NOT NULL,
-    at INTEGER NOT NULL, ms INTEGER NOT NULL, manual INTEGER NOT NULL, result TEXT NOT NULL)`)
+  // Upgrade in place. Old journals can have larger ids in an archived
+  // generation than in the current table, including an empty current table.
+  history.transaction(() => {
+    const old = history.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name='verification'").get()
+    if (old?.sql.includes("AUTOINCREMENT")) return
+    if (old) history.run("ALTER TABLE verification RENAME TO old_verification")
+    history.run(`CREATE TABLE verification (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, build INTEGER NOT NULL, revision TEXT NOT NULL,
+      at INTEGER NOT NULL, ms INTEGER NOT NULL, manual INTEGER NOT NULL, result TEXT NOT NULL)`)
+    if (old) history.run("INSERT INTO verification SELECT * FROM old_verification; DROP TABLE old_verification")
+    if (history.query("SELECT 1 FROM sqlite_master WHERE name='previous_verification'").get()) {
+      history.run(`INSERT INTO sqlite_sequence(name,seq) SELECT 'verification',0
+        WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='verification');
+        UPDATE sqlite_sequence SET seq=max(seq,coalesce((SELECT max(id) FROM previous_verification),0))
+        WHERE name='verification'`)
+    }
+  }).immediate()
   const accepted = history.query<{ seq: number }, []>(
     "SELECT seq FROM build WHERE seq>1 AND json_extract(result,'$.report') IS NOT NULL ORDER BY seq DESC LIMIT 1")
   type Attempt = { id: number; build: number; at: number; manual: number; result: string }
@@ -81,10 +96,18 @@ export const verify = Effect.fn("engine.verify")(function* (db: Database, game: 
     h => Effect.sync(() => h.close()))
   history.run("PRAGMA busy_timeout=5000")
   const checks = verifications(history)
-  const builds = entries(history, first).filter((e): e is Entry & { result: Measurement } => "report" in e.result)
-  const latest = builds.at(-1)
-  if (!latest) return yield* Effect.fail(new Error("No recorded game to verify"))
-  const complete = checks.begin(latest.seq, latest.result.revision ?? "", manual)
+  const reserve = history.transaction(() => {
+    const change = switched(db)
+    if (change && needsProjection(history, change))
+      throw new Error("Restart the engine to restore the corrected build history before verifying")
+    const builds = entries(history, first).filter((e): e is Entry & { result: Measurement } => "report" in e.result)
+    const latest = builds.at(-1)
+    if (!latest) throw new Error("No recorded game to verify")
+    return { builds, latest, complete: checks.begin(latest.seq, latest.result.revision ?? "", manual) }
+  }).immediate
+  const { builds, latest, complete } = yield* Effect.try({
+    try: () => reserve(), catch: cause => cause instanceof Error ? cause : new Error(String(cause))
+  })
   yield* Effect.addFinalizer(() => Effect.sync(() => { complete({ error: "Verification did not complete" }) }))
   const lookup = db.query<{ unit: string; symbol: string; started: number; patch: string }, [string]>(`
     SELECT json_extract(e.data,'$.unit') unit, j.symbol, j.started, json_extract(j.result,'$.check.patch') patch

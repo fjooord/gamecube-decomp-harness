@@ -120,7 +120,7 @@ export function switched(db: Database) {
 // final decision. A kill after it can recreate the projection from events.
 export const switchGame = Effect.fn("engine.switchGame")(function* (
   journal: Journal, game: string, box: Sandbox, script: string, base: Measurement,
-  hasBaseline: boolean, verdicts: string, file?: string, canReplace?: () => boolean
+  hasBaseline: boolean, verdicts: string, publish: (commit: () => void) => void, file?: string
 ) {
   const db = journal.db
   const work = yield* plan(db, verdicts)
@@ -177,9 +177,7 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
     if (verified.report !== latest.report || verified.revision !== latest.revision)
       return yield* Effect.fail(new Error("Cannot reproduce the switched game"))
   }
-  yield* Effect.try(() => db.transaction(() => {
-    if (prior && canReplace && !canReplace())
-      throw new Error("Finish clean verification and resolve any mismatch before correcting the game")
+  const commit = db.transaction(() => {
     const first = work.first
     const at = db.query<{ started: number }, [string]>("SELECT started FROM job WHERE id=?").get(first)!.started
     journal.event(first, "switch", { digest: work.digest, ...(prior && { previous: prior.seq }),
@@ -204,7 +202,8 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
           JSON.stringify({ patch: work.patches[i].patch, note, from: row.job }), row.job])
       }
     })
-  }).immediate())
+  }).immediate
+  yield* Effect.try({ try: () => publish(commit), catch: cause => cause instanceof Error ? cause : new Error(String(cause)) })
   console.log(`Switched to ${latest.exact}/${latest.total}. Integrated ${rows.filter(r => "report" in r.result).length} of ${work.exact.length} exact checks.`)
   return latest
 })

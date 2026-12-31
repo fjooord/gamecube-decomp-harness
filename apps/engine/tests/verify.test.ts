@@ -94,3 +94,26 @@ test("incomplete checks retry the same build, a dead verifier counts, and the th
   expect(checks.due(Date.now() + 3600000)).toBe(false)
   db.close()
 })
+
+test("an archived verifier cannot complete a newer attempt even after upgrading a journal", () => {
+  const db = new Database(":memory:")
+  try {
+    db.run(`CREATE TABLE build(seq INTEGER, result TEXT);
+      CREATE TABLE verification(id INTEGER PRIMARY KEY, build INTEGER, revision TEXT,
+        at INTEGER, ms INTEGER, manual INTEGER, result TEXT);
+      CREATE TABLE previous_verification AS SELECT 42 AS superseded,* FROM verification;
+      INSERT INTO previous_verification VALUES(42,9,7,'earlier',0,0,0,'{}')`)
+    const checks = verifications(db)
+    expect(checks.canReplace()).toBe(true)
+    const old = checks.begin(12, "old", true)
+    const oldId = readVerification(db)!.recent[0].id
+    db.run("INSERT INTO previous_verification SELECT 43,* FROM verification; DELETE FROM verification")
+    const current = verifications(db).begin(2, "new", true)
+    old({ revision: "old", equal: true, differences: [] })
+    current({ revision: "new", equal: false, differences: [] })
+    expect(checks.blocked()).toBe(true)
+    expect(readVerification(db)).toMatchObject({ blockedAt: 2, recent: [{ revision: "new", status: "mismatch" }] })
+    expect(oldId).toBeGreaterThan(9)
+    expect(readVerification(db)!.recent[0].id).toBeGreaterThan(oldId)
+  } finally { db.close() }
+})

@@ -4,7 +4,7 @@ import { sandbox, type Sandbox } from "../sandbox"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
 import { versionBundle } from "./bundle"
-import { anchor, entries, historyPath, outcome, projection, type Entry, type Outcome } from "./history"
+import { anchor, entries, historyPath, outcome, needsProjection, type Entry, type Outcome } from "./history"
 import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
 
@@ -75,16 +75,24 @@ const release = (version: Version) => Effect.suspend(() =>
 
 // The journal commits the check and the measurement in one transaction. The
 // viewer's sidecar is a projection. Repair a kill between those two writes.
-function openHistory(journal: Journal, history: Database, first: string) {
-  let log = recorder(history, first)
-  const change = switched(journal.db)
-  const rows = journal.db.query<{ data: string }, [number]>(
-    "SELECT data FROM event WHERE rowid>? AND kind='integration' ORDER BY rowid").all(change?.seq ?? 0)
-  // An older first switch has before_switch but no marker. A subsequent
-  // switch always needs its own projection, even when it has fewer rows.
-  if (change && (change.previous ? projection(history) !== change.seq :
-    !history.query("SELECT 1 FROM sqlite_master WHERE name='before_switch'").get())) {
-    history.transaction(() => {
+function openHistory(journal: Journal, history: Database, first: string, commit?: () => void) {
+  const log = recorder(history, first)
+  // The verifier pins its build and reserves its attempt under this same
+  // write lock. Hold it from the final check through replacing the projection.
+  return history.transaction(() => {
+    const requireIdle = () => {
+      if (!verifications(history).canReplace())
+        throw new Error("Finish clean verification and resolve any mismatch before correcting the game")
+    }
+    if (commit) {
+      requireIdle()
+      commit()
+    }
+    const change = switched(journal.db)
+    const rows = journal.db.query<{ data: string }, [number]>(
+      "SELECT data FROM event WHERE rowid>? AND kind='integration' ORDER BY rowid").all(change?.seq ?? 0)
+    if (change && needsProjection(history, change)) {
+      if (!commit) requireIdle() // Repair after the journal committed but the projection did not.
       history.run(`DROP TABLE IF EXISTS before_switch;
         CREATE TABLE before_switch AS SELECT * FROM build; DELETE FROM build;
         CREATE TABLE IF NOT EXISTS build_switch (event INTEGER PRIMARY KEY); DELETE FROM build_switch`)
@@ -100,19 +108,19 @@ function openHistory(journal: Journal, history: Database, first: string) {
         const e: Entry = JSON.parse(row.data)
         history.run("INSERT INTO build VALUES (?,?,?,?,?,?)", [e.seq, first, e.at, e.job, e.hash, JSON.stringify(e.result)])
       }
-    }).immediate()
-    return recorder(history, first)
-  }
-  for (const row of rows) {
-    const entry: Entry = JSON.parse(row.data)
-    const saved = log.saved[entry.seq - 1]
-    if (!saved) {
-      log.append(entry)
-      log.saved.push(entry)
-    } else if (saved.job !== entry.job || saved.hash !== entry.hash || saved.at !== entry.at)
-      throw new Error("The journal and build history disagree")
-  }
-  return log
+      return recorder(history, first)
+    }
+    for (const row of rows) {
+      const entry: Entry = JSON.parse(row.data)
+      const saved = log.saved[entry.seq - 1]
+      if (!saved) {
+        log.append(entry)
+        log.saved.push(entry)
+      } else if (saved.job !== entry.job || saved.hash !== entry.hash || saved.at !== entry.at)
+        throw new Error("The journal and build history disagree")
+    }
+    return log
+  }).immediate()
 }
 
 export const sharedGame = Effect.fn("engine.sharedGame")(function* (
@@ -142,9 +150,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     const original = log?.saved[0]?.result
     if (original && (!("report" in original) || original.report !== base.report || original.revision !== base.revision))
       return yield* Effect.fail(new Error("Prepared game differs from the recorded baseline"))
-    const migrated = verdicts && (yield* switchGame(journal, game, box, script, base, !!original, verdicts, prepared,
-      checks?.canReplace))
-    if (migrated) log = openHistory(journal, history, first!)
+    const migrated = verdicts && (yield* switchGame(journal, game, box, script, base, !!original, verdicts,
+      commit => { log = openHistory(journal, history, first!, commit) }, prepared))
     const byJob = new Map(candidates(db).map(c => [c.job, c]))
     let last = base
     for (const row of log?.saved.slice(1) ?? []) {
