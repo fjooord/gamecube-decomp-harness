@@ -41,7 +41,7 @@ pub fn is_made_up(name: str) -> bool {
 priv fn meaning_at(o: Object, section: u64, at: i64, most: i64, depth: u64) -> str {
     let sec = o.sections[section]
     if sec.is_code() {
-        return if o.function_at(section, at) is .Some(f) { with_offset(f.name, at - f.start.to_i64()) } else { "?${sec.name}+$at" }
+        return if o.function_at(section, at) is .Some(f) { with_offset(without_number(f.name), at - f.start.to_i64()) } else { "?${sec.name}+$at" }
     }
     let .Some(i) = o.thing_at(section, at) else { return "?${sec.name}+$at" }
     let s = o.symbols[i]
@@ -53,7 +53,7 @@ priv fn meaning_at(o: Object, section: u64, at: i64, most: i64, depth: u64) -> s
     let bytes = section_bytes(o, section, at, size)
     // Some sizes in the object of the game hold the padding too.
     while !bytes.is_empty() && bytes[bytes.len() - 1] == 0 { let _ = try bytes.pop() }
-    let named = if is_made_up(s.name) { "" } else { "${s.name.split("$")[0]}$$ with " }
+    let named = if is_made_up(s.name) { "" } else { "${without_number(s.name).split("$")[0]}$$ with " }
     let out = if bytes.is_empty() { "${named}constant 0" } else { "${named}constant 0x${std.text.to_hex(bytes)}" }
     // A table holds its pointers as relocations, over zeros.
     let k = sec.reloc_from(at.to_u64())
@@ -82,11 +82,35 @@ priv fn read_size(w: u32) -> i64 {
 /// What a relocation points to.
 priv fn meaning(o: Object, r: Reloc, depth: u64) -> str {
     let s = o.symbols[r.sym]
-    if s.section == 0 || s.section >= o.sections.len() { return with_offset(s.name, r.addend) }
+    if s.section == 0 || s.section >= o.sections.len() { return with_offset(without_number(s.name), r.addend) }
     meaning_at(o, s.section, s.value.to_i64() + r.addend, WHOLE, depth)
 }
 
 priv fn with_offset(name: str, offset: i64) -> str { if offset == 0 { name.clone() } else { "$name+$offset" } }
+
+/// The name without the number of a class inside of a function. This number depends on the other functions of the file, and the length in
+/// front of the class counts its digits: `26TSetup1$2172ShadowUtil_cpp` is `22TSetup1$ShadowUtil_cpp`.
+pub fn without_number(name: str) -> str {
+    let parts = name.split("$")
+    let out: str = parts[0].clone()
+    for i in 1..parts.len() {
+        let rest: str = parts[i].clone()
+        let digits: u64 = 0
+        while digits < rest.len() && "0123456789".contains(rest[digits..digits + 1]) { digits += 1 }
+        if digits > 0 && (try rest.find_from("_cpp", 0)).ok() is .Some(end) {
+            for at in 1..out.len() {
+                let length = out.len() - at + end + 5
+                let front = out[0..at]
+                if !front.ends_with("$length") { continue }
+                out = "${front[0..at - "$length".len()]}${length - digits}${out[at..]}"
+                rest = rest[digits..].clone()
+                break
+            }
+        }
+        out = "$out$$$rest"
+    }
+    out
+}
 
 /// The name of a variable, or "" when its value must tell which one it is. The number of a static variable in a function depends on the
 /// other functions of the file: `counter$714` is `counter$`, and the first, second or later one when more functions have a `counter`.
@@ -96,7 +120,7 @@ priv fn static_name(o: Object, i: u64) -> str {
     if is_made_up(s.name) { return "" }
     let .Some(end) = (try s.name.find_from("$", 1)).ok() else { return s.name.clone() }
     if o.sections[s.section].has_bytes() { return "" }
-    if s.name[end + 1..].starts_with("localstatic") { return s.name.clone() }
+    if s.name[end + 1..].starts_with("localstatic") { return without_number(s.name) }
     let base: str = s.name[0..end + 1].clone()
     let before: u64 = 0
     let all: u64 = 0
@@ -232,7 +256,7 @@ priv fn has_symbol(o: Object, label: str, n: u64) -> bool {
 /// What an address is, in the words of one function.
 priv fn address_here(o: Object, h: Held, more: i64, most: i64, mut seen: Vec<str>) -> str {
     let at = h.at + more
-    if h.section == 0 { return with_offset(static_object(o, h.name, mut seen) ?? h.name.clone(), at) }
+    if h.section == 0 { return with_offset(static_object(o, h.name, mut seen) ?? without_number(h.name), at) }
     if !o.sections[h.section].has_bytes() && o.thing_at(h.section, at) is .Some(i) {
         let s = o.symbols[i]
         if static_object(o, s.name, mut seen) is .Some(x) { return with_offset(x, at - s.value.to_i64()) }
