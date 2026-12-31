@@ -3,6 +3,7 @@ import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
 import { sandbox, type Sandbox } from "../sandbox"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
+import { versionBundle } from "./bundle"
 import { anchor, entries, historyPath, outcome, type Entry, type Outcome } from "./history"
 import { verifications } from "./verify"
 
@@ -76,7 +77,7 @@ export const writerLock = (db: Database) => Effect.acquireRelease(Effect.try(() 
   return lock
 }), lock => Effect.sync(() => lock.close()))
 
-type Version = { game: string; commit: string; scope: Scope.Closeable; users: number }
+type Version = { game: string; commit: string; scope: Scope.Closeable; users: number; bundle: ReturnType<typeof versionBundle> }
 const release = (version: Version) => Effect.suspend(() =>
   --version.users ? Effect.void : Scope.close(version.scope, Exit.void))
 
@@ -139,7 +140,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
         return yield* Effect.fail(new Error("Cannot reproduce the last combined report"))
       last = restored
     }
-    return { base, version: { game: box.dir, commit: last.revision!, scope: initial, users: 1 } }
+    const bundle = yield* Effect.cached(versionBundle(game, box.dir))
+    return { base, version: { game: box.dir, commit: last.revision!, scope: initial, users: 1, bundle } }
   }))
   let current: Version = version
   // A new journal gets its anchor from its first real job.
@@ -151,17 +153,19 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
   if (first) started()
   const checkout = Effect.gen(function* () {
     const lease = yield* Scope.fork(yield* Effect.scope)
-    const { game, commit } = yield* Effect.acquireRelease(Effect.sync(() => {
+    const { game, commit, bundle } = yield* Effect.acquireRelease(Effect.sync(() => {
       current.users++
       return current
     }), release).pipe(Scope.provide(lease))
-    return { game, commit, releaseVersion: Scope.close(lease, Exit.void) }
+    return { game, commit, bundle, releaseVersion: Scope.close(lease, Exit.void) }
   })
   const dispatch = (job: Parameters<Journal["start"]>[0]) => Effect.gen(function* () {
-    const snapshot = yield* checkout
+    const { bundle, ...snapshot } = yield* checkout
     const id = journal.start({ ...job, commit: snapshot.commit })
     started()
-    return { id, snapshot }
+    // Imports, verification and the builder always use local copies. Only
+    // worker checkouts need a transport from the stored snapshot.
+    return { id, snapshot: job.origin === "import" ? snapshot : { ...snapshot, bundle } }
   })
   const writer = yield* Semaphore.make(1)
   let broken = false
@@ -181,6 +185,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
           return { result: yield* build(box, "add", c), dir: box.dir }
         }))
+      const bundle = yield* Effect.cached(versionBundle(game, built.dir))
       const parent = current
       // A concurrent clean build can fail during Ninja. Serialize only
       // the final decision with its history insert, never either build.
@@ -199,7 +204,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (journal: Jou
         return yield* Effect.fail(error)
       }
       if ("report" in result) {
-        current = { game: built.dir, commit: result.revision!, scope: next, users: 1 }
+        current = { game: built.dir, commit: result.revision!, scope: next, users: 1, bundle }
         published = true
         yield* Effect.uninterruptible(release(parent))
       }

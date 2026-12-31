@@ -4,6 +4,7 @@ import { mkdir, readdir, realpath } from "node:fs/promises"
 import { resolve } from "node:path"
 import { Data, Effect, Scope } from "effect"
 import { sweepHomes } from "./agent-home"
+import type { versionBundle } from "./measure/bundle"
 
 export class SandboxError extends Data.TaggedError("SandboxError")<{
   message: string
@@ -54,6 +55,7 @@ export const sweep = Effect.gen(function* () {
 export interface SandboxConfig {
   image: string
   game?: string
+  bundle?: ReturnType<typeof versionBundle>
   commandSeconds: number
   cpus?: number
 }

@@ -285,6 +285,8 @@ export class Reader {
       replay: !!replay,
       instance: this.instance,
       cursor: this.cursor,
+      // A trace or an incremental response can omit other running jobs.
+      activeCount: this.active.size,
       places: this.places,
       waiting: this.waiting,
       inferred: this.inferred,

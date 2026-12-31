@@ -79,7 +79,7 @@ def prepare():
     revision = git("rev-parse", "HEAD")
     (base / "revision").write_text(revision + "\n")
     index = base / "like.pickle"
-    if not index.exists() or time.time() - index.stat().st_mtime >= 600:
+    if not index.exists() or not (base / "inlines.tsv").exists() or time.time() - index.stat().st_mtime >= 600:
         subprocess.run(["python3", "/opt/gc/like.py", "build"], check=True, stdout=sys.stderr)
     return revision
 

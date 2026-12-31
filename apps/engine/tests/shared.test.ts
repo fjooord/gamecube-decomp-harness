@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { Effect } from "effect"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { call } from "../fake"
 import { AgentHost } from "../mcp"
 import { sharedGame, writerLock } from "../measure"
+import { versionBundle } from "../measure/bundle"
 import { historyPath, readBuilds } from "../measure/history"
 import { verify } from "../measure/verify"
 import { Journal } from "../store"
@@ -52,7 +53,7 @@ default build/GMSJ01/report.json
     cp -a build/GMSJ01/src build/gc-base/build/GMSJ01/
     git rev-parse HEAD >build/gc-base/revision
     python3 score.py >build/gc-base/report.json
-    touch build/gc-base/like.pickle
+    touch build/gc-base/like.pickle build/gc-base/inlines.tsv
   `])
   return (file: string, text: string) => {
     writeFileSync(resolve(root, file), text + "\n")
@@ -61,6 +62,45 @@ default build/GMSJ01/report.json
     return patch
   }
 }
+
+test("a snapshot receives only new commits, changed objects and the prepared report", async () => {
+  const root = mkdtempSync("./test-bundle-")
+  const original = resolve(root, "original"), next = resolve(root, "current")
+  try {
+    const prepare = Bun.spawnSync(["sh", "-ec", `
+      mkdir -p original/build/GMSJ01/src original/build/gc-base/build/GMSJ01/src
+      cd original
+      git init -q
+      echo build/ >.gitignore; mkdir src; echo base >src/a.c
+      git add -A; git -c user.name=Test -c user.email=test@example.invalid commit -qm start
+      git rev-parse HEAD >build/gc-base/revision
+      echo old >build/GMSJ01/src/a.o
+      echo static >build/GMSJ01/src/b.o
+      cp -a src build/gc-base/
+      cp build/GMSJ01/src/*.o build/gc-base/build/GMSJ01/src/
+      echo old >build/GMSJ01/report.json; cp build/GMSJ01/report.json build/gc-base/
+    `], { cwd: root })
+    expect(prepare.exitCode).toBe(0)
+    cpSync(original, next, { recursive: true })
+    const commit = Bun.spawnSync(["sh", "-ec", `
+      echo changed >src/a.c
+      git -c user.name=Test -c user.email=test@example.invalid commit -qam update
+      git rev-parse HEAD >build/gc-base/revision
+      echo different >build/GMSJ01/src/a.o; echo new >build/GMSJ01/report.json
+    `], { cwd: next })
+    expect(commit.exitCode).toBe(0)
+    const bundle = await Effect.runPromise(versionBundle(original, next))
+    expect(bundle.bytes.includes("build/GMSJ01/src/b.o")).toBe(false)
+    const apply = () => Bun.spawnSync(bundle.install, { cwd: original, stdin: bundle.bytes })
+    const result = apply()
+    expect(result.stderr.toString()).toBe("")
+    expect(result.stdout.toString()).toBe(readFileSync(resolve(next, "build/gc-base/revision"), "utf8"))
+    for (const [name, value] of [["src/a.c", "changed"], ["build/GMSJ01/src/a.o", "different"],
+      ["build/GMSJ01/src/b.o", "static"], ["report.json", "new"]])
+      expect(readFileSync(resolve(original, "build/gc-base", name), "utf8").trim()).toBe(value)
+    expect(apply().exitCode).not.toBe(0)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
 
 test("one writer owns a journal and readers can open it", async () => {
   const dir = mkdtempSync("./test-writer-")
@@ -120,6 +160,7 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       const after = yield* shared.checkout
       expect(after.commit).toBe(shared.latest())
       expect(readFileSync(resolve(after.game, "build/gc-base/src/value.c"), "utf8")).toBe("right\n")
+      expect(existsSync(resolve(after.game, "build/gc-base/inlines.tsv"))).toBe(true)
       return after.commit
     })).pipe(Effect.provide(AgentHost.layer)))
     // Simulate a kill after the journal transaction but before the projection.

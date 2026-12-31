@@ -97,7 +97,7 @@ priv fn kind_of_value(g: Graph, n: u64) -> u8 { if g.value(n) is .Some(v) { v.ki
 /// A value in the words of the source.
 priv fn describe(c: Case, g: Graph, n: u64) -> str {
     let made = maker(c.record, g.class, n)
-    let where = if made is .Some(i) { line_text(c, source_line(c, i.id)) } else { "" }
+    let where = if made is .Some(i) { line_text(c.lines, source_line(c, i.id)) } else { "" }
     let op = if made is .Some(i) { ins_text(i) } else { "?" }
     let .Some(v) = g.value(n) else { return "a fixed register" }
     match v.kind {

@@ -92,7 +92,7 @@ export const work = Effect.fn("engine.work")(function* (
   const refresh = (patch: string) => Effect.gen(function* () {
     const scope = yield* Scope.fork(codingScope)
     const next = yield* config.shared!.checkout.pipe(Scope.provide(scope))
-    const replacement = yield* sandbox({ ...config, game: next.game }).pipe(Scope.provide(scope))
+    const replacement = yield* sandbox({ ...config, ...next }).pipe(Scope.provide(scope))
     const raw = yield* replacement.gc(["diff", ...targetArgs(job)])
     const original = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
     // A failed three-way merge leaves conflict markers. Where Git cannot
