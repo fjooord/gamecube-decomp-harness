@@ -1,5 +1,11 @@
 import type { Database } from "bun:sqlite"
 
+type Reading = { model: string; verdict: string; grade: string; why: string; hint: string }
+function reading(value: Record<string, unknown>): Reading {
+  const field = (key: string) => typeof value[key] === "string" ? value[key] : ""
+  return { model: field("model"), verdict: field("verdict"), grade: field("class"), why: field("why"), hint: field("hint") }
+}
+
 export type Item = {
   id: string
   unit: string
@@ -35,7 +41,9 @@ export type Item = {
   reason: string
   verdict: string
   judgeClass?: "supported" | "plausible" | "trick"
-  reviewBy?: "rule"
+  reviewBy?: "rule" | "audit"
+  readings?: { first: Reading; second?: Reading }
+  audit?: { accepted: boolean; reason: string; from?: string }
   fakeReason?: string
   hint?: string
   exact: boolean
@@ -58,7 +66,7 @@ function applyReview(row: Item, decision: {
   else delete row.judgeClass
   if (decision.hint) row.hint = decision.hint
   else delete row.hint
-  if (decision.by === "rule") row.reviewBy = "rule"
+  if (decision.by === "rule" || decision.by === "audit") row.reviewBy = decision.by
   else delete row.reviewBy
   if (decision.class === "trick" && decision.why) row.fakeReason = decision.why
   else delete row.fakeReason
@@ -150,7 +158,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','settled','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','review-pending','settled','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -290,7 +298,19 @@ export class Reader {
       row.exact = true
       if (this.gate) row.step = "Code review"
     }
-    if (kind === "review") {
+    // The saved check has only the combined verdict. Read the two answers
+    // from the review event and keep them through close and audit settlement.
+    if (kind === "review-pending" || kind === "review") {
+      if (d.first) row.readings = { first: reading(d.first), ...(d.second && { second: reading(d.second) }) }
+      else if (d.by !== "audit" && !d.correction) delete row.readings
+      if (kind === "review-pending") {
+        applyReview(row, { verdict: "pending" })
+        row.step = "Second judge checking"
+        return
+      }
+      if (d.by === "audit") {
+        row.audit = { accepted: d.verdict === "natural", reason: d.why, ...(d.settledJob && { from: d.settledJob }) }
+      }
       applyReview(row, d)
       row.step = row.commit && d.verdict === "natural" ? "Shared build" : "Final check"
       if (d.correction && this.correction) {
@@ -313,6 +333,7 @@ export class Reader {
       }
     }
     if (kind === "settled") {
+      row.audit = { accepted: d.decision === "accept", reason: d.reason }
       row.status = d.status
       row.reason = d.reason
       row.verdict = d.decision === "accept" ? "settled" : "nudge"
@@ -348,7 +369,10 @@ export class Reader {
       row.ended = at
       row.final = record?.check?.status === "passed" ? record.check.score_after : null
       row.savedNatural = row.final === 100 && record?.check?.review?.verdict === "natural" && !!record.check.patch
-      if (record?.check?.review) applyReview(row, record.check.review)
+      if (record?.check?.review && record.check.review.verdict !== row.verdict) {
+        delete row.readings
+        applyReview(row, record.check.review)
+      }
       this.gate ||= !!row.verdict
       row.reason = String(
         record?.error ??
@@ -449,6 +473,7 @@ export class Reader {
   }
 }
 export type Snapshot = ReturnType<Reader["read"]> & ReturnType<typeof import("../measure/history").readBuilds> & {
+  buildIssues?: import("./history").BuildIssue[]
   judgePending?: boolean
   repairGains?: number
   prompts?: string[]

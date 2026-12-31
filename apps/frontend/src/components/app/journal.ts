@@ -52,6 +52,7 @@ export function mergeJournal(prev: Snapshot | null, next: Snapshot): Snapshot {
   return {
     ...next, rows: [...rows.values()], events: prev.events.concat(next.events),
     builds: next.state === "ok" ? [...prev.builds, ...next.builds] : [],
+    buildIssues: next.state === "ok" ? [...prev.buildIssues ?? [], ...next.buildIssues ?? []] : [],
     result: next.result === undefined ? prev.result : next.result,
     ...(next.result === undefined && prev.repairGains !== undefined && { repairGains: prev.repairGains }),
   };
@@ -67,7 +68,7 @@ export function journalStream(key: string, range: string) {
       params.set("range", range);
       params.set("instance", snapshot?.instance ?? "");
       params.set("after", String(snapshot?.cursor ?? 0));
-      params.set("build", String(snapshot?.builds.at(-1)?.seq ?? 0));
+      params.set("build", String(Math.max(snapshot?.builds.at(-1)?.seq ?? 0, snapshot?.buildIssues?.at(-1)?.seq ?? 0)));
       const fetchAt = async (start: number) => {
         params.set("midnight", String(start));
         const response = await fetch("/api?" + params, { signal });

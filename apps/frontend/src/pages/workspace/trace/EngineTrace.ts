@@ -1,7 +1,7 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { codeRightLabel, finished, finishedLabel, formatScore, gateLabel, nearer, originLabel, repairLabel, reviewLabel, sharedRepair, stamp, withdrawalReason,
+import { approvedFalls, codeRightLabel, finished, finishedLabel, formatScore, gateLabel, heldReason, judgeAnswers, nearer, originLabel, repairedFacts, repairLabel, reviewLabel, sharedRepair, stamp, withdrawalReason,
   workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
@@ -70,6 +70,9 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const changes = !withdrawn && build && "changes" in build.result ? build.result.changes : [];
   const gained = changes.filter(finished).length;
   const repair = build && "report" in build.result && sharedRepair(build.result);
+  const measurement = !withdrawn && build && "report" in build.result ? build.result : undefined;
+  const falls = measurement ? approvedFalls(measurement) : [];
+  const facts = measurement ? repairedFacts(measurement) : "";
   const integrated = !build ? (job.integration?.reason ? "Previously refused · " + job.integration.reason : "")
     : "reason" in build.result ? "Not integrated · " + build.result.reason
     : ["Integrated", build.result.codeRight ? codeRightLabel : repair ? repairLabel(changes.filter(nearer).length) : gained ? finishedLabel(gained) : "",
@@ -160,25 +163,35 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
             d.patch ? fold("Diff", text(d.patch)) : null,
           ));
       }
+      case "review-pending": return row("First judge finished", "Waiting for the second judge", "text-soft");
+      case "settled": return row(d.decision === "accept" ? "Audit accepted · queued for recheck" : "Audit refused", text(d.reason));
       case "review":
         if (job.judgeClass && d.class === job.judgeClass) judgeReason = text(d.why);
         if (d.withdrawn && !d.class) return row("Withdrawn · fake", text(d.why, "Judge reason not recorded"), "text-warn");
         return row([d.withdrawn ? "Withdrawn" : d.correction ? "Gate correction" : withdrawn ? "Earlier gate" : "Gate", d.verdict, reviewLabel(d.class, d.by)].filter(Boolean).join(" · "),
-          [d.why, ...asArray(d.lines), d.hint && "Hint · " + d.hint].filter(Boolean).join(" "),
-          d.verdict === "natural" && !withdrawn ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
+          d.first ? "" : [d.why, ...asArray(d.lines), d.hint && "Hint · " + d.hint].filter(Boolean).join(" "),
+          d.verdict === "natural" && !withdrawn ? "text-up" : "text-warn", h.div.children(
+            d.first ? [d.first, d.second].map((value, i) => {
+              const answer = asObject(value);
+              return h.div.key(String(i)).class("mt-1 text-soft").children(
+                ["Judge " + (i + 1), answer.model, reviewLabel(answer.class, null) || answer.verdict || "No answer recorded",
+                  answer.why, ...asArray(answer.lines), answer.hint && "Hint · " + answer.hint].filter(Boolean).join(" · "));
+            }) : null,
+            d.patch ? fold("Diff", text(d.patch)) : null,
+          ));
       case "retry":
       case "review-retry": return row(kind === "retry" ? "Model gateway retry" : "Review gateway retry",
         "Attempt " + d.attempt + (d.ms ? " · " + d.ms + " ms" : ""), "text-warn");
       case "write-up": return row("Write-up", text(raw));
       case "write-up-error": return row("Write-up failed", text(raw, data), "text-down");
       case "error": return row("Error", text(raw, data), "text-down");
-      case "closed": return withdrawn ? row("Job finished before withdrawal") : row("Finished · " + job.status, job.reason);
+      case "closed": return withdrawn ? row("Job finished before withdrawal") : row("Finished · " + text(d.status, job.status), job.audit ? "" : job.reason);
       default: return null;
     }
   });
   const check = asObject(asObject(s.result).check);
-  const gateReason = withdrawn ? withdrawalReason(job) : job.fakeReason || judgeReason;
-  const gateTitle = withdrawn ? "Withdrawn" : job.judgeClass === "trick" ? "" : "Judge";
+  const gateReason = withdrawn ? withdrawalReason(job) : heldReason(job) || job.audit?.reason || job.fakeReason || (!job.readings && judgeReason);
+  const gateTitle = withdrawn ? "Withdrawn" : job.judgeClass === "trick" || job.readings || job.audit ? "" : "Judge";
   const rows: [string, string][] = [];
   rows.push(["Origin", originLabel(job)]);
   if (job.commit) rows.push(["Checkout", job.commit.slice(0, 12)]);
@@ -188,9 +201,11 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   if (check.status || latestCheck) rows.push(["Compiler check", check.status ? `${check.status} · ${pct(check.score_after)}` : latestCheck]);
   if (s.repairGains !== undefined) rows.push(["Independent code gains",
     s.repairGains + " at compiler check · template copies count once"]);
-  if (job.verdict) rows.push(["Gate", withdrawn || job.judgeClass === "trick" ? gateLabel(job) : job.verdict]);
+  if (job.verdict) rows.push(["Gate", gateLabel(job) || job.verdict]);
   if (job.final !== null) rows.push(["Saved", pct(job.final)]);
   if (integrated && !withdrawn) rows.push(["Full build", integrated]);
+  if (facts) rows.push(["Rechecked", facts]);
+  if (falls.length) rows.push(["Approved falls", "#" + build!.seq + " · " + falls.length + " reopened · stack only"]);
   if (job.lastTest) rows.push(["Last test", stamp(job.lastTest)]);
   if (job.lastCall) rows.push(["Last tool", stamp(job.lastCall)]);
   if (job.maxReplies > 1) rows.push(["No tool calls", job.maxReplies + " consecutive replies · " +
@@ -203,10 +218,12 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         h.strong.class("text-fg").children(job.recheckOf ? "Recheck note" : job.importFile ? "Import note" : "Lead note"),
         "\n", job.note,
       ) : null,
-      withdrawn || job.judgeClass || job.hint ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
-        h.strong.class(withdrawn ? "text-warn" : "text-fg").children(
-          [gateTitle, gateLabel(job)].filter(Boolean).join(" · ")),
+      withdrawn || job.judgeClass || job.hint || job.readings || job.audit ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
+        h.strong.class(withdrawn || heldReason(job) ? "text-warn" : "text-fg").children(
+          [gateTitle, gateLabel(job) || job.verdict].filter(Boolean).join(" · ")),
         gateReason ? " · " + gateReason : null,
+        judgeAnswers(job).map((answer, i) => h.div.key(String(i)).class("mt-1 text-soft").children(answer)),
+        job.audit?.from ? h.a.class("underline").attr("href", href(job.audit.from)).children("Original judge answers") : null,
         job.hint ? h.div.class("text-soft").children("Hint · " + job.hint) : null,
       ) : null,
       job.idea ? h.div.class("mb-3 break-words leading-relaxed text-soft").children(
@@ -219,6 +236,8 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       ) : null,
       scores.some(score => score.seq > 0) ? h.div.class("mb-3").children(TestProgressPanel(h, scores)) : null,
       rows.length ? InfoRows(h, { rows }) : null,
+      ...falls.map((c, i) => h.div.key("approved-" + i).class("wrap-anywhere text-down")
+        .children(c.unit + " · " + c.symbol + " · 100% → " + pct(c.after))),
       changes.length > 1 ? fold("Full-build changes", changes.map(c =>
         c.unit + " · " + c.symbol + " " + pct(c.before) + " → " + pct(c.after) + (c.after < c.before ? " ↓" : "")).join("\n")) : null,
       ...(build && "reason" in build.result ? build.result.declines ?? [] : []).map((c, i) =>

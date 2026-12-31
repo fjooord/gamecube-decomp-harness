@@ -74,7 +74,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
                 label === "Result" ? h.select.class("min-h-0 max-w-full border-0 bg-transparent p-0 text-inherit")
                   .attr("aria-label", "Filter worker verdict").value(verdict)
                   .on("change", ({ value }) => change("All", 0, value)).children(
-                    ["", "natural", "nudge", "unsure", "withdrawn", "supported", "plausible", "trick", "repair", "code right", "refused", "interrupted", "No gate"].map(v =>
+                    ["", "held", "natural", "nudge", "unsure", "withdrawn", "supported", "plausible", "trick", "repair", "code right", "refused", "interrupted", "No gate"].map(v =>
                       h.option.key(v || "all").attr("value", v).children(judgeLabel(v) || v || label))) : label)))),
             h.tbody.children(
               visible.map(render),
@@ -130,7 +130,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
     }, ["Symbol", "Saved", "Result"], r =>
       h.tr.key(r.id).class("row-rhythm-1").children(
         h.td.children(symbol(r.symbol, r.unit, r)), cell(score(r.final)),
-        cell(result(r), r.status === "withdrawn" ? "text-warn" : r.status === "failed" ? "text-down" : "text-soft",
+        cell(result(r), r.status === "withdrawn" || r.status === "held" ? "text-warn" : r.status === "failed" ? "text-down" : "text-soft",
           r.status === "withdrawn" ? withdrawalReason(r) : r.reason || result(r))),
     "No worker results in this group"),
     table("active", "Active", active.length, {

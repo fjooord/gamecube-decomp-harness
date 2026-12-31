@@ -7,6 +7,7 @@ import { Journal } from "../store"
 import { recorder } from "../measure"
 import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
+import { viewerHistory } from "../view/history"
 import { agentPrompts, judgePending, viewerJournal } from "../view/server"
 import { system, workerPrompt } from "../prompt"
 import { question, inspection, precedentGuide } from "../review"
@@ -14,6 +15,69 @@ import { question, inspection, precedentGuide } from "../review"
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
 const check = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "+return a+b;" }
+
+test("new build fields and outcomes do not hide other reports or weaken the writer's checks", () => {
+  const dir = mkdtempSync(join(tmpdir(), "viewer-history-"))
+  const j = new Journal(join(dir, "run.db"))
+  const db = new Database(historyPath(j.db), { create: true })
+  try {
+    const first = j.start(job)
+    const base = { exact: 2, total: 5, matchedBytes: 23, codeBytes: 50, report: "first", changes: [] }
+    recorder(db, first).record(null, base)
+    const add = (seq: number, value: unknown) => db.run("INSERT INTO build VALUES (?,?,?,?,?,?)",
+      [seq, first, seq, "job" + seq, "", JSON.stringify(value)])
+    add(2, { reason: "new engine refusal" })
+    add(3, { ...base, exact: 3, future: "private", rechecked: "future shape", changes: null })
+    add(4, { ...base, exact: 4, codeRight: { unit: "one", symbol: "two", bytes: 12, parent: "base" } })
+    add(5, { report: "broken" })
+    expect(readBuilds(j.db, 0).state).toBe("unavailable")
+    const live = viewerHistory(j.db, 0)
+    expect(live).toMatchObject({ state: "ok", builds: [
+      { seq: 1 }, { seq: 3, result: { exact: 3, changes: [] } }, { seq: 4, result: { exact: 4, codeRight: { bytes: 12 } } }
+    ], buildIssues: [
+      { seq: 2, kind: "refusal", missing: "refusal reason" },
+      { seq: 3, kind: "details", missing: "future, function changes, compiler recheck" },
+      { seq: 5, kind: "measurement" }
+    ] })
+    expect(JSON.stringify(live)).not.toContain("private")
+    expect(viewerHistory(j.db, 4)).toMatchObject({ builds: [], buildIssues: [{ seq: 5 }] })
+    expect(viewerHistory(j.db, 0, undefined, 4, 88).state).toBe("unavailable")
+    db.run("UPDATE build SET journal='unrelated' WHERE seq=3")
+    expect(viewerHistory(j.db, 1).state).toBe("unavailable")
+  } finally {
+    db.close()
+    j.db.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test("both readings survive the saved check and a hold keeps the answers after the audit", () => {
+  const j = new Journal(":memory:")
+  try {
+    const reader = new Reader(j.db)
+    const first = { model: "first", class: "supported", verdict: "natural", why: "Used here", lines: ["private"] }
+    const second = { model: "second", class: "plausible", verdict: "natural", why: "Ordinary access" }
+    const id = j.start(job)
+    j.event(id, "review-pending", { first, patch: "private" })
+    const pending = reader.read()
+    expect(pending.rows[0]).toMatchObject({ verdict: "pending", step: "Second judge checking", savedNatural: false })
+    j.event(id, "review", { ...first, first, second })
+    j.end(id, "passed", { check: { ...check, review: { verdict: "natural", class: "supported" } } })
+    const saved = reader.read(pending.cursor)
+    expect(saved.rows[0]).toMatchObject({ savedNatural: true, readings: {
+      first: { grade: "supported", why: first.why }, second: { grade: "plausible", why: second.why } } })
+    expect(JSON.stringify(saved)).not.toContain("private")
+    const hold = j.start(job)
+    j.event(hold, "review", { verdict: "held", first, second: { ...second, verdict: "nudge", class: "trick" } })
+    j.end(hold, "held", {})
+    const held = reader.read(saved.cursor)
+    expect(held.rows[0]).toMatchObject({ status: "held", final: null, savedNatural: false })
+    j.event(hold, "review", { by: "audit", verdict: "nudge", class: "trick", why: "Audit reason" })
+    j.event(hold, "settled", { status: "clue", decision: "refuse", reason: "Audit reason" })
+    expect(reader.read(held.cursor).rows[0]).toMatchObject({ status: "clue", reviewBy: "audit",
+      audit: { accepted: false, reason: "Audit reason" }, readings: { second: { grade: "trick" } } })
+  } finally { j.db.close() }
+})
 
 test("a shared repair job shares its worker's place while a standalone import occupies its own", () => {
   const journal = new Journal(":memory:")

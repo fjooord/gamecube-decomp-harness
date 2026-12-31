@@ -4,7 +4,8 @@ import { precedentGuide, reviewPrompt } from "../review"
 import { workerPrompt, writeUp } from "../prompt"
 import { localFontResponse } from "../../server/src/infrastructure/http/local-fonts"
 import { Effect } from "effect"
-import { anchor, readBuilds } from "../measure/history"
+import { anchor } from "../measure/history"
+import { viewerHistory } from "./history"
 import { codeGains, countGains } from "../repair"
 import { Reader } from "./reader"
 
@@ -81,7 +82,7 @@ export const serveViewer = (path: string, port: number, hostname = "127.0.0.1", 
                 Number(q.get("midnight"))
               )
               const cursor = q.get("instance") === data.instance ? Number(q.get("build")) : 0
-              const history = readBuilds(journal.db, Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0,
+              const history = viewerHistory(journal.db, Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0,
                 data.replay ? data.now : undefined, data.correction?.through, data.correction?.generation)
               const extra = q.get("section") === "agents" ? { prompts: agentPrompts(reader.workerPrompt) }
                 : q.get("section") === "knowledge" && !data.replay ? { library: journal.library(q.get("search") ?? "") }

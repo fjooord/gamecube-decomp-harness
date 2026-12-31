@@ -46,17 +46,20 @@ export function anchor(db: Database) {
   return db.query<{ id: string }, []>("SELECT id FROM job ORDER BY rowid LIMIT 1").get()?.id
 }
 
-export function entries(db: Database, first: string, after = 0, through?: number): Entry[] {
+export function buildRows(db: Database, first: string, after = 0, through?: number) {
   // Return a contiguous prefix. A later report includes every earlier patch,
   // even if measurement timestamps arrived out of order.
   const stop = through === undefined ? null : db.query<{ seq: number }, [number]>(
     "SELECT seq FROM build WHERE at > ? ORDER BY seq LIMIT 1").get(through)
   const rows = db.query<{ seq: number; journal: string; at: number; job: string; hash: string; result: string }, [number, number]>(
     "SELECT * FROM build WHERE seq > ? AND seq < ? ORDER BY seq").all(after, stop?.seq ?? Number.MAX_SAFE_INTEGER)
-  return rows.map(row => {
-    if (row.journal !== first) throw new Error("Build history belongs to a different journal")
-    return Schema.decodeUnknownSync(entry)({ ...row, result: JSON.parse(row.result) })
-  })
+  if (rows.some(row => row.journal !== first)) throw new Error("Build history belongs to a different journal")
+  return rows
+}
+
+export function entries(db: Database, first: string, after = 0, through?: number): Entry[] {
+  return buildRows(db, first, after, through).map(row =>
+    Schema.decodeUnknownSync(entry)({ ...row, result: JSON.parse(row.result) }))
 }
 
 type CleanCheck = {
@@ -91,7 +94,7 @@ export function readVerification(history: Database) {
 
 // A new measurement is independent of worker events. Keep its own cursor.
 export function readBuilds(db: Database, after: number, through?: number, correctedThrough?: number,
-  expectedGeneration?: number): {
+  expectedGeneration?: number, readEntries = entries): {
   state: "ok" | "missing" | "unavailable"; builds: Entry[]; beforeCorrection?: number
   generation?: number
   verification?: ReturnType<typeof readVerification> | null
@@ -118,7 +121,7 @@ export function readBuilds(db: Database, after: number, through?: number, correc
           before = history.query<{ exact: number }, [string]>(`SELECT result->>'$.exact' exact FROM before_switch
             WHERE journal=? AND result->>'$.report' IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(first)
         }
-        const builds = entries(history, first, after, through)
+        const builds = readEntries(history, first, after, through)
         let verification
         // A broken verification row must not hide a readable build series.
         if (through === undefined) {

@@ -24,20 +24,40 @@ export const judgeLabel = (grade: unknown) =>
 // The first withdrawals predate judge classes. Keep the original note and
 // verdict in the journal, and apply the display fallback only to withdrawals.
 export const displayClass = (row: Item) => row.judgeClass ?? (row.status === "withdrawn" ? "trick" : undefined);
-export const reviewLabels = { all: "All", rule: "Fake · former rule", reviewer: "Fake · reviewer" };
+export const reviewLabels = { all: "All", held: "Held", rule: "Fake · former rule", reviewer: "Fake · reviewer" };
 const fakeSource = (grade: unknown, by: unknown) =>
-  grade === "trick" ? by === "rule" ? "rule" : "reviewer" : undefined;
+  grade === "trick" && by !== "audit" ? by === "rule" ? "rule" : "reviewer" : undefined;
 export function reviewLabel(grade: unknown, by: unknown) {
+  if (by === "audit") return grade === "trick" ? "Fake · audit" : "Accepted by audit";
   const source = fakeSource(grade, by);
   return source ? reviewLabels[source] : judgeLabel(grade);
 }
-export const gateLabel = (row: Item) => row.judgeClass
-  ? reviewLabel(row.judgeClass, row.reviewBy) : judgeLabel(displayClass(row));
+export function gateLabel(row: Item) {
+  if (row.status === "withdrawn") return row.judgeClass ? reviewLabel(row.judgeClass, row.reviewBy) : "fake";
+  if (row.audit) return row.audit.accepted ? row.audit.from ? "Accepted by audit" : "Audit accepted · queued for recheck" : "Audit refused";
+  if (row.status === "held" || row.verdict === "held") return "Held for audit";
+  if (row.verdict === "pending") return "Second judge checking";
+  return reviewLabel(row.judgeClass, row.reviewBy);
+}
+export function judgeAnswers(row: Item) {
+  if (!row.readings) return [];
+  const { first, second } = row.readings;
+  const answer = (name: string, r: typeof first) =>
+    [name, r.model, judgeLabel(r.grade) || r.verdict || "No verdict", r.why, r.hint && "Hint · " + r.hint].filter(Boolean).join(" · ");
+  return [answer("Judge 1", first), second ? answer("Judge 2", second)
+    : row.verdict === "pending" ? "Judge 2 · checking" : "Judge 2 · no answer recorded"];
+}
+export function heldReason(row: Item) {
+  if (row.status !== "held" && row.verdict !== "held") return "";
+  return !row.readings ? "Judge answers unavailable. The audit decides."
+    : row.readings.second ? "The judges disagree. The audit decides." : "The second judge did not answer. The audit decides.";
+}
 // Only recorded verdicts can identify who caught a fake. Legacy withdrawals
 // still appear in All, without guessing a source from the display fallback.
 export function reviewGroups(all: Item[]) {
-  const groups: Record<keyof typeof reviewLabels, Item[]> = { all, rule: [], reviewer: [] };
+  const groups: Record<keyof typeof reviewLabels, Item[]> = { all, held: [], rule: [], reviewer: [] };
   for (const r of all) {
+    if (r.status === "held") groups.held.push(r);
     const source = fakeSource(r.judgeClass, r.reviewBy);
     if (source) groups[source].push(r);
   }
@@ -57,7 +77,32 @@ export const nearer = (c: Change) => c.after > c.before && c.after < 100;
 export const sharedRepair = (m: Measurement) => m.repair === true;
 export const publishedRepairs = (s: Snapshot) => new Set(s.builds.flatMap(b =>
   "report" in b.result && sharedRepair(b.result) ? [b.job] : []));
-export const codeRightLabel = "Code right, stack open";
+export const codeRightLabel = "Right code, stack still wrong";
+
+// Only the recheck on the published parent can approve a reopened match.
+// A requested allowance, an isolated check or a partial-score drop is insufficient.
+export function approvedFalls(m: Measurement) {
+  const approved = new Set<string>();
+  for (const f of m.rechecked?.falls ?? []) {
+    if (!f || typeof f !== "object" || !("approved" in f) || f.approved !== true ||
+        !("change" in f) || f.change !== "frame" || !("from" in f) || f.from !== 100 ||
+        !("unit" in f) || !("function" in f) || !("to" in f)) continue;
+    approved.add(JSON.stringify([f.unit, f.function, f.to]));
+  }
+  return m.changes.filter(c => c.before === 100 && c.after < 100 &&
+    approved.delete(JSON.stringify([c.unit, c.symbol, c.after])));
+}
+
+export function repairedFacts(m: Measurement) {
+  let sizes = 0, values = 0;
+  for (const f of m.rechecked?.facts ?? []) {
+    if (!f || typeof f !== "object" || !("state" in f) || f.state !== "repaired") continue;
+    if ("original" in f) values++;
+    else if ("map" in f) sizes++;
+  }
+  return [sizes && sizes + (sizes === 1 ? " size fixed" : " sizes fixed"),
+    values && values + (values === 1 ? " value fixed" : " values fixed")].filter(Boolean).join(" · ");
+}
 export function codeRightResults(s: Snapshot) {
   const jobs = new Set<string>(), open = new Map<string, number>();
   const target = (c: { unit: string; symbol: string }) => JSON.stringify([c.unit, c.symbol]);
@@ -132,8 +177,10 @@ export function verificationLabel(s: Snapshot, latest?: number) {
 export function correctionLabel(s: Snapshot) {
   const c = s.correction;
   if (!c) return "";
-  const current = s.builds.findLast(b => b.seq <= c.through && "report" in b.result)?.result;
-  const total = current && "report" in current && s.beforeCorrection !== undefined
+  const last = s.builds.findLast(b => b.seq <= c.through && "report" in b.result);
+  const current = last?.result;
+  const missing = s.buildIssues?.some(b => b.kind === "measurement" && b.seq <= c.through && b.seq > (last?.seq ?? 0));
+  const total = !missing && current && "report" in current && s.beforeCorrection !== undefined
     ? s.beforeCorrection.toLocaleString() + " → " + current.exact.toLocaleString() + " exact · " : "";
   const reason = [c.withdrawn ? c.withdrawn + " withdrawn" : "",
     c.nudges ? c.nudges + " marked as nudges" : "", c.unsure ? c.unsure + " marked unsure" : ""]
@@ -147,7 +194,8 @@ export function lastHour(s: Snapshot) {
   const since = s.now - 3_600_000;
   const done = s.rows.filter(r => r.ended !== null && r.ended >= since && r.ended <= s.now);
   const measured = progress(s.builds.filter(b => b.at <= s.now), since);
-  const rate = s.state === "ok" && measured && measured.start.at <= since && measured.points.length &&
+  const rate = s.state === "ok" && measured && !s.buildIssues?.some(b => b.kind === "measurement" && b.seq >= measured.start.seq) &&
+    measured.start.at <= since && measured.points.length &&
     measured.points.every(b => b.result.total === measured.start.result.total) ? measured.exact : null;
   const jobs = new Map(s.rows.map(r => [r.id, r]));
   let fromImports = 0, fromRechecks = 0, fromSearch = 0, unknown = 0;
@@ -177,6 +225,7 @@ export function lastHour(s: Snapshot) {
  * retries of a function count once, irrespective of the selected time range. */
 export function buildQueue(s: Snapshot) {
   const recorded = new Set(s.builds.map(b => b.job));
+  for (const b of s.buildIssues ?? []) recorded.add(b.job);
   // A later audit replays accepted patches only. Earlier refusals still
   // have a decision in the worker journal, even after leaving build history.
   const pending = uniqueTargets(s.rows.filter(r => r.ended !== null && r.savedNatural && !r.integration && !recorded.has(r.id)));
@@ -186,7 +235,9 @@ export function buildQueue(s: Snapshot) {
     const reason = b.result.reason;
     reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
   }
-  return { pending: s.gate && s.state !== "unavailable" ? pending : null,
+  const otherRefusals = s.buildIssues?.filter(b => b.kind === "refusal" && b.at >= s.since).length ?? 0;
+  if (otherRefusals) reasons.set("reason unavailable", otherRefusals);
+  return { pending: s.gate && s.state !== "unavailable" ? pending : null, otherRefusals,
     reasons: [...reasons].map(([reason, count]) => count + " " + reason).join(" · ") };
 }
 
