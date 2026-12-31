@@ -276,7 +276,7 @@ class CombinedBuild(unittest.TestCase):
         request["falls"] = [row("loss", 89.4)]
         self.assertFalse(fits(falls=[row("loss", 89.49)]))
 
-    def test_a_repaired_size_needs_no_gain_but_no_fall_either(self):
+    def test_a_repaired_size_needs_no_gain_and_only_allowed_falls_beside_it(self):
         def size(name="helper", state="repaired"):
             return dict(unit="u", function=name, map=80, before=88, now=80, state=state, callers=["read"])
         frame = {"unit": "u", "function": "target", "from": 90, "to": 91, "change": "frame"}
@@ -301,6 +301,19 @@ class CombinedBuild(unittest.TestCase):
         self.assertFalse(fits(sizes=[], values=[value()]))  # The reviewed size is gone.
         self.assertFalse(fits(values=[value("5.0")], facts=[size(), value()]))
         self.assertFalse(fits(falls=[fall], **{"mode": "replay"}))
+        # Finished callers may fall by their frame when the owner allowed each of them.
+        drop, tug = ({"unit": "u", "function": n, "from": 100, "to": to, "change": "frame", "approved": True} for n, to in (("drop", 99.86), ("tug", 99.91)))
+        allow = dict(rows=[dict(unit="u", function=r["function"], to=r["to"], change="frame") for r in (drop, tug)])
+        for falls, rows, valid in [
+                ([drop, tug], allow["rows"], True),
+                ([drop, tug], allow["rows"][:1], False),
+                ([drop, tug, fall], allow["rows"], False),  # An unfinished one still needs the gains.
+                ([drop, dict(tug, approved=False)], allow["rows"], False),
+                ([drop, dict(tug, change="code")], allow["rows"], False),
+                ([drop, dict(tug, to=99.85)], allow["rows"], False)]:
+            for mode in ("add", "replay"):
+                self.assertEqual(fits(falls=falls, allow=dict(rows=rows), mode=mode), valid, (falls, rows, mode))
+        self.assertFalse(fits(falls=[drop, tug], allow=allow, sizes=[size(state="wrong")]))
         item = dict(repair=[], facts=[size()])
         build.replay_scores({}, [], item)
         for change in (dict(facts=[]), dict(facts=[size(state="unproved")]), dict(falls=[fall])):

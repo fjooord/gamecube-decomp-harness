@@ -142,7 +142,7 @@ test("require three separate code gains without an unapproved decline", () => {
     expect(repairProof({ ...check, ...extra })).toBeUndefined()
 })
 
-test("a repaired size or value proves a patch that moves no score, but never one with a fall", () => {
+test("a repaired size or value proves a patch that moves no score, and only allowed falls may stand beside it", () => {
   const row = { unit: "demo", function: "helper", map: 80, before: 88, now: 80, state: "repaired", callers: ["read"] }
   const value = { unit: "demo", function: "reader", original: "1.0", before: "2.0", now: "1.0", state: "repaired" }
   const check = { status: "passed" as const, patch: body, score_before: 90, score_after: 90,
@@ -157,6 +157,12 @@ test("a repaired size or value proves a patch that moves no score, but never one
     { falls: [fall] }, { worse: [fall] }, { status: "nothing" as const }, { score_after: 100 }])
     expect(repairProof({ ...check, ...change })).toBeUndefined()
   expect(repairProof({ ...check, falls: [fall], fresh: true, support: "The map." })).toBeUndefined()
+  const allowed = { ...fall, function: "finished", from: 100, to: 99.86, change: "frame" as const, approved: true }
+  const imported = { ...check, fresh: true, support: "The map.", allow: { by: "owner", words: "Yes.", rows: [] } }
+  expect(repairProof({ ...imported, falls: [allowed] })).toEqual([])
+  for (const change of [{ falls: [allowed, fall] }, { falls: [{ ...allowed, change: "code" as const }] },
+    { falls: [{ ...allowed, approved: false }] }, { falls: [allowed], allow: undefined }, { falls: [allowed], sizes: [] }])
+    expect(repairProof({ ...imported, ...change })).toBeUndefined()
 })
 
 test("a patch with a repaired size goes out whole, and once for each revision", async () => {

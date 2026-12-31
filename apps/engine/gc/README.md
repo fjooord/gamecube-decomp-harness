@@ -209,7 +209,7 @@ A row has `unit`, `function`, `map`, `before`, `now`, `state` and `callers`, at 
 - **Who pastes a function:** `gc check` compiles the file once more with `-inline off`. A call that is only there was pasted.
 - **To show the code,** a caller must have no wrong instruction at all, or it has at least half of the body at one place, with all its instructions. There, one in ten can use other registers. No caller may have more wrong instructions than before.
 - **It is a proof for this body only.** Every other shared change that moves a frame needs its own [vote](#each-shared-change-has-its-own-vote). One that the right size needs is proved by the map. An edit inside a normal function that moves its frame has no proof, unless it only calls the repaired function.
-- **It proves nothing** when a size gets lost, the code of some function gets worse or a finished function falls.
+- **It proves nothing** when a size gets lost, the code of some function gets worse, or a finished function falls that is not [allowed to](#falls-that-a-person-allowed).
 
 **How strong it is:** 5,781 small wrong rewrites of 989 bodies that have the right size today. 3,293 of them change the code of the body.
 
@@ -294,7 +294,8 @@ Beside such a fact, a shared text needs only 3 [families](#4-one-text-counted-ov
 
 - A function of the list that falls goes from `worse` to `falls`, and its row gets `"approved": true`. It must fall by its frame only, and its score may end at most 0.05 below `to`.
 - A listed fall by code, or one below that limit, refuses the edit as before. The reason says which of the two it is.
-- The list changes no other rule. The function still counts against the edit in the votes, a repaired size still proves nothing when a finished function falls, and an edit without a proof stays refused.
+- The function still counts against the edit in the votes, and an edit without a proof stays refused.
+- A repaired size, value or name still proves the edit when every finished function that falls is on the list and falls by its frame. With one other among them it proves nothing. Unfinished functions follow their own rules, and a change beside the repair that only moves frames still stands in `frame_parts`.
 - A fall that another rule already lets through has no `approved`.
 - A name that the report of the base does not have is a wrong call, and so is another `change` than `frame`. A listed function that does not fall does nothing. Other fields are ignored.
 

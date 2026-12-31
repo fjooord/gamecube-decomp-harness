@@ -91,8 +91,9 @@ export function assessRepair(check: Check) {
   // Only the engine supplies support, and only for a prepared import.
   const prepared = !!check.support && check.fresh === true
   if (check.falls?.length && !prepared) return { reason: "A worker repair cannot lower any score." }
-  // A repaired size or value is a proof outside of the scores, so none has to move.
-  if (!check.falls?.length && allRepaired(check).length) return { proof: codeGains(check.better) }
+  // A repaired size or value is a proof outside of the scores, so none has to move. Only frame falls that the owner allowed may stand beside it.
+  if (allRepaired(check).length && !check.falls?.some(f => !check.allow || f.approved !== true || f.change !== "frame"))
+    return { proof: codeGains(check.better) }
   const paths = parts(check.patch).map(pathOf)
   const rows = codeGains(check.better)
   if (!paths.some(path => header.test(path))) {

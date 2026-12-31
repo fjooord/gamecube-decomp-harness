@@ -497,7 +497,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         if r.before is .None && r.now is .Some(_) && !is_edited(edits, r.function) { seen.sizes[i] = SizeRow { state: "new", ..r.clone() } }
     }
     let repaired = seen.sizes.filter({ r => r.state == "repaired" })
-    let is_harmful = seen.sizes.any({ r => r.state == "lost" }) || seen.values.any({ r => r.state == "lost" }) || seen.moved.any({ m => m.code && m.to < m.from }) || worse.any({ w => w.from == 100.0 })
+    let is_harmful = spoils_repairs(allowed, seen.sizes, seen.values, seen.moved, worse)
     if is_harmful { repaired = [] }
     // A thing outside of the frames that is right now: a size of the map, or a value that a function reads.
     let by_fact = !repaired.is_empty() || (!is_harmful && seen.values.any({ r => r.state == "repaired" }))
