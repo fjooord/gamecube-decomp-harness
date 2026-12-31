@@ -101,7 +101,7 @@ def integration(path):
     import sqlite3
     from pathlib import Path
 
-    assert not Path(path).exists() and os.environ["ENGINE_IMAGE"] == "lead-queue-test"
+    assert not Path(path).exists() and os.environ["ENGINE_IMAGE"].split(":", 1)[0] == "lead-queue-test"
     cli = ["bun", "apps/engine/cli.ts"]
     command = cli + ["lead", "--db", path]
 

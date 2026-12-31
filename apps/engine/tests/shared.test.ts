@@ -10,6 +10,7 @@ import { writerLock } from "../lead/schema"
 import { versionBundle } from "../measure/bundle"
 import { historyPath, readBuilds } from "../measure/history"
 import { Journal } from "../store"
+import { sandbox } from "../sandbox"
 import { work } from "../worker"
 
 const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
@@ -137,7 +138,16 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
       const newest = shared.latest()
       expect(newest).not.toBe(before)
       expect(existsSync(snapshot.game)).toBe(true)
-      const result = yield* work(job, id, j, { ...config, shared, ...snapshot }, () => {}, [
+      const calls: string[] = []
+      let busy = false
+      const open = (game: string) => Effect.gen(function* () {
+        if (busy) throw new Error("The only box is still occupied")
+        busy = true
+        calls.push("open")
+        yield* Effect.addFinalizer(() => Effect.sync(() => { busy = false; calls.push("close") }))
+        return yield* sandbox({ ...config, game }).pipe(Effect.orDie)
+      })
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot, open }, () => {}, [
         call("test_variants", { idea: "first", expect: "match", variants: [
           { id: "a", edits: [{ path: job.source, old: "base", new: "forced" }] }
         ] }), call("keep_variant", { test_id: "$a" }), finish,
@@ -145,6 +155,7 @@ test.skipIf(!ready)("a refused combination moves the same worker to the latest c
         call("edit", { path: job.source, old: "forced", replacement: "right" }), finish, { text: "Done" }
       ])
       expect(result.status).toBe("passed")
+      expect(calls).toEqual(["open", "close", "open", "close"])
       expect(result.check?.integrated).toBe(shared.latest())
       const data = j.export(id)!
       expect(data.job.commit).toBe(before)

@@ -63,7 +63,6 @@ export interface SandboxConfig {
 // local backend knows how a version becomes a writable checkout.
 export interface Sandbox {
   name: string
-  dir: string
   exec(argv: string[], input?: string, seconds?: number): Effect.Effect<string, SandboxError>
   gc(args: string[], input?: string): Effect.Effect<string, SandboxError>
 }
@@ -130,5 +129,5 @@ export const sandbox = Effect.fn("engine.sandbox")(function* (config: SandboxCon
     if (input === undefined) return exec(command)
     return exec(["sh", "-ec", `p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"; "$@" "$p"`, "gc", ...command], input)
   }
-  return { name, dir, exec, gc } satisfies Sandbox
+  return { name, dir, exec, gc } satisfies Sandbox & { dir: string }
 })
