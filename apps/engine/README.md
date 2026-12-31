@@ -172,3 +172,11 @@ python3 apps/engine/view/replay.py recording.sqlite playback.sqlite --speed 20
 
 Point the dashboard at playback.sqlite while the script runs. Add `--loop` to repeat,
 `--places 100` to reschedule, or `--pause-at 120` to inspect the first two minutes.
+
+Add `--builds` to copy the recording's matching `.builds.sqlite` history and
+reveal each combined report when the replay clock reaches it. Use the original
+worker schedule. Changing the pool size can change the order of the patches.
+For a copy with reviews and builds added after the run, set `afterRun: true` in
+the start events. The viewer labels that recording and shows run times. Keep
+the actual measurements separately. For a serial rebuild, each report appears
+at the later of job completion and the prior report, plus its measured duration.

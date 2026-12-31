@@ -49,6 +49,11 @@ describe("combined builds", () => {
     expect(tapeClass(-1)).toBe("text-down");
   });
 
+  it("labels the latest total when two reports nearly coincide", () => {
+    const chart = engineChartModel(engineSeries([...history, build(8, 12001, 14, 109)], 2000, false));
+    expect(visibleMarkLabels(chart.marks)).toEqual([true, false, false, true]);
+  });
+
   it("does not fabricate builds when the range contains no measurements", () => {
     expect(engineChartModel(engineSeries(history, 13000, false))).toMatchObject({
       hasLine: false, marks: [{ heading: "Carried in", diff: NaN }],

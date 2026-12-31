@@ -50,6 +50,7 @@ export class Reader {
   private places = 0
   private waiting: number | null = null
   private gate = false
+  private afterRun = false
   private inferred = false
   private replay: boolean
   private generation = 0
@@ -79,6 +80,7 @@ export class Reader {
   private apply({ job, at, kind, data, seq }: Entry & { job: string }) {
     const d = JSON.parse(data)
     if (kind === "start") {
+      this.afterRun ||= d.afterRun === true
       let place = d.place ?? 1
       while (this.active.has(place)) place++
       this.active.add(place)
@@ -200,6 +202,13 @@ export class Reader {
   }
 
   read(after = 0, id = "", range = "all", midnight = 0) {
+    // A replay can advance or rewind while a large batch is being read. The
+    // worker rows and the cutoff for the build chart must share one clock.
+    if (this.replay) return this.db.transaction(() => this.readAtClock(after, id, range, midnight))()
+    return this.readAtClock(after, id, range, midnight)
+  }
+
+  private readAtClock(after: number, id: string, range: string, midnight: number) {
     const replay = this.replay
       ? this.db
           .query<{ clock: number; finished: number; generation: number }, []>(
@@ -213,7 +222,7 @@ export class Reader {
       this.rows.clear()
       this.usage = []
       this.active.clear()
-      this.gate = this.inferred = false
+      this.gate = this.inferred = this.afterRun = false
       this.waiting = null
       this.cursor = this.places = this.last = after = 0
     }
@@ -256,7 +265,8 @@ export class Reader {
       places: this.places,
       waiting: this.waiting,
       inferred: this.inferred,
-      gate: this.gate,
+      gate: this.gate || this.afterRun,
+      afterRun: this.afterRun,
       rows: id ? (row ? [row] : []) : [...this.rows.values()].filter((r) => r.revision > after),
       events,
       result: events.length ? this.result(id) : undefined

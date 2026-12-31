@@ -7,6 +7,7 @@ import { candidates, recorder } from "../measure"
 import { entries, historyPath, readBuilds, type Entry, type Measurement } from "../measure/history"
 import { progress } from "../measure/progress"
 import { Journal } from "../store"
+import { Reader } from "../view/reader"
 
 const target = { symbol: "add", unit: "demo", source: "src/demo.c" }
 const saved = { status: "passed", score_after: 100, review: { verdict: "natural" }, patch: "patch" }
@@ -80,6 +81,51 @@ test("a live viewer discovers measurements without worker events or leaking patc
     j.db.close()
     rmSync(dir, { recursive: true })
   }
+})
+
+test("recorded builds follow the replay clock, including after a rewind", () => {
+  const dir = mkdtempSync(join(tmpdir(), "engine-replay-"))
+  const path = join(dir, "recording.db"), output = join(dir, "replay.db")
+  const replay = (...args: string[]) => Bun.spawnSync([
+    "python3", join(import.meta.dir, "../view/replay.py"), path, output, "--speed", "1000", "--builds", ...args
+  ])
+  try {
+    const journal = new Journal(path)
+    const first = journal.start(target)
+    journal.end(first, "passed", { check: saved })
+    journal.db.run("UPDATE job SET started=5, ended=20")
+    journal.db.run("UPDATE event SET at=5, data=json_set(data,'$.afterRun',json('true')) WHERE kind='start'")
+    journal.db.run("UPDATE event SET at=20 WHERE kind='closed'")
+    const builds = new Database(historyPath(journal.db), { create: true })
+    const log = recorder(builds, first)
+    log.record(null, base)
+    log.record({ ...candidate, job: first }, { ...base, exact: 11 })
+    log.record({ ...candidate, job: "retry" }, { reason: "duplicate" })
+    // A later decision cannot go out before the report it depends on.
+    builds.run("UPDATE build SET at=CASE seq WHEN 1 THEN 10 WHEN 2 THEN 40 ELSE 30 END")
+    builds.close()
+    journal.db.close()
+    expect(replay("--places", "2").success).toBe(false)
+    expect(replay().success).toBe(true)
+    const db = new Database(output)
+    try {
+      const reader = new Reader(db)
+      expect(reader.read()).toMatchObject({ finished: true, now: 40 })
+      db.run("UPDATE replay SET clock=10, finished=0, generation=generation+1")
+      const start = reader.read()
+      expect(start).toMatchObject({ replay: true, afterRun: true, gate: true, now: 10 })
+      expect(readBuilds(db, 0, start.now).builds.map(b => b.seq)).toEqual([1])
+      db.run("UPDATE replay SET clock=35")
+      expect(readBuilds(db, 1, reader.read().now).builds).toEqual([])
+      expect(readBuilds(db, 2, reader.read().now).builds).toEqual([])
+      db.run("UPDATE replay SET clock=40")
+      expect(readBuilds(db, 1, reader.read().now).builds.map(b => b.seq)).toEqual([2, 3])
+      db.run("UPDATE replay SET generation=generation+1, clock=5")
+      const rewind = reader.read()
+      expect(rewind.instance).not.toBe(start.instance)
+      expect(readBuilds(db, 0, rewind.now).builds).toEqual([])
+    } finally { db.close() }
+  } finally { rmSync(dir, { recursive: true }) }
 })
 
 test("time spacing, range baseline, loss of an exact function and refusals are visible", () => {

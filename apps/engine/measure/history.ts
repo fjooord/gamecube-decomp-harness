@@ -27,9 +27,13 @@ export function anchor(db: Database) {
   return db.query<{ id: string }, []>("SELECT id FROM job ORDER BY rowid LIMIT 1").get()?.id
 }
 
-export function entries(db: Database, first: string, after = 0): Entry[] {
-  const rows = db.query<{ seq: number; journal: string; at: number; job: string; hash: string; result: string }, [number]>(
-    "SELECT * FROM build WHERE seq > ? ORDER BY seq").all(after)
+export function entries(db: Database, first: string, after = 0, through?: number): Entry[] {
+  // Return a contiguous prefix. A later report includes every earlier patch,
+  // even if measurement timestamps arrived out of order.
+  const stop = through === undefined ? null : db.query<{ seq: number }, [number]>(
+    "SELECT seq FROM build WHERE at > ? ORDER BY seq LIMIT 1").get(through)
+  const rows = db.query<{ seq: number; journal: string; at: number; job: string; hash: string; result: string }, [number, number]>(
+    "SELECT * FROM build WHERE seq > ? AND seq < ? ORDER BY seq").all(after, stop?.seq ?? Number.MAX_SAFE_INTEGER)
   return rows.map(row => {
     if (row.journal !== first) throw new Error("Build history belongs to a different journal")
     return Schema.decodeUnknownSync(entry)({ ...row, result: JSON.parse(row.result) })
@@ -37,16 +41,17 @@ export function entries(db: Database, first: string, after = 0): Entry[] {
 }
 
 // A new measurement is independent of worker events. Keep its own cursor.
-export function readBuilds(db: Database, after: number): { state: "ok" | "missing" | "unavailable"; builds: Entry[] } {
+export function readBuilds(db: Database, after: number, through?: number): { state: "ok" | "missing" | "unavailable"; builds: Entry[] } {
   const path = historyPath(db)
   if (!existsSync(path)) return { state: "missing" as const, builds: [] }
   try {
     const history = new Database(path, { readonly: true })
     try {
       const first = anchor(db)
+      if (!first && through !== undefined) return { state: "ok", builds: [] }
       const head = history.query<{ journal: string }, []>("SELECT journal FROM build WHERE seq=1").get()
       if (!first || (head && head.journal !== first)) throw new Error("Unrelated journal")
-      const builds = entries(history, first, after)
+      const builds = entries(history, first, after, through)
       return { state: "ok" as const, builds }
     } finally { history.close() }
   } catch {

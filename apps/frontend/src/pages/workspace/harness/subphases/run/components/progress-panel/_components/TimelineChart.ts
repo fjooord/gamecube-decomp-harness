@@ -49,7 +49,10 @@ function markLabelTransform(mark: ChartMark): string {
 /** Dense build timestamps need space even when adjacent values differ. */
 export function visibleMarkLabels(marks: ReadonlyArray<ChartMark>): ReadonlyArray<boolean> {
   let last: { x: number; text: string } | null = null;
+  const latest = marks.at(-1);
   return marks.map((mark) => {
+    // Reserve the last label for the value shown in the chart header.
+    if (mark.metric && latest && mark !== latest && latest.x - mark.x < 20) return false;
     const text = mark.matched.toFixed(3);
     const visible = last === null || (mark.metric
       ? mark.x - last.x >= 20

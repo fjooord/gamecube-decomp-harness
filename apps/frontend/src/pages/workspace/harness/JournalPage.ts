@@ -30,7 +30,7 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
   if (!rows.length) return EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No builds in this period." });
   return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
     h.table.class("min-w-[800px]").children(
-      h.thead.children(h.tr.children(["Measured", "Patch", "Exact", "Matched code", "Changes"].map(label =>
+      h.thead.children(h.tr.children([s.afterRun ? "Run time" : "Measured", "Patch", "Exact", "Matched code", "Changes"].map(label =>
         h.th.key(label).children(label)))),
       h.tbody.children(rows.map(({ at, job, seq, result }) =>
         h.tr.key(String(seq)).class("row-rhythm-1").children(
@@ -119,7 +119,8 @@ export const JournalPage = definition.make({
       measured ? EngineProgressPanel(h, { builds: s.builds, since: s.since, byCode: model.code })
         : EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No combined build measured yet." }),
       h.div.class("flex flex-wrap items-center gap-3 px-3 py-2 text-[11px] text-dim").children(
-        measured ? h.span.children((measured.points.length ? "Measured " : "No builds in range · Last measured ") + stamp(measured.latest.at)) : null,
+        measured ? h.span.children((measured.points.length ? "" : "No builds in range · ") +
+          (s.afterRun ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
@@ -171,6 +172,7 @@ export const JournalPage = definition.make({
         ),
       ];
     };
+    const recording = s.afterRun ? " · Gate and builds added after the run" : "";
     return h.div.class("contents").children(
       PageHeader(h, {
         kicker: job?.unit ?? "Super Mario Sunshine",
@@ -184,11 +186,11 @@ export const JournalPage = definition.make({
             Button(h, { children: "Run", tone: !isHistory ? "primary" : "default", onClick: open("harness") }),
             Button(h, { children: "History", tone: isHistory ? "primary" : "default", onClick: open("harness", true) }),
           ] : null,
-          h.span.class("ml-auto text-[11px] text-dim").children(activity(s) + (s.last ? " · " + stamp(s.last) : "")),
+          h.span.class("ml-auto text-[11px] text-dim").children(activity(s) + (s.last ? " · " + stamp(s.last) : "") + recording),
           h.select.attr("aria-label", "Period").class("w-auto").value(journal.range).on("change", ({ value }) => Message.Range({ range: value }))
             .children([["all", "All time"], ["day", "Last 24h"], ["today", "Today"], ["hour", "Last hour"]].map(([key, label]) =>
               h.option.key(key!).attr("value", key).children(label))),
-        ) : null,
+        ) : recording ? h.span.class("text-[11px] text-dim").children(activity(s) + recording) : null,
         content(),
       ),
     );
