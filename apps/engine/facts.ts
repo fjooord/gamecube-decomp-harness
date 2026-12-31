@@ -133,7 +133,7 @@ export function unsupportedEdits(report: Report | undefined, parts: Check["parts
   const reasons: string[] = []
   if (!record(edits) || edits.complete !== true || !Array.isArray(edits.rows) || !edits.rows.length ||
       edits.rows.some(row => !record(row) || row.complete !== true || row.unmeasuredUsers) || !parts?.length)
-    reasons.push("Code right needs a complete measurement of the patch and each compilable part.")
+    reasons.push("Publishing partial code needs a complete measurement of the patch and each compilable part.")
   for (const part of parts ?? []) {
     if (part.effect === "code" && part.proves.length) continue
     reasons.push(`Remove the edit at ${part.file}:${part.line} and check again. This part shows no proven code benefit (${part.effect}).\n${part.hunk}`)

@@ -21,7 +21,7 @@ const hash = (data: string | Uint8Array) => new Bun.CryptoHasher("sha256").updat
 type Patch = { frames: string | null; job: string; symbol: string; unit: string; patch: string; verdict: string; started: number; ended: number
   audit: string | null; takeout?: Takeout
   integrated: string | null; review: string | null; falls: string | null; repair: string | null
-  permit: string | null; allow?: Approval; codeRight: number | null; parent: string | null; support: string | null; sizes: string | null; gameValues: string | null }
+  permit: string | null; allow?: Approval; codeRight: number | null; codeGain: number | null; parent: string | null; support: string | null; sizes: string | null; gameValues: string | null }
 
 // Read the same snapshot as the old measurement loop, including saved checks
 // from interrupted write-ups. Only an explicit correction changes a verdict.
@@ -37,6 +37,8 @@ function plan(db: Database, file: string) {
       SELECT j.id job,j.symbol,j.started,j.ended,e.data->>'$.unit' unit,
         j.result->>'$.check.frame_parts' frames, j.result->>'$.check.patch' patch,j.result->>'$.check.review.verdict' verdict,
         j.result->>'$.check.integrated' integrated,j.result->>'$.check.review' review,
+        CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.code_gain'=1
+          AND j.result->>'$.check.integrated' IS NOT NULL THEN 1 END codeGain,
         CASE WHEN j.result->>'$.check.fresh'=1 AND j.result->>'$.check.stack_only'=1
           AND j.result->>'$.check.code_right'=1 AND j.result->>'$.check.integrated' IS NOT NULL THEN 1 END codeRight,
         j.result->>'$.check.allow' permit, j.result->>'$.check.commit' parent,j.result->>'$.check.support' support,j.result->>'$.check.sizes' sizes,
@@ -48,7 +50,7 @@ function plan(db: Database, file: string) {
           THEN j.result->>'$.check.better' END repair
       FROM job j JOIN event e ON j.id=e.job AND e.kind='start'
       WHERE (j.ended IS NOT NULL OR integrated IS NOT NULL) AND j.result->>'$.check.status'='passed'
-        AND (j.result->>'$.check.score_after'=100 OR repair IS NOT NULL OR codeRight=1 OR audit IS NOT NULL) AND length(j.result->>'$.check.patch')>0
+        AND (j.result->>'$.check.score_after'=100 OR repair IS NOT NULL OR codeRight=1 OR codeGain=1 OR audit IS NOT NULL) AND length(j.result->>'$.check.patch')>0
       ORDER BY j.ended,j.rowid`).all()
     for (const p of exact) if (p.audit) p.takeout = importTakeout(db, p.job, p.patch, p.audit)
     for (const p of exact) if (p.permit) {
@@ -73,7 +75,7 @@ function plan(db: Database, file: string) {
         const row: Entry & { parent: string } = JSON.parse(data)
         const p = accepted.get(row.job)
         if (!p || hash(p.patch) !== row.hash || !("report" in row.result) || p.integrated !== row.result.revision
-            || !!p.codeRight !== !!row.result.codeRight || !!p.takeout !== !!row.result.auditProof)
+            || !!p.codeRight !== !!row.result.codeRight || !!p.codeGain !== !!row.result.codeGain || !!p.takeout !== !!row.result.auditProof)
           return yield* Effect.fail(new Error("Published patch and saved check disagree"))
         accepted.delete(row.job)
         previousMatches.push(...row.result.changes.filter(c => c.before < 100 && c.after === 100))
@@ -106,8 +108,8 @@ function replay(box: Sandbox, script: string, { patches, first, prefix }: Plan, 
     }
     console.log(`Checking ${prefix.length} prepared results and building ${patches.length - prefix.length} patches`)
     const raw = yield* box.exec(["python3", "-c", script], JSON.stringify({ mode: "switch",
-      patches: patches.map(({ job, symbol, unit, patch, started, frames, falls, repair, codeRight, parent, support, allow, takeout, sizes, gameValues }) =>
-        ({ job, symbol, unit, patch, started, codeRight, parent, support, allow, takeout, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
+      patches: patches.map(({ job, symbol, unit, patch, started, frames, falls, repair, codeRight, codeGain, parent, support, allow, takeout, sizes, gameValues }) =>
+        ({ job, symbol, unit, patch, started, codeRight, codeGain, parent, support, allow, takeout, falls: JSON.parse(falls ?? "[]"), repair: repair && JSON.parse(repair),
           reviewedParts: (JSON.parse(frames ?? "[]") as { id: string }[]).map(p => p.id),
           facts: [...JSON.parse(sizes ?? "[]"), ...JSON.parse(gameValues ?? "[]")] })), prefix }), 1800)
     const results = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(outcome)))(raw)
@@ -225,10 +227,10 @@ export const switchGame = Effect.fn("engine.switchGame")(function* (
       if ("reason" in row.result && !work.patches[i].takeout && (row.result.reason === "new frame part" ||
           (!prior && row.result.reason === "review changed patch"))) {
         const note = "Check and review the remaining changes after merging onto the shared game."
-        const { unit, patch, codeRight, allow, support, repair } = work.patches[i]
+        const { unit, patch, codeRight, codeGain, allow, support, repair } = work.patches[i]
         db.run(`INSERT INTO lead_target(unit,symbol,source,note,imported)
           SELECT ?,symbol,source,?,? FROM job WHERE id=?`, [unit, note,
-          JSON.stringify({ patch, note, from: row.job, code_right: !!codeRight,
+          JSON.stringify({ patch, note, from: row.job, code_right: !!codeRight, code_gain: !!codeGain,
             allow, support, repair: !!repair, reviewFrames: row.result.reason === "new frame part" }), row.job])
       }
     })

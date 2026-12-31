@@ -164,7 +164,7 @@ class CombinedBuild(unittest.TestCase):
 
     def test_owner_frame_limit_at_publish_correction_and_clean_replay(self):
         permit = dict(unit="b", function="same", to=99.8, change="frame")
-        gains = [{"unit": "a", "function": name, "from": 90, "to": 95, "change": "code"} for name in "xyz"]
+        gains = [{"unit": "a", "function": name, "from": 90, "to": 95, "change": "code", "code_errors_before": 4, "code_errors_after": 2} for name in "xyz"]
         request = dict(allow=dict(by="Owner", words="Allow this frame", rows=[permit]), repair=gains, patch="edit")
         for modify, ok in [({}, True), (dict(to=99.749), False), (dict(change="code"), False),
                            (dict(approved=False), False), (dict(unit="c"), False),
@@ -216,6 +216,51 @@ class CombinedBuild(unittest.TestCase):
             self.previous.write_text(report(90, start))
             self.assertEqual(self.attempt(report(100, end), falls=[fall])["exact"], 1)
 
+    def test_code_gain_uses_only_integer_errors_outside_the_frame_and_requires_supported_parts(self):
+        self.assertEqual(build.code_gain(6, 3, 400), dict(bytes=400, before=6, after=3))
+        self.assertEqual(build.code_gain(4, 2, 400), dict(bytes=400, before=4, after=2))
+        self.assertEqual(build.code_gain(50, 47, 400), dict(bytes=400, before=50, after=47))
+        for start, end in [(6, 4), (5, 3), (50, 48), (1, 1), (0, 0), (5, -1), (6, 2.5), (None, 0), (True, 0)]:
+            self.assertIsNone(build.code_gain(start, end, 400))
+        request = dict(unit="a", symbol="same", patch="seen", codeGain=True)
+        part = dict(file="a.cpp", line=1, effect="code", proves=["same"])
+        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=95, parts=[part],
+                     code_errors_before=8, code_errors_after=5, better=[dict(unit="a", function="same", change="code",
+                     code_errors_before=8, code_errors_after=5, **{"from": 90, "to": 95})])
+        gains = [dict(unit="a", symbol="same", before=90, after=95)]
+        self.assertTrue(approved(request, check, gains, set()))
+        for changed in (dict(better=[]), dict(code_errors_after=None), dict(code_errors_before=9), dict(map_errors=["lost name"]), dict(better=[dict(check["better"][0], change="frame")]),
+                        dict(sizes=[dict(state="lost")]), dict(values=[dict(state="lost")]),
+                        dict(parts=[]), dict(parts=[dict(part, effect="none")]), dict(frame_parts=[part]),
+                        dict(falls=[dict(change="frame")]), dict(parts=[dict(part, effect="kept")])):
+            self.assertFalse(approved(request, dict(check, **changed), gains, set()))
+
+    def test_frame_gain_and_a_siblings_code_gain_cannot_substitute_for_the_target(self):
+        # Four stack offsets are fixed. One wrong immediate becomes another wrong immediate.
+        self.previous.write_text(report(99.166, 80))
+        gate = dict(status="passed", parts_measured=True, frame_parts=[], patch="example", score_before=99.166,
+                    score_after=99.833, reasons=[], worse=[], falls=[], code_errors_before=2, code_errors_after=2,
+                    better=[dict(unit="a", function="same", change="code", code_errors_before=2, code_errors_after=2,
+                                 **{"from": 99.166, "to": 99.833}),
+                            dict(unit="b", function="same", change="code", code_errors_before=7, code_errors_after=4,
+                                 **{"from": 80, "to": 81})],
+                    parts=[dict(file="shared.h", line=1, effect="code", proves=["b same"])])
+        result = self.attempt(report(99.833, 81), gate=gate, codeGain=1)
+        self.assertEqual(result["reason"], "code-gain gate failed")
+        self.assertIn("outside the stack frame", result["detail"])
+
+    def test_code_gain_replay_checks_the_right_target_parent_size_and_remaining_error(self):
+        proof = dict(unit="a", symbol="same", bytes=400, parent="right", before=10, after=7)
+        item = dict(unit="a", symbol="same", codeGain=1)
+        gains = [dict(unit="a", symbol="same", before=90, after=93)]
+        def replay(**overrides):
+            build.replay_scores({("a", "same"): 90}, gains, dict(item, gainProof=dict(proof, **overrides)))
+        with patch.object(build, "git", return_value="right"):
+            replay()
+            for changed in [dict(after=8), dict(after=6.5), dict(parent="wrong"), dict(bytes=0), dict(symbol="other"), dict(unit="b")]:
+                with self.assertRaisesRegex(ValueError, "code gain"):
+                    replay(**changed)
+
     def test_code_right_requires_target_gain_below_100_and_no_loss_even_in_the_frame(self):
         item = dict(unit="a", symbol="same", patch="seen", codeRight=True)
         part = dict(file="a.cpp", line=7, effect="code", proves=["same"])
@@ -234,7 +279,7 @@ class CombinedBuild(unittest.TestCase):
             self.assertFalse(approved(item, dict(check, **changed), [gain], set()))
 
     def test_shared_repair_recounts_distinct_code_gains_and_refuses_every_loss(self):
-        proof = [dict(unit="a", function=str(i), change="code", family=None, **{"from": 90, "to": 95})
+        proof = [dict(unit="a", function=str(i), change="code", family=None, code_errors_before=4, code_errors_after=2, **{"from": 90, "to": 95})
                  for i in range(4)]
         changes = [dict(unit="a", symbol=str(i), before=90, after=95) for i in range(4)]
         proof[0]["family"] = proof[1]["family"] = "same"
@@ -243,6 +288,13 @@ class CombinedBuild(unittest.TestCase):
         self.assertFalse(build.enough_gains(changes, [*proof[:3], dict(proof[-1], change="frame")]))
         scores = {("a", str(i)): 90 for i in range(4)}
         build.replay_scores(scores.copy(), changes, {"repair": proof})
+        old = [{k: v for k, v in r.items() if not k.startswith("code_errors_")} for r in proof]
+        build.replay_scores(scores.copy(), changes, {"repair": old})
+        self.assertFalse(build.enough_gains(changes, old))
+        self.assertTrue(build.repair_refusal(dict(mode="replay"), changes, old, []))
+        for rows in [old[:-1] + proof[-1:], [dict(r, code_errors_after=4) for r in proof]]:
+            with self.assertRaisesRegex(ValueError, "Unverified shared repair"):
+                build.replay_scores(scores.copy(), changes, {"repair": rows})
         with self.assertRaisesRegex(ValueError, "Unverified shared repair"):
             build.replay_scores(scores, changes[:3], {"repair": proof})
         with self.assertRaisesRegex(ValueError, "Unapproved decline"):
@@ -250,7 +302,7 @@ class CombinedBuild(unittest.TestCase):
 
     def test_moved_repair_needs_the_reviewed_text_gains_and_bounded_falls(self):
         def row(name, end, start=90):
-            return {"unit": "u", "function": name, "from": start, "to": end, "change": "code"}
+            return {"unit": "u", "function": name, "from": start, "to": end, "change": "code", "code_errors_before": 4, "code_errors_after": 0}
         gains = [row("target", 99), row("a", 100), row("b", 100), row("c", 100)]
         fall = row("loss", 89.5)
         request = dict(patch="reviewed", repair=gains, falls=[fall])
@@ -309,7 +361,7 @@ class CombinedBuild(unittest.TestCase):
 
     def test_corrected_score_history_checks_the_new_parent_without_rejudging_older_builds(self):
         def row(name, end):
-            return {"unit": "u", "function": name, "from": 90, "to": end, "change": "code"}
+            return {"unit": "u", "function": name, "from": 90, "to": end, "change": "code", "code_errors_before": 4, "code_errors_after": 0}
         gains = [row("target", 99), row("a", 100), row("b", 100), row("c", 100)]
         item = dict(repair=gains, falls=[row("loss", 89.5)])
 

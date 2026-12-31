@@ -72,6 +72,13 @@ To try again, use `add_targets` with a new note about the remaining stack differ
 The next worker starts from the published text. Only new exact functions count in `gained`. The `lost` count tracks reopened matches after owner-approved imports.
 Use [code-right imports](README.md#code-right-stack-open) to check a saved patch. Remove unsupported edits and submit the new diff.
 
+### Better code, not finished
+
+`status.lastHour.scores.codeGain` counts improvements that entered the game below 100%.
+The next worker sees the last counts of code errors outside the stack frame and can improve that same function again.
+Submit a [code gain](README.md#better-code-not-finished) with `"code_gain": true` to check a saved patch.
+The target stays in `open_targets` and adds nothing to the exact count.
+
 ### When there are fewer files than workers
 
 Read `status.per_file`. It starts at 1. Use `set_workers` with `{"workers":64,"per_file":2}` to allow two workers per file.
