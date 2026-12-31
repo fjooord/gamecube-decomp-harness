@@ -5,6 +5,7 @@ import type { Job } from "./queue"
 import { sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { Check } from "./tools"
+import { differentFalls } from "./repair"
 
 // The standalone tool compares a commit to its parent. Make that pair in a
 // disposable local copy of the pinned base, without moving even the copy's HEAD.
@@ -90,10 +91,9 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
   job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string, score = 100,
   falls: Check["falls"] = []
 ) {
-  const start = Date.now()
   const dir = resolve(kit)
   let stage = "installation"
-  const measured = yield* Effect.gen(function* () {
+  const measure = Effect.gen(function* () {
     if (!existsSync(resolve(dir, "facts.py")) || !existsSync(resolve(dir, "gc"))) return
     stage = "sandbox"
     const box = yield* sandbox({ image, game, profile: { facts: dir }, cpus: 1, commandSeconds: 110 })
@@ -106,11 +106,20 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
     const r = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
     if (r.job !== id || r.symbol !== job.symbol || r.source !== job.source || r.revision !== JSON.parse(request).rev) return
     if (r.scoreAfter !== score) return
-    if (score < 100 && (!Array.isArray(r.nearer) || !Array.isArray(r.farther) ||
-        r.farther.some(row => !falls.some(f => f.unit === row.unit && f.function === row.function &&
-          f.from === row.from && f.to === row.to)))) return
+    if (score < 100 && (!Array.isArray(r.nearer) || !Array.isArray(r.farther))) return
     return r
   }).pipe(Effect.scoped, Effect.timeout(120000), Effect.catchCause(() => Effect.succeed(undefined)))
-  journal.event(id, "facts", { commit, ms: Date.now() - start, ...(measured ? { report: measured } : { failed: stage }) })
-  return measured && forJudge(measured)
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const start = Date.now()
+    const measured = yield* measure
+    const timing = { commit, ms: Date.now() - start }
+    const differences = score < 100 && measured && Array.isArray(measured.farther)
+      ? differentFalls(falls, measured.farther, true) : []
+    if (differences.length) {
+      journal.event(id, "facts", { ...timing, failed: "falls", incomplete: true, differences, attempt })
+      continue
+    }
+    journal.event(id, "facts", { ...timing, ...(measured ? { report: measured } : { failed: stage }) })
+    return measured && forJudge(measured)
+  }
 })

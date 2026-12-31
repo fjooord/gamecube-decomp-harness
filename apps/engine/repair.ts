@@ -27,6 +27,37 @@ export function codeGains(better: unknown) {
 export const countGains = (rows: readonly Gain[]) =>
   new Set(rows.map(r => r.family ? "template:" + r.family : JSON.stringify([r.unit, r.function]))).size
 
+// The facts kit measures scores, but only gc knows which losses are frame-only.
+// Compare both endpoints, not just the size of the decline.
+export function differentFalls(expected: Check["falls"], observed: readonly unknown[], facts = false) {
+  const key = (row: Gain) => JSON.stringify([row.unit, row.function])
+  const before = new Map((expected ?? []).map(row => [key(row), row]))
+  const after = new Map<string, Gain>()
+  const differences = new Set<string>()
+  const name = (row: Gain) => row.unit + " / " + row.function
+  for (const value of observed) {
+    const row = gain(value)
+    if (row._tag === "None") {
+      differences.add("invalid fall")
+      continue
+    }
+    const item = row.value, id = key(item)
+    const change = item.change ?? (facts ? before.get(id)?.change ?? "code" : undefined)
+    if (change !== "code") continue
+    if (after.has(id)) differences.add(name(item))
+    after.set(id, item)
+  }
+  for (const [id, row] of before) {
+    if (row.change !== "code") continue
+    const other = after.get(id)
+    if (!other || Math.abs(row.from - other.from) > 0.05 + 1e-12 || Math.abs(row.to - other.to) > 0.05 + 1e-12)
+      differences.add(name(row))
+    after.delete(id)
+  }
+  for (const row of after.values()) differences.add(name(row))
+  return [...differences]
+}
+
 const header = /\.(?:h|hpp|inc)$/
 const pathOf = (part: string) => /^\+\+\+ b\/(.+)$/m.exec(part)?.[1] ?? ""
 const parts = (patch: string) => patch.split(/(?=^diff --git )/m)

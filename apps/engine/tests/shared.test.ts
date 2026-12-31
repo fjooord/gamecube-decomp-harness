@@ -275,6 +275,32 @@ print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revis
   return kit
 }
 
+test.skipIf(!ready)("two incomplete repair measurements cause a named engine fault before review", async () => {
+  const dir = mkdtempSync("./test-repair-facts-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(game, false, true)
+    prepare(j.db, game)
+    const target = { ...job, source: "src/value.c" }
+    const id = j.start(target)
+    const kit = factsKit(dir), tool = resolve(kit, "facts.py")
+    writeFileSync(tool, readFileSync(tool, "utf8").replace("farther=farther", "farther=[]"))
+    const imported = { patch: patch("include/repair.h", "shared") + patch("src/other.c", "supported"),
+      note: "shared edit", repair: true, support: "Compare the four callers." }
+    const result = await Effect.runPromise(work(target, id, j, { ...config, game, factsTool: kit, imported },
+      () => {}, []).pipe(Effect.provide(AgentHost.layer), Effect.result))
+    expect(result._tag).toBe("Failure")
+    const data = j.export(id)!
+    expect(data.facts).toMatchObject([1, 2].map(attempt => ({ attempt, incomplete: true, failed: "falls",
+      differences: ["demo / fall0", "demo / fall1", "demo / fall2"] })))
+    expect(data.job.status).toBe("failed")
+    expect(data.result.error).toContain("Engine fault")
+    expect(data.reviews).toBeEmpty()
+    expect(data.integrations).toBeEmpty()
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 30000)
+
 for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via " + mode + " survives replay, restart and a clean check", async () => {
   const dir = mkdtempSync("./test-repair-")
   const game = mkdtempSync(resolve(dir, "game-"))

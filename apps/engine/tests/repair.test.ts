@@ -5,7 +5,7 @@ import { Journal } from "../store"
 import { tools } from "../tools"
 import type { Input } from "../review"
 import { emptyUsage } from "../gateway"
-import { codeGains, countGains, repairSearch, repairProof } from "../repair"
+import { codeGains, countGains, differentFalls, repairSearch, repairProof } from "../repair"
 import type { Check } from "../tools"
 
 const part = (path: string) => `diff --git a/${path} b/${path}
@@ -18,6 +18,17 @@ index 12345678..abcdef01 100644
 `
 const header = part("libs/include/common.hpp"), body = part("src/target.cpp")
 const caller = part("src/first.cpp"), next = part("src/second.cpp")
+
+test("facts and fresh checks agree on both endpoints of every code fall within 0.05", () => {
+  const a = { unit: "u", function: "a", from: 90, to: 89.9, bytes: 0, change: "code" as const }
+  const frame = { ...a, function: "b", change: "frame" as const, to: 89.99 }
+  const fact = { unit: "u", function: "a", from: 90.05, to: 89.85 }
+  expect(differentFalls([a, frame], [fact], true)).toEqual([])
+  expect(differentFalls([a], [frame, a])).toEqual([])
+  expect(differentFalls([a], [], true)).toEqual(["u / a"])
+  expect(differentFalls([a], [{ ...fact, unit: "v" }], true)).toEqual(["u / a", "v / a"])
+  expect(differentFalls([a], [{ ...fact, to: 89.8499 }], true)).toEqual(["u / a"])
+})
 
 function trial(score: (patch: string) => Partial<Check>) {
   const extract = repairSearch("src/target.cpp")
