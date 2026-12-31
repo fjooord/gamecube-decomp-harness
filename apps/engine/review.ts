@@ -95,7 +95,11 @@ export function reviewInput(job: Job, patch: string, claim: string, before: stri
     before: excerpt(before, job.symbol, Number(hunk?.[1] ?? 1)),
     after: excerpt(after, job.symbol, Number(hunk?.[2] ?? 1)), firstDiff, stackOnly, ...exactEdits(exactTests), ...(facts && { facts }) }
 }
-export type Input = ReturnType<typeof reviewInput> & { support?: { claim: string; instructions: string }; madeInThisRun?: ShownOrigin }
+export type Input = ReturnType<typeof reviewInput> & {
+  support?: { claim: string; instructions: string }
+  madeInThisRun?: ShownOrigin
+  repair?: { description: string; functions: number; scoreAfter: number }
+}
 export type ReviewResponse = {
   text: string; usage: { input: number; output: number; cacheRead: number; cacheWrite: number }
   classified?: boolean; model?: string; version?: string; calls?: number; effort?: string

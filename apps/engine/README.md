@@ -336,6 +336,19 @@ An import can also include `support` with up to 1,500 characters of outside evid
 The engine passes it to `gc check --support` in the private import sandbox and saves it with the check.
 The judge must verify the lead's claim in the tree. Workers cannot set this field.
 
+Use `"repair": true` for a shared header and its callers that improve the game while the target stays below 100%.
+This import requires `support`. Supply the target's source or an edited header. The engine looks up the target unit in `objdiff.json`.
+The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
+Copies of a template count once. Frame changes and gains without a change type do not count.
+The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.
+The journal counts a repair separately. Each function that reaches 100% counts in `gained`. The unfinished target remains available.
+
+For a mixed worker patch the engine tests the shared header in a separate job. No worker repair can lower a score.
+After a loss it adds one changed caller file at a time. After a compile error it adds the named callers,
+or tries all caller files once if the error names none. The target file always stays private.
+Each finish runs at most four new extraction checks and reuses earlier results on the same revision.
+After publication the same worker continues with its remaining edits on the new game.
+
 ```sh
 node_modules/.bin/engine import --from patches.json --workers 5
 ```

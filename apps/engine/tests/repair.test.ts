@@ -1,0 +1,80 @@
+import { expect, test } from "bun:test"
+import { Effect, Schema } from "effect"
+import { imports } from "../jobs"
+import { codeGains, countGains, repairSearch, repairProof } from "../repair"
+import type { Check } from "../tools"
+
+const part = (path: string) => `diff --git a/${path} b/${path}
+index 12345678..abcdef01 100644
+--- a/${path}
++++ b/${path}
+@@ -1 +1 @@
+-before
++after
+`
+const header = part("libs/include/common.hpp"), body = part("src/target.cpp")
+const caller = part("src/first.cpp"), next = part("src/second.cpp")
+
+function trial(score: (patch: string) => Partial<Check>) {
+  const extract = repairSearch("src/target.cpp")
+  const tried: string[] = []
+  const run = (changes: string, base = "base") => Effect.runPromise(extract(changes, () => base, patch => {
+    tried.push(patch)
+    return Effect.succeed({ job: "child", check: { patch, status: "rejected" as const, score_before: 90,
+      score_after: null, reasons: [], ...score(patch) } })
+  }))
+  return { tried, run }
+}
+
+test("a failed header build adds the named callers or tries all callers once if none are named", async () => {
+  for (const error of ["FAILED: build/src/second.o", "src/second.cpp:42", "compile error"]) {
+    const { tried, run } = trial(p => p.includes(next) ? { integrated: "rev" } : { reasons: [error] })
+    const all = error === "compile error"
+    expect(await run(header + caller + body + next)).toEqual({ job: "child", rest: all ? body : caller + body })
+    expect(tried).toEqual([header, header + (all ? caller : "") + next])
+  }
+})
+
+test("cached losses let a later finish add another caller on the same revision", async () => {
+  const { tried, run } = trial(p => p.includes(next) ? { integrated: "rev" } : { score_after: 95, worse: ["loss"] })
+  expect(await run(body)).toBeUndefined()
+  expect(await run(header + caller + body)).toBeUndefined()
+  expect(await run(header + caller + body + next)).toEqual({ job: "child", rest: body })
+  expect(tried).toEqual([header, header + caller, header + caller + next])
+  await run(header, "new")
+  expect(tried.at(-1)).toBe(header)
+})
+
+test("one finish runs at most four new extraction checks", async () => {
+  const { tried, run } = trial(() => ({ score_after: 95, worse: ["loss"] }))
+  await run(header + Array.from({ length: 10 }, (_, n) => part("src/" + n + ".cpp")).join(""))
+  expect(tried).toHaveLength(4)
+})
+
+test("only a supported import can use a fresh, passed repair check with falls", () => {
+  const row = { source: "src/target.cpp", unit: "demo", symbol: "target", patch: header, note: "repair", repair: true }
+  const support = "Independent proof."
+  expect(Schema.decodeUnknownOption(imports)([row])._tag).toBe("None")
+  expect(Schema.decodeUnknownOption(imports)([{ ...row, support }])._tag).toBe("Some")
+  const movement = { unit: "demo", change: "code" as const, from: 90 }
+  const better = ["a", "b", "c", "d"].map(name => ({ ...movement, function: name, to: 100 }))
+  const falls = ["e", "f", "g"].map(name => ({ ...movement, function: name, to: 89.91, bytes: 0 }))
+  const check = { ...row, support, status: "passed" as const, score_before: 90, score_after: 95,
+    reasons: [], fresh: true, better, worse: [], falls }
+  expect(repairProof(check)).toEqual(better)
+  for (const change of [{ support: undefined }, { fresh: false }, { status: "rejected" as const }])
+    expect(repairProof({ ...check, ...change })).toBeUndefined()
+})
+
+test("require three separate code gains without an unapproved decline", () => {
+  const gain = { unit: "a", function: "read", from: 90, to: 95, change: "code" as const, family: null }
+  const better = [gain, { ...gain, function: "copy", family: "template" }, { ...gain, function: "other" }]
+  const check = { status: "passed" as const, score_before: 90, score_after: 95, patch: header, reasons: [], better, worse: [] }
+  expect(repairProof(check)).toEqual(better)
+  expect(countGains(codeGains([gain, gain, { ...gain, function: "old", change: undefined }]))).toBe(1)
+  for (const last of [{ change: "frame" }, { change: undefined }, { family: "template" }, { function: "read" }, { to: 90 }])
+    expect(repairProof({ ...check, better: [...better.slice(0, 2), { ...better[2], ...last }] })).toBeUndefined()
+  for (const extra of [{ patch: body }, { status: "rejected" as const }, { score_after: 100 }, { worse: [gain] },
+    { falls: [{ ...gain, change: "frame" as const, from: 95, to: 94, bytes: 4 }] }])
+    expect(repairProof({ ...check, ...extra })).toBeUndefined()
+})

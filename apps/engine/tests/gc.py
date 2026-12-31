@@ -8,7 +8,8 @@ import sys
 
 args = sys.argv
 op = args[1]
-source = "value.txt"
+header = pathlib.Path("include/repair.h")
+source = "src/value.c" if header.exists() else "value.txt"
 value = pathlib.Path(source)
 if op != "keep":
     unit = args[args.index("--unit") + 1]
@@ -53,6 +54,19 @@ elif op == "check":
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[],
                   reasons=["The score fell."] if after < 90 else [], files=[source],
                   patch=subprocess.check_output(["git", "diff"], text=True))
+    if header.exists() and header.read_text().strip() == "shared" and "+++ b/include/repair.h" in result["patch"]:
+        result.update(status="passed", score_after=95, falls=[], better=[
+            {"unit": "demo", "function": name, "from": 90, "to": 95, "change": "code", "family": None}
+            for name in ("demo", "other", "third")])
+        other = pathlib.Path("src/other.c").read_text().strip()
+        if other == "supported":
+            assert args[-2:] == ["--support", "Compare the four callers."]
+            for i in range(4):
+                result["better"].append({"unit": "demo", "function": "match" + str(i), "from": 90, "to": 100, "change": "code"})
+            result["falls"] = [{"unit": "demo", "function": "fall" + str(i), "from": 90,
+                                "to": 89.91, "change": "code", "bytes": 0} for i in range(3)]
+        elif other != "caller":
+            result.update(status="rejected", worse=[{"function": "fourth"}])
 else:
     print(json.dumps({"error": "unknown command"}))
     sys.exit(2)

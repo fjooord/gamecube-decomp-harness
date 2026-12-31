@@ -14,6 +14,7 @@ import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./
 import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
 import { tools, type Progress } from "./tools"
+import { repairSearch } from "./repair"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
@@ -69,7 +70,7 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; support?: string }
+  imported?: { patch: string; note: string; support?: string; repair?: boolean; extracted?: boolean }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -80,12 +81,15 @@ export const work = Effect.fn("engine.work")(function* (
   script?: Script, scriptedReviewer?: Reviewer
 ) {
   const host = yield* AgentHost
+  if (config.imported?.repair && config.imported.extracted === undefined && !config.imported.support)
+    return yield* new WorkerError({ message: "A shared repair import needs support." })
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
   const open = (version: Pick<SandboxConfig, "game" | "bundle">) =>
     config.open && !config.imported ? config.open(version.game ?? "", version.bundle)
-      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker" })
+      : sandbox({ ...config, ...version, profile: config.imported ? "build" : "worker",
+          ...(config.imported?.repair && { commandSeconds: 300 }) })
   let base = config.game
   let box = yield* open(config).pipe(Scope.provide(active))
   journal.event(id, "container", { name: box.name })
@@ -101,7 +105,7 @@ export const work = Effect.fn("engine.work")(function* (
     if test -x /opt/gc/accessor; then echo accessor; fi
     /opt/gc/gc 2>/dev/null || :
   `])
-  const features = { accessor: support.startsWith("accessor\n"), tries: support.includes("--tries N") }
+  const features = { accessor: support.startsWith("accessor\n"), tries: !!config.imported?.extracted || support.includes("--tries N") }
   const system = workerPrompt(features)
   const budgetMs = (job.budget_minutes ?? 30) * 60000
   const state: Progress = { features, firstDiff: first.rows, stackOnly: first.stack_only, writing: false, deadline: 0, budgetMs, repeats: 0,
@@ -117,7 +121,7 @@ export const work = Effect.fn("engine.work")(function* (
     const original = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
     // A failed three-way merge leaves conflict markers. Where Git cannot
     // merge at all, retain applicable hunks and .rej files for the worker.
-    const applied = yield* replacement.exec(["sh", "-c", `
+    const applied = !patch ? "applied\n" : yield* replacement.exec(["sh", "-c", `
       p=$(mktemp); trap 'rm -f "$p"' EXIT; cat > "$p"
       if git apply --3way "$p" 2>&1; then
         echo applied
@@ -148,14 +152,17 @@ export const work = Effect.fn("engine.work")(function* (
     pauseQueue(down)
   }
   const reviewModel = config.reviewerModel ?? defaultReviewer
-  const recheck = (patch: string, args: string[]) => Effect.gen(function* () {
-    if (!base) return yield* new WorkerError({ message: "Missing pinned game" })
-    const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: 300 })
+  const stage = (clean: Sandbox, patch: string) => Effect.gen(function* () {
     const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/measure/build.py").text())
     const staged = yield* clean.exec(["python3", "-IS", "-c", script], JSON.stringify({ mode: "stage", patch }))
     const { reason } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(
       Schema.Struct({ reason: Schema.optionalKey(Schema.String) })))(staged)
     if (reason) return yield* new WorkerError({ message: reason })
+  })
+  const recheck = (patch: string, args: string[]) => Effect.gen(function* () {
+    if (!base) return yield* new WorkerError({ message: "Missing pinned game" })
+    const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: 300 })
+    yield* stage(clean, patch)
     return yield* clean.gc(args)
   }).pipe(Effect.scoped)
   const reviewer: Reviewer = script ? scriptedReviewer ?? (async () => ({
@@ -170,19 +177,38 @@ export const work = Effect.fn("engine.work")(function* (
       journal.event(id, "review-retry", { attempt, ms })
     }
   })
+  const extract = repairSearch(job.source)
+  // Keep each publication under its own job. The worker still owns its
+  // original session, reservation, private edits and coding deadline.
+  const tryRepair = (changes: string, note: string): Effect.Effect<{ job: string; rest: string } | undefined, unknown> =>
+    Effect.gen(function* () {
+      if (!config.shared || config.imported) return
+      const target = { unit: job.unit, symbol: job.symbol, source: job.source }
+      const shared = config.shared
+      return yield* extract(changes, shared.latest, patch => Effect.gen(function* () {
+        const { id: child, snapshot } = yield* shared.dispatch({ ...target, origin: "shared repair", from: id, note })
+        const candidate = { ...config, ...snapshot, imported: { patch, note, repair: true, extracted: features.tries } }
+        const result = yield* work(target, child, journal, candidate, unavailable, script && [], scriptedReviewer)
+          .pipe(Effect.provideService(AgentHost, host))
+        return { job: child, check: result.check }
+      }).pipe(Effect.scoped))
+    })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, {
     ...(config.shared && { shared: config.shared, refresh }),
     ...(config.imported?.support && { importSupport: config.imported.support }),
+    ...(config.imported?.repair && { repair: true }),
+    ...(!config.imported && config.shared && { tryRepair }),
     recheckPatch: recheck,
-    facts: patch => base && config.factsTool && config.factsTool !== "false"
-      ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit)
+    facts: (patch, score, falls) => base && config.factsTool && config.factsTool !== "false"
+      ? measureFacts(job, id, journal, config.image, base, config.factsTool, patch, state.commit, score, falls)
       : Effect.succeed(undefined)
   })
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   if (config.imported) {
     const { patch, note } = config.imported
-    journal.event(id, "import", { note, patch, support: config.imported.support })
-    const applied = yield* box.exec(["sh", "-ec", "git apply --3way - && git reset -q"], patch).pipe(Effect.result)
+    journal.event(id, "import", { note, patch, support: config.imported.support, repair: config.imported.repair })
+    const applied = yield* (config.imported.repair ? stage(box, patch)
+      : box.exec(["sh", "-ec", "git apply --3way - && git reset -q"], patch)).pipe(Effect.result)
     if (applied._tag === "Failure") {
       journal.event(id, "import-error", applied.failure.message)
       return { status: "rejected", stoppedBy: "conflict", check: undefined }

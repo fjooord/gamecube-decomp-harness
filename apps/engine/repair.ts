@@ -1,0 +1,79 @@
+import { Effect, Schema } from "effect"
+import type { Check } from "./tools"
+
+const movement = Schema.Struct({
+  unit: Schema.NonEmptyString, function: Schema.NonEmptyString, from: Schema.Number, to: Schema.Number,
+  change: Schema.optionalKey(Schema.Literals(["code", "frame"])), family: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString))
+})
+const gain = Schema.decodeUnknownOption(movement)
+export type Gain = typeof movement.Type
+
+export function codeGains(better: unknown) {
+  if (!Array.isArray(better)) return []
+  const functions = new Set<string>()
+  const rows: Gain[] = []
+  for (const raw of better) {
+    const decoded = gain(raw)
+    if (decoded._tag === "None") continue
+    const r = decoded.value
+    const key = JSON.stringify([r.unit, r.function])
+    if (r.change !== "code" || r.to <= r.from || functions.has(key)) continue
+    functions.add(key)
+    rows.push(r)
+  }
+  return rows
+}
+
+export const countGains = (rows: readonly Gain[]) =>
+  new Set(rows.map(r => r.family ? "template:" + r.family : JSON.stringify([r.unit, r.function]))).size
+
+const header = /\.(?:h|hpp|inc)$/
+const pathOf = (part: string) => /^\+\+\+ b\/(.+)$/m.exec(part)?.[1] ?? ""
+const parts = (patch: string) => patch.split(/(?=^diff --git )/m)
+
+export function repairProof(check: Check) {
+  if (check.status !== "passed" || check.score_after === null || check.score_after >= 100 ||
+      (check.falls?.length && (!check.support || check.fresh !== true)) ||
+      !Array.isArray(check.worse) || check.worse.length ||
+      !parts(check.patch).some(part => header.test(pathOf(part)))) return
+  const rows = codeGains(check.better)
+  if (countGains(rows) >= 3) return rows
+}
+
+// Preserve the worker's target file. Only add callers after a regression or
+// a failed build. The compiler can name a source file or its Ninja object.
+const maxChecks = 4
+export function repairSearch(source: string) {
+  const tried = new Map<string, Check | undefined>()
+  return (changes: string, latest: () => string,
+    run: (patch: string) => Effect.Effect<{ job: string; check: Check | undefined }, unknown>) => Effect.gen(function* () {
+    const files = parts(changes)
+    const shared = new Set(files.filter(f => pathOf(f) !== source && header.test(pathOf(f))))
+    if (!shared.size) return
+    let checks = 0
+    for (;;) {
+      const patch = files.filter(f => shared.has(f)).join("")
+      const key = latest() + patch
+      if (!tried.has(key)) {
+        if (++checks > maxChecks) return
+        const { job, check } = yield* run(patch)
+        if (check?.integrated) return { job, rest: files.filter(f => !shared.has(f)).join("") }
+        tried.set(key, check)
+      }
+      const check = tried.get(key)
+      const callers = files.filter(f => !shared.has(f) && pathOf(f) !== source && /\.(?:cp|cpp|c)$/.test(pathOf(f)))
+      if (!check || !callers.length) return
+      if (check.status === "rejected" && check.score_after === null) {
+        const errors = check.reasons.join("\n")
+        const needed = callers.filter(f => {
+          const path = pathOf(f)
+          return errors.includes(path) || errors.includes(path.replace(/\.[^.]+$/, ".o"))
+        })
+        // Some build failures have no usable path. Try the whole caller set once.
+        for (const f of needed.length ? needed : callers) shared.add(f)
+      } else if (check.falls?.length || (Array.isArray(check.worse) && check.worse.length)) {
+        shared.add(callers[0])
+      } else return
+    }
+  })
+}
