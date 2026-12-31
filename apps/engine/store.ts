@@ -116,7 +116,9 @@ export class Journal {
       this.db.run("UPDATE job SET status=?, result=?, ended=? WHERE id=?",
         [status, JSON.stringify({ ...result, ...JSON.parse(row?.result ?? "{}") }), ended, id])
       this.event(id, "closed", { status }, 0, ended)
-    })()
+    // This reads before it writes. Without the lock from the start, a write by
+    // the lead or an import in between fails at once and ignores busy_timeout.
+    }).immediate()
   }
 
   event(job: string, kind: string, data: unknown, tokens = 0, at = Date.now()) {

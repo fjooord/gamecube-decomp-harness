@@ -135,6 +135,49 @@ test("an idle engine takes added work, honors zero, stops one job and preserves 
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 
+test("a job can close while another process writes, and a job that stays open does not stop the pool", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const id = journal.start(first)
+  const other = new Database(db.filename, { strict: true })
+  other.run("PRAGMA busy_timeout=0; CREATE TABLE elsewhere (n INTEGER)")
+  // Write from a second connection between the first read and the first write of end().
+  const query = db.query.bind(db)
+  let raced = 0
+  db.query = ((sql: string) => {
+    const statement = query(sql)
+    if (!db.inTransaction || !sql.includes("review-pending")) return statement
+    return { get: (...args: never[]) => {
+      const row = statement.get(...args)
+      raced++
+      try { other.run("INSERT INTO elsewhere VALUES (1)") } catch {}
+      return row
+    } }
+  }) as typeof db.query
+  journal.end(id, "nothing", {})
+  db.query = query as typeof db.query
+  other.close()
+  expect(raced).toBe(1)
+  expect(db.query("SELECT status FROM job WHERE id=?").get(id)).toEqual({ status: "nothing" })
+
+  const call = client(db)
+  const fiber = Effect.runFork(runContinuously(db, dir, 1, (target, _, place, waiting, places) => Effect.gen(function* () {
+    const job = journal.start({ ...target, place, places, waiting })
+    if (target.symbol !== lost) return yield* Effect.never.pipe(
+      Effect.ensuring(Effect.sync(() => journal.end(job, "interrupted", {}))))
+  })))
+  const lost = first.symbol
+  try {
+    await call("add_targets", { names: [first.symbol], note: "It never closes its job." })
+    await Bun.sleep(700)
+    expect(await call("status")).toMatchObject({ busy: 0, waiting: 0 })
+    expect(db.query("SELECT status FROM job ORDER BY rowid DESC LIMIT 1").get()).toEqual({ status: "failed" })
+    await call("add_targets", { filter: { tried: "never" }, count: 1 })
+    await Bun.sleep(500)
+    expect(await call("status")).toMatchObject({ busy: 1 })
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
+})
+
 test("the lead can share a file, drain it and keep the cap across restart on an upgraded journal", async () => {
   const { db, dir, journal } = setup()
   // Two units share one source. They may also have the same local symbol.
