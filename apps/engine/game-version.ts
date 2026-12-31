@@ -2,7 +2,7 @@ import { join } from "node:path"
 import { Effect } from "effect"
 import { SandboxError } from "./sandbox"
 
-// Private image gc-worker-next-15ffa7ee-5c630ec3 contains this shallow commit.
+// Private image gc-worker-live2-15ffa7ee-5ab7e7b4 contains this shallow commit.
 export const base = "15ffa7ee5fa9a29f19189bc630e52a0c7d056ae4"
 
 // Supplied by the local builder, never by a model. Only changed files and the
