@@ -1,21 +1,24 @@
 import type { Database } from "bun:sqlite"
 import { Type as T, type Static } from "typebox"
+import { efforts, type Effort } from "../model"
 import { type Catalog, key } from "./report"
 
 export const text = T.String({ minLength: 1, maxLength: 1000, pattern: "\\S" })
 export const note = T.String({ minLength: 1, maxLength: 3000, pattern: "\\S" })
 const score = T.Number({ minimum: 0, maximum: 100 })
+export const effort = T.Union(efforts.map(level => T.Literal(level)))
 export const filter = T.Object({
   tried: T.Optional(T.Union([T.Literal("never"), T.Literal("before"), T.Literal("nudged")])),
   file: T.Optional(text), min: T.Optional(score), max: T.Optional(score),
-  sort: T.Optional(T.Union([T.Literal("nearest"), T.Literal("smallest"), T.Literal("largest")]))
+  min_wrong: T.Optional(T.Number({ minimum: 0 })),
+  sort: T.Optional(T.Union([T.Literal("hardest"), T.Literal("nearest"), T.Literal("smallest"), T.Literal("largest")]))
 }, { additionalProperties: false })
 export const names = T.Array(T.Union([text, T.Object({ unit: text, symbol: text }, { additionalProperties: false })]),
   { minItems: 1, maxItems: 128 })
 type Filter = Static<typeof filter>
 type Names = Static<typeof names>
-type Attempt = { symbol: string; unit: string; id: string; status: string; best: number | null; nudged: number; note: string | null }
-type History = { attempts: number; best: number | null; nudged: boolean; lastJob: string; status: string; notes: Set<string> }
+type Attempt = { effort: Effort | null; symbol: string; unit: string; id: string; status: string; best: number | null; nudged: number; note: string | null }
+type History = { highestEffort: Effort | null; attempts: number; best: number | null; nudged: boolean; lastJob: string; status: string; notes: Set<string> }
 const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase()
 
 function available(db: Database, catalog: Catalog, f: Filter) {
@@ -23,11 +26,14 @@ function available(db: Database, catalog: Catalog, f: Filter) {
   const blocked = new Set(db.query<{ unit: string; symbol: string }, []>(
     "SELECT unit,symbol FROM lead_target WHERE state IN ('waiting','active')").all().map(key))
   const history = new Map<string, History>()
-  for (const row of db.query<Attempt, []>(`SELECT j.symbol,a.unit,j.id,j.status,a.best,a.nudged,a.note
+  for (const row of db.query<Attempt, []>(`SELECT j.symbol,a.unit,j.id,j.status,a.best,a.nudged,a.note,
+      (SELECT data->>'$.thinking' FROM event WHERE job=j.id AND kind='model' LIMIT 1) effort
     FROM job j JOIN lead_attempt a ON a.job=j.id ORDER BY j.rowid`).all()) {
     const id = key(row)
     if (row.status === "running" || row.status === "held") blocked.add(id)
-    const h = history.get(id) ?? { attempts: 0, best: null, nudged: false, notes: new Set<string>(), lastJob: "", status: "" }
+    const h = history.get(id) ?? { highestEffort: null, attempts: 0, best: null, nudged: false, notes: new Set<string>(), lastJob: "", status: "" }
+    if (row.effort && (!h.highestEffort || efforts.indexOf(row.effort) > efforts.indexOf(h.highestEffort)))
+      h.highestEffort = row.effort
     h.attempts++
     h.lastJob = row.id
     h.status = row.status
@@ -42,9 +48,11 @@ function available(db: Database, catalog: Catalog, f: Filter) {
         (f.file && !t.source.includes(f.file)) || !catalog.open(t)) continue
     const h = history.get(id)
     if (f.tried === "never" && h || f.tried === "before" && !h || f.tried === "nudged" && !h?.nudged) continue
-    rows.push({ ...t, history: h })
+    const wrong = Math.round(t.size * (100 - t.score) / 40) / 10
+    if (wrong >= (f.min_wrong ?? 0)) rows.push({ ...t, wrong, history: h })
   }
-  return rows.sort((a, b) => (f.sort === "smallest" ? a.size - b.size : f.sort === "largest" ? b.size - a.size :
+  return rows.sort((a, b) => (f.sort === "hardest" ? b.wrong - a.wrong :
+    f.sort === "smallest" ? a.size - b.size : f.sort === "largest" ? b.size - a.size :
     b.score - a.score) || a.unit.localeCompare(b.unit) || a.symbol.localeCompare(b.symbol))
 }
 
@@ -57,7 +65,7 @@ export function open(db: Database, catalog: Catalog, f: Filter, offset: number, 
     SELECT max(j.result->>'$.check.score_after') score FROM job j JOIN lead_attempt a ON a.job=j.id
     WHERE j.symbol=? AND a.unit=? AND j.result->>'$.check.status'='passed'`)
   return { total: rows.length, next: offset + limit < rows.length ? offset + limit : null,
-    targets: rows.slice(offset, offset + limit).map(({ history: h, ...t }) => ({ ...t, attempts: h?.attempts ?? 0,
+    targets: rows.slice(offset, offset + limit).map(({ history: h, ...t }) => ({ ...t, highestEffort: h?.highestEffort ?? null, attempts: h?.attempts ?? 0,
       ...(h && { lastJob: h.lastJob, status: h.status, lastTry: idea.get(h.lastJob), bestTest: h.best,
         bestSaved: saved.get(t.symbol, t.unit)?.score, nudged: h.nudged }) })) }
 }
@@ -73,21 +81,27 @@ function resolveNames<T extends { unit: string; symbol: string }>(rows: T[], nam
 }
 
 export function add(db: Database, catalog: Catalog, args: {
-  names?: Names; filter?: Filter; count?: number; note?: string; budget_minutes?: number
+  names?: Names; filter?: Filter; count?: number; note?: string; budget_minutes?: number; effort?: Effort
 }) {
   const { names, filter, count, budget_minutes, note } = args
   if (names ? filter || count : !filter || !count) throw new Error("Give names or give filter and count.")
   catalog.refresh()
   // Two leads selecting by the same filter must see each other's reservations.
   return db.transaction(() => {
+    const settings = db.query<{ model: string | null; thinking: Effort | null }, []>("SELECT model,thinking FROM lead_settings").get()!
+    const level = args.effort ?? settings.thinking ?? "high"
+    if (level === "max" && settings.model?.startsWith("gpt-"))
+      throw new Error("Codex workers cannot use max effort. Choose xhigh or lower.")
     const rows = available(db, catalog, filter ?? {})
     const selected = names ? resolveNames(rows, names) : rows
-    const eligible = selected.filter(({ history }) => !history || (note && !history.notes.has(normalize(note))))
+    const eligible = selected.filter(({ history }) => !history ||
+      (history.highestEffort && efforts.indexOf(level) > efforts.indexOf(history.highestEffort)) ||
+      (note && !history.notes.has(normalize(note))))
     if ((names && eligible.length !== selected.length) || (selected.length && !eligible.length))
-      throw new Error("A second try needs a new note. Explain what changed and why it can help.")
-    const insert = db.query("INSERT INTO lead_target(unit,symbol,source,note,budget) VALUES(?,?,?,?,?)")
+      throw new Error("A second try needs a new note or higher effort than every earlier try.")
+    const insert = db.query("INSERT INTO lead_target(unit,symbol,source,note,budget,effort) VALUES(?,?,?,?,?,?)")
     const batch = eligible.slice(0, count ?? names!.length)
-    for (const row of batch) insert.run(row.unit, row.symbol, row.source, note?.trim() ?? null, budget_minutes ?? null)
+    for (const row of batch) insert.run(row.unit, row.symbol, row.source, note?.trim() ?? null, budget_minutes ?? null, args.effort ?? null)
     return { added: batch.length, ...(names && { skipped: names.length - batch.length }),
       ...(!batch.length && { hint: "Check open_targets for current names and available work." }) }
   }).immediate()

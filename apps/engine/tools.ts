@@ -1,6 +1,6 @@
 import { byPlace, checkFacts, forJudge, incomplete, unsupportedEdits, type Report } from "./facts"
 import { Value } from "typebox/value"
-import type { Approval } from "./jobs"
+import type { Approval, Takeout } from "./jobs"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
@@ -66,7 +66,7 @@ const check = Schema.StructWithRest(Schema.Struct({
   }), extra))),
   score_before: Schema.NullOr(Schema.Number), score_after: Schema.NullOr(Schema.Number), patch: Schema.String
 }), extra)
-export type Check = typeof check.Type & { readonly allow?: Approval }
+export type Check = typeof check.Type & { readonly allow?: Approval; readonly takeout?: Takeout }
 export type Progress = {
   features?: { accessor: boolean; tries: boolean }
   firstDiff: Input["firstDiff"]; stackOnly?: boolean | undefined; commit?: string; refused?: boolean
@@ -125,7 +125,7 @@ type Recheck = (patch: string, args: string[], stock?: boolean) => Effect.Effect
 const currentCheck = check.check(Schema.makeFilter(c =>
   c.status !== "passed" || (c.parts_measured === true && !!c.frame_parts) || "gc did not measure the frame parts."))
 const decodeCheck = (raw: string) => Schema.decodeUnknownEffect(Schema.fromJsonString(currentCheck))(raw).pipe(
-  Effect.map(({ fresh, integrated, review, support, repair, code_right, allow, origin, ...scored }) => scored))
+  Effect.map(({ fresh, integrated, review, support, repair, code_right, allow, takeout, origin, ...scored }) => scored))
 function confirmed(box: Sandbox, args: string[], target: string[], options: CheckOptions,
   force: boolean, codeRight?: CheckOptions["codeRight"]) {
   return Effect.gen(function* () {

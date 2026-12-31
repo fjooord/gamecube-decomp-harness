@@ -8,7 +8,7 @@ import { Value } from "typebox/value"
 import { mcp, type Tool } from "../mcp"
 import { Catalog } from "./report"
 import { followUps, job, signal, status } from "./summary"
-import { add, filter, names, note, open, remove, text } from "./targets"
+import { add, effort, filter, names, note, open, remove, text } from "./targets"
 
 const strict = { additionalProperties: false }
 const integer = (minimum: number, maximum = Number.MAX_SAFE_INTEGER) => T.Integer({ minimum, maximum })
@@ -40,12 +40,12 @@ export function leadTools(db: Database) {
     tool("settle_held", "Accept a held patch for a fresh import or refuse it with a clue for the next worker.",
       T.Object({ id: text, decision: T.Union([T.Literal("accept"), T.Literal("refuse")]), reason: note }, strict),
       a => settle(db, a.id, a.decision, a.reason)),
-    tool("open_targets", "List available functions, nearest to 100% first. Filter by tried, file substring or score range and pass next as offset.",
+    tool("open_targets", "List available functions, nearest to 100% first. Use min_wrong and sort hardest for difficult functions. highestEffort shows prior thinking. Pass next as offset.",
       T.Object({ filter: T.Optional(filter), ...page }, strict),
       a => db.transaction(() => open(db, catalog, a.filter ?? {}, a.offset ?? 0, a.limit ?? 10))()),
-    tool("add_targets", "Queue names or a filter with count and optional budget_minutes. For a second try give a new note explaining the new evidence.",
+    tool("add_targets", "Queue names or a filter with count and optional effort and budget_minutes. Retry with a new note or higher effort than all previous tries.",
       T.Object({ names: T.Optional(names), filter: T.Optional(filter), count: T.Optional(integer(1, 256)),
-        note: T.Optional(note), budget_minutes: T.Optional(T.Number({ exclusiveMinimum: 0, maximum: 1440 })) }, strict),
+        effort: T.Optional(effort), note: T.Optional(note), budget_minutes: T.Optional(T.Number({ exclusiveMinimum: 0, maximum: 1440 })) }, strict),
       a => add(db, catalog, a)),
     tool("remove_targets", "Remove waiting functions by name. Use stop_job for running work.",
       T.Object({ names }, strict), a => remove(db, a.names)),

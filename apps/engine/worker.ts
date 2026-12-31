@@ -1,7 +1,7 @@
 import { Cause, Data, Effect, Exit, Schema, Scope } from "effect"
 import { conversation } from "./agent"
 import { measureFacts } from "./facts"
-import type { Approval } from "./jobs"
+import type { Approval, Takeout } from "./jobs"
 import { scriptedFacts, type Script } from "./fake"
 import { requeueRepair, type Pending } from "./lead/run"
 import type { Block, Reply } from "./gateway"
@@ -16,7 +16,7 @@ import { cliReviewer } from "./review-cli"
 import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./sandbox"
 import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
-import { tools, type Progress } from "./tools"
+import { tools, type Check, type Progress } from "./tools"
 import { repairSearch } from "./repair"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
@@ -75,22 +75,43 @@ export type WorkerConfig = SandboxConfig & ModelConfig & {
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; allow?: Approval; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean }
+  imported?: { patch: string; note: string; allow?: Approval; takeout?: Takeout; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
 }), [Schema.Record(Schema.String, Schema.Unknown)])
 
 export const work = Effect.fn("engine.work")(function* (
-  job: Job, id: string, journal: Journal, config: WorkerConfig, pauseQueue: (down: boolean) => void,
+  job: Job, id: string, journal: Journal, defaults: WorkerConfig, pauseQueue: (down: boolean) => void,
   script?: Script, scriptedReviewer?: Reviewer, scriptedSecond?: Reviewer
 ) {
+  const config = { ...defaults, thinking: job.effort ?? defaults.thinking }
   const host = yield* AgentHost
   if (config.imported?.repair && config.imported.extracted === undefined && !config.imported.support && !config.imported.settledJob)
     return yield* new WorkerError({ message: "A shared repair import needs support." })
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
+  if (!config.imported && config.model.startsWith("gpt-") && config.thinking === "max")
+    return yield* new WorkerError({ message: "Codex workers cannot use max effort. Choose xhigh or lower." })
+  if (config.imported?.takeout) {
+    const { takeout, patch, note } = config.imported
+    if (!config.shared) return yield* new WorkerError({ message: "Audit removals need the shared game." })
+    journal.event(id, "import", { note, patch, takeout })
+    const check = { status: "passed" as const, reasons: [], patch, score_before: null, score_after: null, takeout,
+      review: { verdict: "natural", by: "audit", why: takeout.reason, lines: [] } }
+    const built = yield* config.shared.integrate({ job: id, unit: job.unit, symbol: job.symbol, patch }, check)
+    if ("reason" in built) {
+      const refused: Check = { ...check, status: "rejected", reasons: [built.detail ?? built.reason] }
+      journal.event(id, "check", refused)
+      return { status: "rejected", stoppedBy: built.reason, check: refused }
+    }
+    if (!built.auditProof) return yield* new WorkerError({ message: "Missing audit proof." })
+    const { before, after, falls, parent } = built.auditProof
+    const saved: Check = { ...check, fresh: true, integrated: built.revision,
+      commit: parent, score_before: before, score_after: after, falls }
+    return { status: "passed", stoppedBy: "taken out by the audit", check: saved }
+  }
   const probe = (box: Sandbox) => Effect.gen(function* () {
     const support = yield* box.exec(["sh", "-ec", `
       if test -x /opt/gc/accessor; then echo accessor; fi

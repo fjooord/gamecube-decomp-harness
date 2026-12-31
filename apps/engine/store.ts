@@ -40,6 +40,14 @@ export class Store extends Context.Service<Store, Journal>()("engine/Store") {
   ))
 }
 
+// Keep the hot path proportional to the number of audit removals, even before the first one.
+export const auditHistory = `SELECT j.result->>'$.check.takeout.reason' AS auditRemoval,
+      f.value->>'$.from' AS before, f.value->>'$.to' AS after
+      FROM event e JOIN job j ON j.id=e.job, json_each(e.data,'$.result.auditProof.falls') f
+      WHERE e.kind='integration' AND e.data->>'$.result.auditProof' IS NOT NULL
+        AND j.result->>'$.check.integrated'=e.data->>'$.result.revision'
+        AND f.value->>'$.unit'=? AND f.value->>'$.function'=? ORDER BY e.rowid DESC LIMIT 5`
+
 export class Journal {
   readonly db: Database
 
@@ -62,6 +70,8 @@ export class Journal {
         job TEXT REFERENCES job, at INTEGER, kind TEXT, data TEXT, tokens INTEGER
       );
       CREATE INDEX IF NOT EXISTS events ON event(job);
+      CREATE INDEX IF NOT EXISTS audit_removals ON event(kind)
+        WHERE kind='integration' AND data->>'$.result.auditProof' IS NOT NULL;
       CREATE INDEX IF NOT EXISTS held_jobs ON job(symbol) WHERE status='held';
       CREATE INDEX IF NOT EXISTS searches ON event(job) WHERE kind='search';
       CREATE INDEX IF NOT EXISTS tests ON test(job);`)
@@ -169,7 +179,8 @@ export class Journal {
       FROM test WHERE job=? AND id=? AND score IS NOT NULL AND json_type(result,'$.edits')='array'`).get(job, id)?.edits
   }
 
-  history({ symbol, source, note, retryOf }: Job) {
+  history({ unit, symbol, source, note, retryOf }: Job) {
+    const removals = this.db.query(auditHistory).all(unit, symbol)
     const tests = this.db.query(`SELECT idea, expect, score, test.id FROM test JOIN job ON job.id=test.job
       WHERE symbol=? AND source=? ORDER BY test.rowid DESC LIMIT 40`).all(symbol, source)
     const clues = this.db.query<{ data: string }, [string, string]>(`SELECT data FROM event JOIN job ON job.id=event.job
@@ -178,7 +189,7 @@ export class Journal {
     const retry = retryOf && this.db.query<{ patch: string }, [string, string]>(
       "SELECT result->>'$.check.patch' patch FROM job WHERE id=? AND symbol=?").get(retryOf, symbol)
     return [...(note ? [{ leadNote: note }] : []), ...(retry ? [{ unappliedPatch: retry.patch }] : []),
-      ...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
+      ...removals, ...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
   }
 
   earlier({ symbol, unit }: Job) {

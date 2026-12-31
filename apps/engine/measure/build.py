@@ -77,7 +77,7 @@ def commit(request):
     os.environ.update(GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp,
                       GIT_AUTHOR_NAME="Engine", GIT_COMMITTER_NAME="Engine",
                       GIT_AUTHOR_EMAIL="engine@example.invalid", GIT_COMMITTER_EMAIL="engine@example.invalid")
-    action = "Code right, stack open for" if request.get("codeRight") else "Match"
+    action = "Audit removal for" if request.get("takeout") else "Code right, stack open for" if request.get("codeRight") else "Match"
     git("commit", "-qm", f"{action} {request['symbol']} in {request['unit']}")
 
 
@@ -114,6 +114,39 @@ def owner_fall(row, allow):
     return (permit is not None and row.get("approved") is True and 0 <= row["to"] < row["from"] <= 100
             and row.get("change") == permit["change"] == "frame"
             and Decimal(str(row["to"])) >= Decimal(str(permit["to"])) - Decimal("0.05"))
+
+
+def audit_losses(audit, changes, falls):
+    # No permitted interval for a removal. Both rounded endpoints must match.
+    limits = {(r["unit"], r["function"]): r for r in audit["rows"]}
+    losses = {(c["unit"], c["symbol"]): c for c in changes if c["after"] < c["before"]}
+    if len(losses) != len(falls):
+        return "The frame losses differ from the linked game."
+    for fall in falls:
+        key = fall["unit"], fall["function"]
+        row, change = limits.get(key), losses.pop(key, None)
+        if (not row or not change or fall.get("approved") is not True or fall.get("change") != "frame"
+                or (change["before"], change["after"]) != (fall["from"], fall["to"])
+                or any(abs(Decimal(str(fall[k])) - Decimal(str(row[k]))) > Decimal("0.05") for k in ("from", "to"))):
+            return "Unapproved audit loss in " + fall["function"] + "."
+    return None
+
+
+def audit_refusal(request, check, changes):
+    # A removal can undo a frame vote. No other rejection is waived.
+    if check.get("status") not in ("passed", "nothing", "rejected") or check.get("score_after") is None:
+        return "The compiler could not check the audit removal."
+    if check.get("formatted") or edits(check.get("patch", "")) != edits(request["patch"]):
+        return "The patch differs from the audit import."
+    reasons = check["reasons"]
+    frame = len(reasons) == 1 and reasons[0].startswith("only the stack frame supports this edit")
+    if (check["status"] == "rejected" and not frame) or (reasons and not frame):
+        return " ".join(reasons) or "The compiler refused the audit removal."
+    if check["worse"] or check["map_errors"] or any(r["state"] == "lost" for r in check["sizes"] + check["values"]):
+        return "The removal loses code, a map size, a value or a name."
+    if check.get("parts_measured") is not True or not isinstance(check.get("frame_parts"), list):
+        return "Missing frame measurements."
+    return audit_losses(request["takeout"], changes, check["falls"])
 
 
 def unexpected_declines(changes, falls, allow=None):
@@ -313,7 +346,13 @@ def replay_scores(expected, changes, item):
     if allow and not measured:
         raise ValueError("Missing frame check")
     falls = measured["falls"] if allow else item.get("falls", [])
-    if unexpected_declines(changes, falls, allow):
+    audit = item.get("takeout")
+    if audit:
+        proof = item.get("auditProof")
+        if (allow or repair is not None or item.get("codeRight") or not proof
+                or proof["parent"] != git("rev-parse", "HEAD") or audit_losses(audit, changes, proof["falls"])):
+            raise ValueError("Unverified audit removal")
+    elif unexpected_declines(changes, falls, allow):
         raise ValueError("Unapproved decline in score history")
     if measured:
         if (measured["parent"] != git("rev-parse", "HEAD") or (repair is None and not allow)
@@ -438,21 +477,34 @@ def measure(request):
                          for (u, f), v in before.items() if v != after[u, f]]
     if mode in ("add", "replay"):
         repair, facts = request.get("repair"), request.get("facts")
-        if "recheck" in request or request.get("allow"):
+        audit = request.get("takeout")
+        if "recheck" in request or request.get("allow") or audit:
             # The normal build already made the objects and report. Reuse them
             # in this private copy without releasing the writer between checks.
             with tempfile.TemporaryDirectory() as temp:
                 args = list(request.get("recheck", []))
                 if request.get("codeRight"):
                     args.append("--parts")
-                if request.get("allow"):
+                if request.get("allow") or audit:
                     permit = Path(temp) / "allow.json"
-                    permit.write_text(json.dumps(request["allow"]["rows"]))
+                    allowed = [dict(unit=r["unit"], function=r["function"], to=r["to"], change="frame")
+                               for r in audit["rows"]] if audit else request["allow"]["rows"]
+                    permit.write_text(json.dumps(allowed))
                     args.extend(["--allow", str(permit)])
                 gate = run("/opt/gc/gc", "check", "--function", request["symbol"], "--unit", request["unit"], *args)
             if gate.returncode and mode == "replay":
                 raise ValueError("Could not run the compiler gate during correction")
             check = json.loads(gate.stdout) if not gate.returncode else {}
+            if audit:
+                failure = audit_refusal(request, check, result["changes"])
+                if failure:
+                    return dict(reason="audit removal refused", detail=failure)
+                result["auditProof"] = dict(parent=git("rev-parse", "HEAD"), falls=check["falls"],
+                                            before=check["score_before"], after=check["score_after"])
+                commit(request)
+                result["revision"] = prepare() if mode == "add" else git("rev-parse", "HEAD")
+                previous.write_bytes(report.read_bytes())
+                return result
             if repair is None and not request.get("codeRight") and not request.get("allow"):
                 reason = match_refusal(request, check, after)
                 if reason:
@@ -507,7 +559,7 @@ def replay(patches, prefix):
     seen = set()
     last = None
     def remember(item, result):
-        if item.get("repair") is None and not item.get("codeRight"):
+        if item.get("repair") is None and not item.get("codeRight") and not item.get("takeout"):
             seen.add((item["unit"], item["symbol"]))
         for c in result["changes"]:
             if c["before"] == 100 and c["after"] < 100:
@@ -523,7 +575,7 @@ def replay(patches, prefix):
                 break
             if item.get("codeRight") and result.get("codeRight", {}).get("parent") != git("rev-parse", "HEAD"):
                 break
-            replay_scores(expected, result["changes"], dict(item, rechecked=result.get("rechecked")))
+            replay_scores(expected, result["changes"], dict(item, rechecked=result.get("rechecked"), auditProof=result.get("auditProof")))
             if measure(dict(item, mode="restore")):
                 raise ValueError("Cannot restore the prepared matches")
             remember(item, result)
@@ -536,7 +588,7 @@ def replay(patches, prefix):
             raise ValueError("Prepared matches did not reproduce their measured game")
     for item in patches[len(results):]:
         target = item["unit"], item["symbol"]
-        if item.get("allow") or item.get("parent") != git("rev-parse", "HEAD"):
+        if item.get("takeout") or item.get("allow") or item.get("parent") != git("rev-parse", "HEAD"):
             # A refused predecessor may have left its objects behind. Restore
             # the parent before gc compares code and frames with those objects.
             if results and "reason" in results[-1]:
@@ -545,7 +597,7 @@ def replay(patches, prefix):
                     raise ValueError("Cannot reproduce the repair parent")
             prepare()
             item = dict(item, recheck=["--support", item["support"]] if item.get("support") else [])
-        result = dict(reason="duplicate") if target in seen else measure(dict(item, mode="replay"))
+        result = dict(reason="duplicate") if target in seen and not item.get("takeout") else measure(dict(item, mode="replay"))
         if "reason" in result:
             git("reset", "--hard", "-q", "HEAD")
         else:

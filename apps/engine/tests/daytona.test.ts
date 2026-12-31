@@ -24,7 +24,7 @@ function fake() {
         async killAll() { return [] }
       },
       async delete() { active.delete(box) },
-      async start() {}, async refreshData() {},
+      async updateLifecyclePolicy() {}, async start() {}, async refreshData() {},
       async exec({ argv }, { tag }) {
         calls.push(argv)
         return { stdout: "answer", stderr: tag ?? "", ...(argv.at(-1) !== "missing" && { exitCode: 0 }) }
@@ -85,6 +85,20 @@ test("opening and closing a run cleans just its own labels, including later page
     expect([...active]).toEqual(untouched)
     make("run")
   }))).then(() => { expect([...active]).toEqual(untouched) })
+}))
+
+test("a paused worker keeps its Daytona box past the cleanup timeout", () => checkout(game => {
+  const { client, active } = fake()
+  return Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const open = yield* daytonaRun(client, "paused", 1)
+    const box = yield* open(game, () => {})
+    const renewals: number[] = []
+    const [owned] = active
+    owned.updateLifecyclePolicy = async options => { renewals.push(options.timeoutSeconds) }
+    yield* Effect.sleep(1150)
+    expect(renewals).toContain(1)
+    expect(yield* box.exec(["pwd"])).toBe("answer")
+  })))
 }))
 
 test("a lost response retries the same ticket and keeps the job open", () => checkout(game => {

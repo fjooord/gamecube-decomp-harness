@@ -61,7 +61,7 @@ test("the next report changes the open page and retires already queued matches",
     ] })
   expect((await call("status")).game.today.exact).toBe(2)
   const targets = await call("open_targets", { filter: { min: 90 } })
-  expect(targets.targets).toEqual([{ attempts: 0, unit: "c", symbol: "gamma", source: "c.cpp", size: 24, score: 99 }])
+  expect(targets.targets).toEqual([{ attempts: 0, highestEffort: null, wrong: 0.1, unit: "c", symbol: "gamma", source: "c.cpp", size: 24, score: 99 }])
   const fiber = Effect.runFork(runContinuously(db, dir, 1, () => Effect.die("obsolete target started")))
   try {
     await Bun.sleep(100)
@@ -93,6 +93,39 @@ test("legacy jobs, notes, review nudges, usage and open requests are summarized 
   expect((await wait).reason).toBe("fault")
   expect((await call("wait", { minutes: 0.001 })).reason).toBe("timeout")
   expect((await call("remove_targets", { names: ["alpha"] })).removed).toBe(1)
+})
+
+test("an upgraded queue accepts a higher effort than every past model event", async () => {
+  const { db, journal, dir } = setup()
+  for (const thinking of ["xhigh", "medium"]) {
+    const id = journal.start(first)
+    journal.event(id, "model", { model: "claude-opus-5-6", thinking })
+    journal.end(id, "nothing", {})
+  }
+  prepare(db, dir)
+  db.run("ALTER TABLE lead_target DROP COLUMN effort; ALTER TABLE lead_settings DROP COLUMN thinking; ALTER TABLE lead_settings DROP COLUMN model")
+  prepare(db, dir)
+  const call = client(db)
+  const page = await call("open_targets", { filter: { min_wrong: 0.4, sort: "hardest" } })
+  expect(page.targets.map((t: { wrong: number }) => t.wrong)).toEqual([0.5, 0.5, 0.4])
+  expect(page.targets[2]).toMatchObject({ symbol: "alpha", highestEffort: "xhigh" })
+  const names = ["alpha"]
+  await expect(call("add_targets", { names, effort: "xhigh" })).rejects.toThrow("new note")
+  db.run("UPDATE lead_settings SET model='gpt-6.3-astra'")
+  await expect(call("add_targets", { names, effort: "max" })).rejects.toThrow("Codex")
+  db.run("UPDATE lead_settings SET model='claude-opus-5-6', thinking='medium'")
+  await call("add_targets", { names, effort: "max", budget_minutes: 60 })
+  await call("add_targets", { names: ["beta"] })
+  expect(new Reader(db).read().lead?.queued.map(t => t.effort)).toEqual(["max", "medium"])
+  const seen: unknown[] = []
+  const fiber = Effect.runFork(runContinuously(db, dir, 2, job => Effect.sync(() => {
+    seen.push([job.symbol, job.effort, job.budget_minutes])
+    journal.end(journal.start(job), "nothing", {})
+  })))
+  try {
+    for (let i = 0; i < 100 && seen.length < 2; i++) await Bun.sleep(10)
+    expect(seen).toEqual([["alpha", "max", 60], ["beta", undefined, undefined]])
+  } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 
 test("only a target note allows 3000 characters and the viewer keeps it intact", async () => {
@@ -359,7 +392,7 @@ test("restart recovers a former owner's job even when the PID is live", async ()
   const { db, dir, journal } = setup()
   prepare(db, dir)
   const call = client(db)
-  await call("add_targets", { names: ["alpha"] })
+  await call("add_targets", { names: ["alpha"], effort: "max" })
   db.run("UPDATE lead_target SET state='active'")
   const id = journal.start({ ...first, targetId: 1 })
   journal.accept(id, { status: "passed", score_after: 96 })
@@ -374,7 +407,7 @@ test("restart recovers a former owner's job even when the PID is live", async ()
     await Bun.sleep(80)
     expect(await call("status")).toMatchObject({ busy: 0, waiting: 1 })
     expect(await call("job", { id })).toMatchObject({ status: "interrupted", savedScore: 96, ended: expect.any(Number) })
-    expect(db.query("SELECT state,job FROM lead_target").get()).toEqual({ state: "waiting", job: null })
+    expect(db.query("SELECT state,job,effort FROM lead_target").get()).toEqual({ state: "waiting", job: null, effort: "max" })
   } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
 })
 
@@ -469,6 +502,7 @@ test("switch conflicts and regressions get one retry with the old patch and no d
   const work = ["a", "b", "c", "unit0", "unit1", "unit2"].map((unit, i) => {
     const target = { unit, symbol: ["alpha", "beta", "gamma"][i] ?? unit, source: unit + ".cpp" }
     const job = journal.start(target)
+    journal.event(job, "model", { thinking: "xhigh" })
     journal.end(job, "passed", { check: { status: "passed", score_after: 100, patch: "+old " + unit } })
     return { job, ...target }
   })
@@ -489,6 +523,7 @@ test("switch conflicts and regressions get one retry with the old patch and no d
   for (const workers of [0, 3, 0]) {
     const fiber = Effect.runFork(runContinuously(db, dir, workers, job => Effect.sync(() => {
       if (job.retryOf) {
+        expect(job.effort).toBe("xhigh")
         expect(journal.history(job)).toContainEqual({ unappliedPatch: "+old " + job.unit })
         started.push(job.unit)
       }

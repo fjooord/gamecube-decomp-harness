@@ -1,6 +1,9 @@
+export const efforts = ["low", "medium", "high", "xhigh", "max"] as const
+export type Effort = typeof efforts[number]
+
 export type ModelConfig = {
   model: string
-  thinking: "low" | "medium" | "high" | "xhigh"
+  thinking: Effort
   contextWindow: number
 }
 

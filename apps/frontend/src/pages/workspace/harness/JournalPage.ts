@@ -61,7 +61,7 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.div.key(String(t.id)).class("border-t border-line py-1.5 wrap-anywhere").children(
         h.span.class("text-dim").children("#" + t.id + " · " + t.state + " · "),
         t.job ? h.a.class("underline").attr("href", href(t.job)).children(t.symbol) : h.strong.children(t.symbol),
-        h.span.class("text-dim").children(" · " + t.unit + (t.recheckOf ? " · Patch recheck" : t.importFile ? " · Import · " + t.importFile : "")),
+        h.span.class("text-dim").children(" · " + t.unit + (t.effort ? " · " + t.effort : "") + (t.recheckOf ? " · Patch recheck" : t.importFile ? " · Import · " + t.importFile : "")),
         h.div.class("text-soft").children(t.note || "No note"),
       ))),
   );
@@ -185,6 +185,7 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search:
       )),
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
         h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).attr("title", r.symbol).class("text-fg underline").children(r.symbol),
+          r.thinking ? h.span.class("text-dim").children(" · " + r.thinking) : null,
           r.importFile || r.recheckOf || r.repairOf || r.searchSolved || repairs.has(r.id) || jobs.has(r.id)
             ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(origin(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),

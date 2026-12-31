@@ -72,6 +72,10 @@ Functions with only a stack frame difference count as open until the score reach
 It resolves missing source paths from the prepared game's `objdiff.json`.
 A jobs file is a JSON array. Each job needs `symbol`, `unit` and repository-relative `source`.
 Set `budget_minutes` per job to change the 30-minute coding budget.
+The lead can set `effort` in `add_targets` to `low`, `medium`, `high`, `xhigh` or Claude-only `max`, defaulting to `ENGINE_THINKING`.
+Use `open_targets` with `{"filter":{"min_wrong":3,"sort":"hardest"}}` to see estimated wrong instructions and `highestEffort`.
+A retry needs a new note or effort above every previous try, for example `{"names":["update"],"effort":"max","budget_minutes":60}`.
+The engine renews the Daytona cleanup timer during work and gateway pauses.
 
 ```sh
 node_modules/.bin/engine jobs --from open.json --count 5 --min 90 --max 100
@@ -416,6 +420,18 @@ The engine records the decision and shows it to both judges. They still judge th
 The private compiler must confirm a frame change and a score at least `to` minus 0.05 on the publication parent.
 Corrections repeat that check. Clean verification checks the recorded evidence against the parent and the linked scores.
 The function becomes available again. Status reports `lost` alongside `gained`.
+
+An audit can remove a forced edit from a published patch without withdrawing the rest.
+Use `cli.ts import` with the usual target, source, note and patch. Add only this field for an audit removal.
+
+```json
+"takeout": {"by":"audit","reason":"Remove an unnecessary temporary.","rows":[{"unit":"demo","function":"helper","from":100,"to":99.9}]}
+```
+
+Use an empty list when no function loses points. The private builder compiles the whole game and checks the current parent.
+Only listed frame losses may pass. Both scores must be within 0.05 points of the listed scores.
+The removal must preserve code, map sizes, values and names. It needs no gain and calls no judge.
+The journal records the audit decision. Each affected function reopens with the reason in its history.
 
 Add `"code_right": true` to submit a saved patch under [code right](#code-right-stack-open).
 Supply the target source and one patch per entry. Omit `repair`. Untagged partial imports do not enter this path.

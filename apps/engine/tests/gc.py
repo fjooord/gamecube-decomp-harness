@@ -64,6 +64,16 @@ elif op == "check":
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[], frame_parts=[], parts_measured=True,
                   reasons=["The score fell."] if after < 90 else [], files=[source],
                   patch=subprocess.check_output(["git", "diff", "HEAD"], text=True))
+    if "--allow" in args and value.read_text().strip() == "stack":
+        allowed = json.loads(pathlib.Path(args[args.index("--allow") + 1]).read_text())
+        assert allowed == [{"unit": "demo", "function": "demo", "to": 99, "change": "frame"}]
+        result.update(status="rejected", score_before=100, reasons=["only the stack frame supports this edit"],
+                      sizes=[], values=[], falls=[{"unit": unit, "function": symbol, "from": 100, "to": 99,
+                                                 "bytes": 4, "change": "frame", "approved": True}])
+        print(json.dumps(result))
+        sys.exit(0)
+    if "--allow" in args and value.read_text().strip() == "base":
+        result.update(sizes=[], values=[], falls=[])
     if value.read_text().strip() == "frame-retry" and pathlib.Path("src/other.c").read_text().strip() == "base":
         result.update(status="rejected", reasons=["only the stack frame supports this edit"], falls=[],
                       frame_parts=[dict(id="frame-a", file="src/value.c", line=1, hunk="+frame-retry",

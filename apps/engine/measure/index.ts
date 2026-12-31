@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
 import { sandbox, type Sandbox } from "../sandbox"
-import { importApproval } from "../jobs"
+import { importApproval, importTakeout } from "../jobs"
 import { completeTargets } from "../lead/schema"
 import type { Journal } from "../store"
 import type { Check } from "../tools"
@@ -14,25 +14,26 @@ import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; facts?: readonly RepairedFact[]
-  codeRight?: 1 | null; allow?: Check["allow"]; recheck?: string[]; reviewedParts?: string[] }
+  codeRight?: 1 | null; allow?: Check["allow"]; takeout?: Check["takeout"]; recheck?: string[]; reviewedParts?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
 // Use the saved check, not a test score, an earlier review, or the job's closing status.
 // A failed write-up can still have a saved patch.
 export function candidates(db: Database, after = 0) {
-  return db.query<Candidate, [number, number]>(`
+  return db.query<Candidate & { audit: string | null }, [number, number]>(`
     SELECT j.id job, json_extract(e.data,'$.unit') unit, j.symbol, json_extract(j.result,'$.check.patch') patch,
-      j.result->>'$.check.code_right' codeRight
+      j.result->>'$.check.code_right' codeRight, j.result->>'$.check.takeout' audit
     FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
     WHERE (? = 0 OR j.id IN (SELECT job FROM event WHERE rowid > ? AND kind='closed'))
       AND j.ended IS NOT NULL AND json_extract(j.result,'$.check.status')='passed'
       AND (json_extract(j.result,'$.check.score_after')=100 OR
-        (j.result->>'$.check.fresh'=1 AND (j.result->>'$.check.repair'=1 OR codeRight=1)
+        (j.result->>'$.check.fresh'=1 AND (j.result->>'$.check.repair'=1 OR codeRight=1 OR audit IS NOT NULL)
          AND j.result->>'$.check.integrated' IS NOT NULL))
       AND json_extract(j.result,'$.check.review.verdict')='natural'
       AND length(json_extract(j.result,'$.check.patch'))>0
-    ORDER BY j.ended,j.rowid`).all(after, after)
+    ORDER BY j.ended,j.rowid`).all(after, after).map(({ audit, ...item }) =>
+      audit ? { ...item, takeout: importTakeout(db, item.job, item.patch, audit) } : item)
 }
 
 export function recorder(history: Database, first: string) {
@@ -59,7 +60,7 @@ export function recorder(history: Database, first: string) {
   function remember(c: Candidate, result: Measurement) {
     changes.remember(c.patch, result)
     const digest = hash(c.patch)
-    if (!result.repair && !result.codeRight) functions.set(target(c), digest)
+    if (!result.repair && !result.codeRight && !result.auditProof) functions.set(target(c), digest)
     for (const change of result.changes) {
       const key = target(change)
       if (change.after === 100) functions.set(key, digest)
@@ -179,7 +180,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     for (const row of log?.saved.slice(1) ?? []) {
       if (!("report" in row.result)) continue
       const c = byJob.get(row.job)
-      if (!c || !!c.codeRight !== !!row.result.codeRight || hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
+      if (!c || !!c.codeRight !== !!row.result.codeRight || !!c.takeout !== !!row.result.auditProof ||
+          hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
         return yield* Effect.fail(new Error("Cannot restore the measured patch set"))
       log!.remember(c, row.result)
       last = row.result
@@ -224,9 +226,12 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   const writer = yield* Semaphore.make(1)
   let broken = false
   const integrate = (c: Candidate, check: Check, tries: string[] = []) => writer.withPermit(Effect.gen(function* () {
-    if (check.parts_measured !== true || !check.frame_parts)
+    if (!check.takeout && (check.parts_measured !== true || !check.frame_parts))
       return yield* Effect.fail(new Error("Integration requires a completed frame measurement"))
     const review = check.review
+    const takeout = check.takeout && importTakeout(db, c.job, c.patch, JSON.stringify(check.takeout))
+    if (takeout && (check.repair || check.allow || check.code_right || check.support))
+      return yield* Effect.fail(new Error("Cannot combine an audit removal with another approval"))
     const allow = check.allow && importApproval(db, c.job, JSON.stringify(check.allow))
     if (check.allow && (!check.fresh || check.code_right || !allow))
       return yield* Effect.fail(new Error("Only the original import can authorize frame losses"))
@@ -234,7 +239,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     const codeRight = check.code_right === true && check.fresh === true && check.stack_only === true &&
       !check.repair && check.score_before !== null && check.score_after !== null &&
       check.score_before < check.score_after && check.score_after < 100 && !check.falls?.length
-    if (check.status !== "passed" || (check.code_right ? !codeRight : check.repair ? !repair : check.score_after !== 100) ||
+    if (check.status !== "passed" || (!takeout && (check.code_right ? !codeRight : check.repair ? !repair : check.score_after !== 100)) ||
         check.patch !== c.patch ||
         (check.falls?.length && check.fresh !== true) || !review ||
         typeof review !== "object" || !("verdict" in review) || review.verdict !== "natural")
@@ -245,13 +250,14 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     let published = false
     try {
       const built = checks.blocked() ? { result: { reason: "verification failed" as const }, dir: "" } :
-        log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
+        !takeout && log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
         yield* Effect.scoped(Effect.gen(function* () {
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
           const { job, unit, symbol, patch } = c
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
           if (codeRight) candidate.codeRight = 1
           if (allow) candidate.allow = allow
+          if (takeout) candidate.takeout = takeout
           if (allow || check.reasons.length || check.commit !== current.commit) {
             candidate.reviewedParts = check.frame_parts?.map(p => p.id) ?? []
             candidate.recheck = typeof check.support === "string" ? [...tries, "--support", check.support] : tries
@@ -269,7 +275,15 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           recorder.record(c, decision, entry => db.transaction(() => {
             journal.event(c.job, "integration", { ...entry, parent: parent.commit })
             if ("report" in decision) {
-              journal.accept(c.job, { ...check, integrated: decision.revision })
+              const saved = { ...check, integrated: decision.revision }
+              if (decision.auditProof && takeout) {
+                const { before, after, falls, parent } = decision.auditProof
+                Object.assign(saved, { fresh: true, score_before: before, score_after: after, falls, commit: parent })
+                journal.event(c.job, "check", saved)
+                journal.event(c.job, "review", { function: c.symbol, patch: c.patch, by: "audit", verdict: "natural",
+                  why: takeout.reason, lines: [], ms: 0, takeout, falls })
+              }
+              journal.accept(c.job, saved)
               completeTargets(db, decision)
             }
           })())

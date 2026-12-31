@@ -21,6 +21,24 @@ const approval = Schema.Struct({
 })
 export type Approval = typeof approval.Type
 
+const score = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 }))
+const takeout = Schema.Struct({
+  by: Schema.Literal("audit"), reason: signedText,
+  rows: Schema.Array(Schema.Struct({ unit: signedText, function: signedText, from: score, to: score }))
+    .check(Schema.makeFilter(rows => rows.every(r => r.from > r.to) &&
+      new Set(rows.map(r => JSON.stringify([r.unit, r.function]))).size === rows.length ||
+      "Name each audit loss once with a lower final score."))
+})
+export type Takeout = typeof takeout.Type
+
+// Only the CLI import grants this exception, for exactly its own patch.
+export function importTakeout(db: Database, job: string, patch: string, claim: string) {
+  const row = db.query<{ patch: string; permit: string | null }, [string]>(
+    "SELECT data->>'$.patch' patch,data->>'$.takeout' permit FROM event WHERE job=? AND kind='import' ORDER BY rowid LIMIT 1").get(job)
+  if (!row?.permit || row.patch !== patch || row.permit !== claim) throw new Error("Missing or inconsistent audit import")
+  return Schema.decodeUnknownSync(Schema.fromJsonString(takeout))(row.permit)
+}
+
 // The job result is a claim. Only the engine's original import event grants permission.
 // A settlement has no saved check yet and can only reuse that same event.
 export function importApproval(db: Database, job: string, claim?: string | null): Approval | undefined {
@@ -33,10 +51,12 @@ export function importApproval(db: Database, job: string, claim?: string | null)
 
 export const imports = Schema.NonEmptyArray(Schema.Struct({
   ...job, patch: Schema.NonEmptyString, note: Schema.String,
-  allow: Schema.optionalKey(approval),
+  allow: Schema.optionalKey(approval), takeout: Schema.optionalKey(takeout),
   repair: Schema.optionalKey(Schema.Boolean), code_right: Schema.optionalKey(Schema.Boolean),
   support: Schema.optionalKey(Schema.String.check(Schema.isPattern(/\S/), Schema.isPattern(/^[^\0]*$/), Schema.isMaxCodePoints(1500)))
 }).check(
+  Schema.makeFilter(row => !row.takeout || !(row.allow || row.code_right || row.repair || row.support) ||
+    "An audit removal cannot also request approval, code right, repair or support."),
   Schema.makeFilter(row => !row.allow || !row.code_right || "Code right cannot allow a fall."),
   Schema.makeFilter(row => !row.repair || !row.code_right || "Choose either code_right or repair."),
   Schema.makeFilter(row => !row.repair || !!row.support || "A shared repair import needs support.")
@@ -75,11 +95,12 @@ export const importJobs = Effect.fn("engine.importJobs")(function* (file: string
     const index = yield* Schema.decodeUnknownEffect(project)(yield* readJson(`${game}/objdiff.json`))
     for (const u of index.units) if (u.metadata?.source_path) sources.set(u.name, u.metadata.source_path)
   }
-  return yield* Effect.forEach(rows, ({ patch, note, support, repair, code_right, allow, ...target }) => Effect.gen(function* () {
+  return yield* Effect.forEach(rows, ({ patch, note, support, repair, code_right, allow, takeout, ...target }) => Effect.gen(function* () {
     const source = repair ? sources.get(target.unit) : target.source
     if (!source || (source !== target.source && !patch.split("\n").includes("+++ b/" + target.source)))
       return yield* Effect.fail(new Error("A shared repair needs its target source or one of the edited files"))
-    return { ...target, source, imported: { patch, note, ...(allow && { allow }), ...(repair && { repair }), ...(code_right && { code_right }), ...(support && { support }), from: basename(file) } }
+    return { ...target, source, imported: { patch, note, ...(takeout && { takeout }), ...(allow && { allow }),
+      ...(repair && { repair }), ...(code_right && { code_right }), ...(support && { support }), from: basename(file) } }
   }))
 })
 export const writeJson = (path: string, data: unknown) =>

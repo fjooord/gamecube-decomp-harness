@@ -118,6 +118,68 @@ test.skipIf(!ready)("a worker's forged pass with falls is replaced by the privat
   } finally { j.db.close(); rmSync(game, { recursive: true, force: true }) }
 }, 60000)
 
+test.skipIf(!ready)("an audit removal needs its import, can leave scores unchanged and reopens exactly the listed match", async () => {
+  const dir = mkdtempSync("./test-takeout-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const target = { ...job, source: "src/value.c" }
+  const incoming = resolve(dir, "remove.json")
+  const reason = "Remove the artificial temporary. Do not restore it."
+  const takeout = { by: "audit" as const, reason, rows: [{ unit: "demo", function: "demo", from: 100, to: 99 }] }
+  const catalog = () => { const c = new Catalog(j.db, game); c.refresh(); return c }
+  let readers = 0
+  try {
+    const make = fixture(game, false, true)
+    prepare(j.db, game)
+    const tidy = make("src/other.c", "tidy")
+    const right = make(target.source, "right")
+    const last = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image)
+      const remove = (patch: string, rows: typeof takeout.rows) => Effect.gen(function* () {
+        writeFileSync(incoming, JSON.stringify([{ ...target, note: "audit", patch, takeout: { ...takeout, rows } }]))
+        const [{ imported }] = yield* importJobs(incoming, game)
+        const { id, snapshot } = yield* shared.dispatch({ ...target, origin: "import", from: imported.from })
+        const forbidden = async () => { readers++; throw new Error("An audit must not ask a judge") }
+        const result = yield* work(target, id, j, { ...config, shared, ...snapshot, imported }, () => {}, [], forbidden, forbidden)
+        expect(result.status).toBe("passed")
+        expect(j.export(id)!.reviews).toMatchObject([{ verdict: "natural", by: "audit", why: reason }])
+        expect(j.export(id)!.integrations[0].result.auditProof.falls).toHaveLength(rows.length)
+        return id
+      })
+      const first = j.start(target)
+      const forged = yield* Effect.exit(shared.integrate({ ...target, job: first, patch: tidy }, {
+        patch: tidy, status: "passed", score_before: 90, score_after: 90, reasons: [], takeout, review: { verdict: "natural" }
+      }))
+      expect(forged._tag).toBe("Failure")
+      j.end(first, "rejected", {})
+      yield* remove(tidy, [])
+      const match = j.start(target)
+      yield* shared.integrate({ ...target, job: match, patch: right }, {
+        ...measured, commit: shared.latest(), patch: right, status: "passed", score_before: 90, score_after: 100,
+        reasons: [], review: { verdict: "natural" }
+      })
+      j.end(match, "passed", {})
+      expect(catalog().open(target)).toBeUndefined()
+      const snapshot = yield* shared.checkout
+      const box = yield* sandbox({ ...config, game: snapshot.game })
+      const patch = yield* box.exec(["sh", "-ec", "echo stack > src/value.c; git diff"])
+      const id = yield* remove(patch, takeout.rows)
+      expect(catalog().open(target)?.score).toBe(99)
+      expect(j.history(target)).toContainEqual({ auditRemoval: reason, before: 100, after: 99 })
+      const row = new Reader(j.db).read().rows.find(r => r.id === id)!
+      expect(row.reason).toContain("taken out by the audit")
+      expect(row.reason).toContain("100% → 99%")
+      expect(row.initial).toBe(100)
+      expect(row.final).toBe(99)
+      expect(readers).toBe(0)
+      return shared.latest()
+    })).pipe(Effect.provide(AgentHost.layer)))
+    const restored = await Effect.runPromise(Effect.scoped(sharedGame(j, game, image).pipe(Effect.map(s => s.latest()))))
+    expect(restored).toBe(last)
+    await Effect.runPromise(verify(j.db, game, image, true))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 90000)
+
 test.skipIf(!ready)("one cause gains two matches and retains only approved falls through a correction and clean build", async () => {
   const dir = mkdtempSync("./test-causes-")
   const game = mkdtempSync(resolve(dir, "game-"))
