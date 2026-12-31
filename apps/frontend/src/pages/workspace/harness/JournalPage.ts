@@ -9,7 +9,7 @@ import { WORKSPACE_SECTIONS, WorkspaceSection } from "@/routing";
 import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
-import { activity, buildQueue, codePercent, formatScore, lastHour, signed, stamp, summary, uniqueTargets, type Snapshot } from "./journalSummary";
+import { activity, buildQueue, codePercent, correctionLabel, formatScore, lastHour, originLabel, signed, stamp, summary, uniqueTargets, type Snapshot } from "./journalSummary";
 
 const Message = UiSchema.TaggedEnum({
   Search: { text: Schema.String },
@@ -36,7 +36,7 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.div.key(String(t.id)).class("border-t border-line py-1.5 wrap-anywhere").children(
         h.span.class("text-dim").children("#" + t.id + " · " + t.state + " · "),
         t.job ? h.a.class("underline").attr("href", href(t.job)).children(t.symbol) : h.strong.children(t.symbol),
-        h.span.class("text-dim").children(" · " + t.unit),
+        h.span.class("text-dim").children(" · " + t.unit + (t.importFile ? " · Import · " + t.importFile : "")),
         h.div.class("text-soft").children(t.note || "No note"),
       ))),
   );
@@ -46,7 +46,9 @@ function leadSummary<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.span.class(hour.rate === null ? "text-dim" : hour.rate < 0 ? "text-down" : "text-up")
         .attr("title", "Net change in exact functions in full builds over the last 60 minutes")
         .children(hour.rate === null ? "Full-build rate unavailable" : signed(hour.rate) + " exact functions/h"),
-      h.span.children(num(hour.jobs) + " finished"),
+      hour.rate !== null ? h.span.children(signed(hour.rate - hour.fromImports - hour.unknown) + " from workers · " +
+        signed(hour.fromImports) + " from imports" + (hour.unknown ? " · " + signed(hour.unknown) + " unknown" : "")) : null,
+      h.span.children(num(hour.jobs) + " finished" + (hour.imports ? " (" + num(hour.imports) + " imports)" : "")),
       h.span.children(num(hour.natural) + " natural functions"),
       h.span.children(num(hour.nudges) + " nudges"),
       h.span.children(num(hour.failed) + " failed or interrupted"),
@@ -69,7 +71,8 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
       h.tbody.children(rows.map(({ at, job, seq, result }) =>
         h.tr.key(String(seq)).class("row-rhythm-1").children(
           h.td.children(stamp(at) + (!s.afterRun && s.recorded && (!job || jobs.get(job)?.afterRun) ? " · Recorded" : "")),
-          h.td.children(job ? h.a.attr("href", href(job)).class("text-fg hover:underline").children(jobs.get(job)?.symbol ?? "#" + seq) : "Baseline"),
+          h.td.children(job ? h.a.attr("href", href(job)).class("text-fg hover:underline").children(jobs.get(job)?.symbol ?? "#" + seq) : "Baseline",
+            job && jobs.has(job) ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(jobs.get(job)!)) : null),
           "reason" in result ? h.td.attr("colspan", "3").class("whitespace-normal break-words text-warn").children(
             result.reason,
             result.declines?.map((c, i) => h.div.key(String(i)).class("text-down")
@@ -98,7 +101,8 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, revie
       h.thead.children(h.tr.children(["Last event", "Function", "Tests", "Best test", "Saved", "Gate", "Job"].map(label =>
         h.th.key(label).children(label)))),
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
-        h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol)),
+        h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol),
+          r.importFile ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(originLabel(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
         h.td.children(r.verdict || (r.exact ? "No verdict" : "–")), h.td.children(r.ended === null ? r.step : r.status),
       ))),
@@ -154,7 +158,7 @@ export const JournalPage = definition.make({
         : EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No combined build measured yet." }),
       h.div.class("flex flex-wrap items-center gap-3 px-3 py-2 text-[11px] text-dim").children(
         measured ? h.span.children((measured.points.length ? "" : "No builds in range · ") +
-          (s.recorded ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
+          (s.recorded || (s.correction && measured.latest.seq <= s.correction.through) ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
         measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
         h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
         measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
@@ -199,6 +203,7 @@ export const JournalPage = definition.make({
           h.div.class("flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs text-soft").children(
             h.div.class("flex flex-wrap items-center gap-3").children(
               h.strong.class("text-up").children(num(active.length) + " active"),
+              active.some(r => r.importFile) ? h.span.children(num(active.filter(r => r.importFile).length) + " importing") : null,
               models ? h.span.class("text-fg").children(models) : null,
               h.span.children(num(finished.length) + " finished"),
               h.span.children(num(checked.length) + " compiler-checked at 100%"),
@@ -229,6 +234,8 @@ export const JournalPage = definition.make({
             .children([["all", "All time"], ["day", "Last 24h"], ["today", "Today"], ["hour", "Last hour"]].map(([key, label]) =>
               h.option.key(key!).attr("value", key).children(label))),
         ) : recording ? h.span.class("text-[11px] text-dim").children(activity(s) + recording) : null,
+        s.correction && !detail && (section === "harness" || section === "overview")
+          ? h.div.key("correction").class("border-l-2 border-line2 pl-3 text-xs text-soft").children(correctionLabel(s)) : null,
         content(),
       ),
     );

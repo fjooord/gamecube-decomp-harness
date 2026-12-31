@@ -18,6 +18,18 @@ export const awayFromTools = (s: Snapshot, r: Item) =>
   r.replies >= 2 && s.now - (r.lastCall ?? r.started) >= 180_000;
 export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.stringify([r.unit, r.symbol]))).size;
 export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
+export const originLabel = (row: Item) => row.importFile ? "Import · " + row.importFile : "Worker";
+
+export function correctionLabel(s: Snapshot) {
+  const c = s.correction;
+  if (!c) return "";
+  const current = s.builds.findLast(b => b.seq <= c.through && "report" in b.result)?.result;
+  const total = current && "report" in current && s.beforeCorrection !== undefined
+    ? s.beforeCorrection.toLocaleString() + " → " + current.exact.toLocaleString() + " exact · " : "";
+  const reason = [c.nudges ? c.nudges + " marked as nudges" : "", c.unsure ? c.unsure + " marked unsure" : ""]
+    .filter(Boolean).join(", ");
+  return "Correction · " + stamp(c.at) + " · " + total + "Rebuilt with revised gate verdicts" + (reason ? " · " + reason : "");
+}
 
 /** A rolling hour is independent of the chart period. Only comparable
  * whole-game reports can give a rate. Never extrapolate a partial hour. */
@@ -26,9 +38,21 @@ export function lastHour(s: Snapshot) {
   const done = s.rows.filter(r => r.ended !== null && r.ended >= since && r.ended <= s.now);
   const measured = progress(s.builds.filter(b => b.at <= s.now), since);
   const rate = s.state === "ok" && measured && measured.start.at <= since && measured.points.length &&
-    measured.latest.result.total === measured.start.result.total ? measured.exact : null;
+    measured.points.every(b => b.result.total === measured.start.result.total) ? measured.exact : null;
+  const jobs = new Map(s.rows.map(r => [r.id, r]));
+  let fromImports = 0, unknown = 0;
+  if (rate !== null && measured) {
+    let previous = measured.start.result.exact;
+    for (const b of measured.points) {
+      const delta = b.result.exact - previous;
+      const job = jobs.get(b.job);
+      if (job?.importFile) fromImports += delta;
+      else if (!job) unknown += delta;
+      previous = b.result.exact;
+    }
+  }
   return {
-    rate, jobs: done.length,
+    rate, fromImports, unknown, jobs: done.length, imports: done.filter(r => r.importFile).length,
     natural: uniqueTargets(done.filter(r => r.savedNatural)),
     nudges: done.filter(r => r.verdict === "nudge").length,
     failed: done.filter(r => r.status === "failed" || r.status === "interrupted").length,

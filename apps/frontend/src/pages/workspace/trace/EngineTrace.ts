@@ -1,6 +1,6 @@
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { formatScore, stamp, workerModel, type Item, type Snapshot } from "../harness/journalSummary";
+import { formatScore, originLabel, stamp, workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
 
@@ -20,7 +20,7 @@ function pretty(raw: string) {
 
 /** The reader scopes events and attempts to the selection. Build history spans the whole run. */
 export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
-  const build = s.builds.find((b) => b.job === job.id);
+  const build = s.builds.findLast((b) => b.job === job.id);
   const integrated = !build ? ""
     : "reason" in build.result ? "Not integrated · " + build.result.reason
     : `Integrated · ${build.result.exact}/${build.result.total} exact · ${stamp(build.at)}`;
@@ -52,6 +52,15 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
       case "initial": return row("Initial " + pct(d.score));
       case "sandbox-wait": return row("Waiting for box", [d.reason, d.retryMs ? "Retry in " + d.retryMs + " ms" : ""].filter(Boolean).join(" · "), "text-warn");
       case "container": return row("Box ready");
+      case "import": return row("Imported patch", job.importFile);
+      case "import-error": return row("Import failed", text(raw), "text-down");
+      case "version": return row("Updated checkout", text(d.commit).slice(0, 12) + " · " + pct(d.score));
+      case "integration": {
+        const decision = asObject(d.result);
+        const label = (s.correction && Number(d.seq) <= s.correction.through ? "Rebuilt #" : "Shared build #") + d.seq;
+        if (decision.reason) return row(label + " refused", text(decision.reason), "text-warn");
+        return row(label + " integrated", decision.exact + "/" + decision.total + " exact", "text-up");
+      }
       case "call": {
         const args = asObject(d.args);
         if (d.toolName === "finish") return row("Final check requested", text(args.reason));
@@ -82,7 +91,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
           asArray(d.reasons).join(" "), d.status === "passed" ? "text-up" : "text-down",
           d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "review":
-        return row("Gate · " + d.verdict, [d.why, ...asArray(d.lines)].filter(Boolean).join(" "),
+        return row((d.correction ? "Gate correction · " : "Gate · ") + d.verdict, [d.why, ...asArray(d.lines)].filter(Boolean).join(" "),
           d.verdict === "natural" ? "text-up" : "text-warn", d.patch ? fold("Diff", text(d.patch)) : undefined);
       case "retry":
       case "review-retry": return row(kind === "retry" ? "Model gateway retry" : "Review gateway retry",
@@ -96,7 +105,9 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   });
   const check = asObject(asObject(s.result).check);
   const rows: [string, string][] = [];
-  if (job.note) rows.push(["Lead note", job.note]);
+  rows.push(["Origin", originLabel(job)]);
+  if (job.note) rows.push([job.importFile ? "Import note" : "Lead note", job.note]);
+  if (job.commit) rows.push(["Checkout", job.commit.slice(0, 12)]);
   if (job.model) rows.push(["Worker model", workerModel(job)]);
   if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
   if (job.best !== null) rows.push(["Best test", pct(job.best)]);

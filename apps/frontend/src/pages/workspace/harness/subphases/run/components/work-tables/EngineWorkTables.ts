@@ -1,13 +1,14 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
-import { awayFromTools, formatScore as score, type Item, type Snapshot } from "../../../../journalSummary";
+import { awayFromTools, formatScore as score, originLabel, type Item, type Snapshot } from "../../../../journalSummary";
 import { num } from "@/lib/format";
 import { improvedPageSize } from "./_lib/constants";
 import { heading, Pager, panel, PlaceholderRows, TabButton, tableHead } from "./WorkTables";
 
 const elapsed = (ms: number) => Math.floor(ms / 60000) + "m " + Math.floor(ms / 1000 % 60) + "s";
 const failed = (r: Item) => r.status === "failed" || r.status === "interrupted";
-const result = (r: Item) => failed(r) ? r.status : r.verdict || (r.final === null ? r.status : r.final === 100 ? "No gate" : "better");
+const result = (r: Item) => failed(r) ? r.status : r.integration?.reason ? "refused"
+  : r.verdict || (r.final === null ? r.status : r.final === 100 ? "No gate" : "better");
 
 export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFilter }: {
   s: Snapshot;
@@ -19,7 +20,8 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
   const query = text.trim().toLowerCase();
   const found = (...fields: string[]) => !query || fields.join(" ").toLowerCase().includes(query);
   const jobs = new Map(s.rows.map(r => [r.id, r]));
-  const rows = s.rows.filter(r => found(r.symbol, r.unit, r.source, r.id, r.reason, r.verdict, r.step, r.note ?? ""));
+  const rows = s.rows.filter(r => found(r.symbol, r.unit, r.source, r.id, r.reason, r.verdict, r.step,
+    r.note ?? "", originLabel(r), r.integration?.reason ?? ""));
   const active = rows.filter(r => r.ended === null).sort((a, b) => a.place - b.place);
   const done = rows.filter(r => r.ended !== null && r.ended >= s.since).sort((a, b) => b.ended! - a.ended!);
   const quiet = (r: Item) => s.now - r.last >= 180000 || awayFromTools(s, r);
@@ -74,7 +76,7 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
                 label === "Result" ? h.select.class("min-h-0 max-w-full border-0 bg-transparent p-0 text-inherit")
                   .attr("aria-label", "Filter worker verdict").value(verdict)
                   .on("change", ({ value }) => change("All", 0, value)).children(
-                    ["", "natural", "nudge", "unsure", "No gate"].map(v =>
+                    ["", "natural", "nudge", "unsure", "refused", "No gate"].map(v =>
                       h.option.key(v || "all").attr("value", v).children(v || label))) : label)))),
             h.tbody.children(
               visible.map(render),
@@ -89,7 +91,8 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
   };
 
   const symbol = (label: string, unit: string, job?: Item) => h.td.attr("title", label + " · " + unit).children(
-    job ? h.a.class("block truncate text-fg hover:underline").attr("href", href(job.id)).children(label) : label);
+    job ? h.a.class("block truncate text-fg hover:underline").attr("href", href(job.id)).children(label) : label,
+    job?.importFile ? h.div.class("truncate text-[10px] text-dim").attr("title", originLabel(job)).children(originLabel(job)) : null);
   const cell = (value: string, tone = "text-soft", hint = value) =>
     h.td.class("text-right tabular-nums " + tone).attr("title", hint).children(value);
   return h.div.class("grid items-start border-b border-line @min-[940px]:grid-cols-3").children(
@@ -113,11 +116,12 @@ export function EngineWorkTables<M>(h: Html.H<M>, { s, href, text, filter, onFil
       All: active, "Quiet ≥3m": active.filter(quiet), Box: active.filter(r => r.wait === "box"), Gateway: active.filter(r => r.wait === "gateway"),
     }, ["Function", "Best test", "Elapsed"], (r, i) =>
       h.tr.key(r.id).class("row-rhythm-1 " + (i % 2 ? "entry-alt" : "")).children(
-        h.td.attr("title", [r.symbol, r.unit, r.reason].filter(Boolean).join(" · ")).children(
+        h.td.attr("title", [r.symbol, r.unit, originLabel(r), r.integration?.reason, r.reason].filter(Boolean).join(" · ")).children(
           h.a.class("block truncate text-fg hover:underline").attr("href", href(r.id))
             .children((s.inferred ? "" : r.place + " · ") + r.symbol),
           h.div.class("truncate text-[10px] " + (quiet(r) || r.wait ? "text-warn" : "text-dim")).children(
-            !r.wait && awayFromTools(s, r) ? r.replies + " replies · No tool" : r.step)),
+            (r.importFile ? "Import · " : "") + (!r.wait && awayFromTools(s, r) ? r.replies + " replies · No tool" : r.step)),
+          r.integration?.reason ? h.div.class("truncate text-[10px] text-warn").children("Refused · " + r.integration.reason) : null),
         cell(score(r.best), "text-soft", r.tests + " tests · Initial " + score(r.initial) +
           (r.lastTest ? " · Last test " + elapsed(s.now - r.lastTest) + " ago" : "")),
         cell(elapsed(s.now - r.started), quiet(r) ? "text-down" : "text-dim", "Last activity " + elapsed(s.now - r.last) + " ago")),

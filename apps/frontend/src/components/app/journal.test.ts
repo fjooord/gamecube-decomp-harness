@@ -3,7 +3,7 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, lastHour, summary, uniqueTargets } from "@/pages/workspace/harness/journalSummary";
+import { awayFromTools, buildQueue, correctionLabel, lastHour, summary, uniqueTargets } from "@/pages/workspace/harness/journalSummary";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
@@ -39,6 +39,21 @@ describe("the dashboard journal", () => {
     expect(lastHour(s).rate).toBe(-1);
     expect(lastHour({ ...s, state: "unavailable" }).rate).toBeNull();
     expect(lastHour({ ...s, builds: s.builds.slice(1) }).rate).toBeNull();
+  });
+
+  it("attributes signed changes to accepted imports, separately from workers and the correction", () => {
+    const s = { ...blank(), now: 4_000_000, beforeCorrection: 64,
+      correction: { at: 330_000, through: 1, nudges: 14, unsure: 0 } };
+    s.rows.push(item("worker", 510_000), { ...item("file", 720_000), importFile: "input.json" });
+    const report = (seq: number, at: number, job: string, exact: number) => ({
+      seq, at, job, hash: "", result: { exact, total: 100, matchedBytes: 10, codeBytes: 20, report: "test", changes: [] },
+    });
+    s.builds.push(report(1, 300_000, "", 50), report(2, 500_000, "worker", 51),
+      { seq: 3, at: 600_000, job: "file", hash: "", result: { reason: "conflict" } },
+      report(4, 700_000, "file", 54), report(5, 710_000, "file", 53));
+    expect(lastHour(s)).toMatchObject({ rate: 3, fromImports: 2, imports: 1, unknown: 0 });
+    expect(correctionLabel(s)).toContain("64 → 50 exact");
+    expect(correctionLabel(s)).toContain("14 marked as nudges");
   });
 
   it("labels the journal source independently of the selected trace and earlier recorded jobs", () => {

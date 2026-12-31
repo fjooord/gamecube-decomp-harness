@@ -41,7 +41,9 @@ export function entries(db: Database, first: string, after = 0, through?: number
 }
 
 // A new measurement is independent of worker events. Keep its own cursor.
-export function readBuilds(db: Database, after: number, through?: number): { state: "ok" | "missing" | "unavailable"; builds: Entry[] } {
+export function readBuilds(db: Database, after: number, through?: number, correctedThrough?: number): {
+  state: "ok" | "missing" | "unavailable"; builds: Entry[]; beforeCorrection?: number
+} {
   const path = historyPath(db)
   if (!existsSync(path)) return { state: "missing" as const, builds: [] }
   try {
@@ -51,8 +53,18 @@ export function readBuilds(db: Database, after: number, through?: number): { sta
       if (!first && through !== undefined) return { state: "ok", builds: [] }
       const head = history.query<{ journal: string }, []>("SELECT journal FROM build WHERE seq=1").get()
       if (!first || (head && head.journal !== first)) throw new Error("Unrelated journal")
+      let before: { exact: number } | null = null
+      if (correctedThrough !== undefined) {
+        // The switch commits before the corrected build rows are copied.
+        // Never present the temporary baseline as a loss of all progress.
+        if (!history.query("SELECT 1 FROM sqlite_master WHERE name='before_switch'").get() ||
+            !history.query("SELECT 1 FROM build WHERE seq=?").get(correctedThrough))
+          return { state: "unavailable", builds: [] }
+        before = history.query<{ exact: number }, [string]>(`SELECT result->>'$.exact' exact FROM before_switch
+          WHERE journal=? AND result->>'$.report' IS NOT NULL ORDER BY seq DESC LIMIT 1`).get(first)
+      }
       const builds = entries(history, first, after, through)
-      return { state: "ok" as const, builds }
+      return { state: "ok" as const, builds, ...(before && { beforeCorrection: before.exact }) }
     } finally { history.close() }
   } catch {
     return { state: "unavailable" as const, builds: [] }
