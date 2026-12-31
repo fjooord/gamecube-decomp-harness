@@ -5,8 +5,9 @@ namespace gc
 pub struct Reloc { at: u64, kind: u32, sym: u64, addend: i64 }
 /// `relocs` is in order of address.
 pub struct Section { name: str, kind: u32, flags: u32, start: u64, size: u64, relocs: Vec<Reloc> = [] }
-pub struct Symbol { name: str, value: u64, size: u64, kind: u8, section: u64 }
-pub struct Function { name: str, section: u64, start: u64, size: u64 }
+pub struct Symbol { name: str, value: u64, size: u64, kind: u8, section: u64, local: bool = false }
+/// `local`: another file can have a function of its own with this name.
+pub struct Function { name: str, section: u64, start: u64, size: u64, local: bool = false }
 /// `things` are the symbols of variables and constants, in order of section and address.
 pub struct Object { data: Vec<u8>, sections: Vec<Section>, symbols: Vec<Symbol>, functions: Vec<Function>, things: Vec<u64> }
 
@@ -70,7 +71,7 @@ pub fn Object.parse(move data: Vec<u8>) -> Object fails { BadObject } {
             let section = be16(data, e + 14).to_u64()
             let name = text_at(data, strings, be32(data, e).to_u64())
             if name == "" && kind == SECTION && section < count { name = sections[section].name.clone() }
-            symbols.push(Symbol { name, value: be32(data, e + 4).to_u64(), size: be32(data, e + 8).to_u64(), kind, section })
+            symbols.push(Symbol { name, value: be32(data, e + 4).to_u64(), size: be32(data, e + 8).to_u64(), kind, section, local: data[e + 12] >> 4 == 0 })
         }
     }
     for i in 0..count {
@@ -118,7 +119,7 @@ priv fn find_functions(sections: Vec<Section>, symbols: Vec<Symbol>) -> Vec<Func
                 for o in symbols { if o.section == i && o.kind != SECTION && o.kind != FILE && o.value > s.value && o.value < end { end = o.value } }
                 size = end - s.value
             }
-            out.push(Function { name: s.name.clone(), section: i, start: s.value, size })
+            out.push(Function { name: s.name.clone(), section: i, start: s.value, size, local: s.local })
         }
         if out.len() == first && sections[i].size > 0 {
             out.push(Function { name: "[${sections[i].name}]", section: i, start: 0, size: sections[i].size })

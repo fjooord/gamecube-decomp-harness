@@ -169,6 +169,12 @@ pub fn read_body(o: Object, f: Function) -> Body {
         while k < relocs.len() && relocs[k].at < end {
             let r = relocs[k]
             let h = points_at(o, r)
+            // Some objects of the game also name the function itself for a branch inside of it. In ours the branch holds the distance.
+            if h.section == f.section && h.at >= f.start.to_i64() && h.at < (f.start + f.size).to_i64() && w & 1 == 0 && branch(w) is .Some(x) {
+                b.words[i] = (w & ~x.1) | ((h.at - (f.start + i * 4).to_i64()) & x.1.to_i64()).to_u64().to_u32()
+                k += 1
+                continue
+            }
             b.masks[i] |= reloc_mask(r.kind)
             // The kind of the relocation and its byte belong to the instruction.
             b.points_to[i] = "${b.points_to[i]}${address_here(o, h, 0, read_size(w), mut seen)}|${r.kind}.${reloc_at(r) - f.start - i * 4}"

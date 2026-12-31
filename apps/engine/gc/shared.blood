@@ -32,15 +32,16 @@ const FOR_EACH_AGAINST: u64 = 2
 /// So this function speaks against the edit. For code they are 0 and false. `approved` is only there when nothing but the list of `--allow`
 /// lets the function fall.
 @derive(std.Json)
-pub struct Fall { unit: str, function: str, from: f64, to: f64, bytes: i64, change: str, lost_right_place: bool, @std.Json(omit_empty) approved: Option<bool> = .None }
+pub struct Fall { unit: str, function: str, from: f64, to: f64, bytes: i64, change: str, lost_right_place: bool, code_errors_before: u64 = 0, code_errors_after: u64 = 0, @std.Json(omit_empty) approved: Option<bool> = .None }
 
 /// A place in the stack frame of ours that an instruction uses, and how far the original stands from it.
 @derive(Eq, Show)
 pub struct FramePlace { word: u64, at: i64, off: i64 }
 
 /// The frame of a function next to the original. `gaps` are the bytes that are missing between two places that the code uses, from low
-/// to high, and `top` those above the last one. Both leave out what is right. `alone` says that only the frame differs.
-pub struct Frame { exact: bool, alone: bool, places: Vec<FramePlace>, gaps: Vec<i64>, top: i64 }
+/// to high, and `top` those above the last one. Both leave out what is right. `alone` says that only the frame differs. `room` is how many
+/// bytes more the frame of the original has: below 0 ours is too big.
+pub struct Frame { exact: bool, alone: bool, places: Vec<FramePlace>, gaps: Vec<i64>, top: i64, room: i64 }
 
 /// How many bytes `stwu r1` takes for the frame.
 pub fn size_of(words: Vec<u32>) -> i64 {
@@ -84,7 +85,7 @@ pub fn read_frame(ours: Body, target: Body, pairs: Vec<i64>) -> Frame {
     }
     // A frame grows in steps of 8.
     let top = theirs - size - last
-    Frame { exact: how == .Same, alone: alone && places.len() == seen.len(), places, gaps, top: if top.abs() < 8 { 0 } else { top } }
+    Frame { exact: how == .Same, alone: alone && places.len() == seen.len(), places, gaps, top: if top.abs() < 8 { 0 } else { top }, room: theirs - size }
 }
 
 pub fn Frame.wrong_place(f: Frame) -> bool { f.places.any({ p => p.off != 0 }) }
@@ -103,10 +104,10 @@ pub fn loses_place(before: Frame, after: Frame) -> bool {
 }
 
 /// A function that the edit changed. With `code` it changed an instruction, and the frames say nothing. Else it moved the frame and nothing
-/// more. Other code of it can differ from the original, before and after.
-pub struct Moved { unit: str, function: str, code: bool, from: f64, to: f64, before: Frame, after: Frame, keys: Vec<str> }
+/// more. Other code of it can differ from the original, before and after. `errors_before` and `errors_after` count that code.
+pub struct Moved { unit: str, function: str, code: bool, from: f64, to: f64, before: Frame, after: Frame, keys: Vec<str>, local: bool = false, errors_before: u64 = 0, errors_after: u64 = 0 }
 
-pub const NO_FRAME: Frame = Frame { exact: false, alone: false, places: [], gaps: [], top: 0 }
+pub const NO_FRAME: Frame = Frame { exact: false, alone: false, places: [], gaps: [], top: 0, room: 0 }
 
 pub fn Moved.by_place(m: Moved) -> bool { m.after.exact && !m.before.exact && m.before.wrong_place() }
 
@@ -170,6 +171,83 @@ priv fn read_hunks(diff: str) -> Vec<Hunk> {
     out
 }
 
+/// Cuts some lines after each whole function, field or class. One piece when they cut something in two.
+priv fn whole_pieces(text: str) -> Vec<str> {
+    let ts = tokens(text)
+    let lines = text.lines()
+    let out: Vec<str> = []
+    let depth: i64 = 0
+    let from: u64 = 0
+    for i in 0..ts.len() {
+        let t = ts[i].text
+        if t == "(" || t == "[" || t == "{" { depth += 1 }
+        if t == ")" || t == "]" || t == "}" { depth -= 1 }
+        if depth < 0 { return [text.clone()] }
+        let is_last = i + 1 == ts.len()
+        if depth > 0 || (t != ";" && t != "}") || (!is_last && (ts[i + 1].text == ";" || ts[i + 1].line == ts[i].line)) { continue }
+        let to = if is_last { lines.len() } else { ts[i].line }
+        out.push(std.text.join(lines[from..to].to_vec().map({ l => "$l\n" }), ""))
+        from = to
+    }
+    if from < lines.len() { [text.clone()] } else { out }
+}
+
+/// The function that a piece declares, or "". A macro such as `DEFINE_NERVE` counts with what stands in its brackets.
+priv fn function_of(piece: str) -> str {
+    for line in piece.lines() {
+        let l = line.trim()
+        if l == "" || l.starts_with("//") || l.starts_with("#") || l.ends_with(":") { continue }
+        if l.contains("(") {
+            let name = declared(l)
+            for b in std.bytes.of_str(name) { if b >= 'a' && b <= 'z' { return name } }
+            return head_of(l)
+        }
+        if l.contains(";") || l.contains("{") || l.contains("=") { break }
+    }
+    ""
+}
+
+/// The function of each piece. What is no function agrees with nothing on the other side.
+priv fn functions_of(pieces: Vec<str>, side: str) -> Vec<str> {
+    Vec.from_fn(pieces.len(), { i =>
+        let name = function_of(pieces[i])
+        if name == "" { "$side $i" } else { name }
+    })
+}
+
+/// One hunk for each function that stands on both sides of a hunk. Else a proof for one of them would count for its neighbour too. What only one
+/// side has stays together.
+priv fn split_hunk(h: Hunk) -> Vec<Hunk> {
+    let (a, b) = (whole_pieces(h.old), whole_pieces(h.new))
+    if a.len() < 2 && b.len() < 2 { return [h.clone()] }
+    let pairs = align(functions_of(a, "-"), functions_of(b, "+"))
+    if !pairs.any({ p => p >= 0 }) { return [h.clone()] }
+    let sides: Vec<(str, str)> = [("", "")]
+    let j: u64 = 0
+    for i in 0..a.len() {
+        if pairs[i] < 0 {
+            sides[sides.len() - 1].0.push(a[i])
+            continue
+        }
+        let k = pairs[i].to_u64()
+        sides[sides.len() - 1].1 = std.text.join(b[j..k].to_vec(), "")
+        sides.push((a[i].clone(), b[k].clone()))
+        sides.push(("", ""))
+        j = k + 1
+    }
+    sides[sides.len() - 1].1 = std.text.join(b[j..].to_vec(), "")
+    let out: Vec<Hunk> = []
+    let (at, to) = (h.at, h.to)
+    for (old, new) in sides {
+        if old == "" && new == "" { continue }
+        let (n, m) = (old.lines().len(), new.lines().len())
+        out.push(Hunk { file: h.file.clone(), at, to, old: old.clone(), new: new.clone() })
+        at += n
+        to += m
+    }
+    out
+}
+
 /// Puts `new` in the place of `old`.
 priv fn replace_code(text: Vec<str>, old: Vec<str>, new: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
@@ -207,7 +285,11 @@ priv fn is_expression(code: Vec<str>) -> bool {
 /// Reads a `-U0` diff. `before` gives a file of the base, and `left` tells how often the game still uses some code.
 /// The same expression replaced at every place of the game is one change, and no place of it is chosen.
 pub fn count_edits(diff: str, before: (str) -> str, left: (Vec<str>) -> u64) -> Edits {
-    let hunks = read_hunks(diff)
+    let hunks: Vec<Hunk> = []
+    for h in read_hunks(diff) {
+        let around = lines_above(before(h.file).lines(), h.at, least_indent(h))
+        if function_around(Hunk { around, ..h.clone() }).0 == "" { hunks.append_move(split_hunk(h)) } else { hunks.push(h.clone()) }
+    }
     let codes = hunks.map({ h => changed_code(h.old, h.new) })
     let out = Edits { count: 0, heads: [] }
     let done: Vec<bool> = Vec.filled(hunks.len(), false)
@@ -343,8 +425,9 @@ priv fn one_or(n: u64, one: str, more: str) -> str { "$n ${if n == 1 { one } els
 
 /// What one change does to the functions that share it. One that the edit changes itself does not count: there a worker can choose.
 /// `against` had a right place and lost it. `unclear` lost one too, but other code of them differs from the original. `finished` were exact:
-/// each of them refuses the edit alone.
-pub struct Counts { right: Vec<Moved> = [], by_size: u64 = 0, touched: u64 = 0, nearer: u64 = 0, farther: u64 = 0, against: Vec<str> = [], unclear: u64 = 0, finished: u64 = 0 }
+/// each of them refuses the edit alone. A vote also fills `sized`, the open functions that get right by the frame size only, `open`, all open ones
+/// that move, and `too_big`, those of them with a larger frame than the original.
+pub struct Counts { right: Vec<Moved> = [], sized: Vec<Moved> = [], open: u64 = 0, too_big: Vec<str> = [], by_size: u64 = 0, touched: u64 = 0, nearer: u64 = 0, farther: u64 = 0, against: Vec<str> = [], unclear: u64 = 0, finished: u64 = 0 }
 
 pub fn Moved.is_alone(m: Moved) -> bool { !m.code && m.before.alone && m.after.alone }
 
@@ -411,7 +494,8 @@ pub fn shared_proof(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, vo
     let right = s.right.len()
     let limits = limits_of(s, own, e.count, tries, supported)
     let voted = !votes.is_empty()
-    out.proved = if voted { !votes.any({ v => !v.passed }) } else { limits.lacks.is_empty() }
+    // A change that the frames say nothing about can stand beside a proof, but it is none.
+    out.proved = if voted { !votes.any({ v => !v.passed }) && votes.any({ v => v.by_game || !v.right.is_empty() }) } else { limits.lacks.is_empty() }
     out.by_frame = if voted { !votes.any({ v => !v.by_frame }) } else { limits.by_frame }
     if out.proved { out.falls = take_falls(moved, e, mut worse) }
     let copies = if limits.different < right { " (${limits.different} without copies)" } else { "" }
@@ -493,12 +577,13 @@ pub fn take_code_falls(moved: Vec<Moved>, e: Edits, supported: bool, mut changes
     let down = moved.filter({ m => m.to < m.from && m.to > 0.0 && m.from < 100.0 && changes.any({ c => is_row(c, m) }) }).map({ m => m.clone() })
     let code = down.filter({ m => m.code }).map({ m => m.clone() })
     let exact = without_copies(moved.filter({ m => m.from < 100.0 && m.to == 100.0 }).map({ m => m.clone() }))
-    let up = moved.filter({ m => m.code && m.to > m.from }).map({ m => m.clone() })
+    let up = moved.filter({ m => m.code && m.to > m.from && m.errors_after < m.errors_before }).map({ m => m.clone() })
     let by_matches = !code.is_empty() && exact >= MATCHES && exact > code.len()
     // Here a fall by the frame needs as many better ones as a fall by code.
     let by_many = !by_matches && supported && !down.is_empty() && without_copies(up) >= FOR_EACH_FALL * without_copies(down)
     if !FALLS || !(by_matches || by_many) { return "" }
-    let taken = (if by_matches { code } else { down }).filter({ m => m.from - m.to <= (if by_matches { CODE_FALL } else { SMALL_FALL }) }).map({ m => m.clone() })
+    // The same small loss by the frame is no worse than one by code.
+    let taken = down.filter({ m => m.from - m.to <= (if by_matches { CODE_FALL } else { SMALL_FALL }) }).map({ m => m.clone() })
     if taken.is_empty() { return "" }
     changes = changes.filter({ c => !taken.any({ m => is_row(c, m) }) }).map({ c => c.clone() })
     let most = 0.0
@@ -509,7 +594,9 @@ pub fn take_code_falls(moved: Vec<Moved>, e: Edits, supported: bool, mut changes
     let lose = one_or(taken.len(), "unfinished function loses", "unfinished functions lose")
     let own = taken.filter({ m => is_edited(e, m.function) }).len()
     let chosen = if own == 0 { "" } else { ". The edit changes $own of them itself" }
-    if by_matches { return "$exact different functions become exact, and $lose up to ${round_points(most)} points in their code$chosen" }
+    let by_code = taken.filter({ m => m.code }).len()
+    let how = if by_code == taken.len() { "points in their code" } else { "points, $by_code in the code and the others by the frame" }
+    if by_matches { return "$exact different functions become exact, and $lose up to ${round_points(most)} $how$chosen" }
     "Small falls next to many gains: ${without_copies(up)} different functions get better in their code by ${round_points(sum_points(up))} points in all, and $lose ${round_points(sum_points(taken))} points in all, none more than $SMALL_FALL$chosen"
 }
 
@@ -517,6 +604,7 @@ pub fn fall_of(m: Moved) -> Fall {
     Fall {
         unit: m.unit.clone(), function: m.function.clone(), from: m.from, to: m.to, bytes: m.after.missing() - m.before.missing(),
         change: if m.code { "code" } else { "frame" }, lost_right_place: loses_place(m.before, m.after),
+        code_errors_before: m.errors_before, code_errors_after: m.errors_after,
     }
 }
 

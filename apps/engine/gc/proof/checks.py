@@ -383,6 +383,11 @@ CASES = {
         lambda a: a["status"] == "passed" and a["reasons"] == [] and sum("at the same place of its data" in e for e in a["evidence"]) == 2,
         ["--function", LOAD_SHADE],
     ),
+    "the same tables, and an edit of another function that moves its frame": (
+        lambda: (edit(SHADE, SHADE_HEAD, SHADE_HEAD + SHADE_TABLES), edit(JUMP, SLIP, SLIP.replace("mPosition.y", "getPosition().y"))),
+        lambda a: says(a, "the edit also changes slipFalling__6TMarioFv, and that change has no proof of its own"),
+        ["--function", LOAD_SHADE, "--tries", "100"],
+    ),
     "the same tables with one other number": (
         lambda: edit(SHADE, SHADE_HEAD, SHADE_HEAD + SHADE_TABLES.replace("-1.0f, -1.0f }", "-1.0f, -2.0f }")),
         lambda a: says(a, "adds the padding array `signX`") and len(a["reasons"]) == 1,

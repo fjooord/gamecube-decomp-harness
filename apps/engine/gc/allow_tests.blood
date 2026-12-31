@@ -32,3 +32,34 @@ test "which falls the list of --allow lets through" {
     ]
     for (list, m, right) in cases { assert with_list(list, m) == right }
 }
+
+test "a repaired size stands beside falls that a person allowed, and beside nothing else that gets wrong" {
+    // Two finished callers of a repaired function, with the points that they lose in the game, and an unfinished one.
+    let drop = Moved { from: 100.0, to: 99.86, ..a_loser("drop") }
+    let tug = Moved { from: 100.0, to: 99.91, ..a_loser("tug") }
+    let wait = Moved { from: 99.89, to: 99.83, ..a_loser("wait") }
+    let both: Vec<AllowedFall> = [allowed_to(drop, 99.86), allowed_to(tug, 99.91)]
+    let repaired = SizeRow { unit: "u", function: "helper", map: 80, before: .Some(88), now: .Some(80), state: "repaired" }
+    let lost = SizeRow { state: "lost", ..repaired.clone() }
+    let value = ValueRow { unit: "u", function: "reader", original: "1.0", before: .Some("1.0"), now: "2.0", state: "lost" }
+    let by_code = Moved { code: true, ..tug.clone() }
+    let slower = new_code("other", 90.0, 89.99)
+    let all: Vec<Moved> = [drop.clone(), tug.clone(), wait.clone()]
+    let cases: Vec<(str, bool, Vec<AllowedFall>, Vec<SizeRow>, Vec<ValueRow>, Vec<Moved>)> = [
+        ("both are allowed", false, both.clone(), [repaired.clone()], [], all.clone()),
+        ("nobody finished falls", false, [], [repaired.clone()], [], [wait.clone()]),
+        ("one is not on the list", true, [both[0].clone()], [repaired.clone()], [], all.clone()),
+        ("one falls below its limit", true, [both[0].clone(), allowed_to(tug, 99.97)], [repaired.clone()], [], all.clone()),
+        ("one falls by code", true, both.clone(), [repaired.clone()], [], [drop.clone(), by_code]),
+        ("an unfinished one falls by code", true, both.clone(), [repaired.clone()], [], [drop.clone(), tug.clone(), slower]),
+        ("another size gets wrong", true, both.clone(), [repaired.clone(), lost], [], all.clone()),
+        ("a value gets wrong", true, both.clone(), [repaired.clone()], [value], all.clone()),
+    ]
+    let wrong: Vec<str> = []
+    for (name, right, list, sizes, values, moved) in cases {
+        if spoils_repairs(list, sizes, values, moved, moved.map({ m => row_of(m) })) != right { wrong.push(name.clone()) }
+    }
+    assert wrong.is_empty()
+}
+
+priv fn allowed_to(m: Moved, to: f64) -> AllowedFall { AllowedFall { unit: m.unit.clone(), function: m.function.clone(), to, change: "frame" } }
