@@ -1,4 +1,4 @@
-import { checkFacts } from "./facts"
+import { byPlace, checkFacts, forJudge, ruleNudge, type Report } from "./facts"
 import { Value } from "typebox/value"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
@@ -109,13 +109,13 @@ print("Updated", path)`
 export const callbacks = ManagedRuntime.make(Layer.empty)
 type Recheck = (patch: string, args: string[]) => Effect.Effect<string, unknown>
 
-// A worker can replace its own scorer. Only the engine can grant permission
-// for a decline, and only for the exact patch it checked in isolation.
+// A worker can replace its own scorer. Recheck both falls and by-place
+// exceptions against the exact patch in isolation.
 const decodeCheck = Schema.decodeUnknownEffect(Schema.fromJsonString(check))
 function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
   return Effect.gen(function* () {
-    const { fresh, integrated, review, support, ...worker } = yield* decodeCheck(yield* box.gc(args))
-    if (!worker.falls?.length) return worker
+    const { fresh, integrated, review, support, repair, origin, ...worker } = yield* decodeCheck(yield* box.gc(args))
+    if (!worker.falls?.length && !byPlace(worker.evidence)) return worker
     const verified = recheck && (yield* recheck(worker.patch, args).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
     if (!verified || verified.patch !== worker.patch) return {
       status: "rejected" as const, score_before: null, score_after: null, patch: worker.patch,
@@ -128,7 +128,7 @@ function confirmed(box: Sandbox, args: string[], recheck?: Recheck) {
 type CheckOptions = {
   shared?: SharedGame
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
-  facts?: (patch: string) => Effect.Effect<Input["facts"]>
+  facts?: (patch: string) => Effect.Effect<Report | undefined>
   recheckPatch?: Recheck
   importSupport?: string
 }
@@ -216,7 +216,9 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const measured = facts && (yield* facts(patch))
+        const report = facts && (yield* facts(patch))
+        const rule = report && ruleNudge(report, result)
+        const measured = report && forJudge(report)
         const evidence = result.warnings || result.evidence || result.falls ? { ...measured, ...checkFacts(result) } : measured
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
@@ -224,12 +226,12 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const prior = summarize(shared?.origin(state.commit, job.source, JSON.stringify(input)),
           [input.claim, input.before, input.after, importSupport].join("\n"))
         if (prior) input.madeInThisRun = prior
-        const response = yield* review(input, reviewer, (attempt, ms, outage) => {
+        const response = yield* (rule ? Effect.succeed(rule) : review(input, reviewer, (attempt, ms, outage) => {
           unavailable(outage)
           journal.event(id, "review-retry", { attempt, ms })
         }, (attempt, reply) => {
           journal.event(id, "review-unreadable", { attempt, ...reply })
-        }).pipe(Effect.result)
+        })).pipe(Effect.result)
         if (response._tag === "Failure") {
           state.stop = "review-error"
           state.reviewerError = response.failure.message
@@ -238,7 +240,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const decision = response.success
         journal.event(id, "review", { function: job.symbol, patch, ...version(), ...(origin && { origin }), ...decision })
         const { verdict, lines, why } = decision
-        const details = { ...decisionFields(decision), lines }
+        const details = { ...decisionFields(decision), lines, ...(rule && { by: rule.by }) }
         if (verdict === "nudge") {
           clues.set(patch, details)
           state.clue = { ...details, patch }

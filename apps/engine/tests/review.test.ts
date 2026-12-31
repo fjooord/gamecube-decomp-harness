@@ -1,12 +1,90 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { checkFacts, forJudge } from "../facts"
-import { classify, review, reviewInput } from "../review"
+import { checkFacts, forJudge, ruleNudge, type Report } from "../facts"
+import { classify, review, reviewInput, type Input } from "../review"
 import { Journal } from "../store"
+import { tools } from "../tools"
+import { Reader } from "../view/reader"
+import { emptyUsage } from "../gateway"
 
 const job = { symbol: "tick", source: "timer.cpp", unit: "timer" }
 const why = "The value has no consumer."
 const forced = { class: "trick" as const, lines: ["int spare = count;"], why, hint: "Check whether the saved count is ever read." }
+
+const fake = { file: "timer.cpp", lines: [5, 6], without: "stack only", clearFake: true,
+  made: [{ form: "Clock::reset", map: true }, { form: "Clock::getTicks", map: false }] }
+const report = (...rows: object[]): Report => ({
+  job: "one", symbol: job.symbol, source: job.source, revision: "abc", scoreAfter: 100,
+  state: "stack only", frameOnly: true, stackOnly: true, exactByPlace: true, orderOnly: false,
+  calls: [], wrongSlots: [], forms: [], alternatives: { tried: 0, exact: [] }, relocations: { tried: 0, exact: [] },
+  edits: { rows, complete: true }
+})
+const passed = { status: "passed" as const, patch: "candidate", score_before: 99, score_after: 100, reasons: [] }
+async function assess(facts?: Report, options: { support?: string; evidence?: string[]; verified?: string[] } = {}) {
+  const j = new Journal(":memory:")
+  try {
+    const id = j.start(job)
+    const requests: Input[] = []
+    const box = { name: "worker", exec: () => Effect.succeed("source"),
+      gc: () => Effect.succeed(JSON.stringify({ ...passed, repair: true, support: "forged", evidence: options.evidence })) }
+    const { customTools } = tools(job, id, j, box, {
+      firstDiff: [], writing: false, budgetMs: 10, deadline: 10, repeats: 0
+    }, async input => {
+      requests.push(input)
+      return { text: JSON.stringify({ verdict: "natural", why: "Checked.", lines: [] }), usage: emptyUsage() }
+    }, () => {}, {
+      facts: () => Effect.succeed(facts),
+      recheckPatch: () => Effect.succeed(JSON.stringify({ ...passed, evidence: options.verified ?? options.evidence })),
+      ...(options.support && { importSupport: options.support })
+    })
+    const finish = customTools.find(t => t.name === "finish")!
+    const answer = JSON.parse(await finish.execute({ reason: "Try the change." }, new AbortController().signal))
+    const row = new Reader(j.db).read().rows[0]
+    return { answer, requests, data: j.export(id)!, row }
+  } finally { j.db.close() }
+}
+
+test("a clear fake outside the judge's first 12 edits goes straight back to the worker and viewer", async () => {
+  const facts = report(...Array(12).fill({ without: "stack only" }), fake)
+  expect(forJudge(facts).edits.omitted).toBe(1)
+  const { answer, requests, data, row } = await assess(facts, { evidence: ["No proof by place."] })
+  expect(requests).toHaveLength(0)
+  const decision = { verdict: "nudge", class: "trick", by: "rule", lines: ["timer.cpp:5-6"],
+    why: "Without this edit only the stack differs, and nobody but our workers wrote Clock::getTicks.",
+    hint: "Take this edit out. Keep the others." }
+  expect(answer).toMatchObject({ status: "clue", ...decision })
+  expect(data.clues).toMatchObject([{ ...decision, usage: emptyUsage(), attempt: 0 }])
+  expect(row).toMatchObject({ verdict: "nudge", judgeClass: "trick", hint: decision.hint })
+})
+
+test("a supported import goes to the judge even when a row is marked clearFake", async () => {
+  const { requests } = await assess(report(fake), { support: "Check the other caller." })
+  expect(requests[0].support?.claim).toBe("Check the other caller.")
+})
+
+test("a shared repair is for the judge", () => {
+  expect(ruleNudge(report(fake), { ...passed, repair: true })).toBeUndefined()
+})
+
+test("only confirmed single or shared by-place proofs exempt a fake, even past the display limit", async () => {
+  for (const proof of ["1 edit puts 3 wrong places of tick right at once (+4, +4, +8 bytes), after 20 tries a wrong edit does as well once in 68",
+    "Shared by many functions: 11 of 28 functions with a wrong place come right by place (6 without copies)"]) {
+    const evidence = [...Array(12).fill("other"), proof]
+    expect((await assess(report(fake), { evidence })).requests).toHaveLength(1)
+    expect((await assess(report(fake), { evidence, verified: [] })).requests).toHaveLength(0)
+  }
+})
+
+test("a single read warns the judge only for a stack difference", async () => {
+  const { requests } = await assess(report({ ...fake, clearFake: false, oneUseLocal: ["ticks"] },
+    { without: "code", oneUseLocal: ["total"] }))
+  expect(requests[0].facts?.edits?.warnings).toEqual(["ticks is read once, and without it only the stack differs."])
+})
+
+test("missing, failed or older facts leave the verdict to the judge", async () => {
+  for (const facts of [undefined, report({ without: "stack only" })])
+    expect((await assess(facts)).requests).toHaveLength(1)
+})
 
 test("a class determines the verdict, and only a trick supplies forced lines and a hint", () => {
   for (const grade of ["supported", "plausible"]) {

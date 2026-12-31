@@ -123,7 +123,11 @@ Keep databases and exports private. Both contain transcripts and source code.
 
 Workers keep partial gains in the tree and call `finish` for a match, a frame-only partial or when out of ideas.
 Only a passed real check can replace the best patch at `result.check.patch`.
-At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
+At 100%, the engine first looks for a measured `clearFake` edit in the full facts report.
+It returns that edit as a trick with `by: "rule"` and records a zero-token nudge before calling any model.
+Supported imports, shared repairs and confirmed by-place proofs always go to the judge.
+A local read once with only a stack difference adds a warning to the judge's edit facts.
+For all cases left to the judge, an independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
 It gets up to eight distinct sets of changed lines from exact tests on the same job and revision.
 Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.

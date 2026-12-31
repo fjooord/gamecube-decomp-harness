@@ -5,6 +5,7 @@ import type { Job } from "./queue"
 import { sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { Check } from "./tools"
+import { emptyUsage } from "./gateway"
 
 // The standalone tool compares a commit to its parent. Make that pair in a
 // disposable local copy of the pinned base, without moving even the copy's HEAD.
@@ -35,18 +36,49 @@ const report = Schema.StructWithRest(Schema.Struct({
   alternatives: probes, relocations: probes
 }), extra)
 
+export type Report = typeof report.Type
+const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
+const stack = (x: Record<string, unknown>) => x.without === "stack only" || x.target === "stack only"
+function editRows(r: Report) {
+  return record(r.edits) && Array.isArray(r.edits.rows) ? r.edits.rows.filter(record) : []
+}
+
+// Only the two successful by-place proofs from gc check grant this exception.
+export function byPlace(evidence?: readonly string[]) {
+  return evidence?.some(line =>
+    /^Shared by many functions: \d+ of \d+ functions with a wrong place come right by place\b/.test(line) ||
+    /^\d+ edits? puts? \d+ wrong places of .+ right at once \(/.test(line))
+}
+
+// Inspect the whole report before limiting the rows shown to the judge.
+export function ruleNudge(r: Report, check: Check) {
+  if (check.support || check.repair === true || byPlace(check.evidence)) return
+  const row = editRows(r).find(x => x.clearFake === true)
+  if (!row) return
+  const made = Array.isArray(row.made) ? row.made.filter(record) : []
+  const name = made.find(x => x.map === false && typeof x.form === "string")?.form ?? "this function"
+  const places = Array.isArray(row.places) ? row.places.filter(record) : [row]
+  const lines = places.map(p => typeof p.file === "string" && Array.isArray(p.lines)
+    ? p.file + ":" + [...new Set(p.lines)].join("-") : String(row.text ?? r.source))
+  return { verdict: "nudge" as const, class: "trick" as const, by: "rule" as const, lines,
+    why: `Without this edit only the stack differs, and nobody but our workers wrote ${name}.`,
+    hint: "Take this edit out. Keep the others.", usage: emptyUsage(), ms: 0, attempt: 0 }
+}
+
 // Keep the full measurements in the journal. Only this projection is model-facing.
-export function forJudge(r: typeof report.Type) {
+export function forJudge(r: Report) {
   const hits = ({ tried, compiled, exact }: typeof probes.Type) => {
     const examples = exact.filter(e => e.change.length <= 400).slice(0, 3)
       .map(({ label, change, worse }) => ({ label, change, worse }))
     return { tried, compiled, matches: exact.length, omitted: exact.length - examples.length, examples }
   }
-  const record = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x)
   const measured = record(r.edits) ? r.edits : {}
-  const rows = Array.isArray(measured.rows) ? measured.rows.filter(record) : []
-  const stack = (x: Record<string, unknown>) => x.without === "stack only" || x.target === "stack only"
+  const rows = editRows(r)
+  const locals = new Set(rows.filter(stack).flatMap(row =>
+    Array.isArray(row.oneUseLocal) ? row.oneUseLocal.filter(name => typeof name === "string") : []))
+  const warnings = [...locals].slice(0, 12).map(name => `${name} is read once, and without it only the stack differs.`)
   const edits = { complete: measured.complete === true, omitted: Math.max(0, rows.length - 12),
+    ...(warnings.length && { warnings }),
     rows: [...rows.filter(stack), ...rows.filter(x => !stack(x))].slice(0, 12) }
   // Never use counts from a worker's tree, even when reading an older journal.
   const forms = r.forms.filter(record).slice(0, 12).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
@@ -106,5 +138,5 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
     return r
   }).pipe(Effect.scoped, Effect.timeout(120000), Effect.catchCause(() => Effect.succeed(undefined)))
   journal.event(id, "facts", { commit, ms: Date.now() - start, ...(measured ? { report: measured } : { failed: stage }) })
-  return measured && forJudge(measured)
+  return measured
 })
