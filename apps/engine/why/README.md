@@ -67,19 +67,36 @@ For `stack slot`, `value` says where the original has more or less room than our
 
 - `` the original has 4 bytes more below `mtx`: variables of a pasted function, temporaries, or variables that are declared later ``
 - `` ours has 8 bytes more below a temporary between `arg_num` and `buffer`: variables of a pasted function, temporaries, or variables that are declared later ``
-- `` the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them ``
+- `` the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them, or a larger type of `pos` in the original ``
 - `` the original has `pos` above `mtx`, ours below it. A variable that is declared later stands lower ``
 
-The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact, and the size of the frame is only a multiple of 8.
+The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact but for the padding in front of a slot, and the size of the frame is only a multiple of 8.
+
+A wrong type looks like a missing variable. In `calcRootMatrix` of `TBossTelesa` the original has 16 bytes more above `lightMtx`, because `lightMtx` itself has 64 bytes there and 48 in ours.
 
 It speaks only when an instruction that both sides have uses a slot. How often is that?
 
-| Hidden cases with a known answer | Says something | Names a room between variables | The finished text has that room |
+| Cases | Says something | Names a room between variables | The finished text has that room |
 |---|---|---|---|
-| Only the frame differs (236) | 77 | 52 | 52 |
-| Other code differs too (144) | 22 | 15 | 15 |
+| Hidden, only the frame differs (236) | 77 | 52 | 52 |
+| Hidden, other code differs too (144) | 22 | 15 | 15 |
+| Live workers, only the frame differs (393 answers) | 281 | 243 | see below |
 
-The other answers point below a temporary without a name (30) or say that two variables stand the other way round (2). A room below a temporary was not checked, because the finished text has no name to look for. The words after the colon say what can stand there, not what does.
+The 393 answers come from 256 different states of the code. In 111 of the states where it names a room, the function was finished later. In all 111 the finished text has the variable at that place.
+
+The other answers in the hidden cases point below a temporary without a name (30) or say that two variables stand the other way round (2). A room below a temporary was not checked, because the finished text has no name to look for. The words after the colon say what can stand there, not what does.
+
+When no gap shows, but the frame has another size, `value` gives the size of the room as a range, because a frame is a multiple of 8:
+
+- `` the original has 1 to 8 bytes more above `below`: most often a variable that the function declares before it, or a larger type of `below` in the original ``. The code uses `below` at the same place in both, so all of the room is above it. `real_code` is empty then, because the cause was a declared variable in each case that could be checked.
+- `the original has 21 to 28 bytes more for variables and temporaries. No instruction shows where`. One pasted call takes 4 to 12 bytes most often, so with more than 16 bytes `edit` says to look for more than one.
+
+| Cases without a gap | Gives the size | Also names a place | Checked with the finished text | Right |
+|---|---|---|---|---|
+| Code of live workers (72 states of 45 functions) | 67 | 8 | 53 | 53 |
+| Hidden cases (160) | 148 | 1 | 148 | 148 |
+
+The place is right in the 8 cases that could be checked: a declared variable more, or one less. In the other cases the frame has the same size, or the compiler wrote no slots.
 
 ## The line in `gc test`
 
