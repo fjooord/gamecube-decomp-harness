@@ -372,7 +372,7 @@ pub fn why(j: Job) -> WhyAnswer needs { std.sys.Fs, std.sys.Process, std.sys.Clo
         if !compile(j.unit, made.tree, "${j.scratch}/base.o", false, j.tools, watching_all(j, notes))? { fail Failed { why: "the recorder gave no answer for this file" } }
         let c = open_case(j, made.tree, "${j.scratch}/base.o", notes, (std.sys.Clock.now() - start) / 1_000_000)?
         explain(c, mut a)
-        if can_be_real_code(a) { a.real_code = real_code(Ours { function: j.function.clone(), record: move c.record, lines: move c.lines }, a) }
+        if can_be_real_code(a) { a.real_code = real_code(Ours { function: j.function.clone(), record: move c.record, path: j.unit.source.clone(), lines: move c.lines }, a) }
     } catch {
         Failed { why, .. } => { a.cannot_tell = why }
     }

@@ -157,7 +157,7 @@ def source_lines(notes):
 
 
 def inline_functions(notes, matched):
-    """What each pasted function does, as the recorder says it, and the lines of matched functions that call one."""
+    """What each pasted function does, as the recorder says it, and the calls of one in matched functions: name, line, caller."""
     bodies, uses, calls = {}, [], []
     for text in open(notes, errors="replace"):
         w = text.split()
@@ -166,19 +166,46 @@ def inline_functions(notes, matched):
         elif text[:2] == "H " and w[2] == "0" and w[4] == "pasted":
             calls.append((w[5], int(w[1])))
         elif text[:2] == "E ":
-            uses += calls if w[2] in matched else []
+            uses += [(*call, w[2]) for call in calls] if w[2] in matched else []
             calls = []
     return bodies, uses
+
+
+def source_name(name):
+    """The function and its class as the source has them: ("getNormal", "TBGCheckData") for getNormal__12TBGCheckDataCFv."""
+    at = name.find("__", 1)
+    while name[at + 2:at + 3] == "_":
+        at += 1
+    word, rest, owner = (name, "", "") if at < 0 else (name[:at], re.sub(r"^Q\d", "", name[at + 2:]), "")
+    while size := re.match(r"\d+", rest):
+        end = size.end() + int(size[0])
+        owner, rest = rest[size.end():end].split("<")[0], rest[end:]
+    return owner if word == "__ct" else word.split("<")[0], owner
+
+
+def body_line(text, name):
+    """The line where a file has the body of a function, or 0. Then a header has it, and other files can call it too."""
+    word, owner = source_name(name)
+    for m in re.finditer(rf"(?<![\w~.>]){re.escape(word)}\s*\(", text):
+        depth, at = 1, m.end()
+        while depth and at < len(text):
+            depth += {"(": 1, ")": -1}.get(text[at], 0)
+            at += 1
+        before = text[:m.start()].rstrip()
+        mine = before.endswith(f"{owner}::") or re.search(rf"\b(class|struct|namespace)\s+{owner}\b[^;(]*{{", before) if owner else not before.endswith("::")
+        if mine and re.match(r"\s*(const\b\s*)?(:[^;{]*)?\{", text[at:at + 2000]):
+            return text.count("\n", 0, m.start()) + 1
+    return 0
 
 
 # ---- The index
 
 def index_unit(job):
-    unit, base, matched = job
+    unit, base, path, matched = job
     with tempfile.TemporaryDirectory() as tmp:
         obj = record(base, tmp, f"{tmp}/notes")
         if not obj:
-            return [], {}, []
+            return [], {}, [], {}
         lines, out = source_lines(f"{tmp}/notes"), []
         for name, (words, targets) in functions_of(obj).items():
             if name not in matched or len(words) < LENGTHS[-1]:
@@ -187,7 +214,9 @@ def index_unit(job):
             own = lines.get(name, {})
             out.append((unit, name, [own.get(i, 0) for i in range(len(words))],
                         [(k, i, digest(shape(code, i, k))) for k in LENGTHS for i in range(len(code) - k + 1)]))
-        return out, *inline_functions(f"{tmp}/notes", matched)
+        bodies, calls = inline_functions(f"{tmp}/notes", matched)
+        text = (BASE / path).read_text(errors="replace")
+        return out, bodies, calls, {name: (name, f"{path}:{line}" if (line := body_line(text, name)) else "-") for name in {*bodies, *(c[0] for c in calls)}}
 
 
 def build():
@@ -196,20 +225,25 @@ def build():
     for u in json.loads((BASE / "report.json").read_text())["units"]:
         matched = {f["name"] for f in u.get("functions", []) if f.get("fuzzy_match_percent") == 100}
         if matched and units[u["name"]].get("base_path"):
-            jobs.append((u["name"], units[u["name"]]["base_path"], matched))
+            jobs.append((u["name"], units[u["name"]]["base_path"], units[u["name"]]["metadata"]["source_path"], matched))
     functions, places = [], {k: defaultdict(list) for k in LENGTHS}
-    bodies, uses = {}, defaultdict(set)
+    # A function in a source file belongs to that file: another file can have one with the same name.
+    bodies, calls, places_of = {}, defaultdict(Counter), defaultdict(set)
     with Pool() as pool:
-        for (unit, _, _), (found, pasted, calls) in zip(jobs, pool.imap(index_unit, jobs)):
-            bodies.update(pasted)
-            path = units[unit]["metadata"]["source_path"]
+        for (unit, _, path, _), (found, pasted, called, keys) in zip(jobs, pool.imap(index_unit, jobs)):
+            bodies.update((keys[name], body) for name, body in pasted.items())
             text = (BASE / path).read_text(errors="replace").split("\n")
-            for name, line in calls:
+            here = defaultdict(Counter)
+            for name, line, caller in called:
+                here[keys[name]][caller] += 1
                 # A statement can take some lines, and a line of a header says nothing about this file.
-                word = name[:name.find("__", 1)] if "__" in name[1:] else name
-                near = [n for n in range(line - 3, line + 4) if 0 < n <= len(text) and word in text[n - 1]]
-                if near:
-                    uses[name].add((path, min(near, key=lambda n: abs(n - line))))
+                word = re.compile(rf"(?<!\w){re.escape(source_name(name)[0])}(?!\w)")
+                near = [n for n in range(line - 3, line + 4) if 0 < n <= len(text) and word.search(text[n - 1])]
+                if line in near or len(near) == 1:
+                    places_of[keys[name]].add((path, line if line in near else near[0]))
+            # A caller in a header is in many files, and counts one time.
+            for key, callers in here.items():
+                calls[key].update({c: n for c, n in callers.items() if c not in calls[key]})
             for unit, name, lines, patterns in found:
                 for k, i, value in patterns:
                     places[k][value].append((len(functions), i))
@@ -219,9 +253,9 @@ def build():
     for path in sources.values():
         files.update(set(WORD.findall((BASE / path).read_text(errors="replace"))))
     INDEX.write_bytes(pickle.dumps((functions, {k: dict(v) for k, v in places.items()}, sources, dict(files))))
-    # Name, members, functions that it calls, operators, how many lines call it, two of them.
-    INLINES.write_text("".join("\t".join([name, *body, str(len(uses[name])), *(f"{path}:{line}" for path, line in sorted(uses[name])[:2])]) + "\n"
-                               for name, body in sorted(bodies.items())))
+    # Name, its line when it is in a source file, members, functions that it calls, operators, how many calls of it, two of their lines.
+    INLINES.write_text("".join("\t".join([*key, *body, str(calls[key].total()), *(f"{path}:{line}" for path, line in sorted(places_of[key])[:2])]) + "\n"
+                               for key, body in sorted(bodies.items())))
     print(f"like: {len(functions)} matched functions, {sum(len(f[2]) for f in functions)} instructions")
 
 

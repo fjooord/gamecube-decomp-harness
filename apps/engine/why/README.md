@@ -44,7 +44,7 @@ A choice of the compiler is no source. `real_code` names source that makes it, f
 
 Most of these differences come from an inline function that ours writes out by hand. The pasted code gives the compiler one more variable for the object, so it shares, moves and counts other things. The second cause is a change in place: the compiler never shares a value that it changes in place.
 
-`like.py build` makes the table `build/gc-base/inlines.tsv` when the game is prepared: for each of the 8,448 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
+`like.py build` makes the table `build/gc-base/inlines.tsv` when the game is prepared: for each of the 8,496 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. A function with its body in a source file keeps that place, and only a later line of the same file gets its name. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
 
 How often is it right?
 

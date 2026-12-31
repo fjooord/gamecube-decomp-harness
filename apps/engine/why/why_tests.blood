@@ -212,16 +212,16 @@ void TWalker::bind() {
 }
 """
 
-/// The columns: name, members, functions it calls, operators, how often it is used, places.
+/// The columns: name, line of its body in a source file, members, functions it calls, operators, how often it is used, places.
 const INLINES: str = """
-getNormal__12TBGCheckDataCFv\tTBGCheckData::mNormal;\t-\t-\t36\tsrc/a.cpp:2
-flip__12TBGCheckDataFv\tTBGCheckData::mNormal;\t-\t-;\t90\tsrc/a.cpp:1
-getNormal__7TOtherCFv\tTOther::mNormal;\t-\t-\t90\tsrc/a.cpp:1
-getBoth__12TBGCheckDataCFv\tTBGCheckData::mNormal;TBGCheckData::mActor;\t-\t-\t90\tsrc/a.cpp:1
+getNormal__12TBGCheckDataCFv\t-\tTBGCheckData::mNormal;\t-\t-\t36\tsrc/a.cpp:2
+flip__12TBGCheckDataFv\t-\tTBGCheckData::mNormal;\t-\t-;\t90\tsrc/a.cpp:1
+getNormal__7TOtherCFv\t-\tTOther::mNormal;\t-\t-\t90\tsrc/a.cpp:1
+getBoth__12TBGCheckDataCFv\t-\tTBGCheckData::mNormal;TBGCheckData::mActor;\t-\t-\t90\tsrc/a.cpp:1
 """
 
 priv fn ask(r: Record, source: str, line: i64) -> Vec<str> needs { std.sys.Fs } {
-    real_code(Ours { function: "bind__7TWalkerFv", record: r.clone(), lines: source.lines() }, WhyAnswer { function: "", source: "", state: "order", value: "`y` at line $line" })
+    real_code(Ours { function: "bind__7TWalkerFv", record: r.clone(), path: "src/walker.cpp", lines: source.lines() }, WhyAnswer { function: "", source: "", state: "order", value: "`y` at line $line" })
 }
 
 test "real code of the game that ours can write out" {
@@ -235,5 +235,19 @@ test "real code of the game that ours can write out" {
         let step = "`++mCount` in place of `mCount = mCount + 1` at line 4. The compiler reads `mCount` again for it."
         assert ask(record, WALKER, 4) == [step, change]
         assert ask(record, "\n    f32 y = data->mNormal.y;", 2) == [getter]
+        let row = "height__FP12TBGCheckData\t{home}\tTBGCheckData::mNormal;\t-\t-\t3\t{place}\nshort\t-\n"
+        // A body in another file, or one that comes later, cannot stand there.
+        std.sys.write_text("$BASE/src/walker.cpp", "static f32 height(TBGCheckData* data) {\n")?
+        let earlier = "\nstatic f32 height(TBGCheckData* data) {\n    f32 y = data->mNormal.y;"
+        let later = "\n    f32 y = data->mNormal.y;\nstatic f32 height(TBGCheckData* data) {"
+        for (home, source, line, shown) in [("src/walker.cpp:1", earlier.clone(), 3i64, 1u64), ("src/walker.cpp:1", later, 2, 0), ("src/a.cpp:1", earlier.clone(), 3, 0)] {
+            std.sys.write_text("$BASE/inlines.tsv", row.replace("{home}", home).replace("{place}", ""))?
+            assert ask(record, source, line).len() == shown
+        }
+        // A place that is not a line of a file of the base.
+        for (place, shown) in [("src/a.cpp:3", 1u64), ("", 1), ("src/a.cpp:9", 0), ("src/a.cpp:x", 0), ("src/a.cpp", 0), ("src:1", 0), ("none.cpp:1", 0), ("../gc-base/src/a.cpp:1", 0), (":", 0)] {
+            std.sys.write_text("$BASE/inlines.tsv", row.replace("{home}", "-").replace("{place}", place))?
+            assert ask(record, earlier, 3).len() == shown
+        }
     }
 }
