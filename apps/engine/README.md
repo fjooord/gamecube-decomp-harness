@@ -138,7 +138,8 @@ A worker sees the best earlier checked partial patch for its target if it beats 
 The engine removes the container and game copy before it resumes the same conversation for write-up.
 Write-up has five minutes. A timeout or failure records `write-up-error` and leaves the coding outcome intact.
 Astra uses the fast service tier.
-Each command has a 120-second limit.
+Commands normally have a 120-second limit. The low-priority Bash tool stops after 20 seconds.
+Use `test_variants` for experiments so each test reaches the journal.
 
 | Setting | Default |
 | --- | --- |
