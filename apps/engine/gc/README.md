@@ -270,6 +270,8 @@ An array that nothing reads is refused as padding, and an unused static as a tri
 
 A table with plain numbers is allowed when the edit puts its bytes at a place in the data of the file where the original has one thing with the same bytes, and the base did not have them there. `evidence` names each such table. A wrong number, another order or an array without values is refused as before, and `gc` cannot read names of an enum, pointers or structs in a table.
 
+Such a table moves the data behind it to its original address. Functions that read this data get a better score with the same code, and the table is the proof for them. An edit of another function in the same patch still needs its own proof when it only moves a frame, or when its score rises and its wrong code stays.
+
 ### With support from outside the frame
 
 `--support TEXT` is for an edit with a proof that `gc` cannot see. The text must name it: a symbol of the linker map, a file and line of the people's revision 15ffa7ee, or the fillers that go out. An empty text is a wrong call.
