@@ -207,7 +207,8 @@ def measure(request):
         if after.get((request["unit"], request["symbol"])) != 100:
             return dict(reason="target missed")
         commit(request)
-        result["revision"] = git("rev-parse", "HEAD")
+        if mode == "replay":
+            result["revision"] = git("rev-parse", "HEAD")
     if mode in ("add", "verify"):
         result["revision"] = prepare()
     previous.write_bytes(report.read_bytes())

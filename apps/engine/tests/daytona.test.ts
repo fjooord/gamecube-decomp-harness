@@ -110,3 +110,27 @@ test("job 101 waits for a deletion, then uses the released slot", () => checkout
     expect(active.size).toBe(0)
   })))
 }))
+
+test("a pinned checkout installs the builder bundle before protecting the base", () => checkout(async game => {
+  const { client, active, calls } = fake()
+  const revision = "a".repeat(40)
+  await writeFile(join(game, "build/gc-base/revision"), revision)
+  const create = client.create
+  const files: string[] = []
+  client.create = async (image, options) => {
+    const box = await create(image, options)
+    box.fs.writeBytes = async (file, bytes) => { files.push(file, Buffer.from(bytes).toString()) }
+    const exec = box.exec
+    box.exec = async (cmd, config) => ({ ...await exec(cmd, config), stdout: revision })
+    return box
+  }
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const open = yield* daytonaRun(client, "pinned")
+    yield* open(game, () => {}, Effect.succeed({ bytes: Buffer.from("changes"), install: ["receiver"] }))
+    expect(files).toEqual(["/tmp/game-update", "changes"])
+    expect(calls[0].at(-1)).toBe("receiver")
+    expect(calls[1].at(-1)).toBe(revision)
+    expect(calls[1][2]).toContain("remount,bind,ro")
+  })))
+  expect(active.size).toBe(0)
+}))

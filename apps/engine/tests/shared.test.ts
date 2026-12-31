@@ -6,7 +6,8 @@ import { resolve } from "node:path"
 import { call } from "../fake"
 import { AgentHost } from "../mcp"
 import { sharedGame } from "../measure"
-import { writerLock } from "../lead/schema"
+import { prepareSwitch } from "../measure/switch"
+import { prepare, writerLock } from "../lead/schema"
 import { versionBundle } from "../measure/bundle"
 import { historyPath, readBuilds } from "../measure/history"
 import { verify } from "../measure/verify"
@@ -290,5 +291,55 @@ test.skipIf(!ready)("a three-way merge that absorbs an edit gets a fresh check a
       expect(result.check?.integrated).toBe(shared.latest())
       expect(data.integrations[1].result.exact).toBe(2)
     })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("the switch reuses a measured prefix, applies corrections and retries only open work", async () => {
+  const dir = mkdtempSync("./test-switch-")
+  const old = mkdtempSync(resolve(dir, "old-"))
+  const next = resolve(dir, "new")
+  const j = new Journal(resolve(dir, "test.db"))
+  const verdicts = resolve(dir, "corrections.json"), plan = resolve(dir, "plan.json")
+  try {
+    const patch = fixture(old)
+    cpSync(old, next, { recursive: true, verbatimSymlinks: true })
+    prepare(j.db, old)
+    const add = (target: typeof job, diff: string) => {
+      const id = j.start(target)
+      j.end(id, "passed", { check: {
+        status: "passed", score_before: 90, score_after: 100, patch: diff, review: { verdict: "natural" }
+      } })
+      return id
+    }
+    const other = { symbol: "other", unit: "demo", source: "src/other.c" }
+    const one = add(other, patch(other.source, "right"))
+    const clue = add(job, patch("src/value.c", "forced"))
+    writeFileSync(verdicts, JSON.stringify([{ job: clue, verdict: "nudge", why: "An extra alias" }]))
+    await Effect.runPromise(prepareSwitch(j, next, image, verdicts, plan))
+    expect(j.export(clue)?.job.status).toBe("passed")
+    const bad = add(job, patch("src/value.c", "forced"))
+    const two = add(job, patch("src/value.c", "right"))
+    const abandoned = j.start(job)
+    j.recover(() => false)
+    const switched = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, next, image, undefined, verdicts, plan)
+      const fresh = yield* shared.checkout
+      expect(readFileSync(resolve(fresh.game, "src/other.c"), "utf8")).toBe("right\n")
+      expect(readFileSync(resolve(fresh.game, "src/value.c"), "utf8")).toBe("right\n")
+      expect(j.db.query("SELECT game FROM lead_settings").get()).toEqual({ game: next })
+      expect(j.export(clue)?.job.status).toBe("clue")
+      expect(j.export(clue)?.clues[0].why).toBe("An extra alias")
+      expect(j.export(abandoned)?.job.status).toBe("interrupted")
+      expect(j.export(bad)?.integrations[0].result.reason).toBe("made others worse")
+      expect(j.export(two)?.result.check.integrated).toBe(shared.latest())
+      expect(readBuilds(j.db, 0).builds.map(b => b.job)).toEqual(["", one, bad, two])
+      return shared.latest()
+    })))
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, next, image, undefined, verdicts, plan)
+      expect(shared.latest()).toBe(switched)
+      expect(j.export(one)?.integrations).toHaveLength(1)
+      expect(j.export(clue)?.clues).toHaveLength(1)
+    })))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
