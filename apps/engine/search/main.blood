@@ -51,6 +51,7 @@ priv fn try_file(mut b: Trial, look: bool) -> Measure needs { std.sys.Fs, std.sy
         if m.state == "same" { return m }
         if read_record(done.text, b.job.function) is .Some(r) {
             if m.state == "registers" { measure_registers(r, done.code, b.target, mut m) } else if m.gap > 0 { m.lines = gap_lines(r, done.code, b.target) }
+            measure_frame(r, done.code, b.target, mut m)
             m.all_lines = all_lines(r)
             for x in r.calls { if x.verdict == "pasted" && !m.pasted.contains(x.function) { m.pasted.push(x.function.clone()) } }
         }

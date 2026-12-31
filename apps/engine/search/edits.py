@@ -18,6 +18,7 @@ class Edit(NamedTuple):
     label: str
     patches: tuple  # (start, end, new bytes) in the function
     where: int = 0  # which of the functions that search may edit
+    adds: bool = False  # does it declare one variable more, or copy one more value?
 
 
 WHOLE = {"int": 32, "s32": 32, "u32": 33, "s16": 16, "u16": 17, "u8": 9, "s8": 8, "bool": 9, "BOOL": 32, "short": 16, "long": 32, "char": 8, "size_t": 33}
@@ -284,8 +285,9 @@ def guess_names(node, kind):
 class Inlines:
     """The inline functions by name, and by the kind and one word of their body, to find those that a piece of code could call."""
 
-    def __init__(self, found, params):
+    def __init__(self, found, params, words):
         self.by_name, self.params = found, params
+        self.words = words  # how often the source files of the game use each word, and `word(` for a call
         self.by_shape = defaultdict(list)
         for many in found.values():
             for one in many:
@@ -296,8 +298,14 @@ class Inlines:
         self.by_end = defaultdict(set)
         for many in found.values():
             for one in many:
-                if one.gives and not one.params:
+                if one.gives and not one.params and not one.more:
                     self.by_end[self.end(one.body)].add(one.name)
+
+
+    def rare(self, one, other):
+        """0 when the game always writes `one` where it could write `other`, and 1 when it never does."""
+        a, b = self.words.get(one, 0), self.words.get(other, 0)
+        return b / (a + b) if a + b else 0
 
     def end(self, node, depth=0):
         """The code with the bodies of the getters in it, as far as they are clear."""
@@ -319,13 +327,18 @@ class Inlines:
         return re.sub(r"\((\w+)\)", r"\1", re.sub(r"\(\*([\w.>-]+)\)\.", r"\1->", code))
 
 
-def all_edits(f):
-    """Every edit of the function, the natural ones first. Two edits with the same result count once."""
+def all_edits(f, frame=False):
+    """Every edit of the function, the natural ones first. Two edits with the same result count once.
+
+    With `frame` only the kinds that say something about the stack frame: the calls and the variables of the source. Many other edits,
+    such as `if (isDead() != false)`, also take room there. They would match, and nobody wrote them."""
     out, seen, numbers = [], {f.data}, defaultdict(int)
-    makers = (order_edits, later_edits, other_name_edits, value_edits, place_edits, form_edits, step_edits, operand_edits, pointer_edits, assign_edits, chain_edits, type_edits, inline_edits, vector_edits, vector_steps, loop_edits, choice_edits, branch_edits)
+    makers = (declaration_edits, later_edits, form_edits, inline_edits, block_edits, vector_edits, vector_steps, assign_edits) if frame else (
+        declaration_edits, statement_edits, later_edits, other_name_edits, value_edits, place_edits, form_edits, step_edits, operand_edits, pointer_edits, assign_edits,
+        constant_edits, chain_edits, type_edits, inline_edits, block_edits, vector_edits, vector_steps, loop_edits, choice_edits, branch_edits)
     for e in sorted((e for make in makers for e in make(f)), key=lambda e: e.cost):
         spans = sorted(p[:2] for p in e.patches)
-        if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+        if any(a[1] > b[0] for a, b in zip(spans, spans[1:])) or frame and ".value` in place of" in e.label:
             continue
         new = source.apply(f.data, e.patches)
         if new in seen:
@@ -358,8 +371,17 @@ def gone(node):
     return node.start_byte, node.end_byte, GONE
 
 
+def declaration_edits(f):
+    """Declarations in another order."""
+    return (e for e in order_edits(f) if e.label.startswith("declare "))
+
+
+def statement_edits(f):
+    """Statements in another order."""
+    return (e for e in order_edits(f) if e.label.startswith("put "))
+
+
 def order_edits(f):
-    """Declarations and statements in another order."""
     for block, kids in f.blocks():
         for i, s in enumerate(kids):
             if s.type.startswith("preproc"):
@@ -493,7 +515,7 @@ def name_value(f, code, kind, name, nodes, first):
 
     def named(kind, value, label, more, use=name, strength=16):
         gap = "" if kind[-1] in "*&" else " "
-        return Edit(cost + more, label, (before(first, f"{kind}{gap}{name} = {value};"), *(swap_value(x, use, strength) for x in nodes)))
+        return Edit(cost + more, label, (before(first, f"{kind}{gap}{name} = {value};"), *(swap_value(x, use, strength) for x in nodes)), adds=True)
 
     if simple and not any(is_set) and not any(under):
         kind = base if not kind.endswith("*") else kind
@@ -511,7 +533,7 @@ def name_value(f, code, kind, name, nodes, first):
             dots = [x.parent.type == "field_expression" and field(x.parent, "argument") == x for x in nodes]
             if all(d or u for d, u in zip(dots, under)):
                 patches = [put(x.parent, name) if u else (x.start_byte, x.parent.children[1].end_byte, f"{name}->".encode()) for x, u in zip(nodes, under)]
-                yield Edit(cost + 0.5, f"keep the address of `{short(code)}` in `{name}`{times}", (before(first, f"{base}* {name} = &{code};"), *patches))
+                yield Edit(cost + 0.5, f"keep the address of `{short(code)}` in `{name}`{times}", (before(first, f"{base}* {name} = &{code};"), *patches), adds=True)
             elif not any(under):
                 yield named(f"{base}*", f"&{code}", f"keep the address of `{short(code)}` in `{name}`{times}", 1.5, f"*{name}", 14)
 
@@ -599,12 +621,8 @@ def form_edits(f):
         if x.value and not x.simple:
             yield from other_form(f, v, x.base, x.value, x.changed)
         if x.value and x.simple and not x.changed:
-            if v.kind.startswith("const ") and not x.base.endswith("*"):
-                yield Edit(1.5, f"make `{v.name}` not const", (put(d, text(d).replace("const ", "", 1)),))
-            elif "&" in v.kind:
-                yield Edit(1.5, f"make `{v.name}` a copy in place of a reference", (put(d, f"{spaced(x.base)}{v.name} = {x.value};"),))
-            elif not x.base.endswith("*"):
-                yield Edit(2, f"make `{v.name}` const", (before(d, "const"),))
+            if "&" in v.kind and not v.kind.startswith("const "):
+                yield Edit(1.5, f"make `{v.name}` a copy in place of a reference", (put(d, f"{spaced(x.base)}{v.name} = {x.value};"),), adds=True)
 
 
 def step_edits(f):
@@ -631,7 +649,7 @@ def step_edits(f):
             if a and text(field(a, "left")) == v.name and v.name not in names_used(field(a, "right")) and any(u.end_byte < s.start_byte for u in v.uses):
                 name, later = f.fresh(field(a, "right"), v.scope), [u for u in v.uses if u.start_byte > s.end_byte]
                 if name and later:
-                    yield Edit(2, f"give the second value of `{v.name}` its own variable `{name}`", (put(s, f"{spaced(v.kind)}{name} = {text(field(a, 'right'))};"), *(put(u, name) for u in later)))
+                    yield Edit(2, f"give the second value of `{v.name}` its own variable `{name}`", (put(s, f"{spaced(v.kind)}{name} = {text(field(a, 'right'))};"), *(put(u, name) for u in later)), adds=True)
 
 
 def spaced(kind):
@@ -658,7 +676,7 @@ def other_form(f, v, base, value, changed):
         yield Edit(1.5, f"declare `{v.name}` and then copy the value", (put(d, f"{base} {v.name}; {v.name} = {value};"),))
         yield Edit(1.5, f"write `{v.name}` with brackets", (put(d, f"{base} {v.name}({value});"),))
         return
-    yield Edit(1.5, f"make `{v.name}` a copy in place of a reference", (put(d, f"{base} {v.name} = {value};"),))
+    yield Edit(1.5, f"make `{v.name}` a copy in place of a reference", (put(d, f"{base} {v.name} = {value};"),), adds=True)
     if v.kind.startswith("const "):
         yield Edit(1.3, f"make `{v.name}` a reference that is not const", (put(d, f"{base}& {v.name} = {value};"),))
     elif not changed:
@@ -808,7 +826,7 @@ def is_number(code):
 
 
 def assign_edits(f):
-    """`x -= y` against `x = x - y`, steps, casts and constants."""
+    """`x -= y` against `x = x - y`, and steps."""
     for n in f.nodes:
         code = short(n)
         if n.type == "assignment_expression":
@@ -833,7 +851,13 @@ def assign_edits(f):
             yield Edit(1.2, f"write `{code}` as `{short(to)} {s[0]}= 1`", (put(n, f"{to} {s[0]}= 1"),))
             yield Edit(1.8, f"write `{code}` as `{short(f'{to} = {to} {s[0]} 1')}`", (put(n, f"{to} = {to} {s[0]} 1"),))
             yield Edit(1, f"write `{code}` with `{s}` on the other side", (put(n, to + s if text(n).startswith(s) else s + to),))
-        elif n.type == "cast_expression":
+
+
+def constant_edits(f):
+    """Casts, constants and truth values."""
+    for n in f.nodes:
+        code = short(n)
+        if n.type == "cast_expression":
             value, kind = field(n, "value"), text(field(n, "type"))
             if kind in WHOLE or kind in REAL:
                 yield Edit(1.2, f"leave out the cast of `{code}`", (put(n, fit(text(value), rank(value), n)),))
@@ -861,7 +885,13 @@ TWINS = (("Mtx", "TPosition3f", "TRotation3f"), ("Vec", "JGeometry::TVec3<f32>")
 
 
 def type_edits(f):
-    """Another whole number type for a variable, or the class in place of the C struct."""
+    """Another whole number type for a variable, `const`, or the class in place of the C struct."""
+    for x in locals_of(f):
+        if x.value and x.simple and not x.changed and not x.base.endswith("*"):
+            if x.v.kind.startswith("const "):
+                yield Edit(1.5, f"make `{x.v.name}` not const", (put(x.v.node, text(x.v.node).replace("const ", "", 1)),))
+            elif "&" not in x.v.kind:
+                yield Edit(2, f"make `{x.v.name}` const", (before(x.v.node, "const"),))
     for v in f.variables:
         for twins in TWINS:
             for other in twins if v.node and v.kind in twins else ():
@@ -891,7 +921,7 @@ def parts_of(call):
 def unfold(call, one):
     """What an inline function does, written in place of its call. "" when that is not simple."""
     owner, _, args = parts_of(call)
-    if len(args) != len(one.params):
+    if len(args) != len(one.params) or one.more:
         return ""
     given, patches, start = dict(zip(one.params, args)), [], one.body.start_byte
     for x in walk(one.body):
@@ -956,7 +986,7 @@ def inline_forms(f, n):
                     yield 1.1, f"call `{name}()` in place of `{short(n)}`", code, True
     for word in {text(x) for x in walk(n) if x.type in ("identifier", "field_identifier")}:
         kinds = ("identifier",) if n.type == "field_expression" else (n.type,)
-        for one in [o for kind in {n.type, *kinds} for o in f.inlines.by_shape.get((kind, word), ())]:
+        for one in [o for kind in {n.type, *kinds} for o in f.inlines.by_shape.get((kind, word), ()) if not o.more]:
             bound = {}
             if not same_shape(one.body, n, one.params, bound) or any(p not in bound for p in one.params):
                 continue
@@ -966,9 +996,27 @@ def inline_forms(f, n):
             yield 1 + 0.2 * len(one.params), f"call `{one.name}()` in place of `{short(n)}`", code, one.gives
 
 
+def block_edits(f):
+    """The call of an inline function in place of the statements that it stands for."""
+    for _, kids in f.blocks():
+        for i, s in enumerate(kids):
+            first = s.named_children[0] if s.type == "expression_statement" and s.named_children else None
+            if first is None:
+                continue
+            for word in {text(x) for x in walk(first) if x.type in ("identifier", "field_identifier")}:
+                for one in f.inlines.by_shape.get((first.type, word), ()):
+                    after = kids[i + 1 : i + 1 + len(one.more)]
+                    if not one.more or len(after) < len(one.more) or any(k.type != "expression_statement" or not k.named_children for k in after):
+                        continue
+                    bound = {}
+                    if all(same_shape(a, b, one.params, bound) for a, b in zip((one.body, *one.more), (first, *(k.named_children[0] for k in after)))) and all(p in bound for p in one.params):
+                        code = f"{bound.get('', '')}{one.name}({', '.join(text(bound[p]) for p in one.params)});"
+                        yield Edit(1 + 0.2 * len(one.params), f"call `{one.name}()` in place of the {len(one.more) + 1} statements from `{short(s)}` on", (put(s, code), *(gone(k) for k in after)))
+
+
 def inline_edits(f):
     """The call of a small inline function in place of the code that it stands for, and the other way."""
-    spots = defaultdict(list)
+    spots = defaultdict(dict)
     for n in f.nodes:
         if n.type not in ("call_expression", "identifier", "field_expression", "binary_expression", "pointer_expression", "subscript_expression", "conditional_expression",
                           "assignment_expression", "unary_expression"):
@@ -976,15 +1024,21 @@ def inline_edits(f):
         for cost, label, code, gives in inline_forms(f, n):
             # The compiler said that there is such a function or member, and that it can be used here.
             if not gives or squeeze(code) in f.types or squeeze(code)[1:-1] in f.types:
-                spots[squeeze(text(n)), squeeze(code)].append((cost, label, n, code))
-    for many in spots.values():
-        cost, label, *_ = many[0]
+                # Two rules can find the same call.
+                spots[squeeze(text(n)), squeeze(code)].setdefault(n.start_byte, (cost, label, n, code))
+    for many in (list(places.values()) for places in spots.values()):
+        cost, label, n, code = many[0]
+        ours, new = (re.findall(r"\w+(?:\()?", c)[-1] for c in (text(n), code))
+        cost += f.inlines.rare(new, ours)
         if len(many) > 1:
             yield Edit(cost, f"{label} in {len(many)} places", tuple(put(n, code) for _, _, n, code in many))
+        # One value must not have two spellings in one statement, and even in two statements it looks odd.
+        statements = defaultdict(list)
         for _, _, n, code in many:
-            # One value must not have two spellings in one statement, and even in two statements it looks odd.
-            if not any(n is not o and statement_of(n) == statement_of(o) for _, _, o, _ in many):
-                yield Edit(cost + 1.2 * (len(many) > 1), label, (put(n, code),))
+            place = statement_of(n)
+            statements[place.start_byte if place else n.start_byte].append((n, code))
+        for some in statements.values() if len(statements) > 1 or len(many) == 1 else ():
+            yield Edit(cost + 1.2 * (len(many) > 1), label + (f" in {len(some)} places of one statement" if len(some) > 1 else ""), tuple(put(n, code) for n, code in some))
 
 
 def vector_edits(f):
@@ -1135,7 +1189,7 @@ def walk_array(f, loop, body, step, code):
         name = f.fresh(nodes[0], loop.parent)
         if kind and name and loop.parent.type == "compound_statement":
             yield Edit(2.5, f"step a pointer `{name}` along `{array}` in `{code}`",
-                       (before(loop, f"{kind}* {name} = {array};"), put(step, f"{text(step)}, ++{name}"), *(put(x, fit(f"*{name}", 14, x)) for x in nodes)))
+                       (before(loop, f"{kind}* {name} = {array};"), put(step, f"{text(step)}, ++{name}"), *(put(x, fit(f"*{name}", 14, x)) for x in nodes)), adds=True)
 
 
 def choice_edits(f):

@@ -15,9 +15,14 @@ pub struct Measure {
     wrong: u64 = 0
     /// Instructions that both have, with other registers.
     differ: u64 = 0
-    /// Bytes that the stack frame of the original has more than ours. A function that is pasted in leaves its variables there.
+    /// Bytes that the stack frame of the original has more than ours: a multiple of 8.
     frame: i64 = 0
-    /// Instructions that use another place in the frame. Only when the rest is right.
+    /// Bytes from the start of our frame to the end of its last variable, and the bytes that are free behind it.
+    used: i64 = 0
+    free: i64 = 0
+    /// Where instructions that both have use another place in the frame.
+    rooms: Vec<Space> = []
+    /// How many instructions do so. Only when the rest is right.
     slots: u64 = 0
     /// The variables that must pick their register earlier or later.
     names: Vec<str> = []
@@ -30,6 +35,10 @@ pub struct Measure {
     /// Two equal codes are the same instructions, apart from the stack frame.
     code: str = ""
 }
+
+/// The original has `bytes` more below the variable that comes first in `near`, and above the second one. 0 when the two stand the other way round.
+@derive(std.Json)
+pub struct Space { bytes: i64, near: Vec<str> }
 
 /// The state of a function, with everything that needs no record of the compiler.
 pub fn measure_code(ours: Code, target: Code) -> Measure {
@@ -126,3 +135,29 @@ priv fn measure_registers(record: Record, ours: Code, target: Code, mut m: Measu
 priv fn add_name(g: Graph, n: u64, mut m: Measure) {
     if g.value(n) is .Some(v) && (v.kind == 'l' || v.kind == 'a') && !m.names.contains(v.name) { m.names.push(v.name.clone()) }
 }
+
+/// Where the frame of the original has more or less room. `slots.blood` has the rules and says the same in words.
+priv fn measure_frame(r: Record, ours: Code, target: Code, mut m: Measure) {
+    m.used = r.first_slot
+    for s in r.slots { m.used = std.num.max(m.used, s.at + s.size) }
+    // The registers of the caller lie at the top of the frame.
+    let top = frame_of(ours)
+    for w in ours.body.words { if saves_register(w) && stack_place(w) is .Some(at) { top = std.num.min(top, at) } }
+    m.free = top - m.used
+    let theirs = places(r, ours, target)
+    let end = r.first_slot
+    let last: Option<u64> = .None
+    for k in 0..theirs.len() {
+        let place = aligned(end, r.slots[k], theirs[k] ?? r.slots[k].at)
+        let y = theirs[k] ?? place
+        end = y + r.slots[k].size
+        if theirs[k] is .None { continue }
+        let near: Vec<str> = [source_name(r, r.slots[k])]
+        if last is .Some(j) { near.push(source_name(r, r.slots[j])) }
+        if last is .Some(j) && (theirs[j] ?? 0) > y { m.rooms.push(Space { bytes: 0, near }) } else if y != place { m.rooms.push(Space { bytes: y - place, near }) }
+        last = .Some(k)
+    }
+}
+
+/// The name of a slot without the function that it comes from, or "" for a temporary of the compiler.
+priv fn source_name(r: Record, s: Slot) -> str { slot_name(r, s).split("`")[if slot_name(r, s) == "" { 0u64 } else { 1u64 }].clone() }

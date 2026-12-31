@@ -6,14 +6,16 @@ import source
 import search
 
 HEADERS = [
-    "struct TActor { f32 getScale() const { return mScale; } void setSpeed(f32 speed) { mSpeed = speed; } bool checkFlag(u32 flag) const { return mFlags & flag; } };",
+    "struct TActor { void startGoal(T* goal) { mGoal = goal; mTime = 3; } f32 getScale() const { return mScale; } void setSpeed(f32 speed) { mSpeed = speed; } bool checkFlag(u32 flag) const { return mFlags & flag; } };",
     "inline TVec3& SMS_GetMarioPos() { return *gpMarioPos; } inline f32 SMS_GetMarioX() { return gpMarioPos->x; } void damage(f32 attackRadius, f32 height);",
     "void damage(f32, f32); void set(f32 radius, f32 height); void set(f32 width, f32 depth);",
 ]
 
+WORDS = {"getScale(": 9, "mScale": 3}
+
 
 def results(code, types=None):
-    inlines = edits.Inlines(source.read_inlines(HEADERS), source.read_params(HEADERS))
+    inlines = edits.Inlines(source.read_inlines(HEADERS), source.read_params(HEADERS), WORDS)
     f = edits.Function(code.encode(), {source.squeeze(k): v for k, v in (types or {}).items()}, inlines)
     return {" ".join(new.replace(source.GONE, b"").decode().split()): e for e, new in edits.all_edits(f)}
 
@@ -28,6 +30,8 @@ class Edits(unittest.TestCase):
             ("two declarations", "void f() { int a = 1; int b = 2; g(a, b); }", "void f() { int b = 2; int a = 1; g(a, b); }"),
             ("a value used twice gets a name", "void f() { g(mScale * mScale); }", "void f() { f32 scale = mScale; g(scale * scale); }"),
             ("a getter for a member", "void f() { g(owner->mScale); }", "void f() { g(owner->getScale()); }"),
+            ("a getter in all places", "void f() { g(owner->mScale); h(owner->mScale); }", "void f() { g(owner->getScale()); h(owner->getScale()); }"),
+            ("a function in place of its statements", "void f() { owner->mGoal = p; owner->mTime = 3; h(); }", "void f() { owner->startGoal(p); h(); }"),
             ("a getter behind a getter", "void f() { g(SMS_GetMarioPos().x); }", "void f() { g(SMS_GetMarioX()); }"),
             ("the parameter gives the name", "void f() { damage(2.0f * mScale, 1.0f); }", "void f() { f32 attackRadius = 2.0f * mScale; damage(attackRadius, 1.0f); }"),
             ("compound assignment", "void f() { mScale -= 1.0f; }", "void f() { mScale = mScale - 1.0f; }"),
@@ -48,6 +52,14 @@ class Edits(unittest.TestCase):
     def test_a_statement_never_passes_one_that_it_needs(self):
         made = results("void f() { int a = g(); int b = a + 1; h(b); }")
         self.assertFalse([m for m in made if "a + 1" in m and "g()" in m and m.index("a + 1") < m.index("g()")])
+
+    def test_what_adds_a_variable_says_so(self):
+        """A match of the stack frame must not come from a new variable."""
+        def declared(code):
+            return sum(n.type == "declaration" for n in source.walk(source.parse(code.encode())))
+        code = "void f(T* list) { int a = g(mScale * mScale); a = h(a); for (int i = 0; i < 3; ++i) { k(list[i], a); } int b = a + 1; g(b); }"
+        for new, e in results(code, {"mScale": "f32", "h(a)": "int", "list[i]": "T"}).items():
+            self.assertEqual(e.adds, declared(new) > declared(code) or "a copy in place" in e.label, new)
 
     def test_no_tricks(self):
         """A copy of a parameter, a cast or a name without a meaning would match now and then. A person would not take it."""

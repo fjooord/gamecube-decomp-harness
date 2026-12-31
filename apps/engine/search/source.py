@@ -1,7 +1,7 @@
 """The C++ side of search: finds the function, cuts the file down to it, and asks the compiler for types. No edits here."""
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import NamedTuple
 
@@ -203,22 +203,23 @@ def headers(folder):
 
 
 class Inline(NamedTuple):
-    """An inline function that only gives or sets one thing: `name(params) { return body; }`."""
+    """An inline function that only gives or sets something: `name(params) { return body; }`."""
     name: str
     params: tuple
     gives: bool
     body: object  # the expression, as a tree
+    more: tuple = ()  # the expressions of the statements after the first one
 
 
 def read_inlines(texts):
     """The small inline functions of the headers, by name."""
-    form = re.compile(r"\b([a-zA-Z_]\w*)\s*\(([^(){};]*)\)\s*(?:const)?\s*\{\s*(return\b)?\s*([^;{}]+);\s*\}")
+    form = re.compile(r"\b([a-zA-Z_]\w*)\s*\(([^(){};]*)\)\s*(?:const)?\s*\{\s*(return\b)?\s*([^{}]+);\s*\}")
     found = {}
     for source in texts:
         for name, params, gives, body in form.findall(re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)):
             params = [p for p in params.split(",") if p.strip() not in ("", "void")]
             names = tuple(re.sub(r"=.*", "", p, flags=re.S).split()[-1].lstrip("*&") for p in params)
-            if len(params) < 4 and all(re.fullmatch(r"\w+", n) for n in names) and len(body) < 120 and "delete" not in body and "new " not in body:
+            if len(params) < 4 and all(re.fullmatch(r"\w+", n) for n in names) and len(body) < 200 and "delete" not in body and "new " not in body:
                 found[name, names, bool(gives), squeeze(body.replace("this->", ""))] = body.replace("this->", "")
     if not found:
         return {}
@@ -228,8 +229,9 @@ def read_inlines(texts):
     for (name, names, gives, _), node in zip(found, root.children):
         body = node.child_by_field_name("body")
         inside = body.named_children if body and not node.has_error else []
-        if len(inside) == 1 and inside[0].type == "expression_statement" and inside[0].named_children:
-            out[name].append(Inline(name, names, gives, inside[0].named_children[0]))
+        if inside and all(x.type == "expression_statement" and x.named_children for x in inside) and not (gives and len(inside) > 1):
+            first, *more = (x.named_children[0] for x in inside)
+            out[name].append(Inline(name, names, gives, first, tuple(more)))
     return out
 
 
@@ -246,3 +248,11 @@ def read_params(texts):
             if all(re.fullmatch(r"[a-z]\w*", n) and not re.fullmatch(plain, n) for n in names):
                 out[name, len(names)].add(names)
     return {k: next(iter(v)) for k, v in out.items() if len(v) == 1}
+
+
+def count_words(folder):
+    """How often the source files below `folder` use each word. A call counts as `word(`."""
+    out = Counter()
+    for path in Path(folder).rglob("*.cpp"):
+        out.update(re.findall(r"[A-Za-z_]\w*\(?", path.read_text(errors="replace")))
+    return out

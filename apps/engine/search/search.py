@@ -41,6 +41,9 @@ LONGEST_HELPER = 4000
 MOST_HELPERS = 4
 # So long it looks for the right stack frame after the rest matches.
 FRAME_SECONDS = 15
+# So many edits of the frame are added up, and so many of the sums are tried.
+MOST_MOVES = 40
+MOST_SUMS = 100
 # So many tries wait for each compiler.
 READY = 10
 
@@ -85,11 +88,20 @@ def distance(m, frame):
     if m["state"] == "same" or m["state"] == "stack only" and not frame:
         return 0
     if m["state"] == "stack only":
-        return 1 + abs(m["frame"]) / 8 + 0.02 * min(m["slots"], 100)
+        return 1 + short_of(m, 0) / 4 + sum(abs(r["bytes"]) or 8 for r in m["rooms"]) / 4 + 0.02 * min(m["slots"], 100)
     far = 40 * frame
     if m["gap"]:
         return far + 20 + (2 if m["state"] == "order" else 4) * m["gap"] + 0.2 * min(m["differ"], 50)
     return far + 2 + 2 * m["moves"] + 0.2 * min(m["wrong"], 50) + 0.02 * min(m["differ"], 50)
+
+
+def short_of(m, more):
+    """How many bytes the frame is still away from the original after `more` bytes of variables.
+
+    The variables of ours end `free` bytes below the saved registers, and a frame has a multiple of 8 bytes. So the original has room for
+    more than `frame + free - 8` bytes and at most `frame + free`."""
+    most = m["frame"] + m["free"]
+    return max(more - most, most - 7 - more, 0)
 
 
 class Node:
@@ -99,7 +111,8 @@ class Node:
         self.parts, self.chain, self.measured = parts, chain, measured
         self.distance = distance(measured, frame)
         # What the compiler made. The frame is a part of it when it must be right.
-        self.code = (measured["code"], measured["frame"], measured["slots"]) if frame else measured["code"]
+        self.code = (measured["code"], measured["used"], str(measured["rooms"])) if frame else measured["code"]
+        self.only_frame = frame and measured["state"] == "stack only"
         self.cost = sum(e.cost for e in chain) + len(chain) - 1
         self.todo, self.rounds = None, 0
 
@@ -120,6 +133,7 @@ class Search:
         self.tries, self.hits, self.seen = 0, [], set()
         # What each edit did to the first text: {label: distance}, None when it does not compile, inf when the code stays the same.
         self.effect = {}
+        self.bytes = {}  # {label: bytes that it adds to the variables}, when only the frame changes
         self.path = self.benches[0].source
         self.whole = (WORK / self.path).read_bytes()
 
@@ -152,7 +166,7 @@ class Search:
         self.spans = [(d.start_byte, d.end_byte) for d in mine]
         self.names = [short_name(d) for d in mine]
         headers = source.headers(WORK) + [self.whole.decode("utf-8", "replace")]
-        self.inlines = edits.Inlines(source.read_inlines(headers), source.read_params(headers))
+        self.inlines = edits.Inlines(source.read_inlines(headers), source.read_params(headers), source.count_words(WORK / "src"))
         parts = tuple(self.whole[a:b] for a, b in self.spans)
         self.types = self.learn_types(parts)
         small = source.cut(self.whole, root, [target, *used])
@@ -190,19 +204,19 @@ class Search:
         messages = self.ask("types", self.join(asked))["text"]
         return [source.read_probes(messages, lines) for lines in places]
 
-    def submit(self, edit, data, parent):
-        """Measures one try on the next free process. The answer comes through `self.done`."""
+    def submit(self, new, data, parent):
+        """Measures one try, with one or more new edits, on the next free process. The answer comes through `self.done`."""
         def one():
             m = self.ask("try", self.join(data)) if self.left() > 0 else None
-            self.done.put((edit, parent, m and (Node(data, parent.chain + (edit,), m, self.frame_too) if m["state"] else None), m is None))
+            self.done.put((new, parent, m and (Node(data, parent.chain + new, m, self.frame_too) if m["state"] else None), m is None))
         self.running += 1
         self.pool.submit(one)
 
-    def edits_in(self, parts):
-        """Every (edit, new parts) of some code."""
+    def edits_in(self, parts, frame):
+        """Every (edit, new parts) of some code. With `frame` only those that say something about the stack frame."""
         for i, part in enumerate(parts):
             f = edits.Function(part, self.types[i], self.inlines)
-            for edit, new in edits.all_edits(f) if f.body else ():
+            for edit, new in edits.all_edits(f, frame) if f.body else ():
                 if i != self.target:
                     edit = edit._replace(cost=edit.cost + 0.5, label=f"{edit.label}, in `{self.names[i]}`", where=i)
                 yield edit, parts[:i] + (new,) + parts[i + 1:]
@@ -213,12 +227,22 @@ class Search:
         near = set(node.measured["lines"])
         names = {x for x in node.measured["names"] if x != "this"}
         out = []
-        for edit, parts in self.edits_in(node.parts):
+        for edit, parts in self.edits_in(node.parts, self.frame_too):
             known = self.effect.get(edit.label, 0.0)
-            if known is None:
+            if known is None or edit.adds and self.frame_too:
                 continue
             points = edit.cost
-            if node is not self.base:
+            if node.only_frame and node is self.base:
+                # A pasted call most often takes 4 bytes. So calls come first when bytes are missing, and what replaces them when there are too many.
+                calls = 1 if edit.label.startswith("call ") else -1 if edit.label.startswith("write ") and " in place of " in edit.label else 0
+                missing = node.measured["frame"] or sum(r["bytes"] for r in node.measured["rooms"])
+                points += short_of(node.measured, 4 * calls * len(edit.patches)) / 8 - 2 * (calls * missing > 0)
+            elif node.only_frame:
+                # Bytes add up. An edit that leaves the frame alone, or that changes the code, helps no other one.
+                if edit.label not in self.bytes:
+                    continue
+                points += short_of(node.measured, self.bytes[edit.label]) / 2
+            elif node is not self.base:
                 points += 12 if known == float("inf") else 0 if known == 0.0 else min(max(known - self.base.distance, -8), 8)
             if near and near & {starts[edit.where] + node.parts[edit.where][: p[0]].count(b"\n") for p in edit.patches}:
                 points -= 2
@@ -231,19 +255,64 @@ class Search:
     def finish_frame(self, node):
         """Goes on from a match whose stack frame is still wrong."""
         self.frame_too, best = True, self.best
-        self.hits, self.seen, self.effect = [], set(), {}
+        self.hits, self.seen, self.effect, self.bytes = [], set(), {}, {}
         self.end = min(self.last, time.monotonic() + FRAME_SECONDS)
         out = self.run(Node(node.parts, node.chain, node.measured, True))
         self.best = best
         return out
 
+    def sums(self, base, moves):
+        """Pairs, threes and more of single edits whose bytes give exactly the frame of the original, the most natural ones first.
+
+        `moves` are the nodes of the edits that changed only the frame. Each edit adds or takes its bytes at its places in the frame, whatever
+        the others do, so one compile for each sum is enough to know."""
+        def rooms(m):
+            return {tuple(r["near"]): r["bytes"] or 1 for r in m["rooms"]}
+        start, out = rooms(base.measured), []
+        moves = sorted(moves, key=lambda n: n.chain[-1].cost)[:MOST_MOVES]
+        effects = []
+        for n in moves:
+            now = rooms(n.measured)
+            effects.append((n.measured["used"] - base.measured["used"], {k: now.get(k, 0) - start.get(k, 0) for k in {*start, *now} if now.get(k, 0) != start.get(k, 0)}))
+
+        def grow(first, some, cost, more, left):
+            for i in range(first, len(moves)):
+                total = cost + moves[i].chain[-1].cost + (1 if some else 0)
+                if base.cost + total > TOO_FAR:
+                    return
+                after = dict(left)
+                for k, v in effects[i][1].items():
+                    after[k] = after.get(k, 0) + v
+                if some and short_of(base.measured, more + effects[i][0]) == 0 and not any(after.values()):
+                    out.append((total, (*some, moves[i].chain[-1])))
+                if len(some) < DEEPEST - 1 and len(out) < MOST_SUMS * 20:
+                    grow(i + 1, (*some, moves[i].chain[-1]), total, more + effects[i][0], after)
+        grow(0, (), 0, 0, start)
+        for _, some in sorted(out, key=lambda x: x[0])[:MOST_SUMS]:
+            parts = list(base.parts)
+            for i in {e.where for e in some}:
+                patches = sorted(p for e in some if e.where == i for p in e.patches)
+                if any(a[1] > b[0] for a, b in zip(patches, patches[1:])):
+                    break
+                parts[i] = source.apply(parts[i], patches)
+            else:
+                yield some, tuple(parts)
+
     def run(self, base):
         """Tries every single edit of `base`, and then goes on from the best tries. Answers the matches, the most natural one first."""
         self.base = self.best = base
-        nodes = [base]
+        nodes, moves, sums, waiting = [base], [], None, -1
         while self.left() > 0:
+            if self.frame_too and waiting == 0:
+                waiting, sums = -1, self.sums(base, moves)
+            while sums and self.running < self.ready:
+                some, data = next(sums, (None, None))
+                if some is None:
+                    sums = None
+                elif not self.hits:
+                    self.submit(some, data, base)
             # Work is ready before the compilers need it: to make the edits of a long function takes a while.
-            while self.running < self.ready and nodes and self.left() > 0:
+            while self.running < self.ready and nodes and not sums and not (self.frame_too and waiting > 0) and self.left() > 0:
                 # A node that already had a turn waits behind fresh ones that are a little worse.
                 node = min(nodes, key=lambda n: n.distance + 1.5 * n.rounds + len(n.chain))
                 if node.todo is None:
@@ -255,21 +324,27 @@ class Search:
                     nodes.remove(node)
                 for edit, data in turn:
                     if not self.hits or node.cost + edit.cost < min(h.cost for h in self.hits):
-                        self.submit(edit, data, node)
+                        self.submit((edit,), data, node)
                 if node is base:
+                    waiting = len(turn)
                     break
             if not self.running:
                 break
-            edit, parent, node, late = self.done.get()
+            new, parent, node, late = self.done.get()
             self.running -= 1
             if late:
                 continue
             self.tries += 1
-            if parent is base:
+            if parent is base and len(new) == 1:
+                edit, waiting = new[0], waiting - 1
+                if node and node.only_frame and node.code != base.code:
+                    moves.append(node)
                 self.effect[edit.label] = None if node is None else float("inf") if node.code == base.code else node.distance
+                if node and node.only_frame and node.measured["used"] != base.measured["used"]:
+                    self.bytes[edit.label] = node.measured["used"] - base.measured["used"]
             if node is None:
                 continue
-            if parent is self.root and 0 < node.distance < self.root.distance:
+            if parent is self.root and len(new) == 1 and 0 < node.distance < self.root.distance:
                 self.alone.append(node)
             if node.distance == 0:
                 # A little more time for a more natural one, if there can be one.
@@ -307,7 +382,8 @@ class Search:
     def replay(self, chain):
         parts = self.root.parts
         for edit in chain:
-            parts = next((new for e, new in self.edits_in(parts) if e.label == edit.label), None)
+            both = itertools.chain(self.edits_in(parts, self.frame_too), self.edits_in(parts, False))
+            parts = next((new for e, new in both if e.label == edit.label), None)
             if parts is None:
                 return None
         return parts
@@ -397,7 +473,8 @@ def say(m):
     if m["state"] == "same":
         return "all code is the same"
     if m["state"] == "stack only":
-        return "all code is the same, only the stack frame differs"
+        more = f": the original has {abs(m['frame'])} bytes {'more' if m['frame'] > 0 else 'less'}" if m["frame"] else ""
+        return f"all code is the same, only the stack frame differs{more}"
     if m["state"] == "registers":
         return f"the instructions are right, {registers or 'but a value takes another way'}"
     if m["state"] == "order":
@@ -417,6 +494,8 @@ def tell(out, s, seconds):
         lines.append({"matched": "It found a match that the real check accepts", "refused": "It found a match that is not accepted", "nearer": "It found no match, but its best patch is nearer"}[out["status"]]
                      + f": {out['after']}.{points}")
         lines += [f"Not accepted because: {r}" for r in out["reasons"]]
+        if out["others"]:
+            lines.append(f"{out['others']} other patches give the same code, so the code does not prove this one.")
         lines += ["The patch has these edits:"] + [f"- {e['edit']}" for e in out["helped"] if e["in_patch"]]
     alone = [e for e in out["helped"] if not e["in_patch"]]
     if alone and out["status"] != "matched":
@@ -426,7 +505,7 @@ def tell(out, s, seconds):
 
 def search(unit, function, seconds, cores, with_check):
     started = time.monotonic()
-    out = {"status": "nothing", "unit": unit, "function": function, "before": "", "after": "", "score_before": None, "score": None, "patch": None, "edits": [], "helped": [], "reasons": [], "tries": 0}
+    out = {"status": "nothing", "unit": unit, "function": function, "before": "", "after": "", "score_before": None, "score": None, "patch": None, "edits": [], "helped": [], "others": 0, "reasons": [], "tries": 0}
     try:
         s = Search(unit, function, seconds - (CHECK_SECONDS if with_check else 0), cores)
         try:
@@ -466,6 +545,7 @@ def answer(s, out, started, with_check):
                 reasons = said["reasons"] or [f"the real check says `{said['status']}`"]
         if not reasons or out["status"] == "nothing":
             take("refused" if reasons else "matched", node, new, reasons)
+            out["others"] = len({n.parts for n in s.hits}) - 1
             out.update(score_before=said.get("score_before"), score=said.get("score_after"))
         if not reasons:
             break
