@@ -46,6 +46,11 @@ if Path("include/repair.h").exists():
               85 if shared and other not in ("caller", "supported") else 90]
     names += ["match" + str(i) for i in range(4)] + ["fall" + str(i) for i in range(3)]
     scores += [100] * 4 + [89.91] * 3 if shared and other == "supported" else [90] * 7
+    concurrent = Path("src/concurrent.cpp").read_text().strip()
+    names.append("concurrent")
+    scores.append(100 if concurrent != "base" else 90)
+    if concurrent == "void": scores[names.index("match3")] = 100
+    if concurrent == "fall" and shared: scores[names.index("fourth")] = 89.91
 if ${causes ? "True" : "False"}:
     names += ["sibling", "frame", "extra", "exact"]
     scores += [100 if v != 'base' else 95, 98.2 if v != 'base' else 98.3,
@@ -58,7 +63,7 @@ print(json.dumps(dict(measures=dict(matched_functions=scores.count(100), total_f
 `)
   writeFileSync(resolve(root, "build.ninja"), `rule report
   command = python3 score.py > $out
-build build/GMSJ01/report.json: report src/value.c src/other.c${repair ? " include/repair.h" : ""}
+build build/GMSJ01/report.json: report src/value.c src/other.c${repair ? " include/repair.h src/concurrent.cpp" : ""}
 default build/GMSJ01/report.json
 `)
   run(["sh", "-ec", `
@@ -66,7 +71,7 @@ default build/GMSJ01/report.json
     git config core.checkStat minimal; git config core.trustctime false
     mkdir -p src include libs build/GMSJ01/src build/gc-base/build/GMSJ01
     echo base > src/value.c; echo base > src/other.c
-    ${repair ? "echo old > include/repair.h" : ""}
+    ${repair ? "echo old > include/repair.h; echo base > src/concurrent.cpp" : ""}
     ln -s src/value.c value.txt
     echo '{"units":[{"name":"demo","metadata":{"source_path":"src/value.c"}}]}' > objdiff.json
     printf 'build/\\n.ninja_*\\n' > .gitignore
@@ -260,6 +265,9 @@ if r.get("repair"):
     gains = [{"unit":"demo", "function":name, "from":90, "to":95} for name in ("demo","other","third")]
     if caller == "supported":
         gains += [{"unit":"demo", "function":"match"+str(i), "from":90, "to":100} for i in range(4)]
+        concurrent = git("show", "HEAD:src/concurrent.cpp")
+        if concurrent == "void": gains.pop()
+        if concurrent == "fall": farther.append(dict(farther[0], function="fourth"))
     assert r["affected"] == gains + farther
     print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
         scoreAfter=95, nearer=[dict(unit="demo", function=name, to=95) for name in ("demo","other","third")],
@@ -352,6 +360,52 @@ test.skipIf(!ready)("a repair measurement fault belongs to the child and leaves 
     })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 30000)
+
+for (const change of ["unrelated", "void", "fall", "frame"]) test.skipIf(!ready)(
+  "a match enters between repair review and publish: " + change, async () => {
+    const dir = mkdtempSync("./test-moved-repair-")
+    const game = mkdtempSync(resolve(dir, "game-"))
+    const j = new Journal(resolve(dir, "test.db"))
+    try {
+      const patch = fixture(game, false, true)
+      const target = { ...job, source: "src/value.c" }
+      const imported = { patch: patch("include/repair.h", "shared") + patch("src/other.c", "supported"),
+        note: "shared edit", repair: true, support: "Compare the four callers." }
+      await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const shared = yield* sharedGame(j, game, image)
+        const { id, snapshot } = yield* shared.dispatch({ ...target, origin: "import" })
+        const other = { ...job, symbol: "concurrent", source: "src/concurrent.cpp" }
+        const next = patch(other.source, change)
+        let parent = ""
+        const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool: factsKit(dir), imported },
+          () => {}, [], async () => {
+            if (parent) return { text: JSON.stringify({ verdict: "unsure", lines: [], why: "The evidence changed." }),
+              usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+            const previous = j.start(other)
+            await Effect.runPromise(shared.integrate({ ...other, job: previous, patch: next }, {
+              patch: next, status: "passed", score_before: 90, score_after: 100, reasons: [], review: { verdict: "natural" }
+            }))
+            j.end(previous, "passed", {})
+            parent = shared.latest()
+            return { text: JSON.stringify({ verdict: "natural", lines: [], why: "All callers checked." }),
+              usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+          })
+        const data = j.export(id)!
+        expect(parent).not.toBe(snapshot.commit)
+        expect(data.integrations[0].parent).toBe(parent)
+        if (change === "unrelated") {
+          expect(data.reviews).toHaveLength(1)
+          expect(data.facts).toHaveLength(1)
+          expect(data.integrations).toMatchObject([{ result: { repair: true, exact: 5 } }])
+          expect(result.check?.integrated).toBe(shared.latest())
+        } else {
+          expect(data.integrations[0].result.reason).toBe("review changed patch")
+          expect(data.reviews.map(r => r.commit)).toEqual([snapshot.commit, parent])
+          expect(shared.latest()).toBe(parent)
+        }
+      })).pipe(Effect.provide(AgentHost.layer)))
+    } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+  }, 60000)
 
 for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via " + mode + " survives replay, restart and a clean check", async () => {
   const dir = mkdtempSync("./test-repair-")

@@ -53,7 +53,7 @@ elif op == "check":
     status = "nothing" if after == 90 else "passed" if after > 90 else "rejected"
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[],
                   reasons=["The score fell."] if after < 90 else [], files=[source],
-                  patch=subprocess.check_output(["git", "diff"], text=True))
+                  patch=subprocess.check_output(["git", "diff", "HEAD"], text=True))
     if header.exists() and header.read_text().strip() == "shared" and "+++ b/include/repair.h" in result["patch"]:
         result.update(status="passed", score_after=95, falls=[], better=[
             {"unit": "demo", "function": name, "from": 90, "to": 95, "change": "code", "family": None}
@@ -65,6 +65,13 @@ elif op == "check":
                 result["better"].append({"unit": "demo", "function": "match" + str(i), "from": 90, "to": 100, "change": "code"})
             result["falls"] = [{"unit": "demo", "function": "fall" + str(i), "from": 90,
                                 "to": 89.91, "change": "code", "bytes": 0} for i in range(3)]
+            concurrent = pathlib.Path("src/concurrent.cpp").read_text().strip()
+            if concurrent == "void":
+                result["better"].pop()
+            if concurrent == "fall":
+                result["falls"].append(dict(result["falls"][0], function="fourth"))
+            if concurrent == "frame":
+                result["better"][1]["change"] = "frame"
         elif other != "caller":
             result.update(status="rejected", worse=[{"function": "fourth"}])
 else:

@@ -12,7 +12,7 @@ import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
-type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[] }
+type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; recheck?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
@@ -209,7 +209,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
   })
   const writer = yield* Semaphore.make(1)
   let broken = false
-  const integrate = (c: Candidate, check: Check) => writer.withPermit(Effect.gen(function* () {
+  const integrate = (c: Candidate, check: Check, tries: string[] = []) => writer.withPermit(Effect.gen(function* () {
     const review = check.review
     const repair = check.repair === true && check.fresh === true ? repairProof(check) : undefined
     if (check.status !== "passed" || (check.repair ? !repair : check.score_after !== 100) || check.patch !== c.patch ||
@@ -223,11 +223,13 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     try {
       const built = checks.blocked() ? { result: { reason: "verification failed" as const }, dir: "" } :
         log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
-        repair && check.commit !== current.commit ? { result: { reason: "review changed patch" as const }, dir: "" } :
         yield* Effect.scoped(Effect.gen(function* () {
           const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
           const { job, unit, symbol, patch } = c
-          return { result: yield* build(box, "add", { job, unit, symbol, patch, ...(repair && { repair }) }, check.falls), dir: box.dir }
+          const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair }) }
+          if (repair && check.commit !== current.commit)
+            candidate.recheck = typeof check.support === "string" ? ["--support", check.support] : tries
+          return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))
       const bundle = yield* Effect.cached(versionBundle(game, built.dir))
       const parent = current

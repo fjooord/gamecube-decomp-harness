@@ -117,6 +117,34 @@ class CombinedBuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unapproved decline"):
             build.replay_scores(scores, [*changes, dict(unit="b", symbol="other", before=97, after=96.999)], {"repair": proof})
 
+    def test_moved_repair_needs_the_reviewed_text_gains_and_bounded_falls(self):
+        def row(name, end, start=90):
+            return {"unit": "u", "function": name, "from": start, "to": end, "change": "code"}
+        gains = [row("target", 99), row("a", 100), row("b", 100), row("c", 100)]
+        fall = row("loss", 89.5)
+        request = dict(patch="reviewed", repair=gains, falls=[fall])
+
+        def fits(better=gains, falls=(fall,), files=("include/a.h",), **overrides):
+            check = dict(status="passed", patch="reviewed", score_after=99, worse=[], better=better, falls=list(falls))
+            changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"])
+                       for r in better + list(falls)]
+            return build.still_approved(request, {**check, **overrides}, changes, files)
+
+        self.assertTrue(fits())
+        self.assertTrue(fits(falls=[row("loss", 90, 90.4)]))
+        self.assertFalse(fits(patch="changed"))
+        self.assertFalse(fits(status="rejected"))
+        self.assertFalse(fits(falls=[row("loss", 99.9, 100)]))
+        self.assertFalse(fits(falls=[row("loss", 89.49999)]))
+        self.assertFalse(fits(better=[*gains[:-1], row("c", 99)]))
+        self.assertFalse(fits(better=[*gains[:2], *[dict(r, family="copy") for r in gains[2:]]]))
+        self.assertTrue(fits(files=["src/a.cpp"], falls=[]))
+        self.assertFalse(fits(files=["src/a.cpp"], falls=[], better=[*gains, dict(row("d", 95), change="frame")]))
+        request["falls"] = [row("loss", 89.9)]
+        self.assertFalse(fits(falls=[row("loss", 89.89)]))  # No 0.05 drift on the reviewed loss.
+        request["falls"] = [row("loss", 89.4)]
+        self.assertFalse(fits(falls=[row("loss", 89.49)]))
+
     def test_prepared_results_cannot_hide_a_fall_or_reuse_an_approval(self):
         self.previous.write_text(report(90, 85))
         item = {"unit": "a", "symbol": "same"}

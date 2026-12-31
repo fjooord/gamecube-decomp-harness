@@ -301,7 +301,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         result = { ...result, review: details }
         if (shared && verdict === "natural") {
           const began = Date.now()
-          const merged = yield* shared.integrate({ job: id, unit: job.unit, symbol: job.symbol, patch }, result)
+          const merged = yield* shared.integrate({ job: id, unit: job.unit, symbol: job.symbol, patch }, result, tries)
           if ("reason" in merged) {
             state.refused = true
             state.check = { ...result, status: "rejected", reasons: [merged.reason] }

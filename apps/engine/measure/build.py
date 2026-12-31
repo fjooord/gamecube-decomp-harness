@@ -134,6 +134,36 @@ def enough_gains(changes, proof):
     return len(families) >= 3
 
 
+def still_approved(request, check, changes, paths):
+    # Only gc can distinguish a change to instructions from a frame movement.
+    # The report from the full link must agree with its measurement.
+    if (check.get("status") != "passed" or check.get("patch") != request["patch"]
+            or check.get("formatted") or check.get("worse") != [] or check["score_after"] >= 100):
+        return False
+    better, falls = check["better"], check["falls"]
+    if {(r["unit"], r["function"], r["from"], r["to"]) for r in better + falls} != {
+            (c["unit"], c["symbol"], c["before"], c["after"]) for c in changes}:
+        return False
+    gains = {(r["unit"], r["function"]) for r in better if r.get("change") == "code" and r["to"] > r["from"]}
+    if (not enough_gains(changes, better) or
+            any((r["unit"], r["function"]) not in gains for r in request["repair"])):
+        return False
+    if all(p.endswith(".cpp") for p in paths) and (falls or len(gains) != len(better)):
+        return False
+    approved = {(r["unit"], r["function"]): r for r in request.get("falls", [])}
+    matches = {r.get("family") or (r["unit"], r["function"]) for r in better if r["from"] < r["to"] == 100}
+    for row in falls:
+        old = approved.get((row["unit"], row["function"]))
+        if not old or row["from"] >= 100 or row["change"] != old.get("change"):
+            return False
+        drop = Decimal(str(row["from"])) - Decimal(str(row["to"]))
+        if drop > Decimal(str(old["from"])) - Decimal(str(old["to"])):
+            return False
+        if row["change"] == "code" and (drop > Decimal("0.5") or len(matches) < 3):
+            return False
+    return True
+
+
 def replay_scores(expected, changes, item):
     repair = item.get("repair")
     if unexpected_declines(changes, item.get("falls", [])):
@@ -251,6 +281,13 @@ def measure(request):
                          for (u, f), v in before.items() if v != after[u, f]]
     if mode in ("add", "replay"):
         repair = request.get("repair")
+        if "recheck" in request:
+            # The normal build already made the objects and report. Reuse them
+            # in this private copy without releasing the writer between checks.
+            gate = run("/opt/gc/gc", "check", "--function", request["symbol"], "--unit", request["unit"],
+                       *request["recheck"])
+            if gate.returncode or not still_approved(request, json.loads(gate.stdout), result["changes"], paths):
+                return dict(reason="review changed patch")
         declines = unexpected_declines(result["changes"], request.get("falls", []))
         if declines:
             return dict(reason="made others worse", declines=declines)

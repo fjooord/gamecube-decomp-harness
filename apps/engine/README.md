@@ -350,6 +350,10 @@ An import can also change only `.cpp` files if every changed function improves b
 The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
 Copies of a template count once. Frame changes and gains without a change type do not count.
 The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.
+If the game moves after review, the publisher runs `gc check` on the new build.
+It reuses the review only for the identical patch, with every reviewed code gain still present.
+No new or deeper fall is allowed. A code fall must cost at most 0.5 points and requires three independent new matches.
+Otherwise the engine sends the patch back for a fresh check and review.
 The engine compares code falls by unit and function. Both scores must agree within 0.05 points.
 If a worker and a clean check disagree, the engine retries once only when the base changed.
 If the repair measurements disagree with the clean check twice, the repair job records an engine fault.
