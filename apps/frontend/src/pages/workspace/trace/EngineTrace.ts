@@ -128,7 +128,6 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const check = asObject(asObject(s.result).check);
   const rows: [string, string][] = [];
   rows.push(["Origin", originLabel(job)]);
-  if (job.note) rows.push([job.recheckOf ? "Recheck note" : job.importFile ? "Import note" : "Lead note", job.note]);
   if (job.commit) rows.push(["Checkout", job.commit.slice(0, 12)]);
   if (job.model) rows.push(["Worker model", workerModel(job)]);
   if (job.initial !== null) rows.push(["Initial", pct(job.initial)]);
@@ -145,6 +144,10 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
     className: "min-w-0 font-mono text-xs",
     children: [
       PanelTitle(h, { children: [stamp(job.started), " · ", Pill(h, { state: job.ended === null ? job.step : job.status })] }),
+      job.note ? h.div.class("mb-3 whitespace-pre-wrap wrap-anywhere leading-relaxed text-soft").children(
+        h.strong.class("text-fg").children(job.recheckOf ? "Recheck note" : job.importFile ? "Import note" : "Lead note"),
+        "\n", job.note,
+      ) : null,
       withdrawn || job.judgeClass || job.hint ? h.div.class("mb-3 wrap-anywhere leading-relaxed").children(
         h.strong.class(withdrawn ? "text-warn" : "text-fg").children(
           [withdrawn ? "Withdrawn" : "Judge", judgeLabel(job.judgeClass)].filter(Boolean).join(" · ")),

@@ -7,7 +7,7 @@ import { Value } from "typebox/value"
 import { mcp, type Tool } from "../mcp"
 import { Catalog } from "./report"
 import { followUps, job, signal, status } from "./summary"
-import { add, filter, names, open, remove, text } from "./targets"
+import { add, filter, names, note, open, remove, text } from "./targets"
 
 const strict = { additionalProperties: false }
 const integer = (minimum: number, maximum = Number.MAX_SAFE_INTEGER) => T.Integer({ minimum, maximum })
@@ -39,7 +39,7 @@ export function leadTools(db: Database) {
       a => db.transaction(() => open(db, catalog, a.filter ?? {}, a.offset ?? 0, a.limit ?? 10))()),
     tool("add_targets", "Queue names or a filter with count and optional budget_minutes. For a second try give a new note explaining the new evidence.",
       T.Object({ names: T.Optional(names), filter: T.Optional(filter), count: T.Optional(integer(1, 256)),
-        note: T.Optional(text), budget_minutes: T.Optional(T.Number({ exclusiveMinimum: 0, maximum: 1440 })) }, strict),
+        note: T.Optional(note), budget_minutes: T.Optional(T.Number({ exclusiveMinimum: 0, maximum: 1440 })) }, strict),
       a => add(db, catalog, a)),
     tool("remove_targets", "Remove waiting functions by name. Use stop_job for running work.",
       T.Object({ names }, strict), a => remove(db, a.names)),

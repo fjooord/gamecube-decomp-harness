@@ -54,9 +54,9 @@ const results = Schema.Struct({
 const check = Schema.StructWithRest(Schema.Struct({
   status: Schema.Literals(["nothing", "passed", "rejected"]), reasons: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)), evidence: Schema.optionalKey(Schema.Array(Schema.String)),
-  falls: Schema.optionalKey(Schema.Array(Schema.Struct({
+  falls: Schema.optionalKey(Schema.Array(Schema.StructWithRest(Schema.Struct({
     unit: Schema.String, function: Schema.String, from: Schema.Number, to: Schema.Number, bytes: Schema.Number
-  }))),
+  }), extra))),
   score_before: Schema.NullOr(Schema.Number), score_after: Schema.NullOr(Schema.Number), patch: Schema.String
 }), extra)
 export type Check = typeof check.Type

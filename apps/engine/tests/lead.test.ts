@@ -95,6 +95,22 @@ test("legacy jobs, notes, review nudges, usage and open requests are summarized 
   expect((await call("remove_targets", { names: ["alpha"] })).removed).toBe(1)
 })
 
+test("only a target note allows 3000 characters and the viewer keeps it intact", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const call = client(db)
+  const note = "x".repeat(2996) + "tail"
+  await expect(call("add_targets", { names: ["alpha"], note: note + "!" })).rejects.toThrow("Check add_targets")
+  await expect(call("add_targets", { names: ["x".repeat(1001)] })).rejects.toThrow("Check add_targets")
+  await call("add_targets", { names: ["alpha"], note })
+  const reader = new Reader(db)
+  expect(reader.read().lead?.queued[0].note).toBe(note)
+  const id = journal.start({ ...first, note })
+  expect(reader.read().rows[0].note).toBe(note)
+  expect((await call("job", { id })).note).toBe(note)
+  expect(journal.history({ ...first, note })[0]).toEqual({ leadNote: note })
+})
+
 test("an idle engine takes added work, honors zero, stops one job and preserves the viewer's slot data", async () => {
   const { db, journal, dir } = setup()
   prepare(db, dir)

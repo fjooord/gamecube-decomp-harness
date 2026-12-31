@@ -55,8 +55,9 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
     }
     expect(j.tries(job)).toBe(2)
     const member = "TPoint::mValue", accessor = "getValue"
-    const falls = [{ unit: "demo", function: "frame", from: 98.3, to: 98.2, bytes: 4 }]
-    const evidence = ["Two exact, one farther, chance 0.01 after three tries."]
+    const falls = Array.from({ length: 19 }, (_, i) => ({ unit: "demo", function: "frame" + i,
+      from: 98.3, to: 98.2, bytes: 4, lost_right_place: i < 3 }))
+    const evidence = ["8 nearer, 5 farther, 3 against because a right place is wrong now. Chance 0.01 after three tries."]
     const checks: string[][] = [], probes: unknown[] = []
     for (const enabled of [false, true]) {
       const id = j.start(job)
@@ -95,6 +96,8 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
       expect(reader.workerPrompt).toBe(prompt.content)
       expect(facts).toEqual([enabled ? { falls, evidence } : undefined])
       if (enabled) {
+        expect(data.checks[0]).toMatchObject({ falls, evidence })
+        expect(data.result.check).toMatchObject({ falls, evidence })
         expect(data.tests).toMatchObject([{ member, accessor, score: 96, verdict: "holds", patch: "getter" }])
         expect(j.edits(id, data.tests[0].id)).toBeUndefined()
         expect(data.answers.at(-1)?.text).toContain("Coding tools are off")
@@ -362,7 +365,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
   })
 
   test("write-up timeout ends a hung child and keeps a partial gain", async () => {
-    const { events, result } = await run([edit("base", "stack"), call("finish", { reason: "Done", out_of_ideas: true }), { waitMs: 3000 }],
+    const { events, result } = await run([edit("base", "stack"), call("finish", { reason: "Done", out_of_ideas: true }), { waitMs: 1800 }],
       { ...config, writeUpMs: 150 })
     expect(result.status).toBe("passed")
     expect(result.check?.score_after).toBe(99)

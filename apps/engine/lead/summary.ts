@@ -44,7 +44,7 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
 }
 
 export function job(db: Database, id: string) {
-  const row = db.query(`SELECT id,unit,symbol,source,started,ended,status,initial,best,result->>'$.origin' origin,substr(note,1,300) note,
+  const row = db.query(`SELECT id,unit,symbol,source,started,ended,status,initial,best,result->>'$.origin' origin,substr(note,1,3000) note,
     ${reviewClass} class,${gained} gained,
     substr(coalesce(result->>'$.error',result->>'$.reason',result->>'$.stoppedBy',status),1,300) reason,
     CASE WHEN result->>'$.check.status'='passed' THEN result->>'$.check.score_after' END savedScore FROM job j JOIN lead_attempt a ON a.job=j.id WHERE j.id=?`).get(id)

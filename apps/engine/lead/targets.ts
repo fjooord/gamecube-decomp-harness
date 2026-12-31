@@ -3,6 +3,7 @@ import { Type as T, type Static } from "typebox"
 import { type Catalog, key } from "./report"
 
 export const text = T.String({ minLength: 1, maxLength: 1000, pattern: "\\S" })
+export const note = T.String({ minLength: 1, maxLength: 3000, pattern: "\\S" })
 const score = T.Number({ minimum: 0, maximum: 100 })
 export const filter = T.Object({
   tried: T.Optional(T.Union([T.Literal("never"), T.Literal("before"), T.Literal("nudged")])),
