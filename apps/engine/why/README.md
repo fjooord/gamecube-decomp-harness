@@ -50,14 +50,14 @@ How often is it right?
 
 | Cases | Shows a form | The true one is shown |
 |---|---|---|
-| An inline function taken out of a finished function (269, not used for the weights) | 215 | 185 |
+| An inline function taken out of a finished function (269, not used for the weights) | 214 | 188 |
 | `x op= y` written as `x = x op y` (81, not used for the weights) | 76 | 76 |
 | The same two, where only the stack frame changed (666) | 543 | 407 |
 | A local variable that was the true cause (539) | 125 | 0. It never names a variable |
 | Older texts that people wrote, before the edit that finished them (664) | 248 | 72 |
 | Older texts of people where only the stack frame differed (680) | 419 | 172 |
 
-So with one thing missing it is nearly always right, and in an unfinished function about one time in three. Read the function that it names before you use it.
+With one thing missing, 88% of the inline functions that it shows are right, or 75% when only the stack frame differs, and all of the `x op= y`. In the unfinished text of a person it is right 29% of the time. So read the function that it names before you use it.
 
 It says nothing for a value that ours reads again, for a call that ours does not paste in and for a wrong number. The edit there is a variable, one level of calls less, or the number itself. It never names a cast to the same type or a copy that only one read uses.
 

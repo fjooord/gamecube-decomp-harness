@@ -51,7 +51,7 @@ real_code, the finished tool on cases with a known answer, 0.1 to 0.5 s for each
 
   An inline function taken out of a finished function
     261 cases that set the weights      shown 216   right 191
-    269 other cases                     shown 215   right 185
+    269 other cases                     shown 214   right 188   (with the table that has the file of each function. The other rows are older)
     571 where only the stack changed    shown 463   right 327
   `x op= y` written as `x = x op y`
      87 cases that set the weights      shown  84   right  84
