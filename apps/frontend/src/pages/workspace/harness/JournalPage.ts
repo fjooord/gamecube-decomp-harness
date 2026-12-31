@@ -10,7 +10,7 @@ import { EngineTrace } from "../trace/EngineTrace";
 import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
 import { EngineWorkTables } from "./subphases/run/components/work-tables";
 import { TabButton } from "./subphases/run/components/work-tables/WorkTables";
-import { activity, approvedFalls, buildQueue, codePercent, codeRightLabel, codeRightResults, correctionLabel, finished, finishedLabel, formatScore, gateLabel,
+import { activity, approvedFalls, buildQueue, codePercent, codeRightLabel, codeRightResults, partialLabel, partialLabels, correctionLabel, finished, finishedLabel, formatScore, gateLabel,
   heldReason, judgeAnswers, lastHour, nearer, originLabel, publishedRepairs, repairedFacts, repairLabel, reviewGroups, reviewLabels, sharedRepair, signed, stamp, summary, uniqueTargets, verificationLabel,
   withdrawalReason, type Snapshot } from "./journalSummary";
 
@@ -120,7 +120,7 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
             h.td.key("exact").children(num(result.exact)),
             h.td.key("code").children(codePercent(result).toFixed(3) + "%"),
             h.td.key("changes").class("whitespace-normal break-words").children(h.details.children(
-              h.summary.class("cursor-pointer").children(missing.has(seq) ? "Function changes unavailable" : result.codeRight ? codeRightLabel
+              h.summary.class("cursor-pointer").children(missing.has(seq) ? "Function changes unavailable" : result.codeRight || result.codeGain ? partialLabel(result)
                 : sharedRepair(result) ? repairLabel(result.changes.filter(nearer).length)
                 : result.changes.some(finished) ? finishedLabel(result.changes.filter(finished).length)
                 : num(result.changes.length) + " changed",
@@ -141,8 +141,8 @@ function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
 function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search: View.Content<M>,
   reviews?: { selected: typeof ReviewFilter.Type; select: (key: typeof ReviewFilter.Type) => M }) {
   const repairs = publishedRepairs(s);
-  const { jobs } = codeRightResults(s);
-  const origin = (r: Snapshot["rows"][number]) => jobs.has(r.id) ? codeRightLabel + " · " + originLabel(r) : repairs.has(r.id)
+  const labels = partialLabels(s);
+  const origin = (r: Snapshot["rows"][number]) => labels.has(r.id) ? labels.get(r.id) + " · " + originLabel(r) : repairs.has(r.id)
     ? "Shared repair · " + (r.repairOf ? "Worker" : originLabel(r)) : originLabel(r);
   const gate = (r: Snapshot["rows"][number]) => {
     const label = gateLabel(r) || r.verdict || (r.exact ? "No verdict" : "–");
@@ -186,7 +186,7 @@ function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, text: string, search:
       h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
         h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).attr("title", r.symbol).class("text-fg underline").children(r.symbol),
           r.thinking ? h.span.class("text-dim").children(" · " + r.thinking) : null,
-          r.importFile || r.recheckOf || r.repairOf || r.searchSolved || repairs.has(r.id) || jobs.has(r.id)
+          r.importFile || r.recheckOf || r.repairOf || r.searchSolved || repairs.has(r.id) || labels.has(r.id)
             ? h.div.class("whitespace-normal wrap-anywhere text-dim").children(origin(r)) : null),
         h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
         h.td.class("whitespace-normal wrap-anywhere").children(gate(r)),

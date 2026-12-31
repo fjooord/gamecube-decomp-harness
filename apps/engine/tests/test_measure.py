@@ -224,10 +224,23 @@ class CombinedBuild(unittest.TestCase):
                      better=[dict(unit="a", function="same", change="code")])
         gains = [dict(unit="a", symbol="same", before=90, after=95)]
         self.assertTrue(approved(request, check, gains, set()))
-        for changed in (dict(better=[]), dict(sizes=[dict(state="lost")]), dict(values=[dict(state="lost")]),
+        for changed in (dict(better=[]), dict(map_errors=["lost name"]), dict(better=[dict(check["better"][0], change="frame")]),
+                        dict(sizes=[dict(state="lost")]), dict(values=[dict(state="lost")]),
                         dict(parts=[]), dict(parts=[dict(part, effect="none")]), dict(frame_parts=[part]),
                         dict(falls=[dict(change="frame")]), dict(parts=[dict(part, effect="kept")])):
             self.assertFalse(approved(request, dict(check, **changed), gains, set()))
+
+    def test_code_gain_replay_checks_the_right_target_parent_size_and_remaining_error(self):
+        proof = dict(unit="a", symbol="same", bytes=400, parent="right", before=10, after=7)
+        item = dict(unit="a", symbol="same", codeGain=1)
+        gains = [dict(unit="a", symbol="same", before=90, after=93)]
+        def replay(**overrides):
+            build.replay_scores({("a", "same"): 90}, gains, dict(item, gainProof=dict(proof, **overrides)))
+        with patch.object(build, "git", return_value="right"):
+            replay()
+            for changed in [dict(after=6), dict(parent="wrong"), dict(bytes=396), dict(symbol="other"), dict(unit="b")]:
+                with self.assertRaisesRegex(ValueError, "code gain"):
+                    replay(**changed)
 
     def test_code_right_requires_target_gain_below_100_and_no_loss_even_in_the_frame(self):
         item = dict(unit="a", symbol="same", patch="seen", codeRight=True)

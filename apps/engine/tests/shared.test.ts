@@ -45,7 +45,7 @@ names = ["demo","other"]
 if Path("include/repair.h").exists():
     shared = Path("include/repair.h").read_text().strip() == "shared"
     names += ["third", "fourth"]
-    scores = [100 if v == "right" else 99 if v == "stack" else 95 if shared else 90, 95 if shared else 90, 95 if shared else 90,
+    scores = [{"right": 100, "stack": 99, "gain": 96, "further": 98, "slight": 94}.get(v, 95 if shared else 90), 95 if shared else 90, 95 if shared else 90,
               85 if shared and other not in ("caller", "supported") else 90]
     names += ["match" + str(i) for i in range(4)] + ["fall" + str(i) for i in range(3)]
     scores += [100] * 4 + [89.91] * 3 if shared and other == "supported" else [90] * 7
@@ -1321,6 +1321,81 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
     })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 45000)
+
+test.skipIf(!ready)("code gain uses both judges, stays open across restart and accepts a better import", async () => {
+  const dir = mkdtempSync("./test-code-gain-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const target = { ...job, source: "src/value.c" }
+  const file = resolve(dir, "import.json")
+  try {
+    const patch = fixture(game, false, true)
+    prepare(j.db, game)
+    const factsTool = factsKit(dir)
+    for (const mode of ["worker", "import"]) {
+      const worker = mode === "worker"
+      const gain = { bytes: 100, before: worker ? 2.5 : 1, after: worker ? 1 : 0.5 }
+      writeFileSync(file, JSON.stringify([{ ...target, note: "better", code_gain: true,
+        patch: patch(target.source, "further").replace("-base", "-gain").replace(/^index .*\n/m, "") }]))
+      const imported = worker ? undefined : (await Effect.runPromise(importJobs(file, game)))[0].imported
+      if (!worker) expect(imported?.code_gain).toBe(true)
+      await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const shared = yield* sharedGame(j, game, image)
+        const { id, snapshot } = yield* shared.dispatch(target)
+        let reads = 0
+        const judge = async () => {
+          reads++
+          return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Cleaner code." }),
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }
+        }
+        const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool, search: false,
+          ...(imported && { imported }) }, () => {}, worker ? [
+          call("edit", { path: target.source, old: "base", replacement: "gain" }), finish, { text: "Done" }
+        ] : [], judge, judge)
+        const data = j.export(id)!
+        expect(result.check).toMatchObject({ code_gain: true, fresh: true, integrated: shared.latest(), gain })
+        expect(data.integrations).toMatchObject([{ result: { exact: 0, codeGain: { ...gain, parent: snapshot.commit } } }])
+        expect(reads).toBe(2)
+        if (worker) expect(j.db.query("SELECT rowid FROM event WHERE job=? AND kind='integration' AND rowid < (SELECT rowid FROM event WHERE job=? AND kind='write-up')").get(id, id)).toBeTruthy()
+        expect(j.history(target)).toContainEqual({ wrongInstructionsBefore: gain.before, wrongInstructionsAfter: gain.after, revision: shared.latest() })
+      })).pipe(Effect.provide(AgentHost.layer)))
+      const catalog = new Catalog(j.db, game)
+      expect(status(j.db, catalog).lastHour.scores).toMatchObject({ codeGain: worker ? 1 : 2, exact: 0 })
+      expect(catalog.open(target)?.score).toBe(worker ? 96 : 98)
+      await Effect.runPromise(verify(j.db, game, image, true))
+    }
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("code gain rejects small gains and exact imports before review and respects both judgments", async () => {
+  const dir = mkdtempSync("./test-code-gain-refusals-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const target = { ...job, source: "src/value.c" }
+  try {
+    const patch = fixture(game, false, true)
+    const factsTool = factsKit(dir)
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image)
+      for (const mode of ["slight", "right", "nudge", "held"]) {
+        const { id, snapshot } = yield* shared.dispatch({ ...target, origin: "import" })
+        const eligible = mode === "nudge" || mode === "held"
+        const imported = { patch: patch(target.source, eligible ? "gain" : mode), note: "Check", code_gain: true }
+        let reads = 0
+        const judge = async () => {
+          const verdict = ++reads === (mode === "nudge" ? 1 : 2) ? "nudge" : "natural"
+          return { text: JSON.stringify({ verdict, lines: ["gain"], why: "Read the code." }),
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }
+        }
+        const result = yield* work(target, id, j, { ...config, shared, ...snapshot, imported, factsTool }, () => {}, [], judge, judge)
+        expect(shared.latest()).toBe(snapshot.commit)
+        expect(reads).toBe(eligible ? 2 : 0)
+        if (mode === "held") expect(result.status).toBe("held")
+        if (mode === "slight") expect(result.check?.reasons.join(" ")).toContain("Stock MWCC")
+      }
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
 
 for (const mode of ["worker", "import"]) test.skipIf(!ready)("code right via " + mode + " stays open through restart, correction and a later exact match", async () => {
   const dir = mkdtempSync("./test-code-right-")

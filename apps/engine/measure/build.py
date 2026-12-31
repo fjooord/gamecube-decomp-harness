@@ -234,7 +234,7 @@ def stock_diff(request):
 # Objdiff scores can give partial credit for an instruction. Compare the
 # unrounded errors from the linked report, including on a changed parent.
 def code_gain(before, after, size):
-    if not size or not 0 <= before < after < 100:
+    if not size or size < 0 or before is None or after is None or not 0 <= before < after < 100:
         return None
     old = (100 - Decimal(str(before))) * size / 400
     new = (100 - Decimal(str(after))) * size / 400
@@ -374,6 +374,7 @@ def replay_scores(expected, changes, item):
         proof = item.get("gainProof")
         target = next(c for c in changes if (c["unit"], c["symbol"]) == (item["unit"], item["symbol"]))
         if (not proof or item.get("codeRight") or proof["parent"] != git("rev-parse", "HEAD")
+                or (proof["unit"], proof["symbol"]) != (item["unit"], item["symbol"])
                 or code_gain(target["before"], target["after"], proof["bytes"]) !=
                 {k: proof[k] for k in ("before", "after", "bytes")}):
             raise ValueError("Unverified code gain")

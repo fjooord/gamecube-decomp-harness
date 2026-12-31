@@ -78,6 +78,19 @@ export const sharedRepair = (m: Measurement) => m.repair === true;
 export const publishedRepairs = (s: Snapshot) => new Set(s.builds.flatMap(b =>
   "report" in b.result && sharedRepair(b.result) ? [b.job] : []));
 export const codeRightLabel = "Right code, stack still wrong";
+export function partialLabel(m: Measurement) {
+  if (!m.codeGain) return m.codeRight ? codeRightLabel : "";
+  const wrong = (n: number) => n > 0 && n < 0.05 ? "<0.05" : String(+n.toFixed(1));
+  return "Better code, not finished · Wrong instructions " + wrong(m.codeGain.before) + " → " + wrong(m.codeGain.after);
+}
+
+export function partialLabels(s: Snapshot) {
+  const labels = new Map<string, string>();
+  for (const { job, result } of s.builds) {
+    if ("report" in result && (result.codeGain || result.codeRight)) labels.set(job, partialLabel(result));
+  }
+  return labels;
+}
 
 // Only the recheck on the published parent can approve a reopened match.
 // A requested allowance, an isolated check or a partial-score drop is insufficient.
@@ -133,7 +146,7 @@ export function confirmedChanges(s: Snapshot, found: (...fields: string[]) => bo
     const changes = result.changes.filter(c => c.before !== c.after);
     const repair = sharedRepair(result);
     const visible = changes.filter(c => found(c.symbol, c.unit, id, job?.symbol ?? "",
-      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass), repair ? "shared repair" : result.codeRight ? codeRightLabel : ""));
+      job ? originLabel(job) : "", job?.judgeClass ?? "", judgeLabel(job?.judgeClass), repair ? "shared repair" : partialLabel(result)));
     if (!visible.length) continue;
     const isTarget = (c: Change) => c.unit === job?.unit && c.symbol === job.symbol;
     if (repair) {
