@@ -1271,3 +1271,55 @@ test.skipIf(!ready)("code right ignores a false frame hint, requires undo eviden
     })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 60000)
+
+test.skipIf(!ready)("owner allows one frame loss on an exact import across a moved base, correction and clean build", async () => {
+  const dir = mkdtempSync("./test-owner-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const file = resolve(dir, "import.json")
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    const patch = fixture(game, true)
+    const allow = { by: "Owner", words: "Accept the frame change.",
+      rows: [{ unit: "demo", function: "exact", to: 99.99, change: "frame" }] }
+    writeFileSync(file, JSON.stringify([{ ...job, note: "Fix the pair.", patch: patch("src/value.c", "lost"), allow }]))
+    prepare(j.db, game)
+    const other = { ...job, symbol: "other", source: "src/other.c" }
+    const previous = j.start(other)
+    const catalog = new Catalog(j.db, game)
+    const id = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const [{ imported }] = yield* importJobs(file, game)
+      writeFileSync(file, "[]")
+      const shared = yield* sharedGame(j, game, image, undefined, file)
+      const { id, snapshot } = yield* shared.dispatch({ ...job, origin: "import" })
+      const advance = patch(other.source, "right")
+      const check = { patch: advance, status: "passed" as const, score_before: 90, score_after: 100,
+        fresh: true, reasons: [], review: { verdict: "natural" } }
+      const candidate = { ...other, job: previous, patch: advance }
+      expect((yield* Effect.exit(shared.integrate(candidate, { ...check, allow: imported.allow! })))._tag).toBe("Failure")
+      yield* shared.integrate(candidate, check)
+      j.end(previous, "passed", {})
+      const parent = shared.latest()
+      expect(parent).not.toBe(snapshot.commit)
+      const inputs: import("../review").Input[] = []
+      const judge = async (input: import("../review").Input) => {
+        inputs.push(input)
+        return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Verified." }),
+          usage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } }
+      }
+      const result = yield* work(job, id, j, { ...config, shared, ...snapshot, imported }, () => {}, [], judge, judge)
+      expect(inputs.map(i => i.allow)).toEqual(Array(2).fill(expect.stringContaining("The owner allows these falls: ")))
+      expect(result.check).toMatchObject({ allow, integrated: shared.latest() })
+      expect(j.export(id)?.integrations[0]).toMatchObject({ parent, result: { rechecked: { parent } } })
+      j.end(id, "passed", result)
+      return id
+    })).pipe(Effect.provide(AgentHost.layer)))
+    expect(status(j.db, catalog).lastHour.scores).toMatchObject({ gained: 3, lost: 1 })
+    expect(catalog.open({ unit: "demo", symbol: "exact" })?.score).toBe(99.99)
+    writeFileSync(file, JSON.stringify([{ job: previous, verdict: "nudge", why: "Withdraw the other patch." }]))
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file)))
+    await Effect.runPromise(verify(j.db, game, image, true))
+    expect(status(j.db, catalog).game.exact).toBe(2)
+    expect(inspect(j.db, id)).toMatchObject({ gained: 2, lost: 1 })
+    expect(catalog.open({ unit: "demo", symbol: "exact" })?.score).toBe(99.99)
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)

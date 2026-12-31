@@ -15,7 +15,7 @@ if op != "keep":
     unit = args[args.index("--unit") + 1]
     assert unit == "demo"
     symbol = args[args.index("--function") + 1]
-scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "lower": 95, "stack": 99}
+scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "lower": 95, "stack": 99, "lost": 100}
 if op == "diff":
     rows = [dict(i=0, kind="delete", target="stwu r1, -0x30(r1)", ours=None)] if value.read_text().strip() == "base" else []
     result = dict(function=symbol, unit=unit, source=source,
@@ -56,6 +56,11 @@ elif op == "check":
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[],
                   reasons=["The score fell."] if after < 90 else [], files=[source],
                   patch=subprocess.check_output(["git", "diff", "HEAD"], text=True))
+    if value.read_text().strip() == "lost":
+        row = {"unit": "demo", "function": "exact", "to": 99.99, "change": "frame"}
+        assert json.loads(pathlib.Path(args[args.index("--allow") + 1]).read_text()) == [row]
+        result.update(falls=[dict(row, **{"from": 100}, bytes=4, approved=True),
+                             dict(row, **{"from": 98.3}, function="frame", to=98.2, bytes=4)])
     if header.exists() and after == 99:
         result.update(falls=[], warnings=["Wrong value in an unfinished function."], better=[{"unit":"demo", "function":"demo", "from":90, "to":99, "change":"code"}])
     if header.exists() and header.read_text().strip() == "shared" and "+++ b/include/repair.h" in result["patch"]:

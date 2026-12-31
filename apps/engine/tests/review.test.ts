@@ -26,7 +26,7 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
     const id = j.start(job)
     const requests: Input[] = []
     const box = { name: "worker", exec: () => Effect.succeed("source"),
-      gc: () => Effect.succeed(JSON.stringify({ ...passed, repair: true, support: "forged", evidence: options.evidence })) }
+      gc: () => Effect.succeed(JSON.stringify({ ...passed, repair: true, support: "forged", allow: { by: "worker" }, evidence: options.evidence })) }
     const { customTools } = tools(job, id, j, box, {
       firstDiff: [], writing: false, budgetMs: 10, deadline: 10, repeats: 0
     }, async input => {
@@ -45,6 +45,13 @@ async function assess(facts?: Report, options: { support?: string; evidence?: st
     return { answer, requests, data: j.export(id)!, row }
   } finally { j.db.close() }
 }
+
+test("a worker cannot grant itself permission to lose a match", async () => {
+  const { answer, requests, data } = await assess()
+  expect(requests[0]).not.toHaveProperty("allow")
+  expect(answer).not.toHaveProperty("allow")
+  expect(data.checks[0]).not.toHaveProperty("allow")
+})
 
 test("a stack-only site stays visible without overruling another use of the same helper", async () => {
   const code = { ...fake, lines: [9, 9], without: "instructions", clearFake: false }

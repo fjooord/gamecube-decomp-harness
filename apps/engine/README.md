@@ -271,7 +271,7 @@ When the last worker releases an old version, the engine removes its copy.
 After a natural review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
 If a clean merge changes the added or removed lines, the engine checks and reviews the new diff again.
 Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
-incomparable reports and missed targets. An exact function can never lose its match.
+incomparable reports and missed targets. Only an [owner-approved import](#import-outside-patches) can reopen an exact function.
 For matches and repairs, an unfinished function may lose points only if the passed check for this patch lists its unit and symbol in `falls`.
 When the worker reports any falls, the engine checks the same patch and try count in a fresh sandbox on its pinned game.
 Only the fresh result supplies the decision, evidence and permitted falls. A different patch or a failed recheck cannot authorize a loss.
@@ -379,6 +379,17 @@ An import can also include `support` with up to 1,500 characters of outside evid
 The engine passes it to `gc check --support` in the private import sandbox and saves it with the check.
 The judge must verify the lead's claim in the tree. Workers cannot set this field.
 
+An owner can approve a frame loss on a match or repair. Add this field to that import entry only.
+
+```json
+"allow": {"by":"Owner","words":"Accept this frame loss.","rows":[{"unit":"demo","function":"helper","to":99.9,"change":"frame"}]}
+```
+
+The engine records the decision and shows it to both judges. They still judge the code.
+The private compiler must confirm a frame change and a score at least `to` minus 0.05 on the publication parent.
+Corrections repeat that check. Clean verification checks the recorded evidence against the parent and the linked scores.
+The function becomes available again. Status reports `lost` alongside `gained`.
+
 Add `"code_right": true` to submit a saved patch under [code right](#code-right-stack-open).
 Supply the target source and one patch per entry. Omit `repair`. Untagged partial imports do not enter this path.
 Use `bun cli.ts import --from patches.json --db run.sqlite` from the engine directory.
@@ -386,7 +397,7 @@ For a queued import, read the job's check reasons in the journal. A batch import
 
 Use `"repair": true` for a shared header and its callers that improve the game while the target stays below 100%.
 This import requires `support`. Supply the target's source or an edited header. The engine looks up the target unit in `objdiff.json`.
-An import can also change only `.cpp` files if every changed function improves by code and no score falls.
+An import can also change only `.cpp` files if every change improves code or is an owner-approved frame loss.
 A repaired size or value also proves a repair, without any gain in score and in any file: `gc check` passes, `sizes` or `values` has a row
 with the state `repaired`, and nothing falls. See [the size in the linker map](gc/README.md#the-size-in-the-linker-map) and
 [what a function uses](gc/README.md#what-a-function-uses). The target must still be below 100%, so name any unfinished function of the file.

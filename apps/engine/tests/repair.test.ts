@@ -72,6 +72,12 @@ test("only a supported import can use a fresh, passed repair check with falls", 
   expect(Schema.decodeUnknownOption(imports)([row])._tag).toBe("None")
   expect(Schema.decodeUnknownOption(imports)([{ ...row, support }])._tag).toBe("Some")
   expect(Schema.decodeUnknownOption(imports)([{ ...row, support, code_right: true }])._tag).toBe("None")
+  const frame = { unit: "demo", function: "other", to: 99.9, change: "frame" }
+  const allow = { by: "Owner", words: "Approved", rows: [frame] }
+  expect(Schema.decodeUnknownOption(imports)([{ ...row, support, allow }])._tag).toBe("Some")
+  for (const invalid of [{ words: " " }, { by: "" }, { rows: [] }, { rows: [frame, frame] },
+    { rows: [{ ...frame, to: -1 }] }, { rows: [{ ...frame, change: "code" }] }])
+    expect(Schema.decodeUnknownOption(imports)([{ ...row, support, allow: { ...allow, ...invalid } }])._tag).toBe("None")
   const movement = { unit: "demo", change: "code" as const, from: 90 }
   const better = ["a", "b", "c", "d"].map(name => ({ ...movement, function: name, to: 100 }))
   const falls = ["e", "f", "g"].map(name => ({ ...movement, function: name, to: 89.91, bytes: 0 }))

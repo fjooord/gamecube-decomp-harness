@@ -264,7 +264,7 @@ export class Journal {
   }
 
   status() {
-    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,result->>'$.origin' origin,${reviewClass} class,${gained} gained,datetime(started/1000,'unixepoch') as started_utc,
+    return this.db.query<{ id: string }, []>(`SELECT id,symbol,source,status,result->>'$.origin' origin,${reviewClass} class,${gained} gained,${lost} lost,datetime(started/1000,'unixepoch') as started_utc,
       round((coalesce(ended,unixepoch('subsec')*1000)-started)/1000.0,2) as seconds FROM job
       WHERE ended IS NULL OR rowid IN (SELECT rowid FROM job ORDER BY rowid DESC LIMIT 50)
       ORDER BY ended IS NULL DESC,rowid DESC`).all().map(row => ({ ...row, ...this.usage(row.id) }))

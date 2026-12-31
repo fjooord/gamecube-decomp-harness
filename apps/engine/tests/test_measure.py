@@ -75,6 +75,32 @@ class CombinedBuild(unittest.TestCase):
             {"unit": "b", "symbol": "same", "before": 100, "after": 85}]})
         self.assertEqual(self.previous.read_text(), report(90, 100))
 
+    def test_owner_frame_limit_at_publish_correction_and_clean_replay(self):
+        permit = dict(unit="b", function="same", to=99.8, change="frame")
+        gains = [{"unit": "a", "function": name, "from": 90, "to": 95, "change": "code"} for name in "xyz"]
+        request = dict(allow=dict(by="Owner", words="Allow this frame", rows=[permit]), repair=gains, patch="edit")
+        for modify, ok in [({}, True), (dict(to=99.749), False), (dict(change="code"), False),
+                           (dict(approved=False), False), (dict(unit="c"), False),
+                           ({"from": 99.9}, True), ({"from": 99.9, "approved": False}, False)]:
+            row = {**permit, "from": 100, "to": 99.75, "approved": True, **modify}
+            for losses in [[row], [row, dict(row, function="second")]]:
+                valid = ok and len(losses) == 1
+                changes = [dict(unit=r["unit"], symbol=r["function"], before=r["from"], after=r["to"])
+                           for r in gains + losses]
+                check = dict(status="passed", patch="edit", better=gains, falls=losses, score_after=95, worse=[])
+                self.assertEqual(build.still_approved(request, check, changes, ["src/example.cpp"]), valid)
+                self.assertEqual(build.still_approved(dict(request, mode="replay"), check, changes, ["a.h"]), valid)
+                self.assertEqual(not build.unexpected_declines(changes, losses, request["allow"]), valid)
+                expected = {(c["unit"], c["symbol"]): c["before"] for c in changes}
+                item = dict(request, rechecked=dict(parent="base", better=gains, falls=losses))
+                with patch.object(build, "git", return_value="base"):
+                    if valid:
+                        build.replay_scores(expected.copy(), changes, item)
+                        self.assertRaises(ValueError, build.replay_scores, expected, changes, dict(item, allow=None))
+                        self.assertRaises(ValueError, build.replay_scores, expected, changes, dict(item, rechecked=None))
+                    else:
+                        self.assertRaises(ValueError, build.replay_scores, expected, changes, item)
+
     def test_even_a_partial_decline_is_refused(self):
         self.previous.write_text(report(90, 85))
         self.assertEqual(self.attempt(report(100, 84))["reason"], "made others worse")

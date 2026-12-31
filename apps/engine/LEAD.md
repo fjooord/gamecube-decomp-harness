@@ -66,7 +66,7 @@ For the lead thread, use this stdio MCP configuration. Replace `engine-host` and
 A result that fixes the code can enter the shared game below 100%. Its target stays in `open_targets`.
 `status.lastHour.scores.codeRight` counts these publications. The dashboard counts distinct targets still open and their bytes.
 To try again, use `add_targets` with a new note about the remaining stack difference.
-The next worker starts from the published text. Only new exact functions count in `gained`.
+The next worker starts from the published text. Only new exact functions count in `gained`. The `lost` count tracks reopened matches after owner-approved imports.
 Use [code-right imports](README.md#code-right-stack-open) to check a saved patch. Remove unsupported edits and submit the new diff.
 
 ### When there are fewer files than workers

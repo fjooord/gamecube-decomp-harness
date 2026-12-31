@@ -41,8 +41,8 @@ export function status(db: Database, catalog: Catalog, offset = 0) {
     stalled: db.query(`SELECT id,symbol,initial,best,coalesce(CASE WHEN best>coalesce(initial,0) THEN improved END,started) since FROM job j JOIN lead_attempt a ON a.job=j.id
       WHERE ended IS NULL AND since<? ORDER BY since LIMIT 10`).all(Date.now() - 180000),
     next: offset + 10 < busy ? offset + 10 : null,
-    running: db.query(`SELECT id,symbol,${gained} gained FROM job WHERE ended IS NULL ORDER BY started,rowid LIMIT 10 OFFSET ?`).all(offset),
-    latest: db.query(`SELECT id,symbol,status,${reviewClass} class,${gained} gained FROM job WHERE ended IS NOT NULL ORDER BY ended DESC LIMIT 5`).all()
+    running: db.query(`SELECT id,symbol,${gained} gained,${lost} lost FROM job WHERE ended IS NULL ORDER BY started,rowid LIMIT 10 OFFSET ?`).all(offset),
+    latest: db.query(`SELECT id,symbol,status,${reviewClass} class,${gained} gained,${lost} lost FROM job WHERE ended IS NOT NULL ORDER BY ended DESC LIMIT 5`).all()
   }
 }
 
