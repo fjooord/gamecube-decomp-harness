@@ -75,7 +75,8 @@ export function readVerification(history: Database) {
 }
 
 // A new measurement is independent of worker events. Keep its own cursor.
-export function readBuilds(db: Database, after: number, through?: number, correctedThrough?: number): {
+export function readBuilds(db: Database, after: number, through?: number, correctedThrough?: number,
+  expectedGeneration?: number): {
   state: "ok" | "missing" | "unavailable"; builds: Entry[]; beforeCorrection?: number
   generation?: number
   verification?: ReturnType<typeof readVerification> | null
@@ -90,6 +91,7 @@ export function readBuilds(db: Database, after: number, through?: number, correc
       const head = history.query<{ journal: string }, []>("SELECT journal FROM build WHERE seq=1").get()
       if (!first || (head && head.journal !== first)) throw new Error("Unrelated journal")
       const generation = projection(history)
+      if (expectedGeneration && generation !== expectedGeneration) return { state: "unavailable", builds: [] }
       let before: { exact: number } | null = null
       if (correctedThrough !== undefined) {
         // The switch commits before the corrected build rows are copied.

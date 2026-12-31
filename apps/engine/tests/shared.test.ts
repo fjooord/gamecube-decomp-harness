@@ -34,6 +34,7 @@ from pathlib import Path
 v = Path('src/value.c').read_text().strip()
 other = Path('src/other.c').read_text().strip()
 scores = [100 if v != 'base' else 90, 100 if other == 'right' and v != 'forced' else 90]
+if v == 'dependent' and other != 'right': scores[0] = 95
 if Path('build/simulate-bug').exists() and not Path('build/GMSJ01/src').exists(): scores[0] = 80
 print(json.dumps(dict(measures=dict(matched_functions=scores.count(100), total_functions=2,
     matched_code=sum(scores), total_code=200), units=[dict(name="demo", functions=[
@@ -394,6 +395,7 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     expect(next.rows.find(r => r.id === first)?.reason).toBe(audit[0].why)
     expect(readBuilds(j.db, 0, undefined, 2)).toMatchObject({ beforeCorrection: 2, verification: { covered: 0 } })
     cpSync(old, historyPath(j.db))
+    expect(readBuilds(j.db, 0, undefined, 2, next.correction?.generation).state).toBe("unavailable")
     expect(await open()).toBe(corrected)
     expect(readBuilds(j.db, 0).builds.map(b => b.job)).toEqual(["", kept])
     expect(await open(file, plan)).toBe(corrected)
@@ -406,6 +408,35 @@ test.skipIf(!ready)("repeat audits withdraw only published nudges and recover a 
     expect(readBuilds(j.db, 0).builds).toHaveLength(1)
     expect(j.db.query("SELECT count(*) n FROM lead_target").get()).toEqual({ n: 0 })
     expect(j.export(first)?.clues).toHaveLength(1)
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("an audit measures later dependencies again and reports a lost match before publication", async () => {
+  const dir = mkdtempSync("./test-dependency-")
+  const game = mkdtempSync(resolve(dir, "base-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const file = resolve(dir, "audit.json"), plan = resolve(dir, "plan.json")
+  try {
+    const patch = fixture(game)
+    prepare(j.db, game)
+    const ids = ["other", "demo"].map((symbol, i) => {
+      const source = i ? "src/value.c" : "src/other.c"
+      const id = j.start({ ...job, symbol, source })
+      j.end(id, "passed", { check: { status: "passed", score_after: 100,
+        patch: patch(source, i ? "dependent" : "right"), review: { verdict: "natural" } } })
+      return id
+    })
+    writeFileSync(file, "[]")
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file)))
+    writeFileSync(file, JSON.stringify([{ job: ids[0], verdict: "nudge", why: "Unnecessary copy" }]))
+    await Effect.runPromise(prepareSwitch(j, game, image, file, plan))
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows[0]).toMatchObject({ job: ids[1], result: { reason: "target missed" } })
+    expect(j.export(ids[1])?.result.check.integrated).toBeDefined()
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, file, plan)))
+    expect(j.export(ids[1])?.result.check.integrated).toBeUndefined()
+    expect(j.export(ids[1])?.job.status).toBe("rejected")
+    expect(readBuilds(j.db, 0).builds[1].result).toMatchObject({ reason: "target missed" })
+    await Effect.runPromise(verify(j.db, game, image, true))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
 

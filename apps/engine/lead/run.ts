@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { Cause, Effect, Exit, type Fiber, Scope } from "effect"
 import type { Job } from "../queue"
-import { Catalog } from "./report"
+import { Catalog, key } from "./report"
 import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
@@ -34,53 +34,43 @@ export function enqueueImports(db: Database, jobs: readonly Pending[], scripted:
   }).immediate()
 }
 
-// The switch measures already closed jobs. Normal workers integrate before
-// closing and handle a refusal themselves. Never schedule those a second time.
-function retrySwitched(db: Database, catalog: Catalog) {
-  const change = db.query<{ seq: number }, []>("SELECT rowid seq FROM event WHERE kind='switch' LIMIT 1").get()
+// The first switch measured closed jobs. Later audits can also withdraw
+// previously accepted jobs. A later withdrawal overrides a stale conflict.
+function retrySwitched(db: Database, catalog: Catalog, requeueNudges: boolean) {
+  const change = db.query<{ seq: number }, []>("SELECT rowid seq FROM event WHERE kind='switch' ORDER BY rowid LIMIT 1").get()
   if (!change) return
-  const refused = db.query<{ job: string; unit: string; symbol: string; reason: string }, [number]>(`
-    SELECT e.job,a.unit,j.symbol,e.data->>'$.result.reason' reason
-    FROM event e JOIN job j ON j.id=e.job JOIN lead_attempt a ON a.job=j.id
-    WHERE e.rowid>? AND e.kind='integration' AND reason IN ('conflict','made others worse') AND e.data->>'$.audit' IS NULL
-      AND EXISTS (SELECT 1 FROM event WHERE job=j.id AND kind='closed' AND rowid<e.rowid)
-      AND NOT EXISTS (SELECT 1 FROM job later JOIN lead_attempt b ON b.job=later.id
-        WHERE later.symbol=j.symbol AND b.unit=a.unit AND later.started>=e.at)
-    ORDER BY e.rowid DESC`).all(change.seq)
-  for (const row of refused) {
-    const open = catalog.open(row)
-    if (!open) continue
-    db.run(`INSERT INTO lead_target(unit,symbol,source,note,retry_of)
-      SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target
-        WHERE unit=? AND symbol=? AND (state IN ('waiting','active') OR retry_of IS NOT NULL))`,
-      [row.unit, row.symbol, open.source, `Shared build refusal: ${row.reason}. Adapt the earlier patch to the current game.`,
-        row.job, row.unit, row.symbol])
-  }
-}
-
-// Only an explicit request can spend worker slots on withdrawn matches.
-// Keep the event so the request can come on a later, ordinary restart.
-export function queueAuditRetries(db: Database, catalog: Catalog) {
-  const withdrawn = db.query<{ job: string; unit: string; symbol: string; reason: string; hint: string | null }, []>(`
+  type Retry = { job: string; unit: string; symbol: string; reason: string; hint: string | null; audit: number }
+  const refused = db.query<Retry, [number]>(`
     SELECT e.job,a.unit,j.symbol,coalesce(e.data->>'$.result.reason',j.result->>'$.check.review.why') reason,
-      j.result->>'$.check.review.hint' hint
+      j.result->>'$.check.review.hint' hint, e.kind='review' OR coalesce(e.data->>'$.audit',0) audit
     FROM event e JOIN job j ON j.id=e.job JOIN lead_attempt a ON a.job=j.id
-    WHERE ((e.kind='review' AND e.data->>'$.withdrawn'=1 AND e.data->>'$.verdict'='nudge')
-      OR (e.kind='integration' AND e.data->>'$.audit'=1 AND e.data->>'$.result.reason' IS NOT NULL))
+    WHERE e.rowid>? AND ((e.kind='review' AND e.data->>'$.withdrawn'=1 AND e.data->>'$.verdict'='nudge')
+      OR (e.kind='integration' AND e.data->>'$.result.reason' IS NOT NULL AND
+        (e.data->>'$.audit'=1 OR (reason IN ('conflict','made others worse') AND
+          EXISTS (SELECT 1 FROM event WHERE job=j.id AND kind='closed' AND rowid<e.rowid)))))
       AND NOT EXISTS (SELECT 1 FROM job later JOIN lead_attempt b ON b.job=later.id
-        WHERE later.symbol=j.symbol AND b.unit=a.unit AND later.started>=e.at)
-    ORDER BY e.rowid DESC`).all()
+        WHERE later.symbol=j.symbol AND b.unit=a.unit AND later.started>=e.at
+          AND (NOT audit OR NOT EXISTS (SELECT 1 FROM lead_target t WHERE t.job=later.id AND t.imported IS NOT NULL)))
+    ORDER BY e.rowid DESC`).all(change.seq)
+  const seen = new Set<string>()
   let added = 0
-  for (const row of withdrawn) {
+  for (const row of refused) {
+    if (seen.has(key(row))) continue
+    seen.add(key(row))
+    if (row.audit && !requeueNudges) continue
     const open = catalog.open(row)
     if (!open) continue
-    const note = ["The earlier patch failed an audit. Find a natural alternative.", row.reason, row.hint].filter(Boolean).join(" ")
-    added += db.run(`INSERT INTO lead_target(unit,symbol,source,note,retry_of)
-      SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target
-        WHERE retry_of=? OR (unit=? AND symbol=? AND state IN ('waiting','active')))`,
-      [row.unit, row.symbol, open.source, note, row.job, row.job, row.unit, row.symbol]).changes
+    const note = row.audit ? ["The earlier patch failed an audit. Find a natural alternative.", row.reason, row.hint]
+      .filter(Boolean).join(" ") : `Shared build refusal: ${row.reason}. Adapt the earlier patch to the current game.`
+    // An audit retry waits for pending imports. claim() retires it if an
+    // import solves the function. A failed import still merits the attempt.
+    const result = db.run(`INSERT INTO lead_target(unit,symbol,source,note,retry_of)
+      SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target WHERE unit=? AND symbol=? AND
+        ((state IN ('waiting','active') AND (?=0 OR imported IS NULL)) OR retry_of=?))`,
+      [row.unit, row.symbol, open.source, note, row.job, row.unit, row.symbol, row.audit, row.job])
+    if (row.audit) added += result.changes
   }
-  return added
+  if (requeueNudges) console.log("Queued", added, "audit retries")
 }
 
 // Only the engine claims work. Serialize claims with lead edits, not with
@@ -131,8 +121,7 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
       db.run(`UPDATE lead_target SET state='done' WHERE state='active' AND EXISTS
         (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL AND (status!='interrupted' OR lead_target.stop=1))`)
       db.run("UPDATE lead_target SET state='waiting', job=NULL WHERE state='active'")
-      if (requeueNudges) console.log("Queued", queueAuditRetries(db, catalog), "audit retries")
-      retrySwitched(db, catalog)
+      retrySwitched(db, catalog, requeueNudges)
       if (db.query("SELECT 1 FROM lead_target,lead_settings WHERE state='waiting' AND imported IS NOT NULL AND scripted!=?").get(+scripted))
         throw new Error("Restart with the same --fake setting to finish queued imports.")
       db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers), scripted=?",

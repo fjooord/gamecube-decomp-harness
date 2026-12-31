@@ -98,7 +98,7 @@ export class Reader {
   private waiting: number | null = null
   private gate = false
   private recorded = 0
-  private correction?: { at: number; through: number; nudges: number; unsure: number }
+  private correction?: { at: number; through: number; nudges: number; unsure: number; generation?: number }
   private inferred = false
   private replay: boolean
   private generation = 0
@@ -124,7 +124,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -142,7 +142,7 @@ export class Reader {
     if (kind === "switch") {
       // A switch replaces the entire build series, reusing sequence numbers.
       this.instance = crypto.randomUUID()
-      this.correction = { at, through: 1, nudges: 0, unsure: 0 }
+      this.correction = { at, through: 1, nudges: 0, unsure: 0, ...(d?.previous && { generation: seq }) }
     }
     if (kind === "start") {
       if (d.afterRun === true) this.recorded++

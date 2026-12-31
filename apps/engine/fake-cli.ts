@@ -57,7 +57,7 @@ while (state.next < script.length) {
       throw new Error("Expected write-up with saved test IDs")
     if (name === "finish" && text.startsWith("{")) {
       const result = JSON.parse(text)
-      if (["nothing", "passed", "clue"].includes(result.status) && !/continue|run why/.test(result.message ?? "")) break
+      if (["nothing", "passed", "clue"].includes(result.status) && !/continue|run why|Stop here unless/.test(result.message ?? "")) break
     }
   }
 }

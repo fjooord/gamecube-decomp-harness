@@ -373,7 +373,8 @@ test("audited tricks and dependent failures wait for an explicit retry, keep the
     } finally { await Effect.runPromise(Fiber.interrupt(fiber)) }
   }
   await start(false, 0)
-  await start(true, 2)
+  db.run(`INSERT INTO lead_target(unit,symbol,source,imported) VALUES ('a','alpha','a.cpp','{"from":"old"}')`)
+  await start(true, 3)
   expect(db.query<{ note: string }, [string]>("SELECT note FROM lead_target WHERE retry_of=?").get(a)?.note)
     .toContain("Forced Check the field")
   await call("remove_targets", { names: ["alpha", "beta"] })
