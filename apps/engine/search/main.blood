@@ -1,0 +1,130 @@
+/// measure: compiles one file as often as search asks for, and says each time how far its function is from the original.
+///
+/// It first prints where the file is that search can write. Then it answers each line of its input with one JSON line:
+/// `try` compiles the file and measures the function. `look` does the same and remembers the code. `cut` tells if the file, now
+/// without its other functions, still gives that code. `types` answers all messages of the compiler.
+namespace gc
+
+@derive(std.Json)
+priv struct Start { source: str, file: str }
+@derive(std.Json)
+priv struct Messages { text: str }
+@derive(std.Json)
+priv struct ErrorAnswer { error: str, wrong_call: bool = false }
+
+/// `original` is the code of the game and `target` the same with the names of `pools`. `whole` is our code in the uncut file.
+priv struct Trial { job: Job, tree: str, original: Body, target: Code, pools: Vec<str>, whole: Option<Body> }
+
+priv fn open_trial(function: str, unit: str, tools: str, scratch: str) -> Trial needs { std.sys.Fs, std.sys.Process } fails { Wrong, Failed, BadObject, std.sys.IoError } {
+    let j = open_job(function, unit, tools, scratch)?
+    if j.unit.compiler != RECORDED { fail Failed { why: "it is built with ${j.unit.compiler}. Only $RECORDED can be recorded" } }
+    let tree = "$scratch/work"
+    let real: Vec<str> = [j.unit.source.clone()]
+    if j.pch is .Some(p) && p.stale { real.push(p.object.clone()) }
+    make_tree(tree, real, j.unit.source)?
+    if j.pch is .Some(p) && p.stale { compile_pch(p, tree, tools)? }
+    let game = Object.parse(std.sys.Fs.read("$WORK/${j.unit.target}")?)?
+    let .Some(f) = game.function(function) else { fail Wrong { why: "the object of the original has no $function" } }
+    let original = read_body(game, f)
+    Trial { target: code_of(original.clone(), []), original, job: j, tree, pools: [], whole: .None }
+}
+
+@derive(std.Json)
+priv struct Cut { same: bool }
+
+priv fn try_cut(b: Trial) -> Cut needs { std.sys.Fs, std.sys.Process } {
+    let .Some(done) = (try compile_recorded(b.job, b.tree, "try", [])).ok() else { return Cut { same: false } }
+    Cut { same: if b.whole is .Some(w) { compare_bodies(done.code.body, w) == .Same } else { false } }
+}
+
+/// Compiles and measures the file as search left it. With `look` this code becomes the one that `cut` compares with.
+priv fn try_file(mut b: Trial, look: bool) -> Measure needs { std.sys.Fs, std.sys.Process } {
+    try {
+        let done = compile_recorded(b.job, b.tree, "try", [])?
+        let pools = pools_of(done.code.body)
+        if pools != b.pools {
+            b.target = code_of(b.original.clone(), pools)
+            b.pools = move pools
+        }
+        if look { b.whole = .Some(done.code.body.clone()) }
+        let m = measure_code(done.code, b.target)
+        if m.state == "same" || m.state == "stack only" { return m }
+        if read_record(done.text, b.job.function) is .Some(r) {
+            if m.gap == 0 { measure_registers(r, done.code, b.target, mut m) } else { m.lines = gap_lines(r, done.code, b.target) }
+            m.all_lines = all_lines(r)
+            for x in r.calls { if x.verdict == "pasted" && !m.pasted.contains(x.function) { m.pasted.push(x.function.clone()) } }
+        }
+        m
+    } catch { Failed { why, .. } => Measure { why } }
+}
+
+priv fn messages(b: Trial) -> str needs { std.sys.Process } {
+    let cmd = compiler_command(b.job.unit, b.tree, false, b.job.tools)
+    for i in 1..cmd.args.len() { if cmd.args[i - 1] == "-maxerrors" { cmd.args[i] = "9999" } }
+    for a in ["-c", b.job.unit.source.clone(), "-o", "${b.job.scratch}/types.o"] { cmd.args.push(a.clone()) }
+    let .Some(run) = (try std.sys.run_bytes(cmd, 0)).ok() else { return "" }
+    "${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}"
+}
+
+priv fn option(args: Vec<str>, name: str) -> str {
+    for i in 1..args.len() { if args[i - 1] == name { return args[i].clone() } }
+    ""
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// The next line of the input, or None at its end.
+priv fn next_line(mut left: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } {
+    while true {
+        let end = std.bytes.find_byte(left.view_of(), 0, left.len(), '\n')
+        if end < left.len() {
+            let line = std.text.from_utf8_lossy(left.view_of()[0..end])
+            let rest = left.view_of()[end + 1..].to_vec()
+            left.clear()
+            left.push_bytes(rest)
+            return .Some(line)
+        }
+        if (std.sys.Stdio.read_in(mut left) ?? 0) == 0 { return .None }
+    }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let scratch = "${std.sys.temp_dir()}/measure-${std.sys.Process.pid()}"
+    defer clean(scratch)
+    try {
+        let args = std.os.args()
+        let here = std.path.parent(std.sys.Process.self_path()?) ?? "/opt/gc"
+        std.sys.Fs.make_dir_all(scratch)?
+        let b = open_trial(option(args, "--function"), option(args, "--unit"), here, scratch)?
+        say(std.json.encode(Start { source: b.job.unit.source.clone(), file: "${b.tree}/${b.job.unit.source}" }))
+        let left = std.bytes.Bytes.new()
+        while next_line(mut left) is .Some(line) {
+            if line == "types" {
+                say(std.json.encode(Messages { text: messages(b) }))
+                continue
+            }
+            if line == "cut" {
+                say(std.json.encode(try_cut(b)))
+                continue
+            }
+            say(std.json.encode(try_file(mut b, line == "look")))
+        }
+        0
+    } catch {
+        Wrong { why } => {
+            say(std.json.encode(ErrorAnswer { error: why, wrong_call: true }))
+            2
+        }
+        BadObject { why } | Failed { why, .. } => {
+            say(std.json.encode(ErrorAnswer { error: why }))
+            2
+        }
+        std.sys.IoError { path, kind } => {
+            say(std.json.encode(ErrorAnswer { error: "$path: ${kind.message()}" }))
+            2
+        }
+    }
+}
+
+priv fn clean(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }

@@ -5,6 +5,9 @@
 /// place of a gap says which source is missing, also when all other code is equal.
 namespace gc
 
+/// In an answer where declared variables take the room. No other form of the code helps there.
+pub const MORE_ABOVE: str = "bytes more above "
+
 /// The place that an instruction reads, writes or calculates from r1.
 priv fn stack_place(w: u32) -> Option<i64> {
     let op = w >> 26
@@ -81,6 +84,7 @@ pub fn slot_changes(r: Record, ours: Code, target: Code) -> Vec<str> {
         end = y + r.slots[k].size
         if theirs[k] is .None { continue }
         let low: Option<u64> = if used is .Some(j) { next_name(r, j, 0) } else { .None }
+        let last_used = used
         used = .Some(k)
         if y == place { continue }
         let .Some(h) = next_name(r, k, r.slots.len() - 1) else { continue }
@@ -89,11 +93,18 @@ pub fn slot_changes(r: Record, ours: Code, target: Code) -> Vec<str> {
             .Some(l) => ("${temporary}between ${slot_name(r, r.slots[l])} and ${slot_name(r, r.slots[h])}", is_declared(r, l)),
             _ => ("${temporary}below ${slot_name(r, r.slots[h])}", false),
         }
-        let what = if r.slots[h].name.starts_with("@") { "variables of a pasted function" } else if between { "a variable that is declared between them" }
+        let what = if r.slots[h].name.starts_with("@") { "variables of a pasted function" }
+            else if between { "a variable that is declared between them${if low == last_used { or_type(r, low, y > place) } else { "" }}" }
             else { "variables of a pasted function, temporaries, or variables that are declared later" }
         out.push(if y > place { "the original has ${y - place} bytes more $where: $what" } else { "ours has ${place - y} bytes more $where: $what" })
     }
     out
+}
+
+/// A variable right below the room can take it itself.
+priv fn or_type(r: Record, slot: Option<u64>, more: bool) -> str {
+    let .Some(k) = slot else { return "" }
+    ", or a ${if more { "larger" } else { "smaller" }} type of ${slot_name(r, r.slots[k])} in the original"
 }
 
 /// The first slot with a name, on the way from one slot to another.
@@ -105,4 +116,29 @@ priv fn next_name(r: Record, from: u64, to: u64) -> Option<u64> {
         if to > from { i += 1 } else { i -= 1 }
     }
     .None
+}
+
+/// The room that no gap shows, for a frame that is `more` bytes larger than ours. A frame is a multiple of 8, so it is a range.
+/// A name that stands at the same place in both has all of it above.
+pub fn frame_room(r: Record, ours: Code, target: Code, more: i64) -> (i64, str) {
+    if r.slots.is_empty() { return (0, "") }
+    let last = r.slots[r.slots.len() - 1]
+    let end = last.at + last.size
+    let most = more + (end + 7) / 8 * 8 - end
+    let least = most - 7
+    if least <= 0 && most >= 0 { return (0, "") }
+    let size = if least > 0 { "the original has $least to $most bytes more" } else { "ours has ${-most} to ${-least} bytes more" }
+    let theirs = places(r, ours, target)
+    let k = r.slots.len()
+    while k > 0 {
+        k -= 1
+        let name = slot_name(r, r.slots[k])
+        let .Some(y) = theirs[k] else { continue }
+        // An argument has nearly the whole frame above it.
+        if name == "" || (!r.slots[k].name.starts_with("@") && !is_declared(r, k)) { continue }
+        if y != r.slots[k].at { break }
+        let place = if r.origins.get_view(r.slots[k].name) is .Some(o) { "the variables of the pasted `${plain_name(o.function)}`" } else { name }
+        return (least, "$size above $place: most often a variable that the function declares${if is_declared(r, k) { " before it${or_type(r, .Some(k), least > 0)}" } else { "" }}")
+    }
+    (least, "$size for variables and temporaries. No instruction shows where")
 }

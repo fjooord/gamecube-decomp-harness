@@ -2,7 +2,8 @@
 ///
 /// The allocator takes the values in the order of their numbers and puts each one that is easy to place on a stack. Then it
 /// takes them off again, so the highest number picks first: the lowest free register, or a new saved one from r31 or f31 down.
-/// `run` is that part of Coloring.c. It gives the compiler's own result for every function that needs no spill.
+/// When only values with too many neighbours are left, the one that is cheapest to keep in memory goes on the stack next. Most
+/// often it still finds a register. `run` gives the compiler's own result for every function that needs no spill.
 namespace gc
 
 pub struct Puzzle {
@@ -11,6 +12,9 @@ pub struct Puzzle {
     merged: Vec<bool>
     free: u64
     mask: u32
+    /// What each value costs in memory. The compiler never takes one from `made` on: those come from an earlier spill.
+    costs: Vec<i64>
+    made: u64
     /// The register that each value has in the original, or -1.
     wanted: Vec<i64>
 }
@@ -18,21 +22,25 @@ pub struct Puzzle {
 /// More than any number of wrong values: this order needs a spill.
 pub const SPILLS: u64 = 1_000_000
 
+const MOST: f64 = 1e38
+
 /// Memory that every run uses again.
-priv struct Room { degree: Vec<u64>, done: Vec<bool>, stack: Vec<u64>, colors: Vec<i64> }
+priv struct Room { degree: Vec<u64>, done: Vec<bool>, stack: Vec<u64>, colors: Vec<i64>, by_cost: bool }
 
 pub fn open_puzzle(g: Graph, wanted: Vec<i64>) -> Puzzle {
     let near: Vec<Vec<u64>> = Vec.filled(32, [])
     let merged: Vec<bool> = Vec.filled(32, false)
+    let costs: Vec<i64> = Vec.filled(32, 0)
     for v in g.values {
         near.push(v.near.clone())
         merged.push(v.merged)
+        costs.push(v.cost)
     }
-    Puzzle { count: near.len(), near, merged, free: g.free, mask: g.mask, wanted: wanted.clone() }
+    Puzzle { count: near.len(), near, merged, free: g.free, mask: g.mask, costs, made: g.made, wanted: wanted.clone() }
 }
 
 priv fn open_room(p: Puzzle) -> Room {
-    Room { degree: Vec.filled(p.count, 0), done: Vec.filled(p.count, false), stack: Vec.with_capacity(p.count), colors: Vec.filled(p.count, -1) }
+    Room { degree: Vec.filled(p.count, 0), done: Vec.filled(p.count, false), stack: Vec.with_capacity(p.count), colors: Vec.filled(p.count, -1), by_cost: false }
 }
 
 /// The order of the compiler: by number. Values that were merged into another one do not pick.
@@ -40,6 +48,27 @@ pub fn first_order(p: Puzzle) -> Vec<u64> {
     let out: Vec<u64> = []
     for r in 32..p.count { if !p.merged[r] { out.push(r) } }
     out
+}
+
+priv fn put_on_stack(p: Puzzle, r: u64, mut m: Room) {
+    for x in p.near[r] { if x >= 32 && m.degree[x] > 0 { m.degree[x] -= 1 } }
+    m.done[r] = true
+    m.stack.push(r)
+}
+
+/// The value that costs the least for each neighbour that it still has. The last one in the order wins a tie.
+priv fn cheapest(p: Puzzle, order: [u64], m: Room) -> u64 {
+    let best: Option<(u64, f64)> = .None
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        let r = order[i]
+        if m.done[r] { continue }
+        let cost = if r >= p.made { MOST } else { p.costs[r].to_f64() / m.degree[r].to_f64() }
+        if best is .Some(b) && cost >= b.1 { continue }
+        best = .Some((r, cost))
+    }
+    (best ?? (order[0], 0.0)).0
 }
 
 /// How many values get another register than in the original when they are taken in this order.
@@ -50,18 +79,14 @@ priv fn run(p: Puzzle, order: [u64], mut m: Room) -> u64 {
         m.done[r] = p.merged[r]
         m.colors[r] = -1
     }
-    let again = true
-    while again {
-        again = false
-        for r in order {
-            if m.done[r] || m.degree[r] >= p.free { continue }
-            for x in p.near[r] { if x >= 32 && m.degree[x] > 0 { m.degree[x] -= 1 } }
-            m.done[r] = true
-            m.stack.push(r)
-            again = true
+    while m.stack.len() < order.len() {
+        let before = m.stack.len()
+        for r in order { if !m.done[r] && m.degree[r] < p.free { put_on_stack(p, r, mut m) } }
+        if m.stack.len() == before {
+            m.by_cost = true
+            put_on_stack(p, cheapest(p, order, m), mut m)
         }
     }
-    if m.stack.len() < order.len() { return SPILLS }
     let mask = p.mask
     let next: u32 = 31
     let wrong: u64 = 0
@@ -92,6 +117,13 @@ priv fn run(p: Puzzle, order: [u64], mut m: Room) -> u64 {
 pub fn wrong_values(p: Puzzle, order: [u64]) -> u64 {
     let m = open_room(p)
     run(p, order, mut m)
+}
+
+/// Do so many values live at the same time that the cost decides about the order?
+pub fn is_crowded(p: Puzzle) -> bool {
+    let m = open_room(p)
+    let _ = run(p, first_order(p), mut m)
+    m.by_cost
 }
 
 /// The registers that this order gives.

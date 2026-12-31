@@ -1,0 +1,120 @@
+/// How far one function of a compiled file is from the original: the number that search makes smaller.
+namespace gc
+
+/// `gap` and `lines` say where the instructions differ. When they are all right, `wrong` and `moves` say what is left for the registers.
+@derive(std.Json)
+pub struct Measure {
+    @std.Json(omit_empty) why: str = ""
+    /// `same`, `stack only`, `registers`, `order` or `instructions`. Empty when the file does not compile.
+    state: str = ""
+    /// Instructions that only one side has, and branches that go to another place.
+    gap: u64 = 0
+    /// Changes of the pick order that are left, as `why` counts them.
+    moves: u64 = 0
+    /// Values in a wrong register.
+    wrong: u64 = 0
+    /// Instructions that both have, with other registers.
+    differ: u64 = 0
+    /// The variables that must pick their register earlier or later.
+    names: Vec<str> = []
+    /// Source lines of the instructions that only we have, or next to a missing one.
+    lines: Vec<i64> = []
+    /// Every source line that made an instruction.
+    all_lines: Vec<i64> = []
+    /// The functions whose code the compiler pasted into this one.
+    pasted: Vec<str> = []
+    /// Two equal codes are the same instructions, apart from the stack frame.
+    code: str = ""
+}
+
+/// The state of a function, with everything that needs no record of the compiler.
+pub fn measure_code(ours: Code, target: Code) -> Measure {
+    let m = Measure {}
+    match compare_code(ours, target) {
+        .Same => { m.state = "same" }
+        .Stack => { m.state = "stack only" }
+        .Code => {
+            let places = align(ours.keys, target.keys)
+            for i in 0..places.len() {
+                if places[i] < 0 || is_branch(ours, i) { continue }
+                let j = places[i].to_u64()
+                let mask = ours.body.masks[i] | target.body.masks[j]
+                let x = ours.body.words[i] & ~mask
+                let y = target.body.words[j] & ~mask
+                if x != y && !is_stack_pair(x, y) { m.differ += 1 }
+            }
+            m.gap = count_alone(places, target.keys.len())
+            if m.gap == 0 { for i in 0..ours.keys.len() { if is_branch(ours, i) && differs(ours, target, i) { m.gap += 1 } } }
+            m.state = if m.gap == 0 { "registers" } else {
+                let x = ours.keys.clone()
+                let y = target.keys.clone()
+                x.sort()
+                y.sort()
+                if x == y && ours.keys != target.keys { "order" } else { "instructions" }
+            }
+        }
+    }
+    m.code = code_name(ours)
+    move m
+}
+
+priv fn is_branch(c: Code, i: u64) -> bool { c.body.words[i] >> 26 == 16 || c.body.words[i] >> 26 == 18 }
+
+priv fn code_name(c: Code) -> str {
+    let text = ""
+    for i in 0..c.keys.len() {
+        let w = c.body.words[i]
+        let on_stack = (w >> 16) & 31 == 1 && (w >> 26 >= 32 || w >> 26 == 14)
+        std.text.push_u64(mut text, (w & ~(c.body.masks[i] | (if on_stack { 0xFFFFu32 } else { 0u32 }))).to_u64())
+        text.push(" ${c.body.points_to[i]}")
+    }
+    std.text.to_hex(std.crypto.sha256(text).to_vec())[0..16].clone()
+}
+
+/// The source lines where ours parts from the original.
+priv fn gap_lines(record: Record, ours: Code, target: Code) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let places = align(ours.keys, target.keys)
+    let next: i64 = 0
+    for i in 0..places.len() {
+        let off = places[i] != next
+        if places[i] >= 0 { next = places[i] + 1 }
+        if !off || i >= record.code.len() { continue }
+        let line = record.lines.lookup(record.code[i]) ?? 0
+        if line > 0 && !out.contains(line) { out.push(line) }
+    }
+    out
+}
+
+priv fn all_lines(record: Record) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for id in record.code { if record.lines.lookup(id) is .Some(n) && n > 0 && !out.contains(n) { out.push(n) } }
+    out
+}
+
+/// What the registers still need, when the instructions are right.
+priv fn measure_registers(record: Record, ours: Code, target: Code, mut m: Measure) {
+    for class in 0..2u64 {
+        let .Some(g) = record.graph(class) else { continue }
+        let kept = read_registers(record, ours, target, g)
+        m.moves += 3 * kept.splits.len()
+        for s in kept.splits { add_name(g, s.value, mut m) }
+        let p = open_puzzle(g, kept.wanted)
+        let order = first_order(p)
+        let wrong = wrong_values(p, order)
+        if wrong == 0 { continue }
+        m.wrong += std.num.min(wrong, 500)
+        // One look at every single move costs count squared runs. A large function gets a part of them.
+        let budget = std.num.min(6_000u64, 1_500_000 / std.num.max(p.count, 1))
+        let (left, moves, _) = best_moves(p, order, false, budget, 0)
+        m.moves += moves.len() + 4 * std.num.min(left, 20)
+        for x in moves {
+            add_name(g, x.value, mut m)
+            add_name(g, x.other, mut m)
+        }
+    }
+}
+
+priv fn add_name(g: Graph, n: u64, mut m: Measure) {
+    if g.value(n) is .Some(v) && (v.kind == 'l' || v.kind == 'a') && !m.names.contains(v.name) { m.names.push(v.name.clone()) }
+}

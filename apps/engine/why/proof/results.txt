@@ -89,4 +89,52 @@ The room in the stack frame, on finished functions with one small thing undone. 
   variable that got another name. A room below a temporary has no name to look for, so nothing checked these 30.
   52 of 54 answers are equal to those before this line, but for the line itself. The other 2 hit the time limit of the search.
 
+  Code of live workers where only the frame differs, 393 answers from 256 different states
+    says something 281: a room between variables 243, a room below a temporary 25, two variables the other way round 13
+    the 243 are 158 states. In 111 of them the function was finished later, and in all 111 the finished text has the variable at that place:
+    110 by a script, and one by hand, because that variable also has another type
+    an answer can name more rooms. Of the 52 others in these states 50 are right, one is that other type, and one says 16 bytes where the
+    slots differ by 12, because of padding
+
 The recorder with the slots made the object files of all 605 files byte for byte too, with recording off and on.
+
+When only the frame differs and no gap shows, the size of the room as a range:
+
+  Code of live workers, 72 states of 45 functions, from 112 answers
+    gives the size in 67, and in 8 of them a place. Of the 53 with a finished text at 100%, the size is right in 53 and the place in 7 of 7
+    more than 16 bytes in 31: of the 22 with a finished text, all 22 miss two pasted calls or more
+  Hidden cases with one small thing undone, 160
+    gives the size in 148, and in 1 of them a place. All are right
+  The 184 states of live workers and the 77 hidden cases that had an answer before have the same one now, and so have 119 hidden cases with
+  other code. Later the words about a larger or smaller type came in: they stand in 16 of the 184 and in 1 of the 119.
+  real_code in the live states without a gap: shown in 28 with a finished text, right in 11. In the hidden ones: shown in 132, right in 109.
+  Not built: a compile of each simple getter in place of its member. It gives the code of the original in 90 of the 160 hidden cases, but only
+  in 4 of 68 states of live workers, where most often more than one call is missing.
+
+Later, on answers that live workers got, asked again on the code that they had. 144 answers in 42 states of 25 functions had only registers
+wrong. 60 had a proof before. 84 said "No small change of the pick order gives these registers". Of these 84, now
+   24  have a proof: the search knows what the compiler does when too many values live at the same time
+    6  name a variable that the original changes in place
+    9  name a value for which a register is taken in the original that is free in ours
+    2  name two arguments of a call that the original sets in the other order
+   43  still say it
+The last three groups have no proof. The finished code of these functions agrees with all 17 of them, and with 21 of the 24 proofs. The other 3
+are for functions that nobody finished.
+On 200 cases with a finished text, 105 had a proof before and still have one, and 2 more have one now. In 17 other cases `x op= y` on a local
+variable of a finished function was written with a second variable. 11 of them got no answer before. 9 of those name the right line now.
+
+What `forms` and the changed hints say, where `why` said "Which source makes these instructions" or "Which source makes the two values" before.
+Before and after with the same recorder and 2 CPUs for each search:
+
+  Real answers of live workers, asked again on the text that the worker had then
+    68 had one of the two texts         now named  26   right by the edit that finished it or a trial  24   not finished, so not known  2
+  Finished functions with one small thing undone
+    148 had one of the two texts. 18 of them are named now: 15 name the true cause, 3 name an exchange that is
+    there but not the variable behind it
+    192 other cases: 3 other texts from this change. 8 more differed in this run. Asked 3 more times, both versions gave the same
+    kinds of answers for them, so that is the time limit of the search
+  "The original copies a value" and "reads memory once more"
+    11 of the 57 real answers were about a number. In all 11 the edit that helped gave the number a variable or an inline function
+
+`addi x,y,0` stands for a copy that has a simple integer instruction right before or after it, `mr` for each other one: so for 1,397 of
+1,409 copies in 5 files.

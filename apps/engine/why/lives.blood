@@ -1,0 +1,128 @@
+/// Explains registers that no order of the picks gives: the original has one value where ours has two, or a register is taken there that
+/// is free in ours.
+namespace gc
+
+/// The original writes the result of an instruction back into the register of an operand. Ours has two values.
+priv struct Join { at: u64, result: u64, operand: u64 }
+
+/// The original skips this register for the value, although nothing of ours is in it.
+priv struct Skip { value: u64, register: u64 }
+
+priv struct Lives { joins: Vec<Join>, skips: Vec<Skip> }
+
+/// The puzzle with two values as one. `y` can be a fixed register.
+priv fn join_values(p: Puzzle, x: u64, y: u64) -> Puzzle {
+    let q = p.clone()
+    q.merged[x] = true
+    for r in 32..q.count {
+        if !q.near[r].contains(x) { continue }
+        q.near[r] = q.near[r].filter { n => n != x && n != y }
+        q.near[r].push(y)
+    }
+    if y < 32 { return q }
+    for n in p.near[x] { if !q.near[y].contains(n) { q.near[y].push(n) } }
+    q.costs[y] += q.costs[x]
+    q
+}
+
+/// Finds the lives that give every register of the original. None when some stay wrong.
+priv fn find_lives(record: Record, ours: Code, target: Code, g: Graph) -> Option<Lives> {
+    let kept = read_registers(record, ours, target, g)
+    if !kept.splits.is_empty() { return .None }
+    let uses = read_uses(record, ours, target, g)
+    let pairs: Vec<Join> = []
+    for u in uses {
+        if !u.writes { continue }
+        for x in uses {
+            if x.at != u.at || !x.reads || x.value < 32 || x.value == u.value || x.register != u.register || kept.wanted[x.value] != x.register { continue }
+            let here = if u.value < 32 { u.value.to_i64() } else { g.colors[u.value] }
+            let wanted = if u.value < 32 { here } else { kept.wanted[u.value] }
+            if wanted == x.register && here != g.colors[x.value] { pairs.push(Join { at: u.at, result: u.value, operand: x.value }) }
+        }
+    }
+    let p = open_puzzle(g, kept.wanted)
+    let wrong = wrong_values(p, first_order(p))
+    let out = Lives { joins: [], skips: [] }
+    // Which value each one became part of.
+    let part: Vec<u64> = []
+    for r in 0..g.count { part.push(r) }
+    while wrong > 0 {
+        let best: Option<(Join, Puzzle, u64, u64)> = .None
+        for j in pairs {
+            let x = std.num.max(part[j.result], part[j.operand])
+            let y = std.num.min(part[j.result], part[j.operand])
+            if x == y || x < 32 || p.near[x].contains(y) { continue }
+            let q = join_values(p, x, y)
+            let left = wrong_values(q, first_order(q))
+            if left < wrong {
+                wrong = left
+                best = .Some((j, q, x, y))
+            }
+        }
+        let .Some(b) = best else { break }
+        p = b.1
+        for r in 32..g.count { if part[r] == b.2 { part[r] = b.3 } }
+        out.joins.push(b.0)
+    }
+    if wrong == 0 { return .Some(move out) }
+    // Each value takes the lowest free register. So a lower one that it does not take is not free.
+    let more: Vec<Skip> = []
+    for r in first_order(p) {
+        if p.wanted[r] < 0 { continue }
+        let taken: u32 = 0
+        for n in p.near[r] {
+            let c = if n < 32 { n.to_i64() } else { p.wanted[n] }
+            if c >= 0 { taken |= 1u32 << c.to_u32() }
+        }
+        for z in 0..p.wanted[r].to_u64() {
+            if (p.mask & ~taken) >> z.to_u32() & 1 == 0 { continue }
+            more.push(Skip { value: r, register: z })
+            if p.wanted[r] == g.colors[r] { continue }
+            // A saved register, or an operand that the result goes into: then it is another life and not another value.
+            if p.wanted[r] >= 14 || pairs.any({ j => part[j.operand] == r && part[j.result] != r }) { return .None }
+            out.skips.push(Skip { value: r, register: z })
+        }
+    }
+    for s in more { p.near[s.value].push(s.register) }
+    if out.skips.is_empty() || wrong_values(p, first_order(p)) > 0 { return .None }
+    .Some(move out)
+}
+
+/// Fills the answer from the lives of the values. False when they do not explain every register of `classes`.
+priv fn explain_lives(c: Case, record: Record, ours: Code, target: Code, classes: Vec<u64>, mut a: WhyAnswer) -> bool {
+    let texts: Vec<(str, str, str)> = []
+    for class in classes {
+        let .Some(g) = record.graph(class) else { return false }
+        let .Some(found) = find_lives(record, ours, target, g) else { return false }
+        let reg = if class == 0 { "r" } else { "f" }
+        for j in found.joins {
+            let where = at_line(line_near(c, j.at))
+            texts.push((
+                describe(c, g, j.operand),
+                "to be changed in place: at instruction ${j.at}$where the original writes the result back into its register, ours into another one",
+                "Change the variable in a statement of its own there, such as `x -= y;` or `++x;`, in place of `x - y` in a larger expression or in a second variable.",
+            ))
+        }
+        let done: Vec<u64> = []
+        for s in found.skips {
+            if done.contains(s.value) { continue }
+            done.push(s.value)
+            let list = std.text.join(found.skips.filter({ x => x.value == s.value }).map({ x => "$reg${x.register}" }), ", ")
+            texts.push((
+                describe(c, g, s.value),
+                "$list to be taken while this value lives. In ours nothing is in it, so the value goes there",
+                "The original has one more value there that leaves no instruction, or one that lives longer. Most often it is the parameter or the result of an inline function that ours writes out, or a variable that ours does not have.",
+            ))
+        }
+    }
+    if texts.is_empty() { return false }
+    a.value = texts[0].0.clone()
+    a.original_needs = texts[0].1.clone()
+    a.edit = texts[0].2.clone()
+    a.or = []
+    a.also = []
+    for i in 1..std.num.min(texts.len(), 4) { a.also.push("${texts[i].0} needs ${texts[i].1}") }
+    a.proved = .Some(false)
+    a.cannot_tell = "All registers of the original follow from this, but no forced compile can prove it."
+    true
+}

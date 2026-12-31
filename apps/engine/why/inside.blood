@@ -110,6 +110,14 @@ priv fn list_places(names: Vec<str>) -> str {
     "$out${if out == "" { "" } else { ", " }}${if others == 1 { "a temporary" } else { "$others temporaries" }}"
 }
 
+/// The first room of the frame that is still wrong, or "". What can stand there is in the answer of `why`.
+priv fn first_room(r: Record, ours: Code, target: Code) -> str {
+    let gaps = slot_changes(r, ours, target)
+    if !gaps.is_empty() { return gaps[0].split(": ")[0].clone() }
+    let (_, room) = frame_room(r, ours, target, frame_of(target) - frame_of(ours))
+    if room.contains(MORE_ABOVE) { room.split(": ")[0].clone() } else { "" }
+}
+
 /// The frame of a function whose code is right: its size, the places that the edit moved, and what the original has at the first wrong one.
 /// `r` is the record of `ours`, `old` the one of `before`.
 pub fn frame_text(old: Record, before: Code, r: Record, ours: Code, target: Code) -> str {
@@ -140,13 +148,8 @@ pub fn frame_text(old: Record, before: Code, r: Record, ours: Code, target: Code
     if !right.is_empty() { out.push("right now: ${list_places(right)}") }
     if !lost.is_empty() { out.push("wrong now: ${list_places(lost)}") }
     if right.is_empty() && lost.is_empty() && moved != "" { out.push(moved) }
-    let next = slot_changes(r, ours, target)
-    if !next.is_empty() {
-        let earlier = slot_changes(old, before, target)
-        let same = !earlier.is_empty() && earlier[0] == next[0]
-        // What can stand there is in the answer of `why`.
-        out.push("next${if same { ", as before" } else { "" }}: ${next[0].split(": ")[0]}")
-    }
+    let next = first_room(r, ours, target)
+    if next != "" { out.push("next${if next == first_room(old, before, target) { ", as before" } else { "" }}: $next") }
     std.text.join(out, ". ")
 }
 

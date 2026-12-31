@@ -67,19 +67,36 @@ For `stack slot`, `value` says where the original has more or less room than our
 
 - `` the original has 4 bytes more below `mtx`: variables of a pasted function, temporaries, or variables that are declared later ``
 - `` ours has 8 bytes more below a temporary between `arg_num` and `buffer`: variables of a pasted function, temporaries, or variables that are declared later ``
-- `` the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them ``
+- `` the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them, or a larger type of `pos` in the original ``
 - `` the original has `pos` above `mtx`, ours below it. A variable that is declared later stands lower ``
 
-The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact, and the size of the frame is only a multiple of 8.
+The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact but for the padding in front of a slot, and the size of the frame is only a multiple of 8.
+
+A wrong type looks like a missing variable. In `calcRootMatrix` of `TBossTelesa` the original has 16 bytes more above `lightMtx`, because `lightMtx` itself has 64 bytes there and 48 in ours.
 
 It speaks only when an instruction that both sides have uses a slot. How often is that?
 
-| Hidden cases with a known answer | Says something | Names a room between variables | The finished text has that room |
+| Cases | Says something | Names a room between variables | The finished text has that room |
 |---|---|---|---|
-| Only the frame differs (236) | 77 | 52 | 52 |
-| Other code differs too (144) | 22 | 15 | 15 |
+| Hidden, only the frame differs (236) | 77 | 52 | 52 |
+| Hidden, other code differs too (144) | 22 | 15 | 15 |
+| Live workers, only the frame differs (393 answers) | 281 | 243 | see below |
 
-The other answers point below a temporary without a name (30) or say that two variables stand the other way round (2). A room below a temporary was not checked, because the finished text has no name to look for. The words after the colon say what can stand there, not what does.
+The 393 answers come from 256 different states of the code. In 111 of the states where it names a room, the function was finished later. In all 111 the finished text has the variable at that place.
+
+The other answers in the hidden cases point below a temporary without a name (30) or say that two variables stand the other way round (2). A room below a temporary was not checked, because the finished text has no name to look for. The words after the colon say what can stand there, not what does.
+
+When no gap shows, but the frame has another size, `value` gives the size of the room as a range, because a frame is a multiple of 8:
+
+- `` the original has 1 to 8 bytes more above `below`: most often a variable that the function declares before it, or a larger type of `below` in the original ``. The code uses `below` at the same place in both, so all of the room is above it. `real_code` is empty then, because the cause was a declared variable in each case that could be checked.
+- `the original has 21 to 28 bytes more for variables and temporaries. No instruction shows where`. One pasted call takes 4 to 12 bytes most often, so with more than 16 bytes `edit` says to look for more than one.
+
+| Cases without a gap | Gives the size | Also names a place | Checked with the finished text | Right |
+|---|---|---|---|---|
+| Code of live workers (72 states of 45 functions) | 67 | 8 | 53 | 53 |
+| Hidden cases (160) | 148 | 1 | 148 | 148 |
+
+The place is right in the 8 cases that could be checked: a declared variable more, or one less. In the other cases the frame has the same size, or the compiler wrote no slots.
 
 ## The line in `gc test`
 
@@ -99,14 +116,28 @@ It costs nearly nothing. The recorder makes the object that the score needs, so 
 
 1. It compiles the file with a **recorder**: the Blood build of GC/1.2.5 that also writes down its decisions. The object files are the same as those of the compiler without recording.
 2. It compares our words with the original's. The rule is the one of [gc](../gc/README.md): constants count by value and variables by name, because their place depends on the other functions of the file.
-3. **Registers:** the original's words tell which register each value of ours has there. `solve` runs the allocator's rule, highest number picks first, and looks for the fewest changes of the numbers that give those registers.
+3. **Registers:** the original's words tell which register each value of ours has there. `solve` runs the allocator's rule, highest number picks first, and looks for the fewest changes of the numbers that give those registers. When too many values live at the same time, the compiler puts the one that is cheapest to keep in memory aside first, and `solve` does the same.
+   When no order gives them, `lives` compares the lives of the values. The original can write a result back into the register of an operand, where ours has a second value: a variable that is changed in place. Or a value skips a register that is free in ours: then the original has one more value there, most often the parameter or result of an inline function. It says so only when all registers of the original follow. No forced compile can prove it, so `proved` is false.
 4. **Other instructions and their order:** `force` tries every choice that the compiler made for this function, one at a time, and keeps the one that brings the code nearest to the original. Then it goes on from there. The choices are:
    - Leave out one step of the optimizer: a shared value, a variable that it looks through, an expression that it moves, a store that it drops, a loop that it unrolls.
    - Keep a value that a call or a store makes it forget.
    - Paste a call in, or leave it a call.
    - Move an instruction before scheduling, or let a value pick its register earlier or later.
 5. It forces the found choices in one real compile. Only when that gives the original's code, `proved` is true.
-6. When only a number, a text or a name differs, it says which one. When nothing explains the instructions, it names a call that only one side has, or what such a difference often means.
+6. When only a number, a text or a name differs, it says which one. When nothing explains the instructions, it names a call that only one side has. Then `forms` looks at the instructions alone, and `hint` says what such a difference often means.
+
+The forms that need no forced compile:
+
+| The original has | The source |
+|---|---|
+| `cmpwi x,1; ble` for `cmpwi x,2; blt` | `x <= 1` for `x < 2` |
+| Two comparisons where ours has one range check | `x == 17 \|\| (s32)x == 18`. The compiler joins the two only when both sides read `x` in the same way |
+| An object that is copied to the stack frame first | A local variable for the object, or an inline function that takes or returns it by value |
+| `addi r4,r3,260` and then `0(r4)` for `260(r3)` | A getter that returns a reference |
+| `fadds f1,f1,f25` for `fadds f1,f25,f1` | One of the two is made in another way. To exchange them in the text changed nothing in 5 of 5 trials |
+| `mr r4,r3` for `addi r4,r3,0` | The same copy. The code beside it is another one |
+
+The compiler makes each copy as `mr`. Before it schedules for the second time, it writes `addi x,y,0` for a copy with a simple integer instruction right before or after it. That was so for 1,397 of 1,409 copies in 5 files.
 
 A try takes about 1 ms. One process compiles the file up to this function and then makes a copy of itself for each choice, 4 at a time. The search stops after about 3 seconds.
 
@@ -131,7 +162,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 
 ## Files
 
-`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers` and `solve` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `real` finds the real code that makes such a choice. `slots` says where the stack frame has another room. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
+`why` compiles, compares and writes the answer. `inside` writes the line for `gc test`. `code` turns words into keys without registers, and the compare itself is `stack` of gc. `align` lays two lists of them side by side. `record` reads the recorder's lines. `registers`, `solve` and `lives` explain registers. `force` tries the choices in the compiler, `bench` puts the words of a try into a copy of our object so that the compare of gc can read them, `steps` and `order` say them in the words of the source. `forms` names differences that the instructions alone show. `real` finds the real code that makes such a choice. `slots` says where the stack frame has another room. These files and those of `gc/` are one program. `image/build.sh` puts them into one folder.
 
 ## Build and test
 
