@@ -43,7 +43,12 @@ priv fn source_text(r: Record, text: str) -> str {
     let i: u64 = 0
     while i < text.len() {
         let from = i
-        while i < text.len() && is_name_byte(text.byte(i)) { i += 1 }
+        // The types of a template belong to the name: `sqrt__Q29JGeometry8TUtil<f>Ff`. Operators have a space before them.
+        let depth: u64 = 0
+        while i < text.len() && (depth > 0 || is_name_byte(text.byte(i)) || (i > from && text.byte(i) == '<')) {
+            if text.byte(i) == '<' { depth += 1 } else if text.byte(i) == '>' { depth -= 1 }
+            i += 1
+        }
         if i == from {
             out.push(text[i..i + 1])
             i += 1

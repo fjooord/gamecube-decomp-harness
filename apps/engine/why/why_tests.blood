@@ -157,6 +157,7 @@ test "the steps of the optimizer in the words of the source" {
     assert r.steps.map { s => s.key } == [77, 55, 66]
     // `@7` is the parameter `v` of a pasted function.
     assert source_text(r, r.steps[1].text) == "v + this->mCount"
+    assert source_text(r, "sqrt__Q29JGeometry8TUtil<f>Ff(@7) < v") == "JGeometry::TUtil<f>::sqrt(v) < v"
     assert r.steps[2].killer == "reset__Fv(this)" && r.steps[2].line == 15 && r.steps[2].killer_line == 14
     assert force_step(r.steps[1], false) == "x 0 55 0" && force_step(r.steps[1], true) == "x 0 55 14"
 }

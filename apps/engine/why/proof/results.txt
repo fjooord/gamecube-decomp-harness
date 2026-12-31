@@ -16,14 +16,17 @@ Other work used the box at the same time.
    55  registers      a cause, not proved in full
    52  registers      nothing
     5  same           nothing
-  283  stack only     nothing
-ms per call, cannot tell: median 137, 90% 182, most 272
-ms per call, instructions: median 975, 90% 3039, most 4018
-ms per call, order: median 1169, 90% 2846, most 4430
-ms per call, registers: median 327, 90% 1954, most 5969
-ms per call, same: median 183, 90% 267, most 267
-ms per call, stack only: median 117, 90% 216, most 1337
-words per answer: median 74, 90% 149, most 260
+  240  stack only     only a hint
+   43  stack only     nothing
+ms per call, cannot tell: median 134, 90% 181, most 278
+ms per call, instructions: median 996, 90% 3023, most 4015
+ms per call, order: median 1146, 90% 2842, most 4561
+ms per call, registers: median 355, 90% 1925, most 5488
+ms per call, same: median 181, 90% 249, most 249
+ms per call, stack only: median 133, 90% 231, most 1342
+words per answer: median 110, 90% 166, most 305
+
+402 of the answers name real code: 157 of the 283 where only the stack differs, and 245 others.
 
 768 of these need work: 288 are finished by the compare of gc, or differ only in the stack, and 34 cannot be read.
 
@@ -43,3 +46,22 @@ The recorder made the object files of all 605 GC/1.2.5 files of the game byte fo
 
 inside, on the 145 variants that five live workers tried: 92 fit and compile, and 36 of these give the same code as before the edit. 60 variants
 of one job take 0.33 s on a free machine, with the plain compiler 0.32 s.
+
+real_code, the finished tool on cases with a known answer, 0.1 to 0.5 s for each:
+
+  An inline function taken out of a finished function
+    261 cases that set the weights      shown 216   right 191
+    269 other cases                     shown 215   right 185
+    571 where only the stack changed    shown 463   right 327
+  `x op= y` written as `x = x op y`
+     87 cases that set the weights      shown  84   right  84
+     81 other cases                     shown  76   right  76
+     95 where only the stack changed    shown  80   right  80
+  A local variable was the true cause, which it never names
+    539 other cases                     shown 125
+  Older texts that people wrote, against the finished text
+    664 with other code                 shown 248   right  72
+    680 where only the stack differs    shown 419   right 172
+
+By what `why` said, for the 889 cases that did not set the weights: `ours takes the value from the first time` shows 46 and is right in 40,
+a wrong register 56 and 38, another order 72 and 49, other instructions 162 and 81.
