@@ -140,7 +140,7 @@ def audit_refusal(request, check, changes):
     if check.get("formatted") or edits(check.get("patch", "")) != edits(request["patch"]):
         return "The patch differs from the audit import."
     reasons = check["reasons"]
-    frame = len(reasons) == 1 and reasons[0].startswith("only the stack frame supports this edit")
+    frame = len(reasons) == 1 and reasons[0].startswith("only the stack frame supports ")
     if (check["status"] == "rejected" and not frame) or (reasons and not frame):
         return " ".join(reasons) or "The compiler refused the audit removal."
     if check["worse"] or check["map_errors"] or any(r["state"] == "lost" for r in check["sizes"] + check["values"]):
