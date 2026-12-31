@@ -58,7 +58,8 @@ function formSites(rows: Record<string, unknown>[], source: string) {
   type Sites = { dead: string[]; registers?: string[]; instructions?: string[] }
   const sites = new Map<string, Sites>()
   for (const row of rows) {
-    const effects = [row.target ?? row.without, ...others(row).map(o => o.without)]
+    const effects = others(row).filter(o => o.helps !== false).map(o => o.without)
+    if (row.helps !== false) effects.push(row.target ?? row.without)
     const effect = row.dead ? "dead" : effects.includes("instructions") ? "instructions"
       : effects.includes("registers") ? "registers" : undefined
     if (!effect) continue
@@ -99,8 +100,9 @@ function editSummary(r: Report, row: Record<string, unknown>) {
   const owner = names[0] ?? affected[0]?.function ?? (row.side ? "outside target" : r.symbol)
   const count = names.length || Number(row.othersCount ?? 0)
   const target = row.target ?? row.without
-  const effects = new Set(affected.map(x => x.without))
-  if (!effects.size || target !== "nothing changes") effects.add(target)
+  const describe = (effect: unknown, helps: unknown) => helps === false ? `${effect} (nearer without this edit)` : effect
+  const effects = new Set(affected.map(x => describe(x.without, x.helps)))
+  if (!effects.size || target !== "nothing changes") effects.add(describe(target, row.helps))
   const flags = [row.side && "side", row.clearFake && "clearFake", row.dead && "dead"].filter(Boolean)
   return [location(row, r.source), String(owner) + (count > 1 ? " +" + (count - 1) : ""),
     [...effects].join(", "), ...flags].join(" | ")
@@ -143,6 +145,7 @@ export function forJudge(r: Report) {
   }
   const measured = record(r.edits) ? r.edits : {}
   const rows = editRows(r)
+  const hasDirection = rows.some(row => typeof row.helps === "boolean" || others(row).some(o => typeof o.helps === "boolean"))
   const sites = formSites(rows, r.source)
   const warnings = [...new Set(rows.flatMap(row => localWarnings(row, r.symbol)))].slice(0, 12)
   rows.sort((a, b) => priority(a) - priority(b))
@@ -158,6 +161,7 @@ export function forJudge(r: Report) {
       edits: "What goes wrong when only this edit is taken away.",
       made: "Functions missing from this owner's original source. map means the linker names the function.",
       others: "Up to 12 affected functions, worst first. othersCount includes those omitted.",
+      ...(hasDirection && { helps: "When helps is false, the function is nearer to the original without this edit. That result is no support for the edit." }),
       side: "The edit lies outside the target or leaves it unchanged. Judge it where it occurs.",
       dead: "No function changes without this edit. That alone is no fake. Ask only whether the authors could have written it.",
       unmeasuredUsers: "Some users of this header were outside the measurement.",

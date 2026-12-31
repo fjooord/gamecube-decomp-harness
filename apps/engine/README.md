@@ -127,6 +127,8 @@ At 100%, the engine first checks every measured edit in a complete facts report,
 It returns a `clearFake` edit as a trick with `by: "rule"` and records a zero-token nudge without a model call.
 A `dead` edit goes to the judge. For each new function absent from the linker map, `edits.sites` lists where
 the edit does nothing and where the same function changes instructions or registers.
+When `helps` is false, removing the edit improves that function. The judge sees this direction even in a summary.
+Those losses give the form no support in `edits.sites`.
 Supported imports, shared repairs and confirmed by-place proofs always go to the judge.
 A local read once with only a stack difference adds a warning to the judge's edit facts.
 For all cases left to the judge, an independent CLI session reviews the patch and its source context through Token Gateway.

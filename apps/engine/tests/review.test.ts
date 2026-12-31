@@ -111,6 +111,20 @@ test("the judge gets a line for every omitted edit with stack differences first"
     "one.cpp:4 | Clock::start | instructions | side", "three.cpp:1 | Clock::read | nothing changes | side | dead"])
 })
 
+test("a regression in an unfinished function cannot count as support at any site", () => {
+  const dead = { ...fake, dead: true, clearFake: false, without: "nothing changes" }
+  const loss = { ...dead, dead: false, file: "lost.cpp", without: "instructions", helps: false }
+  const mixed = { ...loss, file: "mixed.cpp", helps: true, target: "registers",
+    others: [{ function: "start", without: "instructions", helps: false }] }
+  const { edits, guide } = forJudge(report(dead, ...Array(12).fill(fake), loss, mixed))
+  expect(edits.sites).toEqual({ "Clock::getTicks": { dead: ["timer.cpp:5"], registers: ["mixed.cpp:5"] } })
+  expect(edits.summaries).toContain("lost.cpp:5-6 | tick | instructions (nearer without this edit)")
+  expect(edits.summaries).toContain("mixed.cpp:5-6 | start | instructions (nearer without this edit), registers")
+  expect(guide.helps).toContain("That result is no support for the edit.")
+  expect(forJudge(report(mixed)).edits.rows[0]).toEqual(mixed)
+  expect(forJudge(report(dead)).guide).not.toHaveProperty("helps")
+})
+
 test("a supported import goes to the judge even when a row is marked clearFake", async () => {
   const { requests } = await assess(report(fake), { support: "Check the other caller." })
   expect(requests[0].support?.claim).toBe("Check the other caller.")
