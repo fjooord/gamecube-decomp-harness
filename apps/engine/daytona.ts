@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises"
-import { Effect, Queue, Semaphore } from "effect"
+import { Effect, Queue, Schedule, Semaphore } from "effect"
 import { type VersionBundle, version } from "./game-version"
 import { commands, reap, SandboxError, type Execute } from "./sandbox"
 
@@ -67,6 +67,7 @@ interface Box {
   readonly labels?: Readonly<Record<string, string>> | undefined
   fs: { writeBytes(path: string, data: Uint8Array): Promise<void> }
   refreshData(): Promise<void>
+  updateLifecyclePolicy(options: { timeoutSeconds: number }): Promise<unknown>
   start(options: { timeoutSeconds: number }): Promise<void>
   delete(options: { timeoutSeconds: number }): Promise<void>
   exec(command: { argv: string[] }, options: {
@@ -278,7 +279,15 @@ export const daytonaRun = Effect.fn("engine.daytonaRun")(function* (
       }
     }
     const box = owned
-    const deadline = Date.now() + lifetimeSeconds * 1000
+    // The coding clock pauses during gateway retries. Renew the crash cleanup
+    // timer while this scope owns the box, even when no commands are running.
+    yield* Effect.forkScoped(Effect.gen(function* () {
+      for (;;) {
+        yield* Effect.sleep(lifetimeSeconds * 500)
+        yield* request("renew", () => box.updateLifecyclePolicy({ timeoutSeconds: lifetimeSeconds }))
+          .pipe(Effect.retry(Schedule.spaced("10 seconds")))
+      }
+    }))
     const protect = "mount --bind build/gc-base build/gc-base && mount -o remount,bind,ro build/gc-base"
     const setup = async (script: string) => {
       const result = await box.exec({ argv: ["sh", "-ec", script, "setup", snapshot.revision] }, {
@@ -305,7 +314,7 @@ export const daytonaRun = Effect.fn("engine.daytonaRun")(function* (
     let usable = true
     const prepare = (argv: string[], input: string, seconds: number, tag: string) => request("command", async signal => {
       if (!usable) throw new SandboxError({ message: "Cannot run a command after uncertain Daytona cleanup" })
-      if (!Number.isFinite(seconds) || seconds <= 0 || closed || Date.now() >= deadline)
+      if (!Number.isFinite(seconds) || seconds <= 0 || closed)
         throw new SandboxError({ message: "Invalid command timeout or expired Daytona run" })
       if (Date.now() - last >= idle * 1000) {
         await ready(box)

@@ -26,7 +26,7 @@ Each local worker gets one CPU, 512 MiB of memory and a limit of 64 tasks.
 The engine shares 100 Daytona slots across runs. A `sandbox-wait` event records a delay before the coding budget starts.
 Daytona can stop a box after 60 idle seconds. The next command wakes it.
 The engine deletes the box before write-up and sweeps this journal's boxes at startup and shutdown.
-Daytona also schedules deletion 40 minutes after the last start by default. Allow up to two more minutes for collection.
+Daytona also schedules deletion 40 minutes after the last start or renewal by default. The worker renews this timer halfway through each interval. Allow up to two more minutes for collection.
 
 ## Recover boxes after a crash
 
@@ -87,7 +87,7 @@ Read the first page again after settling a batch because those jobs leave the li
 ## Retry only with new evidence
 
 Read `job` and `follow_ups` first. A 100% test can still fail review.
-Use `{"filter":{"tried":"nudged"}}` to find clues. Give a new lesson, a clue with its reason, or a better tool.
+Use `{"filter":{"tried":"nudged"}}` to find clues. Give a new lesson, a clue with its reason, a better tool, or an effort above `highestEffort`.
 Never repeat an idea with different wording. Example for `add_targets`:
 
 ```json

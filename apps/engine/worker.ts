@@ -79,15 +79,18 @@ const diff = Schema.StructWithRest(Schema.Struct({
 }), [Schema.Record(Schema.String, Schema.Unknown)])
 
 export const work = Effect.fn("engine.work")(function* (
-  job: Job, id: string, journal: Journal, config: WorkerConfig, pauseQueue: (down: boolean) => void,
+  job: Job, id: string, journal: Journal, defaults: WorkerConfig, pauseQueue: (down: boolean) => void,
   script?: Script, scriptedReviewer?: Reviewer, scriptedSecond?: Reviewer
 ) {
+  const config = { ...defaults, thinking: job.effort ?? defaults.thinking }
   const host = yield* AgentHost
   if (config.imported?.repair && config.imported.extracted === undefined && !config.imported.support && !config.imported.settledJob)
     return yield* new WorkerError({ message: "A shared repair import needs support." })
   const codingScope = yield* Scope.fork(yield* Effect.scope)
   let active = yield* Scope.fork(codingScope)
   if (config.releaseVersion) yield* Scope.addFinalizer(active, config.releaseVersion)
+  if (!config.imported && config.model.startsWith("gpt-") && config.thinking === "max")
+    return yield* new WorkerError({ message: "Codex workers cannot use max effort. Choose xhigh or lower." })
   if (config.imported?.takeout) {
     const { takeout, patch, note } = config.imported
     if (!config.shared) return yield* new WorkerError({ message: "Audit removals need the shared game." })

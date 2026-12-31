@@ -9,7 +9,7 @@ import type { VersionBundle } from "./game-version"
 import { fixture, scripted } from "./fake"
 import { importJobs, jobs, readJson, selectJobs, writeJson } from "./jobs"
 import { AgentHost } from "./mcp"
-import { contextFor } from "./model"
+import { contextFor, efforts } from "./model"
 import { verify } from "./measure/verify"
 import { prepareSwitch } from "./measure/switch"
 import { sharedGame } from "./measure"
@@ -120,7 +120,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       commandSeconds: 120,
       model,
       reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer)),
-      thinking: yield* Config.schema(Schema.Literals(["low", "medium", "high", "xhigh"]), "ENGINE_THINKING").pipe(Config.withDefault("high")),
+      thinking: yield* Config.schema(Schema.Literals(efforts), "ENGINE_THINKING").pipe(Config.withDefault("high")),
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(contextFor(model)))
     }
     yield* writerLock(journal.db)
@@ -188,7 +188,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
     }).pipe(Effect.scoped)
     const task = pending ? queue(pending, workers, dispatch)
       : runContinuously(journal.db, resolve(game), values.workers === undefined ? undefined : workers, dispatch, !!fake,
-          values["requeue-nudges"])
+          values["requeue-nudges"], config)
     yield* task.pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
       console.log(`Matched ${counts.matched}, held ${counts.held}, shared repairs ${counts["shared repair"]}, code right ${counts["code right"]}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)

@@ -4,9 +4,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import { conversation } from "../agent"
-import { inspectionTools, listen } from "../mcp"
+import { AgentHost, inspectionTools, listen } from "../mcp"
 import { sandbox } from "../sandbox"
 import { Journal } from "../store"
+import { work } from "../worker"
+import { Reader } from "../view/reader"
 import { tools } from "../tools"
 
 const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
@@ -47,6 +49,47 @@ function stream(model: string, n: number, action?: { name: string; args: object 
   }
   return new Response(data, { headers: { "Content-Type": "text/event-stream" } })
 }
+
+test("a max job on Codex closes as failed before opening a box", async () => {
+  const journal = new Journal(":memory:")
+  const job = { symbol: "demo", unit: "demo", source: "value.txt", effort: "max" as const }
+  const id = journal.start(job)
+  try {
+    const result = await Effect.runPromise(work(job, id, journal, {
+      model: "gpt-6.3-astra", thinking: "high", contextWindow: 272000, image, commandSeconds: 5,
+      open: () => Effect.die("Unexpected sandbox")
+    }, () => {}).pipe(Effect.provide(AgentHost.layer), Effect.result))
+    expect(result._tag).toBe("Failure")
+    expect(journal.show(id)).toContain("Codex workers cannot use max")
+    expect(journal.db.query("SELECT status FROM job").get()).toEqual({ status: "failed" })
+  } finally { journal.db.close() }
+})
+
+test.skipIf(!Bun.which("claude"))("Claude receives only this job's effort and the viewer agrees", async () => {
+  const journal = new Journal(":memory:")
+  const model = "claude-opus-5-6"
+  const job = { symbol: "demo", unit: "demo", source: "value.txt" }
+  const sent: string[] = []
+  const defaults = {
+    model, thinking: "high" as const, contextWindow: 1, image, commandSeconds: 5,
+    open: () => Effect.succeed({
+      name: "test", exec: () => Effect.succeed("--parts parts_measured"),
+      gc: () => Effect.succeed(JSON.stringify({ ...job, function: job.symbol, score: 90, rows: [] }))
+    }),
+    send: async (_: string, __: Headers, body: string) => {
+      sent.push(JSON.parse(body).output_config?.effort)
+      return stream(model, sent.length)
+    }
+  }
+  try {
+    for (const target of [{ ...job, effort: "max" as const }, job]) {
+      const id = journal.start(target)
+      await Effect.runPromise(work(target, id, journal, defaults, () => {}).pipe(Effect.provide(AgentHost.layer)))
+    }
+    expect(sent).toEqual(["max", "max", "high", "high"])
+    expect(new Reader(journal.db).read().rows.map(row => row.thinking).sort()).toEqual(["high", "max"])
+  } finally { journal.db.close() }
+}, 30000)
 
 for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-5-6"]]) {
   test.skipIf(!podman || !Bun.which(cli))(`${cli} sees only MCP, uses the isolated guest and resumes with read-only tools`, async () => {

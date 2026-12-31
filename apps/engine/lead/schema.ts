@@ -48,6 +48,8 @@ function searchFaults(db: Database) {
 }
 
 export function upgradeQueue(db: Database) {
+  if (!db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='effort'").get())
+    db.run("ALTER TABLE lead_target ADD COLUMN effort TEXT")
   // Imports may queue several patches for one function. Only one may run,
   // including when that function also has a normal target or an audit retry.
   db.run(`DROP INDEX IF EXISTS lead_file;
@@ -72,6 +74,11 @@ export function prepare(db: Database, game: string) {
       db.run("ALTER TABLE lead_settings ADD COLUMN scripted INTEGER NOT NULL DEFAULT 0")
     if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='per_file'").get())
       db.run("ALTER TABLE lead_settings ADD COLUMN per_file INTEGER NOT NULL DEFAULT 1 CHECK(per_file BETWEEN 1 AND 3)")
+    if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='model'").get())
+      db.run("ALTER TABLE lead_settings ADD COLUMN model TEXT")
+    if (!db.query("SELECT 1 FROM pragma_table_info('lead_settings') WHERE name='thinking'").get())
+      db.run("ALTER TABLE lead_settings ADD COLUMN thinking TEXT")
+    db.run("CREATE INDEX IF NOT EXISTS lead_model ON event(job) WHERE kind='model'")
     const settings = db.query<{ game: string }, []>("SELECT game FROM lead_settings").get()
     if (settings) {
       if (game !== settings.game) throw new Error("Use the original ENGINE_GAME for this journal.")
@@ -84,7 +91,7 @@ export function prepare(db: Database, game: string) {
       CREATE TABLE lead_target (
         id INTEGER PRIMARY KEY, unit TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL,
         note TEXT, budget REAL, state TEXT NOT NULL DEFAULT 'waiting', job TEXT, stop INTEGER DEFAULT 0, imported TEXT,
-        retry_of TEXT
+        retry_of TEXT, effort TEXT
       );
       CREATE UNIQUE INDEX lead_pending ON lead_target(unit,symbol) WHERE state IN ('waiting','active') AND imported IS NULL;
       CREATE UNIQUE INDEX lead_active ON lead_target(unit,symbol) WHERE state='active';

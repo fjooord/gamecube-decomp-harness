@@ -2,6 +2,7 @@ import { isHeld } from "../held"
 import type { Database } from "bun:sqlite"
 import { Cause, Effect, Exit, type Fiber, Scope } from "effect"
 import type { Approval, Takeout } from "../jobs"
+import type { Effort, ModelConfig } from "../model"
 import type { Job } from "../queue"
 import { Catalog, key } from "./report"
 import { prepare, sameOwner } from "./schema"
@@ -9,7 +10,8 @@ import { started } from "../agent-home"
 import { Journal } from "../store"
 
 export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; repair?: boolean; code_right?: boolean } }
-type Reservation = Omit<Job, "note" | "retryOf"> & {
+type Reservation = Omit<Job, "note" | "retryOf" | "effort"> & {
+  effort: Effort | null
   targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null
 }
 type Slot = { target: number; fiber: Fiber.Fiber<void> }
@@ -42,9 +44,12 @@ export function enqueueImports(db: Database, jobs: readonly Pending[], scripted:
 function retrySwitched(db: Database, catalog: Catalog, requeueNudges: boolean) {
   const change = db.query<{ seq: number }, []>("SELECT rowid seq FROM event WHERE kind='switch' ORDER BY rowid LIMIT 1").get()
   if (!change) return
-  type Retry = { job: string; unit: string; symbol: string; reason: string; hint: string | null; audit: number }
+  type Retry = { effort: Effort | null; job: string; unit: string; symbol: string; reason: string; hint: string | null; audit: number }
   const refused = db.query<Retry, [number]>(`
-    SELECT e.job,a.unit,j.symbol,coalesce(e.data->>'$.result.reason',j.result->>'$.check.review.why') reason,
+    SELECT e.job,a.unit,j.symbol,
+      coalesce((SELECT data->>'$.thinking' FROM event WHERE job=j.id AND kind='model' LIMIT 1),
+        (SELECT data->>'$.effort' FROM event WHERE job=j.id AND kind='start' LIMIT 1)) effort,
+      coalesce(e.data->>'$.result.reason',j.result->>'$.check.review.why') reason,
       j.result->>'$.check.review.hint' hint, e.kind='review' OR coalesce(e.data->>'$.audit',0) audit
     FROM event e JOIN job j ON j.id=e.job JOIN lead_attempt a ON a.job=j.id
     WHERE e.rowid>? AND ((e.kind='review' AND e.data->>'$.withdrawn'=1 AND e.data->>'$.verdict'='nudge')
@@ -68,10 +73,10 @@ function retrySwitched(db: Database, catalog: Catalog, requeueNudges: boolean) {
       .filter(Boolean).join(" ") : `Shared build refusal: ${row.reason}. Adapt the earlier patch to the current game.`
     // An audit retry waits for pending imports. claim() retires it if an
     // import solves the function. A failed import still merits the attempt.
-    const result = db.run(`INSERT INTO lead_target(unit,symbol,source,note,retry_of)
-      SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target WHERE unit=? AND symbol=? AND
+    const result = db.run(`INSERT INTO lead_target(unit,symbol,source,note,retry_of,effort)
+      SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM lead_target WHERE unit=? AND symbol=? AND
         ((state IN ('waiting','active') AND (?=0 OR imported IS NULL)) OR retry_of=?))`,
-      [row.unit, row.symbol, open.source, note, row.job, row.unit, row.symbol, row.audit, row.job])
+      [row.unit, row.symbol, open.source, note, row.job, row.effort, row.unit, row.symbol, row.audit, row.job])
     if (row.audit) added += result.changes
   }
   if (requeueNudges) console.log("Queued", added, "audit retries")
@@ -89,14 +94,14 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
       // Finish audits first. Within each queue prefer idle files, then older targets.
       const row = db.query<Reservation, []>(`
         WITH load AS (SELECT source,count(*) n FROM lead_target WHERE state='active' GROUP BY source)
-        SELECT id targetId,unit,symbol,q.source,note,budget,imported,retry_of retryOf
+        SELECT id targetId,unit,symbol,q.source,note,budget,effort,imported,retry_of retryOf
         FROM lead_target q LEFT JOIN load USING(source)
         WHERE state='waiting' AND coalesce(load.n,0)<(SELECT per_file FROM lead_settings)
           AND NOT EXISTS (SELECT 1 FROM lead_target WHERE state='active' AND unit=q.unit AND symbol=q.symbol)
           AND (imported IS NULL OR (SELECT count(*) FROM lead_target WHERE state='active' AND imported IS NOT NULL)<4)
         ORDER BY imported->>'$.settledJob' IS NULL, imported IS NULL, load.n, id LIMIT 1`).get()
       if (!row) return
-      const { targetId, budget, note, imported, retryOf, ...target } = row
+      const { targetId, budget, effort, note, imported, retryOf, ...target } = row
       if (isHeld(db, target)) {
         db.run("UPDATE lead_target SET state='obsolete' WHERE id=?", [targetId])
         continue
@@ -109,7 +114,7 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
       }
       db.run("UPDATE lead_target SET state='active' WHERE id=?", [targetId])
       const waiting = db.query<{ n: number }, []>("SELECT count(*) n FROM lead_target WHERE state='waiting'").get()!.n
-      return { job: { ...target, targetId, ...(note && { note }), ...(budget && { budget_minutes: budget }),
+      return { job: { ...target, targetId, ...(effort && { effort }), ...(note && { note }), ...(budget && { budget_minutes: budget }),
           ...(retryOf && { retryOf }), ...(imported && { imported: JSON.parse(imported) }) },
         place, places, waiting }
     }
@@ -118,7 +123,7 @@ function claim(db: Database, catalog: Catalog, busy: Map<number, Slot>) {
 
 export const runContinuously = <R>(db: Database, game: string, initial: number | undefined,
   run: (job: Pending, unavailable: (down: boolean) => void, place: number, waiting: number, places: number) => Effect.Effect<void, never, R>,
-  scripted = false, requeueNudges = false
+  scripted = false, requeueNudges = false, config?: Pick<ModelConfig, "model" | "thinking">
 ) => Effect.gen(function* () {
   const catalog = yield* Effect.try(() => new Catalog(db, game))
   yield* Effect.try(() => {
@@ -134,12 +139,15 @@ export const runContinuously = <R>(db: Database, game: string, initial: number |
       new Journal(db).recover(() => false)
       db.run(`UPDATE lead_target SET state='done' WHERE state='active' AND EXISTS
         (SELECT 1 FROM job WHERE id=lead_target.job AND ended IS NOT NULL AND (status!='interrupted' OR lead_target.stop=1))`)
-      db.run("UPDATE lead_target SET state='waiting', job=NULL WHERE state='active'")
+      db.run(`UPDATE lead_target SET state='waiting', job=NULL,
+        effort=CASE WHEN imported IS NULL THEN coalesce(effort,
+          (SELECT data->>'$.thinking' FROM event WHERE job=lead_target.job AND kind='model' LIMIT 1),
+          (SELECT thinking FROM lead_settings)) END WHERE state='active'`)
       retrySwitched(db, catalog, requeueNudges)
       if (db.query("SELECT 1 FROM lead_target,lead_settings WHERE state='waiting' AND imported IS NOT NULL AND scripted!=?").get(+scripted))
         throw new Error("Restart with the same --fake setting to finish queued imports.")
-      db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers), scripted=?",
-        [process.pid, process.platform === "linux" ? started(process.pid) : null, initial ?? null, +scripted])
+      db.run("UPDATE lead_settings SET owner=?, owner_start=?, workers=coalesce(?,workers), scripted=?, model=?, thinking=?",
+        [process.pid, process.platform === "linux" ? started(process.pid) : null, initial ?? null, +scripted, config?.model ?? null, config?.thinking ?? "high"])
     }).immediate()
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => db.run("UPDATE lead_settings SET owner=NULL,owner_start=NULL")))
