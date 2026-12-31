@@ -83,6 +83,27 @@ test("a live viewer discovers measurements without worker events or leaking patc
   }
 })
 
+test("a partial rebuild never looks like a large loss and the old total stays available", () => {
+  const dir = mkdtempSync(join(tmpdir(), "viewer-switch-"))
+  const j = new Journal(join(dir, "run.db"))
+  const first = j.start(target)
+  const db = new Database(historyPath(j.db), { create: true })
+  try {
+    const log = recorder(db, first)
+    log.record(null, base)
+    log.record(candidate, { ...base, exact: 73 })
+    expect(readBuilds(j.db, 0, undefined, 2).state).toBe("unavailable")
+    db.run("CREATE TABLE before_switch AS SELECT * FROM build; DELETE FROM build WHERE seq>1")
+    expect(readBuilds(j.db, 0, undefined, 2).state).toBe("unavailable")
+    recorder(db, first).record(candidate, { ...base, exact: 59 })
+    expect(readBuilds(j.db, 2, undefined, 2)).toMatchObject({ state: "ok", beforeCorrection: 73, builds: [] })
+  } finally {
+    db.close()
+    j.db.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
 test("recorded builds follow the replay clock, including after a rewind", () => {
   const dir = mkdtempSync(join(tmpdir(), "engine-replay-"))
   const path = join(dir, "recording.db"), output = join(dir, "replay.db")

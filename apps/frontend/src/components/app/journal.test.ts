@@ -3,7 +3,7 @@ import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import type { Snapshot, Item } from "../../../../engine/view/reader";
-import { awayFromTools, buildQueue, summary, uniqueTargets } from "@/pages/workspace/harness/journalSummary";
+import { awayFromTools, buildQueue, correctionLabel, lastHour, summary, uniqueTargets } from "@/pages/workspace/harness/journalSummary";
 import { journalKey, journalStatus, journalStream, mergeJournal, type JournalState } from "./journal";
 
 // The reader's database is server-only. Use recorded response shapes in browser tests.
@@ -20,6 +20,42 @@ const blank = (): Snapshot => ({
 });
 
 describe("the dashboard journal", () => {
+  it("shows current lead capacity independently of historical places and the chart period", () => {
+    const s = { ...blank(), activeCount: 90, lead: { workers: 100, waiting: 40, latest: [], queued: [] } };
+    expect(journalStatus({ key: "", range: "all", snapshot: s, offline: false }).label).toBe("LIVE · 90/100 busy · 40 waiting");
+  });
+
+  it("measures signed net functions over a full hour and keeps retry jobs out of the rate", () => {
+    const s = { ...blank(), now: 4_000_000, since: 3_900_000 };
+    s.rows.push(item("old", 5), item("one", 500_000), item("retry", 600_000), item("active", null));
+    const report = (seq: number, at: number, exact: number) => ({
+      seq, at, job: "one", hash: "", result: { exact, total: 100, matchedBytes: 10, codeBytes: 20, report: "test", changes: [] },
+    });
+    s.builds.push(report(1, 300_000, 50));
+    expect(lastHour(s).rate).toBeNull();
+    s.builds.push(report(2, 450_000, 53), { seq: 3, at: 470_000, job: "retry", hash: "", result: { reason: "duplicate" } });
+    expect(lastHour(s)).toMatchObject({ jobs: 2, natural: 1, rate: 3 });
+    s.builds.push(report(4, 500_000, 49));
+    expect(lastHour(s).rate).toBe(-1);
+    expect(lastHour({ ...s, state: "unavailable" }).rate).toBeNull();
+    expect(lastHour({ ...s, builds: s.builds.slice(1) }).rate).toBeNull();
+  });
+
+  it("attributes signed changes to accepted imports, separately from workers and the correction", () => {
+    const s = { ...blank(), now: 4_000_000, beforeCorrection: 64,
+      correction: { at: 330_000, through: 1, nudges: 14, unsure: 0 } };
+    s.rows.push(item("worker", 510_000), { ...item("file", 720_000), importFile: "input.json" });
+    const report = (seq: number, at: number, job: string, exact: number) => ({
+      seq, at, job, hash: "", result: { exact, total: 100, matchedBytes: 10, codeBytes: 20, report: "test", changes: [] },
+    });
+    s.builds.push(report(1, 300_000, "", 50), report(2, 500_000, "worker", 51),
+      { seq: 3, at: 600_000, job: "file", hash: "", result: { reason: "conflict" } },
+      report(4, 700_000, "file", 54), report(5, 710_000, "file", 53));
+    expect(lastHour(s)).toMatchObject({ rate: 3, fromImports: 2, imports: 1, unknown: 0 });
+    expect(correctionLabel(s)).toContain("64 → 50 exact");
+    expect(correctionLabel(s)).toContain("14 marked as nudges");
+  });
+
   it("labels the journal source independently of the selected trace and earlier recorded jobs", () => {
     const s = { ...blank(), afterRun: true, recorded: 100, activeCount: 84, rows: [item("old", 1)] };
     const state = { key: "job=old", range: "hour", snapshot: s, offline: false };

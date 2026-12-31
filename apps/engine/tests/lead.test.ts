@@ -266,12 +266,19 @@ test("a live reader sees adds and removes without a new start event", async () =
   const reader = new Reader(db)
   prepare(db, dir)
   const call = client(db)
-  await call("add_targets", { names: ["alpha", "beta"] })
+  await call("add_targets", { names: ["alpha", "beta"], note: "Compare layouts." })
   expect(reader.read().waiting).toBe(2)
   journal.start({ unit: "c", symbol: "gamma", source: "c.cpp", waiting: 2 })
   const { cursor } = reader.read()
   await call("remove_targets", { names: ["alpha"] })
-  expect(reader.read(cursor)).toMatchObject({ cursor, waiting: 1 })
+  await call("set_workers", { workers: 100 })
+  const next = reader.read(cursor)
+  expect(next).toMatchObject({ cursor, waiting: 1, lead: { workers: 100, waiting: 1 } })
+  expect(next.lead?.queued.map(t => t.symbol)).toEqual(["beta"])
+  expect(next.lead?.latest.map(t => [t.symbol, t.state, t.note])).toEqual([
+    ["beta", "waiting", "Compare layouts."], ["alpha", "removed", "Compare layouts."]
+  ])
+  expect(new Reader(db, true).read().lead).toBeUndefined()
   expect(new Reader(db, true).read().waiting).toBe(2)
 })
 

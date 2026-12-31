@@ -7,6 +7,11 @@ export type Item = {
   source: string
   model?: string
   thinking?: string
+  note?: string
+  importFile?: string
+  commit?: string
+  integration?: { seq: number; reason?: string }
+  wait?: "box" | "gateway"
   started: number
   ended: number | null
   place: number
@@ -33,6 +38,27 @@ export type Item = {
 }
 export type Entry = { seq: number; at: number; kind: string; data: string }
 type Usage = { at: number; input: number; cached: number; output: number }
+type Target = { id: number; unit: string; symbol: string; note: string | null; state: string; job: string | null; importFile: string | null }
+
+// The lead can change capacity and add or remove work without any worker
+// events. Read bounded slices in one snapshot, even on an empty poll.
+function readLead(db: Database) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()) return
+  return db.transaction(() => {
+    const settings = db.query<{ workers: number; waiting: number }, []>(`SELECT workers,
+      (SELECT count(*) FROM lead_target WHERE state='waiting') waiting FROM lead_settings`).get()
+    if (!settings) return
+    // Older queues predate imports. Never send the patch in the imported column.
+    const hasImports = db.query("SELECT 1 FROM pragma_table_info('lead_target') WHERE name='imported'").get()
+    const file = hasImports ? "json_extract(imported,'$.from')" : "NULL"
+    const columns = `SELECT id,unit,symbol,note,state,job,${file} importFile FROM lead_target`
+    return {
+      ...settings,
+      latest: db.query<Target, []>(columns + " ORDER BY id DESC LIMIT 20").all(),
+      queued: db.query<Target, []>(columns + " WHERE state='waiting' ORDER BY id LIMIT 20").all()
+    }
+  })()
+}
 
 export function outcome(row: Item) {
   if (row.status === "failed" || row.status === "interrupted") return "Failed"
@@ -54,6 +80,7 @@ export class Reader {
   private waiting: number | null = null
   private gate = false
   private recorded = 0
+  private correction?: { at: number; through: number; nudges: number; unsure: number }
   private inferred = false
   private replay: boolean
   private generation = 0
@@ -79,7 +106,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -94,6 +121,11 @@ export class Reader {
 
   private apply({ job, at, kind, data, seq }: Entry & { job: string }) {
     const d = JSON.parse(data)
+    if (kind === "switch") {
+      // A switch replaces the entire build series, reusing sequence numbers.
+      this.instance = crypto.randomUUID()
+      this.correction = { at, through: 1, nudges: 0, unsure: 0 }
+    }
     if (kind === "start") {
       if (d.afterRun === true) this.recorded++
       let place = d.place ?? 1
@@ -107,6 +139,9 @@ export class Reader {
         unit: d.unit,
         symbol: d.symbol,
         source: d.source,
+        ...(d.note && { note: d.note }),
+        ...(d.origin === "import" && { importFile: d.from || "Unknown file" }),
+        ...(d.commit && { commit: d.commit }),
         started: at,
         ended: null,
         place,
@@ -160,10 +195,23 @@ export class Reader {
       row.replies = 0
     }
     if (kind === "initial") row.initial = d.score
-    if (kind === "retry" || kind === "review-retry") row.reason = String(d.reason ?? d.error ?? "")
+    if (row.wait && (kind === "container" || kind === "initial" || kind === "closed" || kind === "review" ||
+        kind === "review-unreadable" || kind === "answer" || kind === "call" || kind === "write-up" ||
+        (kind === "message" && d.role === "assistant"))) {
+      delete row.wait
+      row.reason = ""
+      row.step = kind === "review-unreadable" ? "Code review" : "Looking"
+    }
+    if (kind === "sandbox-wait") {
+      row.wait = "box"
+      row.step = "Waiting for box"
+    }
+    if (kind === "retry" || kind === "review-retry") {
+      row.wait = "gateway"
+      row.reason = String(d.reason ?? d.error ?? "")
+    }
     if (kind === "retry") row.step = "Model retry " + d.attempt
     if (kind === "review-retry") row.step = "Review retry " + d.attempt
-    if (kind === "message" && d.role === "assistant" && row.step.startsWith("Model retry")) row.step = "Looking"
     if (kind === "message" && d.role === "user" && row.initial === null) {
       const first = d.content?.[0]?.text?.match(/^First diff: (.+)$/m)
       if (first) {
@@ -191,12 +239,28 @@ export class Reader {
     }
     if (kind === "review") {
       row.verdict = d.verdict
-      row.step = "Final check"
+      row.step = row.commit && d.verdict === "natural" ? "Shared build" : "Final check"
+      if (d.correction && this.correction) {
+        if (d.verdict === "nudge") {
+          this.correction.nudges++
+          row.status = "clue"
+        }
+        if (d.verdict === "unsure") this.correction.unsure++
+        row.savedNatural = d.verdict === "natural" && row.final === 100 && !!d.patch
+        row.reason = d.why
+      }
     }
+    if (kind === "integration") {
+      // Only rebuilt jobs have already closed when this event arrives.
+      if (this.correction && row.ended !== null) this.correction.through = d.seq
+      row.integration = { seq: d.seq, ...(d.result.reason && { reason: d.result.reason }) }
+      row.step = d.result.reason ? "Build refused" : "Integrated"
+    }
+    if (kind === "version") row.commit = d.commit
     if (kind === "answer" && d.name === "finish") {
       const check = this.result(job)?.check
       if (check?.status === "passed") row.final = check.score_after
-      row.step = "Looking"
+      if (!row.integration) row.step = "Looking"
     }
     if (kind === "write-up") row.step = "Write-up"
     if (kind === "write-up-error") row.step = "Write-up failed"
@@ -246,13 +310,14 @@ export class Reader {
       this.active.clear()
       this.gate = this.inferred = false
       this.recorded = 0
+      delete this.correction
       this.waiting = null
       this.cursor = this.places = this.last = after = 0
     }
+    const instance = this.instance
     this.refresh()
-    // Queue edits need no start event, including while workers are drained.
-    if (!this.snapshot && !this.replay && this.db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get())
-      this.waiting = this.db.query<{ n: number }, []>("SELECT count(*) n FROM lead_target WHERE state='waiting'").get()!.n
+    if (this.instance !== instance) after = 0
+    const lead = !this.snapshot && !this.replay ? readLead(this.db) : undefined
     const now = replay?.clock ?? (this.snapshot && this.last ? this.last : Date.now())
     const first = this.rows.values().next().value?.started ?? now
     const since =
@@ -291,7 +356,9 @@ export class Reader {
       // A trace or an incremental response can omit other running jobs.
       activeCount: this.active.size,
       places: this.places,
-      waiting: this.waiting,
+      ...(this.correction && { correction: { ...this.correction } }),
+      ...(lead && { lead }),
+      waiting: lead?.waiting ?? this.waiting,
       inferred: this.inferred,
       gate: this.gate || this.recorded > 0,
       afterRun: row ? row.afterRun : this.recorded > 0 && this.recorded === this.rows.size,
