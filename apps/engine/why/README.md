@@ -153,7 +153,9 @@ The forms that need no forced compile:
 
 The compiler makes each copy as `mr`. Before it schedules for the second time, it writes `addi x,y,0` for a copy with a simple integer instruction right before or after it. That was so for 1,397 of 1,409 copies in 5 files.
 
-A try takes about 1 ms. One process compiles the file up to this function and then makes a copy of itself for each choice, 4 at a time. The search stops after about 3 seconds.
+A try takes 3 to 20 ms of a CPU. One process compiles the file up to this function and then makes a copy of itself for each choice, 4 at a time.
+
+The search has a limit on its work, not on its time. Each try counts what it costs on a free CPU, by the size of the function: 1.8 seconds for a round and 2.5 seconds for the whole search. So a box with 1 CPU gives the same answer as one with 4, only later. Choices on the source lines nearest to the wrong code come first, and pick orders that give the same registers are tried once. When a limit leaves choices out, `cannot_tell` ends with "The search stopped early". After 4.5 seconds no more tries start. Only then can the answer depend on how busy the machine is.
 
 The recorder writes one line for each decision. `record.blood` reads these:
 
@@ -185,7 +187,7 @@ Forced choices: `r class value rank` is the pick order, `o 0 id place` the place
 ## Limits
 
 - Only files of GC/1.2.5 can be recorded. For others it says `cannot tell`.
-- `gc why` answers in 1 to 3 seconds when instructions differ, and in 0.1 to 0.5 seconds when only registers do.
+- With 1 CPU, `gc why` answers in 1.3 seconds in the middle and in 3.5 seconds for 90% of the states of live workers where code differs. The longest took 5.9 seconds. It needs about 60 MB of memory.
 - `real_code` needs `inlines.tsv`. A game that was prepared before this file existed gives no `real_code`.
 - For a whole block in the original's order, a proof says that only this order is wrong. It does not say which source makes it, and `cannot_tell` says so.
 - A proof says that the choice is right. It does not say that one edit gives it: an edit can also move other values.

@@ -328,11 +328,15 @@ priv fn explain_instructions(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.
         a = move steps
         return
     }
-    if explain_form(c, gap, mut a) { return }
+    if explain_form(c, gap, mut a) {
+        say_cut(mut a, steps)
+        return
+    }
     a.choice = "instruction"
     a.original_needs = "other instructions, so other source and not only another form"
     a.edit = hint(original, ours)
     if a.edit == "" { a.cannot_tell = "Which source makes these instructions. The registers after this place say nothing until they are right." }
+    say_cut(mut a, steps)
 }
 
 priv fn frame_of(c: Code) -> i64 {
@@ -422,10 +426,13 @@ priv fn explain(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, 
             }
             let other = a.clone()
             if a.state == "order" {
-                if explain_by_force(c, mut other) { a = move other } else { explain_order(c, mut a) }
+                if explain_by_force(c, mut other) { a = move other } else {
+                    explain_order(c, mut a)
+                    say_cut(mut a, other)
+                }
             } else {
                 explain_registers(c, c.record, ours, c.target, [], mut a)
-                if a.proved == .Some(false) && explain_by_force(c, mut other) && other.proved == .Some(true) { a = move other }
+                if a.proved == .Some(false) { if explain_by_force(c, mut other) && other.proved == .Some(true) { a = move other } else { say_cut(mut a, other) } }
             }
         }
         _ => {

@@ -265,6 +265,18 @@ test "the words of a forced copy compare like an object" {
     assert compare_bodies(read_forced(mut bench, reads("5 0 @7")), read_body(game, g)) == .Code
 }
 
+test "a search starts near the wrong code, and tries the same registers only once" {
+    let .Some(record) = read_record(RECORD.replace("L a2 5", "L a2 14").replace("S graph-0", "S before-coloring"), "sum__Fii") else { fail Failed { why: "no record" } }
+    let ours = code([0x7C7E1B78, 0x7C9F2378, 0x7C7EFA14])
+    let p = Place { code: ours, object: reads_constant(16, "@7", ONE, 1), record, forced: [], far: Far { other: 0, order: 2, words: 0 } }
+    // The original has the second instruction, of line 14, in another place.
+    let target = code([0x7C7E1B78, 0x7C7EFA14, 0x7C9F2378])
+    let lines = open_choices(p, target).map { x => line_of_choice(x) }
+    assert lines[0] == "x 0 55 0" && lines[1] == "x 0 55 14" && lines[2] == "x 18 66 0"
+    // Two values can only change places, from the one side or from the other.
+    assert pick_moves(p, target).len() == 1
+}
+
 test "the nearest code has the right instructions first, then their order, then their registers" {
     let g = open_goal(code([0x38600001, 0x38800002, 0x38A00003, 0x7C7E1B78]))
     let same = measure(g, code([0x38600001, 0x38800002, 0x38A00003, 0x7C7E1B78]), LOST)
