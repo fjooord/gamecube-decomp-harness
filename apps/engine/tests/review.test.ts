@@ -298,23 +298,25 @@ test("finished examples reach the judge with the edit and do not determine the v
   expect(forJudge(report({ without: "instructions" })).guide).not.toHaveProperty("precedents")
 })
 
-test("code right needs positive code evidence from each individual undo, even past the judge's first twelve rows", () => {
-  const source = { file: "timer.cpp", lines: [3, 4], complete: true, without: "instructions" }
-  const other = { ...source, without: "other functions", target: "stack only", others: [{ without: "registers" }] }
-  expect(unsupportedEdits(report(source, other))).toEqual([])
-  for (const change of [{ without: "nothing changes" }, { without: "stack only" }, { without: "does not compile" },
-    { helps: false }, { complete: false }, { dead: true }, { unmeasuredUsers: true },
-    { ...other, others: [{ without: "instructions", helps: false }] }]) {
-    const invalid = { ...source, ...change, file: "other.cpp", lines: [11, 12] }
-    const issues = unsupportedEdits(report(...Array(15).fill(source), invalid))
+test("code right measures a dependent helper together and names any separable edit with no code benefit", () => {
+  const helper = { id: "12345678", file: "timer.h", line: 3, hunk: "+inline void tick();", effect: "code", proves: ["perform"] } as const
+  const declaration = { file: "timer.h", lines: [3, 3], complete: true, without: "does not compile" }
+  const call = { file: "timer.cpp", lines: [7, 7], complete: true, without: "stack only" }
+  const measured = report(call, { ...declaration, group: "dependent", places: [declaration, call],
+    requiresGroup: [declaration], without: "instructions", helps: true })
+  expect(unsupportedEdits(measured, [helper])).toEqual([])
+  for (const effect of ["none", "map", "frame", "code"] as const) {
+    const extra = { ...helper, file: "timer.cpp", line: 8, hunk: "+padding();", effect, proves: [] }
+    const issues = unsupportedEdits(measured, [...Array(15).fill(helper), extra])
     expect(issues).toHaveLength(1)
-    expect(issues[0]).toContain("other.cpp:11-12")
+    expect(issues[0]).toContain("timer.cpp:8")
+    expect(issues[0]).toContain("+padding();")
   }
-  const second = { file: "timer.cpp", lines: [7, 7] }
-  const group = { ...source, group: "dependent", places: [source, second], requiresGroup: [second] }
-  expect(unsupportedEdits(report(source, group)).join(" ")).toContain("timer.cpp:7")
-  for (const r of [undefined, report(), { ...report(), edits: { complete: false, rows: [source] } }])
-    expect(unsupportedEdits(r)).not.toBeEmpty()
+  for (const r of [undefined, report(), report({ ...call, complete: false }), report({ ...call, unmeasuredUsers: true }),
+    { ...measured, edits: { complete: false, rows: [call] } }])
+    expect(unsupportedEdits(r, [helper])).not.toBeEmpty()
+  expect(unsupportedEdits(measured, undefined)).not.toBeEmpty()
+  expect(unsupportedEdits(measured, [])).not.toBeEmpty()
 })
 
 test("both readers see the line tags, while the journal keeps the unmarked patch", async () => {

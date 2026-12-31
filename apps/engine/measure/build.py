@@ -245,6 +245,11 @@ def approval_refusal(request, check, changes, paths):
     if check["score_after"] == 100:
         return "The target now needs an exact review."
     if request.get("codeRight"):
+        if not check.get("parts"):
+            return "Missing compiler measurements for the individual parts."
+        for part in check["parts"]:
+            if part["effect"] != "code" or not part["proves"]:
+                return f"No code benefit from {part['file']}:{part['line']} ({part['effect']})."
         if check["falls"] or not code_right_scores(request, changes):
             return "Code right requires a gain below 100% and no losses."
         if not any(c["unit"] == request["unit"] and c["symbol"] == request["symbol"]
@@ -435,6 +440,8 @@ def measure(request):
             # in this private copy without releasing the writer between checks.
             with tempfile.TemporaryDirectory() as temp:
                 args = list(request.get("recheck", []))
+                if request.get("codeRight"):
+                    args.append("--parts")
                 if request.get("allow"):
                     permit = Path(temp) / "allow.json"
                     permit.write_text(json.dumps(request["allow"]["rows"]))

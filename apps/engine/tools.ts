@@ -7,7 +7,7 @@ import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
 import { decisionFields, reviewInput, type Input, type Reviewer, type Verdict } from "./review"
 import { reviewPair } from "./pair"
-import { frameParts } from "./frame-parts"
+import { frameParts, measuredParts } from "./frame-parts"
 import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
@@ -57,7 +57,7 @@ const results = Schema.Struct({
   }), extra))
 })
 const check = Schema.StructWithRest(Schema.Struct({
-  frame_parts: Schema.optionalKey(frameParts),
+  frame_parts: Schema.optionalKey(frameParts), parts: Schema.optionalKey(measuredParts),
   status: Schema.Literals(["nothing", "passed", "rejected"]), reasons: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)), evidence: Schema.optionalKey(Schema.Array(Schema.String)),
   falls: Schema.optionalKey(Schema.Array(Schema.StructWithRest(Schema.Struct({
@@ -306,7 +306,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const measurement = facts && (yield* facts(result))
         const report = measurement && "scoreAfter" in measurement ? measurement : undefined
         if (result.code_right) {
-          const reasons = unsupportedEdits(report)
+          const reasons = unsupportedEdits(report, result.parts)
           if (reasons.length) {
             state.refused = true
             state.frameLeft = false
@@ -328,8 +328,12 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         if (allow) input.allow = "The owner allows these falls: " + JSON.stringify(allow) + ". Judge the code by the same rules."
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
         const { sizes, values } = repairedFacts(result)
-        if (result.code_right) input.codeRight = "This result is not exact. A stack argument gives no support here." +
-          (result.warnings?.length ? " Inspect each scorer warning closely. A warning alone does not prove a fake." : "")
+        if (result.code_right && result.parts) {
+          input.parts = result.parts
+          input.codeRight = "This result is not exact. A stack argument gives no support here. " +
+            "Each part was removed as a unit that compiles. Its proves list names functions with worse code without it." +
+            (result.warnings?.length ? " Inspect each scorer warning closely. A warning alone does not prove a fake." : "")
+        }
         if (proof) input.repair = { description: "Shared repair below 100%. Judge the whole patch by the same strict rules.",
           functions: countGains(proof), ...(sizes.length && { sizes: sizes.length }),
           ...(values.length && { values: values.length }), scoreAfter: result.score_after }

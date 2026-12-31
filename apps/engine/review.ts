@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import type { Facts } from "./facts"
-import type { FrameParts } from "./frame-parts"
+import type { FrameParts, measuredParts } from "./frame-parts"
 import type { ShownOrigin } from "./measure/origin"
 import { emptyUsage } from "./gateway"
 import { retryable, retryDelay } from "./model"
@@ -119,6 +119,7 @@ export type Input = ReturnType<typeof reviewInput> & {
   madeInThisRun?: ShownOrigin
   allow?: string
   codeRight?: string
+  parts?: typeof measuredParts.Type
   // `sizes` counts functions of the linker map that have their size only since this patch, and `values` the numbers, tables
   // and names that functions with the right instructions use rightly only since this patch. The evidence names them.
   repair?: { description: string; functions: number; sizes?: number; values?: number; scoreAfter: number }

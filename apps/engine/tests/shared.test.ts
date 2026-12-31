@@ -1205,6 +1205,7 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("code right via " +
       ], async input => {
         expect(input.codeRight).toContain("not exact")
         expect(input.codeRight).toContain("stack argument")
+        expect(input.parts).toMatchObject([{ effect: "code", proves: [target.symbol] }])
         expect(input.patch).toBe(whole)
         previous = j.start(other)
         await Effect.runPromise(shared.integrate({ ...other, job: previous, patch: next }, {
@@ -1219,7 +1220,7 @@ for (const mode of ["worker", "import"]) test.skipIf(!ready)("code right via " +
       expect(data.integrations).toMatchObject([{ result: { exact: 1, codeRight: { unit: "demo", symbol: "demo", bytes: 100 } } }])
       expect(data.integrations[0].result.codeRight.parent).not.toBe(snapshot.commit)
       expect(data.reviews).toHaveLength(1)
-      if (mode === "worker") expect(data.answers.find(a => a.name === "finish")?.text).toContain("src/value.c:1")
+      if (mode === "worker") expect(data.answers.find(a => a.name === "finish")?.text).toContain("src/other.c:1")
       return { id, previous }
     })).pipe(Effect.provide(AgentHost.layer)))
     const catalog = new Catalog(j.db, game)

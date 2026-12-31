@@ -166,7 +166,8 @@ class CombinedBuild(unittest.TestCase):
 
     def test_code_right_requires_target_gain_below_100_and_no_loss_even_in_the_frame(self):
         item = dict(unit="a", symbol="same", patch="seen", codeRight=True)
-        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=99)
+        part = dict(file="a.cpp", line=7, effect="code", proves=["same"])
+        check = dict(status="passed", patch="seen", worse=[], falls=[], score_before=90, score_after=99, parts=[part])
         gain = dict(unit="a", symbol="same", before=90, after=99)
         other = dict(unit="b", symbol="same", before=90, after=92)
         scores = {("a", "same"): 90, ("b", "same"): 90}
@@ -176,7 +177,8 @@ class CombinedBuild(unittest.TestCase):
             self.assertFalse(approved(item, check, changes, set()))
             with self.assertRaisesRegex(ValueError, "code-right"):
                 build.replay_scores(scores.copy(), changes, item)
-        for changed in (dict(patch="other"), dict(score_after=98), dict(falls=[{"change": "frame"}])):
+        for changed in (dict(patch="other"), dict(score_after=98), dict(falls=[{"change": "frame"}]),
+                        dict(parts=[]), dict(parts=[part, dict(part, effect="frame")]), dict(parts=[dict(part, proves=[])])):
             self.assertFalse(approved(item, dict(check, **changed), [gain], set()))
 
     def test_shared_repair_recounts_distinct_code_gains_and_refuses_every_loss(self):

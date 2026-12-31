@@ -70,6 +70,10 @@ elif op == "check":
         result.update(status="rejected", reasons=[reason], values=[], falls=[])
     if header.exists() and after == 99:
         result.update(falls=[], warnings=["Wrong value in an unfinished function."], better=[{"unit":"demo", "function":"demo", "from":90, "to":99, "change":"code"}])
+        if "--parts" in args:
+            result["parts"] = [dict(id="ae9804ca", file=source, line=1, hunk="+stack", effect="code", proves=[symbol])]
+            if pathlib.Path("src/other.c").read_text().strip() == "extra":
+                result["parts"].append(dict(id="8edd4f20", file="src/other.c", line=1, hunk="+extra", effect="frame", proves=[]))
     if header.exists() and header.read_text().strip() == "shared" and "+++ b/include/repair.h" in result["patch"]:
         result.update(status="passed", score_after=95, falls=[], better=[
             {"unit": "demo", "function": name, "from": 90, "to": 95, "change": "code", "family": None}

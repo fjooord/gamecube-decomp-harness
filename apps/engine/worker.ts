@@ -164,7 +164,7 @@ export const work = Effect.fn("engine.work")(function* (
     if (!base) return yield* new WorkerError({ message: "Missing pinned game" })
     const clean = yield* sandbox({ game: base, image: config.image, commandSeconds: config.commandSeconds })
     yield* stage(clean, patch)
-    const checked = yield* clean.gc(args)
+    const checked = yield* clean.gc(stock ? [...args, "--parts"] : args)
     if (!stock) return checked
     const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/measure/build.py").text())
     const raw = yield* clean.exec(["python3", "-IS", "-c", script],

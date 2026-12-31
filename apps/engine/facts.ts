@@ -126,32 +126,19 @@ function location(row: Record<string, unknown>, fallback: string) {
     ? row.file + ":" + [...new Set(row.lines)].join("-") : String(row.file ?? fallback)
 }
 
-// A dependent group can explain a patch to the judge, but cannot prove
-// each edit on its own. Inspect every undo before the display limit applies.
-export function unsupportedEdits(report?: Report): string[] {
+// The facts kit can undo a call but fail to compile without its declaration.
+// gc tests the smallest compilable units and keeps separable edits independent.
+export function unsupportedEdits(report: Report | undefined, parts: Check["parts"]): string[] {
   const edits = report?.edits
-  const missing = "Code right needs a complete measurement of each edit on its own."
-  if (!report || !record(edits) || !Array.isArray(edits.rows) || !edits.rows.length || !edits.rows.every(record))
-    return [missing]
-  const rows = editRows(report)
-  const singles = new Set(rows.filter(row => !row.group).map(row => location(row, report.source)))
-  const remove = new Set<string>()
-  const code = (effect: unknown, helps: unknown) => helps !== false && (effect === "instructions" || effect === "registers")
-  for (const row of rows) {
-    if (row.group) {
-      if (!Array.isArray(row.places) || !row.places.length || !row.places.every(record)) return [missing]
-      for (const place of row.places) {
-        const site = location(place, report.source)
-        if (!singles.has(site)) remove.add(site)
-      }
-      continue
-    }
-    if (row.complete !== true || row.dead || row.unmeasuredUsers || row.without === "does not compile" ||
-        !(code(row.target ?? row.without, row.helps) || others(row).some(o => code(o.without, o.helps))))
-      remove.add(location(row, report.source))
+  const reasons: string[] = []
+  if (!record(edits) || edits.complete !== true || !Array.isArray(edits.rows) || !edits.rows.length ||
+      edits.rows.some(row => !record(row) || row.complete !== true || row.unmeasuredUsers) || !parts?.length)
+    reasons.push("Code right needs a complete measurement of the patch and each compilable part.")
+  for (const part of parts ?? []) {
+    if (part.effect === "code" && part.proves.length) continue
+    reasons.push(`Remove the edit at ${part.file}:${part.line} and check again. This part shows no proven code benefit (${part.effect}).\n${part.hunk}`)
   }
-  return [...(edits.complete === true ? [] : [missing]),
-    ...Array.from(remove, site => `Remove the edit at ${site} and check again. Its removal alone shows no proven code benefit.`)]
+  return reasons
 }
 
 function editSummary(r: Report, row: Record<string, unknown>) {

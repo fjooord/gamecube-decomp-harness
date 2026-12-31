@@ -1,10 +1,11 @@
 import { Schema } from "effect"
 
-export const frameParts = Schema.Array(Schema.Struct({
-  id: Schema.NonEmptyString, file: Schema.NonEmptyString, line: Schema.Number, hunk: Schema.NonEmptyString,
-  exact: Schema.Array(Schema.String), moves: Schema.Number
-}))
+const part = { id: Schema.NonEmptyString, file: Schema.NonEmptyString, line: Schema.Int, hunk: Schema.NonEmptyString }
+export const frameParts = Schema.Array(Schema.Struct({ ...part, exact: Schema.Array(Schema.String), moves: Schema.Int }))
 export type FrameParts = typeof frameParts.Type
+export const measuredParts = Schema.Array(Schema.Struct({
+  ...part, effect: Schema.Literals(["code", "map", "frame", "none"]), proves: Schema.Array(Schema.NonEmptyString)
+}))
 
 // Read answers separately. A missing or malformed answer is a refusal for
 // that part, not a chance to ask for a more favourable verdict on the patch.
