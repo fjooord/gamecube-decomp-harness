@@ -1,0 +1,67 @@
+namespace gc
+
+test "a source is cut into pieces and back" {
+    for text in ["\tif (a) // why\n\t\tf(\"a\\\"b\", 'c', 1.5f);\n", "/* x */ int a;\n", "x->y::z <<= \"レジスタ\";", ""] {
+        let (pieces, end) = pieces_of(text)
+        let again = ""
+        write_pieces(mut again, pieces)
+        assert "$again$end" == text
+    }
+    assert texts_of(pieces_of("f(a->b, 1.5f); // no\n").0) == ["f", "(", "a", "->", "b", ",", "1.5f", ")", ";"]
+}
+
+test "one change of a hunk goes out and the others stay" {
+    let c = cut_hunk("\tint a = f();\n\tg(b);\n", "\ts32 a = f();\n\tint d = 1;\n\tg(c);\n")
+    let changed = Vec.from_fn(c.steps.len(), { i => i }).filter({ i => !c.steps[i].equal })
+    assert changed.map({ i => "${std.text.join(texts_of(c.steps[i].old), " ")} => ${std.text.join(texts_of(c.steps[i].new), " ")}" }) == ["int => s32", " => int d = 1 ;", "b => c"]
+    assert text_without(c, [changed[0]]) == "\tint a = f();\n\tint d = 1;\n\tg(c);\n"
+    assert text_without(c, [changed[1]]) == "\ts32 a = f();\n\tg(c);\n"
+    assert text_without(c, changed) == "\tint a = f();\n\tg(b);\n"
+}
+
+/// The atoms of a file with one hunk for each pair, all in one function unless `places` says more.
+priv fn parts_in(hunks: Vec<(str, str, str)>) -> Vec<str> {
+    let atoms: Vec<Atom> = []
+    let (old, new): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for h in 0..hunks.len() {
+        let (place, a, b) = hunks[h].clone()
+        for t in texts_of(pieces_of(a).0) { let _ = old.insert(t.clone()) }
+        for t in texts_of(pieces_of(b).0) { let _ = new.insert(t.clone()) }
+        let c = cut_hunk(a, b)
+        for k in 0..c.steps.len() { if !c.steps[k].equal { atoms.push(Atom { hunk: h, step: k, old: texts_of(c.steps[k].old), new: texts_of(c.steps[k].new), place: place.clone() }) } }
+    }
+    join_atoms(atoms, old, new).map({ part => std.text.join(part.map({ i => "${atoms[i].hunk}" }), " ") })
+}
+
+test "which changes are one part" {
+    let cases: Vec<(Vec<(str, str, str)>, Vec<str>)> = [
+        // A local and its use, and a change beside them that has nothing to do with it.
+        ([("f", "\ta();\n", "\ta();\n\tint width = b();\n"), ("f", "\tc(b());\n", "\tc(width);\n"), ("f", "\td(1);\n", "\td(2);\n")], ["0 1", "2"]),
+        // A new inline function and a call in another function.
+        ([("h", "", "\tint getWidth() { return w; }\n"), ("f", "\tc(w);\n", "\tc(getWidth());\n")], ["0 1"]),
+        // The same replacement at two places.
+        ([("f", "\tc(a.b().d());\n", "\tc(a.d());\n"), ("g", "\te(a.b().d());\n", "\te(a.d());\n")], ["0 1"]),
+        // One word for another is a choice of its own in each function.
+        ([("f", "\tint a;\n\ts32 z;\n\tint y;\n", "\ts32 a;\n\ts32 z;\n\tint y;\n"), ("g", "\tint a;\n", "\ts32 a;\n")], ["0", "1"]),
+        // A local with a name that the file has elsewhere joins only the uses in its function.
+        ([("f", "\ta(x.y);\n", "\tint pos = x.y;\n\ta(pos);\n"), ("g", "\tpos = 1;\n\tb();\n", "\tpos = 1;\n\tb(pos);\n")], ["0 0", "1"]),
+        // What the patch takes away.
+        ([("f", "\tint old = b();\n", ""), ("f", "\tc(old);\n", "\tc(b());\n")], ["0 1"]),
+    ]
+    for (hunks, right) in cases {
+        let found = parts_in(hunks)
+        assert std.text.join(found, ", ") == std.text.join(right, ", ")
+    }
+}
+
+priv fn part_hunk(to: u64, old: str, new: str) -> Hunk { Hunk { file: "a.cpp", at: to, to, old: old.clone(), new: new.clone() } }
+
+test "how a part is shown" {
+    let (text, line) = diff_of_part([part_hunk(5, "one\ntwo\nthree\nfour\n", "one\ntwo\nTHREE\nfour\n"), part_hunk(20, "", "new\n")])
+    assert line == 7 && text == "--- a/a.cpp\n+++ b/a.cpp\n@@ -5,4 +5,4 @@\n two\n-three\n+THREE\n four\n@@ -20,0 +20,1 @@\n+new\n"
+    let p = FramePart { id: "0a1b2c3d", file: "a.cpp", line: 7, hunk: text, exact: [], moves: 1 }
+    assert part_texts([p.clone()]) == ["Only the stack frame supports this, no other fact is given: part 0a1b2c3d, a.cpp:7: `- three + THREE + new`"]
+    // A long list ends with the ids.
+    let many = part_texts(Vec.filled(30, p))
+    assert many.len() < 15 && many[many.len() - 1].contains("more parts: 0a1b2c3d, ")
+}
