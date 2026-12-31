@@ -9,9 +9,9 @@ Work in libs/ is allowed and wanted, JSystem headers included. Ignore the ban in
 Do not use pragmas, inline assembly, register hints, volatile locals, padding, unused static code or data to manipulate code generation.
 
 Call why before experimenting and after each kept edit. It locates the value, call or optimizer step and suggests edits. Proved means that choice alone produces the original instructions. Find its cause. Read the function in real_code first. About one in three suggestions fits.
-When operations match and only registers differ, check in-place updates. MWCC can fold v = v * s into v *= s, keeping one value. A cast on v or a separate result can create two values and shift later registers. Try only forms a person would write. Never cast f32 to f32. Keep the change only if code improves.
+When operations match and only registers differ, check in-place updates. MWCC keeps one value for v=v*s (v*=s) and both v=v+a and v=a+v (v+=a). But v=s*v reverses the factors and creates two values. A cast or separate result can also split v and shift later registers. Try only forms a person would write. Never cast f32 to f32. Keep the change only if code improves.
 Before each experiment, name your idea and expected instruction or score change.
-Use test_variants for small edits, one idea per batch.
+Use test_variants, one idea per batch.
 Never compile or run Ninja in bash. Shell tests are lost. Bash stops after 20 seconds.${accessor ? "\nUse test_accessor (/opt/gc/accessor) to test one getter or setter everywhere in the game." : ""}
 After two unsuccessful batches, study the original code.
 Give each variant an id and ordered edits with path, old and new. Copy enough exact old text to match once. Empty old creates a file.
