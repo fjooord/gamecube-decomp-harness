@@ -241,13 +241,27 @@ pub fn count_edits(diff: str, before: (str) -> str, left: (Vec<str>) -> u64) -> 
     out
 }
 
+/// The operator that a symbol such as `__as` stands for, or "". Of a cast, the symbol has the type in another form.
+priv fn operator_of(name: str) -> str {
+    if name.starts_with("__op") { return "operator " }
+    let sign = match name {
+        "__as" => "=", "__eq" => "==", "__ne" => "!=", "__lt" => "<", "__gt" => ">", "__le" => "<=", "__ge" => ">=",
+        "__pl" => "+", "__mi" => "-", "__ml" => "*", "__dv" => "/", "__md" => "%",
+        "__apl" => "+=", "__ami" => "-=", "__amu" => "*=", "__adv" => "/=",
+        "__vc" => "[]", "__cl" => "()", "__rf" => "->", "__pp" => "++", "__mm" => "--",
+        _ => return "",
+    }
+    "operator$sign"
+}
+
 /// Does an edit stand in the function itself, and not in one that is pasted into it?
 pub fn is_edited(e: Edits, function: str) -> bool {
     let parts = plain_name(function).split("::")
     let name = parts[parts.len() - 1].replace("~", "")
+    let op = operator_of(name)
     let class = if parts.len() > 1 { parts[parts.len() - 2].split("<")[0].clone() } else { "" }
     let in_class = class == "" || e.heads.any({ h => has_word(h, class) })
-    in_class && e.heads.any({ h => has_word(h, name) || (h.starts_with("DEFINE_NERVE") && has_word(h, class)) })
+    in_class && e.heads.any({ h => if op != "" { operator_in(h).starts_with(op) } else { has_word(h, name) } || (h.starts_with("DEFINE_NERVE") && has_word(h, class)) })
 }
 
 /// So often `n` bytes are missing at a wrong place, of 1,402 places.

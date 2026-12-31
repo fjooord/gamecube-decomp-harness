@@ -17,6 +17,8 @@ POINT, POSITION = "include/Enemy/PathNode.hpp", "\t\t\treturn unk0->getPosition(
 HOOK, GRAPH = "src/Enemy/riccohook.cpp", "self->unk124->unk0 == nullptr || self->unk124->unk0->isDummy()"
 ANIMALS, ANIMALS_H, CLIP = "src/Animal/AnimalManager.cpp", "include/Animal/AnimalManager.hpp", "clipEnemies__18TAnimalManagerBaseFPQ26JDrama9TGraphics"
 OBJECT, LAYER = "include/MoveBG/MapObjBase.hpp", "getState of include/MoveBG/MapObjBase.hpp"
+JGEOMETRY = "libs/JSystem/include/JSystem/JGeometry"
+VEC3, MATRIX, PLUS = f"{JGEOMETRY}/JGVec3.hpp", f"{JGEOMETRY}/JGMatrix44.hpp", "\tTVec3 operator+(const TVec3& other) const\n\t{\n\t\tTVec3 result = *this;\n"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
@@ -46,6 +48,12 @@ def mend_the_hook():
 def add_a_layer():
     """A getter behind a getter. It only makes room in the frames of 13 functions."""
     edit(OBJECT, "\tbool isState(u32 v) { return mState == v ? true : false; }\n", "\tu16 getState() const { return mState; }\n\tbool isState(u32 v) { return getState() == v ? true : false; }\n")
+
+
+def change_two_operators():
+    """The one of the vector only moves frames. The one of the matrix does nothing here."""
+    edit(VEC3, PLUS, PLUS.replace("TVec3 result = *this;", "TVec3 first = *this;\n\t\tTVec3 result = first;"))
+    edit(MATRIX, "\toperator ArrType*() { return mMtx; }", "\toperator ArrType*() { return (ArrType*)this; }")
 
 
 def forget_people():
@@ -149,6 +157,11 @@ CASES = {
     "a real improvement, and a change of frames with a proof of its own": (
         lambda: (improve(), read_the_field(), mend_the_hook()),
         lambda a: a["status"] == "passed" and len(a["falls"]) == 19 and a["score_after"] > a["score_before"] and any("getPoint of include/Enemy/PathNode.hpp passes alone: 6 different" in e for e in a["evidence"]),
+        ["--tries", "20"],
+    ),
+    "two operators": (
+        change_two_operators,
+        lambda a: says(a, f"operator+ of {VEC3} fails alone", f"operator ArrType* of {MATRIX} brings no code nearer and moves no frame"),
         ["--tries", "20"],
     ),
     "with support, and a finished function falls": (

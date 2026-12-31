@@ -38,15 +38,18 @@ priv fn is_class(line: str) -> bool {
     false
 }
 
-/// The function that a hunk stands in, or "".
-priv fn function_around(h: Hunk) -> str {
+/// The function that a hunk stands in, with its first line: two functions can have one name. Or "" twice.
+priv fn function_around(h: Hunk) -> (str, str) {
     for line in h.around {
-        if is_class(line) { return "" }
+        if is_class(line) { return ("", "") }
         let name = declared(line)
-        if name != "" { return name }
+        if name != "" { return (name, head_of(line)) }
     }
-    ""
+    ("", "")
 }
+
+/// A declaration without the body.
+priv fn head_of(line: str) -> str { std.text.join(token_texts(line.split("{")[0].split(";")[0]), " ") }
 
 /// What the lines of one side declare in a class or a file: each name, and its line without the body.
 priv fn declarations(text: str, depth: u64) -> Vec<(str, str)> {
@@ -57,42 +60,73 @@ priv fn declarations(text: str, depth: u64) -> Vec<(str, str)> {
         // A field has no brackets.
         let words = words_of(head.split("=")[0].split("[")[0])
         let name = if head.contains("(") { declared(head) } else if words.len() > 1 && line.contains(";") { words[words.len() - 1].clone() } else { "" }
-        if name != "" { out.push((name, squeezed(head))) }
+        if name != "" { out.push((name, head_of(line))) }
     }
     out
 }
 
-priv fn squeezed(text: str) -> str { std.text.join(token_texts(text), " ") }
+/// A name that a hunk makes, takes away or declares in another way. `fresh` says that only one side has it.
+priv struct NewName { name: str, fresh: bool }
 
-/// The names that a hunk makes, takes away or declares in another way. Inside of a function there are none.
-priv fn made_names(h: Hunk) -> Vec<str> {
-    if function_around(h) != "" { return [] }
+/// Inside of a function there are none.
+priv fn made_names(h: Hunk) -> Vec<NewName> {
+    if function_around(h).0 != "" { return [] }
     let depth = least_indent(h)
     let old = declarations(h.old, depth)
     let new = declarations(h.new, depth)
-    let out: Vec<str> = []
-    for d in new { if !old.contains(d) { add_new(mut out, [d.0.clone()]) } }
-    for d in old { if !new.contains(d) { add_new(mut out, [d.0.clone()]) } }
+    let out: Vec<NewName> = []
+    for (one, other) in [(new.clone(), old.clone()), (old, new)] {
+        for d in one {
+            if other.contains(d) || out.any({ m => m.name == d.0 }) { continue }
+            out.push(NewName { name: d.0.clone(), fresh: !other.any({ x => x.0 == d.0 }) })
+        }
+    }
     out
 }
 
-/// The name that stands for a hunk: of the function around it, or of what it declares.
-priv fn owner_of(h: Hunk) -> str {
-    let name = function_around(h)
-    if name != "" { return name }
+/// The line that has this head.
+priv fn as_written(h: Hunk, head: str) -> str {
+    let lines = h.around.clone()
+    for l in "${h.new}${h.old}".lines() { lines.push(l.clone()) }
+    for l in lines {
+        if head_of(l) != head { continue }
+        let text = l.split("{")[0].split(";")[0].trim()
+        return if text.ends_with(",") { "$text ...)" } else { text.clone() }
+    }
+    head.clone()
+}
+
+/// What stands for a hunk, and its first line: the function around it, or what it declares.
+priv fn owner_of(h: Hunk) -> (str, str) {
+    let around = function_around(h)
+    if around.0 != "" { return around }
+    let all = declarations("${h.new}${h.old}", least_indent(h))
     let made = made_names(h)
-    if !made.is_empty() { return made[0].clone() }
-    let all = declarations("${h.old}${h.new}", least_indent(h))
-    if all.is_empty() { "line ${h.to}" } else { all[0].0.clone() }
+    for d in all { if made.is_empty() || d.0 == made[0].name { return d.clone() } }
+    ("line ${h.to}", "line ${h.to}")
 }
 
-priv fn mentions(h: Hunk, names: Vec<str>) -> bool {
-    if names.is_empty() { return false }
-    let words = token_texts("${h.old}${h.new}")
-    names.any({ n => words.contains(n) })
+/// Does a hunk need one of these names? A name such as `get` stands in many lines, so a use of a fresh one must come or go.
+priv fn needs_name(h: Hunk, made: Vec<NewName>) -> bool {
+    if made.is_empty() { return false }
+    let old = token_texts(h.old)
+    let new = token_texts(h.new)
+    made.any({ m =>
+        let (a, b) = (count_name(old, m.name), count_name(new, m.name))
+        if m.fresh { a != b } else { a + b > 0 }
+    })
 }
 
-priv fn calls(h: Hunk, name: str) -> bool { "${h.old}${h.new}".contains("$name(") || function_around(h) == name }
+/// Only a declaration or a call by name shows an operator: `a = b` can be any of them.
+priv fn count_name(words: Vec<str>, name: str) -> u64 {
+    let parts = token_texts(name)
+    if parts.len() > 1 { parts.push("(") }
+    let n: u64 = 0
+    for i in 0..words.len() { if i + parts.len() <= words.len() && words[i..i + parts.len()].to_vec() == parts { n += 1 } }
+    n
+}
+
+priv fn calls(h: Hunk, name: str) -> bool { "${h.old}${h.new}".contains("$name(") || function_around(h).0 == name }
 
 /// Sorts the hunks of a patch into the things that go out alone.
 pub fn find_causes(e: Edits) -> Vec<Cause> {
@@ -104,10 +138,9 @@ pub fn find_causes(e: Edits) -> Vec<Cause> {
     for i in 0..n {
         for k in 0..n {
             if group[i] == group[k] || e.hunks[i].count == 0 || e.hunks[k].count == 0 { continue }
-            // The body of a function that gets another name still stands below the old one.
-            let same = e.hunks[i].file == e.hunks[k].file && (owners[i] == owners[k] || made[i].contains(owners[k]))
-            // A shared function that uses a new one goes with it.
-            let needs = mentions(e.hunks[k], made[i]) && (is_included(e.hunks[k].file) || !made[k].is_empty())
+            // The body of a function that gets another head still stands below the old one.
+            let same = e.hunks[i].file == e.hunks[k].file && (owners[i].1 == owners[k].1 || (made[i].any({ m => m.name == owners[k].0 }) && declarations(e.hunks[i].old, least_indent(e.hunks[i])).any({ d => d.1 == owners[k].1 })))
+            let needs = needs_name(e.hunks[k], made[i]) && needs_name(e.hunks[i], made[k])
             if !same && !needs { continue }
             let (from, to) = (std.num.max(group[i], group[k]), std.num.min(group[i], group[k]))
             for q in 0..n { if group[q] == from { group[q] = to } }
@@ -119,29 +152,32 @@ pub fn find_causes(e: Edits) -> Vec<Cause> {
     for g in 0..n {
         if group[g] != g || e.hunks[g].count == 0 { continue }
         let c = Cause { title: "", names: [], file: e.hunks[g].file.clone(), hunks: [] }
-        let names: Vec<str> = []
+        let names: Vec<NewName> = []
         for i in 0..n {
             if group[i] != g { continue }
             // A function says more than the name of a class.
-            if calls(e.hunks[i], owners[i]) { add_new(mut c.names, [owners[i].clone()]) }
-            add_new(mut names, made[i])
+            if calls(e.hunks[i], owners[i].0) { add_new(mut c.names, [owners[i].0.clone()]) }
+            names.append_cloned(made[i])
             c.hunks.push(i)
             c.sure = c.sure || is_included(e.hunks[i].file)
         }
         for i in 0..n {
-            if group[i] == g || !mentions(e.hunks[i], names) { continue }
+            if group[i] == g || !needs_name(e.hunks[i], names) { continue }
             c.hunks.push(i)
-            goes_along[i] = true
+            // A shared function that uses a new one goes with it, and has its own vote too.
+            goes_along[i] = made[i].is_empty()
         }
         for x in 0..e.everywhere.len() {
-            if !e.everywhere[x].new.any({ w => names.contains(w) }) && !e.everywhere[x].old.any({ w => names.contains(w) }) { continue }
+            if !names.any({ m => e.everywhere[x].new.contains(m.name) || e.everywhere[x].old.contains(m.name) }) { continue }
             taken[x] = true
             c.sure = true
             c.places += 1
         }
-        for i in c.hunks { if group[i] == g { add_new(mut c.names, [owners[i].clone()]) } }
-        c.title = "${some_names(c.names, 45)} of ${c.file}"
-        add_new(mut c.names, names)
+        for i in c.hunks { if group[i] == g { add_new(mut c.names, [owners[i].0.clone()]) } }
+        // Two functions with one name need more than that.
+        let twin = Vec.from_fn(n, { i => i }).any({ i => group[i] != g && e.hunks[i].file == c.file && owners[i].0 == owners[g].0 })
+        c.title = "${if twin { as_written(e.hunks[g], owners[g].1) } else { some_names(c.names, 45) }} of ${c.file}"
+        add_new(mut c.names, names.map({ m => m.name.clone() }))
         out.push(c)
     }
     for x in 0..e.everywhere.len() {
@@ -374,11 +410,11 @@ priv fn can_be_pasted(c: Cause, moved: Vec<Moved>, e: Edits, b: Workshop) -> boo
 /// The cause with all other hunks of the functions, or of the source files, that it stands in.
 priv fn widen(c: Cause, e: Edits, functions: bool) -> Cause {
     let out = c.clone()
-    let mine = hunks_of(c, e).filter({ h => !is_included(h.file) }).map({ h => (h.file.clone(), function_around(h)) })
+    let mine = hunks_of(c, e).filter({ h => !is_included(h.file) }).map({ h => (h.file.clone(), function_around(h).1) })
     for i in 0..e.hunks.len() {
         let h = e.hunks[i]
         if out.hunks.contains(i) || h.count == 0 { continue }
-        let name = function_around(h)
+        let name = function_around(h).1
         if mine.any({ m => m.0 == h.file && (!functions || (name != "" && m.1 == name)) }) { out.hunks.push(i) }
     }
     out
@@ -478,7 +514,9 @@ pub fn count_votes(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, lea
         let open = out.map({ v => !v.passed })
         for c in 0..out.len() {
             if !open[c] { continue }
-            let (shared, own) = votes_of(c, effects, open, chosen_for(c, causes, e))
+            // What goes out with this cause does not stand beside it.
+            let others = Vec.from_fn(out.len(), { k => open[k] && causes[k].hunks.any({ i => !causes[c].hunks.contains(i) }) })
+            let (shared, own) = votes_of(c, effects, others, chosen_for(c, causes, e))
             out[c] = Vote { effects: effects[c].clone(), ..vote_for(causes[c], e, shared, own, tries, supported) }
             more = more || out[c].passed
         }

@@ -34,6 +34,32 @@ test "which changes of a patch are shared, and what goes out with each" {
     assert causes_in([("a/List.tpp", 5, 5, "\t\ta();\n", "\t\tb();\n"), ("a/List.tpp", 5, 6, "", "\t\td();\n")]).len() == 1
 }
 
+test "the whole name of an operator" {
+    for (line, name) in [
+        ("\tTVec3& operator=(const Vec& other)", "operator="), ("\toperator ArrType*() { return mMtx; }", "operator ArrType*"), ("\toperator const Vec*() const", "operator const Vec*"),
+        ("\tTVec3 operator-(const TVec3& b) const", "operator-"), ("\tbool operator==(const T& b)", "operator=="), ("\tf32 operator()(int i)", "operator()"), ("\tT& operator[](u32 i)", "operator[]"),
+        ("\tvoid set(f32 x)", ""),
+    ] { assert operator_in(line) == name }
+    let e = Edits { count: 1, heads: ["\tTVec3& operator=(const Vec& other)", "template <class T> struct TVec3"] }
+    assert is_edited(e, "__as__Q29JGeometry8TVec3<f>FRC3Vec") && !is_edited(e, "__eq__Q29JGeometry8TVec3<f>FRC3Vec") && !is_edited(e, "set__Q29JGeometry8TVec3<f>Ffff")
+}
+
+test "two operators, two overloads and two users of a common name are not one change" {
+    let assign: (str, u64, u64, str, str) = ("a/Vec.hpp", 9, 9, "\tTVec3& operator=(const Vec& o) { a(o); }\n", "\tTVec3& operator=(const Vec& o) { b(o); }\n")
+    let copy: (str, u64, u64, str, str) = ("a/Vec.hpp", 11, 11, "\tTVec3& operator=(const TVec3& o) { a(o); }\n", "\tTVec3& operator=(const TVec3& o) { b(o); }\n")
+    let cast: (str, u64, u64, str, str) = ("a/Mtx.hpp", 9, 9, "\toperator Arr*() { return mMtx; }\n", "\toperator Arr*() { return (Arr*)this; }\n")
+    let minus: (str, u64, u64, str, str) = ("a/Vec.hpp", 13, 13, "\tconst TVec3& operator-(const TVec3& o) const\n", "\tTVec3 operator-(const TVec3& o) const\n")
+    assert causes_in([assign.clone(), cast, minus]) == ["operator= of a/Vec.hpp: 0", "operator Arr* of a/Mtx.hpp: 1", "operator- of a/Vec.hpp: 2"]
+    assert causes_in([assign, copy]) == ["TVec3& operator=(const Vec& o) of a/Vec.hpp: 0", "TVec3& operator=(const TVec3& o) of a/Vec.hpp: 1"]
+    // `get` is new in one class. The other header calls it before and after, on something else.
+    let get: (str, u64, u64, str, str) = ("a/Vec.hpp", 9, 9, "", "\tf32 get() const { return x; }\n")
+    let user: (str, u64, u64, str, str) = ("a/Mtx.hpp", 9, 9, "\tf32 scale() { return p.get() * 2; }\n", "\tf32 scale() { f32 s = p.get(); return s * 2; }\n")
+    assert causes_in([get.clone(), user]) == ["get of a/Vec.hpp: 0", "scale of a/Mtx.hpp: 1"]
+    // This one needs the new getter: it goes out with it, and has its own vote.
+    let needs: (str, u64, u64, str, str) = ("a/Mtx.hpp", 9, 9, "\tf32 scale() { return v.x; }\n", "\tf32 scale() { return v.get(); }\n")
+    assert causes_in([get, needs]) == ["get of a/Vec.hpp: 0 1", "scale of a/Mtx.hpp: 1"]
+}
+
 priv fn a_hunk(to: u64, old: str, new: str) -> Hunk { Hunk { file: "x.cpp", at: to, to, old: old.clone(), new: new.clone() } }
 
 test "a hunk goes out and all other lines keep their numbers" {
