@@ -113,7 +113,9 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
     if (!game && (!fake || !pending || command === "import"))
       return yield* new WorkerError({ message: "A prepared game is required for live work and imports." })
     const model = yield* Config.String("ENGINE_MODEL").pipe(Config.withDefault("claude-opus-5-6"))
+    const retries: Pending[] = []
     const config = {
+      ...(pending && { batchRetry: (job: Pending) => retries.push(job) }),
       factsTool: yield* Config.String("ENGINE_REVIEW_FACTS").pipe(Config.withDefault("./facts-tool")),
       search: yield* Config.Boolean("ENGINE_SEARCH").pipe(Config.withDefault(true)),
       image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
@@ -185,7 +187,8 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
         Effect.catchCause(() => Effect.void)
       )
     }).pipe(Effect.scoped)
-    const task = pending ? queue(pending, workers, dispatch)
+    const task = pending ? queue(pending, workers, dispatch).pipe(
+      Effect.andThen(() => queue(retries, workers, dispatch)))
       : runContinuously(journal.db, resolve(game), values.workers === undefined ? undefined : workers, dispatch, !!fake,
           values["requeue-nudges"])
     yield* task.pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {

@@ -194,8 +194,10 @@ The shell returns raw output because an arbitrary command can combine or transfo
 Draft and compiler examples use the prepared game’s original sources in `build/gc-base/people`.
 The local game and private Daytona image must both contain that directory. The shared update leaves it untouched.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
-For missing, empty or incomplete measurements the judge sees the reason and must check every edit without the missing evidence.
-Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
+The facts tool runs at normal priority with a 300-second limit. This time does not use the coding budget.
+After missing, empty or incomplete measurements, the engine tries once more in a fresh sandbox.
+A second failure refuses the patch with the reason. Neither judge sees it. A repair returns to the queue once.
+Disabling the kit blocks new reviews.
 
 A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
@@ -436,7 +438,7 @@ No new or deeper fall is allowed. A code fall must cost at most 0.5 points and r
 Otherwise the engine sends the patch back for a fresh check and review.
 The engine compares code falls by unit and function. Both scores must agree within 0.05 points.
 If a worker and a clean check disagree, the engine retries once only when the base changed.
-If the repair measurements disagree with the clean check twice, the repair job records an engine fault.
+A mismatch with the clean check counts as a failed measurement.
 The journal counts a repair separately. Each function that reaches 100% counts in `gained`. The unfinished target remains available.
 If the import finishes its own target, the engine reviews the whole patch as a normal match with its support and permitted falls.
 

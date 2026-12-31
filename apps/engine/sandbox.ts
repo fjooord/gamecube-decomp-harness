@@ -153,7 +153,7 @@ export function commands(name: string, exec: Execute, commandSeconds: number, re
   const gc = (args: string[], input?: string) => {
     const command = ["/opt/gc/gc", ...args]
     if (args[0] === "check") {
-      const check = exec(command, "", Math.max(120, commandSeconds))
+      const check = exec(command, "", Math.max(300, commandSeconds))
       if (!restart) return check
       return check.pipe(Effect.catchIf(error => /resource temporarily unavailable|cannot fork|unable to create thread|pids limit/i.test(error.message),
         () => restart.pipe(Effect.andThen(check))))

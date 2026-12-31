@@ -2,7 +2,8 @@ import { Cause, Data, Effect, Exit, Schema, Scope } from "effect"
 import { conversation } from "./agent"
 import { measureFacts } from "./facts"
 import type { Approval } from "./jobs"
-import type { Script } from "./fake"
+import { scriptedFacts, type Script } from "./fake"
+import { requeueRepair, type Pending } from "./lead/run"
 import type { Block, Reply } from "./gateway"
 import { AgentHost, type Tool } from "./mcp"
 import type { ModelConfig } from "./model"
@@ -16,7 +17,7 @@ import { sandbox, type Sandbox, type SandboxConfig, type SandboxError } from "./
 import type { SharedGame } from "./measure"
 import type { Journal } from "./store"
 import { tools, type Progress } from "./tools"
-import { missingRepairFacts, repairSearch } from "./repair"
+import { repairSearch } from "./repair"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
@@ -69,10 +70,12 @@ function observe(journal: Journal, id: string, config: WorkerConfig, tools: Tool
 export type WorkerConfig = SandboxConfig & ModelConfig & {
   search?: boolean
   factsTool?: string
+  batchRetry?: (job: Pending) => void
+  factsClock?: (busy: boolean) => void
   open?: (game: string, bundle?: SandboxConfig["bundle"]) => Effect.Effect<Sandbox, SandboxError, Scope.Scope>
   reviewerModel?: string; writeUpMs?: number; shared?: SharedGame; commit?: string
   releaseVersion?: Effect.Effect<void>
-  imported?: { patch: string; note: string; allow?: Approval; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; settledJob?: string; reviewFrames?: boolean }
+  imported?: { patch: string; note: string; allow?: Approval; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; factsRetry?: boolean; settledJob?: string; reviewFrames?: boolean }
 }
 const diff = Schema.StructWithRest(Schema.Struct({
   function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows, stack_only: Schema.optionalKey(Schema.Boolean)
@@ -196,6 +199,16 @@ export const work = Effect.fn("engine.work")(function* (
   })
   const reviewer = script ? scriptedReviewer ?? clean : reader(reviewModel)
   const second = script ? scriptedSecond ?? clean : reader(secondModel)
+  // An extracted repair runs in a child job while the parent's CLI waits.
+  // Pause that same coding clock for both attempts, including box cleanup.
+  let measuringSince: number | undefined
+  const factsClock = config.factsClock ?? ((busy: boolean) => {
+    if (busy) measuringSince = Date.now()
+    else if (measuringSince !== undefined) {
+      state.deadline += Date.now() - measuringSince
+      measuringSince = undefined
+    }
+  })
   const extract = repairSearch(job.source)
   // Keep each publication under its own job. The worker still owns its
   // original session, reservation, private edits and coding deadline.
@@ -206,13 +219,11 @@ export const work = Effect.fn("engine.work")(function* (
       const shared = config.shared
       return yield* extract(changes, shared.latest, patch => Effect.gen(function* () {
         const { id: child, snapshot } = yield* shared.dispatch({ ...target, origin: "shared repair", from: id, note })
-        const candidate = { ...config, ...snapshot, imported: { patch, note, repair: true, extracted: features.tries } }
+        const candidate = { ...config, ...snapshot, factsClock, imported: { patch, note, repair: true, extracted: features.tries } }
         const result = yield* work(target, child, journal, candidate, unavailable, script && [], scriptedReviewer, scriptedSecond)
-          .pipe(Effect.provideService(AgentHost, host),
-            // The child journal owns this fault. Keep the parent worker's own result.
-            Effect.catchIf(e => e instanceof WorkerError && e.message === missingRepairFacts, () => Effect.succeed(undefined)))
-        if (result?.status === "held") state.stop = "repair-held"
-        return { job: child, check: result?.check }
+          .pipe(Effect.provideService(AgentHost, host))
+        if (result.status === "held") state.stop = "repair-held"
+        return { job: child, check: result.check }
       }).pipe(Effect.scoped), whole)
     })
   const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable, {
@@ -228,9 +239,13 @@ export const work = Effect.fn("engine.work")(function* (
       { codeRight: config.imported ? "import" as const : "auto" as const }),
     ...(!config.imported && config.shared && { tryRepair }),
     recheckPatch: recheck, verifyMatch: !!config.shared && !config.imported,
-    facts: check => base && config.factsTool && config.factsTool !== "false"
-      ? measureFacts(job, id, journal, config.image, base, config.factsTool, check, state.commit)
-      : Effect.succeed(undefined)
+    facts: check => Effect.gen(function* () {
+      if (script && (!base || !config.factsTool)) return yield* scriptedFacts()
+      if (!base || !config.factsTool || config.factsTool === "false") return
+      factsClock(true)
+      return yield* measureFacts(job, id, journal, config.image, base, config.factsTool, check, state.commit)
+        .pipe(Effect.ensuring(Effect.sync(() => factsClock(false))))
+    })
   })
   journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   const stoppedForHold = () => state.stop === "held" || state.stop === "repair-held"
@@ -245,6 +260,12 @@ export const work = Effect.fn("engine.work")(function* (
       return { status: "rejected", stoppedBy: "conflict", check: undefined }
     }
     yield* checkFinish(note, true, true)
+    if (state.retryRepair && !config.imported.factsRetry) {
+      const retry = { unit: job.unit, symbol: job.symbol, source: job.source,
+        imported: { ...config.imported, from: id, factsRetry: true } }
+      if (config.batchRetry) config.batchRetry(retry)
+      else requeueRepair(journal.db, retry)
+    }
     if (state.stop === "held") return held
     if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
     const status = state.clue ? "clue" : state.best ? "passed" : state.check?.status ?? "rejected"
@@ -314,7 +335,7 @@ Already tried: ${JSON.stringify(history)}${earlier && earlier.score > first.scor
     for (;;) {
       const remaining = state.deadline - Date.now()
       if (remaining > 0) yield* Effect.sleep(remaining)
-      else if (state.reviewing || waitingSince !== undefined) yield* Effect.sleep(100)
+      else if (state.reviewing || measuringSince !== undefined || waitingSince !== undefined) yield* Effect.sleep(100)
       else break
     }
     state.stop ??= "timeout"

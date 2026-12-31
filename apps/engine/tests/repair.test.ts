@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
 import { imports } from "../jobs"
+import { scriptedFacts } from "../fake"
 import { Journal } from "../store"
 import { tools } from "../tools"
 import type { Input } from "../review"
@@ -158,7 +159,7 @@ test("a supported repair import that finishes the target gets ordinary whole-pat
     }, async input => {
       seen.push(input)
       return { text: JSON.stringify({ verdict: "natural", lines: [], why: "All callers checked." }), usage: emptyUsage() }
-    }, () => {}, { repair: true, importSupport: support, second: async input => {
+    }, () => {}, { facts: scriptedFacts, repair: true, importSupport: support, second: async input => {
       expect(input).toEqual(seen[0])
       return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Repair verified." }), usage: emptyUsage() }
     } })

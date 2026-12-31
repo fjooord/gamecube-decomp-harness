@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { Database } from "bun:sqlite"
 import { Effect, Schema } from "effect"
-import { call, scripted, fixture as fixtureSchema } from "../fake"
+import { call, scriptedFacts, scripted, fixture as fixtureSchema } from "../fake"
 import { Journal } from "../store"
 import { tools } from "../tools"
 import { imports, jobs } from "../jobs"
@@ -106,7 +106,7 @@ test("image capabilities control accessor tests, prompt and cumulative check tri
       const reader = new Reader(j.db)
       reader.read()
       expect(reader.workerPrompt).toBe(prompt.content)
-      expect(facts).toEqual([{ missing: expect.stringContaining("facts tool disabled"), ...(enabled && { falls: [], evidence }) }])
+      expect(facts).toMatchObject([{ edits: { complete: true }, ...(enabled && { falls: [], evidence }) }])
       if (enabled) {
         expect(data.checks[0]).not.toHaveProperty("fresh")
         expect(data.result.check).toMatchObject({ falls: [], evidence })
@@ -143,7 +143,7 @@ test("only imports accept a bounded lead claim and pass it as one argument", asy
       expect(input.support).toEqual({ claim: support, instructions: "Support claimed by the lead, verify it in the tree." })
       expect(input.facts?.evidence).toEqual(["Chance 0.35"])
       return decision("natural")
-    }, () => {}, { second: async () => decision("natural"), importSupport: support })
+    }, () => {}, { facts: scriptedFacts, second: async () => decision("natural"), importSupport: support })
     await Effect.runPromise(checkFinish(row.note, true, true))
     expect(calls).toEqual([["check", "--function", job.symbol, "--unit", job.unit, "--support", support]])
     expect(j.export(id)!.result.check.support).toBe(support)
@@ -166,7 +166,7 @@ test("a disagreement on code falls blocks review and retries once only on a new 
         reviews++
         return decision("unsure")
       }, () => {}, {
-        second: async () => decision("natural"),
+        facts: scriptedFacts, second: async () => decision("natural"),
         shared: { latest: () => moved ? "new" : "old", origin: () => undefined,
           integrate: () => Effect.die("must not integrate") },
         refresh: () => {
@@ -207,7 +207,7 @@ test("only a fresh check of the same patch can authorize falls or supply review 
       }, async input => {
         inputs.push(input.facts)
         return decision("natural")
-      }, () => {}, { second: async () => decision("natural"), recheckPatch: (patch, args) => {
+      }, () => {}, { facts: scriptedFacts, second: async () => decision("natural"), recheckPatch: (patch, args) => {
         expect(patch).toBe("edited")
         calls.push(args)
         return Effect.succeed(JSON.stringify({ ...worker, falls, evidence, ...change }))
@@ -220,7 +220,7 @@ test("only a fresh check of the same patch can authorize falls or supply review 
         expect(saved.checks[0].status).toBe("rejected")
         expect(inputs).toEqual([])
       } else {
-        expect(inputs).toEqual([{ falls, evidence, missing: expect.stringContaining("facts tool disabled") }])
+        expect(inputs).toMatchObject([{ falls, evidence, edits: { complete: true } }])
         expect(saved.checks[0]).toMatchObject({ falls, evidence, fresh: true })
         expect(saved.result.check).toMatchObject({ falls, evidence, fresh: true })
       }
@@ -258,7 +258,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
         seen.push(input.facts)
         return decision(input.after.includes("forced") ? "nudge" : "natural")
       })
-    expect(seen).toEqual(Array(2).fill({ warnings, evidence, missing: expect.stringContaining("facts tool disabled") }))
+    expect(seen).toMatchObject(Array(2).fill({ warnings, evidence, edits: { complete: true } }))
     const answers = exported.answers.filter(a => a.name === "finish").map(a => JSON.parse(a.text))
     expect(answers).toMatchObject([{ status: "clue", warnings }, { status: "passed", warnings }])
     expect(exported.checks).toMatchObject([{ warnings, evidence }, { warnings, evidence }])
