@@ -93,7 +93,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       image: yield* Config.String("ENGINE_IMAGE").pipe(Config.withDefault("gc-worker")),
       commandSeconds: 120,
       model,
-      reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer(model))),
+      reviewerModel: yield* Config.String("ENGINE_REVIEWER_MODEL").pipe(Config.withDefault(defaultReviewer)),
       thinking: yield* Config.schema(Schema.Literals(["low", "medium", "high", "xhigh"]), "ENGINE_THINKING").pipe(Config.withDefault("high")),
       contextWindow: yield* Config.Int("ENGINE_CONTEXT").pipe(Config.withDefault(contextFor(model)))
     }

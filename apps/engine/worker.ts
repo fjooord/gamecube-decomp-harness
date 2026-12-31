@@ -127,7 +127,7 @@ export const work = Effect.fn("engine.work")(function* (
     }
     pauseQueue(down)
   }
-  const reviewModel = config.reviewerModel ?? defaultReviewer(config.model)
+  const reviewModel = config.reviewerModel ?? defaultReviewer
   const reviewer: Reviewer = script ? scriptedReviewer ?? (async () => ({
     text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
