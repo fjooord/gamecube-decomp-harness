@@ -1,14 +1,64 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { Database } from "bun:sqlite"
+import { copyFileSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Journal } from "../store"
+import { recorder } from "../measure"
+import { historyPath, readBuilds } from "../measure/history"
 import { Reader, outcome } from "../view/reader"
 import { viewerJournal } from "../view/server"
 
 const job = { unit: "unit", symbol: "add", source: "src/add.c", place: 1, places: 2, waiting: 3 }
 const usage = { input: 20, cacheWrite: 2, cacheRead: 100, output: 10 }
 const check = { status: "passed", score_before: 95, score_after: 100, reasons: [], patch: "+return a+b;" }
+
+test("overwriting a journal in place resets cached rows and both browser cursors", () => {
+  const dir = mkdtempSync(join(tmpdir(), "journal-copy-"))
+  const path = join(dir, "run.sqlite"), replacement = join(dir, "new.sqlite")
+  const source = viewerJournal(path, true)
+  function record(file: string, symbols: string[], exact: number) {
+    const j = new Journal(file)
+    j.db.run("PRAGMA journal_mode=DELETE")
+    const builds = new Database(historyPath(j.db), { create: true })
+    for (const symbol of symbols) {
+      const id = j.start({ ...job, symbol })
+      j.end(id, "nothing", {})
+      if (symbol === symbols[0]) recorder(builds, id).record(null, {
+        exact, total: 100, matchedBytes: exact, codeBytes: 100, report: symbol, changes: []
+      })
+    }
+    builds.close()
+    j.db.close()
+  }
+  try {
+    record(path, ["old"], 10)
+    const inode = statSync(path).ino
+    const old = source.open()
+    const first = old.reader.read()
+    const [baseline] = readBuilds(old.journal.db, 0).builds
+    expect(baseline.result).toMatchObject({ exact: 10 })
+    for (const symbols of [["new"], ["other", "extra"]]) {
+      record(replacement, symbols, 80)
+      copyFileSync(replacement, path)
+      copyFileSync(replacement + ".builds.sqlite", path + ".builds.sqlite")
+      expect(statSync(path).ino).toBe(inode)
+      const { journal, reader } = source.open()
+      const same = reader.instance === first.instance
+      const data = reader.read(same ? first.cursor : 0)
+      const history = readBuilds(journal.db, same ? baseline.seq : 0)
+      expect(data.instance).not.toBe(first.instance)
+      expect(data.rows.map(r => r.symbol)).toEqual(symbols)
+      expect(history.builds.map(b => b.result)).toMatchObject([{ exact: 80 }])
+      expect(source.open().reader.read(data.cursor).rows).toEqual([])
+      rmSync(replacement)
+      rmSync(replacement + ".builds.sqlite")
+    }
+  } finally {
+    source.close()
+    rmSync(dir, { recursive: true })
+  }
+})
 
 test("the viewer reopens a replaced journal and retries after a missing or broken backup", () => {
   const dir = mkdtempSync(join(tmpdir(), "journal-"))
@@ -42,6 +92,42 @@ test("the viewer reopens a replaced journal and retries after a missing or broke
     source.close()
     rmSync(dir, { recursive: true })
   }
+})
+
+test("an append preserves the instance but restoring an earlier copy of the same run resets it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "journal-restore-"))
+  const path = join(dir, "run.sqlite"), backup = join(dir, "saved.sqlite")
+  const source = viewerJournal(path, false)
+  try {
+    const writer = new Journal(path)
+    writer.db.run("PRAGMA journal_mode=DELETE")
+    writer.start(job)
+    copyFileSync(path, backup)
+    const first = source.open().reader.read()
+    writer.start({ ...job, symbol: "later" })
+    writer.db.close()
+    const later = source.open().reader.read(first.cursor)
+    expect(later.instance).toBe(first.instance)
+    expect(later.rows.map(r => r.symbol)).toEqual(["later"])
+    copyFileSync(backup, path)
+    const restored = source.open().reader.read()
+    expect(restored.instance).not.toBe(later.instance)
+    expect(restored.rows.map(r => r.symbol)).toEqual([job.symbol])
+  } finally {
+    source.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test("the worker model comes from its model event, independently of the gate reviewer", () => {
+  const journal = new Journal(":memory:")
+  const id = journal.start(job)
+  const reader = new Reader(journal.db)
+  const before = reader.read()
+  journal.event(id, "model", { model: "claude-opus-5-6", thinking: "high" })
+  journal.event(id, "reviewer", { model: "other" })
+  expect(reader.read(before.cursor).rows[0]).toMatchObject({ model: "claude-opus-5-6", thinking: "high" })
+  journal.db.close()
 })
 
 test("the reader sends only changed jobs and new timeline entries", () => {
@@ -138,6 +224,43 @@ test("continued replies do not reset the last tool or test clock", () => {
   expect(before.rows[0]).toMatchObject({ last: 183000, lastCall: 1000, lastTest: 2000, replies: 2, gapMs: 181000 })
   journal.event(id, "call", { toolName: "diff" }, 0, 184000)
   expect(reader.read(before.cursor).rows[0]).toMatchObject({ replies: 0, maxReplies: 2, lastCall: 184000, lastTest: 2000 })
+  journal.db.close()
+})
+
+test("CLI write-up errors stay visible without losing a saved natural patch", () => {
+  const journal = new Journal(":memory:")
+  const id = journal.start(job)
+  const reader = new Reader(journal.db)
+  journal.event(id, "initial", { score: 95 })
+  journal.event(id, "check", check)
+  journal.event(id, "review", { verdict: "natural" })
+  journal.accept(id, { ...check, review: { verdict: "natural" } })
+  journal.event(id, "write-up", "Matched")
+  const before = reader.read()
+  journal.event(id, "write-up-error", "Write-up timed out.")
+  journal.end(id, "passed", { stoppedBy: "passed" })
+  const after = reader.read(before.cursor, id)
+  expect(after.rows[0]).toMatchObject({
+    status: "passed", reason: "passed · Write-up failed", initial: 95, final: 100, savedNatural: true
+  })
+  expect(after.events.map(e => e.kind)).toEqual(["write-up-error", "closed"])
+  journal.db.close()
+})
+
+test("new jobs appended to a recording keep their own live provenance", () => {
+  const journal = new Journal(":memory:")
+  const old = journal.start(job)
+  journal.db.run("UPDATE event SET data=json_set(data,'$.afterRun',json('true')) WHERE kind='start'")
+  journal.end(old, "passed", { check })
+  const reader = new Reader(journal.db)
+  const before = reader.read()
+  expect(before).toMatchObject({ afterRun: true, recorded: 1 })
+  const live = journal.start(job)
+  const next = reader.read(before.cursor)
+  expect(next).toMatchObject({ afterRun: false, recorded: 1 })
+  expect(next.rows).toHaveLength(1)
+  expect(reader.read(0, old).afterRun).toBe(true)
+  expect(reader.read(0, live).afterRun).toBe(false)
   journal.db.close()
 })
 

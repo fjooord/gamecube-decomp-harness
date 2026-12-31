@@ -1,0 +1,201 @@
+/** Read-only journal data in the game workspace. The normal server keeps its operator controls. */
+import { UiSchema } from "@effect/ui";
+import { Html } from "@effect/ui/html";
+import { Schema } from "effect";
+import { Button, EmptyState, InfoRows, PageHeader, PanelSection, PanelTitle } from "@/components/primitives";
+import { num } from "@/lib/format";
+import { WorkspacePageEvents, WorkspacePageProps, workspaceRoute } from "../_lib/page";
+import { WORKSPACE_SECTIONS, WorkspaceSection } from "@/routing";
+import { EngineTrace } from "../trace/EngineTrace";
+import { EngineProgressPanel } from "./subphases/run/components/progress-panel";
+import { EngineWorkTables } from "./subphases/run/components/work-tables";
+import { activity, buildQueue, codePercent, formatScore, signed, stamp, summary, uniqueTargets, type Snapshot } from "./journalSummary";
+
+const Message = UiSchema.TaggedEnum({
+  Search: { text: Schema.String },
+  Filter: { filter: Schema.String },
+  Metric: { code: Schema.Boolean },
+  Range: { range: Schema.String },
+  Open: { section: WorkspaceSection, history: Schema.Boolean },
+});
+const definition = Html.component({
+  name: "JournalPage", props: WorkspacePageProps, events: WorkspacePageEvents, message: Message,
+  model: Schema.Struct({ text: Schema.String, filter: Schema.String, code: Schema.Boolean }),
+});
+
+type Link = (id: string) => string;
+function history<M>(h: Html.H<M>, s: Snapshot, href: Link) {
+  const jobs = new Map(s.rows.map(r => [r.id, r]));
+  const rows = s.builds.filter(b => b.at >= s.since).reverse();
+  if (!rows.length) return EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No builds in this period." });
+  return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
+    h.table.class("min-w-[800px]").children(
+      h.thead.children(h.tr.children([s.recorded ? "Run time" : "Measured", "Patch", "Exact", "Matched code", "Changes"].map(label =>
+        h.th.key(label).children(label)))),
+      h.tbody.children(rows.map(({ at, job, seq, result }) =>
+        h.tr.key(String(seq)).class("row-rhythm-1").children(
+          h.td.children(stamp(at) + (!s.afterRun && s.recorded && (!job || jobs.get(job)?.afterRun) ? " · Recorded" : "")),
+          h.td.children(job ? h.a.attr("href", href(job)).class("text-fg hover:underline").children(jobs.get(job)?.symbol ?? "#" + seq) : "Baseline"),
+          "reason" in result ? h.td.attr("colspan", "3").class("whitespace-normal break-words text-warn").children(
+            result.reason,
+            result.declines?.map((c, i) => h.div.key(String(i)).class("text-down")
+              .children(c.unit + " · " + c.symbol + " " + formatScore(c.before) + " → " + formatScore(c.after))),
+          ) : [
+            h.td.key("exact").children(num(result.exact)),
+            h.td.key("code").children(codePercent(result).toFixed(3) + "%"),
+            h.td.key("changes").class("whitespace-normal break-words").children(h.details.children(
+              h.summary.class("cursor-pointer").children(num(result.changes.length) + (result.changes.length === 1 ? " function" : " functions")),
+              result.changes.map((c, i) => h.div.key(String(i)).class(c.after < c.before ? "text-down" : "text-up")
+                .children(c.unit + " · " + c.symbol + " " + formatScore(c.before) + " → " + formatScore(c.after))),
+              h.div.class("break-all text-dim").children("Report " + result.report),
+            )),
+          ],
+        ))),
+    ),
+  );
+}
+
+function jobList<M>(h: Html.H<M>, s: Snapshot, href: Link, search: string, reviews: boolean) {
+  const rows = s.rows.filter(r => (!reviews || r.exact || r.verdict) && (r.ended === null || r.ended >= s.since) &&
+    [r.unit, r.symbol, r.source, r.id, r.verdict].join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a, b) => Number(Boolean(a.ended)) - Number(Boolean(b.ended)) || b.last - a.last);
+  return h.div.class("min-w-0 overflow-auto border border-line bg-card").children(
+    h.table.class("min-w-[800px]").children(
+      h.thead.children(h.tr.children(["Last event", "Function", "Tests", "Best test", "Saved", "Gate", "Job"].map(label =>
+        h.th.key(label).children(label)))),
+      h.tbody.children(rows.map(r => h.tr.key(r.id).class("row-rhythm-1").children(
+        h.td.children(stamp(r.last)), h.td.children(h.a.attr("href", href(r.id)).class("text-fg underline").children(r.symbol)),
+        h.td.children(num(r.tests)), h.td.children(formatScore(r.best)), h.td.children(formatScore(r.final)),
+        h.td.children(r.verdict || (r.exact ? "No verdict" : "–")), h.td.children(r.ended === null ? r.step : r.status),
+      ))),
+    ),
+    rows.length ? null : EmptyState(h, { children: "No jobs in this selection." }),
+  );
+}
+
+export const JournalPage = definition.make({
+  init: () => ({ text: "", filter: "", code: false }),
+  update: {
+    Search: ($, { text }) => $.evolve({ text, filter: "" }),
+    Filter: ($, { filter }) => $.evolve({ filter }),
+    Metric: ($, { code }) => $.evolve({ code }),
+    Range: ($, { range }) => $.emit(WorkspacePageEvents.RequestedRange({ range })),
+    Open: ($, { section, history }) => $.emit(WorkspacePageEvents.RequestedNavigate({
+      route: { kind: "workspace", section, ...(history ? { harnessSub: "artifacts" as const } : {}) },
+    })),
+  },
+  view: (h, model) => {
+    const route = workspaceRoute(h.props.route);
+    const journal = h.props.journal;
+    const s = journal?.snapshot;
+    if (!s) return h.p.class("p-4 text-dim").attr("role", "status").children(journal?.offline ? "Waiting for the journal…" : "Reading journal…");
+    const { section } = route;
+    const isHistory = route.harnessSub === "artifacts";
+    const detail = route.harnessDetail?.kind === "attempt";
+    const job = detail ? s.rows[0] : undefined;
+    const href = (id: string) => "/harness/run/attempt/" + encodeURIComponent(id) + "?range=" + journal.range;
+    const open = (section: WorkspaceSection, history = false) => Message.Open({ section, history });
+    const { measured, active, finished, saved, checked, models } = summary(s);
+    const metric = measured?.latest.result;
+    const { pending, reasons } = buildQueue(s);
+    const title = WORKSPACE_SECTIONS.find(i => i.id === section)?.label ?? "Harness";
+    const choose = (label: string, code: boolean) => Button(h, {
+      children: label, onClick: Message.Metric({ code }), tone: model.code === code ? "primary" : "default",
+    });
+    const search = h.input.attr("type", "search").attr("aria-label", "Find function").attr("placeholder", "Find function…")
+      .class("min-w-0 w-44 max-w-full").value(model.text).on("input", ({ value }) => Message.Search({ text: value }));
+    const chart = () => h.div.key("progress").class("min-w-0 overflow-hidden border border-line bg-panel").children(
+      h.div.class("flex flex-wrap items-center justify-between gap-2 px-3 py-2").children(
+        h.div.class("flex flex-wrap items-baseline gap-2").children(
+          PanelTitle(h, { className: "mb-0", children: model.code ? "Full build · Matched code" : "Full build" }),
+          metric && measured ? h.strong.class("text-sm tabular-nums text-fg").children(
+            model.code ? codePercent(metric).toFixed(3) + "%" : metric.exact.toLocaleString() + " / " + metric.total.toLocaleString(),
+          ) : null,
+          measured?.points.length ? h.span.class((model.code ? measured.code : measured.exact) < 0 ? "text-down" : "text-up")
+            .children(model.code ? signed(measured.code, 3) + " pp" : signed(measured.exact)) : null,
+        ),
+        h.div.class("flex gap-2").children(choose("Exact", false), choose("Code %", true)),
+      ),
+      measured ? EngineProgressPanel(h, { builds: s.builds, since: s.since, byCode: model.code })
+        : EmptyState(h, { children: s.state === "unavailable" ? "Build history unavailable." : "No combined build measured yet." }),
+      h.div.class("flex flex-wrap items-center gap-3 px-3 py-2 text-[11px] text-dim").children(
+        measured ? h.span.children((measured.points.length ? "" : "No builds in range · ") +
+          (s.recorded ? "Run time " : "Measured ") + stamp(measured.latest.at)) : null,
+        measured && s.now - measured.latest.at > 3_600_000 ? h.span.class("text-warn").children("Over an hour old") : null,
+        h.span.class(pending ? "text-warn" : "text-dim").children(pending === null ? "Queue unknown" : num(pending) + " awaiting build"),
+        measured ? h.button.attr("type", "button").class(reasons ? "text-warn hover:underline" : "text-dim hover:underline")
+          .on("click", open("harness", true)).children(num(measured.refused.length) + " refused" + (reasons ? " · " + reasons : "")) : null,
+        measured?.drops.length ? h.span.class("text-down").children(num(measured.drops.length) + " declines") : null,
+        !s.gate && s.builds.length > 1 ? h.span.children("Separate review · No gate verdicts in journal") : null,
+      ),
+    );
+    const content = () => {
+      if (detail) return job ? EngineTrace(h, { s, job, href }) : EmptyState(h, { children: "Job not found." });
+      if (section === "knowledge") return PanelSection(h, { children: [
+        PanelTitle(h, { children: "Recent lessons, facts, links, and follow-ups" }),
+        s.library?.length ? h.div.children(s.library.map((row, i) =>
+          h.details.key(String(i)).class("border-t border-line py-2").children(
+            h.summary.class("cursor-pointer").children(String(row.id) + " · " + String(row.symbol)),
+            h.pre.class("whitespace-pre-wrap break-words").children(JSON.stringify(row, null, 2))))) : "No records available.",
+      ] });
+      if (section === "agents" || section === "trace" || section === "reviews") return [
+        ...(s.prompts ?? []).map((p, i) => h.details.key(String(i)).class("border border-line p-3 text-soft").children(
+          h.summary.class("cursor-pointer").children(i ? "Write-up prompt" : "Worker prompt"),
+          h.pre.class("whitespace-pre-wrap break-words").children(p))),
+        search, jobList(h, s, href, model.text, section === "reviews"),
+      ];
+      if (section === "overview") return [
+        chart(),
+        InfoRows(h, { rows: [
+          ["Active", num(active.length) + " workers"],
+          ...(models ? [["Worker model", models] as [string, string]] : []),
+          ["Finished", num(finished.length) + " jobs on " + num(uniqueTargets(finished)) + " functions"],
+          ["100% tests", num(finished.reduce((sum, r) => sum + r.perfectTests, 0)) + " attempts in finished jobs"],
+          ["100% checks", num(uniqueTargets(checked)) + " functions passed a compiler check"],
+          ["Natural", s.gate ? num(uniqueTargets(saved)) + " saved functions" : "Gate not recorded"],
+          ["Full build", metric ? metric.matchedBytes.toLocaleString() + " / " + metric.codeBytes.toLocaleString() + " matched code bytes" : "Not measured"],
+        ] }),
+        Button(h, { children: "Build history", onClick: open("harness", true) }),
+      ];
+      if (isHistory) return history(h, s, href);
+      return [
+        chart(),
+        h.div.key("work").class("min-w-0 border border-line bg-panel").children(
+          h.div.class("flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs text-soft").children(
+            h.div.class("flex flex-wrap items-center gap-3").children(
+              h.strong.class("text-up").children(num(active.length) + " active"),
+              models ? h.span.class("text-fg").children(models) : null,
+              h.span.children(num(finished.length) + " finished"),
+              h.span.children(num(checked.length) + " compiler-checked at 100%"),
+              s.gate ? h.span.children(num(uniqueTargets(saved)) + " natural") : !measured || s.builds.length <= 1 ? h.span.children("Gate not recorded") : null,
+            ), search,
+          ),
+          EngineWorkTables(h, { s, href, text: model.text, filter: model.filter, onFilter: filter => Message.Filter({ filter }) }),
+        ),
+      ];
+    };
+    const recording = s.afterRun ? " · Gate and builds added after the run"
+      : !detail && s.recorded ? " · Gate and builds added after the run for " + num(s.recorded) + " earlier jobs" : "";
+    return h.div.class("contents").children(
+      PageHeader(h, {
+        kicker: job?.unit ?? "Super Mario Sunshine",
+        title: job?.symbol ?? title,
+        right: Button(h, { onClick: detail || section !== "harness" ? open("harness") : open("agents"),
+          children: detail || section !== "harness" ? "Run" : "Agents" }),
+      }).key("header"),
+      h.div.key("body").class("@container grid auto-rows-max min-h-0 flex-1 content-start gap-4 overflow-auto p-4").children(
+        !detail && section !== "knowledge" ? h.nav.attr("aria-label", "Harness views").class("flex flex-wrap items-center gap-2").children(
+          section === "harness" ? [
+            Button(h, { children: "Run", tone: !isHistory ? "primary" : "default", onClick: open("harness") }),
+            Button(h, { children: "History", tone: isHistory ? "primary" : "default", onClick: open("harness", true) }),
+          ] : null,
+          h.span.class("ml-auto text-[11px] text-dim").children(activity(s) + (s.last ? " · " + stamp(s.last) : "") + recording),
+          h.select.attr("aria-label", "Period").class("w-auto").value(journal.range).on("change", ({ value }) => Message.Range({ range: value }))
+            .children([["all", "All time"], ["day", "Last 24h"], ["today", "Today"], ["hour", "Last hour"]].map(([key, label]) =>
+              h.option.key(key!).attr("value", key).children(label))),
+        ) : recording ? h.span.class("text-[11px] text-dim").children(activity(s) + recording) : null,
+        content(),
+      ),
+    );
+  },
+});

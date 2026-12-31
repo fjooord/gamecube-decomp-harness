@@ -5,6 +5,8 @@ export type Item = {
   unit: string
   symbol: string
   source: string
+  model?: string
+  thinking?: string
   started: number
   ended: number | null
   place: number
@@ -26,6 +28,7 @@ export type Item = {
   verdict: string
   exact: boolean
   savedNatural: boolean
+  afterRun: boolean
   revision: number
 }
 export type Entry = { seq: number; at: number; kind: string; data: string }
@@ -50,6 +53,7 @@ export class Reader {
   private places = 0
   private waiting: number | null = null
   private gate = false
+  private recorded = 0
   private inferred = false
   private replay: boolean
   private generation = 0
@@ -61,9 +65,21 @@ export class Reader {
     this.replay = !!db.query("SELECT 1 FROM sqlite_master WHERE name='replay'").get()
   }
 
+  // Restoring an earlier backup can keep the first job but remove or replace
+  // the event we last sent. Check its job and timestamp before reading deltas.
+  resume(db: Database) {
+    if (this.cursor) {
+      const tail = db.query<{ job: string }, [number, number]>(
+        "SELECT job FROM event WHERE rowid=? AND at=?").get(this.cursor, this.last)
+      if (!tail || this.rows.get(tail.job)?.revision !== this.cursor) return false
+    }
+    this.db = db
+    return true
+  }
+
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','call','answer','closed','initial','retry','review-retry','review-unreadable')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -79,6 +95,7 @@ export class Reader {
   private apply({ job, at, kind, data, seq }: Entry & { job: string }) {
     const d = JSON.parse(data)
     if (kind === "start") {
+      if (d.afterRun === true) this.recorded++
       let place = d.place ?? 1
       while (this.active.has(place)) place++
       this.active.add(place)
@@ -111,6 +128,7 @@ export class Reader {
         verdict: "",
         exact: false,
         savedNatural: false,
+        afterRun: d.afterRun === true,
         revision: seq
       })
     }
@@ -118,6 +136,10 @@ export class Reader {
     if (!row) return
     row.last = at
     row.revision = seq
+    if (kind === "model" && typeof d?.model === "string") {
+      row.model = d.model
+      if (typeof d.thinking === "string") row.thinking = d.thinking
+    }
     if (kind === "reviewer" || kind === "review") this.gate = true
     if (((kind === "message" && d.role === "assistant") || kind === "review" || kind === "review-unreadable") && d.usage) {
       const u = d.usage
@@ -177,6 +199,7 @@ export class Reader {
       row.step = "Looking"
     }
     if (kind === "write-up") row.step = "Write-up"
+    if (kind === "write-up-error") row.step = "Write-up failed"
     if (kind === "closed") {
       const record = this.result(job)
       row.status = d.status
@@ -190,6 +213,7 @@ export class Reader {
           record?.reason ??
           ([record?.stoppedBy, ...(record?.check?.reasons ?? [])].filter(Boolean).join(" · ") || d.status)
       ).split("\n")[0] ?? ""
+      if (row.step === "Write-up failed") row.reason += " · Write-up failed"
       this.active.delete(row.place)
     }
   }
@@ -200,6 +224,13 @@ export class Reader {
   }
 
   read(after = 0, id = "", range = "all", midnight = 0) {
+    // A replay can advance or rewind while a large batch is being read. The
+    // worker rows and the cutoff for the build chart must share one clock.
+    if (this.replay) return this.db.transaction(() => this.readAtClock(after, id, range, midnight))()
+    return this.readAtClock(after, id, range, midnight)
+  }
+
+  private readAtClock(after: number, id: string, range: string, midnight: number) {
     const replay = this.replay
       ? this.db
           .query<{ clock: number; finished: number; generation: number }, []>(
@@ -214,6 +245,7 @@ export class Reader {
       this.usage = []
       this.active.clear()
       this.gate = this.inferred = false
+      this.recorded = 0
       this.waiting = null
       this.cursor = this.places = this.last = after = 0
     }
@@ -256,7 +288,9 @@ export class Reader {
       places: this.places,
       waiting: this.waiting,
       inferred: this.inferred,
-      gate: this.gate,
+      gate: this.gate || this.recorded > 0,
+      afterRun: row ? row.afterRun : this.recorded > 0 && this.recorded === this.rows.size,
+      recorded: this.recorded,
       rows: id ? (row ? [row] : []) : [...this.rows.values()].filter((r) => r.revision > after),
       events,
       result: events.length ? this.result(id) : undefined

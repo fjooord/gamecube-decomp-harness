@@ -3,24 +3,33 @@ import { Journal } from "../store"
 import { system, writeUp } from "../prompt"
 import { localFontResponse } from "../../server/src/infrastructure/http/local-fonts"
 import { Effect } from "effect"
-import { readBuilds } from "../measure/history"
+import { anchor, readBuilds } from "../measure/history"
 import { Reader } from "./reader"
 
 // A fresh backup can replace the file under a running viewer. Reopen it and
 // invalidate both browser cursors, even if the new recording reuses job IDs.
 export function viewerJournal(path: string, snapshot: boolean) {
-  let current: { dev: bigint; ino: bigint; journal: Journal; reader: Reader } | undefined
+  let current: {
+    dev: bigint; ino: bigint; ctimeNs: bigint; first: string | undefined; journal: Journal; reader: Reader
+  } | undefined
   function close() {
     current?.journal.db.close()
     current = undefined
   }
   function open() {
-    const { dev, ino } = statSync(path, { bigint: true })
-    if (current && current.dev === dev && current.ino === ino) return current
-    close()
+    const { dev, ino, ctimeNs } = statSync(path, { bigint: true })
+    const previous = current && current.dev === dev && current.ino === ino ? current : undefined
+    if (previous && previous.ctimeNs === ctimeNs && previous.first === anchor(previous.journal.db) &&
+        previous.reader.resume(previous.journal.db)) return previous
+    // A copy can preserve both inode and SQLite change counter. A fresh
+    // connection sees the new pages even if the old connection cached them.
     const journal = new Journal(path, true)
     try {
-      current = { dev, ino, journal, reader: new Reader(journal.db, snapshot) }
+      const first = anchor(journal.db)
+      const reader = previous && previous.first === first && previous.reader.resume(journal.db)
+        ? previous.reader : new Reader(journal.db, snapshot)
+      close()
+      current = { dev, ino, ctimeNs, first, journal, reader }
       return current
     } catch (error) {
       journal.db.close()
@@ -62,8 +71,8 @@ export const serveViewer = (path: string, port: number, hostname = "127.0.0.1", 
                 Number(q.get("midnight"))
               )
               const cursor = q.get("instance") === data.instance ? Number(q.get("build")) : 0
-              const history = data.replay ? { state: "missing", builds: [] }
-                : readBuilds(journal.db, Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0)
+              const history = readBuilds(journal.db, Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0,
+                data.replay ? data.now : undefined)
               const extra = q.get("section") === "agents" ? { prompts: [system, writeUp("<outcome>")] }
                 : q.get("section") === "knowledge" && !data.replay ? { library: journal.library(q.get("search") ?? "") }
                 : {}

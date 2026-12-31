@@ -1,0 +1,121 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Fiber, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import { vi } from "vitest";
+import type { Snapshot, Item } from "../../../../engine/view/reader";
+import { awayFromTools, buildQueue, summary, uniqueTargets } from "@/pages/workspace/harness/journalSummary";
+import { journalKey, journalStream, mergeJournal, type JournalState } from "./journal";
+
+// The reader's database is server-only. Use recorded response shapes in browser tests.
+const item = (id: string, ended: number | null): Item => ({
+  id, ended, unit: "one", source: "demo.c", symbol: "repeat", started: 0, place: 1, last: 179000,
+  lastCall: 1000, lastTest: 2000, replies: 2, maxReplies: 2, gapMs: 178000, step: "Looking",
+  idea: "", tests: 2, perfectTests: 1, initial: 90, best: 100, final: 100, status: ended ? "passed" : "running",
+  reason: "", verdict: "natural", exact: true, savedNatural: true, afterRun: false, revision: 1,
+});
+const blank = (): Snapshot => ({
+  instance: "01234567-0000-0000-0000-000000000000", cursor: 1, state: "ok", builds: [], now: 182000,
+  last: 179000, since: 0, first: 0, rows: [], tries: [], events: [], tokens: { input: 0, cached: 0, output: 0 },
+  snapshot: false, finished: false, replay: false, afterRun: false, recorded: 0, places: 1, waiting: null, inferred: false, gate: true, result: undefined,
+});
+
+describe("the dashboard journal", () => {
+  it("keeps historical worker models out of the current run label", () => {
+    const s = blank();
+    s.rows = [
+      { ...item("old", 1), afterRun: true, model: "gpt-6.3-astra", thinking: "high" },
+      { ...item("live", null), model: "claude-opus-5-6", thinking: "high" },
+    ];
+    expect(summary(s).models).toBe("claude-opus-5-6 · high");
+    s.rows[1]!.ended = 200;
+    expect(summary(s).models).toBe("claude-opus-5-6 · high");
+  });
+
+  for (const stall of ["fetch", "body"]) {
+    it.effect(`aborts a stalled ${stall} and resumes from the last displayed job and build`, () => Effect.gen(function* () {
+      const before = blank();
+      before.rows.push(item("one", null));
+      before.builds.push({ seq: 7, job: "other", at: 5, hash: "", result: { reason: "conflict" } });
+      const next = { ...blank(), cursor: 2, rows: [item("one", 12000)] };
+      const requests: URLSearchParams[] = [];
+      const readings: JournalState[] = [];
+      let aborted = false;
+      const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+        requests.push(new URL(String(url), "http://localhost").searchParams);
+        if (requests.length !== 2) return Response.json(requests.length === 1 ? before : next);
+        const pending = new Promise<never>((_, reject) => {
+          options?.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new Error("aborted"));
+          });
+        });
+        if (stall === "fetch") return pending;
+        const response = new Response();
+        response.json = () => pending;
+        return response;
+      });
+      try {
+        const fiber = yield* journalStream("", "all").pipe(
+          Stream.take(3), Stream.runForEach(state => Effect.sync(() => { readings.push(state); })), Effect.forkChild);
+        yield* TestClock.adjust("30 seconds");
+        expect(aborted).toBe(true);
+        expect(readings.map(r => r.offline)).toEqual([false, true, false]);
+        expect(readings[1]!.snapshot).toEqual(before);
+        expect(readings[2]!.snapshot?.rows).toEqual(next.rows);
+        expect(readings[2]!.snapshot?.builds).toEqual(before.builds);
+        for (const request of requests.slice(1)) {
+          expect(request.get("instance")).toBe(before.instance);
+          expect(request.get("after")).toBe("1");
+          expect(request.get("build")).toBe("7");
+        }
+        yield* Fiber.join(fiber);
+      } finally { mock.mockRestore(); }
+    }));
+  }
+
+  it("loads fresh events for a trace and keeps independent build updates", () => {
+    expect(journalKey({ kind: "workspace", section: "harness", harnessDetail: { kind: "attempt", id: "a b" } })).toBe("job=a%20b");
+    const prev = blank();
+    prev.rows = [item("a", null), item("b", 12000)];
+    prev.events = [{ seq: 1, kind: "start", at: 10, data: "{}" }];
+    prev.builds.push({ seq: 1, job: "", at: 1000, hash: "", result: {
+      report: "base", changes: [], exact: 1, total: 5, matchedBytes: 100, codeBytes: 500,
+    } });
+    const next = blank();
+    next.rows.push(item("a", 180000));
+    next.builds.push({ seq: 2, job: "b", at: 2000, hash: "", result: { reason: "conflict" } });
+    const merged = mergeJournal(prev, next);
+    expect(merged.rows.map(r => r.ended)).toEqual([180000, 12000]);
+    expect(merged.events).toHaveLength(1);
+    expect(merged.builds).toHaveLength(2);
+    expect(summary(merged).measured?.latest.seq).toBe(1);
+    expect(mergeJournal(merged, { ...blank(), state: "unavailable" }).builds).toHaveLength(0);
+    expect(mergeJournal(merged, { ...blank(), instance: "abcdef00-0000-0000-0000-000000000000" }).rows).toHaveLength(0);
+  });
+
+  it("keeps active jobs across the window and counts repeat wins once by unit and function", () => {
+    const s = blank();
+    s.rows.push(item("a", 1), item("b", 3), item("c", 4), item("d", null));
+    s.since = 2;
+    const { active, saved } = summary(s);
+    expect(active.map(r => r.id)).toEqual(["d"]);
+    expect(awayFromTools(s, active[0]!)).toBe(true);
+    expect(saved.map(r => r.id)).toEqual(["b", "c"]);
+    expect(uniqueTargets(saved)).toBe(1);
+    expect(uniqueTargets([...saved, { ...item("e", 5), unit: "two" }])).toBe(2);
+  });
+
+  it("separates waiting matches from refusals, duplicates and unavailable history", () => {
+    const s = blank();
+    s.rows.push(item("a", 2), item("retry", 3), item("lost", 5), item("copy", 6));
+    s.builds.push(
+      { seq: 2, at: 5, job: "lost", hash: "", result: { reason: "made others worse",
+        declines: [{ unit: "one", symbol: "other", before: 96, after: 90 }] } },
+      { seq: 3, at: 6, job: "copy", hash: "", result: { reason: "duplicate" } },
+    );
+    expect(buildQueue(s)).toEqual({ pending: 1, reasons: "1 made others worse" });
+    expect(buildQueue({ ...s, since: 7 })).toEqual({ pending: 1, reasons: "" });
+    expect(buildQueue({ ...s, state: "unavailable" }).pending).toBeNull();
+    expect(buildQueue({ ...s, gate: false }).pending).toBeNull();
+  });
+});
