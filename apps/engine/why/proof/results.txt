@@ -99,3 +99,19 @@ When only the frame differs and no gap shows, the size of the room as a range:
   real_code in the live states without a gap: shown in 28 with a finished text, right in 11. In the hidden ones: shown in 132, right in 109.
   Not built: a compile of each simple getter in place of its member. It gives the code of the original in 90 of the 160 hidden cases, but only
   in 4 of 68 states of live workers, where most often more than one call is missing.
+
+What `forms` and the changed hints say, where `why` said "Which source makes these instructions" or "Which source makes the two values" before.
+Before and after with the same recorder and 2 CPUs for each search:
+
+  Real answers of live workers, asked again on the text that the worker had then
+    68 had one of the two texts         now named  26   right by the edit that finished it or a trial  24   not finished, so not known  2
+  Finished functions with one small thing undone
+    148 had one of the two texts. 18 of them are named now: 15 name the true cause, 3 name an exchange that is
+    there but not the variable behind it
+    192 other cases: 3 other texts from this change. 8 more differed in this run. Asked 3 more times, both versions gave the same
+    kinds of answers for them, so that is the time limit of the search
+  "The original copies a value" and "reads memory once more"
+    11 of the 57 real answers were about a number. In all 11 the edit that helped gave the number a variable or an inline function
+
+`addi x,y,0` stands for a copy that has a simple integer instruction right before or after it, `mr` for each other one: so for 1,397 of
+1,409 copies in 5 files.
