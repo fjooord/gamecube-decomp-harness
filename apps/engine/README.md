@@ -337,6 +337,9 @@ This import requires `support`. Supply the target's source or an edited header. 
 The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
 Copies of a template count once. Frame changes and gains without a change type do not count.
 The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.
+The engine compares code falls by unit and function. Both scores must agree within 0.05 points.
+If a worker and a clean check disagree, the engine retries once only when the base changed.
+If the repair measurements disagree with the clean check twice, the repair job records an engine fault.
 The journal counts a repair separately. Each function that reaches 100% counts in `gained`. The unfinished target remains available.
 If the import finishes its own target, the engine reviews the whole patch as a normal match with its support and permitted falls.
 

@@ -301,6 +301,33 @@ test.skipIf(!ready)("two incomplete repair measurements cause a named engine fau
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 30000)
 
+test.skipIf(!ready)("a repair measurement fault belongs to the child and leaves the worker's partial result intact", async () => {
+  const dir = mkdtempSync("./test-child-fault-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  try {
+    fixture(game, false, true)
+    prepare(j.db, game)
+    const target = { ...job, source: "src/value.c" }
+    const kit = factsKit(dir), tool = resolve(kit, "facts.py")
+    writeFileSync(tool, readFileSync(tool, "utf8").replace("farther=farther", "farther=None"))
+    const edit = (path: string, old: string, replacement: string) => call("edit", { path, old, replacement })
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image)
+      const { id, snapshot } = yield* shared.dispatch(target)
+      const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool: kit, search: false }, () => {}, [
+        edit("include/repair.h", "old", "shared"), edit("src/other.c", "base", "caller"),
+        edit(target.source, "base", "near"), call("finish", { reason: "Last try", out_of_ideas: true }), { text: "Done" }
+      ])
+      expect(result.check?.score_after).toBe(95)
+      expect(result.check?.integrated).toBeUndefined()
+      expect(j.export(id)!.answers.find(a => a.name === "finish")?.error).toBe(false)
+      const child = j.db.query<{ id: string }, []>("SELECT id FROM job WHERE status='failed'").get()!
+      expect(j.export(child.id)!.facts).toMatchObject([1, 2].map(attempt => ({ attempt, failed: "falls" })))
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 30000)
+
 for (const mode of ["worker", "import"]) test.skipIf(!ready)("shared repair via " + mode + " survives replay, restart and a clean check", async () => {
   const dir = mkdtempSync("./test-repair-")
   const game = mkdtempSync(resolve(dir, "game-"))

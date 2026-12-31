@@ -9,7 +9,7 @@ import type { Sandbox } from "./sandbox"
 import type { Journal } from "./store"
 import type { SharedGame } from "./measure"
 import { annotate, summarize } from "./measure/origin"
-import { codeGains, countGains, differentFalls, repairProof } from "./repair"
+import { codeGains, countGains, differentFalls, missingRepairFacts, repairProof } from "./repair"
 
 const text = T.String({ minLength: 1 })
 const subject = T.Union([T.Object({ target_stable_key: text }), T.Object({ entity_locator: text })])
@@ -259,7 +259,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         const measured = facts && (yield* facts(patch, result.score_after, result.falls))
         if (proof && !measured) {
           state.stop = "review-error"
-          state.reviewerError = "Engine fault. Missing or inconsistent shared repair facts."
+          state.reviewerError = missingRepairFacts
           state.check = { ...result, status: "rejected", reasons: [state.reviewerError] }
           return state.check
         }

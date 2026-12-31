@@ -106,15 +106,16 @@ export const measureFacts = Effect.fn("engine.measureFacts")(function* (
     const r = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(report))(raw)
     if (r.job !== id || r.symbol !== job.symbol || r.source !== job.source || r.revision !== JSON.parse(request).rev) return
     if (r.scoreAfter !== score) return
-    if (score < 100 && (!Array.isArray(r.nearer) || !Array.isArray(r.farther))) return
+    if (score < 100 && !Array.isArray(r.nearer)) return
     return r
   }).pipe(Effect.scoped, Effect.timeout(120000), Effect.catchCause(() => Effect.succeed(undefined)))
   for (let attempt = 1; attempt <= 2; attempt++) {
     const start = Date.now()
     const measured = yield* measure
     const timing = { commit, ms: Date.now() - start }
-    const differences = score < 100 && measured && Array.isArray(measured.farther)
-      ? differentFalls(falls, measured.farther, true) : []
+    const differences = score < 100 && measured
+      ? Array.isArray(measured.farther) ? differentFalls(falls, measured.farther, true) : ["missing farther"]
+      : []
     if (differences.length) {
       journal.event(id, "facts", { ...timing, failed: "falls", incomplete: true, differences, attempt })
       continue
