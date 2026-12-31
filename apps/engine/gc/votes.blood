@@ -12,8 +12,9 @@ pub struct Cause { title: str, names: Vec<str>, file: str, own: Vec<u64>, hunks:
 
 /// What one cause does to a function when all others are in place. `moved` goes from the patch without it to the whole patch. `worse_frame`
 /// says that its frame is farther from the original with the cause, and `code` how many more instructions are wrong without it. That
-/// is never more than what the whole patch repairs in this function: one that is half old and half new can be worse than both.
-pub struct Effect { how: Difference, code: i64 = 0, worse_frame: bool, moved: Moved }
+/// is never more than what the whole patch repairs in this function: one that is half old and half new can be worse than both. `needed` says
+/// that more instructions are wrong without it, whatever the base has, and `farther` how many.
+pub struct Effect { how: Difference, code: i64 = 0, needed: bool = false, farther: i64 = 0, worse_frame: bool, moved: Moved }
 
 /// What speaks for a cause. `Code`: some code is farther from the original without it, and no other cause explains that, so it needs no vote.
 /// `Size`: the same for the size of a function in the linker map. `Frame`: it only moves frames, and `passed` is its vote. `by_frame` says
@@ -480,7 +481,7 @@ priv fn look_without(u: Unit, tree: str, object: str, moved: Vec<Moved>, sizes: 
             let m = read_move(without, x, whole, y, target, g, how == .Code)
             // So many instructions the whole patch repairs.
             let gain: i64 = if base.function(name) is .Some(z) { count_wrong(code_of(read_body(base, z), []), theirs).0.to_i64() - after.0.to_i64() } else { 0 }
-            out.effects.push((i, Effect { how, code: if how == .Code { std.num.min(before.0.to_i64() - after.0.to_i64(), gain) } else { 0 }, worse_frame: how == .Stack && after.1 > before.1, moved: Moved { unit: u.name.clone(), ..m } }))
+            out.effects.push((i, Effect { how, needed: how == .Code && before.0 > after.0, farther: before.0.to_i64() - after.0.to_i64(), code: if how == .Code { std.num.min(before.0.to_i64() - after.0.to_i64(), gain) } else { 0 }, worse_frame: how == .Stack && after.1 > before.1, moved: Moved { unit: u.name.clone(), ..m } }))
         }
     } catch {
         std.sys.IoError { path, kind } => { out.why = "$path: ${kind.message()}" }
