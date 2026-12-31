@@ -46,6 +46,26 @@ const decision = (verdict: Verdict["verdict"]) => ({
 })
 
 describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
+  test("the scripted worker and reviewer see the same scorer warning, even on a clue without the kit", async () => {
+    const warnings = ["value.txt:3: getter here and raw read of the same object at line 9"]
+    const evidence = ["value.txt:4: declaration order agrees with both offsets"]
+    const open = () => Effect.gen(function* () {
+      const box = yield* sandbox(config)
+      return { ...box, gc: (args: string[], input?: string) => box.gc(args, input).pipe(
+        Effect.map(raw => args[0] === "check" ? JSON.stringify({ ...JSON.parse(raw), warnings, evidence }) : raw)) }
+    }).pipe(Effect.orDie)
+    const seen: unknown[] = []
+    const { exported } = await run([edit("base", "forced"), finish(), edit("forced", "right"), finish(), done()],
+      { ...config, open }, 1, async input => {
+        seen.push(input.facts)
+        return decision(input.after.includes("forced") ? "nudge" : "natural")
+      })
+    expect(seen).toEqual([{ warnings, evidence }, { warnings, evidence }])
+    const answers = exported.answers.filter(a => a.name === "finish").map(a => JSON.parse(a.text))
+    expect(answers).toMatchObject([{ status: "clue", warnings }, { status: "passed", warnings }])
+    expect(exported.checks).toMatchObject([{ warnings, evidence }, { warnings, evidence }])
+  })
+
   test("a nudge sends the same worker back to why, then a natural match wins", async () => {
     const inputs: Parameters<Reviewer>[0][] = []
     const run1 = await run([

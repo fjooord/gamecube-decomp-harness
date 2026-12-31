@@ -36,15 +36,38 @@ const report = Schema.StructWithRest(Schema.Struct({
 
 // Keep the full measurements in the journal. Only this projection is model-facing.
 export function forJudge(r: typeof report.Type) {
-  const hits = ({ tried, compiled, exact }: typeof probes.Type) => ({
-    tried, compiled, matches: exact.length, examples: exact.slice(0, 3).map(({ label, change, worse }) =>
-      ({ label, change: change.slice(0, 400), worse }))
-  })
+  const hits = ({ tried, compiled, exact }: typeof probes.Type) => {
+    const examples = exact.filter(e => e.change.length <= 400).slice(0, 3)
+      .map(({ label, change, worse }) => ({ label, change, worse }))
+    return { tried, compiled, matches: exact.length, omitted: exact.length - examples.length, examples }
+  }
   return { state: r.state, stackOnly: r.stackOnly, frameOnly: r.frameOnly, exactByPlace: r.exactByPlace,
     wrongSlots: r.wrongSlots.slice(0, 8), orderOnly: r.orderOnly, forms: r.forms.slice(0, 12),
     calls: r.calls.slice(0, 8), alternatives: hits(r.alternatives), relocations: hits(r.relocations) }
 }
-export type Facts = ReturnType<typeof forJudge>
+// Scorer facts are independent of the optional evidence kit. Keep entire
+// messages, including any file, line, and count at the end of a warning.
+export function checkFacts(check: { warnings?: readonly string[]; evidence?: readonly string[] }) {
+  function take(items: readonly string[]) {
+    let left = 2400
+    const kept: string[] = []
+    for (const item of items) {
+      const size = JSON.stringify(item).length
+      if (size > left) continue
+      kept.push(item)
+      left -= size
+      if (kept.length === 12) break
+    }
+    return kept
+  }
+  const warnings = check.warnings && take(check.warnings)
+  const evidence = check.evidence && take(check.evidence)
+  const warningsOmitted = check.warnings && warnings && check.warnings.length - warnings.length
+  const evidenceOmitted = check.evidence && evidence && check.evidence.length - evidence.length
+  return { ...(warnings && { warnings }), ...(evidence && { evidence }),
+    ...(warningsOmitted && { warningsOmitted }), ...(evidenceOmitted && { evidenceOmitted }) }
+}
+export type Facts = Partial<ReturnType<typeof forJudge>> & ReturnType<typeof checkFacts>
 
 export const measureFacts = Effect.fn("engine.measureFacts")(function* (
   job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string

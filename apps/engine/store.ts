@@ -109,7 +109,7 @@ export class Journal {
     return this.db.query<{ patch: string }, [string, string | null]>(`
       SELECT patch FROM test WHERE job=? AND score=100 AND length(patch)>0
         AND result->>'$.commit' IS ? AND result->>'$.decided_by' = 'real'
-      ORDER BY rowid DESC LIMIT 32`).all(job, commit ?? null).map(r => r.patch)
+      GROUP BY patch ORDER BY max(rowid) DESC`).all(job, commit ?? null).map(r => r.patch)
   }
 
   patch(job: string, id: string) {

@@ -56,7 +56,9 @@ export function decisionFields(v: Omit<Verdict, "lines">) {
 // not the worker's variant name or claims. Keep separate sites distinguishable.
 export function exactEdits(patches: readonly string[]) {
   const edits = patches.map(p => p.split("\n").filter(l => /^(?:@@|\+\+\+ |[+-](?![+-]{2} ))/.test(l)).join("\n"))
-  return [...new Set(edits.filter(Boolean))].slice(0, 8).map(e => e.slice(0, 1200))
+  const distinct = [...new Set(edits.filter(Boolean))]
+  const exactTests = distinct.filter(edit => edit.length <= 1200).slice(0, 8)
+  return { exactTests, exactTestsOmitted: distinct.length - exactTests.length }
 }
 
 // The hunk anchors disambiguate overloads. Sunshine definitions have top-level braces.
@@ -88,7 +90,7 @@ export function reviewInput(job: Job, patch: string, claim: string, before: stri
   const hunk = /^@@ -(\d+).*?\+(\d+)/m.exec(patch.split("+++ b/" + job.source + "\n")[1] ?? patch)
   return { source: job.source, function: job.symbol, patch, claim,
     before: excerpt(before, job.symbol, Number(hunk?.[1] ?? 1)),
-    after: excerpt(after, job.symbol, Number(hunk?.[2] ?? 1)), firstDiff, stackOnly, exactTests: exactEdits(exactTests), ...(facts && { facts }) }
+    after: excerpt(after, job.symbol, Number(hunk?.[2] ?? 1)), firstDiff, stackOnly, ...exactEdits(exactTests), ...(facts && { facts }) }
 }
 export type Input = ReturnType<typeof reviewInput>
 export type ReviewResponse = {

@@ -1,3 +1,4 @@
+import { checkFacts } from "./facts"
 import { Value } from "typebox/value"
 import type { Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
@@ -41,6 +42,7 @@ const results = Schema.Struct({
 })
 const check = Schema.StructWithRest(Schema.Struct({
   status: Schema.Literals(["nothing", "passed", "rejected"]), reasons: Schema.Array(Schema.String),
+  warnings: Schema.optionalKey(Schema.Array(Schema.String)), evidence: Schema.optionalKey(Schema.Array(Schema.String)),
   score_before: Schema.NullOr(Schema.Number), score_after: Schema.NullOr(Schema.Number), patch: Schema.String
 }), extra)
 export type Check = typeof check.Type
@@ -134,18 +136,20 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     journal.event(id, "check", { reason, ...result })
     if (result.status === "passed" && result.score_after === 100) {
       const patch = result.patch
+      const notices = result.warnings && { warnings: result.warnings }
       // A repeat of the same clue cannot turn into a match by asking again.
       const previous = clues.get(patch)
       if (previous) {
         state.clue = { ...previous, patch }
         state.stop = "clue"
-        return { status: "clue", ...state.clue, message: "This is the same clue. Coding is over." }
+        return { status: "clue", ...state.clue, ...notices, message: "This is the same clue. Coding is over." }
       }
       state.reviewing = true
       try {
         const before = yield* box.exec(["cat", "--", "build/gc-base/" + job.source])
         const after = yield* box.exec(["cat", "--", job.source])
-        const evidence = facts && (yield* facts(patch))
+        const measured = facts && (yield* facts(patch))
+        const evidence = result.warnings || result.evidence ? { ...measured, ...checkFacts(result) } : measured
         const input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly)
         const response = yield* review(input, reviewer, (attempt, ms, outage) => {
@@ -167,7 +171,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           clues.set(patch, details)
           state.clue = { ...details, patch }
           if (out_of_ideas) state.stop = "clue"
-          return { status: "clue", ...details, message: state.stop ? "Clue saved. Coding is over." :
+          return { status: "clue", ...details, ...notices, message: state.stop ? "Clue saved. Coding is over." :
             "Clue saved. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
         }
         if (origin && verdict === "unsure") return { status: "unsure", why }
@@ -180,14 +184,14 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
             state.check = { ...result, status: "rejected", reasons: [merged.reason] }
             if (merged.reason === "verification failed") {
               state.stop = "rejected"
-              return { status: "rejected", ...merged, message: "A clean build failed. Integration is paused. The patch is saved for inspection." }
+              return { status: "rejected", ...merged, ...notices, message: "A clean build failed. Integration is paused. The patch is saved for inspection." }
             }
             const changed = merged.reason === "review changed patch" && retry
             const moved = refresh && (!terminal || changed) ? yield* refresh(patch) : undefined
             if (moved) box = moved.box
             state.deadline += Date.now() - began
             if (changed && moved?.clean) return recheck
-            return { status: "rejected", ...merged, ...version(), applied: moved?.applied,
+            return { status: "rejected", ...merged, ...notices, ...version(), applied: moved?.applied,
               message: "Shared build refused the patch. Inspect the new checkout, fix it and try again." }
           }
           result = { ...result, integrated: merged.revision }

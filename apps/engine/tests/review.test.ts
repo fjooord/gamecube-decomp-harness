@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { classify, exactEdits, review, reviewInput } from "../review"
+import { checkFacts, forJudge } from "../facts"
+import { classify, review, reviewInput } from "../review"
 import { Journal } from "../store"
 
 const job = { symbol: "tick", source: "timer.cpp", unit: "timer" }
@@ -49,7 +50,33 @@ test("only real exact test edits from this job and version reach the judge", () 
     expect(input.stackOnly).toBe(true)
     expect(input.exactTests).toEqual(["+++ b/timer.cpp\n@@ -2 +2 @@\n-count\n+total"])
     expect(journal.exactTests(id)).toEqual([])
-    expect(exactEdits(Array.from({ length: 10 }, (_, i) => "+" + i + "x".repeat(2000))).map(s => s.length))
-      .toEqual(Array(8).fill(1200))
   } finally { journal.db.close() }
+})
+
+test("a long exact edit cannot hide a second file, and shorter edits still fit", () => {
+  const full = "--- a/include/access.h\n+++ b/include/access.h\n@@ -1 +1,2 @@\n-int value();\n+int value();\n+//" +
+    " context".repeat(170) + "\n--- a/src/tick.cpp\n+++ b/src/tick.cpp\n@@ -1 +1 @@\n-tick();\n+tick(1);"
+  const edits = Array.from({ length: 9 }, (_, i) => "+tick(" + i + ");")
+  const input = reviewInput(job, "", "", "", "", [], undefined, [full, full, ...edits])
+  expect(input).toMatchObject({ exactTests: edits.slice(0, 8), exactTestsOmitted: 2 })
+})
+
+test("exact alternatives and placements are always complete and count all omissions", () => {
+  const short = { label: "raw field", change: "+x", worse: 0 }
+  const probe = { tried: 5, exact: [{ ...short, change: "x".repeat(401) }, short, short, short, short] }
+  const input = forJudge({ job: "one", symbol: "tick", source: "timer.cpp", scoreAfter: 100, revision: "abc",
+    state: "stack only", frameOnly: false, stackOnly: true, exactByPlace: true, orderOnly: false,
+    calls: [], wrongSlots: [], forms: [], alternatives: probe, relocations: probe })
+  for (const hits of [input.alternatives, input.relocations])
+    expect(hits).toMatchObject({ matches: 5, omitted: 2, examples: [short, short, short] })
+})
+
+test("scorer facts omit whole messages, count each omission and preserve earlier image support", () => {
+  const items = Array.from({ length: 15 }, (_, i) => "source.cpp:" + i + ": raw field read")
+  const warnings = ["x".repeat(2401), ...items]
+  const evidence = ["x".repeat(1200), "y".repeat(1200), "order supported"]
+  expect(checkFacts({ warnings, evidence })).toEqual({ warnings: items.slice(0, 12), warningsOmitted: 4,
+    evidence: [evidence[0], evidence[2]], evidenceOmitted: 1 })
+  expect(checkFacts({})).toEqual({})
+  expect(reviewInput(job, "", "", "", "")).not.toHaveProperty("facts")
 })

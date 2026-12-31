@@ -122,7 +122,11 @@ Workers keep partial gains in the tree and call `finish` for a match, a frame-on
 Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the initial instruction differences, stack-only status, worker claim and both versions of the function.
-It also gets up to eight distinct excerpts from exact tests on the same job and revision. Each test may start on a different intermediate tree.
+It gets up to eight distinct sets of changed lines from exact tests on the same job and revision.
+Each test may start on a different intermediate tree. Changes over 1,200 characters are omitted in full.
+`exactTestsOmitted` counts distinct changes left out. The evidence kit also counts skipped examples over 400 characters or beyond three per group.
+When the scorer supplies `warnings` and `evidence`, each list in the judge's `facts` keeps up to 12 complete messages within 2,400 characters.
+`warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
 It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 20 model calls and five minutes.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
 Both workers use a separate Opus 5.6 session at high effort for review.
@@ -138,7 +142,7 @@ After a 100% check, a one-core offline copy of that job's game version compares 
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
 The reviewer gets a shorter `facts` field with slot alignment, counts of source forms, possible callees and other exact edits.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
-A missing kit, timeout or invalid result leaves out the field and review continues. Set `ENGINE_REVIEW_FACTS=false` to skip this step.
+A missing kit, timeout or invalid result leaves out its measurements. Scorer facts still reach review. Set `ENGINE_REVIEW_FACTS=false` to skip the kit.
 
 A natural verdict submits the match to the shared game. An unsure verdict saves the patch for the lead and skips integration.
 A nudge saves the patch and forced lines as a clue. The worker can keep coding in the same session.
