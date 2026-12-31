@@ -386,7 +386,15 @@ Each text gets a short row with its counts, the names behind them, and one word:
 
 **Time:** about 0.1 s for a text in a file. 10 texts in 20 files take 11 s with 1 CPU.
 
-## Fakes that `gc check` finds
+## Source review for exact matches
+
+With `gc check --source-review`, a forbidden construct or an unread local without a call stops the check before speculative builds.
+The result includes the file and line. A null score means that the check stopped before scoring.
+For a 100% target without losses, getter and reference heuristics become warnings. The reader can compare direct access, the declared type and other callers.
+The compiler still reports a failed frame vote. Only the engine can route a sole frame objection to independent review after a clean measurement.
+Partial scores, owner exceptions, `--parts`, `--no-parts` and checks without this flag keep the normal refusal rules.
+
+## Default lint rules
 
 The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes` looks for it in the lines that the edit adds. What the base has just as often, for example in a line that moved, is not new.
 

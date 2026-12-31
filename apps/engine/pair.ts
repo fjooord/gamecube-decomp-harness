@@ -31,12 +31,14 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
     unavailable(outage)
     journal.event(id, "review-retry", { attempt, ms })
   }, unreadable)
-  if (!check.code_gain && !parts.length && first.verdict !== "natural") return first
+  if (!check.code_gain && !parts.length && first.verdict === "nudge") return first
 
   // Only the final review owns the combined usage. If the process dies
   // before that event, Journal.end converts this checkpoint into a hold.
   const evidence = { support: check.support, code_right: check.code_right, code_gain: check.code_gain, repair: check.repair,
     ...(parts.length && { frameParts: parts }) }
+  if (!parts.length && first.verdict === "unsure")
+    return { ...evidence, first, verdict: "held" as const, why: first.why, lines: [], usage: first.usage, ms: first.ms }
   journal.event(id, "review-pending", { function: input.function, patch: input.patch, commit: check.commit, ...evidence, first })
   const result = yield* review(input, secondReader, (attempt, ms) =>
     journal.event(id, "review-retry", { model: secondModel, attempt, ms }), unreadable, 2).pipe(Effect.result)
@@ -44,17 +46,21 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
   const usage = { ...first.usage }
   if (second) for (const key of Object.keys(usage) as (keyof typeof usage)[]) usage[key] += second.usage[key]
   const pair = { first, second, usage, ms: first.ms + (second?.ms ?? 0) }
+  if (parts.length && !second)
+    return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: "no second reading" }
   if (parts.length && second) {
     const { disputed, unsupported } = compareParts(parts, first.frame_parts, second.frame_parts)
     if (disputed.length) return { ...pair, ...evidence, verdict: "held" as const, lines: [],
       why: "Judges disagree on frame parts " + disputed.map(p => p.id).join(", ") + ".",
       disputedParts: disputed, ...(unsupported.length && { unsupportedParts: unsupported }) }
-    if (unsupported.length) return { ...pair, verdict: "nudge" as const, class: "trick" as const,
-      why: "Missing outside evidence for frame parts " + unsupported.map(p => p.id).join(", ") + ".",
-      lines: unsupported.map(p => p.hunk), hint: "Remove these hunks and submit the remaining work." }
-    if (first.verdict !== "natural") return { ...first, ...pair }
+    if (unsupported.length && !(first.verdict === "nudge" && second.verdict === "nudge"))
+      return { ...pair, ...evidence, verdict: "held" as const, lines: [], unsupportedParts: unsupported,
+        why: "Missing or inconsistent review evidence for " + unsupported.map(p => p.id).join(", ") + ". " +
+          (first.verdict === "unsure" ? first.why : second.verdict === "unsure" ? second.why : "Check both readings.") }
   }
-  if (first.verdict !== "natural") return { ...first, ...pair }
+  if (first.verdict === "unsure" || second?.verdict === "unsure")
+    return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: first.verdict === "unsure" ? first.why : second!.why }
+  if (first.verdict === "nudge") return { ...first, ...pair }
   if (second?.verdict === "natural") return { ...first, ...pair }
   return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: second?.why ?? "no second reading" }
 })

@@ -46,7 +46,7 @@ export function settle(db: Database, id: string, decision: string, reason: strin
       db.run("INSERT INTO lead_target(unit,symbol,source,note,imported) VALUES(?,?,?,?,?)",
         [row.unit, row.symbol, row.source, reason, JSON.stringify(imported)])
     } else {
-      journal.event(id, "review", { function: row.symbol, patch, commit, verdict: "nudge", class: "trick",
+      journal.event(id, "review", { function: row.symbol, patch, commit, verdict: "nudge",
         why: reason, lines: second?.lines ?? [], by: "audit", ms: 0 })
     }
     const status = decision === "accept" ? "settled" : "clue"

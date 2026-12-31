@@ -25,7 +25,11 @@ test("each judge gets a reminder at 30 inspections and can give a verdict after 
   expect(budget.maxCalls).toBeGreaterThan(40)
   expect(await budget.execute(tool, {}, signal)).toContain("limit reached")
   expect(reads).toBe(40)
-  expect(await inspectionBudget().execute(tool, {}, signal)).toBe("line 41")
+  expect(budget.inspections).toHaveLength(40)
+  const other = inspectionBudget()
+  await other.execute({ ...tool, name: "grep" }, { path: "caller.cpp", pattern: "private" }, signal)
+  expect(other.inspections).toEqual([{ tool: "grep", target: "caller.cpp" }])
+  expect(await inspectionBudget().execute(tool, {}, signal)).toBe("line 42")
 })
 
 const job = { unit: "timer", symbol: "tick", source: "timer.cpp" }
@@ -43,21 +47,29 @@ const otherProof = { ...proof, id: another.id, fact: "The finished caller uses t
 const none = { id: another.id, fact: "none" }
 
 function setup(j: Journal, second: Reviewer, refuse = false,
-  frames?: { answers?: unknown; settled?: string; parts?: Input["frame_parts"] }) {
+  frames?: { answers?: unknown; settled?: string; parts?: Input["frame_parts"] },
+  source?: { verified?: object; first?: Reviewer; disabled?: boolean }) {
   const id = j.start(job)
   const state: Progress = { firstDiff: [], writing: false, deadline: 0, budgetMs: 10, repeats: 0 }
   let published = 0, first: Input | undefined
   const check = { patch, status: "passed", parts_measured: true, frame_parts: [], score_before: 85, score_after: 100, reasons: [] }
-  const box = { name: "fake", exec: () => Effect.succeed("text"), gc: () => Effect.succeed(JSON.stringify(check)) }
-  const { checkFinish } = tools(job, id, j, box, state, async input => {
+  const vote = { ...check, status: "rejected", reasons: ["only the stack frame supports this edit: loop"],
+    frame_parts: [part], falls: [], worse: [] }
+  const box = { name: "fake", exec: () => Effect.succeed("text"), gc: () => Effect.succeed(JSON.stringify(
+    source ? { ...vote, source_review: true, fresh: true, warnings: ["worker claim"] } : check)) }
+  const { checkFinish } = tools(job, id, j, box, state, async (input, signal) => {
     first = structuredClone(input)
-    return answer("Opus reason", refuse, frames?.answers)
+    return source?.first ? source.first(input, signal) : answer("Opus reason", refuse, frames?.answers)
   }, () => {}, {
     facts: scriptedFacts,
     // The worker's own check omits all parts. Only the private checker sees them.
     ...(frames && { verifyMatch: true, recheckPatch: () => Effect.succeed(JSON.stringify({
       ...check, frame_parts: frames.parts ?? [part, another], evidence: ["a".repeat(3000)]
     })) }),
+    ...(source && { sourceReview: !source.disabled, recheckPatch: (_: string, args: string[]) => {
+      expect(args).toContain("--source-review")
+      return Effect.succeed(JSON.stringify({ ...vote, warnings: ["compare loop"], ...source.verified }))
+    } }),
     ...(frames?.settled && { settlement: { patch, job: frames.settled, reason: "Audit found a source." } }),
     second: async (input, signal) => {
       expect(input).toEqual(first!)
@@ -89,30 +101,38 @@ test("both readers get the private frame hunks first and can cite different outs
     expect(JSON.parse(verdictSchema()).required).not.toContain("frame_parts")
     const schema = JSON.parse(verdictSchema([part.id, another.id]))
     expect(schema.required).toContain("frame_parts")
-    expect(schema.properties.frame_parts.items.anyOf[0].properties.id.enum).toEqual([part.id, another.id])
+    expect(schema.properties.frame_parts.items.properties.id.enum).toEqual([part.id, another.id])
   } finally { j.db.close() }
 })
 
-test("an unsupported, missing, duplicate or incomplete answer returns just that hunk to the worker", async () => {
+test("an unsupported, missing, duplicate or incomplete answer holds without inventing a trick", async () => {
   const j = new Journal(":memory:")
   try {
     for (const answers of [[proof, none], [proof], [proof, otherProof, otherProof],
       [proof, { ...otherProof, id: "bad" }], [proof, { ...otherProof, where: " " }], [proof, { id: another.id }],
       [proof, { ...otherProof, where: "support.claim" }]]) {
       const run = setup(j, async () => answer("Astra", false, answers), false, { answers: [proof, none] })
-      expect(await Effect.runPromise(run.effect)).toMatchObject({ status: "clue", verdict: "nudge",
-        lines: [another.hunk], hint: "Remove these hunks and submit the remaining work." })
-      expect(run.state.stop).toBeUndefined()
+      await Effect.runPromise(run.effect)
+      expect(run.state.stop).toBe("held")
+      expect(run.state.clue).toBeUndefined()
+      expect(j.export(run.id)!.reviews[0]).toMatchObject({ verdict: "held", unsupportedParts: [another] })
       expect(run.published()).toBe(0)
       expect(j.usage(run.id)).toEqual({ new_input: 10, cached_input: 2, output: 8 })
     }
+    const stale = setup(j, async () => answer("Astra", false, [proof, otherProof, { ...proof, id: "stale" }]),
+      false, { answers: [proof, otherProof] })
+    await Effect.runPromise(stale.effect)
+    expect(stale.state.stop).toBe("held")
+    expect(stale.published()).toBe(0)
     const omitted = setup(j, async () => answer("Astra", false, [proof, otherProof]), false, {})
-    expect(await Effect.runPromise(omitted.effect)).toMatchObject({ status: "clue", lines: [part.hunk, another.hunk] })
+    await Effect.runPromise(omitted.effect)
+    expect(omitted.state.stop).toBe("held")
     expect(omitted.published()).toBe(0)
     const bare = setup(j, async () => ({ ...answer("Astra"),
       text: JSON.stringify({ class: "trick", lines: [], hint: "", why: "No source.", frame_parts: [proof, none] })
     }), false, { answers: [proof, none] })
-    expect(await Effect.runPromise(bare.effect)).toMatchObject({ status: "clue", lines: [another.hunk] })
+    await Effect.runPromise(bare.effect)
+    expect(bare.state.stop).toBe("held")
     expect(j.export(bare.id)!.reviews[0].second.attempt).toBe(1)
   } finally { j.db.close() }
 })
@@ -133,7 +153,8 @@ for (const firstRefuses of [true, false]) test("a frame dispute names both answe
     expect(settled.published()).toBe(1)
     expect(j.export(settled.id)!.reviews[0].by).toBe("audit")
     const fresh = setup(j, async () => answer("Astra"), false, { settled: run.id, parts: [{ ...part, id: "11111111" }] })
-    expect(await Effect.runPromise(fresh.effect)).toMatchObject({ status: "clue" })
+    await Effect.runPromise(fresh.effect)
+    expect(fresh.state.stop).toBe("held")
     expect(fresh.published()).toBe(0)
   } finally { j.db.close() }
 })
@@ -226,5 +247,54 @@ test("a fresh second session can recover one failed attempt", async () => {
     expect(calls).toBe(2)
     expect(run.published()).toBe(1)
     expect(j.export(run.id)!.reviews[0].second.attempt).toBe(2)
+  } finally { j.db.close() }
+})
+
+test("a clean exact frame-only loop reaches both readers, never on the worker's word", async () => {
+  const j = new Journal(":memory:")
+  const rationale = [{ id: part.id, fact: "Both panes are shown in the original order.", where: "timer.cpp:3" }]
+  const frames = { answers: rationale }
+  try {
+    const run = setup(j, async input => {
+      expect(input.facts?.warnings).toContain("compare loop")
+      expect(input.facts?.warnings).not.toContain("worker claim")
+      expect(input.coverage?.counts?.frame_parts).toBe(1)
+      return answer("The bounds cover both panes.", false, rationale)
+    }, false, frames, {})
+    await Effect.runPromise(run.effect)
+    expect(run.published()).toBe(1)
+    expect(run.state.best).toMatchObject({ fresh: true, source_review: true, integrated: "built" })
+    const fall = { unit: "clock", function: "read", from: 100, to: 99, bytes: 4, change: "frame" }
+    for (const verified of [{ reasons: ["only the stack frame supports this edit", "wrong value"] },
+      { parts_measured: false }, { frame_parts: [] }, { score_after: 99 }, { patch: "different" }, { worse: [fall] },
+      { falls: [fall] }, { map_errors: ["mismatch"] }, { worse: null }]) {
+      const bad = setup(j, async () => answer("Second", false, rationale), false, frames, { verified })
+      await Effect.runPromise(bad.effect)
+      expect(bad.published()).toBe(0)
+      expect(j.export(bad.id)!.reviews).toBeEmpty()
+    }
+    const old = setup(j, async () => answer("Second", false, rationale), false, frames, { disabled: true })
+    await Effect.runPromise(old.effect)
+    expect(old.published()).toBe(0)
+    expect(j.export(old.id)!.reviews).toBeEmpty()
+  } finally { j.db.close() }
+})
+
+test("either reader can hold an exact match with a specific missing check", async () => {
+  const j = new Journal(":memory:")
+  const why = "Check the caller in clock.cpp."
+  const unsure: Reviewer = async () => ({ ...answer(why), text: JSON.stringify({
+    class: "uncertain", lines: [], why, hint: "", frame_parts: [proof]
+  }) })
+  try {
+    for (const first of [true, false]) {
+      const run = setup(j, first ? async () => answer("Read", false, [proof]) : unsure,
+        false, { answers: [proof] }, first ? { first: unsure } : {})
+      await Effect.runPromise(run.effect)
+      expect(run.state.stop).toBe("held")
+      expect(run.state.clue).toBeUndefined()
+      expect(run.published()).toBe(0)
+      expect(j.export(run.id)!.reviews[0]).toMatchObject({ verdict: "held", why, lines: [] })
+    }
   } finally { j.db.close() }
 })

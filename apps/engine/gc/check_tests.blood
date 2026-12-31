@@ -26,3 +26,13 @@ test "a file that loses matched data" {
     assert lost_data(before, after) == ["the matched data of a falls by 184 bytes, from 268 to 84"]
     assert lost_data(before, before).is_empty()
 }
+
+test "source review only takes questions on a complete exact check without losses" {
+    let c = Claim { tries: .None, support: "", allow: "", source_review: true }
+    assert can_review_source(c, .Some(100.0), 0)
+    assert !can_review_source(c, .Some(99.9), 0)
+    assert !can_review_source(c, .Some(100.0), 1)
+    assert !can_review_source(Claim { source_review: false, ..c.clone() }, .Some(100.0), 0)
+    assert !can_review_source(Claim { no_parts: true, ..c.clone() }, .Some(100.0), 0)
+    assert !can_review_source(Claim { allow: "approved", ..c.clone() }, .Some(100.0), 0)
+}

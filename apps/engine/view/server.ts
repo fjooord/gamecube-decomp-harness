@@ -10,9 +10,9 @@ import { codeGains, countGains } from "../repair"
 import { Reader } from "./reader"
 
 // An existing recording always shows the prompt actually sent to its workers.
-export const agentPrompts = (recorded?: string) =>
+export const agentPrompts = (recorded?: string, reviewer = reviewPrompt) =>
   [recorded ?? workerPrompt({ accessor: true, tries: true }), writeUp("<outcome>"),
-    reviewPrompt + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide]
+    reviewer + "\n\nWhen the input includes facts.edits.rows[].precedents\n" + precedentGuide]
 
 // The judge can finish without writing a worker event. Check its flag on each poll.
 export const judgePending = (file = process.env.ENGINE_JUDGE_PENDING_FILE) => !!file && existsSync(file)
@@ -84,7 +84,7 @@ export const serveViewer = (path: string, port: number, hostname = "127.0.0.1", 
               const cursor = q.get("instance") === data.instance ? Number(q.get("build")) : 0
               const history = viewerHistory(journal.db, Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0,
                 data.replay ? data.now : undefined, data.correction?.through, data.correction?.generation)
-              const extra = q.get("section") === "agents" ? { prompts: agentPrompts(reader.workerPrompt) }
+              const extra = q.get("section") === "agents" ? { prompts: agentPrompts(reader.workerPrompt, reader.reviewerPrompt) }
                 : q.get("section") === "knowledge" && !data.replay ? { library: journal.library(q.get("search") ?? "") }
                 : {}
               const check = data.result?.check

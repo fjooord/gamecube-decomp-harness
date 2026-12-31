@@ -154,6 +154,16 @@ class CombinedBuild(unittest.TestCase):
             {"unit": "b", "symbol": "same", "before": 100, "after": 85}]})
         self.assertEqual(self.previous.read_text(), report(90, 100))
 
+    def test_a_new_caller_or_warning_requires_another_source_review(self):
+        row = dict(unit="a", function="same")
+        impact = dict(warnings=["known getter"], better=[row], falls=[])
+        request = dict(patch="+text", reviewedImpact=impact)
+        check = dict(patch="+text", status="passed", score_after=100, reasons=[], **impact)
+        self.assertIsNone(build.match_refusal(request, check, {}))
+        for extra in [dict(warnings=["another getter"]), dict(better=[row, dict(row, unit="b")]),
+                      dict(falls=[dict(row, change="frame")])]:
+            self.assertEqual(build.match_refusal(request, dict(check, **extra), {}), "review changed patch")
+
     def test_facts_override_a_prior_frame_decision(self):
         vote = "only the stack frame supports this edit: one vote short"
         request = dict(patch="+text")

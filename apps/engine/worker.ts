@@ -225,7 +225,7 @@ export const work = Effect.fn("engine.work")(function* (
   })
   const reader = (model: string): Reviewer => cliReviewer({
     model, effort: reviewerEffort(model), host,
-    prompt: reviewPrompt, tools: () => customTools,
+    prompt: reviewPrompt, tools: () => reviewTools,
     reply: () => unavailable(false),
     retry(attempt, ms) {
       unavailable(true)
@@ -261,8 +261,10 @@ export const work = Effect.fn("engine.work")(function* (
         return { job: child, check: result.check }
       }).pipe(Effect.scoped), whole)
     })
-  const { customTools, checkFinish, checkGain } = tools(job, id, journal, box, state, reviewer, unavailable, {
+  const { customTools, reviewTools, checkFinish, checkGain } = tools(job, id, journal, box, state, reviewer, unavailable, {
     second,
+    sourceReview: !!base && support.includes("--source-review") && !config.imported?.repair && !config.imported?.allow &&
+      !config.imported?.code_right && !config.imported?.code_gain,
     ...(config.imported?.settledJob && { settlement: { job: config.imported.settledJob,
       patch: config.imported.patch, reason: config.imported.note } }),
     ...(config.shared && { shared: config.shared, refresh }),
@@ -282,7 +284,7 @@ export const work = Effect.fn("engine.work")(function* (
         .pipe(Effect.ensuring(Effect.sync(() => factsClock(false))))
     })
   })
-  journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
+  journal.event(id, "reviewer", script ? { model: "script" } : { model: reviewModel, prompt: reviewPrompt })
   const stoppedForHold = () => state.stop === "held" || state.stop === "repair-held"
   const held = { status: "held", stoppedBy: "held", check: undefined }
   if (config.imported) {

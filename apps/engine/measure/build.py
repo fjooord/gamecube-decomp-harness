@@ -286,6 +286,15 @@ def match_refusal(request, check, scores):
         return "code fall on the current game"
     if check["score_after"] != 100:
         return "target missed"
+    # A concurrent integration can change a caller or introduce a new
+    # source warning even when the patch text and frame IDs stay the same.
+    if impact := request.get("reviewedImpact"):
+        if set(check.get("warnings", [])) - set(impact["warnings"]):
+            return "review changed patch"
+        for section in ("better", "falls"):
+            seen = {(r["unit"], r["function"]) for r in impact[section]}
+            if any((r["unit"], r["function"]) not in seen for r in check.get(section, [])):
+                return "review changed patch"
     if check["status"] == "passed" and not reasons:
         return None
     if check["status"] == "rejected" and len(reasons) == 1 and reasons[0].startswith("only the stack frame supports "):

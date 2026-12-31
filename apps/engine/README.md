@@ -42,7 +42,15 @@ Images with `/opt/gc/accessor` also offer `test_accessor`. Give it a member such
 or a global name, and an existing getter or setter name without parentheses.
 It compares uses across the game in a disposable copy, records one test and stops after 300 seconds.
 A tool that belongs to the other phase returns a one-sentence refusal.
-A reviewer has its own conversation and only six tools. It can call `read`, `grep`, `glob`, `diff`, `draft` and `why`.
+The engine builds the worker standards in `prompt.ts` and the review instructions in `review.ts`.
+It passes them directly to the CLIs. Neither path loads the old Agent Kernel or Prompt Kit.
+The Agents page uses the latest recorded prompts when available. Earlier journals can fall back to the current instructions.
+
+Each reader has a separate conversation with seven read-only tools. It can call `read`, `grep`, `glob`, `diff`, `draft`, `why` and `impact`.
+Use `diff({unit, symbol})` to inspect another function. The worker still has only the target diff.
+Use `impact({})` for coverage and counts. Page through `users`, `gaps`, `edits`, `warnings` or other sections by passing the returned `next` object.
+The list covers recorded measurements. An unchanged score can hide a change to data or instructions. Check headers and callers in source.
+The review records tool names and destinations separately for each reader. It does not copy tool results into that record.
 
 ## Check with a scripted CLI
 
@@ -154,7 +162,9 @@ A repeated edit needs a separate answer at each site supported only by the stack
 The readers can cite a site in `same_edit_proved_in` if the two sites do the same job.
 Both the worker and the builder require a checker that reports `parts_measured`.
 The engine refuses new submissions without a completed measurement. Old journal entries remain readable.
-Each judge must give an outside fact and its source for each id, or answer `none`.
+For each id, give a fact or explain the source choice with a location. Use `fact: "none"` and `where: ""` for an unresolved choice.
+For example, a loop may show two panes in order even when only the stack changes. Check bounds, order and callers.
+An extra unread local used as padding fails the compiler check before review.
 An import's support text is a claim to check. It cannot supply that fact.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
 External imports use the scorer's default for this number. The shared text rule separately counts bodies from the miner's log.
@@ -166,7 +176,8 @@ If it accepts, GPT-6.3 Astra at high effort reads the same input in a fresh sess
 This also applies to imports and shared repairs. Only agreement sends a patch to publication.
 Normally a first refusal gives the worker a clue. A second refusal puts the job on hold without feedback or a match.
 When the compiler lists frame parts, both readers answer even if the first refuses.
-A missing answer or two negative answers return the unsupported hunks to the worker to remove.
+An uncertain verdict holds the patch and names the missing check. Missing or malformed part evidence also puts the patch on hold.
+Two explicit trick findings can return the forced lines and a fix to the worker even when both report no supporting fact.
 One fact against one `none` puts the patch on hold. The held list gives the hunk and both answers in `disputedParts`.
 An audit covers only the parts it saw. A new frame part on a later game revision needs two fresh readings.
 If Astra fails twice or the engine stops during its reading, the job stays held with reason `no second reading`.
@@ -213,7 +224,7 @@ between 75% and 100% of the current backoff, which doubles up to 30 seconds.
 Buffering keeps incomplete tool calls out of the CLI. A killed CLI gets one restart in the same conversation.
 If coding fails with unchecked edits, the engine runs the final check once and applies the same review rules.
 An unfinished review can outlast the coding deadline.
-After three unreadable answers from the first reader, the engine keeps the patch as `unsure` with reason `no readable verdict`.
+After three unreadable answers from the first reader, the engine holds the patch with reason `no readable verdict`.
 It stays out of combined builds. The journal records each raw answer and its usage as `review-unreadable`.
 The export includes them in `unreadableReviews`. Gateway errors do not count toward the three answers.
 
@@ -293,7 +304,9 @@ When the last worker releases an old version, the engine removes its copy.
 After a natural review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
 If a clean merge changes the added or removed lines, the engine checks and reviews the new diff again.
 If only the parent moved, the publisher repeats `gc check` for an ordinary exact match.
-A lost frame vote alone does not reverse the review. A new wrong name or value at 100%, a map error or a code loss blocks publication.
+For a pinned game and a checker advertising `--source-review`, an exact result with only a frame objection can reach both readers.
+The clean check must reproduce the patch, measure the frame edits and report no losses. Partial results keep their own requirements.
+At publication a new affected function or source warning requires fresh review. A lost frame vote alone does not reverse the review. A new wrong name or value at 100%, a map error or a code loss blocks publication.
 Corrections log how many ordinary matches moved to a different parent without another compiler check.
 Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
 incomparable reports and missed targets. Only an [owner-approved import](#import-outside-patches) can reopen an exact function.

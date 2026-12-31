@@ -40,7 +40,8 @@ export type Item = {
   status: string
   reason: string
   verdict: string
-  judgeClass?: "supported" | "plausible" | "trick"
+  heldReason?: string
+  judgeClass?: "supported" | "plausible" | "uncertain" | "trick"
   reviewBy?: "rule" | "audit"
   readings?: { first: Reading; second?: Reading }
   audit?: { accepted: boolean; reason: string; from?: string }
@@ -62,6 +63,8 @@ function applyReview(row: Item, decision: {
   verdict: string; class?: Item["judgeClass"] | null; by?: string; why?: string; hint?: string | null
 }) {
   row.verdict = decision.verdict
+  if (decision.verdict === "held" && decision.why) row.heldReason = decision.why
+  else delete row.heldReason
   if (decision.class) row.judgeClass = decision.class
   else delete row.judgeClass
   if (decision.hint) row.hint = decision.hint
@@ -138,6 +141,7 @@ export class Reader {
   private replay: boolean
   private generation = 0
   workerPrompt: string | undefined
+  reviewerPrompt: string | undefined
   instance = crypto.randomUUID()
   constructor(
     private db: Database,
@@ -160,7 +164,7 @@ export class Reader {
 
   private refresh() {
     const query = this.db.query<Entry & { job: string }, [number]>(`
-      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','message','test','check','review','review-pending','settled','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
+      SELECT rowid seq,job,at,kind,CASE WHEN kind IN ('start','model','reviewer','message','test','check','review','review-pending','settled','call','answer','closed','initial','retry','review-retry','review-unreadable','integration','version','search','switch')
         THEN data ELSE 'null' END data FROM event WHERE rowid>? ORDER BY rowid LIMIT 500`)
     for (;;) {
       const batch = query.all(this.cursor)
@@ -238,6 +242,7 @@ export class Reader {
       if (typeof d.thinking === "string") row.thinking = d.thinking
     }
     if (kind === "reviewer" || kind === "review") this.gate = true
+    if (kind === "reviewer" && typeof d?.prompt === "string") this.reviewerPrompt = d.prompt
     if (kind === "message" && d.role === "system" && typeof d.content === "string") this.workerPrompt = d.content
     if (((kind === "message" && d.role === "assistant") || kind === "review" || kind === "review-unreadable") && d.usage) {
       const u = d.usage
@@ -425,7 +430,7 @@ export class Reader {
       this.active.clear()
       this.gate = this.inferred = false
       this.recorded = 0
-      this.workerPrompt = undefined
+      this.workerPrompt = this.reviewerPrompt = undefined
       delete this.correction
       this.waiting = null
       this.cursor = this.places = this.last = after = 0

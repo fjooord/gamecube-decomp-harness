@@ -20,7 +20,7 @@ export const awayFromTools = (s: Snapshot, r: Item) =>
 export const uniqueTargets = (rows: Item[]) => new Set(rows.map(r => JSON.stringify([r.unit, r.symbol]))).size;
 export const workerModel = (row: Item) => [row.model, row.thinking].filter(Boolean).join(" · ");
 export const judgeLabel = (grade: unknown) =>
-  grade === "supported" ? "proven" : grade === "plausible" ? "looks real" : grade === "trick" ? "fake" : "";
+  grade === "supported" ? "proven" : grade === "plausible" ? "looks real" : grade === "trick" ? "fake" : grade === "uncertain" ? "needs evidence" : "";
 // The first withdrawals predate judge classes. Keep the original note and
 // verdict in the journal, and apply the display fallback only to withdrawals.
 export const displayClass = (row: Item) => row.judgeClass ?? (row.status === "withdrawn" ? "trick" : undefined);
@@ -49,6 +49,7 @@ export function judgeAnswers(row: Item) {
 }
 export function heldReason(row: Item) {
   if (row.status !== "held" && row.verdict !== "held") return "";
+  if (row.heldReason) return row.heldReason;
   return !row.readings ? "Judge answers unavailable. The audit decides."
     : row.readings.second ? "The judges disagree. The audit decides." : "The second judge did not answer. The audit decides.";
 }

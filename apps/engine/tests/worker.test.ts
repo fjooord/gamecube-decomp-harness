@@ -359,13 +359,13 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     expect(exported.reviews).toHaveLength(1)
   })
 
-  test("unsure counts as a match and retains its reason", async () => {
+  test("an unsure reading holds the patch and retains its reason", async () => {
     const { exported } = await run([edit("base", "right"), finish(), done()], config, 1, async () => ({
       ...decision("unsure"), model: "review-model", version: "review-cli 1.0"
     }))
-    expect(exported.reviews[0]).toMatchObject({ model: "review-model", version: "review-cli 1.0" })
-    expect(exported.result.check.review).toMatchObject({ verdict: "unsure", why: "Check the alias." })
-    expect(exported.job.status).toBe("passed")
+    expect(exported.reviews[0]).toMatchObject({ verdict: "held", why: "Check the alias.",
+      first: { model: "review-model", version: "review-cli 1.0", verdict: "unsure" } })
+    expect(exported.job.status).toBe("held")
     expect(exported.clues).toBeEmpty()
   })
 
@@ -381,18 +381,18 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
           return text === undefined ? decision("natural") : { text, usage }
         }).pipe(Effect.provide(AgentHost.layer)))
       expect(attempts).toBe(3)
-      expect(result.status).toBe("passed")
-      expect(result.check?.patch).toContain("+right")
-      expect(result.check?.review).toEqual({ verdict: "unsure", lines: [], why: "no readable verdict" })
+      expect(result.status).toBe("held")
+      expect(journal.export(id)!.reviews[0]).toMatchObject({ patch: expect.stringContaining("+right"),
+        verdict: "held", lines: [], why: "no readable verdict" })
       const data = journal.export(id)!
       expect(data.reviews).toHaveLength(1)
       expect(data.unreadableReviews).toMatchObject(replies.map((text, i) => ({ attempt: i + 1, text, usage })))
       expect(candidates(journal.db)).toBeEmpty()
       const view = new Reader(journal.db).read()
-      expect(outcome(view.rows[0])).toBe("Needs review")
-      // Three scripted worker messages plus three reviewer replies.
-      expect(data.tokens).toEqual({ new_input: 3705, cached_input: 150, output: 75 })
-      expect(view.tokens).toEqual({ input: 3705, cached: 150, output: 75 })
+      expect(outcome(view.rows[0])).toBe("Held")
+      // The hold stops the worker after two calls. Count the three unreadable replies once.
+      expect(data.tokens).toEqual({ new_input: 2505, cached_input: 100, output: 65 })
+      expect(view.tokens).toEqual({ input: 2505, cached: 100, output: 65 })
     } finally { journal.db.close() }
   }, 12000)
 
@@ -694,7 +694,7 @@ describe.skipIf(!ready)("CLI with a real Podman sandbox", () => {
     const { result, events } = await run([
       edit("base", "stack"), finish(), done(), done()
     ])
-    expect(events("answer")[1].text).toContain("A getter or a declaration that only closes the frame is a fake match.")
+    expect(events("answer")[1].text).toContain("Never add padding to close a frame.")
     expect(events("check").map(c => c.score_after)).toEqual([99])
     expect(result).toMatchObject({ status: "passed", stoppedBy: "frame-only", check: { score_after: 99 } })
     expect(events("message").filter(m => m.role === "user")).toHaveLength(2)

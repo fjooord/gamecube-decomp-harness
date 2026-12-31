@@ -11,7 +11,7 @@ pub struct Change { unit: str, function: str, from: f64, to: f64, change: str = 
 /// speaks for the edit outside of the stack frame, or "". `allow` is the file with the falls that a person allowed, or "".
 /// `parts` asks for all parts of the patch, `no_parts` for none, and `log` has the bodies that tools tried for shared texts.
 /// `fact` names what gc can look up for the edit: a symbol of the linker map, or a file and line that people wrote.
-pub struct Claim { tries: Option<u64>, support: str, allow: str, fact: str = "", parts: bool = false, no_parts: bool = false, log: Vec<LoggedBody> = [] }
+pub struct Claim { tries: Option<u64>, support: str, allow: str, fact: str = "", parts: bool = false, no_parts: bool = false, source_review: bool = false, log: Vec<LoggedBody> = [] }
 
 @derive(std.Json)
 pub struct CheckAnswer {
@@ -445,6 +445,12 @@ priv fn linker_map(object: str) -> str needs { std.sys.Fs } fails { Wrong } {
 
 priv fn percent(x: f64) -> str { if x == x.round() { "${x.to_u64()}%" } else { "$x%" } }
 
+/// Accessor conventions and reference choices need a reading in context. Only a
+/// full exact candidate can defer these questions. Never waive a measured loss.
+pub fn can_review_source(claim: Claim, score: Option<f64>, losses: u64) -> bool {
+    claim.source_review && !claim.no_parts && !claim.parts && claim.allow == "" && score == .Some(100.0) && losses == 0
+}
+
 pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
     let base = read_report("$BASE/report.json")?
     let unit = find_unit(base, function, wanted)?
@@ -472,9 +478,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         })?
     }
     let changes = added_lines(work_diff(revision, scratch, ["-U0"])?)
-    let fakes = prove_getters(look_for_fakes(changes, scratch)?, function, unit, tools, scratch)?
-    out.reasons.append_move(fakes.reasons)
-    out.warnings = fakes.warnings
+    let raw = look_for_fakes(changes, scratch)?
     // Tables that no code uses. The original can have them all the same.
     let tables: Vec<Trick> = []
     for (file, lines) in changes {
@@ -482,6 +486,18 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$file")?)
         for t in find_tricks(file, text, lines, { n => map.contains(" ${n}__") || map.contains(" $n ") }) { if t.values.is_empty() { out.reasons.push(t.text.clone()) } else { tables.push(t.clone()) } }
     }
+    // No speculative builds for direct violations. A getter, a reference,
+    // or a table whose bytes may be in the game still needs investigation.
+    if claim.source_review && (!out.reasons.is_empty() || !raw.reasons.is_empty()) {
+        out.reasons.append_move(raw.reasons)
+        out.warnings = raw.warnings
+        out.status = "rejected"
+        out.score_after = .None
+        return out
+    }
+    let fakes = prove_getters(move raw, function, unit, tools, scratch)?
+    out.reasons.append_move(fakes.reasons)
+    out.warnings = fakes.warnings
     let report = "${build_folder(units[0].base_path)}/report.json"
     if build_report(report, at_once)? is .Some(why) {
         out.status = "rejected"
@@ -566,6 +582,9 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
         let what = if w.to == 0.0 { "is gone, it was at ${percent(w.from)}" } else { "went from ${percent(w.from)} to ${percent(w.to)}" }
         out.reasons.push("${w.function} in ${w.unit} $what${why_refused(allowed, w)}")
     }
+    if can_review_source(claim, out.score_after, worse.len() + out.falls.len()) {
+        out.warnings.append_move(fakes.questions)
+    } else { out.reasons.append_move(fakes.questions) }
     out.reasons.append_move(bad)
     out.reasons.append_move(bad_values)
     out.evidence.append_move(good)

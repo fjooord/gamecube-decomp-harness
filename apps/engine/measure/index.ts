@@ -14,7 +14,8 @@ import { verifications } from "./verify"
 import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
-type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; facts?: readonly RepairedFact[]
+type Candidate = { reviewedImpact?: { warnings: readonly string[]; better: unknown[]; falls: Check["falls"] }
+  job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; facts?: readonly RepairedFact[]
   codeRight?: 1 | null; codeGain?: 1 | null; allow?: Check["allow"]; takeout?: Check["takeout"]; recheck?: string[]; reviewedParts?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
@@ -268,9 +269,11 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
           if (allow) candidate.allow = allow
           if (takeout) candidate.takeout = takeout
           if (triesDirectory || codeGain || allow || check.reasons.length || check.commit !== current.commit) {
+            if (check.source_review === true)
+              candidate.reviewedImpact = { warnings: check.warnings ?? [], better: Array.isArray(check.better) ? check.better : [], falls: check.falls ?? [] }
             candidate.reviewedParts = check.frame_parts?.map(p => p.id) ?? []
             const support = typeof check.support === "string" ? ["--support", check.support] : []
-            candidate.recheck = [...tries, ...support, ...logArgs(evidence)]
+            candidate.recheck = [...(check.source_review === true ? ["--source-review"] : []), ...tries, ...support, ...logArgs(evidence)]
           }
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))

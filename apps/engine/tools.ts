@@ -1,7 +1,8 @@
-import { byPlace, checkFacts, forJudge, incomplete, unsupportedEdits, type Report } from "./facts"
+import { byPlace, checkFacts, forJudge, impactRows, incomplete, unsupportedEdits, type Report } from "./facts"
+import { diffArgs, impactArgs, impactDescription, impactPage } from "./inspection"
 import { Value } from "typebox/value"
 import type { Approval, Takeout } from "./jobs"
-import type { Tool } from "./mcp"
+import { inspectionTools, type Tool } from "./mcp"
 import { Type as T, type Static, type TSchema } from "typebox"
 import { Effect, Layer, ManagedRuntime, Schema } from "effect"
 import { targetArgs, type Job } from "./queue"
@@ -97,7 +98,7 @@ export function finish(state: Progress, result: Check, now: number, stackOnly: b
       state.frameLeft = true
       if (exhausted || now >= state.deadline) state.stop = "frame-only"
       return { ...result, best_score: state.best?.score_after,
-        message: "Only the stack frame differs. Stop here unless something outside the frame shows the real cause: an instruction, a sibling function, the map. A getter or a declaration that only closes the frame is a fake match." }
+        message: "Only the stack frame differs. Stop here unless you can explain a natural change to the game code. Check the source, callers or map. Never add padding to close a frame." }
     }
     if (result.score_after < 100 && !exhausted && state.deadline - now > state.budgetMs / 3 && state.repeats < 2) {
       return { ...result, best_score: state.best?.score_after,
@@ -126,7 +127,12 @@ type Recheck = (patch: string, args: string[], stock?: boolean, gain?: boolean) 
 const currentCheck = check.check(Schema.makeFilter(c =>
   c.status !== "passed" || (c.parts_measured === true && !!c.frame_parts) || "gc did not measure the frame parts."))
 const decodeCheck = (raw: string) => Schema.decodeUnknownEffect(Schema.fromJsonString(currentCheck))(raw).pipe(
-  Effect.map(({ fresh, integrated, review, support, repair, code_right, code_gain, allow, takeout, origin, ...scored }) => scored))
+  Effect.map(({ fresh, integrated, review, support, repair, code_right, code_gain, allow, takeout, origin, source_review, ...scored }) => scored))
+function frameVote(result: Check) {
+  return result.status === "rejected" && result.reasons.length === 1 &&
+    result.reasons[0]!.startsWith("only the stack frame supports ")
+}
+
 function confirmed(box: Sandbox, args: string[], target: string[], options: CheckOptions,
   force: boolean, partial?: CheckOptions["partial"]) {
   return Effect.gen(function* () {
@@ -148,7 +154,10 @@ function confirmed(box: Sandbox, args: string[], target: string[], options: Chec
     }
     const stock = worker.status === "passed" && worker.score_after !== 100 &&
       (gain || partial === "code_right" || (partial === "auto" && worker.stack_only === true && !allRepaired(worker).length))
-    const exact = options.verifyMatch && worker.status === "passed" && worker.score_after === 100
+    // A worker cannot certify its own frame evidence. Rebuild these matches
+    // even when the only objection was the compiler's frame vote.
+    const exact = worker.score_after === 100 && (((options.verifyMatch || options.sourceReview) && worker.status === "passed") ||
+      (options.sourceReview && frameVote(worker)))
     if (!exact && !stock && !force && !worker.falls?.length && !byPlace(worker.evidence)) return { check: worker }
     const verified = recheck && (yield* recheck(worker.patch, args, stock, gain).pipe(Effect.flatMap(decodeCheck), Effect.orElseSucceed(() => undefined)))
     if (!verified || verified.patch !== worker.patch) return { check: {
@@ -193,6 +202,7 @@ type CheckOptions = {
   refresh?: (patch: string) => Effect.Effect<{ box: Sandbox; applied: string; clean: boolean }, unknown>
   facts?: (check: Check) => Effect.Effect<Report | { failed: string } | undefined>
   recheckPatch?: Recheck
+  sourceReview?: boolean
   verifyMatch?: boolean
   reviewFrames?: string
   allow?: Approval
@@ -207,6 +217,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
   reviewer: Reviewer, unavailable: (down: boolean) => void, options: CheckOptions) {
   const { shared, refresh, facts, importSupport } = options
   let partial = options.partial
+  let impact: ReturnType<typeof impactRows> | undefined
   const shown = new Set<string>()
   const version = () => state.commit ? { commit: state.commit } : {}
   function tool<P extends TSchema>(phase: "coding" | "writing" | "both", name: string,
@@ -221,9 +232,13 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         if (name === "edit" || name === "bash" || name === "keep_variant") state.unchecked = true
         const value = await callbacks.runPromise(action(input), { signal })
         if (typeof value !== "string") return JSON.stringify(value)
-        const text = value.slice(0, 32000)
+        // Allow room for origin labels. A cut-off diff can hide a symbol or constant.
+        const text = state.reviewing && value.length > 29000
+          ? value.slice(0, 29000) + "\n[Output truncated. Request fewer rows or a narrower range.]"
+          : value.slice(0, 32000)
         if (!shared || !["read", "grep", "diff"].includes(name)) return text
-        const path = "path" in input && typeof input.path === "string" ? input.path : name === "diff" ? job.source : ""
+        const path = "path" in input && typeof input.path === "string" ? input.path :
+          name === "diff" && !("unit" in input) ? job.source : ""
         return annotate(name, text, shared.origin(state.commit, path, text), state.reviewing ? undefined : shown)
       }
     } satisfies Tool
@@ -273,17 +288,18 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     // Only an import has this private builder. Write anew after any refresh.
     const permit = "/tmp/engine-allow.json"
     if (allow) yield* box.exec(["sh", "-ec", 'umask 077; cat > "$1"', "allow", permit], JSON.stringify(allow.rows))
-    const args = ["check", ...target, ...tries, ...support, ...(options.logArgs ?? []), ...(allow ? ["--allow", permit] : [])]
+    const args = ["check", ...target, ...(options.sourceReview ? ["--source-review"] : []), ...tries, ...support, ...(options.logArgs ?? []), ...(allow ? ["--allow", permit] : [])]
     const { check: scored, mismatch } = yield* confirmed(box, args,
       target, options, !retry || !!reviewFrames, origin ? undefined : partial)
-    let result: Check = { ...scored, ...version(), ...(allow && { allow }), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
-    // Only a previously reviewed exact patch can revisit a frame vote. Both
-    // readers must answer the new parts, and publication runs the gate again.
-    if (reviewFrames && !allow && !options.repair && result.fresh && result.status === "rejected" &&
-        result.score_after === 100 && result.parts_measured && result.frame_parts?.length &&
-        result.reasons.length === 1 && result.reasons[0]!.startsWith("only the stack frame supports ") &&
-        sameEdits(reviewFrames, result.patch))
-      result = { ...result, status: "passed" }
+    let result: Check = { ...scored, ...version(), ...(options.sourceReview && scored.score_after === 100 && { source_review: true }), ...(allow && { allow }), ...(origin && { origin }), ...(importSupport && { support: importSupport }) }
+    // A lone frame vote is a question for both readers, never permission
+    // to skip the clean build, relax a partial or accept a regression.
+    if (!mismatch && !allow && !options.repair && result.fresh && result.score_after === 100 &&
+        result.parts_measured && result.frame_parts?.length && frameVote(result) &&
+        !result.falls?.length && Array.isArray(result.worse) && !result.worse.length &&
+        !(Array.isArray(result.map_errors) && result.map_errors.length) &&
+        (reviewFrames ? sameEdits(reviewFrames, result.patch) : options.sourceReview))
+      result = { ...result, status: "passed", warnings: [...(result.warnings ?? []), ...result.reasons] }
     state.unchecked = false
     state.refused = false
     // Only a private import (including an isolated part of a worker patch)
@@ -354,9 +370,11 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
             return state.check
           }
         }
-        const evidence = { ...forJudge(report), ...checkFacts(result) }
+        impact = impactRows(report, result)
+        const evidence = { ...forJudge(report, impact), ...checkFacts(result) }
         const input: Input = reviewInput(job, patch, reason, before, after, state.firstDiff, evidence,
           journal.exactTests(id, state.commit), state.stackOnly, result.frame_parts)
+        input.coverage = impactPage(impact, {})
         if (allow) input.allow = "The owner allows these falls: " + JSON.stringify(allow) + ". Judge the code by the same rules."
         if (importSupport) input.support = { claim: importSupport, instructions: "Support claimed by the lead, verify it in the tree." }
         const { sizes, values } = repairedFacts(result)
@@ -394,7 +412,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           state.clue = { ...details, patch }
           if (out_of_ideas) state.stop = "clue"
           return { status: "clue", ...details, ...notices, message: state.stop ? "Clue saved. Coding is over." :
-            result.frame_parts?.length ? "Clue saved. Remove the unsupported changes and submit the rest." :
+            result.frame_parts?.length ? "Clue saved. Fix the cited edits and submit the rest." :
             "Clue saved. The rest matches. Remove the forced lines and run why. Find the type, inline, member, order or constant that makes the same compiler choice." }
         }
         if (origin && verdict === "unsure") return { status: "unsure", why }
@@ -420,6 +438,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
           result = { ...result, integrated: merged.revision }
         }
       } finally {
+        impact = undefined
         state.reviewing = false
         unavailable(false)
       }
@@ -496,6 +515,19 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     tool("writing", "request_follow_up", "Flag an issue outside this job.", T.Object({ subject, why: text }),
       data => Effect.sync(() => journal.save(id, "follow_up", data)))
   ]
+  // The worker retains its own tool list while finish waits for both readers.
+  // The extra capabilities exist only during review of this candidate.
+  const reviewTools: Tool[] = [
+    ...inspectionTools(customTools).filter(t => t.name !== "diff"),
+    tool("coding", "diff", "Compare the current checkout with the original. Give both unit and symbol for any function, or neither for the target. more counts omitted rows.",
+      diffArgs, ({ unit, symbol, rows = 24 }) => {
+        if (!unit && !symbol) return box.gc(["diff", ...target, "--rows", String(rows)])
+        if (!unit || !symbol) return Effect.succeed("Give both unit and symbol.")
+        return box.gc(["diff", "--function", symbol, "--unit", unit, "--rows", String(rows)])
+      }),
+    tool("coding", "impact", impactDescription, impactArgs, args => Effect.succeed(impact && impactPage(impact, args)))
+  ].map(t => ({ ...t, execute: (args, signal) => impact && state.reviewing
+    ? t.execute(args, signal) : Promise.resolve("No patch is under review.") }))
   // The CLI has stopped. Both reviewers must inspect the saved patch, not
   // an unsubmitted experiment left in the worker's last checkout.
   const checkGain = (saved: Sandbox) => {
@@ -503,5 +535,5 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
     partial = "code_gain"
     return checkFinish(state.bestReason ?? "Best saved patch.", true, true)
   }
-  return { customTools, checkFinish, checkGain }
+  return { customTools, reviewTools, checkFinish, checkGain }
 }

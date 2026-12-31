@@ -8,6 +8,8 @@ import { AgentHost, inspectionTools, listen } from "../mcp"
 import { sandbox } from "../sandbox"
 import { Journal } from "../store"
 import { work } from "../worker"
+import { workerPrompt } from "../prompt"
+import { reviewPrompt } from "../review"
 import { Reader } from "../view/reader"
 import { tools } from "../tools"
 
@@ -92,7 +94,30 @@ test.skipIf(!Bun.which("claude"))("Claude receives only this job's effort and th
 }, 30000)
 
 for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-5-6"]]) {
-  test.skipIf(!podman || !Bun.which(cli))(`${cli} sees only MCP, uses the isolated guest and resumes with read-only tools`, async () => {
+  // An npm shim on the developer's PATH can depend on a Node binary
+  // outside the private CLI environment. Check availability as the runner does.
+  const binary = Bun.which(cli)
+  const available = !!binary && Bun.spawnSync([binary, "--version"], { env: { PATH: "/usr/bin:/bin" } }).success
+  test.skipIf(!available)(`${cli} sends the independent review standards to the provider`, async () => {
+    const host = listen()
+    const requests: string[] = []
+    const session = await conversation(host, {
+      model, thinking: "high", prompt: reviewPrompt, contextWindow: 272000,
+      send: async (_, __, body) => stream(model, requests.push(body))
+    })
+    try {
+      await session.turn("Read this candidate.", { tools: [], retry: () => { throw new Error("Unexpected retry") } },
+        new AbortController().signal)
+      const sent = JSON.parse(requests[0])
+      const instructions = cli === "codex" ? sent.instructions : sent.system.map((s: { text: string }) => s.text).join("\n")
+      expect(instructions).toContain(reviewPrompt)
+    } finally {
+      await session.close()
+      await host.close()
+    }
+  }, 25000)
+
+  test.skipIf(!podman || !available)(`${cli} sees only MCP, uses the isolated guest and resumes with read-only tools`, async () => {
     const dir = await mkdtemp(join(tmpdir(), "test-host-"))
     const marker = join(dir, "marker")
     const host = listen()
@@ -110,7 +135,7 @@ for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-
     const job = { symbol: "demo", unit: "demo", source: "value.txt" }
     const id = journal.start(job)
     const session = await conversation(host, {
-      model, thinking: "high", prompt: "Use the engine.", contextWindow: 272000,
+      model, thinking: "high", prompt: workerPrompt({ accessor: true, tries: true }), contextWindow: 272000,
       send: async (_, __, body) => {
         const n = requests.push(body)
         return stream(model, n, n === 1 ? { name: "bash", args: { command } } :
@@ -143,10 +168,11 @@ for (const [cli, model] of [["codex", "gpt-6.3-astra"], ["claude", "claude-opus-
       for (const [i, body] of requests.entries()) {
         const b = JSON.parse(body)
         if (cli === "codex") {
-          expect(b).toMatchObject({ reasoning: { effort: "high" }, service_tier: "priority", instructions: "Use the engine." })
+          expect(b).toMatchObject({ reasoning: { effort: "high" }, service_tier: "priority", instructions: workerPrompt({ accessor: true, tries: true }) })
           expect(b.input.some((m: { role: string }) => m.role === "developer")).toBe(false)
           expect(b.tools.map((t: { name: string }) => t.name)).toEqual(["mcp__engine"])
         }
+        if (cli === "claude") expect(JSON.stringify(b.system)).toContain("groupID + 0")
         const names = cli === "codex" ? b.tools[0].tools.map((t: { name: string }) => t.name)
           : b.tools.map((t: { name: string }) => t.name.replace(/^mcp__engine__/, ""))
         if (i >= 2) expect(names.sort()).toEqual(["diff", "draft", "glob", "grep", "read", "why"])

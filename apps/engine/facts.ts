@@ -169,26 +169,60 @@ export function incomplete(r: Report) {
   return typeof reason === "string" && reason ? reason : Array.isArray(rows) && rows.length ? "incomplete report" : "empty edit report"
 }
 
-// Keep the full measurements in the journal. Only this projection is model-facing.
-export function forJudge(r: Report) {
+// The initial prompt and the paged view must use the same trusted fields.
+// Never use counts from a worker's tree, even when reading an older journal.
+function details(r: Report) {
+  const rows = editRows(r)
+  const warnings = [...new Set(rows.flatMap(row => localWarnings(row, r.symbol)))]
+  const forms = r.forms.filter(record).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
+    ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))
+  const calls = r.calls.filter(record).map(({ candidates, ...call }) => call)
+  return { edits: rows, editWarnings: warnings, forms, calls }
+}
+
+export function impactRows(r: Report, check: Check) {
+  const detail = details(r)
+  const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? value : []
+  const files = new Set(list(check.files).filter(f => typeof f === "string"))
+  const users = [], gaps = []
+  for (const [edit, row] of detail.edits.entries()) {
+    const file = typeof row.file === "string" ? row.file : r.source
+    if (typeof row.file === "string" || !Array.isArray(check.files)) files.add(file)
+    const named = others(row)
+    for (const user of named) users.push({ edit, file, user })
+    const omitted = typeof row.othersCount === "number" ? Math.max(0, row.othersCount - named.length) : undefined
+    if (omitted || row.unmeasuredUsers || row.complete !== true)
+      gaps.push({ edit, file, lines: row.lines, complete: row.complete === true, omitted, unmeasuredUsers: row.unmeasuredUsers })
+  }
+  const hits = (probe: typeof probes.Type) => probe.exact.map(({ label, change, worse }) => ({ label, change, worse }))
+  return {
+    ...detail, files: [...files], users, gaps,
+    better: list(check.better), worse: list(check.worse), falls: check.falls ?? [],
+    warnings: check.warnings ?? [], evidence: check.evidence ?? [], reasons: check.reasons,
+    parts: check.parts ?? [], frame_parts: check.frame_parts ?? [], sizes: list(check.sizes), values: list(check.values),
+    map_errors: list(check.map_errors), wrongSlots: r.wrongSlots,
+    nearer: list(r.nearer), farther: list(r.farther), alternatives: hits(r.alternatives), relocations: hits(r.relocations)
+  }
+}
+
+export function forJudge(r: Report, detail = details(r)) {
   const hits = ({ tried, compiled, exact }: typeof probes.Type) => {
     const examples = exact.filter(e => e.change.length <= 400).slice(0, 3)
       .map(({ label, change, worse }) => ({ label, change, worse }))
     return { tried, compiled, matches: exact.length, omitted: exact.length - examples.length, examples }
   }
   const measured = record(r.edits) ? r.edits : {}
-  const rows = editRows(r)
+  // Keep the impact index in source order when prioritizing the prompt.
+  const rows = [...detail.edits]
   const hasDirection = rows.some(row => typeof row.helps === "boolean" || others(row).some(o => typeof o.helps === "boolean"))
   const sites = formSites(rows, r.source)
-  const warnings = [...new Set(rows.flatMap(row => localWarnings(row, r.symbol)))].slice(0, 12)
+  const warnings = detail.editWarnings.slice(0, 12)
   rows.sort((a, b) => priority(a) - priority(b))
   const summaries = rows.slice(12).sort((a, b) => Number(stack(b)) - Number(stack(a))).map(x => editSummary(r, x))
   const edits = { complete: rows.length > 0 && measured.complete === true, omitted: summaries.length, rows: rows.slice(0, 12),
     ...(warnings.length && { warnings }), ...(summaries.length && { summaries }), ...(Object.keys(sites).length && { sites }) }
-  // Never use counts from a worker's tree, even when reading an older journal.
-  const forms = r.forms.filter(record).slice(0, 12).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
-    ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))
-  const calls = r.calls.filter(record).slice(0, 8).map(({ candidates, ...call }) => call)
+  const forms = detail.forms.slice(0, 12)
+  const calls = detail.calls.slice(0, 8)
   return { ...(r.lineOrigins?.length && { lineOrigins: r.lineOrigins }), guide: {
       edits: "What goes wrong when only this edit is taken away.",
       ...(edits.rows.some(row => Array.isArray(row.precedents)) && {
@@ -198,7 +232,7 @@ export function forJudge(r: Report) {
       others: "Up to 12 affected functions, worst first. othersCount includes those omitted.",
       ...(hasDirection && { helps: "When helps is false, the function is nearer to the original without this edit. That result is no support for the edit." }),
       side: "The edit lies outside the target or leaves it unchanged. Judge it where it occurs.",
-      dead: "No function changes without this edit. That alone is no fake. Ask only whether the authors could have written it.",
+      dead: "No change was detected in the measured functions without this edit. That alone is no fake. Check coverage and source intent.",
       unmeasuredUsers: "Some users of this header were outside the measurement.",
       oneUseLocal: "A new local read once. This alone proves nothing.",
       people: "Count in code that people finished before this run.",
