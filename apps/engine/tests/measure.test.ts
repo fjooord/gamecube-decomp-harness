@@ -65,6 +65,10 @@ test("examples from the shared tree carry only changes at the worker's pinned co
     const source = "/work/build/gc-base/src/demo.cpp"
     expect(log.changes.describe("base", source, "")).toBeUndefined()
     expect(log.changes.describe("one", "src/old.cpp", "")).toBeUndefined()
+    const original = "/work/build/gc-base/people/src/demo.cpp"
+    expect(log.changes.describe("one", original, "src/demo.cpp:5")).toBeUndefined()
+    expect(log.changes.describe("one", ".", original + ":5:getValue()")).toBeUndefined()
+    expect(log.changes.describe("one", ".", "build/gc-base/people/include/value.hpp:3")).toBeUndefined()
     expect(log.changes.describe("one", source, "")?.files[0].functions).toEqual(["demo / getValue"])
     expect(log.changes.describe("two", "./src/demo.cpp", "")?.files[0].functions).toEqual(["demo / getValue", "demo / newer"])
     for (const text of ["Check include/value.hpp:3", "./src/demo.cpp:5:getValue()"]) {

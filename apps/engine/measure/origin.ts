@@ -1,7 +1,7 @@
 import { posix } from "node:path"
 import type { Measurement } from "./history"
 
-const notice = "Changes made in this run cannot serve as independent evidence."
+const notice = "Changes made in this run cannot serve as independent evidence. Check originals in /work/build/gc-base/people/."
 const normalized = (name: string) => posix.resolve("/work", name).replace(/^\/work\/(?:build\/gc-base\/)?/, "")
 
 // The recorder replays only accepted rows of the current generation. A
@@ -28,8 +28,11 @@ export class RunChanges {
   describe(commit: string | undefined, path: string, text: string) {
     const version = commit && this.versions.get(commit)
     if (!version) return
-    const paths = new Set([normalized(path)])
-    for (const [name] of text.matchAll(/(?:src|libs|include)\/[\w./+-]+\.(?:cpp|hpp|inc|cp|c|h)\b/g)) paths.add(name)
+    const direct = normalized(path)
+    if (direct === "people" || direct.startsWith("people/")) return
+    const paths = new Set([direct])
+    for (const [name] of text.matchAll(/(?:people\/)?(?:src|libs|include)\/[\w./+-]+\.(?:cpp|hpp|inc|cp|c|h)\b/g))
+      if (!name.startsWith("people/")) paths.add(name)
     const files = []
     for (const file of paths) {
       const affected = this.files.get(file)

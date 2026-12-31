@@ -153,6 +153,7 @@ It shows up to 12 individual edit effects with stack-only results first. The jud
 When a quoted or inspected file changed in this run, the engine lists the functions affected by its published patches.
 These changes cannot independently support another match. The list follows the worker's pinned commit through refreshes and audits.
 Workers see a label once per changed file on read, grep or diff. Library entries identify their origin.
+The shell returns raw output because an arbitrary command can combine or transform several files.
 Draft and compiler examples use the prepared game’s original sources in `build/gc-base/people`.
 The local game and private Daytona image must both contain that directory. The shared update leaves it untouched.
 A name and argument count can select the wrong overload. A matching alternative need not be good source.
