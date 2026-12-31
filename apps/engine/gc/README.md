@@ -39,7 +39,7 @@ A variant of `gc test` has an `id` and one of two forms. `gc keep --edits` takes
 - **Other files:** when an edit of a header makes the function better or brings it to 100%, `gc test` also compiles other files that hold the header, also through another header. `ninja -t deps` knows them. Files that name what changed come first: the function or class around it, and the functions of the same header that call it. The search stops at the first file with a loss, or after 2.2 seconds for all variants of the call. An object that is the same as in the base cannot lose. The others are scored and compared with the report of the base, so a loss can also come from an edit that is already kept. A file that does not compile any more counts as a loss. A file with no matching code is not counted. The Blood compiler decides, and `gc check` stays the final word. It also sees lost data.
 - **`stack_only`** says that the code is done: only distances from `r1` differ. Everything else is compared by what it does. A constant counts by its value and a variable or function by its name, because their places depend on the other functions of the file. A static table inside a function counts by its values too. `stack` holds the one rule, and [why](../why/README.md) uses the same.
 - **Constants without a relocation:** the compiler can keep the start of all constants in one register. `follow` finds what each register holds on every way through the function, so `lfs f0,36(r31)` also counts by the value that it reads.
-- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [three exceptions](#what-a-stack-frame-can-prove) or with `--support`: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
+- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, gives each shared change its [own vote](#each-shared-change-has-its-own-vote), and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [three exceptions](#what-a-stack-frame-can-prove) or with `--support`: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
 
 ## What a stack frame can prove
 
@@ -101,13 +101,39 @@ A real case: `TPathNode::getPoint()` reads the field and not `getPosition()`. 11
 
 It takes 3 or more wrong places, at least 2 more than the edit has separate changes. The function must be right then. The chance is the product of how often such a number of bytes is missing in the game, 25% for +4 down to 1% for a rare one. The most common ones are left out, one for each further change. It counts the tries as above.
 
+### Each shared change has its own vote
+
+Two changes in one patch would speak for each other: the functions that one puts right hide the ones that the other breaks. And a change that only moves frames could ride along with a repair of the code. So the check takes each shared change out of the patch alone, leaves all others in, and builds the files that can feel it once more.
+
+A shared change is an inline function or another part of a header or a `.tpp`, a function of a source file that is pasted into others, or a replacement at every place of the game. What calls a new function goes out together with it. An edit inside a normal function is no shared change, and neither is a helper that only the edited function calls.
+
+| Without the change | Then |
+|---|---|
+| Some code is farther from the original | It is proved by code and needs no vote |
+| Only frames change | It needs its own vote, with the limits of case 2 |
+| Nothing changes | No vote, and one sentence in `evidence` |
+
+- **A function speaks for the one change that it needs.** When it also needs another change of frames, it counts for none until that one has passed. A change that the code proves does not stand in the way.
+- **One failed vote refuses the patch.** The reason names the change with its counts, then those that passed. With two or more changes the votes decide, and not the counts of the whole patch.
+- **The falls that a passed change makes go to `falls`,** also when the patch has better code.
+- **Two changes count as one** when the rest does not compile without one of them. `evidence` says so.
+- **With `--support`,** each vote has the limits of the next section. A change that puts no function right and breaks none then goes to the judge, with a sentence that says so.
+
+It runs only when a function becomes exact or falls by its frame alone, and when there is a shared change in a patch with better code, or two of them in a patch that only moves frames.
+
+Of 56 real patches that pass all other checks, the votes refuse 2. One is `BOOL isInvisibleParticle()`, which rode along with a repair of the code.
+
+**What it cannot see:** when one changed statement holds both a repair of the code and the call of a new getter, both go out together. Then the repair proves the getter too.
+
+A real case: a patch with `getSaveParam2()`, `getPoint()` and three small changes. Code proves the first one. `getPoint()` passes with 7 different functions against 2, and its 13 falls of 0.99 points are allowed. In another patch `getPoint()` stood next to an accessor for `gpMarioAddress`. Together they had 14 against 4 and passed. Alone it has 7 against 4 and fails.
+
 ### With support from outside the frame
 
 `--support TEXT` is for an edit with a proof that `gc` cannot see. The text must name it: a symbol of the linker map, a file and line of the people's revision 15ffa7ee, or the fillers that go out. An empty text is a wrong call.
 
 - The text is the first sentence of `evidence`. `gc` does not judge it. The judge must look it up in the tree.
 - The chance no longer decides. `evidence` still gives it, and says "The frame alone does not prove this edit" when it is too high.
-- At least one function must come right by place. Two must for each one against it. Here the functions that the edit changes itself count too.
+- At least one function must come right by place, in the whole patch. Two must for each one against it. Here the functions that the edit changes itself count too.
 - Everything else stays: finished functions, lints, the symbol check.
 
 **Only the engine passes it, for an import.** A worker is root in its sandbox, so a worker's own answer with `--support` proves nothing.
@@ -164,7 +190,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks`, `fakes` and `prove` hold the final check, and `shared` what the frames of all functions prove together.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks`, `fakes` and `prove` hold the final check, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone.
 
 ## Build and test
 

@@ -111,7 +111,7 @@ pub fn Moved.by_place(m: Moved) -> bool { m.after.exact && !m.before.exact && m.
 
 /// What the source lines of an edit say. `count` is how many separate changes it has, `heads` the lines around those that stand in the
 /// function itself. `everywhere` holds the replacements that were made at every place of the game.
-pub struct Edits { count: u64, heads: Vec<str>, everywhere: Vec<Everywhere> = [] }
+pub struct Edits { count: u64, heads: Vec<str>, everywhere: Vec<Everywhere> = [], hunks: Vec<Hunk> = [] }
 
 pub struct Everywhere { old: Vec<str>, new: Vec<str>, places: u64 }
 
@@ -138,7 +138,16 @@ priv fn statements_in(code: Vec<str>) -> u64 {
     n
 }
 
-priv struct Hunk { file: str, at: u64, old: str, new: str }
+/// One changed place. `at` is its line in the old file and `to` in the new one. `count` is how many separate changes it has, and `around`
+/// are the lines that open what is around it, the nearest first. `heads` also has the line itself. `replaces` are the places in `everywhere` that it takes part in.
+pub struct Hunk { file: str, at: u64, to: u64, old: str, new: str, count: u64 = 0, around: Vec<str> = [], heads: Vec<str> = [], replaces: Vec<u64> = [] }
+
+/// `12,3` in the head of a hunk. Without lines on this side, those of the other side stand after line 12.
+priv fn first_line(numbers: str) -> u64 {
+    let parts = numbers.split(",")
+    let at = std.num.parse_u64(parts[0]) ?? 0
+    if parts.len() > 1 && parts[1] == "0" { at + 1 } else { at }
+}
 
 /// The hunks of a `-U0` diff.
 priv fn read_hunks(diff: str) -> Vec<Hunk> {
@@ -152,10 +161,8 @@ priv fn read_hunks(diff: str) -> Vec<Hunk> {
         if line.starts_with("@@ -") {
             open = true
             let start: str = line[4..].clone()
-            let numbers = start.split(" ")[0].split(",")
-            let at = std.num.parse_u64(numbers[0]) ?? 0
-            // Without old lines, the new ones stand after line `at`.
-            out.push(Hunk { file: file.clone(), at: if numbers.len() > 1 && numbers[1] == "0" { at + 1 } else { at }, old: "", new: "" })
+            let sides = start.split(" ")
+            out.push(Hunk { file: file.clone(), at: first_line(sides[0]), to: first_line(sides[1][1..]), old: "", new: "" })
         } else if open && line.starts_with("-") { out[out.len() - 1].old.push("${line[1..]}\n") }
         else if open && line.starts_with("+") { out[out.len() - 1].new.push("${line[1..]}\n") }
     }
@@ -212,6 +219,7 @@ pub fn count_edits(diff: str, before: (str) -> str, left: (Vec<str>) -> u64) -> 
         for k in 0..hunks.len() {
             let was = count_code(hunks[k].old, old)
             places += was - std.num.min(was, count_code(hunks[k].new, old))
+            if was > 0 { hunks[k].replaces.push(out.everywhere.len()) }
             // A hunk that does more than this is a change of its own.
             if was > 0 && replace_code(token_texts(hunks[k].old), old, new) == token_texts(hunks[k].new) { done[k] = true }
         }
@@ -222,9 +230,14 @@ pub fn count_edits(diff: str, before: (str) -> str, left: (Vec<str>) -> u64) -> 
     }
     for i in 0..hunks.len() {
         if done[i] || (codes[i].0.is_empty() && codes[i].1.is_empty()) { continue }
-        out.count += std.num.max(std.num.max(statements_in(codes[i].0), statements_in(codes[i].1)), 1)
-        for line in lines_around(before(hunks[i].file).lines(), hunks[i].at) { out.heads.push(line.clone()) }
+        hunks[i].count = std.num.max(std.num.max(statements_in(codes[i].0), statements_in(codes[i].1)), 1)
+        out.count += hunks[i].count
+        let lines = before(hunks[i].file).lines()
+        hunks[i].heads = lines_around(lines, hunks[i].at)
+        out.heads.append_cloned(hunks[i].heads)
+        hunks[i].around = lines_above(lines, hunks[i].at, least_indent(hunks[i]))
     }
+    out.hunks = move hunks
     out
 }
 
@@ -296,7 +309,7 @@ pub fn without_copies(all: Vec<Moved>) -> u64 {
 }
 
 /// What the frames say. `proved` lets the edit pass. `evidence` holds the sentences for it, and `lacks` what is missing without it.
-pub struct Proof { proved: bool = false, evidence: Vec<str> = [], falls: Vec<Fall> = [], lacks: str = "" }
+pub struct Proof { proved: bool = false, evidence: Vec<str> = [], falls: Vec<Fall> = [], lacks: str = "", right: Vec<str> = [], against: Vec<str> = [] }
 
 /// The names that fit into `most` bytes. The judge reads only 2,400 bytes of evidence.
 priv fn some_names(all: Vec<str>, most: u64) -> str {
@@ -315,7 +328,11 @@ priv fn one_or(n: u64, one: str, more: str) -> str { "$n ${if n == 1 { one } els
 /// What one change does to the functions that share it. One that the edit changes itself does not count: there a worker can choose.
 /// `against` had a right place and lost it. `unclear` lost one too, but other code of them differs from the original. `finished` were exact:
 /// each of them refuses the edit alone.
-priv struct Counts { right: Vec<Moved> = [], by_size: u64 = 0, touched: u64 = 0, nearer: u64 = 0, farther: u64 = 0, against: Vec<str> = [], unclear: u64 = 0, finished: u64 = 0 }
+pub struct Counts { right: Vec<Moved> = [], by_size: u64 = 0, touched: u64 = 0, nearer: u64 = 0, farther: u64 = 0, against: Vec<str> = [], unclear: u64 = 0, finished: u64 = 0 }
+
+pub fn Moved.is_alone(m: Moved) -> bool { !m.code && m.before.alone && m.after.alone }
+
+pub fn Moved.is_against(m: Moved) -> bool { m.is_alone() && !m.before.exact && !m.after.exact && loses_place(m.before, m.after) }
 
 /// Counts the functions that the edit changes itself, or all others.
 priv fn count_shared(moved: Vec<Moved>, e: Edits, own: bool) -> Counts {
@@ -323,7 +340,7 @@ priv fn count_shared(moved: Vec<Moved>, e: Edits, own: bool) -> Counts {
     for m in moved {
         if m.code || is_edited(e, m.function) != own { continue }
         // Other code that differs keeps a function from coming right, so only a lost place counts there.
-        if !m.before.alone || !m.after.alone {
+        if !m.is_alone() {
             if loses_place(m.before, m.after) { s.unclear += 1 }
             continue
         }
@@ -331,25 +348,24 @@ priv fn count_shared(moved: Vec<Moved>, e: Edits, own: bool) -> Counts {
         if m.by_place() { s.right.push(m.clone()) }
         else if m.before.exact { if !m.after.exact { s.finished += 1 } }
         else if m.after.exact { s.by_size += 1 }
-        else if loses_place(m.before, m.after) { s.against.push(m.function.clone()) }
+        else if m.is_against() { s.against.push(m.function.clone()) }
         else if m.after.missing() > m.before.missing() { s.farther += 1 }
         else if m.after.missing() < m.before.missing() { s.nearer += 1 }
     }
     s
 }
 
-/// Looks at one change that many functions share. `worse` loses what goes to the falls of the proof. With `supported`, something outside of
-/// the frame speaks for the edit: then the chance is only told, and the functions that the edit changes itself count for the limits.
-pub fn shared_proof(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, mut worse: Vec<Change>) -> Proof {
-    let out = Proof {}
-    let s = count_shared(moved, e, false)
-    let own = count_shared(moved, e, true)
-    let right = s.right.len()
+/// What the counts are worth. `lacks` names each limit that they do not reach.
+pub struct Limits { different: u64, chance: f64, by_frame: bool, lacks: Vec<str> = [] }
+
+/// `s` are the functions that share the change, `own` those that the edit changes itself, and `changes` is how many separate changes it has.
+/// With `supported`, something outside of the frame speaks for the edit: then the chance is only told, and `own` counts too.
+pub fn limits_of(s: Counts, own: Counts, changes: u64, tries: u64, supported: bool) -> Limits {
     let different = without_copies(s.right)
     // Each change can be made to fit one function, so one function for each change says nothing.
-    let hits = different - std.num.min(different, e.count)
-    let touched = s.touched - (right - different)
-    let others = touched - std.num.min(touched, e.count)
+    let hits = different - std.num.min(different, changes)
+    let touched = s.touched - std.num.min(s.touched, s.right.len() - different)
+    let others = touched - std.num.min(touched, changes)
     let p = 0.0
     for m in s.right {
         let least = 1.0
@@ -357,45 +373,65 @@ pub fn shared_proof(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, mu
         p = if least > p { least } else { p }
     }
     let chance = std.num.min(tries.to_f64() * at_least(hits, others, p), 1.0)
-    let by_frame = chance * ONE_IN < 1.0 && different >= FOR_EACH_AGAINST * s.against.len()
-    let lacks: Vec<str> = []
+    let out = Limits { different, chance, by_frame: chance * ONE_IN < 1.0 && different >= FOR_EACH_AGAINST * s.against.len() }
     if supported {
         let all = s.right.clone()
         all.append_cloned(own.right)
-        if all.is_empty() { lacks.push("at least one function must come right by place") }
-        if without_copies(all) < FOR_EACH_AGAINST * (s.against.len() + own.against.len()) { lacks.push("$FOR_EACH_AGAINST without copies must come right for each one against it") }
+        if all.is_empty() { out.lacks.push("at least one function must come right by place") }
+        if without_copies(all) < FOR_EACH_AGAINST * (s.against.len() + own.against.len()) { out.lacks.push("$FOR_EACH_AGAINST without copies must come right for each one against it") }
     } else {
-        if chance * ONE_IN >= 1.0 { lacks.push("the limit is once in ${ONE_IN.to_u64()}") }
-        if different < FOR_EACH_AGAINST * s.against.len() { lacks.push("$FOR_EACH_AGAINST without copies must come right for each one against it") }
+        if chance * ONE_IN >= 1.0 { out.lacks.push("the limit is once in ${ONE_IN.to_u64()}") }
+        if different < FOR_EACH_AGAINST * s.against.len() { out.lacks.push("$FOR_EACH_AGAINST without copies must come right for each one against it") }
     }
-    out.proved = lacks.is_empty()
+    out
+}
+
+/// Looks at one change that many functions share. `worse` loses what goes to the falls of the proof. When a patch has more than one, each
+/// has its own vote, and the `votes` decide in place of the counts of the whole patch.
+pub fn shared_proof(moved: Vec<Moved>, e: Edits, tries: u64, supported: bool, votes: Vec<Vote>, mut worse: Vec<Change>) -> Proof {
+    let out = Proof {}
+    let s = count_shared(moved, e, false)
+    let own = count_shared(moved, e, true)
+    let right = s.right.len()
+    let limits = limits_of(s, own, e.count, tries, supported)
+    let voted = !votes.is_empty()
+    out.proved = if voted { !votes.any({ v => !v.passed }) } else { limits.lacks.is_empty() }
     if out.proved { out.falls = take_falls(moved, e, mut worse) }
-    let copies = if different < right { " ($different without copies)" } else { "" }
+    let copies = if limits.different < right { " (${limits.different} without copies)" } else { "" }
     let unclear = if s.unclear == 0 { "" } else { " (and ${s.unclear} whose other code differs too)" }
     let finished = if s.finished == 0 { "" } else { ", ${one_or(s.finished, "finished function falls", "finished functions fall")}" }
     let counts = "$right of ${s.touched} functions with a wrong place come right by place$copies, ${s.by_size} more by the frame size only, ${s.nearer} nearer, ${s.farther} farther, ${s.against.len()} against because a right place is wrong now$unclear$finished"
-    let by_chance = "after ${one_or(tries, "try", "tries")} a wrong edit does as well ${one_in(chance)}"
+    let by_chance = "after ${one_or(tries, "try", "tries")} a wrong edit does as well ${one_in(limits.chance)}"
     let n = own.right.len() + own.by_size + own.touched
     let own_text = if n == 0 { "" } else { "The functions that the edit changes itself do not count for this chance: ${own.right.len()} of ${own.touched} come right by place, ${own.by_size} by the frame size only, ${own.nearer} nearer, ${own.farther} farther, ${own.against.len()} against" }
     if out.proved {
-        out.evidence.push("Shared by many functions: $counts, ${falls_text(out.falls)}, $by_chance")
-        if !by_frame { out.evidence.push("The frame alone does not prove this edit") }
+        out.evidence.push("Shared by many functions: $counts, ${falls_text(out.falls)}${if voted { "" } else { ", $by_chance" }}")
+        if if voted { votes.any({ v => !v.by_frame }) } else { !limits.by_frame } { out.evidence.push("The frame alone does not prove this edit") }
         for x in e.everywhere { out.evidence.push(everywhere_text(x)) }
         if own_text != "" { out.evidence.push(own_text) }
-        let names = s.right.map({ m => m.function.clone() })
-        names.append_move(own.right.map({ m => m.function.clone() }))
-        // The text of the support needs room.
-        if !names.is_empty() { out.evidence.push("Right by place: ${some_names(names, if supported { 500 } else { 900 })}") }
-        let against = s.against.clone()
-        against.append_cloned(own.against)
-        if !against.is_empty() { out.evidence.push("Against: ${some_names(against, if supported { 200 } else { 400 })}") }
+        for c in [s, own] {
+            for m in c.right { out.right.push(m.function.clone()) }
+            out.against.append_cloned(c.against)
+        }
     } else {
         let more: Vec<str> = ["$counts, $by_chance"]
         for x in e.everywhere { more.push(everywhere_text(x)) }
         if own_text != "" { more.push(own_text) }
-        more.push("Missing: ${std.text.join(lacks, ", ")}")
+        more.push("Missing: ${std.text.join(limits.lacks, ", ")}")
         out.lacks = std.text.join(more, ". ")
     }
+    out
+}
+
+/// The names behind the counts. The judge reads only 2,400 bytes, and the support and the votes need room too.
+pub fn name_functions(p: Proof, supported: bool, votes: Vec<str>) -> Vec<str> {
+    let used: u64 = 0
+    for v in votes { used += v.len() }
+    let out: Vec<str> = []
+    let right: u64 = if supported { 500 } else { 900 }
+    let against: u64 = if supported { 200 } else { 400 }
+    if !p.right.is_empty() { out.push("Right by place: ${some_names(p.right, std.num.max(right - std.num.min(right, used), 150))}") }
+    if !p.against.is_empty() { out.push("Against: ${some_names(p.against, std.num.max(against - std.num.min(against, used / 2), 150))}") }
     out
 }
 
@@ -460,7 +496,7 @@ pub fn take_code_falls(moved: Vec<Moved>, e: Edits, supported: bool, mut changes
     "Small falls next to many gains: ${without_copies(up)} different functions get better in their code by ${round_points(sum_points(up))} points in all, and $lose ${round_points(sum_points(taken))} points in all, none more than $SMALL_FALL$chosen"
 }
 
-priv fn fall_of(m: Moved) -> Fall {
+pub fn fall_of(m: Moved) -> Fall {
     Fall {
         unit: m.unit.clone(), function: m.function.clone(), from: m.from, to: m.to, bytes: m.after.missing() - m.before.missing(),
         change: if m.code { "code" } else { "frame" }, lost_right_place: loses_place(m.before, m.after),
@@ -475,7 +511,7 @@ priv fn sum_points(all: Vec<Moved>) -> f64 {
 
 priv fn round_points(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
 
-priv fn falls_text(falls: Vec<Fall>) -> str {
+pub fn falls_text(falls: Vec<Fall>) -> str {
     let points = 0.0
     let bytes: i64 = 0
     for f in falls {
