@@ -288,3 +288,18 @@ test("wrong job ids point to real ids and status describes approximate tokens", 
   await expect(client(db)("job", { id: "alpha" })).rejects.toThrow("status.running")
   expect(leadTools(db).find(t => t.name === "status")!.description).toContain("about")
 })
+
+test("the lead counts only published search matches, including one interrupted after admission", async () => {
+  const { db, journal, dir } = setup()
+  prepare(db, dir)
+  const id = journal.start(first)
+  journal.accept(id, { status: "passed", score_after: 100, origin: "search", integrated: "revision" })
+  journal.recover(() => false)
+  const next = journal.start(first)
+  journal.end(next, "clue", { check: { status: "rejected", score_after: 100, origin: "search" } })
+  const call = client(db)
+  expect((await call("status")).lastHour.scores.search).toBe(1)
+  expect((await call("job", { id })).origin).toBe("search")
+  expect(journal.searchCount()).toBe(1)
+  expect(journal.status().find(row => row.id === id)).toMatchObject({ origin: "search" })
+})

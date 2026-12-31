@@ -19,10 +19,11 @@ apps/engine/image/build.sh
 apps/engine/image/prepare-game.sh "$PWD/game" 15ffa7ee5fa9a29f19189bc630e52a0c7d056ae4 "$ORIG"
 ```
 
-Each job gets a private clone under `runtime/gc-engine`.
-Podman mounts it at `/work` and mounts the original `build/gc-base` read-only.
+Daytona workers start from a private image and install the changes to their assigned revision.
+Local Podman workers use private clones under `runtime/gc-engine`.
+Both expose the checkout at `/work` and mount `build/gc-base` read-only.
 Keep the original prepared game for the lifetime of its journal. The engine uses it to recover accepted commits.
-Each container has four CPUs, 2 GiB of RAM, no network and no gateway key.
+Workers have 512 MiB of RAM, no network and no gateway key. A separate local builder gets four CPUs and 2 GiB.
 Ctrl-C closes all active jobs. After a crash, the next run removes stale containers and copies.
 
 ## CLI isolation
@@ -80,13 +81,27 @@ For the 100-container benchmark, run `bun apps/engine/tests/bench.ts`.
 **Omitting `--fake` sends requests to Token Gateway.** This example runs one function at Sunshine revision `15ffa7ee`.
 
 ```sh
-node_modules/.bin/engine run --jobs apps/engine/examples/one.json --workers 1
+bun apps/engine/launch.ts run --jobs apps/engine/examples/one.json --workers 1
 ```
 
 The next free slot takes the oldest job whose file is free. A gateway outage pauses new starts during retries.
 The worker gets back the time from its first retry until the next complete reply. The write-up limit stays fixed.
 The start event records the prepared game commit when `build/gc-base/revision` exists.
 Each completion prints one line. The final line reports outcomes, wall time and token totals.
+
+## Search before starting a worker
+
+By default, the engine runs `/opt/gc/search` in the worker sandbox before opening a model conversation.
+Set `ENGINE_SEARCH=false` to skip it. Imports already have a patch and skip this step.
+The job records the elapsed time and result in a `search` event. A later attempt on the same target
+reuses that result while the source file contents stay the same.
+
+A search can report `matched` when the stack frame still differs. Only a score of 100% qualifies.
+The engine applies the candidate and requires the usual compiler check, natural verdict and shared build.
+Only a successful integration counts toward `engine status` and the viewer's search total.
+The reviewer still uses a model. No worker conversation is needed for that job.
+Otherwise the worker gets the search notes, candidate score, patch and any review objection in its first message.
+The patch stays out of the worker's checkout.
 
 ## Read a job
 
@@ -108,8 +123,8 @@ Only a passed real check can replace the best patch at `result.check.patch`.
 At 100%, an independent CLI session reviews the patch and its source context through Token Gateway.
 The reviewer sees the original instruction differences, the worker's claim and both versions of the function.
 It can inspect the finished game source read-only. Each attempt allows up to six model calls and 90 seconds.
-By default Claude Code runs Opus 5.6 at high effort and Codex reviews it with Astra at low effort.
-Set `ENGINE_MODEL=gpt-6.3-astra` to run Astra at high effort and review with Opus 5.6 at medium effort.
+By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
+Both workers use a separate Opus 5.6 session at medium effort for review.
 `ENGINE_REVIEWER_MODEL` overrides the reviewer choice.
 Each review records the CLI version, model, effort, time, tokens and verdict.
 Scripted jobs use a scripted reviewer. The reviewer never sees the worker conversation.
@@ -150,7 +165,9 @@ Use `test_variants` for experiments so each test reaches the journal.
 | `ENGINE_GAME` | `./game` |
 | `ENGINE_IMAGE` | `gc-worker` |
 | `ENGINE_MODEL` | `claude-opus-5-6` |
-| `ENGINE_REVIEWER_MODEL` | Astra for Claude workers, Opus for GPT workers |
+| `ENGINE_REVIEWER_MODEL` | `claude-opus-5-6` |
+| `ENGINE_SEARCH` | `true` |
+| `ENGINE_SANDBOX` | `daytona` for live workers, `podman` for scripted runs through the local CLI |
 | `ENGINE_THINKING` | `high` |
 | `ENGINE_CONTEXT` | 1000000 tokens for Opus 5.6, 272000 for Astra |
 | `ENGINE_DB` | `engine.sqlite` for live jobs, `fake.sqlite` for scripted jobs |
@@ -192,6 +209,7 @@ A running job keeps its original read-only base until it changes checkout or end
 When the last worker releases an old version, the engine removes its copy.
 
 After a natural exact review, `finish` waits for its turn to apply the patch to the latest commit in a private builder.
+If a clean merge changes the added or removed lines, the engine checks and reviews the new diff again.
 Ninja builds and links the game. The engine compares all functions and rejects unused files, conflicts, failed builds,
 incomparable reports, missed targets and any drop in another score. A refusal leaves the latest version intact.
 The worker receives the reason and a fresh checkout with its changes applied where possible. It keeps its remaining coding time.
@@ -220,7 +238,8 @@ node_modules/.bin/engine import --from patches.json --workers 5
 
 Every entry becomes a job with its source filename and note. It runs the real check, review and shared build without a worker conversation.
 With a persistent engine on the same journal, the command queues the file and returns. Its worker count and review mode apply.
-Use the same `--fake` setting. A target already waiting or active prevents the whole file from being queued.
+Use the same `--fake` setting. Up to four online imports can run together, one per source file.
+Distinct patches for the same function wait for each other. The queue skips pending duplicates and targets that already match.
 A nudge saves a clue. An unsure verdict saves a patch for inspection. A rejected import ends with the reason in its journal.
 Only the reviewer contacts Token Gateway. For an offline test, use a separate journal and `--fake apps/engine/tests/nothing.json`.
 This replaces review with a scripted natural verdict. Never mix that test journal with a live run.
@@ -245,7 +264,8 @@ with the recorded history. Workers and integrations can continue while it builds
 The engine runs this check automatically after a new match, at most once per hour.
 It checks for new matches every 30 seconds and once at the end of a batch.
 The `verification` table in `.builds.sqlite` stores the build number, revision, start time, duration and result.
-A difference or failed clean build blocks new matches across restarts. Inspect the recorded differences,
+A score difference blocks new matches immediately. An error or interruption retries after 30 seconds.
+Three consecutive errors block integration across restarts. Inspect the recorded differences,
 correct the cause and run `engine verify` again. Only an explicit successful check at the same or a later
 version clears the block. Existing accepted patches stay in the history.
 

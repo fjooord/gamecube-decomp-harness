@@ -5,7 +5,7 @@ A live worker spends model tokens. Start one engine in the repository root on th
 Use the same journal for the entire run.
 
 ```sh
-node_modules/.bin/engine run --db run.sqlite --workers 64
+bun apps/engine/launch.ts run --db run.sqlite --workers 64
 ```
 
 The engine waits when empty. Run it in a persistent terminal.
@@ -41,4 +41,5 @@ Never repeat an idea with different wording. Example for `add_targets`:
 
 Close resolved requests with `follow_ups` and their numeric `done` id.
 Report exact functions and matched code today, hourly outcomes and tokens, capacity, queue depth, faults and open requests.
-Count game gains only from the whole-game report. Only Ford starts pull requests for game changes.
+Count game gains only from the whole-game report. `lastHour.scores.search` counts exact matches integrated without a worker conversation.
+Only Ford starts pull requests for game changes.
