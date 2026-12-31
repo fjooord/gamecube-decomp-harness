@@ -130,6 +130,22 @@ test("the worker model comes from its model event, independently of the gate rev
   journal.db.close()
 })
 
+test("the worker total includes concurrent owners using the same place, even on a trace", () => {
+  const journal = new Journal(":memory:")
+  const id = journal.start(job)
+  const other = journal.start({ ...job, symbol: "subtract" })
+  const reader = new Reader(journal.db)
+  const trace = reader.read(0, id, "today", Date.now() + 100)
+  expect(trace.rows).toHaveLength(1)
+  expect(trace.activeCount).toBe(2)
+  expect(reader.read(trace.cursor)).toMatchObject({ rows: [], activeCount: 2 })
+  journal.end(other, "passed", { check })
+  expect(reader.read(trace.cursor, id)).toMatchObject({ events: [], activeCount: 1 })
+  journal.end(id, "passed", { check })
+  expect(reader.read().activeCount).toBe(0)
+  journal.db.close()
+})
+
 test("the reader sends only changed jobs and new timeline entries", () => {
   const journal = new Journal(":memory:")
   const id = journal.start(job)

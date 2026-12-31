@@ -14,6 +14,22 @@ export const JournalState = Schema.Struct({
 });
 export type JournalState = typeof JournalState.Type;
 
+const recordedAt = new Intl.DateTimeFormat(undefined, {
+  month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+});
+
+export function journalStatus({ snapshot: s, offline }: JournalState) {
+  if (offline) return { label: "OFFLINE · reconnecting…", tone: "text-down" };
+  if (!s) return { label: "Connecting…", tone: "text-soft" };
+  // An open tab can switch to an older viewer that omits the total.
+  const workers = s.activeCount == null ? "worker count unavailable"
+    : s.activeCount === 1 ? "1 worker" : s.activeCount.toLocaleString() + " workers";
+  const when = (verb: string) => s.last ? verb + " " + recordedAt.format(s.last) : "no events";
+  if (s.replay) return { label: "REPLAY · " + (s.finished ? when("ended") : workers), tone: "text-soft" };
+  if (s.snapshot) return { label: "RECORDING · " + when(s.activeCount === 0 ? "ended" : "recorded"), tone: "text-warn" };
+  return { label: "LIVE · " + workers, tone: "text-up" };
+}
+
 export function journalKey(route: AppRoute) {
   if (route.kind !== "workspace") return "";
   if (route.harnessDetail?.kind === "attempt") return "job=" + encodeURIComponent(route.harnessDetail.id);
