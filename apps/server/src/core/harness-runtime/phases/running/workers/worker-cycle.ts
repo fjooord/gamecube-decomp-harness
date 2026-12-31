@@ -1046,6 +1046,12 @@ export function workerContinuationDecision(params: {
    */
   acceptedStackOnly?: boolean;
   /**
+   * The attempt whose code merges when the worker stops now. A stack-only
+   * attempt ends the worker only when it is that attempt. Otherwise a
+   * higher-scoring attempt that still differs would be recorded as done.
+   */
+  selectedAttemptIndex?: number | null;
+  /**
    * What earns +2 attempts (`matching.budgetExtension`, default `score`).
    * `score` counts each new best selectable score (Melee, unchanged).
    * `certified` (SMS, D1) counts only `certifiedGrants`: the claim's ledger
@@ -1122,7 +1128,8 @@ export function workerContinuationDecision(params: {
   });
 
   if (acceptedExact) return stop("accepted_exact", false);
-  if (params.acceptedStackOnly) return stop("accepted_stack_only", false);
+  const stackOnlyAttemptMerges = params.selectedAttemptIndex === undefined || params.selectedAttemptIndex === attemptIndex;
+  if (params.acceptedStackOnly && stackOnlyAttemptMerges) return stop("accepted_stack_only", false);
   if (params.dryRun) return stop("dry_run", false);
   if (stoppedByDeadline) return stop("claim_deadline", false);
   if (attemptIndex + 1 >= attemptBudget) return stop("attempt_budget_exhausted", true);
@@ -3330,6 +3337,7 @@ const executeClaimedWorkerEffect = Effect.fnUntraced(function* (params: ExecuteC
         dryRun: result.dryRun,
         claimDeadlineMs: agentDeadlineMs,
         acceptedStackOnly: stopAtFrame && acceptedCheckpoint && runnerValidation.stackPolicy?.targetStackOnly === true,
+        selectedAttemptIndex: bestCheckpointForWorkerState(store, claimed.workerStateId)?.attemptIndex ?? null,
         budgetExtension,
         certifiedGrants: budgetExtension === "certified" ? certificationGrantCount(store, claimed.claimId) : undefined,
         gateEnforced: steeringGateEnforced(steeringGate),

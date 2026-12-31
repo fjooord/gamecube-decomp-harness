@@ -44,6 +44,8 @@ STT_FILE = 4
 SHN_UNDEF = 0
 SHN_LORESERVE = 0xFF00
 
+R_PPC_EMB_SDA21 = 109
+
 # Bits of the 32-bit word that a relocation of this type rewrites. The rest of
 # the word (opcode, registers) must still match.
 RELOC_FIELD_MASK = {
@@ -62,7 +64,7 @@ RELOC_FIELD_MASK = {
     13: 0x0000FFFC,
     26: 0xFFFFFFFF,  # R_PPC_REL32
     32: 0x0000FFFF,  # R_PPC_SDAREL16
-    109: 0x001FFFFF,  # R_PPC_EMB_SDA21 (rA + d)
+    R_PPC_EMB_SDA21: 0x001FFFFF,  # rA + d
 }
 
 # D-form opcodes whose rA field is a base register: addic (12), addic. (13),
@@ -331,6 +333,15 @@ def _is_anonymous(sym: Symbol) -> bool:
     )
 
 
+def _reloc_offset(rel: Reloc) -> int:
+    """Where a relocation applies, the same for two producers of an object.
+
+    R_PPC_EMB_SDA21 rewrites a whole instruction. MWCC records it at byte 2,
+    the split original object at byte 0.
+    """
+    return rel.offset & ~3 if rel.type == R_PPC_EMB_SDA21 else rel.offset
+
+
 def reloc_target(obj: ElfObject, rel: Reloc) -> tuple:
     """Stable identity for a relocation target across two builds.
 
@@ -350,6 +361,29 @@ def reloc_target(obj: ElfObject, rel: Reloc) -> tuple:
         if fn is not None:
             return ("func", fn.name, off - fn.start)
     return ("sec", sec.name, off)
+
+
+def _constant_differs(a: ElfObject, ra: Reloc, b: ElfObject, rb: Reloc) -> bool:
+    """Two references to the same position of unnamed data that hold other bytes.
+
+    `reloc_target` places an unnamed constant or string by section and offset.
+    That says nothing about its value, so 1.0f and 2.0f in one slot look equal.
+    """
+    # A section symbol has no size. The other side then says how much to compare.
+    size = min((n for n in (ra.sym.size - ra.addend, rb.sym.size - rb.addend) if n > 0), default=0)
+    sides = []
+    for obj, rel in ((a, ra), (b, rb)):
+        sym = rel.sym
+        if not (0 < sym.shndx < len(obj.sections)) or not _is_anonymous(sym):
+            return False
+        sec = obj.sections[sym.shndx]
+        if sec.is_exec or sec.type == SHT_NOBITS:
+            return False
+        start = sym.value + rel.addend
+        inner = [(r.offset - start, r.type, reloc_target(obj, r)) for r in sec.relocs
+                 if start <= r.offset < start + size]
+        sides.append((sec.data[start : start + size], sorted(inner)))
+    return sides[0] != sides[1]
 
 
 # --------------------------------------------------------------------------
@@ -461,13 +495,20 @@ def _external_branches(obj: ElfObject, fn: Function, words: list[int]) -> list[t
     return out
 
 
-def _function_reloc_keys(obj: ElfObject, fn: Function) -> list[tuple]:
-    relocs = obj.relocs_by_word(fn.section)
-    keys = []
-    for word_off in range(fn.start, fn.start + fn.size, 4):
-        for r in relocs.get(word_off, ()):
-            keys.append((r.offset - fn.start, r.type, reloc_target(obj, r)))
-    return sorted(keys)
+def _reloc_key(obj: ElfObject, rel: Reloc) -> tuple:
+    return (_reloc_offset(rel), rel.type, reloc_target(obj, rel))
+
+
+def _relocs_match(a: ElfObject, ra: list[Reloc], base_a: int, b: ElfObject, rb: list[Reloc], base_b: int) -> bool:
+    """The relocations of one instruction: same place, type, target and constant."""
+    if len(ra) != len(rb):
+        return False
+    pairs = zip(sorted(ra, key=lambda r: _reloc_key(a, r)), sorted(rb, key=lambda r: _reloc_key(b, r)))
+    return all(
+        (_reloc_offset(x) - base_a, x.type, reloc_target(a, x)) == (_reloc_offset(y) - base_b, y.type, reloc_target(b, y))
+        and not _constant_differs(a, x, b, y)
+        for x, y in pairs
+    )
 
 
 def compare_function(a: ElfObject, fa: Function, b: ElfObject, fb: Function, name: str) -> FunctionDiff:
@@ -476,14 +517,17 @@ def compare_function(a: ElfObject, fa: Function, b: ElfObject, fb: Function, nam
     result = FunctionDiff(
         name, "identical", frame_size(words_a), frame_size(words_b), fa.size, fb.size
     )
+    relocs_a = a.relocs_by_word(fa.section)
+    relocs_b = b.relocs_by_word(fb.section)
     if (
         words_a == words_b
-        and _function_reloc_keys(a, fa) == _function_reloc_keys(b, fb)
+        and all(
+            _relocs_match(a, relocs_a.get(fa.start + rel, []), fa.start + rel, b, relocs_b.get(fb.start + rel, []), fb.start + rel)
+            for rel in range(0, fa.size, 4)
+        )
         and (fa.start == fb.start or _external_branches(a, fa, words_a) == _external_branches(b, fb, words_b))
     ):
         return result  # fast path: byte-identical with the same relocations
-    relocs_a = a.relocs_by_word(fa.section)
-    relocs_b = b.relocs_by_word(fb.section)
     ext_a = {(off - fa.start) // 4 for off in relocs_a if fa.start <= off < fa.start + fa.size}
     ext_b = {(off - fb.start) // 4 for off in relocs_b if fb.start <= off < fb.start + fb.size}
     first_stack: Optional[int] = None
@@ -494,12 +538,11 @@ def compare_function(a: ElfObject, fa: Function, b: ElfObject, fb: Function, nam
         ra = relocs_a.get(fa.start + rel, [])
         rb = relocs_b.get(fb.start + rel, [])
         if ra or rb:
-            ka = sorted((r.offset - fa.start - rel, r.type, reloc_target(a, r)) for r in ra)
-            kb = sorted((r.offset - fb.start - rel, r.type, reloc_target(b, r)) for r in rb)
             mask = 0
             for r in ra + rb:
                 mask |= RELOC_FIELD_MASK.get(r.type, 0xFFFFFFFF)
-            if ka != kb or (wa & ~mask) != (wb & ~mask):
+            same = _relocs_match(a, ra, fa.start + rel, b, rb, fb.start + rel)
+            if not same or (wa & ~mask) != (wb & ~mask):
                 first_code = rel
                 break
             continue
