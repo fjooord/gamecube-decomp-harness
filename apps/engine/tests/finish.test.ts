@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { pick } from "../jobs"
 import { finish, type Progress } from "../tools"
 
-const start = (): Progress => ({ writing: false, deadline: 3000, budgetMs: 3000, repeats: 0 })
+const start = (): Progress => ({ firstDiff: [], writing: false, deadline: 3000, budgetMs: 3000, repeats: 0 })
 const passed = (score_after: number) => ({
   status: "passed" as const, score_before: 92, score_after, patch: String(score_after), reasons: []
 })

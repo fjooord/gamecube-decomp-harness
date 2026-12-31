@@ -2,13 +2,15 @@ import {
   createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type AgentSession
 } from "#pi/session"
 import type { FauxResponseStep } from "#pi/model"
-import { Cause, Data, Effect, Exit, Option, Schema } from "effect"
+import { Cause, Data, Effect, Exit, Schema } from "effect"
 import { provider, retryGateway, type ModelConfig } from "./model"
 import { system, writeUp } from "./prompt"
 import { targetArgs, type Job } from "./queue"
+import { defaultReviewer, diffRows, inspection, question, reviewerEffort, type Reviewer } from "./review"
+import { cliReviewer } from "./review-cli"
 import { sandbox, type SandboxConfig } from "./sandbox"
 import type { Journal } from "./store"
-import { tools, type Progress } from "./tools"
+import { callbacks, tools, type Progress } from "./tools"
 
 export class WorkerError extends Data.TaggedError("WorkerError")<{ message: string; cause?: unknown }> {}
 
@@ -52,14 +54,14 @@ function prompt(session: AgentSession, text: string) {
   )
 }
 
-export type WorkerConfig = SandboxConfig & ModelConfig
+export type WorkerConfig = SandboxConfig & ModelConfig & { reviewerModel?: string }
 const diff = Schema.StructWithRest(Schema.Struct({
-  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number
+  function: Schema.String, unit: Schema.String, source: Schema.String, score: Schema.Number, rows: diffRows
 }), [Schema.Record(Schema.String, Schema.Unknown)])
 
 export const work = Effect.fn("engine.work")(function* (
   job: Job, id: string, journal: Journal, config: WorkerConfig, unavailable: (down: boolean) => void,
-  script?: FauxResponseStep[]
+  script?: FauxResponseStep[], scriptedReviewer?: Reviewer
 ) {
   const box = yield* sandbox(config)
   journal.event(id, "container", { name: box.name })
@@ -68,9 +70,18 @@ export const work = Effect.fn("engine.work")(function* (
   if (first.unit !== job.unit || first.source !== job.source || first.function !== job.symbol)
     return yield* new WorkerError({ message: `Wrong target. Scorer found ${first.function} in ${first.source}.` })
 
+  journal.event(id, "initial", { score: first.score })
   const budgetMs = (job.budget_minutes ?? 30) * 60000
-  const state: Progress = { writing: false, deadline: 0, budgetMs, repeats: 0 }
-  const customTools = tools(job, id, journal, box, state)
+  const state: Progress = { firstDiff: first.rows, writing: false, deadline: 0, budgetMs, repeats: 0 }
+  const reviewModel = config.reviewerModel ?? defaultReviewer
+  const reviewer = script ? scriptedReviewer ?? (async () => ({
+    text: JSON.stringify({ verdict: "natural", lines: [], why: "Scripted clean match." }),
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  })) : cliReviewer({
+    model: reviewModel, effort: reviewerEffort(reviewModel), image: config.image, game: box.dir,
+    prompt: question + "\n" + inspection
+  })
+  const { customTools, checkFinish } = tools(job, id, journal, box, state, reviewer, unavailable)
   const session = yield* Effect.acquireRelease(Effect.tryPromise({
     try: async () => {
       const settingsManager = SettingsManager.inMemory({
@@ -92,12 +103,27 @@ export const work = Effect.fn("engine.work")(function* (
   }), session => Effect.sync(() => session.dispose()))
 
   observe(session, journal, id)
+  journal.event(id, "reviewer", { model: script ? "script" : reviewModel })
   retryGateway(session, unavailable, (attempt, ms) => journal.event(id, "retry", { attempt, ms }))
+  let reminded = false
   const finish = session.agent.finishTurn
   session.agent.finishTurn = async (turn, signal) => {
     const decision = await finish?.(turn, signal)
     if (state.writing) return decision ?? undefined
+    if (!state.stop && Date.now() >= state.deadline) state.stop = "timeout"
     if (!state.stop && (session.getContextUsage()?.percent ?? 0) >= 75) state.stop = "context"
+    // Continuing without new input can repeat a sign-off for the rest of the budget.
+    if (!state.stop && !turn.toolResults.length && turn.message.stopReason !== "error" && turn.message.stopReason !== "aborted") {
+      if (state.clue || state.best) state.stop = state.clue ? "clue" : "passed"
+      else if (!reminded) {
+        reminded = true
+        await session.steer("Test an idea or call finish.")
+      } else {
+        const claim = turn.message.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ")
+        await callbacks.runPromise(checkFinish(claim, true), signal ? { signal } : {})
+        state.stop ??= state.best ? "passed" : "nothing"
+      }
+    }
     return { action: state.stop ? "end" : "continue" }
   }
 
@@ -107,16 +133,25 @@ First diff: ${JSON.stringify(first)}
 Library: ${JSON.stringify(journal.library(job.symbol))}
 Already tried: ${JSON.stringify(journal.history(job))}`
   state.deadline = Date.now() + budgetMs
-  const coding = yield* prompt(session, initial).pipe(Effect.timeoutOption(budgetMs))
-  if (Option.isNone(coding)) state.stop ??= "timeout"
+  // A check that reached 100% before the deadline gets a verdict even during an outage.
+  const deadline = Effect.gen(function* () {
+    yield* Effect.sleep(budgetMs)
+    while (state.reviewing) yield* Effect.sleep(100)
+    state.stop ??= "timeout"
+  })
+  yield* Effect.raceFirst(prompt(session, initial), deadline)
+  if (state.reviewerError) return yield* new WorkerError({ message: state.reviewerError })
   if (!state.stop) return yield* new WorkerError({ message: "Coding ended without a finish." })
   state.writing = true
-  const outcome = state.best ? `Final check passed. Best saved patch: ${state.best.score_before}% to ${state.best.score_after}%.`
+  const clue = state.best?.score_after === 100 ? undefined : state.clue
+  const outcome = clue ? `A 100% nudge is a clue only. ${clue.why} ${state.best ? "Best clean patch: " + state.best.score_after + "%." : "No accepted patch."}`
+    : state.best ? `Final check passed. Best saved patch: ${state.best.score_before}% to ${state.best.score_after}%.`
     : state.stop === "nothing" ? `No gain over ${first.score}%.`
     : `${state.stop === "context" ? "Context" : "Time"} limit reached. No accepted patch. ${state.check?.reasons.join(" ") ?? ""}`
   journal.event(id, "write-up", outcome)
   yield* prompt(session, writeUp(outcome))
-  return { status: state.best ? "passed" : state.stop, stoppedBy: state.stop, check: state.best ?? state.check }
+  return { status: clue ? "clue" : state.best ? "passed" : state.stop, stoppedBy: state.stop,
+    check: state.best ?? (clue ? undefined : state.check) }
 }, Effect.scoped, (task, _job, id, journal) => task.pipe(Effect.onExit(exit => Effect.sync(() => {
   if (Exit.isSuccess(exit)) journal.end(id, exit.value.status, exit.value)
   else {

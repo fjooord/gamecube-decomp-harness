@@ -52,7 +52,7 @@ export class Journal {
       job TEXT REFERENCES job, at INTEGER, data TEXT)`)
   }
 
-  start(job: Job) {
+  start(job: Job & { place?: number; places?: number; waiting?: number }) {
     const id = crypto.randomUUID()
     this.db.run("INSERT INTO job VALUES (?,?,?,?,NULL,'running',NULL,?)",
       [id, job.symbol, job.source, Date.now(), process.pid])
@@ -102,8 +102,12 @@ export class Journal {
   }
 
   history({ symbol, source }: Job) {
-    return this.db.query(`SELECT idea, expect, score, test.id FROM test JOIN job ON job.id=test.job
+    const tests = this.db.query(`SELECT idea, expect, score, test.id FROM test JOIN job ON job.id=test.job
       WHERE symbol=? AND source=? ORDER BY test.rowid DESC LIMIT 40`).all(symbol, source)
+    const clues = this.db.query<{ data: string }, [string, string]>(`SELECT data FROM event JOIN job ON job.id=event.job
+      WHERE symbol=? AND source=? AND kind='review' AND json_extract(data,'$.verdict')='nudge'
+      ORDER BY event.rowid DESC LIMIT 5`).all(symbol, source)
+    return [...tests, ...clues.map(row => ({ clue: JSON.parse(row.data) }))]
   }
 
   save(job: string, table: Entry, data: object) {
@@ -133,7 +137,7 @@ export class Journal {
 
   usage(id: string): Tokens {
     const rows = this.db.query<{ usage: string }, [string]>(`SELECT json_extract(data,'$.usage') AS usage
-      FROM event WHERE job=? AND kind='message' AND json_extract(data,'$.role')='assistant'`).all(id)
+      FROM event WHERE job=? AND (kind='review' OR (kind='message' AND json_extract(data,'$.role')='assistant'))`).all(id)
     const total = { new_input: 0, cached_input: 0, output: 0 }
     for (const row of rows) {
       if (!row.usage) continue
@@ -166,8 +170,10 @@ export class Journal {
     const result = JSON.parse(row.result ?? "null")
     return {
       job: { ...events("start")[0], id, source: row.source, symbol: row.symbol, status: row.status,
-        started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started, model: events("model")[0] },
+        started: row.started, ended: row.ended, ms: (row.ended ?? Date.now()) - row.started,
+        model: events("model")[0], reviewer: events("reviewer")[0] },
       tokens: this.usage(id), result, ideas: [...ideas.values()], tests, checks: events("check"),
+      reviews: events("review"), clues: events("review").filter(r => r.verdict === "nudge"),
       lessons: events("saved").filter(s => s.id.startsWith("lesson-")).map(s => ({ at: s.at, id: s.id, ...s.data })),
       messages: events("message"), calls: events("call"), answers: events("answer")
     }
@@ -204,6 +210,9 @@ export class Journal {
           break
         case "check":
           log(`Check  ${data.status}  ${data.score_before}% → ${data.score_after == null ? "build failed" : data.score_after + "%"}  ${data.reasons.join(" ")}`)
+          break
+        case "review":
+          log(`Review  ${data.verdict}  ${data.ms}ms  ${data.why}  ${data.lines.join(" ")}`)
           break
         case "call": log(`→ ${data.toolName} ${data.args?.reason ?? data.args?.test_id ?? ""}`); break
         case "answer": {
