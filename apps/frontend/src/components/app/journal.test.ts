@@ -60,14 +60,14 @@ describe("the dashboard journal", () => {
     expect(mergeJournal(merged, { ...blank(), instance: crypto.randomUUID() }).buildIssues).toBeUndefined();
   });
 
-  it("labels published code gains with remaining instructions without counting a match", () => {
+  it("labels published code gains with code errors outside the stack frame without counting a match", () => {
     const s = blank();
     const target = { unit: "demo", symbol: "tick" };
-    const codeGain = { ...target, bytes: 100, before: 2.5, after: 1, parent: "base" };
+    const codeGain = { ...target, bytes: 100, before: 7, after: 4, parent: "base" };
     s.builds.push({ seq: 2, at: 2, job: "first", hash: "", result: {
       exact: 5, total: 10, matchedBytes: 50, codeBytes: 100, report: "gain",
       changes: [{ ...target, before: 90, after: 96 }], codeGain } });
-    expect(partialLabels(s).get("first")).toBe("Better code, not finished · Wrong instructions 2.5 → 1");
+    expect(partialLabels(s).get("first")).toBe("Better code, not finished · Code errors outside the stack frame 7 → 4");
     expect(confirmedChanges(s, (...fields) => fields.some(f => f.includes("Better code")))).toMatchObject({ count: 0, gainCount: 1 });
     expect(codeRightResults(s).count).toBe(0);
     expect(partialLabels({ ...s, builds: [] }).size).toBe(0);

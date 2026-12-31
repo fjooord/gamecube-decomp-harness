@@ -1087,7 +1087,7 @@ for (const change of ["void", "two", "deep"]) test.skipIf(!ready)(
         })
         const first = yield* publish("demo", patch("src/value.c", "right"))
         yield* publish("concurrent", patch("src/concurrent.cpp", change))
-        const row = (name: string, to: number) => ({ unit: job.unit, function: name, change: "code", from: 90, to })
+        const row = (name: string, to: number) => ({ unit: job.unit, function: name, change: "code", from: 90, to, code_errors_before: 7, code_errors_after: to === 100 ? 0 : 5 })
         const repair = yield* publish("other", patch("include/repair.h", "shared") + patch("src/other.c", "supported"), {
           repair: true, fresh: true, support: "Compare the four callers.", score_after: 95, worse: [],
           better: [row("other", 95), row("third", 95), ...[0, 1, 2, 3].map(i => row("match" + i, 100))],
@@ -1338,7 +1338,7 @@ test.skipIf(!ready)("code gain uses both judges, stays open across restart and a
     let second = ""
     for (const mode of ["worker", "import"]) {
       const worker = mode === "worker"
-      const gain = { bytes: 100, before: worker ? 2.5 : 1, after: worker ? 1 : 0.5 }
+      const gain = { bytes: 100, before: worker ? 7 : 4, after: worker ? 4 : 2 }
       writeFileSync(file, JSON.stringify([{ ...target, note: "better", code_gain: true,
         patch: patch(target.source, "further").replace("-base", "-gain").replace(/^index .*\n/m, "") }]))
       const imported = worker ? undefined : (await Effect.runPromise(importJobs(file, game)))[0].imported
@@ -1363,7 +1363,7 @@ test.skipIf(!ready)("code gain uses both judges, stays open across restart and a
         expect(data.integrations).toMatchObject([{ result: { exact: 0, codeGain: { ...gain, parent: snapshot.commit } } }])
         expect(reads).toBe(2)
         if (worker) expect(j.db.query("SELECT rowid FROM event WHERE job=? AND kind='integration' AND rowid < (SELECT rowid FROM event WHERE job=? AND kind='write-up')").get(id, id)).toBeTruthy()
-        expect(j.history(target)).toContainEqual({ wrongInstructionsBefore: gain.before, wrongInstructionsAfter: gain.after, revision: shared.latest() })
+        expect(j.history(target)).toContainEqual({ codeErrorsBefore: gain.before, codeErrorsAfter: gain.after, revision: shared.latest() })
       })).pipe(Effect.provide(AgentHost.layer)))
       const catalog = new Catalog(j.db, game)
       expect(status(j.db, catalog).lastHour.scores).toMatchObject({ codeGain: worker ? 1 : 2, exact: 0 })
@@ -1372,9 +1372,9 @@ test.skipIf(!ready)("code gain uses both judges, stays open across restart and a
     }
     writeFileSync(verdicts, JSON.stringify([{ job: second, verdict: "nudge", why: "Remove the second change." }]))
     await Effect.runPromise(prepareSwitch(j, game, image, verdicts, plan))
-    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { exact: 0, codeGain: { before: 2.5, after: 1 } } }])
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { exact: 0, codeGain: { before: 7, after: 4 } } }])
     await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, verdicts, plan)))
-    expect(j.history(target)).toContainEqual(expect.objectContaining({ wrongInstructionsAfter: 1 }))
+    expect(j.history(target)).toContainEqual(expect.objectContaining({ codeErrorsAfter: 4 }))
     await Effect.runPromise(verify(j.db, game, image, true))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
 }, 120000)
@@ -1403,7 +1403,7 @@ test.skipIf(!ready)("code gain rejects small gains and exact imports before revi
         expect(shared.latest()).toBe(snapshot.commit)
         expect(reads).toBe(eligible ? 2 : 0)
         if (mode === "held") expect(result.status).toBe("held")
-        if (mode === "slight") expect(result.check?.reasons.join(" ")).toContain("Stock MWCC")
+        if (mode === "slight") expect(result.check?.reasons.join(" ")).toContain("three code errors")
       }
     })).pipe(Effect.provide(AgentHost.layer)))
   } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }

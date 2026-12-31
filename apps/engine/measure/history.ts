@@ -15,7 +15,7 @@ export const report = Schema.Struct({
       from: Schema.Number, to: Schema.Number, approved: Schema.Literal(true), bytes: Schema.Number }))
   })),
   codeGain: Schema.optionalKey(Schema.Struct({
-    unit: Schema.String, symbol: Schema.String, bytes: Schema.Int, parent: Schema.String, before: Schema.Number, after: Schema.Number
+    unit: Schema.String, symbol: Schema.String, bytes: Schema.Int, parent: Schema.String, before: Schema.Int, after: Schema.Int
   })),
   codeRight: Schema.optionalKey(Schema.Struct({
     unit: Schema.String, symbol: Schema.String, bytes: Schema.Int, parent: Schema.String

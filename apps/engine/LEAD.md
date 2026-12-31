@@ -72,7 +72,7 @@ Use [code-right imports](README.md#code-right-stack-open) to check a saved patch
 ### Better code, not finished
 
 `status.lastHour.scores.codeGain` counts improvements that entered the game below 100%.
-The next worker sees the last wrong instruction counts and can improve that same function again.
+The next worker sees the last counts of code errors outside the stack frame and can improve that same function again.
 Submit a [code gain](README.md#better-code-not-finished) with `"code_gain": true` to check a saved patch.
 The target stays in `open_targets` and adds nothing to the exact count.
 

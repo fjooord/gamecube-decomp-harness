@@ -200,10 +200,11 @@ export const work = Effect.fn("engine.work")(function* (
     const checked = yield* clean.gc(stock ? [...args, "--parts"] : args)
     if (!stock) return checked
     const script = yield* Effect.tryPromise(() => Bun.file(import.meta.dir + "/measure/build.py").text())
-    const raw = yield* clean.exec(["python3", "-IS", "-c", script],
-      JSON.stringify({ mode: "stock-diff", symbol: job.symbol, unit: job.unit, gain }), 300)
-    const actual = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
     const result = JSON.parse(checked)
+    const raw = yield* clean.exec(["python3", "-IS", "-c", script],
+      JSON.stringify({ mode: "stock-diff", symbol: job.symbol, unit: job.unit, gain,
+        code_errors_before: result.code_errors_before, code_errors_after: result.code_errors_after }), 300)
+    const actual = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(diff))(raw)
     const confirmed = actual.score === result.score_after
     return JSON.stringify({ ...result, stack_only: actual.stack_only && confirmed,
       gain: gain && confirmed && actual.before === result.score_before ? actual.gain ?? undefined : undefined })

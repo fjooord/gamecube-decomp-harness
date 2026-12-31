@@ -185,14 +185,22 @@ def unexpected_declines(changes, falls, allow=None):
     return refused
 
 
-def enough_gains(changes, proof):
+def code_vote(row, legacy=False):
+    old, new = row.get("code_errors_before"), row.get("code_errors_after")
+    return (row.get("change") == "code" and row["to"] > row["from"]
+            and (legacy or type(old) is int and type(new) is int and 0 <= new < old))
+
+
+def enough_gains(changes, proof, recorded=False):
+    # Old publications had no counts. Only an unchanged historical proof can use those votes.
+    legacy = recorded and all("code_errors_before" not in r and "code_errors_after" not in r for r in proof)
     # Recount on this parent. A concurrent patch may have removed a gain
     # that the isolated scorer saw, or finished a copy of a template.
     nearer = {(c["unit"], c["symbol"]) for c in changes if c["after"] > c["before"]}
     families = set()
     for row in proof:
         key = row["unit"], row["function"]
-        if row.get("change") == "code" and row["to"] > row["from"] and key in nearer:
+        if code_vote(row, legacy) and key in nearer:
             nearer.remove(key)
             families.add(row.get("family") or key)
     return len(families) >= 3
@@ -208,8 +216,8 @@ def repaired(facts):
     return {(f["unit"], f["function"], f.get("original")) for f in facts or [] if f["state"] == "repaired"}
 
 
-def proved(changes, proof, facts, falls):
-    return enough_gains(changes, proof) or bool(repaired(facts)) and not falls
+def proved(changes, proof, facts, falls, *, recorded=False):
+    return enough_gains(changes, proof, recorded) or bool(repaired(facts)) and not falls
 
 
 def stock_diff(request):
@@ -226,21 +234,17 @@ def stock_diff(request):
         key = request["unit"], request["symbol"]
         sizes = {key: None}
         scores, _ = read(Path("build/gc-base/report.json"), sizes)
-        diff["gain"] = code_gain(scores[key], diff["score"], sizes[key])
+        diff["gain"] = code_gain(request.get("code_errors_before"), request.get("code_errors_after"), sizes[key])
         diff["before"] = scores[key]
     return diff
 
 
-# Objdiff scores can give partial credit for an instruction. Compare the
-# unrounded errors from the linked report, including on a changed parent.
+# The score includes stack movement. Only gc can count errors outside the frame.
 def code_gain(before, after, size):
-    if not size or size < 0 or before is None or after is None or not 0 <= before < after < 100:
+    if (type(size) is not int or size <= 0 or type(before) is not int or type(after) is not int
+            or not 0 <= after < before or before - after < 3 and 2 * after > before):
         return None
-    old = (100 - Decimal(str(before))) * size / 400
-    new = (100 - Decimal(str(after))) * size / 400
-    if old - new < min(Decimal(3), old / 2):
-        return None
-    return dict(bytes=size, before=float(old), after=float(new))
+    return dict(bytes=size, before=before, after=after)
 
 
 def partial(item):
@@ -304,9 +308,12 @@ def approval_refusal(request, check, changes, paths):
         if request.get("codeGain"):
             if check.get("frame_parts") or any(f.get("state") == "lost" for f in facts_of(check)) or check.get("map_errors"):
                 return "A code gain cannot include frame-only edits or lose a size, value or name."
-            if not any(row.get("change") == "code" and row["unit"] == request["unit"]
-                       and row["function"] == request["symbol"] for row in check.get("better", [])):
-                return "The target needs a code improvement."
+            old, new = check.get("code_errors_before"), check.get("code_errors_after")
+            if not any(code_vote(row) and row["unit"] == request["unit"] and row["function"] == request["symbol"]
+                       and (row["from"], row["to"]) == (check["score_before"], check["score_after"])
+                       and (row["code_errors_before"], row["code_errors_after"]) == (old, new)
+                       for row in check.get("better", [])):
+                return "The target needs fewer code errors outside the stack frame."
         if not check.get("parts"):
             return "Missing compiler measurements for the individual parts."
         for part in check["parts"]:
@@ -328,7 +335,7 @@ def approval_refusal(request, check, changes, paths):
         return None
     if not enough_gains(changes, better):
         return "Too few distinct functions gained by code."
-    gains = {(r["unit"], r["function"]) for r in better if r.get("change") == "code" and r["to"] > r["from"]}
+    gains = {(r["unit"], r["function"]) for r in better if code_vote(r)}
     if all(p.endswith(".cpp") for p in paths) and (
             any(not owner_fall(r, request.get("allow")) for r in falls) or len(gains) != len(better)):
         return "A source-only repair needs code gains and no unapproved losses."
@@ -340,13 +347,13 @@ def approval_refusal(request, check, changes, paths):
     return None
 
 
-def repair_refusal(request, changes, better, falls, facts=None):
+def repair_refusal(request, changes, better, falls, facts=None, *, recorded=False):
     if any(r["to"] <= r["from"] for r in better) or any(r["to"] >= r["from"] for r in falls):
         return "The compiler reported an invalid score change."
     if {(r["unit"], r["function"], r["from"], r["to"]) for r in better + falls} != {
             (c["unit"], c["symbol"], c["before"], c["after"]) for c in changes}:
         return "The compiler changes differ from the linked build."
-    if not proved(changes, better, facts, falls):
+    if not proved(changes, better, facts, falls, recorded=recorded):
         return "The repair no longer proves enough gains or corrected facts."
     approved = {(r["unit"], r["function"]): r for r in request.get("falls", [])}
     matches = {r.get("family") or (r["unit"], r["function"]) for r in better if r["from"] < r["to"] == 100}
@@ -372,11 +379,9 @@ def replay_scores(expected, changes, item):
         raise ValueError("Unverified code gain" if item.get("codeGain") else "Unverified code-right result")
     if item.get("codeGain"):
         proof = item.get("gainProof")
-        target = next(c for c in changes if (c["unit"], c["symbol"]) == (item["unit"], item["symbol"]))
         if (not proof or item.get("codeRight") or proof["parent"] != git("rev-parse", "HEAD")
                 or (proof["unit"], proof["symbol"]) != (item["unit"], item["symbol"])
-                or code_gain(target["before"], target["after"], proof["bytes"]) !=
-                {k: proof[k] for k in ("before", "after", "bytes")}):
+                or not code_gain(proof.get("before"), proof.get("after"), proof.get("bytes"))):
             raise ValueError("Unverified code gain")
     measured = item.get("rechecked")
     allow = item.get("allow")
@@ -393,9 +398,9 @@ def replay_scores(expected, changes, item):
         raise ValueError("Unapproved decline in score history")
     if measured:
         if (measured["parent"] != git("rev-parse", "HEAD") or (repair is None and not allow)
-                or (repair is not None and repair_refusal(item, changes, measured["better"], measured["falls"], measured.get("facts")))):
+                or (repair is not None and repair_refusal(item, changes, measured["better"], measured["falls"], measured.get("facts"), recorded=True))):
             raise ValueError("Unverified corrected repair")
-    elif repair is not None and not proved(changes, repair, item.get("facts"), item.get("falls")):
+    elif repair is not None and not proved(changes, repair, item.get("facts"), item.get("falls"), recorded=True):
         raise ValueError("Unverified shared repair")
     seen = set()
     for change in changes:
@@ -557,7 +562,7 @@ def measure(request):
                 return dict(reason="compiler check failed on the current game", detail="Missing frame measurements.")
             if any(part["id"] not in request.get("reviewedParts", []) for part in check["frame_parts"]):
                 return dict(reason="new frame part")
-            if request.get("allow") or (mode == "replay" and repair is not None):
+            if request.get("allow") or repair is not None:
                 if repair is not None:
                     repair, facts = check["better"], facts_of(check)
                 result["rechecked"] = dict(parent=git("rev-parse", "HEAD"), better=check["better"], falls=check["falls"],
@@ -569,7 +574,7 @@ def measure(request):
         score = after.get((request["unit"], request["symbol"]))
         if request.get("codeGain"):
             key = request["unit"], request["symbol"]
-            gain = code_gain(before.get(key), score, sizes[key])
+            gain = code_gain(check.get("code_errors_before"), check.get("code_errors_after"), sizes[key])
             if not gain or request.get("codeRight") or repair is not None or request.get("allow") or stock_diff(request)["score"] != score:
                 return dict(reason="code-gain gate failed", detail="Stock MWCC did not confirm enough improvement.")
             result["codeGain"] = dict(unit=key[0], symbol=key[1], **gain, parent=git("rev-parse", "HEAD"))
@@ -582,7 +587,8 @@ def measure(request):
             result["codeRight"] = dict(unit=request["unit"], symbol=request["symbol"],
                                        bytes=sizes[request["unit"], request["symbol"]], parent=git("rev-parse", "HEAD"))
         elif repair is not None:
-            if score is None or score >= 100 or not proved(result["changes"], repair, facts, falls):
+            recorded = mode == "replay" and "recheck" not in request and request.get("parent") == git("rev-parse", "HEAD")
+            if score is None or score >= 100 or not proved(result["changes"], repair, facts, falls, recorded=recorded):
                 return dict(reason="insufficient code gains")
             result["repair"] = True
         elif score != 100:

@@ -58,7 +58,7 @@ const results = Schema.Struct({
 })
 const check = Schema.StructWithRest(Schema.Struct({
   parts_measured: Schema.optionalKey(Schema.Boolean), frame_parts: Schema.optionalKey(frameParts), parts: Schema.optionalKey(measuredParts),
-  gain: Schema.optionalKey(Schema.Struct({ bytes: Schema.Int, before: Schema.Number, after: Schema.Number })),
+  gain: Schema.optionalKey(Schema.Struct({ bytes: Schema.Int, before: Schema.Int, after: Schema.Int })),
   status: Schema.Literals(["nothing", "passed", "rejected"]), reasons: Schema.Array(Schema.String),
   warnings: Schema.optionalKey(Schema.Array(Schema.String)), evidence: Schema.optionalKey(Schema.Array(Schema.String)),
   falls: Schema.optionalKey(Schema.Array(Schema.StructWithRest(Schema.Struct({
@@ -164,9 +164,13 @@ function confirmed(box: Sandbox, args: string[], target: string[], options: Chec
       if (score_before === null || score_after === null || score_after <= score_before || score_after >= 100)
         reasons.push("The target needs a gain below 100%.")
       if (gain) {
-        if (!verified.gain) reasons.push("Stock MWCC did not confirm a gain of three wrong instructions or half the remaining errors.")
-        if (!codeGains(verified.better).some(r => r.function === target[1] && r.unit === target[3]))
-          reasons.push("The target needs a code improvement.")
+        const row = codeGains(verified.better).find(r => r.function === target[1] && r.unit === target[3])
+        const proof = verified.gain
+        if (!row || !proof || row.from !== score_before || row.to !== score_after ||
+            proof.before !== row.code_errors_before || proof.after !== row.code_errors_after ||
+            proof.before !== verified.code_errors_before || proof.after !== verified.code_errors_after ||
+            proof.before - proof.after < Math.min(3, proof.before / 2))
+          reasons.push("The target must remove three code errors outside the stack frame or half when fewer than six remain, with a score gain confirmed by stock MWCC.")
         if (verified.frame_parts?.length)
           reasons.push("Only the frame supports edits at " + verified.frame_parts.map(p => p.file + ":" + p.line).join(", ") + ".")
         if ((Array.isArray(verified.map_errors) && verified.map_errors.length) ||
@@ -358,7 +362,7 @@ export function tools(job: Job, id: string, journal: Journal, box: Sandbox, stat
         if ((result.code_right || result.code_gain) && result.parts) {
           input.parts = result.parts
           if (result.code_gain && result.gain) input.codeGain = { ...result.gain,
-            description: "Better code, not finished. These are wrong instruction counts. Judge every part as strictly as a repair. A stack change gives no support." }
+            description: "Better code, not finished. These counts exclude stack frame errors. Judge every part as strictly as a repair. A stack change gives no support." }
           else input.codeRight = "This result is not exact. A stack argument gives no support here. " +
             "Each part was removed as a unit that compiles. Its proves list names functions with worse code without it." +
             (result.warnings?.length ? " Inspect each scorer warning closely. A warning alone does not prove a fake." : "")

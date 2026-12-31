@@ -406,9 +406,10 @@ Only functions that actually reach 100% add to the exact total, including other 
 ### Better code, not finished
 
 When coding ends below 100%, the engine checks the best saved patch before the write-up.
-It counts wrong instructions as the target size in bytes times the missing percentage divided by 400.
-The score can give partial credit for an instruction. The engine compares the unrounded counts.
-The patch must remove at least three wrong instructions, or at least half when fewer than six remain.
+The compiler reports the target's code errors outside the stack frame in `code_errors_before` and `code_errors_after`.
+It counts missing and extra instructions and wrong registers. Replacing one wrong immediate with another leaves the count unchanged.
+The patch must remove at least three code errors, or at least half when fewer than six remain.
+The linked score must also improve and stay below 100%.
 
 The target must improve by code. Each part that compiles on its own must prove a code benefit under `gc check --parts`.
 Edits that compile only together count as one part. A frame-only part or one without effect blocks the patch.
@@ -417,7 +418,7 @@ Both judges read the complete patch with the same rules as a repair.
 The shared build repeats the gate and stock MWCC comparison on the current parent.
 A correction repeats these checks when it replays the patch.
 
-The journal records `check.code_gain` and the build stores the wrong instruction counts in `codeGain.before` and `codeGain.after`.
+The journal records `check.code_gain` and the build stores the integer code error counts in `codeGain.before` and `codeGain.after`.
 The dashboard shows **Better code, not finished** and both counts. The target stays open.
 The next worker sees the remaining count in history and starts from the improved text.
 
@@ -465,7 +466,8 @@ with the state `repaired`, and nothing falls. See [the size in the linker map](g
 [what a function uses](gc/README.md#what-a-function-uses). The target must still be below 100%, so name any unfinished function of the file.
 The compiler report omits functions whose score stays the same, so inspect those edits when preparing the import.
 The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
-Copies of a template count once. Frame changes and gains without a change type do not count.
+Each vote needs a higher score, a code change and fewer code errors outside the stack frame. Copies of a template count once.
+Restoring published history keeps the original votes. A changed parent requires fresh counts.
 The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.
 If the game moves after review, the publisher runs `gc check` on the new build.
 It reuses the review only for the identical patch, with every reviewed code gain or every reviewed size and value still present.

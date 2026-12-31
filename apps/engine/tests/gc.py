@@ -138,6 +138,11 @@ elif op == "check":
         if pathlib.Path("src/other.c").read_text().strip() == "size-only":
             result.update(values=[], evidence=["helper now matches its 80-byte map size."],
                           warnings=["An unfinished function uses another variable."])
+    # Integer code errors need not track the whole-function score.
+    errors = {90: 7, 94: 6, 95: 5, 96: 4, 98: 2, 99: 0, 100: 0}
+    result.update(code_errors_before=errors.get(result["score_before"]), code_errors_after=errors.get(result["score_after"]))
+    for row in result["better"]:
+        row.update(code_errors_before=errors[row["from"]], code_errors_after=errors[row["to"]])
 else:
     print(json.dumps({"error": "unknown command"}))
     sys.exit(2)

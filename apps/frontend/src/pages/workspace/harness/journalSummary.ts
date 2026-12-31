@@ -80,8 +80,7 @@ export const publishedRepairs = (s: Snapshot) => new Set(s.builds.flatMap(b =>
 export const codeRightLabel = "Right code, stack still wrong";
 export function partialLabel(m: Measurement) {
   if (!m.codeGain) return m.codeRight ? codeRightLabel : "";
-  const wrong = (n: number) => n > 0 && n < 0.05 ? "<0.05" : String(+n.toFixed(1));
-  return "Better code, not finished · Wrong instructions " + wrong(m.codeGain.before) + " → " + wrong(m.codeGain.after);
+  return "Better code, not finished · Code errors outside the stack frame " + m.codeGain.before + " → " + m.codeGain.after;
 }
 
 export function partialLabels(s: Snapshot) {

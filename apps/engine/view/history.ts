@@ -9,7 +9,7 @@ export type BuildIssue = {
 const decodeReport = Schema.decodeUnknownOption(report)
 const decodeRefusal = Schema.decodeUnknownOption(refusal)
 const details = {
-  changes: "function changes", rechecked: "compiler recheck", codeRight: "stack status", codeGain: "wrong instructions",
+  changes: "function changes", rechecked: "compiler recheck", codeRight: "stack status", codeGain: "code errors outside the stack frame",
   repair: "repair status", targets: "target count", revision: "revision"
 } as const
 

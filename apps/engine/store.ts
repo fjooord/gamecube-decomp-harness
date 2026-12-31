@@ -183,8 +183,8 @@ export class Journal {
 
   history({ unit, symbol, source, note, retryOf }: Job) {
     const removals = this.db.query(auditHistory).all(unit, symbol)
-    const gains = this.db.query(`SELECT e.data->>'$.result.codeGain.before' wrongInstructionsBefore,
-      e.data->>'$.result.codeGain.after' wrongInstructionsAfter, e.data->>'$.result.revision' revision
+    const gains = this.db.query(`SELECT e.data->>'$.result.codeGain.before' codeErrorsBefore,
+      e.data->>'$.result.codeGain.after' codeErrorsAfter, e.data->>'$.result.revision' revision
       FROM event e JOIN job j ON j.id=e.job
       WHERE e.kind='integration' AND e.data->>'$.result.codeGain' IS NOT NULL
         AND e.data->>'$.result.codeGain.unit'=? AND e.data->>'$.result.codeGain.symbol'=?
