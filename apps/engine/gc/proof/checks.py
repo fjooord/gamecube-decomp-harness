@@ -28,6 +28,8 @@ CAN_JUMP = """bool TEnemyMario::canJumpToNode() const
 	    ->checkFlag(TRailNode::FLAG_JUMP_END);
 }
 """
+GESSO, CONTAINER, CALL = "src/Enemy/bossgesso.cpp", "void TBossGesso::performInContainer(u32, JDrama::TGraphics*) { }\n", "\t\tif (cue & CUE_CALC_ANIM) {\n\t\t\tif (static_cast<THitActor*>(\n"
+LINK, HANACHAN = "linkSelect__6TGuideFv", "src/Enemy/BossHanachanAnm.cpp"
 JGEOMETRY = "libs/JSystem/include/JSystem/JGeometry"
 VEC3, MATRIX, PLUS = f"{JGEOMETRY}/JGVec3.hpp", f"{JGEOMETRY}/JGMatrix44.hpp", "\tTVec3 operator+(const TVec3& other) const\n\t{\n\t\tTVec3 result = *this;\n"
 SUPPORT = "include/Enemy/PathNode.hpp:50 in 15ffa7ee reads the field itself"
@@ -82,6 +84,29 @@ def add_getters_to_a_repair():
     open(f"/work/{SHADOW}", "w", encoding="utf-8").write(text)
 
 
+def name_the_cycle(text):
+    """shinePattern() is too short by 44 bytes: the original calculates the cycle as a float."""
+    edit(GUIDE, "\tint phase = frame % period;\n\tif (phase == 0)\n\t\tpane->setPanePosition(period / 2, JUTPoint(0, 0), JUTPoint(0, -5),", f"\t{text};\n\tint phase = frame % period;\n\tif (phase == 0)\n\t\tpane->setPanePosition(period / 2, JUTPoint(0, 0), JUTPoint(0, -5),")
+    edit(GUIDE, "frame % (period * 2) < 130", "frame % cycle < 130")
+
+
+def ask_the_node_for_a_bool():
+    """canJumpToNode() has 112 bytes, and 108 in the original: a bool that is compared with 0."""
+    edit("include/Enemy/EnemyMario.hpp", "\tBOOL canJumpToNode() const;", "\tbool canJumpToNode() const;")
+    edit(SHADOW, "BOOL TEnemyMario::canJumpToNode() const", "bool TEnemyMario::canJumpToNode() const")
+    edit(SHADOW, "\t    .checkFlag(TRailNode::FLAG_JUMP_END);\n}", "\t    .checkFlag(TRailNode::FLAG_JUMP_END) != 0;\n}")
+
+
+def fill_the_container(called):
+    """performInContainer() is empty. Its 256 bytes stand written out in perform()."""
+    text = open(f"/work/{GESSO}", encoding="utf-8").read()
+    at = text.index(CALL)
+    body = text[at : text.index("\t\treturn;\n", at)]
+    if called:
+        edit(GESSO, body, "\t\tperformInContainer(cue, graphics);\n")
+    edit(GESSO, CONTAINER, CONTAINER.replace("u32,", "u32 cue,").replace("*) { }\n", "* graphics)\n{\n") + re.sub("^\t", "", body, flags=re.M) + "}\n")
+
+
 def call_getters_of_the_animals():
     edit(ANIMALS_H, "\tvoid loadSaveParams_(const char*);\n", "\tvoid loadSaveParams_(const char*);\n\tf32 getViewClipNear() const { return mViewClipNear; }\n\tconst f32& getViewClipFar() const { return *mViewClipFarPtr; }\n")
     edit(ANIMALS, "mViewClipNear, *mViewClipFarPtr", "getViewClipNear(), getViewClipFar()")
@@ -120,6 +145,10 @@ def remember_people():
 def says(answer, *parts):
     text = "\n".join(answer["reasons"])
     return answer["status"] == "rejected" and all(p in text for p in parts)
+
+
+def sizes(a):
+    return [(s["function"].split("__")[0], s["state"], s["before"], s["now"], s["map"]) for s in a["sizes"]]
 
 
 def proves_the_getter(a):
@@ -216,6 +245,40 @@ CASES = {
         add_getters_to_a_repair,
         lambda a: says(a, "getGraph, getGraphNode of include/Enemy/Enemy.hpp fails alone", "emWalkGraph of src/Enemy/enemyMario.cpp is proved by code") and "checkFlag of include/Enemy/Graph.hpp is proved" not in a["reasons"][-1],
         ["--function", "consider__11TEnemyMarioFv", "--tries", "20"],
+    ),
+    "a wrong size of the linker map that gets right": (
+        lambda: name_the_cycle("int cycle = period * 2.0f"),
+        lambda a: a["status"] == "passed" and sizes(a) == [("shinePattern", "repaired", 276, 320, 320)] and a["sizes"][0]["callers"] == [LINK] and any("shinePattern__6TGuideFP10TBoundPanesUl has 320 bytes now, as in the map. Before it had 276" in e for e in a["evidence"]),
+        ["--function", LINK, "--tries", "100"],
+    ),
+    "the same, to another wrong size": (
+        lambda: name_the_cycle("s16 cycle = period * 2"),
+        lambda a: a["status"] != "passed" and [s[:2] for s in sizes(a)] == [("shinePattern", "wrong")],
+        ["--function", LINK, "--tries", "100"],
+    ),
+    "the right size, and a layer that rides along": (
+        lambda: (name_the_cycle("int cycle = period * 2.0f"), add_a_layer()),
+        lambda a: says(a, "only the stack frame supports a shared change of this edit", f"{LAYER} fails alone") and ("shinePattern", "repaired", 276, 320, 320) in sizes(a),
+        ["--function", LINK, "--tries", "100"],
+    ),
+    "a right size that gets wrong": (
+        lambda: edit(HANACHAN, "ctrl = param_1->getMActor()", "ctrl = param_1->mMActor"),
+        lambda a: says(a, "setTumbleBckRate___13TBossHanachanFP22TBossHanachanPartsBase in mario/Enemy/BossHanachanAnm has 172 bytes now, and the map says 176. Before the edit it was right") and sizes(a)[0][1] == "lost",
+    ),
+    "a function of the map that returns another type": (
+        ask_the_node_for_a_bool,
+        lambda a: ("canJumpToNode", "repaired", 112, 108, 108) in sizes(a),
+        ["--function", "emReplay__11TEnemyMarioFv", "--tries", "100"],
+    ),
+    "an empty body gets full, and its caller calls it": (
+        lambda: fill_the_container(True),
+        lambda a: a["status"] == "passed" and sizes(a) == [("performInContainer", "repaired", 4, 256, 256)],
+        ["--function", "perform__10TBossGessoFUlPQ26JDrama9TGraphics", "--tries", "100"],
+    ),
+    "the same body, and nobody calls it": (
+        lambda: fill_the_container(False),
+        lambda a: a["status"] == "nothing" and sizes(a) == [("performInContainer", "unproved", 4, 256, 256)] and "no function of the original shows its code" in a["evidence"][0],
+        ["--function", "perform__10TBossGessoFUlPQ26JDrama9TGraphics", "--tries", "100"],
     ),
     "with support, and a finished function falls": (
         read_the_field,

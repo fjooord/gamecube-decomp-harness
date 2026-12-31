@@ -48,9 +48,3 @@ test "a text without any count is nothing, and a size of the map counts as code"
     assert good.word == "code" && (good.names ?? "").ends_with("unused: g__3TFoFv 0x20 -> 0x18, map 0x18")
     assert form_word([sized(0x18, 0x20)], one, 10).word == "against"
 }
-
-test "the functions that only the linker map has" {
-    let map = "  0028f404 00009c 80294a04  4 __dt__7TTelesaFv \tEnemy.a telesa.cpp \r\n  UNUSED   000018 ........ resetBaseGround__7TTelesaFv Enemy.a telesa.cpp \r\n  UNUSED   000004 ........ @1211 Enemy.a telesa.cpp \r\n  UNUSED   0001ac ........ hide__11TBossTelesaFv Enemy.a bosstelesa.cpp \r\n"
-    assert unused_functions(map, "telesa.cpp") == [("resetBaseGround__7TTelesaFv", 0x18)]
-    assert unused_functions(map, "bosstelesa.cpp") == [("hide__11TBossTelesaFv", 0x1ac)]
-}
