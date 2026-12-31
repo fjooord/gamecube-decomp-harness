@@ -14,6 +14,9 @@ export const report = Schema.Struct({
     falls: Schema.Array(Schema.Struct({ unit: Schema.String, function: Schema.String, change: Schema.Literal("frame"),
       from: Schema.Number, to: Schema.Number, approved: Schema.Literal(true), bytes: Schema.Number }))
   })),
+  codeGain: Schema.optionalKey(Schema.Struct({
+    unit: Schema.String, symbol: Schema.String, bytes: Schema.Int, parent: Schema.String, before: Schema.Int, after: Schema.Int
+  })),
   codeRight: Schema.optionalKey(Schema.Struct({
     unit: Schema.String, symbol: Schema.String, bytes: Schema.Int, parent: Schema.String
   })),
@@ -26,7 +29,7 @@ export const report = Schema.Struct({
 export const refusal = Schema.Struct({
   reason: Schema.Literals(["conflict", "invalid patch", "unused file", "build failed", "invalid report", "incomparable report",
     "base mismatch", "target missed", "duplicate", "made others worse", "verification failed", "review changed patch", "new frame part",
-    "insufficient code gains", "repair gate failed", "code-right gate failed", "owner gate failed", "audit removal refused", "wrong value or name on the current game",
+    "insufficient code gains", "repair gate failed", "code-right gate failed", "code-gain gate failed", "owner gate failed", "audit removal refused", "wrong value or name on the current game",
     "symbol map error on the current game", "code fall on the current game", "compiler check failed on the current game"]),
   detail: Schema.optionalKey(Schema.String), declines: Schema.optionalKey(Schema.Array(change))
 })

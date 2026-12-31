@@ -23,13 +23,15 @@ For each edit, first read in facts.edits what goes wrong without it:
 - Not measured: say so, and use the checks below.
 
 Checks:
+Before calling work dead, check whether the original performs that same operation on the same values. Keep it if removing it loses that operation, even when its result is unused or a test repeats.
 1. Trace each value to a consumer. Find redundant aliases, casts or artificial scope.
 2. Check receivers, field owners, comparable callers, symbols and types. firstDiff compares original to pre-patch code.
 3. Compare exact edits and competing placements. Tests can start on different trees. Compare the same isolated edit across the target and others. A stack-only target or an exact alternative that also changes other code cannot cancel register or instruction evidence for that edit.
 4. Methods normally read own and inherited fields directly. Another object's getter is ordinary, but it still needs a fact when only the stack supports it. TPlacement::getPosition is padding on any receiver. TLiveActor::getVelocity and getModel are documented as mixed.
 
 Choose supported when independent evidence names the form, plausible when every edit does real work or has an outside fact but the exact spelling is unproven. In why, name the outside fact of each stack-only edit that you pass.`
-export const inspection = `Use read-only tools when a concrete lookup could change the decision. Stop once decisive. At most 20 inspections.
+export const inspectionLimit = 40
+export const inspection = `Use read-only tools when a concrete lookup could change the decision. Stop once decisive. At most ${inspectionLimit} inspections.
 Return only JSON {"class":"supported"|"plausible"|"trick","why":"one sentence of decisive evidence","lines":[],"hint":""}. For tricks quote the forced added lines and suggest one source check that preserves good work. Otherwise leave lines and hint empty.
 If the input has frame_parts, add a frame_parts array to the same JSON. Answer every id exactly once, even for a trick. Use {"id":"...","fact":"specific outside fact","where":"file:line or map symbol"} or {"id":"...","fact":"none"}.`
 export const precedentGuide = "Check each finished example against the isolated edit for the same receiver role, operation and value use, and treat an empty search as inconclusive."
@@ -126,6 +128,7 @@ export type Input = ReturnType<typeof reviewInput> & {
   madeInThisRun?: ShownOrigin
   allow?: string
   codeRight?: string
+  codeGain?: { before: number; after: number; description: string }
   parts?: typeof measuredParts.Type
   // `sizes` counts functions of the linker map that have their size only since this patch, and `values` the numbers, tables
   // and names that functions with the right instructions use rightly only since this patch. The evidence names them.

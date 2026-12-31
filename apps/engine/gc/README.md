@@ -9,7 +9,8 @@ One small Blood program that tests, keeps and checks code edits for a decompilat
 | `gc form --batch FILE --unit U ...` | Says [which text of one inline function](#which-text-of-an-inline-function-is-right) fits the files that paste it | Blood |
 | `gc why --function F` | Says which choice of the compiler makes the code differ, and what kind of edit changes it. See [why](../why/README.md) | the recorder |
 | `gc keep --patch FILE` or `--edits FILE` | Puts one change into `/work`, all of it or nothing | none |
-| `gc check --function F [--tries N] [--support TEXT] [--allow FILE] [--parts]` | The final check against the base revision | real MWCC only |
+| `gc errors --base A.o --edit B.o --target T.o` | Counts the [wrong code](#wrong-code-is-counted-apart-from-the-frame) of each function in two objects of one file | reads the objects |
+| `gc check --function F [--tries N] [--support TEXT] [--allow FILE] [--log FILE] [--fact NAME] [--parts or --no-parts]` | The final check against the base revision | real MWCC only |
 
 `gc --help` prints all options and ends with 0. A wrong call ends with 2. `--unit U` names the file when a function is in more than one. `--jobs N` sets how many compiles run at once. Without it: 4, or the CPUs of the sandbox when that is less.
 
@@ -40,11 +41,11 @@ A variant of `gc test` has an `id` and one of two forms. `gc keep --edits` takes
 - **Other files:** when an edit of a header makes the function better or brings it to 100%, `gc test` also compiles other files that hold the header, also through another header. `ninja -t deps` knows them. Files that name what changed come first: the function or class around it, and the functions of the same header that call it. The search stops at the first file with a loss, or after 2.2 seconds for all variants of the call. An object that is the same as in the base cannot lose. The others are scored and compared with the report of the base, so a loss can also come from an edit that is already kept. A file that does not compile any more counts as a loss. A file with no matching code is not counted. The Blood compiler decides, and `gc check` stays the final word. It also sees lost data.
 - **`stack_only`** says that the code is done: only distances from `r1` differ. Everything else is compared by what it does. A constant counts by its value and a variable or function by its name, because their places depend on the other functions of the file. A static table inside a function counts by its values too. `stack` holds the one rule, and [why](../why/README.md) uses the same.
 - **Constants without a relocation:** the compiler can keep the start of all constants in one register. `follow` finds what each register holds on every way through the function, so `lfs f0,36(r31)` also counts by the value that it reads.
-- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, gives each shared change its [own vote](#each-shared-change-has-its-own-vote), and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [three exceptions](#what-a-stack-frame-can-prove) or with `--support`: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
+- **`gc check`** formats the changed files, looks for forbidden tricks, builds with ninja, compares every function and the matched data of every file with the base, compares the changed objects, gives each shared change its [own vote](#each-shared-change-has-its-own-vote), and runs the game's own symbol check. It refuses an edit that only moves the stack frame, also at 100%, with [four exceptions](#what-a-stack-frame-can-prove) or with `--support`: a getter, a temporary and a padding give the same frame, so the frame alone does not say what the authors wrote. The base is `/work/build/gc-base`, which `prepare-game.sh` makes. `prepare-game.sh` also prints the `podman run` options of a sandbox, which mount the base read-only.
 
 ## What a stack frame can prove
 
-Many edits make the same room, so a frame alone proves no source. `gc check` accepts an edit that moves only frames in three cases. `evidence` then says why.
+Many edits make the same room, so a frame alone proves no source. `gc check` accepts an edit that moves only frames in four cases. `evidence` then says why.
 
 ### 1. The order of two declarations
 
@@ -102,6 +103,34 @@ A real case: `TPathNode::getPoint()` reads the field and not `getPosition()`. 11
 
 It takes 3 or more wrong places, at least 2 more than the edit has separate changes. The function must be right then. The chance is the product of how often such a number of bytes is missing in the game, 25% for +4 down to 1% for a rare one. The most common ones are left out, one for each further change. It counts the tries as above.
 
+### 4. One text, counted over the whole game
+
+The rules above count only functions with a wrong place. Many frames differ from the original only in their size, and a wrong text fixes one of those easily. But a wrong text almost never fixes many different ones and spoils none. So a changed inline function, or a getter at all places that read its field, is proved when all of this is true:
+
+- At least 6 families of open functions become exact, by place or by size, in at least 2 files.
+- No finished function falls, and no open one whose frame changes its size ends up larger than in the original.
+- At least 3 finished functions could have fallen: another body of the same text moves their frames.
+- The chance of one wrong body with so many families, times all bodies that were tried for this text, is under 1 in 100.
+
+**A family:** a function that has another one of the list pasted in, at any depth, does not count, because it gets right through that one. Copies count once. The compiler's own record says what it pastes.
+
+| Families | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+|---|---|---|---|---|---|---|---|
+| Chance of one wrong body | 0.36% | 0.18% | 0.091% | 0.044% | 0.024% | 0.013% | 0.008% |
+| Most bodies tried | 2 | 5 | 10 | 22 | 41 | 76 | 124 |
+
+These chances come from 4,000 games in which the missing bytes of all open functions were dealt out anew, copies together, so every change in them is wrong. Of 441 real texts with a wrong body that can reach 3 families, none passes with 3 or more.
+
+A static function belongs to its own file, so one with the same name in another file is another function. A global one has one name in the whole game: when a function pastes it, that counts in every file.
+
+`--log FILE` has the bodies that tools tried, one JSON object on each line: `path`, `class`, `name`, `body`, `exact`, `falls` and `frame_falls`, the finished functions that fall by their frame only. `path` is `callers` for a getter at the places that read the field, and `class` can be left out. A tool writes the line before it runs the body, so `exact` and `falls` can be missing. The file must come from the machine that ran the tools, not from a patch or a worker. A missing file or one without a line is a wrong call.
+
+Without a line for the text there is no such proof. The body of the patch is one more try when the log does not have it, and a new getter inside of a text counts as a body of that text. The log has it only when a line for the same function holds the whole body, with every shared function that the patch changes for this text. A line for a part of it is another body. When the patch also changes the head, for example a parameter, the line must hold the head too.
+
+The count proves that something is missing in this text. It does not prove the words, so `evidence` says that, and it lists the bodies that were tried with their counts. A real case, on the game at 03a1a59c: `TMapObjBase::isState()` with the field in a local first makes 13 functions in 6 files exact, 11 families. 46 bodies were tried, and at least 6 of them do as well. On a later game the same text is refused, because a function that was finished since then falls.
+
+[proof/whole_game.jsonl](proof/whole_game.jsonl) has the hardest wrong texts of that measurement, and `proof/whole_game.py` runs them again.
+
 ### Each shared change has its own vote
 
 Two changes in one patch would speak for each other: the functions that one puts right hide the ones that the other breaks. And a change that only moves frames could ride along with a repair of the code. So the check takes each shared change out of the patch alone, leaves all others in, and builds the files that can feel it once more.
@@ -147,11 +176,11 @@ A repair of the code must not speak for a change beside it that only moves a sta
 - `id` comes from the file and the changed words, so it stays the same on a newer game. No two parts of one check have the same.
 - `hunk` is a diff of this part alone, at most 2,000 characters. `exact` are the functions that are at 100% only with it, and `moves` is how many functions get another frame.
 - `evidence` starts with a sentence for each part. `status` does not change: the caller must ask the judges for a fact outside of the frame.
-- A part that one of the rules above proves is not in the list. One that passes only with `--support` is.
+- A part that one of the rules above proves is not in the list. One that passes only with `--support` is. A proof belongs to one function: two functions that change side by side in one hunk are two changes, and each needs its own.
 - Larger groups go out first: all changes of a function, those that stand close together, and those of one hunk. When such a group moves only frames, it is one part. Four similar new locals can be laid next to the old lines with a shift, and then each of them looks as if the code needs it.
 - Some parts do not compile when they go out alone. The compiler then says which others must go too, and each of those goes back when it can. Only what gets worse with the part itself out counts for it, so a neighbour cannot prove it. A part that shows nothing of its own goes with the neighbour that code proves.
 - A change with more places can be needed by code in one function and only move the frame in another, such as the second call of a new getter. Then the second function has a row of its own, and `same_edit_proved_in` names up to 3 functions where code needs the same edit.
-- `parts_measured` is true when each change was looked at, so an empty list means that there is none. It is false for a patch that is refused for another reason, and for one without a changed source. A measurement that cannot end makes the whole check fail with an error.
+- `parts_measured` is true when each change was looked at, so an empty list means that there is none. It is false for a patch that is refused for another reason, and for one without a changed source. A measurement that cannot end makes the whole check fail with an error. `--no-parts` leaves all this out, and then `parts_measured` is false.
 
 `--parts` adds `parts`, a row for every change of the patch, with `id`, `file`, `line`, `hunk`, `proves` and `effect`:
 
@@ -185,7 +214,7 @@ A row has `unit`, `function`, `map`, `before`, `now`, `state` and `callers`, at 
 - **Who pastes a function:** `gc check` compiles the file once more with `-inline off`. A call that is only there was pasted.
 - **To show the code,** a caller must have no wrong instruction at all, or it has at least half of the body at one place, with all its instructions. There, one in ten can use other registers. No caller may have more wrong instructions than before.
 - **It is a proof for this body only.** Every other shared change that moves a frame needs its own [vote](#each-shared-change-has-its-own-vote). One that the right size needs is proved by the map. An edit inside a normal function that moves its frame has no proof, unless it only calls the repaired function.
-- **It proves nothing** when a size gets lost, the code of some function gets worse or a finished function falls.
+- **It proves nothing** when a size gets lost, the code of some function gets worse, or a finished function falls that is not [allowed to](#falls-that-a-person-allowed).
 
 **How strong it is:** 5,781 small wrong rewrites of 989 bodies that have the right size today. 3,293 of them change the code of the body.
 
@@ -241,6 +270,8 @@ An array that nothing reads is refused as padding, and an unused static as a tri
 
 A table with plain numbers is allowed when the edit puts its bytes at a place in the data of the file where the original has one thing with the same bytes, and the base did not have them there. `evidence` names each such table. A wrong number, another order or an array without values is refused as before, and `gc` cannot read names of an enum, pointers or structs in a table.
 
+Such a table moves the data behind it to its original address. Functions that read this data get a better score with the same code, and the table is the proof for them. An edit of another function in the same patch still needs its own proof when it only moves a frame, or when its score rises and its wrong code stays.
+
 ### With support from outside the frame
 
 `--support TEXT` is for an edit with a proof that `gc` cannot see. The text must name it: a symbol of the linker map, a file and line of the people's revision 15ffa7ee, or the fillers that go out. An empty text is a wrong call.
@@ -252,6 +283,14 @@ A table with plain numbers is allowed when the edit puts its bytes at a place in
 
 **Only the engine passes it, for an import.** A worker is root in its sandbox, so a worker's own answer with `--support` proves nothing.
 
+**A named fact.** `--fact` goes with `--support` and names something outside of the patch that `gc` can look up: a symbol of the linker map, such as `setBckFromIndex__6MActorFi`, or a place in the people's revision, such as `include/Enemy/PathNode.hpp:50`. Free words, a part of a name, an address and an empty line are a wrong call. `evidence` then quotes the fact.
+
+Beside such a fact, a shared text needs only 3 [families](#4-one-text-counted-over-the-whole-game) over the whole game, and no second file. The other conditions stay: none falls, no frame gets too big, and at least 3 finished functions could have fallen. The limit for the tries does not hold here. None of the 441 wrong texts with 3 families passes this. For a text whose finished users cannot fall, about 1 in 30 would, so that condition must stay.
+
+- The fact and the frames are two different things, and the judges must see that the fact speaks for this text. A name of the map says `int` or `long` for one parameter. In 10 of 171 cases the text beside it uses the other type for the same value, and in 1 of 7 where finished functions decide. `evidence` says so.
+- The frame alone does not prove such a change, so it also stands in `frame_parts`, and the sentence in `evidence` ends with "unless the named fact speaks for it".
+- `MActorAnmBase::getCurAnmIdx()` was known when this rule was made. It returns `s32`, and three names of the map take the index as `int`. With `int`, 7 functions of one file become exact, 3 families.
+
 ### Falls that a person allowed
 
 `--allow FILE` lets the named functions fall a little by their frame, finished ones too:
@@ -262,7 +301,8 @@ A table with plain numbers is allowed when the edit puts its bytes at a place in
 
 - A function of the list that falls goes from `worse` to `falls`, and its row gets `"approved": true`. It must fall by its frame only, and its score may end at most 0.05 below `to`.
 - A listed fall by code, or one below that limit, refuses the edit as before. The reason says which of the two it is.
-- The list changes no other rule. The function still counts against the edit in the votes, a repaired size still proves nothing when a finished function falls, and an edit without a proof stays refused.
+- The function still counts against the edit in the votes, and an edit without a proof stays refused.
+- A repaired size, value or name still proves the edit when every finished function that falls is on the list and falls by its frame. With one other among them it proves nothing. Unfinished functions follow their own rules, and a change beside the repair that only moves frames still stands in `frame_parts`.
 - A fall that another rule already lets through has no `approved`.
 - A name that the report of the base does not have is a wrong call, and so is another `change` than `frame`. A listed function that does not fall does nothing. Other fields are ignored.
 
@@ -276,7 +316,7 @@ A repair of shared code can show a second mistake in another function. So an unf
 |---|---|---|
 | Needs `--support` | no | yes |
 | What the edit must bring | 3 or more functions become exact, and more than fall by code | 10 functions get better by code for each one that falls |
-| A function may lose | 0.5 points | 0.1 points, also by its frame |
+| A function may lose | 0.5 points, also by its frame when another one falls by code | 0.1 points, also by its frame |
 | Copies | count once among the exact ones | count once on both sides |
 
 These rules never let a finished function fall. When the edit changes some of the falling functions itself, `evidence` says how many.
@@ -295,6 +335,21 @@ A real case next to that limit: an edit of `TVec3::cross` makes 26 functions bet
 - `family` is the same for all copies of one function in the answer. It is null for a function without copies.
 
 Neither changes `status`.
+
+## Wrong code is counted apart from the frame
+
+A score mixes the code and the stack frame. An edit can put a few places of the frame right and change one wrong number into another wrong number. Then the score rises and an instruction changed, but the code is as wrong as before. So `gc check` also counts the errors in the code:
+
+- An instruction that is missing is one error, and so is one that is too many. A wrong register is one error too.
+- A wrong number, string or name is two: the right instruction is missing and a wrong one is there.
+- A place in the stack is no error, and neither is another name for an equal constant.
+- The count can be above 0 at 100%, because the score does not compare names and constants. On the game at 9926079b that is so for 9 of 11,171 finished functions, such as `npcThrowing`, which calls `CLBPalFrame<long>` where we call `CLBPalFrame<int>`.
+
+`code_errors_before` and `code_errors_after` are these counts for the target, and for each row of `better`, `worse` and `falls`. 0 means that all code is right. For the target they are null when there is no object, for example because the edit does not compile.
+
+A function gets better by code only when its count falls. The rule that an edit needs more than a frame and the rule for [many gains](#small-falls-by-code) both ask for that. When only the frame speaks for an edit, its reason names the functions with a better score and the same count.
+
+`gc errors` counts the same for two objects of one file and prints the functions whose count changes.
 
 ## Which text of an inline function is right
 
@@ -355,7 +410,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `parts` takes a patch apart into single changes. `check`, `tricks`, `fakes` and `prove` hold the final check, `sizes`, `values` and `places` what the objects say about the linker map, about what a function uses and about its variables, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `parts` takes a patch apart into single changes. `tried` counts what one text does to the whole game. `check`, `tricks`, `fakes` and `prove` hold the final check, `sizes`, `values` and `places` what the objects say about the linker map, about what a function uses and about its variables, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function. `errors` counts the wrong code.
 
 ## Build and test
 

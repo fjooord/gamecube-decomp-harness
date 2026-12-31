@@ -198,6 +198,12 @@ priv fn adds(word: u32) -> Object {
     made_up([word, 0x4E800020], [Ref { at: 2, kind: 4, to: "gThis" }], [Thing { name: "gThis", section: ".bss", at: 0, bytes: [0, 0, 0, 0] }])
 }
 
+test "a branch inside of the function is the same with its name and with its distance" {
+    let named = made_up([0x38600001, 0x41820000], [Ref { at: 4, kind: 11, to: "f" }], []) // beq f
+    assert compare(made_up([0x38600001, 0x4182FFFC], [], []), named) == .Same
+    assert compare(made_up([0x38600001, 0x41820000], [], []), named) == .Code // It goes to itself.
+}
+
 test "another register is code, also beside a relocation" {
     assert compare(adds(0x38640000), adds(0x38640000)) == .Same // addi r3,r4,gThis
     assert compare(adds(0x38640000), adds(0x38650000)) == .Code // addi r3,r5,gThis

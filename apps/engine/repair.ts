@@ -1,15 +1,19 @@
 import { Effect, Schema } from "effect"
 import type { Check } from "./tools"
 
+const errors = Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))
 const movement = Schema.Struct({
+  code_errors_before: errors, code_errors_after: errors,
   unit: Schema.NonEmptyString, function: Schema.NonEmptyString, from: Schema.Number, to: Schema.Number,
   change: Schema.optionalKey(Schema.Literals(["code", "frame"])), family: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString))
 })
 const gain = Schema.decodeUnknownOption(movement)
 export type Gain = typeof movement.Type
 
-export function codeGains(better: unknown) {
+// An instruction can change from one wrong value to another while the frame improves.
+export function codeGains(better: unknown, recorded = false) {
   if (!Array.isArray(better)) return []
+  const legacy = recorded && better.every(r => r && !("code_errors_before" in Object(r)) && !("code_errors_after" in Object(r)))
   const functions = new Set<string>()
   const rows: Gain[] = []
   for (const raw of better) {
@@ -18,6 +22,7 @@ export function codeGains(better: unknown) {
     const r = decoded.value
     const key = JSON.stringify([r.unit, r.function])
     if (r.change !== "code" || r.to <= r.from || functions.has(key)) continue
+    if (!legacy && (r.code_errors_before === undefined || r.code_errors_after === undefined || r.code_errors_after >= r.code_errors_before)) continue
     functions.add(key)
     rows.push(r)
   }
@@ -91,8 +96,10 @@ export function assessRepair(check: Check) {
   // Only the engine supplies support, and only for a prepared import.
   const prepared = !!check.support && check.fresh === true
   if (check.falls?.length && !prepared) return { reason: "A worker repair cannot lower any score." }
-  // A repaired size or value is a proof outside of the scores, so none has to move.
-  if (!check.falls?.length && allRepaired(check).length) return { proof: codeGains(check.better) }
+  // A repaired size or value is a proof outside of the scores, so none has to move. As in gc, only frame falls may stand beside it: of an
+  // unfinished function, or of a finished one that the owner allowed.
+  if (allRepaired(check).length && !check.falls?.some(f => f.change !== "frame" || (f.approved ? !check.allow : f.from >= 100)))
+    return { proof: codeGains(check.better) }
   const paths = parts(check.patch).map(pathOf)
   const rows = codeGains(check.better)
   if (!paths.some(path => header.test(path))) {

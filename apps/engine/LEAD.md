@@ -61,6 +61,9 @@ For the lead thread, use this stdio MCP configuration. Replace `engine-host` and
 4. Call `wait` with the latest `cursor`, `low` set to half the worker count, and `minutes` within the client timeout. Recheck status on return. If eligible work runs out, drain with `set_workers` at zero.
 5. Inspect faults and stalled jobs with `job`. A retry can pause all new starts. Use `stop_job` only for a specific blocked job. Use `remove_targets` for waiting work.
 
+`open_targets` shows `code_errors` outside the stack frame for the last checked edit of that function.
+It can include a refused edit. A missing measurement is `null`. The `wrong` estimate and sorting still use the shared game's score.
+
 ### Code right, stack open
 
 A result that fixes the code can enter the shared game below 100%. Its target stays in `open_targets`.
@@ -68,6 +71,13 @@ A result that fixes the code can enter the shared game below 100%. Its target st
 To try again, use `add_targets` with a new note about the remaining stack difference.
 The next worker starts from the published text. Only new exact functions count in `gained`. The `lost` count tracks reopened matches after owner-approved imports.
 Use [code-right imports](README.md#code-right-stack-open) to check a saved patch. Remove unsupported edits and submit the new diff.
+
+### Better code, not finished
+
+`status.lastHour.scores.codeGain` counts improvements that entered the game below 100%.
+The next worker sees the last counts of code errors outside the stack frame and can improve that same function again.
+Submit a [code gain](README.md#better-code-not-finished) with `"code_gain": true` to check a saved patch.
+The target stays in `open_targets` and adds nothing to the exact count.
 
 ### When there are fewer files than workers
 

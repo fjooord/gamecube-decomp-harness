@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite"
 import { resolve } from "node:path"
 import { Effect, Exit, Schema, Scope, Semaphore } from "effect"
+import { importEvidence, logArgs, logDirectory } from "../tries"
 import { sandbox, type Sandbox } from "../sandbox"
 import { importApproval, importTakeout } from "../jobs"
 import { completeTargets } from "../lead/schema"
@@ -14,7 +15,7 @@ import { switched, switchGame } from "./switch"
 import { RunChanges } from "./origin"
 
 type Candidate = { job: string; unit: string; symbol: string; patch: string; repair?: readonly Gain[]; facts?: readonly RepairedFact[]
-  codeRight?: 1 | null; allow?: Check["allow"]; takeout?: Check["takeout"]; recheck?: string[]; reviewedParts?: string[] }
+  codeRight?: 1 | null; codeGain?: 1 | null; allow?: Check["allow"]; takeout?: Check["takeout"]; recheck?: string[]; reviewedParts?: string[] }
 const hash = (p: string) => new Bun.CryptoHasher("sha256").update(p).digest("hex")
 const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.stringify([unit, symbol])
 
@@ -23,12 +24,12 @@ const target = ({ unit, symbol }: Pick<Candidate, "unit" | "symbol">) => JSON.st
 export function candidates(db: Database, after = 0) {
   return db.query<Candidate & { audit: string | null }, [number, number]>(`
     SELECT j.id job, json_extract(e.data,'$.unit') unit, j.symbol, json_extract(j.result,'$.check.patch') patch,
-      j.result->>'$.check.code_right' codeRight, j.result->>'$.check.takeout' audit
+      j.result->>'$.check.code_right' codeRight, j.result->>'$.check.code_gain' codeGain, j.result->>'$.check.takeout' audit
     FROM job j JOIN event e ON e.job=j.id AND e.kind='start'
     WHERE (? = 0 OR j.id IN (SELECT job FROM event WHERE rowid > ? AND kind='closed'))
       AND j.ended IS NOT NULL AND json_extract(j.result,'$.check.status')='passed'
       AND (json_extract(j.result,'$.check.score_after')=100 OR
-        (j.result->>'$.check.fresh'=1 AND (j.result->>'$.check.repair'=1 OR codeRight=1 OR audit IS NOT NULL)
+        (j.result->>'$.check.fresh'=1 AND (j.result->>'$.check.repair'=1 OR codeRight=1 OR codeGain=1 OR audit IS NOT NULL)
          AND j.result->>'$.check.integrated' IS NOT NULL))
       AND json_extract(j.result,'$.check.review.verdict')='natural'
       AND length(json_extract(j.result,'$.check.patch'))>0
@@ -60,7 +61,7 @@ export function recorder(history: Database, first: string) {
   function remember(c: Candidate, result: Measurement) {
     changes.remember(c.patch, result)
     const digest = hash(c.patch)
-    if (!result.repair && !result.codeRight && !result.auditProof) functions.set(target(c), digest)
+    if (!result.repair && !result.codeRight && !result.codeGain && !result.auditProof) functions.set(target(c), digest)
     for (const change of result.changes) {
       const key = target(change)
       if (change.after === 100) functions.set(key, digest)
@@ -167,7 +168,8 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     run(box, mode, c, falls).pipe(Effect.flatMap(Schema.decodeUnknownEffect(outcome)))
   const initial = yield* Scope.fork(owner)
   const { base, version } = yield* Effect.scoped(Effect.gen(function* () {
-    const box = yield* sandbox({ game, image, commandSeconds: 300 }, initial)
+    const triesDirectory = verdicts ? yield* logDirectory(db, "replay") : undefined
+    const box = yield* sandbox({ game, image, commandSeconds: 300, triesDirectory }, initial)
     const base = yield* build(box, "start")
     if ("reason" in base) return yield* Effect.fail(new Error("Baseline: " + base.reason))
     const original = log?.saved[0]?.result
@@ -180,7 +182,7 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
     for (const row of log?.saved.slice(1) ?? []) {
       if (!("report" in row.result)) continue
       const c = byJob.get(row.job)
-      if (!c || !!c.codeRight !== !!row.result.codeRight || !!c.takeout !== !!row.result.auditProof ||
+      if (!c || !!c.codeRight !== !!row.result.codeRight || !!c.codeGain !== !!row.result.codeGain || !!c.takeout !== !!row.result.auditProof ||
           hash(c.patch) !== row.hash || (!migrated && (yield* run(box, "restore", c)).reason))
         return yield* Effect.fail(new Error("Cannot restore the measured patch set"))
       log!.remember(c, row.result)
@@ -230,20 +232,24 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
       return yield* Effect.fail(new Error("Integration requires a completed frame measurement"))
     const review = check.review
     const takeout = check.takeout && importTakeout(db, c.job, c.patch, JSON.stringify(check.takeout))
-    if (takeout && (check.repair || check.allow || check.code_right || check.support))
+    if (takeout && (check.repair || check.allow || check.code_right || check.code_gain || check.support))
       return yield* Effect.fail(new Error("Cannot combine an audit removal with another approval"))
     const allow = check.allow && importApproval(db, c.job, JSON.stringify(check.allow))
-    if (check.allow && (!check.fresh || check.code_right || !allow))
+    if (check.allow && (!check.fresh || check.code_right || check.code_gain || !allow))
       return yield* Effect.fail(new Error("Only the original import can authorize frame losses"))
     const repair = check.repair === true && check.fresh === true ? repairProof(check) : undefined
     const codeRight = check.code_right === true && check.fresh === true && check.stack_only === true &&
       !check.repair && check.score_before !== null && check.score_after !== null &&
       check.score_before < check.score_after && check.score_after < 100 && !check.falls?.length
-    if (check.status !== "passed" || (!takeout && (check.code_right ? !codeRight : check.repair ? !repair : check.score_after !== 100)) ||
+    const codeGain = check.code_gain === true && check.fresh === true && !check.code_right && !check.repair &&
+      !check.frame_parts?.length && !check.falls?.length && !!check.parts?.length &&
+      check.parts.every(p => p.effect === "code" && p.proves.length > 0) && !!check.gain
+    if (check.status !== "passed" || (!takeout && (check.code_gain ? !codeGain :
+        check.code_right ? !codeRight : check.repair ? !repair : check.score_after !== 100)) ||
         check.patch !== c.patch ||
         (check.falls?.length && check.fresh !== true) || !review ||
         typeof review !== "object" || !("verdict" in review) || review.verdict !== "natural")
-      return yield* Effect.fail(new Error("Integration requires a naturally reviewed match, code-right result or shared repair"))
+      return yield* Effect.fail(new Error("Integration requires a naturally reviewed match, code gain, code-right result or shared repair"))
     if (broken || !log || !checks) return yield* Effect.fail(new Error("Restart the engine to recover the combined history"))
     const gate = checks, recorder = log
     const next = yield* Scope.fork(owner)
@@ -252,15 +258,19 @@ export const sharedGame = Effect.fn("engine.sharedGame")(function* (
       const built = checks.blocked() ? { result: { reason: "verification failed" as const }, dir: "" } :
         !takeout && log.duplicate(c) ? { result: { reason: "duplicate" as const }, dir: "" } :
         yield* Effect.scoped(Effect.gen(function* () {
-          const box = yield* sandbox({ game: current.game, image, commandSeconds: 300 }, next)
+          const evidence = importEvidence(db, c.job)
+          const triesDirectory = yield* logDirectory(db, evidence)
+          const box = yield* sandbox({ game: current.game, image, commandSeconds: 300, triesDirectory }, next)
           const { job, unit, symbol, patch } = c
           const candidate: Candidate = { job, unit, symbol, patch, ...(repair && { repair, facts: allRepaired(check) }) }
           if (codeRight) candidate.codeRight = 1
+          if (codeGain) candidate.codeGain = 1
           if (allow) candidate.allow = allow
           if (takeout) candidate.takeout = takeout
-          if (allow || check.reasons.length || check.commit !== current.commit) {
+          if (triesDirectory || codeGain || allow || check.reasons.length || check.commit !== current.commit) {
             candidate.reviewedParts = check.frame_parts?.map(p => p.id) ?? []
-            candidate.recheck = typeof check.support === "string" ? [...tries, "--support", check.support] : tries
+            const support = typeof check.support === "string" ? ["--support", check.support] : []
+            candidate.recheck = [...tries, ...support, ...logArgs(evidence)]
           }
           return { result: yield* build(box, "add", candidate, check.falls), dir: box.dir }
         }))

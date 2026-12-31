@@ -89,7 +89,7 @@ export const serveViewer = (path: string, port: number, hostname = "127.0.0.1", 
                 : {}
               const check = data.result?.check
               const repairGains = check?.repair === true && check.fresh === true && Array.isArray(check.better)
-                ? countGains(codeGains(check.better)) : undefined
+                ? countGains(codeGains(check.better, true)) : undefined
               return Response.json({ ...data, ...history, ...extra, repairGains, judgePending: judgePending() },
                 { headers: { "cache-control": "no-store" } })
             }

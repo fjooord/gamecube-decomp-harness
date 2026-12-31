@@ -33,15 +33,15 @@ export function settle(db: Database, id: string, decision: string, reason: strin
   return db.transaction(() => {
     const row = db.query<Row, [string]>(select + " AND id=?").get(id)
     if (!row) throw new Error("The job is not held.")
-    const { patch, second, code_right, repair, support, commit } = JSON.parse(row.data)
+    const { patch, second, code_right, code_gain, repair, support, commit } = JSON.parse(row.data)
     const journal = new Journal(db)
     const indexed = db.query("SELECT 1 FROM sqlite_master WHERE name='lead_target'").get()
-    if (indexed) db.run("UPDATE lead_target SET state='obsolete' WHERE state='waiting' AND unit=? AND symbol=?",
+    if (indexed) db.run("UPDATE lead_target SET state='obsolete' WHERE state='waiting' AND imported IS NULL AND unit=? AND symbol=?",
       [row.unit, row.symbol])
     if (decision === "accept") {
       if (!indexed)
         throw new Error("Initialize the persistent queue with engine index before accepting a hold.")
-      const imported = { patch, from: id, settledJob: id, note: reason, code_right, repair, support,
+      const imported = { patch, from: id, settledJob: id, note: reason, code_right, code_gain, repair, support,
         allow: importApproval(db, id) }
       db.run("INSERT INTO lead_target(unit,symbol,source,note,imported) VALUES(?,?,?,?,?)",
         [row.unit, row.symbol, row.source, reason, JSON.stringify(imported)])

@@ -64,8 +64,15 @@ export function open(db: Database, catalog: Catalog, f: Filter, offset: number, 
   const saved = db.query<{ score: number | null }, [string, string]>(`
     SELECT max(j.result->>'$.check.score_after') score FROM job j JOIN lead_attempt a ON a.job=j.id
     WHERE j.symbol=? AND a.unit=? AND j.result->>'$.check.status'='passed'`)
+  // The IN clause uses lead_detail. Read one check payload per target on this page.
+  const lastCheck = db.query<{ errors: number | null }, [string, string]>(`
+    SELECT data->>'$.code_errors_after' errors FROM event WHERE rowid=(
+      SELECT max((SELECT rowid FROM event WHERE job=j.id AND kind IN ('check','review','integration')
+        AND kind='check' ORDER BY rowid DESC LIMIT 1))
+      FROM job j JOIN lead_attempt a ON a.job=j.id WHERE j.symbol=? AND a.unit=?)`)
   return { total: rows.length, next: offset + limit < rows.length ? offset + limit : null,
     targets: rows.slice(offset, offset + limit).map(({ history: h, ...t }) => ({ ...t, highestEffort: h?.highestEffort ?? null, attempts: h?.attempts ?? 0,
+      code_errors: h ? lastCheck.get(t.symbol, t.unit)?.errors ?? null : null,
       ...(h && { lastJob: h.lastJob, status: h.status, lastTry: idea.get(h.lastJob), bestTest: h.best,
         bestSaved: saved.get(t.symbol, t.unit)?.score, nudged: h.nudged }) })) }
 }

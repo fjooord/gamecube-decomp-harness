@@ -40,7 +40,7 @@ export function leadTools(db: Database) {
     tool("settle_held", "Accept a held patch for a fresh import or refuse it with a clue for the next worker.",
       T.Object({ id: text, decision: T.Union([T.Literal("accept"), T.Literal("refuse")]), reason: note }, strict),
       a => settle(db, a.id, a.decision, a.reason)),
-    tool("open_targets", "List available functions, nearest to 100% first. Use min_wrong and sort hardest for difficult functions. highestEffort shows prior thinking. Pass next as offset.",
+    tool("open_targets", "List available functions, nearest to 100% first. Use min_wrong and sort hardest for difficult functions. code_errors counts errors outside the frame in the last checked edit, or null if unknown. highestEffort shows prior thinking. Pass next as offset.",
       T.Object({ filter: T.Optional(filter), ...page }, strict),
       a => db.transaction(() => open(db, catalog, a.filter ?? {}, a.offset ?? 0, a.limit ?? 10))()),
     tool("add_targets", "Queue names or a filter with count and optional effort and budget_minutes. Retry with a new note or higher effort than all previous tries.",

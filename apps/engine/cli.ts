@@ -152,7 +152,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
       }
     }))
     const start = Date.now()
-    const counts = { held: 0, matched: 0, "shared repair": 0, "code right": 0, "taken out by the audit": 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
+    const counts = { held: 0, matched: 0, "shared repair": 0, "code right": 0, "code gain": 0, "taken out by the audit": 0, unsure: 0, rejected: 0, clue: 0, better: 0, nothing: 0, failed: 0, interrupted: 0 }
     const total = { new_input: 0, cached_input: 0, output: 0 }
     const dispatch = (job: Pending, unavailable: (down: boolean) => void, place: number, waiting: number,
       places = Math.min(workers, pending?.length ?? 0)) => Effect.gen(function* () {
@@ -176,13 +176,14 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
           const outcome = interrupted ? "interrupted" : Exit.isFailure(exit) ? "failed" : exit.value.status === "held" ? "held" : exit.value.status === "clue" ? "clue"
             : exit.value.status === "rejected" ? "rejected" : check?.status !== "passed" ? "nothing"
             : check.takeout ? "taken out by the audit"
+            : check.code_gain ? check.integrated ? "code gain" : "unsure"
             : check.code_right ? check.integrated ? "code right" : "unsure"
             : check.repair ? check.integrated ? "shared repair" : "unsure"
             : check.score_after === 100 ? check.integrated || !shared ? "matched" : "unsure" : "better"
           counts[outcome]++
           const detail = interrupted ? "" : Exit.isFailure(exit) ? Cause.pretty(exit.cause).split("\n")[0] :
             check ? `${check.score_before}% → ${check.score_after}%` : exit.value.stoppedBy
-          if ((imported?.code_right || imported?.takeout) && check?.status === "rejected") console.log(id, check.reasons.join(" "))
+          if ((imported?.code_right || imported?.code_gain || imported?.takeout) && check?.status === "rejected") console.log(id, check.reasons.join(" "))
           console.log(`${id} ${job.symbol} ${outcome} ${detail} ${((Date.now() - began) / 1000).toFixed(1)}s ${formatTokens(t)}`)
         })),
         Effect.catchCause(() => Effect.void)
@@ -194,7 +195,7 @@ const program = (client?: DaytonaV2) => Effect.gen(function* () {
           values["requeue-nudges"], config)
     yield* task.pipe(Effect.provide(AgentHost.layer), Effect.ensuring(Effect.sync(() => {
       const minutes = ((Date.now() - start) / 60000).toFixed(2)
-      console.log(`Matched ${counts.matched}, held ${counts.held}, shared repairs ${counts["shared repair"]}, code right ${counts["code right"]}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
+      console.log(`Matched ${counts.matched}, held ${counts.held}, shared repairs ${counts["shared repair"]}, code right ${counts["code right"]}, code gains ${counts["code gain"]}, unsure ${counts.unsure}, rejected ${counts.rejected}, clues ${counts.clue}, better ${counts.better}, nothing ${counts.nothing}, failed ${counts.failed}, interrupted ${counts.interrupted}, ${minutes} minutes, ${formatTokens(total)}`)
     })))
     finished.openUnsafe()
     yield* Fiber.join(verifier)

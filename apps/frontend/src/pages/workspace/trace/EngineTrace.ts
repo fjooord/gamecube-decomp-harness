@@ -1,7 +1,7 @@
 import type { View } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { TestProgressPanel } from "../harness/subphases/run/components/progress-panel";
-import { approvedFalls, auditFalls, auditLabel, codeRightLabel, finished, finishedLabel, formatScore, gateLabel, heldReason, judgeAnswers, nearer, originLabel, repairedFacts, repairLabel, reviewLabel, scoreChange, sharedRepair, stamp, withdrawalReason,
+import { approvedFalls, auditFalls, auditLabel, codeRightLabel, partialLabel, finished, finishedLabel, formatScore, gateLabel, heldReason, judgeAnswers, nearer, originLabel, repairedFacts, repairLabel, reviewLabel, scoreChange, sharedRepair, stamp, withdrawalReason,
   workerModel, type Item, type Snapshot } from "../harness/journalSummary";
 import { InfoRows, PanelSection, PanelTitle, Pill } from "@/components/primitives";
 import { asArray, asObject, text } from "@/lib/format";
@@ -96,7 +96,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
   const facts = measurement ? repairedFacts(measurement) : "";
   const integrated = !build ? (job.integration?.reason ? "Previously refused · " + job.integration.reason : "")
     : "reason" in build.result ? "Not integrated · " + build.result.reason
-    : ["Integrated", build.result.codeRight ? codeRightLabel : repair ? repairLabel(changes.filter(nearer).length) : gained ? finishedLabel(gained) : "",
+    : ["Integrated", build.result.codeRight || build.result.codeGain ? partialLabel(build.result) : repair ? repairLabel(changes.filter(nearer).length) : gained ? finishedLabel(gained) : "",
       `${build.result.exact}/${build.result.total} exact`, stamp(build.at)].filter(Boolean).join(" · ");
   const fold = (label: string, body: string) =>
     h.details.key(label).class("min-w-0 text-soft").children(
@@ -141,7 +141,7 @@ export function EngineTrace<M>(h: Html.H<M>, { s, job, href }: Props) {
         const label = (s.correction && Number(d.seq) <= s.correction.through ? "Rebuilt #" : "Shared build #") + d.seq;
         if (decision.reason) return row(label + " refused", text(decision.reason), "text-warn");
         if (withdrawn) return row("Earlier build #" + d.seq + " · withdrawn", "", "text-warn");
-        return row(label + (decision.auditProof ? " · Audit correction" : decision.codeRight ? " · " + codeRightLabel : decision.repair === true ? " · shared repair integrated" : " integrated"),
+        return row(label + (decision.auditProof ? " · Audit correction" : decision.codeGain ? " · Better code, not finished" : decision.codeRight ? " · " + codeRightLabel : decision.repair === true ? " · shared repair integrated" : " integrated"),
           decision.exact + "/" + decision.total + " exact", "text-up");
       }
       case "facts": {

@@ -21,6 +21,7 @@ import { Journal } from "../store"
 import { sandbox } from "../sandbox"
 import { work } from "../worker"
 import { importJobs } from "../jobs"
+import { importEvidence, importLog, logArgs, logDirectory } from "../tries"
 
 const image = process.env.ENGINE_TEST_IMAGE ?? "gc-engine-test"
 const ready = Bun.which("podman") && Bun.spawnSync(["podman", "image", "exists", image]).success
@@ -45,7 +46,7 @@ names = ["demo","other"]
 if Path("include/repair.h").exists():
     shared = Path("include/repair.h").read_text().strip() == "shared"
     names += ["third", "fourth"]
-    scores = [100 if v == "right" else 99 if v == "stack" else 95 if shared else 90, 95 if shared else 90, 95 if shared else 90,
+    scores = [{"right": 100, "stack": 99, "gain": 96, "further": 98, "slight": 94}.get(v, 95 if shared else 90), 95 if shared else 90, 95 if shared else 90,
               85 if shared and other not in ("caller", "supported") else 90]
     names += ["match" + str(i) for i in range(4)] + ["fall" + str(i) for i in range(3)]
     scores += [100] * 4 + [89.91] * 3 if shared and other == "supported" else [90] * 7
@@ -324,13 +325,13 @@ r = json.load(sys.stdin)
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 assert git("rev-parse", r["rev"] + "^") == git("rev-parse", "HEAD")
-assert git("show", r["rev"] + "^:src/value.c") in ("base", "stack")
+assert git("show", r["rev"] + "^:src/value.c") in ("base", "stack", "gain")
 current = git("show", r["rev"] + ":src/value.c")
-if current == "stack":
+if current in ("gain", "further", "stack"):
     assert r.get("repair") and len(r["affected"]) == 1
     effect = "stack only" if git("show", r["rev"] + ":src/other.c") == "extra" else "registers"
     print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
-        scoreAfter=99, nearer=r["affected"], farther=[], state="stack only", stackOnly=True, frameOnly=False,
+        scoreAfter={"gain": 96, "further": 98, "stack": 99}[current], nearer=r["affected"], farther=[], state="code", stackOnly=current == "stack", frameOnly=False,
         exactByPlace=False, orderOnly=False, wrongSlots=[], forms=[], calls=[],
         edits=dict(complete=True, rows=[dict(complete=True, file="src/value.c", lines=[1,1], without=effect)]),
         alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
@@ -373,7 +374,7 @@ else:
         assert other == "right"
 Path("src/value.c").write_text("damaged")
 print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
-    scoreAfter=100, state="stack only", stackOnly=True, frameOnly=False, exactByPlace=True,
+    scoreAfter=100, state="code", stackOnly=current == "stack", frameOnly=False, exactByPlace=True,
     orderOnly=False, wrongSlots=[], forms=[], calls=[], compiler=current, affected=r["affected"], edits=dict(complete=True, rows=[dict(complete=True)]),
     alternatives=dict(tried=2, compiled=1, exact=[dict(label="move", change="test", worse=0)], tests=[["move",100]]),
     relocations=dict(tried=0,exact=[]))))
@@ -1087,7 +1088,7 @@ for (const change of ["void", "two", "deep"]) test.skipIf(!ready)(
         })
         const first = yield* publish("demo", patch("src/value.c", "right"))
         yield* publish("concurrent", patch("src/concurrent.cpp", change))
-        const row = (name: string, to: number) => ({ unit: job.unit, function: name, change: "code", from: 90, to })
+        const row = (name: string, to: number) => ({ unit: job.unit, function: name, change: "code", from: 90, to, code_errors_before: 7, code_errors_after: to === 100 ? 0 : 5 })
         const repair = yield* publish("other", patch("include/repair.h", "shared") + patch("src/other.c", "supported"), {
           repair: true, fresh: true, support: "Compare the four callers.", score_after: 95, worse: [],
           better: [row("other", 95), row("third", 95), ...[0, 1, 2, 3].map(i => row("match" + i, 100))],
@@ -1249,17 +1250,59 @@ for (const mode of ["natural", "nudge", "off"]) {
   }, 120000)
 }
 
+test("a later import may append tries but cannot replace a byte, truncate or lose the log", async () => {
+  const dir = mkdtempSync("./test-tries-")
+  const j = new Journal(resolve(dir, "test.db"))
+  const old = process.env.ENGINE_TRIES_LOG
+  const path = resolve(dir, "tries.jsonl")
+  const first = '{"body":"original"}\n'
+  try {
+    process.env.ENGINE_TRIES_LOG = path
+    writeFileSync(path, first)
+    const id = j.start(job)
+    const original = await Effect.runPromise(importLog(j.db, "tick"))
+    j.event(id, "import", original)
+    expect(logArgs(original)).toEqual(["--log", "/tries/" + new Bun.CryptoHasher("sha256").update(first).digest("hex"), "--fact", "tick"])
+    writeFileSync(path, first + first)
+    const latest = await Effect.runPromise(importLog(j.db))
+    expect(logArgs(latest)).toHaveLength(2)
+    j.event(j.start(job), "import", latest)
+    j.event(j.start(job), "import", original)
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const replay = yield* logDirectory(j.db, "replay")
+      expect(readFileSync(resolve(replay!, logArgs(original)[1]!.slice(7)), "utf8")).toBe(first)
+    })))
+    for (const bytes of [first, first + first.replace("original", "altered!"), ""]) {
+      writeFileSync(path, bytes)
+      await expect(Effect.runPromise(importLog(j.db))).rejects.toThrow("missing or was cut")
+    }
+    delete process.env.ENGINE_TRIES_LOG
+    await expect(Effect.runPromise(importLog(j.db))).rejects.toThrow("missing or was cut")
+  } finally {
+    if (old === undefined) delete process.env.ENGINE_TRIES_LOG
+    else process.env.ENGINE_TRIES_LOG = old
+    j.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!ready)(
   "a held " + kind + " import only publishes after settlement and a new check on the moved base", async () => {
   const code_right = kind === "code right", repair = kind === "size-only repair"
   const dir = mkdtempSync("./test-held-")
+  const old = process.env.ENGINE_TRIES_LOG
+  const log = resolve(dir, "tries.jsonl")
+  if (repair) {
+    writeFileSync(log, '{"body":"original"}\n')
+    process.env.ENGINE_TRIES_LOG = log
+  }
   const base = mkdtempSync(resolve(dir, "game-"))
   const j = new Journal(resolve(dir, "test.db"))
   try {
     const change = fixture(base, false, true)
     const target = { ...job, source: "src/value.c" }
     const patch = repair ? change("src/other.c", "size-only") : change(target.source, code_right ? "stack" : "right")
-    const support = "Compare helper with its linker map entry."
+    const support = "Check the named fact."
     const factsTool = factsKit(dir)
     const other = { ...job, source: "src/concurrent.cpp", symbol: "concurrent" }
     const advance = change(other.source, "done")
@@ -1268,7 +1311,7 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       const shared = yield* sharedGame(j, base, image)
       const { id, snapshot } = yield* shared.dispatch({ ...target, origin: "import" })
       const inputs: import("../review").Input[] = []
-      const importedPatch = { patch, code_right, note: "test", ...(repair && { repair, support }) }
+      const importedPatch = { patch, code_right, note: "test", ...(repair && { repair, support, fact: "include/repair.h:1" }) }
       const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool, imported: importedPatch },
         () => {}, [], async input => {
           inputs.push(structuredClone(input))
@@ -1302,6 +1345,7 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       j.end(previous, "passed", {})
       const moved = shared.latest()
       expect(moved).not.toBe(snapshot.commit)
+      if (repair) writeFileSync(log, '{"body":"appended"}\n', { flag: "a" })
       settle(j.db, id, "accept", "Independent audit confirmed the type.")
       expect(shared.latest()).toBe(moved)
       const queued = j.db.query<{ imported: string }, []>("SELECT imported FROM lead_target WHERE state='waiting'").get()!
@@ -1311,6 +1355,7 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       if (repair) expect(imported).toMatchObject({ repair: true, support })
       const retry = yield* shared.dispatch({ ...target, origin: "import", from: imported.from })
       const done = yield* work(target, retry.id, j, { ...config, shared, ...retry.snapshot, factsTool, imported }, () => {}, [])
+      if (repair) expect(importEvidence(j.db, retry.id)).toEqual(importEvidence(j.db, id))
       expect(j.export(retry.id)!.checks[0].commit).toBe(moved)
       expect(j.export(retry.id)!.reviews[0]).toMatchObject({ by: "audit", settledJob: id })
       expect(done.check?.score_after).toBe(repair ? 90 : code_right ? 99 : 100)
@@ -1319,8 +1364,100 @@ for (const kind of ["exact", "code right", "size-only repair"]) test.skipIf(!rea
       expect(shared.latest()).not.toBe(moved)
       expect(held(j.db).total).toBe(0)
     })).pipe(Effect.provide(AgentHost.layer)))
-  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+  } finally {
+    if (old === undefined) delete process.env.ENGINE_TRIES_LOG
+    else process.env.ENGINE_TRIES_LOG = old
+    j.db.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
 }, 45000)
+
+test.skipIf(!ready)("code gain uses both judges, stays open across restart and accepts a better import", async () => {
+  const dir = mkdtempSync("./test-code-gain-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const target = { ...job, source: "src/value.c" }
+  const file = resolve(dir, "import.json")
+  try {
+    const patch = fixture(game, false, true)
+    prepare(j.db, game)
+    const factsTool = factsKit(dir)
+    const verdicts = resolve(dir, "verdicts.json"), plan = resolve(dir, "plan.json")
+    j.end(j.start(target), "nothing", {})
+    writeFileSync(verdicts, "[]")
+    let second = ""
+    for (const mode of ["worker", "import"]) {
+      const worker = mode === "worker"
+      const gain = { bytes: 100, before: worker ? 7 : 4, after: worker ? 4 : 2 }
+      writeFileSync(file, JSON.stringify([{ ...target, note: "better", code_gain: true,
+        patch: patch(target.source, "further").replace("-base", "-gain").replace(/^index .*\n/m, "") }]))
+      const imported = worker ? undefined : (await Effect.runPromise(importJobs(file, game)))[0].imported
+      if (!worker) expect(imported?.code_gain).toBe(true)
+      await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+        const shared = yield* sharedGame(j, game, image, undefined, worker ? verdicts : undefined)
+        const { id, snapshot } = yield* shared.dispatch(target)
+        if (!worker) second = id
+        let reads = 0
+        const judge = async () => {
+          reads++
+          return { text: JSON.stringify({ verdict: "natural", lines: [], why: "Cleaner code." }),
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }
+        }
+        const result = yield* work(target, id, j, { ...config, shared, ...snapshot, factsTool, search: false,
+          ...(imported && { imported }) }, () => {}, worker ? [
+          call("edit", { path: target.source, old: "base", replacement: "gain" }), finish,
+          call("edit", { path: target.source, old: "gain", replacement: "slight" }), finish, { text: "Done" }
+        ] : [], judge, judge)
+        const data = j.export(id)!
+        expect(result.check).toMatchObject({ code_gain: true, fresh: true, integrated: shared.latest(), gain })
+        expect(data.integrations).toMatchObject([{ result: { exact: 0, codeGain: { ...gain, parent: snapshot.commit } } }])
+        expect(reads).toBe(2)
+        if (worker) expect(j.db.query("SELECT rowid FROM event WHERE job=? AND kind='integration' AND rowid < (SELECT rowid FROM event WHERE job=? AND kind='write-up')").get(id, id)).toBeTruthy()
+        expect(j.history(target)).toContainEqual({ codeErrorsBefore: gain.before, codeErrorsAfter: gain.after, revision: shared.latest() })
+      })).pipe(Effect.provide(AgentHost.layer)))
+      const catalog = new Catalog(j.db, game)
+      expect(status(j.db, catalog).lastHour.scores).toMatchObject({ codeGain: worker ? 1 : 2, exact: 0 })
+      expect(catalog.open(target)?.score).toBe(worker ? 96 : 98)
+      await Effect.runPromise(verify(j.db, game, image, true))
+    }
+    writeFileSync(verdicts, JSON.stringify([{ job: second, verdict: "nudge", why: "Remove the second change." }]))
+    await Effect.runPromise(prepareSwitch(j, game, image, verdicts, plan))
+    expect(JSON.parse(readFileSync(plan, "utf8")).rows).toMatchObject([{ result: { exact: 0, codeGain: { before: 7, after: 4 } } }])
+    await Effect.runPromise(Effect.scoped(sharedGame(j, game, image, undefined, verdicts, plan)))
+    expect(j.history(target)).toContainEqual(expect.objectContaining({ codeErrorsAfter: 4 }))
+    await Effect.runPromise(verify(j.db, game, image, true))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
+
+test.skipIf(!ready)("code gain rejects small gains and exact imports before review and respects both judgments", async () => {
+  const dir = mkdtempSync("./test-code-gain-refusals-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(resolve(dir, "test.db"))
+  const target = { ...job, source: "src/value.c" }
+  try {
+    const patch = fixture(game, false, true)
+    const factsTool = factsKit(dir)
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const shared = yield* sharedGame(j, game, image)
+      for (const mode of ["slight", "right", "nudge", "held"]) {
+        const { id, snapshot } = yield* shared.dispatch({ ...target, origin: "import" })
+        const eligible = mode === "nudge" || mode === "held"
+        const imported = { patch: patch(target.source, eligible ? "gain" : mode), note: "Check", code_gain: true }
+        let reads = 0
+        const judge = async () => {
+          const verdict = ++reads === (mode === "nudge" ? 1 : 2) ? "nudge" : "natural"
+          return { text: JSON.stringify({ verdict, lines: ["gain"], why: "Read the code." }),
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }
+        }
+        const result = yield* work(target, id, j, { ...config, shared, ...snapshot, imported, factsTool }, () => {}, [], judge, judge)
+        expect(shared.latest()).toBe(snapshot.commit)
+        expect(reads).toBe(eligible ? 2 : 0)
+        if (mode === "held") expect(result.status).toBe("held")
+        if (mode === "slight") expect(result.check?.reasons.join(" ")).toContain("three code errors")
+      }
+    })).pipe(Effect.provide(AgentHost.layer)))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 120000)
 
 for (const mode of ["worker", "import"]) test.skipIf(!ready)("code right via " + mode + " stays open through restart, correction and a later exact match", async () => {
   const dir = mkdtempSync("./test-code-right-")

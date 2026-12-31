@@ -157,9 +157,9 @@ The engine refuses new submissions without a completed measurement. Old journal 
 Each judge must give an outside fact and its source for each id, or answer `none`.
 An import's support text is a claim to check. It cannot supply that fact.
 When the scorer supports `gc check --tries N`, the engine counts every test for the unit and symbol across jobs.
-Imports use the scorer's default because the journal lacks their earlier experiments.
+External imports use the scorer's default for this number. The shared text rule separately counts bodies from the miner's log.
 `warningsOmitted` and `evidenceOmitted` count any messages left out. The worker receives all warnings even on a clue.
-It can inspect the finished game source read-only. Each attempt allows up to 20 inspections, 40 model calls and five minutes.
+It can inspect the finished game source read-only. Each judge gets up to 40 inspections, 50 model calls and five minutes per attempt. After 30 inspections the engine asks for a decision.
 By default Claude Code runs Opus 5.6 at high effort. Set `ENGINE_MODEL=gpt-6.3-astra` for Astra at high effort.
 Opus 5.6 at high effort reads first. `ENGINE_REVIEWER_MODEL` overrides the first reader.
 If it accepts, GPT-6.3 Astra at high effort reads the same input in a fresh session without the first answer.
@@ -184,7 +184,7 @@ Scripted jobs use a scripted reviewer. The reviewer never sees the worker conver
 Set `ENGINE_REVIEW_FACTS` to the folder containing the match evidence kit (`facts.py`, `edits.py`, `source.py` and the
 slot-reporting `gc` binary). The local builder image needs the searcher's Python packages and the matching recorder.
 Before review, a one-core offline copy of that job's game version compares the checked patch to its parent.
-For matches, code-right results and shared repairs the kit receives every affected unit, function and both scores.
+For matches, code gains, code-right results and shared repairs the kit receives every affected unit, function and both scores.
 This includes improvements, losses and permitted falls, so the kit can check shared inlines in other units.
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
 The reviewer gets a shorter `facts` field with slot alignment, possible callees and other exact edits.
@@ -352,7 +352,7 @@ On later restarts, omit `--verdicts` and `--prepared`.
 ### Apply a later review audit
 
 Use the same commands with a fresh backup and the updated verdicts file.
-An audit can withdraw matches, shared repairs and code-right results. It never revives refused patches or earlier clues.
+An audit can withdraw matches, shared repairs, code gains and code-right results. It never revives refused patches or earlier clues.
 The engine replays accepted changes in publication order, including saved matches still in write-up.
 A new nudge becomes a clue. Later patches that no longer fit stay out, with individual refusal reasons in the journal.
 On a different parent, an ordinary match must pass the compiler gate again.
@@ -403,10 +403,38 @@ The dashboard shows **Code right, stack open** under Gains. Its count and bytes 
 The target stays open and the next worker starts with the published source. A later exact result removes it from that count.
 Only functions that actually reach 100% add to the exact total, including other functions finished by the same patch.
 
+### Better code, not finished
+
+When coding ends below 100%, the engine checks the best saved patch before the write-up.
+The compiler reports the target's code errors outside the stack frame in `code_errors_before` and `code_errors_after`.
+It counts missing and extra instructions and wrong registers. Replacing one wrong immediate with another leaves the count unchanged.
+The patch must remove at least three code errors, or at least half when fewer than six remain.
+The linked score must also improve and stay below 100%.
+
+The target must improve by code. Each part that compiles on its own must prove a code benefit under `gc check --parts`.
+Edits that compile only together count as one part. A frame-only part or one without effect blocks the patch.
+No other score can fall, including a frame score. The patch cannot lose a size, value or name.
+Both judges read the complete patch with the same rules as a repair.
+The shared build repeats the gate and stock MWCC comparison on the current parent.
+A correction repeats these checks when it replays the patch.
+
+The journal records `check.code_gain` and the build stores the integer code error counts in `codeGain.before` and `codeGain.after`.
+The dashboard shows **Better code, not finished** and both counts. The target stays open.
+The next worker sees the remaining count in history and starts from the improved text.
+
 ## Import outside patches
 
 Supply a JSON array. Each entry has `symbol`, `unit`, `source`, `patch` (a Git diff) and `note` (the claim for review).
 An import can also include `support` with up to 1,500 characters of outside evidence.
+
+To use the shared text rule, set `ENGINE_TRIES_LOG` on the engine to the miner's append-only JSON Lines file.
+Only the miner writes this file. Include every body it tried, even when the body did not compile.
+An import can name a linker symbol or a source line with `"fact": "include/Example.h:42"`. Explain the fact in `support`.
+The compiler looks it up. The import cannot supply the log or its path.
+
+The engine saves the byte length and SHA-256 in the import event. It mounts that prefix read-only for the private check and shared build.
+A retry, settlement or correction uses the original prefix. Appending lines is safe. A missing, shorter or changed log stops the check.
+Without a configured log, new journals can run ordinary imports without the shared text rule. A named fact requires the log.
 The engine passes it to `gc check --support` in the private import sandbox and saves it with the check.
 The judge must verify the lead's claim in the tree. Workers cannot set this field.
 
@@ -430,9 +458,10 @@ Use `cli.ts import` with the usual target, source, note and patch. Add only this
 
 Use an empty list when no function loses points. The private builder compiles the whole game and checks the current parent.
 Only listed frame losses may pass. Both scores must be within 0.05 points of the listed scores.
-The removal must preserve code, map sizes, values and names. It needs no gain and calls no judge.
+The removal must preserve code, map sizes, values and names. Only audit removals skip the per-part check with `--no-parts`. They need no gain and call no judge.
 The journal records the audit decision. Each affected function reopens with the reason in its history.
 
+Add `"code_gain": true` to submit [better code below 100%](#better-code-not-finished). Use it alone, without a repair or approval.
 Add `"code_right": true` to submit a saved patch under [code right](#code-right-stack-open).
 Supply the target source and one patch per entry. Omit `repair`. Untagged partial imports do not enter this path.
 Use `bun cli.ts import --from patches.json --db run.sqlite` from the engine directory.
@@ -446,7 +475,8 @@ with the state `repaired`, and nothing falls. See [the size in the linker map](g
 [what a function uses](gc/README.md#what-a-function-uses). The target must still be below 100%, so name any unfinished function of the file.
 The compiler report omits functions whose score stays the same, so inspect those edits when preparing the import.
 The private check, facts kit and judge examine the whole patch. Three separate functions must improve by code.
-Copies of a template count once. Frame changes and gains without a change type do not count.
+Each vote needs a higher score, a code change and fewer code errors outside the stack frame. Copies of a template count once.
+Restoring published history keeps the original votes. A changed parent requires fresh counts.
 The scorer decides which falls the support permits. The shared build, correction and clean check enforce the same limits as for matches.
 If the game moves after review, the publisher runs `gc check` on the new build.
 It reuses the review only for the identical patch, with every reviewed code gain or every reviewed size and value still present.

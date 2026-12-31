@@ -31,11 +31,11 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
     unavailable(outage)
     journal.event(id, "review-retry", { attempt, ms })
   }, unreadable)
-  if (!parts.length && first.verdict !== "natural") return first
+  if (!check.code_gain && !parts.length && first.verdict !== "natural") return first
 
   // Only the final review owns the combined usage. If the process dies
   // before that event, Journal.end converts this checkpoint into a hold.
-  const evidence = { support: check.support, code_right: check.code_right, repair: check.repair,
+  const evidence = { support: check.support, code_right: check.code_right, code_gain: check.code_gain, repair: check.repair,
     ...(parts.length && { frameParts: parts }) }
   journal.event(id, "review-pending", { function: input.function, patch: input.patch, commit: check.commit, ...evidence, first })
   const result = yield* review(input, secondReader, (attempt, ms) =>
@@ -54,6 +54,7 @@ export const reviewPair = Effect.fn("engine.reviewPair")(function* (
       lines: unsupported.map(p => p.hunk), hint: "Remove these hunks and submit the remaining work." }
     if (first.verdict !== "natural") return { ...first, ...pair }
   }
+  if (first.verdict !== "natural") return { ...first, ...pair }
   if (second?.verdict === "natural") return { ...first, ...pair }
   return { ...pair, ...evidence, verdict: "held" as const, lines: [], why: second?.why ?? "no second reading" }
 })

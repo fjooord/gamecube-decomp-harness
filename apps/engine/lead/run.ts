@@ -9,7 +9,7 @@ import { prepare, sameOwner } from "./schema"
 import { started } from "../agent-home"
 import { Journal } from "../store"
 
-export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; repair?: boolean; code_right?: boolean; extracted?: boolean; factsRetry?: boolean } }
+export type Pending = Job & { imported?: { patch: string; note: string; from: string; allow?: Approval; takeout?: Takeout; settledJob?: string; support?: string; fact?: string; repair?: boolean; code_right?: boolean; code_gain?: boolean; extracted?: boolean; factsRetry?: boolean } }
 type Reservation = Omit<Job, "note" | "retryOf" | "effort"> & {
   effort: Effort | null
   targetId: number; note: string | null; budget: number | null; imported: string | null; retryOf: string | null

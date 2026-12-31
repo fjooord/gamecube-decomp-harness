@@ -1,0 +1,60 @@
+/// How far the code of a function is from the original, without its stack frame.
+///
+/// A score mixes both. An edit can put four places of the frame right and change one wrong number into another wrong one. Then the score rises
+/// and an instruction changed, but no code got better.
+namespace gc
+
+/// One function of one file: its wrong code before and after an edit.
+@derive(std.Json)
+pub struct ErrorRow { unit: str, function: str, code_errors_before: u64, code_errors_after: u64 }
+
+pub fn ErrorRow.is_nearer(r: ErrorRow) -> bool { r.code_errors_after < r.code_errors_before }
+
+/// How many registers differ in two words that do the same. How far a branch goes depends on what stands between.
+priv fn wrong_registers(x: u32, y: u32, mask: u32) -> u64 {
+    let op = x >> 26
+    if op == 16 || op == 18 { return 0 }
+    let other = (x ^ y) & ~mask
+    // The place in the stack.
+    if (x >> 16) & 31 == 1 && (y >> 16) & 31 == 1 && (op == 14 || op >= 32) { other = other & 0xFFFF0000 }
+    let n: u64 = 0
+    for at in [21u32, 16, 11, 6] { if (other >> at) & 31 != 0 { n += 1 } }
+    n
+}
+
+/// The instructions that are missing or too many, and the wrong registers in the others. A wrong number or name is one that is missing and one
+/// too many. 0 only when all code is right.
+pub fn code_errors(ours: Body, target: Body) -> u64 {
+    if compare_bodies(ours, target) != .Code { return 0 }
+    let pools = pools_of(ours)
+    let a = code_of(ours.clone(), pools.clone())
+    let b = code_of(target.clone(), pools)
+    let pairs = align(a.keys, b.keys)
+    let n = b.keys.len()
+    for i in 0..pairs.len() {
+        if pairs[i] < 0 {
+            n += 1
+            continue
+        }
+        let j = pairs[i].to_u64()
+        n = n - 1 + wrong_registers(ours.words[i], target.words[j], ours.masks[i] | target.masks[j])
+    }
+    // The same instructions, and a branch goes to another place.
+    std.num.max(n, 1)
+}
+
+/// The errors of one function in an object. Without the function every instruction of the original is missing.
+pub fn errors_in(o: Object, target: Object, g: Function) -> u64 {
+    let theirs = read_body(target, g)
+    if o.function(g.name) is .Some(f) { code_errors(read_body(o, f), theirs) } else { theirs.words.len() }
+}
+
+/// Every function of a file whose code changed: `a` is the object before the edit and `b` the one after it.
+pub fn compare_errors(unit: str, a: Object, b: Object, target: Object) -> Vec<ErrorRow> {
+    let out: Vec<ErrorRow> = []
+    for g in target.functions {
+        let (before, after) = (errors_in(a, target, g), errors_in(b, target, g))
+        if before != after { out.push(ErrorRow { unit: unit.clone(), function: g.name.clone(), code_errors_before: before, code_errors_after: after }) }
+    }
+    out
+}

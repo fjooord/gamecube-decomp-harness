@@ -18,7 +18,7 @@ if op != "keep":
     unit = args[args.index("--unit") + 1]
     assert unit == "demo"
     symbol = args[args.index("--function") + 1]
-scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "lower": 95, "stack": 99, "lost": 100,
+scores = {"base": 90, "wrong": 80, "right": 100, "forced": 100, "near": 97, "gain": 96, "further": 98, "slight": 94, "lower": 95, "stack": 99, "lost": 100,
           "frame-retry": 100, "dependent": 100, "unlisted": 100}
 if op == "diff":
     rows = [dict(i=0, kind="delete", target="stwu r1, -0x30(r1)", ours=None)] if value.read_text().strip() == "base" else []
@@ -51,6 +51,15 @@ elif op == "keep":
         value.write_text(value.read_text().replace(edit["old"], edit["new"]))
     result = dict(kept=True, files=[source])
 elif op == "check":
+    if "--support" in args and args[args.index("--support") + 1] == "Check the named fact.":
+        assert args[args.index("--fact") + 1] == "include/repair.h:1"
+        log = pathlib.Path(args[args.index("--log") + 1])
+        assert log.read_bytes() == b'{"body":"original"}\n'
+        try:
+            log.open("ab").close()
+            raise AssertionError("The log must be read only.")
+        except OSError:
+            pass
     fail = pathlib.Path("/tmp/fail-check-once")
     if fail.exists():
         fail.unlink()
@@ -64,7 +73,11 @@ elif op == "check":
     result = dict(status=status, score_before=90, score_after=after, better=[], worse=[], map_errors=[], frame_parts=[], parts_measured=True,
                   reasons=["The score fell."] if after < 90 else [], files=[source],
                   patch=subprocess.check_output(["git", "diff", "HEAD"], text=True))
+    if "--no-parts" in args:
+        assert "--allow" in args and "--parts" not in args
+        result["parts_measured"] = False
     if "--allow" in args and value.read_text().strip() == "stack":
+        assert "--no-parts" in args
         allowed = json.loads(pathlib.Path(args[args.index("--allow") + 1]).read_text())
         assert allowed == [{"unit": "demo", "function": "demo", "to": 99, "change": "frame"}]
         result.update(status="rejected", score_before=100, reasons=["only the stack frame supports this edit"],
@@ -90,6 +103,11 @@ elif op == "check":
         reason = ("demo in demo is at 100%, but uses a different name" if header.read_text().strip() == "wrong-value"
                   else "only the stack frame supports this edit: one vote short")
         result.update(status="rejected", reasons=[reason], values=[], falls=[])
+    if header.exists() and after in (94, 96, 98):
+        old = 96 if pathlib.Path("build/gc-base/src/value.c").read_text().strip() == "gain" else 90
+        result.update(score_before=old, falls=[], better=[{"unit":unit, "function":symbol, "from":old, "to":after, "change":"code"}])
+        if "--parts" in args:
+            result["parts"] = [dict(id="adc01234", file=source, line=1, hunk="+gain", effect="code", proves=[symbol])]
     if header.exists() and after == 99:
         result.update(falls=[], warnings=["Wrong value in an unfinished function."], better=[{"unit":"demo", "function":"demo", "from":90, "to":99, "change":"code"}])
         if "--parts" in args:
@@ -133,6 +151,11 @@ elif op == "check":
         if pathlib.Path("src/other.c").read_text().strip() == "size-only":
             result.update(values=[], evidence=["helper now matches its 80-byte map size."],
                           warnings=["An unfinished function uses another variable."])
+    # Integer code errors need not track the whole-function score.
+    errors = {90: 7, 94: 6, 95: 5, 96: 4, 98: 2, 99: 0, 100: 0}
+    result.update(code_errors_before=errors.get(result["score_before"]), code_errors_after=errors.get(result["score_after"]))
+    for row in result["better"]:
+        row.update(code_errors_before=errors[row["from"]], code_errors_after=errors[row["to"]])
 else:
     print(json.dumps({"error": "unknown command"}))
     sys.exit(2)
