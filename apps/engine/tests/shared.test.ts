@@ -324,13 +324,13 @@ r = json.load(sys.stdin)
 def git(*args):
     return subprocess.check_output(["git", *args], text=True).strip()
 assert git("rev-parse", r["rev"] + "^") == git("rev-parse", "HEAD")
-assert git("show", r["rev"] + "^:src/value.c") in ("base", "stack")
+assert git("show", r["rev"] + "^:src/value.c") in ("base", "stack", "gain")
 current = git("show", r["rev"] + ":src/value.c")
-if current == "stack":
+if current in ("gain", "further", "stack"):
     assert r.get("repair") and len(r["affected"]) == 1
     effect = "stack only" if git("show", r["rev"] + ":src/other.c") == "extra" else "registers"
     print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
-        scoreAfter=99, nearer=r["affected"], farther=[], state="stack only", stackOnly=True, frameOnly=False,
+        scoreAfter={"gain": 96, "further": 98, "stack": 99}[current], nearer=r["affected"], farther=[], state="code", stackOnly=current == "stack", frameOnly=False,
         exactByPlace=False, orderOnly=False, wrongSlots=[], forms=[], calls=[],
         edits=dict(complete=True, rows=[dict(complete=True, file="src/value.c", lines=[1,1], without=effect)]),
         alternatives=dict(tried=0,exact=[]), relocations=dict(tried=0,exact=[]))))
@@ -373,7 +373,7 @@ else:
         assert other == "right"
 Path("src/value.c").write_text("damaged")
 print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
-    scoreAfter=100, state="stack only", stackOnly=True, frameOnly=False, exactByPlace=True,
+    scoreAfter=100, state="code", stackOnly=current == "stack", frameOnly=False, exactByPlace=True,
     orderOnly=False, wrongSlots=[], forms=[], calls=[], compiler=current, affected=r["affected"], edits=dict(complete=True, rows=[dict(complete=True)]),
     alternatives=dict(tried=2, compiled=1, exact=[dict(label="move", change="test", worse=0)], tests=[["move",100]]),
     relocations=dict(tried=0,exact=[]))))

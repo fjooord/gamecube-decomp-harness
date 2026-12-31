@@ -126,6 +126,7 @@ export type Input = ReturnType<typeof reviewInput> & {
   madeInThisRun?: ShownOrigin
   allow?: string
   codeRight?: string
+  codeGain?: { before: number; after: number; description: string }
   parts?: typeof measuredParts.Type
   // `sizes` counts functions of the linker map that have their size only since this patch, and `values` the numbers, tables
   // and names that functions with the right instructions use rightly only since this patch. The evidence names them.
