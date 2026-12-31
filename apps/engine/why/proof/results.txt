@@ -173,3 +173,28 @@ The order of the original, forced on whole blocks, on the functions and cases wi
 The order of the places against the order of the declarations, in the finished functions of src/ at 15ffa7ee, for variables that an instruction uses:
   declared in the function itself     96 functions, 144 pairs next to each other: in all 144 the one that is declared later stands lower
   declared in a pasted function        4 functions, 7 pairs: in all 7 the one that is declared later stands higher
+
+No fakes: what `real_code` shows after the rules of the game, old and new version on the same text, with recorder 8:
+
+  An inline function taken out of a finished function, or `x op= y` undone, other code differs (350)
+    before  shown 289   right 262
+    after   shown 275   right 251
+    12 right ones are lost, and one is won. All 12 were getters that people call on their own object, in finished code
+    by what was taken out, right before and after: an accessor of another object 52 and 53 of 71, one on the own object 12 and 0 of 21, another
+    inline function 122 and 122 of 176, `x op= y` 76 and 76 of 81
+    the rest of the answer is the same but for the words about accessors in 44, and in 1 that hit the time limit of the search
+  Only the stack frame differs, `real_code` is always empty now
+    hidden cases (666)                                   before  shown 547   right 417
+    older texts that people wrote (680)                  before  shown 423   right 171
+    states of live workers with a finished text          before  shown  92   right  24
+  Tried first: only forms that finished code of the same file has too. Hidden cases: shown 246, right 191. Older texts: shown 146, right 55. Live
+  workers: shown 33, right 1. So a form in the same file is no evidence in real work, and the hidden cases do not show that.
+  Of the 256 states of live workers, all have the same `value`, `first` and `also` as before, but for one more sentence about large rooms.
+  Older texts that people wrote, with other code (664)
+    before  shown 250   right  73
+    after   shown 219   right  63
+How strict is the rule "no getter on the own object" in this game? Counted in all 8,250 finished functions, by the source line:
+    2,552 calls of a getter on another object, 242 on the own object, 1 line with both, 175 not clear
+    the 242 are in 140 functions and call 69 getters. 65 are `TLiveActor::getMActor()`, 17 `getActorKeeper()`, 16 `JPAFieldManager::getFieldPool()`
+    methods read the fields that have such a getter 1,827 times raw on the own object
+    18 of the 140 functions do both for the same field. 18 of the 69 getters are for a field that no method reads raw, with 51 of the 242 calls

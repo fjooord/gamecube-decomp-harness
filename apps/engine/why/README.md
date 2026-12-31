@@ -13,7 +13,7 @@ gc why --function cleanedAll__17TPollutionManagerCFv
  "value":"a temporary of the compiler (`lwz 52` at line 84 `return getPollutionDegree() < ...`)",
  "original_needs":"a higher number than the variable `i` of the pasted `getPollutionDegree`. The highest number picks its register first",
  "proved":true,
- "edit":"The first one must be made before the second one: its pasted call or repeated expression comes earlier. A small inline function around one of them, or a direct member in place of a getter, also changes this."}
+ "edit":"The first one must be made before the second one: its pasted call or repeated expression comes earlier. An accessor of another object for one of them, or a direct member in place of a getter, also changes this."}
 ```
 
 That function matches when `getPollutionDegree` reads `layer->mCounter` in place of `layer->getPollutionDegree()`.
@@ -29,7 +29,7 @@ That function matches when `getPollutionDegree` reads `layer->mCounter` in place
 | `value`, `original_needs` | The value that got the wrong choice with its source line, and what the original needs instead |
 | `proved` | True when the compiler, forced to that choice, gives the code of the original. Absent when nothing was forced |
 | `edit` | The kind of edit that changes such a choice |
-| `real_code` | At most two forms of the game that can stand at that place in the original, best first, each with a line of finished code |
+| `real_code` | At most two forms of the game that can stand at that place in the original, best first, each with a line of finished code. Always empty for `stack only` |
 | `or`, `also` | Other single changes that do the same. More changes that are needed together |
 | `cannot_tell` | What it does not know |
 
@@ -44,33 +44,41 @@ A choice of the compiler is no source. `real_code` names source that makes it, f
 
 Most of these differences come from an inline function that ours writes out by hand. The pasted code gives the compiler one more variable for the object, so it shares, moves and counts other things. The second cause is a change in place: the compiler never shares a value that it changes in place.
 
-`like.py build` makes the table `build/gc-base/inlines.tsv` when the game is prepared: for each of the 8,496 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. A function with its body in a source file keeps that place, and only a later line of the same file gets its name. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
+`like.py build` makes the table `build/gc-base/inlines.tsv` when the game is prepared: for each of the 8,495 inline functions the members and globals it touches, the functions it calls, its operators, how often finished code calls it and two of those places. A function with its body in a source file keeps that place, and only a later line of the same file gets its name. `real` looks for the functions whose parts all stand within 3 lines of each other in ours. Rare parts count more, an operator that ours does not have counts against it, and so does the distance from the place of the answer. The weights are set on one group of hidden cases and measured on another one.
+
+Some forms are fakes by the rules of the game, so `real_code` leaves them out:
+
+- An accessor of a method's own field. A method reads its own fields raw. The accessor counts only where the line reaches the member through another object.
+- An accessor that the table "Known accessor verdicts" in the game's `docs/AGENT_MATCHING_TIPS.md` calls fake or refuted. `like.py build` reads that table and leaves these functions out of `inlines.tsv`.
+- Every form for `stack only`. Many forms give the same frame.
+
+The first rule is not without exceptions. In the 8,250 finished functions, 242 calls of a getter are on the own object, in 140 functions. Finished methods read the fields that have a getter in use 1,827 times raw on the own object, so 12% of these reads go through a getter. Without this rule the table above would have 11 more right forms of the 269.
 
 How often is it right?
 
 | Cases | Shows a form | The true one is shown |
 |---|---|---|
-| An inline function taken out of a finished function (269, not used for the weights) | 214 | 188 |
+| An inline function taken out of a finished function (269, not used for the weights) | 199 | 175 |
 | `x op= y` written as `x = x op y` (81, not used for the weights) | 76 | 76 |
-| The same two, where only the stack frame changed (666) | 543 | 407 |
 | A local variable that was the true cause (539) | 125 | 0. It never names a variable |
-| Older texts that people wrote, before the edit that finished them (664) | 248 | 72 |
-| Older texts of people where only the stack frame differed (680) | 419 | 172 |
+| Older texts that people wrote, before the edit that finished them (664) | 219 | 63 |
 
-With one thing missing, 88% of the inline functions that it shows are right, or 71% when only the stack frame differs, and all of the `x op= y`. In the unfinished text of a person it is right 29% of the time. So read the function that it names before you use it.
+With one thing missing, 88% of the inline functions that it shows are right, and all of the `x op= y`. In the unfinished text of a person it is right 29% of the time. So read the function that it names before you use it.
 
 It says nothing for a value that ours reads again, for a call that ours does not paste in and for a wrong number. The edit there is a variable, one level of calls less, or the number itself. It never names a cast to the same type or a copy that only one read uses.
 
 ## Where the stack frame has another room
 
-For `stack slot`, `value` says where the original has more or less room than ours. When other code differs too, the first such place stands in `also`. For example:
+For `stack only` all code is right. The frame alone proves no source, so `why` says where the room is, as a diagnosis, and `edit` says to stop without other evidence. [What a stack frame can prove](../gc/README.md#what-a-stack-frame-can-prove) has the one exception.
+
+`value` says where the original has more or less room than ours. When other code differs too, the first such place stands in `also`. For example:
 
 - `` the original has 4 bytes more below `mtx`: variables of a pasted function, temporaries, or variables that are declared later ``
 - `` ours has 8 bytes more below a temporary between `arg_num` and `buffer`: variables of a pasted function, temporaries, or variables that are declared later ``
 - `` the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them, or a larger type of `pos` in the original ``
 - `` the original has `pos` above `mtx`, ours below it. A variable that is declared later stands lower ``
 
-The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. In a pasted function it is the other way round: a variable that is declared later stands higher. A variable that the optimizer removed keeps its place. So 4 bytes more is often one pasted call, such as `getPosition()` for `mPosition`. The number is exact but for the padding in front of a slot, and the size of the frame is only a multiple of 8.
+The compiler gives the places from low to high: arguments, variables of pasted functions, temporaries, then the declared variables with the last one first. In a pasted function it is the other way round: a variable that is declared later stands higher. A variable that the optimizer removed keeps its place. So 4 bytes more can be one pasted call, one variable or one padding, and the frame does not say which. The number is exact but for the padding in front of a slot, and the size of the frame is only a multiple of 8.
 
 A wrong type looks like a missing variable. In `calcRootMatrix` of `TBossTelesa` the original has 16 bytes more above `lightMtx`, because `lightMtx` itself has 64 bytes there and 48 in ours.
 
@@ -88,8 +96,8 @@ The other answers in the hidden cases point below a temporary without a name (30
 
 When no gap shows, but the frame has another size, `value` gives the size of the room as a range, because a frame is a multiple of 8:
 
-- `` the original has 1 to 8 bytes more above `below`: most often a variable that the function declares before it, or a larger type of `below` in the original ``. The code uses `below` at the same place in both, so all of the room is above it. `real_code` is empty then, because the cause was a declared variable in each case that could be checked.
-- `the original has 21 to 28 bytes more for variables and temporaries. No instruction shows where`. One pasted call takes 4 to 12 bytes most often, so with more than 16 bytes `edit` says to look for more than one.
+- `` the original has 1 to 8 bytes more above `below`: most often a variable that the function declares before it, or a larger type of `below` in the original ``. The code uses `below` at the same place in both, so all of the room is above it.
+- `the original has 21 to 28 bytes more for variables and temporaries. No instruction shows where`. One pasted call takes 4 to 12 bytes most often, so with more than 16 bytes it says that more than one thing is missing.
 
 | Cases without a gap | Gives the size | Also names a place | Checked with the finished text | Right |
 |---|---|---|---|---|
@@ -139,7 +147,7 @@ The forms that need no forced compile:
 | `cmpwi x,1; ble` for `cmpwi x,2; blt` | `x <= 1` for `x < 2` |
 | Two comparisons where ours has one range check | `x == 17 \|\| (s32)x == 18`. The compiler joins the two only when both sides read `x` in the same way |
 | An object that is copied to the stack frame first | A local variable for the object, or an inline function that takes or returns it by value |
-| `addi r4,r3,260` and then `0(r4)` for `260(r3)` | A getter that returns a reference |
+| `addi r4,r3,260` and then `0(r4)` for `260(r3)` | An accessor of another object that returns a reference |
 | `fadds f1,f1,f25` for `fadds f1,f25,f1` | One of the two is made in another way. To exchange them in the text changed nothing in 5 of 5 trials |
 | `mr r4,r3` for `addi r4,r3,0` | The same copy. The code beside it is another one |
 

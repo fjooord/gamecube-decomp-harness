@@ -59,7 +59,7 @@ priv fn explain_comparison(c: Case, gap: (u64, u64, u64, u64), mut a: WhyAnswer)
     if range_check(ours, gap.2, gap.3 + 3) is .Some(r) && compares_both(target, gap.0, gap.1 + 4, r.1, r.2) && !compares_both(ours, gap.2, gap.3 + 3, r.1, r.2) {
         a.value = "the comparison with ${r.1} and ${r.2}${at_line(line_near(c, r.0))}: ours makes one range check of it"
         a.original_needs = "two comparisons, one after the other"
-        a.edit = "The compiler joins `x == ${r.1} || x == ${r.2}` only when both sides read `x` in the same way. Give one side another form: a cast such as `(s32)x == ${r.2}`${if r.1 == 0 { ", `!x` for `x == 0`" } else { "" }}, or an inline function that reads the value."
+        a.edit = "The compiler joins `x == ${r.1} || x == ${r.2}` only when both sides read `x` in the same way. Give one side another form: a cast such as `(s32)x == ${r.2}`${if r.1 == 0 { ", `!x` for `x == 0`" } else { "" }}, or an accessor of another object that reads the value."
         return true
     }
     if range_check(target, gap.0, gap.1 + 3) is .Some(r) && compares_both(ours, gap.2, gap.3 + 4, r.1, r.2) {
@@ -150,7 +150,7 @@ priv fn explain_address(c: Case, gap: (u64, u64, u64, u64), mut a: WhyAnswer) ->
                 if (if next { o >> 26 != 14 } else { !is_memory(o) }) || base_of(o) < 2 || o & 0xFFFF != want || refers_to(ours, k) != "" { continue }
                 a.value = "the member at offset $offset${at_line(line_near(c, k))}: ours adds the offset to each use"
                 a.original_needs = "the address of the member in a register first"
-                a.edit = "Reach the member, or the object that it is in, through a getter that returns a reference, such as `getGoal()` for `mGoal`, or through a reference variable."
+                a.edit = "Reach the member, or the object that it is in, through an accessor of another object that returns a reference, or through a reference variable."
                 return true
             }
         }
@@ -249,7 +249,7 @@ priv fn explain_exchange(c: Case, record: Record, ours: Code, target: Code, forc
     a.value = exchange_text(c, x)
     a.original_needs = "the other way round"
     a.edit = if operands {
-        "The compiler, not the text, picks which operand comes first, so exchanging them in the source often changes nothing. Change how one of them is made: an expression or a getter in place of a variable, a variable in place of an expression, or `x += y` before the use.${if ours.body.words[x.at] >> 26 == 63 && (ours.body.words[x.at] >> 1) & 31 == 0 { " `if (x)` in place of `x != 0.0f` also exchanges them." } else { "" }}"
+        "The compiler, not the text, picks which operand comes first, so exchanging them in the source often changes nothing. Change how one of them is made: an expression or an accessor of another object in place of a variable, a variable in place of an expression, or `x += y` before the use.${if ours.body.words[x.at] >> 26 == 63 && (ours.body.words[x.at] >> 1) & 31 == 0 { " `if (x)` in place of `x != 0.0f` also exchanges them." } else { "" }}"
     } else { "Exchange the statements, arguments or members that the two come from. When one inline function makes both, look at its body and at how its arguments are read." }
     for i in 1..all.len() { a.also.push("${exchange_text(c, all[i])} too") }
     a.proved = .Some(false)

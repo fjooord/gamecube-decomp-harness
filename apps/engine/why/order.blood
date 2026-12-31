@@ -156,7 +156,7 @@ priv fn describe_order(c: Case, places: Vec<u64>, moved: Vec<u64>) -> Option<(st
     .Some((
         "the code of ${step_instruction(c, r, hex(late))}",
         "it before the code of ${step_instruction(c, r, hex(next))}",
-        if near { "Give that value a variable of its own, or read it through an inline function such as a getter. Or write that code earlier in the source." } else { "Read that value into a variable before the other code. The two stand in different blocks." },
+        if near { "Give that value a variable of its own, or read it through an accessor of another object. Or write that code earlier in the source." } else { "Read that value into a variable before the other code. The two stand in different blocks." },
     ))
 }
 

@@ -135,8 +135,8 @@ priv fn advice(high: u8, low: u8) -> str {
         ('l', 'l') => "Declare the first one before the second one. A loop counter counts too: `int i;` can stand above the loop.",
         ('a', _) => "An argument always has a low number. So the original used a copy of it here: a variable of its own, or the parameter of an inline function.",
         ('l', _) => "A named variable always has a lower number than a temporary. So the first one had no name of its own: write its expression in place, or make it a variable or parameter of an inline function. Or the second one was a named variable, declared after the first one.",
-        ('@', '@') => "The first one must be made before the second one: its pasted call or repeated expression comes earlier. A small inline function around one of them, or a direct member in place of a getter, also changes this.",
-        ('@', _) => "One of the two was another kind of value: the compiler kept no copy of the first one, or the second one had a name. At that line, try a getter in place of a direct member or the other way round, `x += y` in place of `x = x + y`, and a variable for one of the two. When both stay as they are, a value made before them differs, such as one in a pasted function.",
+        ('@', '@') => "The first one must be made before the second one: its pasted call or repeated expression comes earlier. An accessor of another object for one of them, or a direct member in place of a getter, also changes this.",
+        ('@', _) => "One of the two was another kind of value: the compiler kept no copy of the first one, or the second one had a name. At that line, try an accessor of another object in place of a direct member or the other way round, `x += y` in place of `x = x + y`, and a variable for one of the two. When both stay as they are, a value made before them differs, such as one in a pasted function.",
         ('t', 't') => "The code of the second one must come first: exchange operands or statements. Or one of the two had a name.",
         _ => "One of the two had a name in the original where ours has none, or the other way round.",
     }
@@ -247,7 +247,7 @@ priv fn explain_registers(c: Case, record: Record, ours: Code, target: Code, for
     a.choice = "order of instructions"
     a.value = "the instructions ${swaps[0]} and ${swaps[0] + 1}, which set two arguments of a call${at_line(line_near(c, swaps[0]))}"
     a.original_needs = "the other way round"
-    a.edit = "Change how one of the two arguments is written: a variable of its own before the call, an inline function such as a getter, or its expression in the call."
+    a.edit = "Change how one of the two arguments is written: a variable of its own before the call, an accessor of another object, or its expression in the call."
     a.proved = .Some(false)
     for i in 1..std.num.min(swaps.len(), 3) { a.also.push("the instructions ${swaps[i]} and ${swaps[i] + 1} too${at_line(line_near(c, swaps[i]))}") }
     if more.value != "" { a.also.push("then: ${more.value} needs ${more.original_needs}") }
