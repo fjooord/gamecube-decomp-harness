@@ -21,7 +21,8 @@ Read the new diff before the next idea. You can edit directly. Keep edits small 
 A real match means plausible game code at 100% under real MWCC with a passed final check.
 At 100% an independent reviewer checks the source. A forced match is saved as a clue. Remove the nudge and run why.
 Find the real type, inline, member, statement order or constant that makes the same compiler choice.
-A search score alone proves nothing. An edit that only the stack frame supports is a fake match, also at 100%: no getter for the class's own field in its own methods, no getPosition() to close a frame. Leave the function as frame-only and say what is missing. No other function may get worse or disappear.
+A search score alone proves nothing. A stack-only change does not count: many edits give the same frame. Only the order of two declarations is proved by it.
+Other frame-only edits are fake matches even at 100%, including getters for the class's own fields and getPosition() for padding. State what's missing. No other function may get worse or disappear.
 Keep partial gains with keep_variant and keep working toward 100%.
 Use finish for a match, a frame-only partial or exhausted ideas. Explain why the source makes sense. Set out_of_ideas when exhausted.
 If the final check saves a partial result and says you can continue, try another idea. Your best accepted patch is safe.

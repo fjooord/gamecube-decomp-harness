@@ -42,19 +42,22 @@ pub struct Variant { id: str, patch: str = "", edits: Vec<Edit> = [] }
 @derive(std.Json)
 pub struct Batch { variants: Vec<Variant> }
 @derive(std.Json)
-pub struct Worse { function: str, from: f64, to: f64 }
+pub struct Worse { function: str, @std.Json(omit_empty) unit: Option<str> = .None, from: f64, to: f64 }
 
 @derive(std.Json)
 pub struct Result {
     id: str, score: Option<f64>, delta: Option<f64>, stack_only: bool, decided_by: Option<str>, rows: Vec<Row>, more: u64,
     /// What the edit changed inside the compiler, in one line.
     inside: Option<str>,
-    worse: Vec<Worse>, error: Option<str>, error_kind: Option<str>, patch: Option<str>, ms: u64,
+    worse: Vec<Worse>,
+    /// How many of the other files that hold a changed header were compiled as well.
+    @std.Json(omit_empty) other_files: Option<str> = .None,
+    error: Option<str>, error_kind: Option<str>, patch: Option<str>, ms: u64,
 }
 @derive(std.Json)
 pub struct TestAnswer { results: Vec<Result> }
 
-priv struct Outcome { score: Option<Score> = .None, seen: Option<Case> = .None, by_blood: bool = false, error: str = "", kind: str = "", patch: Option<str> = .None, ms: u64 = 0 }
+priv struct Outcome { score: Option<Score> = .None, made: Option<Made> = .None, seen: Option<Case> = .None, by_blood: bool = false, error: str = "", kind: str = "", patch: Option<str> = .None, ms: u64 = 0 }
 
 /// The commit of `/work` and everything that differs from it, with sizes and times. Two equal answers mean equal sources.
 priv fn work_state(j: Job) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
@@ -91,8 +94,8 @@ priv fn score_now(j: Job, limit: u64) -> (Score, bool, Option<Case>) needs { std
     }
 }
 
-/// The sources of one variant: a folder, the diff from `/work`, and if the precompiled header must be made again.
-priv struct Made { tree: str, patch: str = "", new_pch: bool = false }
+/// The sources of one variant: a folder, which folders in it are no links, the diff from `/work`, and if the precompiled header must be made again.
+pub struct Made { tree: str, real: Vec<str> = [], patch: str = "", new_pch: bool = false }
 
 priv fn make_variant(j: Job, name: str, variant: Option<view Variant>) -> Made needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     try {
@@ -115,11 +118,11 @@ priv fn make_variant(j: Job, name: str, variant: Option<view Variant>) -> Made n
         let tree = "${j.scratch}/$name"
         let real = files.clone()
         if new_pch && j.pch is .Some(p) { real.push(p.object.clone()) }
-        make_tree(tree, real, j.unit.source)?
+        let folders = make_tree(tree, real, j.unit.source)?
         if edited.is_empty() {
             if variant is .Some(v) { apply_patch(tree, v.patch, level, "$tree.patch")? }
         } else { write_files(tree, edited)? }
-        Made { patch: tree_diff(tree, files)?, tree, new_pch }
+        Made { patch: tree_diff(tree, files)?, tree, real: folders, new_pch }
     } catch {
         std.sys.IoError { path, kind } => fail failed_io(std.sys.IoError { path, kind }),
         Failed { why, kind } => fail Failed { why, kind },
@@ -152,6 +155,7 @@ priv fn try_variant(j: Job, name: str, v: Variant) -> Outcome needs { std.sys.Fs
         let made = make_variant(j, name, .Some(v))?
         // The diff is there also when the code does not compile.
         out.patch = .Some(made.patch.clone())
+        out.made = .Some(made.clone())
         let (s, by_blood, seen) = score_tree(j, name, made, 8)?
         out.score = .Some(move s)
         out.seen = move seen
@@ -211,6 +215,12 @@ pub fn run_batch(j: Job, batch: Batch, at_once: u64) -> TestAnswer needs { std.s
             if o.kind != "" { r.error_kind = .Some(o.kind.clone()) }
         }
         results.push(move r)
+    }
+    let good = results.map({ r => (r.score ?? 0.0) >= 100.0 || (r.delta ?? 0.0) > 0.0 })
+    let others = check_others(j, outcomes[1..].to_vec().map({ o => o.made.clone() }), good, at_once)
+    for i in 0..results.len() {
+        for w in others[i].worse { results[i].worse.push(w.clone()) }
+        results[i].other_files = others_line(others[i])
     }
     // Best first. At the same score, the one that hurts fewer neighbors.
     results.sort_by({ (a: Result, b: Result) -> Ordering =>

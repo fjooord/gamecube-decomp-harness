@@ -47,6 +47,26 @@ The recorder made the object files of all 605 GC/1.2.5 files of the game byte fo
 inside, on the 145 variants that five live workers tried: 92 fit and compile, and 36 of these give the same code as before the edit. 60 variants
 of one job take 0.33 s on a free machine, with the plain compiler 0.32 s.
 
+inside where only the frame differs: 489 variants of 197 real jobs, tried again on the files that the worker had. Before, all 489 got the
+same sentence. Each line was compared with the words of both objects, by a script that does not use the recorder.
+  149 the frame is nearer in size, 113 farther, 46 have the right size now, 18 had it before too, 147 kept the same wrong size, 16 are as
+      far as before on the other side. All sizes are right.
+  346 name the first room or order that is still wrong: 312 with a number of bytes and 10 with a range, all right, and 24 with two places that
+      stand the other way round. For 21 of these 24 the words show it too, for 3 the script could not tell
+  148 name a place that the edit moved. Where the code before the edit also differed only in the frame, that is 81 times, all are right. The
+      others were not checked
+   40 say only that the size is still the same
+271 other variants of 271 jobs have the same line and score as before.
+8 variants at once with 1 CPU and 512 MB, CPU for each, 24 calls before and after in turns: median 141.2 and 143.7 ms, least 125.4 and
+124.9 ms. The most memory is the same, 40 MB.
+
+inside where the line said "0 values in a wrong register" while registers were wrong: 58 of the 62 real variants, in 19 jobs, tried again. The
+other 4 stand on a file that cannot be built again. None says 0 now. Compared with the words of both objects by the same kind of script, all 58
+numbers are right, and so is what `next` names: 19 times two operands, 16 times two instructions, 6 times a value in two registers, 17 times
+only the first instruction.
+270 other variants with wrong registers: 264 have the same line, 6 said "0 before" and count instructions now. 271 variants of all kinds, one
+from each job: 270 have the same line, 1 said "0 before".
+
 real_code, the finished tool on cases with a known answer, 0.1 to 0.5 s for each:
 
   An inline function taken out of a finished function
@@ -65,3 +85,116 @@ real_code, the finished tool on cases with a known answer, 0.1 to 0.5 s for each
 
 By what `why` said, for the 889 cases that did not set the weights: `ours takes the value from the first time` shows 46 and is right in 40,
 a wrong register 56 and 38, another order 72 and 49, other instructions 162 and 81.
+
+The room in the stack frame, on finished functions with one small thing undone. The slots of the finished text are the answer:
+
+  236 where only the frame differs, all with a finished text at 100%
+    says something 77: a room between variables 52, a room below a temporary 24, two variables the other way round 1
+    the finished text has the same room for 52 of the 52
+  144 of the cases with other code, each 4th one
+    says something 22: a room between variables 15, a room below a temporary 6, two variables the other way round 1
+    the finished text has the same room for 15 of the 15
+  A script compared 61 of these 67. The other 6 were read by hand, because the script does not know the name of a constructor or of a
+  variable that got another name. A room below a temporary has no name to look for, so nothing checked these 30.
+  52 of 54 answers are equal to those before this line, but for the line itself. The other 2 hit the time limit of the search.
+
+  Code of live workers where only the frame differs, 393 answers from 256 different states
+    says something 281: a room between variables 243, a room below a temporary 25, two variables the other way round 13
+    the 243 are 158 states. In 111 of them the function was finished later, and in all 111 the finished text has the variable at that place:
+    110 by a script, and one by hand, because that variable also has another type
+    an answer can name more rooms. Of the 52 others in these states 50 are right, one is that other type, and one says 16 bytes where the
+    slots differ by 12, because of padding
+
+The recorder with the slots made the object files of all 605 files byte for byte too, with recording off and on.
+
+When only the frame differs and no gap shows, the size of the room as a range:
+
+  Code of live workers, 72 states of 45 functions, from 112 answers
+    gives the size in 67, and in 8 of them a place. Of the 53 with a finished text at 100%, the size is right in 53 and the place in 7 of 7
+    more than 16 bytes in 31: of the 22 with a finished text, all 22 miss two pasted calls or more
+  Hidden cases with one small thing undone, 160
+    gives the size in 148, and in 1 of them a place. All are right
+  The 184 states of live workers and the 77 hidden cases that had an answer before have the same one now, and so have 119 hidden cases with
+  other code. Later the words about a larger or smaller type came in: they stand in 16 of the 184 and in 1 of the 119.
+  real_code in the live states without a gap: shown in 28 with a finished text, right in 11. In the hidden ones: shown in 132, right in 109.
+  Not built: a compile of each simple getter in place of its member. It gives the code of the original in 90 of the 160 hidden cases, but only
+  in 4 of 68 states of live workers, where most often more than one call is missing.
+
+Later, on answers that live workers got, asked again on the code that they had. 144 answers in 42 states of 25 functions had only registers
+wrong. 60 had a proof before. 84 said "No small change of the pick order gives these registers". Of these 84, now
+   24  have a proof: the search knows what the compiler does when too many values live at the same time
+    6  name a variable that the original changes in place
+    9  name a value for which a register is taken in the original that is free in ours
+    2  name two arguments of a call that the original sets in the other order
+   43  still say it
+The last three groups have no proof. The finished code of these functions agrees with all 17 of them, and with 21 of the 24 proofs. The other 3
+are for functions that nobody finished.
+On 200 cases with a finished text, 105 had a proof before and still have one, and 2 more have one now. In 17 other cases `x op= y` on a local
+variable of a finished function was written with a second variable. 11 of them got no answer before. 9 of those name the right line now.
+
+What `forms` and the changed hints say, where `why` said "Which source makes these instructions" or "Which source makes the two values" before.
+Before and after with the same recorder and 2 CPUs for each search:
+
+  Real answers of live workers, asked again on the text that the worker had then
+    68 had one of the two texts         now named  26   right by the edit that finished it or a trial  24   not finished, so not known  2
+  Finished functions with one small thing undone
+    148 had one of the two texts. 18 of them are named now: 15 name the true cause, 3 name an exchange that is
+    there but not the variable behind it
+    192 other cases: 3 other texts from this change. 8 more differed in this run. Asked 3 more times, both versions gave the same
+    kinds of answers for them, so that is the time limit of the search
+  "The original copies a value" and "reads memory once more"
+    11 of the 57 real answers were about a number. In all 11 the edit that helped gave the number a variable or an inline function
+
+`addi x,y,0` stands for a copy that has a simple integer instruction right before or after it, `mr` for each other one: so for 1,397 of
+1,409 copies in 5 files.
+
+The order of the original, forced on whole blocks, on the functions and cases with state `order`, before and after:
+
+  144 finished functions with one small thing undone
+    proved                              42, now 58. One of the 16 comes from the time limit
+    a part                              17, now 25
+    names a line, nothing forced fits   85, now 33
+    names no line                        0, now 28
+  79 of these got no forced choice at all in the first run. The hint names the statement that was changed:
+    before                              61 of 79
+    now                                 50 of 55, and 24 name no line
+    of these the proved ones            13 of 13
+  22 functions that are open in the game and that live workers asked about
+    proved                               5, now 6
+    a part                               1, now 4
+    names a line, nothing forced fits   16, now 7
+    names no line                        0, now 5
+  The rule that names no line when more than two instructions of a block moved was set on the same 79 cases. No other cases checked it.
+  In 77 of these 79 a value lost its variable or its inline function, so the edit in the answer fits them better than it fits unknown code.
+  With a time limit ten times as long, 84 of the 85 answers that the search gave before are the same. The other one takes 37 s and hits that
+  limit too. With the normal limit some answers change from run to run, before and after this change.
+  ms per call, median 1450 before and 1570 after, most 3890 and 3960, with one core for each call.
+
+The order of the places against the order of the declarations, in the finished functions of src/ at 15ffa7ee, for variables that an instruction uses:
+  declared in the function itself     96 functions, 144 pairs next to each other: in all 144 the one that is declared later stands lower
+  declared in a pasted function        4 functions, 7 pairs: in all 7 the one that is declared later stands higher
+
+No fakes: what `real_code` shows after the rules of the game, old and new version on the same text, with recorder 8:
+
+  An inline function taken out of a finished function, or `x op= y` undone, other code differs (350)
+    before  shown 289   right 262
+    after   shown 275   right 251
+    12 right ones are lost, and one is won. All 12 were getters that people call on their own object, in finished code
+    by what was taken out, right before and after: an accessor of another object 52 and 53 of 71, one on the own object 12 and 0 of 21, another
+    inline function 122 and 122 of 176, `x op= y` 76 and 76 of 81
+    the rest of the answer is the same but for the words about accessors in 44, and in 1 that hit the time limit of the search
+  Only the stack frame differs, `real_code` is always empty now
+    hidden cases (666)                                   before  shown 547   right 417
+    older texts that people wrote (680)                  before  shown 423   right 171
+    states of live workers with a finished text          before  shown  92   right  24
+  Tried first: only forms that finished code of the same file has too. Hidden cases: shown 246, right 191. Older texts: shown 146, right 55. Live
+  workers: shown 33, right 1. So a form in the same file is no evidence in real work, and the hidden cases do not show that.
+  Of the 256 states of live workers, all have the same `value`, `first` and `also` as before, but for one more sentence about large rooms.
+  Older texts that people wrote, with other code (664)
+    before  shown 250   right  73
+    after   shown 219   right  63
+How strict is the rule "no getter on the own object" in this game? Counted in all 8,250 finished functions, by the source line:
+    2,552 calls of a getter on another object, 242 on the own object, 1 line with both, 175 not clear
+    the 242 are in 140 functions and call 69 getters. 65 are `TLiveActor::getMActor()`, 17 `getActorKeeper()`, 16 `JPAFieldManager::getFieldPool()`
+    methods read the fields that have such a getter 1,827 times raw on the own object
+    18 of the 140 functions do both for the same field. 18 of the 69 getters are for a field that no method reads raw, with 51 of the 242 calls

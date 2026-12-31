@@ -70,12 +70,34 @@ priv fn find_part(c: Ours, part: str, line: i64, mut out: Map<str, Vec<i64>>) {
     if !lines.is_empty() { out.insert(part.clone(), lines) }
 }
 
+/// The member that a function only reads, copies or sets, or "".
+priv fn member_of(f: Inline) -> str {
+    let members = f.parts.filter { p => p.contains("::") }
+    if f.class == "" || f.name.starts_with("__") || members.len() != 1 || class_of(members[0]) == "" { return "" }
+    if f.parts.all({ p => p.contains("::") || p.starts_with("__ct__") }) && f.operators.all({ o => o == "=" }) { members[0].clone() } else { "" }
+}
+
+/// Does a line reach a member through another object? A method reads its own fields raw, so an accessor there is a fake.
+priv fn through_object(text: str, word: str) -> bool {
+    let at: u64 = 0
+    while (try text.find_from(word, at)).ok() is .Some(i) {
+        at = i + word.len()
+        if (i > 0 && is_name_byte(text.byte(i - 1))) || (at < text.len() && is_name_byte(text.byte(at))) { continue }
+        let before = text[0..i].trim()
+        if before.ends_with("::") || before.ends_with(".") || (before.ends_with("->") && !before.ends_with("this->")) { return true }
+    }
+    false
+}
+
 /// The line nearest to `at` that has all parts of a body around it.
-priv fn place_of(f: Inline, ours: Map<str, Vec<i64>>, at: i64) -> Option<i64> {
+priv fn place_of(c: Ours, f: Inline, ours: Map<str, Vec<i64>>, at: i64) -> Option<i64> {
     let best: Option<i64> = .None
+    let member = member_of(f)
     for p in f.parts { if !ours.contains(p) { return .None } }
     for p in f.parts {
+        if member != "" && p != member { continue }
         for n in ours.lookup(p) ?? [] {
+            if member != "" && !through_object(c.lines[(n - 1).to_u64()], word_of(member)) { continue }
             if best is .Some(b) && far(b, at) <= far(n, at) { continue }
             if f.parts.all({ q => (ours.lookup(q) ?? []).any({ m => far(m, n) <= SPREAD }) }) { best = .Some(n) }
         }
@@ -96,7 +118,7 @@ priv fn inline_forms(c: Ours, at: i64) -> Vec<Form> needs { std.sys.Fs } {
     for h in c.record.calls { classes.insert(class_of(h.function)) }
     let out: Vec<Form> = []
     for f in table {
-        let .Some(line) = place_of(f, ours, at) else { continue }
+        let .Some(line) = place_of(c, f, ours, at) else { continue }
         if f.name == c.function || !can_stand(c, f, line) { continue }
         // A rare part says more. An operator that ours does not have there says that the body does something else.
         let score = 0.06 * std.f64.ln(1.0 + f.uses.to_f64())

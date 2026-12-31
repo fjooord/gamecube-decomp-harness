@@ -1,7 +1,9 @@
 /// Looks for the choices of the compiler that give the original's code, by trying each one in the real compiler.
 ///
 /// One process compiles the file once, stops where this function starts, and tries each line of forced choices in a copy of itself. That
-/// is about 1 ms for each. The choice that brings the code nearest to the original stays, and the next round starts from there.
+/// takes 3 to 20 ms of a CPU for each. The choice that brings the code nearest to the original stays, and the next round starts from there.
+///
+/// The limit is the work and not the time. So a busy machine or a small box gives the same answer, only later.
 namespace gc
 
 /// How far a code is from the original: instructions that only one side has, then those in another order, then words that differ.
@@ -83,11 +85,12 @@ priv fn go_on(c: Case, g: Goal, p: Place, line: str) -> Place needs { std.sys.Fs
     Place { far: measure(g, done.code, LOST), code: done.code, object: done.object, record, forced }
 }
 
-/// What came of one line of forced choices: nothing else than before, code that is surely farther away, or code to measure.
-priv enum Tried { Same, Farther, Made(Code) }
+/// What came of one line of forced choices: nothing else than before, code that is surely farther away, or code to measure. `Late` had no
+/// time to start.
+priv enum Tried { Same, Farther, Late, Made(Code) }
 
-/// Tries each line of forced choices from `p`.
-priv fn try_all(c: Case, g: Goal, p: Place, lines: Vec<str>) -> Vec<Tried> needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+/// Tries each line of forced choices from `p`. After `ms` milliseconds no more of them start.
+priv fn try_all(c: Case, g: Goal, p: Place, lines: Vec<str>, ms: u64) -> Vec<Tried> needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     try {
         let notes = "${c.job.scratch}/tries.txt"
         let before = std.text.join(p.forced, ";")
@@ -96,7 +99,7 @@ priv fn try_all(c: Case, g: Goal, p: Place, lines: Vec<str>) -> Vec<Tried> needs
         let env = std.mem.take(mut cmd.env) ?? []
         for e in watching(c.job, notes) { env.push(e.clone()) }
         env.push("MWSEE_TRIES=$notes.in")
-        env.push("MWSEE_MS=$ROUND_MS")
+        env.push("MWSEE_MS=$ms")
         cmd.env = .Some(move env)
         for a in ["-c", c.job.unit.source.clone(), "-o", "$notes.o"] { cmd.args.push(a.clone()) }
         let _ = std.sys.run_bytes(cmd, 0)?
@@ -109,7 +112,7 @@ priv fn try_all(c: Case, g: Goal, p: Place, lines: Vec<str>) -> Vec<Tried> needs
         for i in 0..lines.len() {
             let file = "$notes.$i"
             if !std.sys.Fs.exists(file)? {
-                out.push(.Farther)
+                out.push(.Late)
                 continue
             }
             let words = read_words(std.text.from_utf8_lossy(std.sys.Fs.read(file)?))
@@ -141,34 +144,95 @@ priv fn describe_choice(c: Case, p: Place, x: Choice) -> (str, str, str) {
     }
 }
 
-/// The most tries of one round. More make the worker wait.
-const TRIES: u64 = 800
-const ROUND_MS: u64 = 1200
+/// What one round and the whole search can cost, in microseconds of a free CPU. More makes the worker wait.
+const ROUND_COST: u64 = 1_800_000
+const FORCE_COST: u64 = 2_500_000
 const ROUNDS: u64 = 7
-const FORCE_NS: u64 = 2_500_000_000
+/// No try starts later than this. Only a machine that is far too busy comes here.
+const FORCE_NS: u64 = 4_500_000_000
 
-/// Every step of the optimizer that is not forced yet, and moves when all instructions are there.
+priv fn time_left(start: u64) -> u64 needs { std.sys.Clock } {
+    let time = std.sys.Clock.now() - start
+    if time < FORCE_NS { (FORCE_NS - time) / 1_000_000 } else { 0 }
+}
+
+/// About what one try costs, by the size of the function. Not timed, so each machine makes the same tries. On 102 states of live workers
+/// the true cost was 0.8 to 1.8 times this.
+priv fn cost_of_try(r: Record) -> u64 {
+    let cost = 1000 + r.words.len() * 10
+    for g in r.graphs { for v in g.values { cost += 10 + v.near.len() } }
+    cost
+}
+
+/// Every step of the optimizer that is not forced yet, and moves when all instructions are there. Those near the differences come first.
 priv fn open_choices(p: Place, target: Code) -> Vec<Choice> {
-    let out: Vec<Choice> = []
+    let all: Vec<Choice> = []
+    let far: Vec<i64> = []
+    let wrong = wrong_lines(p, target)
+    let made: Map<u64, i64> = Map.new()
+    for id in p.record.lines.keys_view() { made.insert(hex(id), p.record.lines.lookup(id) ?? 0) }
     let seen: Set<str> = Set.new()
     for s in p.record.steps {
         let line = force_step(s, false)
-        if p.forced.contains(line) || out.len() >= TRIES || !seen.insert(line) { continue }
-        out.push(.Step(s.clone()))
-        if s.kind == SHARE { out.push(.Strong(s.clone())) }
+        if p.forced.contains(line) || !seen.insert(line) { continue }
+        // The steps on instructions have no line of their own.
+        let away = lines_away(wrong, if s.line > 0 { s.line } else { made.lookup(s.key) ?? 0 })
+        if away >= NEAR_LINES { away = if !helps_from_far(s.kind) { NEAR_LINES + 2 } else if away == NO_LINE { NEAR_LINES } else { NEAR_LINES + 1 } }
+        all.push(.Step(s.clone()))
+        far.push(away)
+        if s.kind == SHARE {
+            all.push(.Strong(s.clone()))
+            far.push(away)
+        }
     }
     if p.far.other == 0 && p.far.order > 0 {
-        for m in order_moves(p, target) { if out.len() < TRIES { out.push(.Move(m.clone())) } }
-        for m in pick_moves(p, target) { if out.len() < TRIES { out.push(.Pick(m)) } }
+        for m in order_moves(p, target) { all.push(.Move(m.clone())) }
+        for m in pick_moves(p, target) { all.push(.Pick(m)) }
+        while far.len() < all.len() { far.push(NEAR_LINES) }
+    }
+    let order: Vec<u64> = []
+    for i in 0..all.len() { order.push(i) }
+    order.sort_by({ (a: u64, b: u64) -> Ordering => far[a].cmp(far[b]).then(a.cmp(b)) })
+    order.map { i => all[i].clone() }
+}
+
+/// Below this many lines a step is near. After the near ones come the moves and the steps without a line, then those from far away.
+const NEAR_LINES: i64 = 4
+const NO_LINE: i64 = i64.MAX
+
+/// Of 20 steps that helped from more than 3 lines away in the states of live workers, 16 were of these kinds.
+priv fn helps_from_far(kind: u64) -> bool { match kind { SHARE | COPY | FORWARD | KEEP | CALL | REGISTER_COPY | SPLIT | SCALAR => true, _ => false } }
+
+/// The source lines of ours where the code is not that of the original.
+priv fn wrong_lines(p: Place, target: Code) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let there = align(p.code.keys, target.keys)
+    let equal = p.code.keys == target.keys
+    for i in 0..std.num.min(there.len(), p.record.code.len()) {
+        // Where the original has more, the instruction before that place counts.
+        let gap = there[i] < 0 || (i + 1 < there.len() && there[i + 1] > there[i] + 1)
+        let line = p.record.lines.lookup(p.record.code[i]) ?? 0
+        if line > 0 && (gap || (equal && differs(p.code, target, i))) && !out.contains(line) { out.push(line) }
     }
     out
 }
+
+priv fn lines_away(wrong: Vec<i64>, line: i64) -> i64 {
+    if line <= 0 || wrong.is_empty() { return NO_LINE }
+    let best = NO_LINE
+    for w in wrong { best = std.num.min(best, if w > line { w - line } else { line - w }) }
+    best
+}
+
+/// The most pick orders of one register class that it looks at.
+const PICKS: u64 = 2000
 
 /// A value that picks its register right after or right before another one.
 @derive(Copy)
 priv struct PickMove { class: u64, value: u64, other: u64, higher: bool }
 
-/// The compiler schedules once more after it gave out the registers. So another register can also change the order.
+/// The compiler schedules once more after it gave out the registers. So another register can also change the order. `colors_of` tells the
+/// registers without a compile, so of all the moves that give the same registers only the first one is tried.
 priv fn pick_moves(p: Place, target: Code) -> Vec<PickMove> {
     let out: Vec<PickMove> = []
     let .Some(s) = p.record.stage("before-coloring") else { return out }
@@ -181,12 +245,26 @@ priv fn pick_moves(p: Place, target: Code) -> Vec<PickMove> {
         if !wrong.contains(i.id) { continue }
         for x in i.args { if read_reg(x) is .Some(r) && r.number >= 32 && !values.contains((r.class, r.number)) { values.push((r.class, r.number)) } }
     } }
-    for v in values {
-        let .Some(g) = p.record.graph(v.0) else { continue }
-        if v.1 >= g.count { continue }
-        for other in 32..g.count {
-            if other == v.1 { continue }
-            out.push(PickMove { class: v.0, value: v.1, other, higher: other > v.1 })
+    for class in 0..2u64 {
+        let .Some(g) = p.record.graph(class) else { continue }
+        let z = open_puzzle(g, Vec.filled(g.count, -1))
+        let order = first_order(z)
+        let seen: Vec<Vec<i64>> = [colors_of(z, order)]
+        let left = PICKS
+        for v in values {
+            if v.0 != class || v.1 >= z.count || z.merged[v.1] { continue }
+            for other in 32..z.count {
+                if other == v.1 || z.merged[other] || left == 0 { continue }
+                left -= 1
+                let m = PickMove { class, value: v.1, other, higher: other > v.1 }
+                let colors = colors_of(z, apply_move(order, Move { value: v.1, higher: m.higher, other, exchange: false }))
+                // Where a value finds no register, only the compiler knows what it does.
+                if !order.any({ r => colors[r] < 0 }) {
+                    if seen.contains(colors) { continue }
+                    seen.push(colors)
+                }
+                out.push(m)
+            }
         }
     }
     out
@@ -204,6 +282,27 @@ priv fn describe_pick(c: Case, p: Place, m: PickMove) -> (str, str, str) {
 /// A choice that the search took, in words, with another one that gives the same code.
 priv struct Taken { value: str, needs: str, edit: str, choice: str, other: str }
 
+/// Gives each wrong block the order of the original as a whole, for code that no single choice brings near: before scheduling, or in the
+/// scheduler itself. In the source, a variable or an inline function makes such an order, by a copy that is gone in the end.
+priv fn take_order(c: Case, g: Goal, p: Place, ms: u64) -> Option<(Taken, Place)> needs { std.sys.Fs, std.sys.Process } {
+    let (places, moved) = find_places(p.code.keys, c.target.keys)
+    let .Some(d) = describe_order(c, places, moved) else { return .None }
+    let lines: Vec<str> = [force_blocks(p.record, places, moved, "o"), force_blocks(p.record, places, moved, "p")]
+    let codes = try { try_all(c, g, p, lines, ms)? } catch { Failed { .. } => { return .None } }
+    let best: Option<u64> = .None
+    let near = p.far
+    for i in 0..codes.len() {
+        let .Made(x) = codes[i] else { continue }
+        let far = measure(g, x, near)
+        if !nearer(far, near) { continue }
+        best = .Some(i)
+        near = far
+    }
+    let .Some(b) = best else { return .None }
+    let next = try { go_on(c, g, p, lines[b])? } catch { Failed { .. } => { return .None } }
+    .Some((Taken { value: d.0, needs: d.1, edit: d.2, choice: "order of instructions", other: "" }, next))
+}
+
 /// Fills the answer from the choices that bring the code to the original. False when none does, or when they explain less than half.
 priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let start = std.sys.Clock.now()
@@ -215,12 +314,20 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
     let taken: Vec<Taken> = []
     // What changed nothing once does not come back.
     let idle: Set<str> = Set.new()
+    let left = FORCE_COST
+    let cut = false
     for _round in 0..ROUNDS {
-        if p.far == (Far { other: 0, order: 0, words: 0 }) || std.sys.Clock.now() - start > FORCE_NS { break }
+        if p.far == (Far { other: 0, order: 0, words: 0 }) { break }
         // Wrong registers alone have their own search. Here a step must take away at least some of them.
         let open = open_choices(p, c.target).filter { x => !idle.contains(line_of_choice(x)) }
-        if open.is_empty() { break }
-        let codes = try { try_all(c, g, p, open.map { x => line_of_choice(x) })? } catch { Failed { .. } => { break } }
+        let most = std.num.min(left, ROUND_COST) / cost_of_try(p.record)
+        let ms = time_left(start)
+        if open.len() > most || ms == 0 { cut = true }
+        if open.len() > most { open = open.slice(0, most) }
+        if open.is_empty() || ms == 0 { break }
+        left -= open.len() * cost_of_try(p.record)
+        let codes = try { try_all(c, g, p, open.map { x => line_of_choice(x) }, ms)? } catch { Failed { .. } => { break } }
+        if codes.any({ x => x is .Late }) { cut = true }
         let best: Option<u64> = .None
         let near = p.far
         for i in 0..codes.len() {
@@ -243,6 +350,16 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
         taken.push(Taken { value: d.0, needs: d.1, edit: d.2, choice: match open[b] { .Step(_) | .Strong(_) => "optimizer step", .Move(_) => "order of instructions", .Pick(_) => "register" }, other })
         p = try { go_on(c, g, p, line_of_choice(open[b]))? } catch { Failed { .. } => { break } }
     }
+    let whole = false
+    if from.other == 0 && p.far.order * 2 > from.order {
+        if take_order(c, g, first_place(c, g), time_left(start)) is .Some(x) {
+            whole = true
+            taken = [x.0.clone()]
+            p = x.1.clone()
+        }
+    }
+    let rest = if cut { CUT } else { "" }
+    a.cannot_tell = rest.trim()
     if taken.is_empty() { return false }
     a.choice = taken[0].choice.clone()
     a.value = taken[0].value.clone()
@@ -254,12 +371,12 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
     let these = if taken.len() == 1 { "this choice" } else { "these ${taken.len()} choices" }
     if p.far.other > 0 {
         if p.far.other * 2 > from.other { return false }
-        a.cannot_tell = "With $these ${p.far.other} of ${from.other} instructions still differ. The rest needs another change as well."
+        a.cannot_tell = "With $these ${p.far.other} of ${from.other} instructions still differ. The rest needs another change as well.$rest"
         return true
     }
     if p.far.order > 0 {
         if from.other == 0 && p.far.order * 2 > from.order { return false }
-        a.cannot_tell = "With $these all instructions are right, but some stand in another order."
+        a.cannot_tell = "With $these all instructions are right, but some stand in another order.$rest"
         return true
     }
     if p.far.words > 0 {
@@ -267,11 +384,17 @@ priv fn explain_by_force(c: Case, mut a: WhyAnswer) -> bool needs { std.sys.Fs, 
         explain_registers(c, p.record, p.code, c.target, p.forced, mut more)
         if more.proved != .Some(true) {
             if from.other == 0 && from.order == 0 && p.far.words * 2 > from.words { return false }
-            a.cannot_tell = "With $these all instructions are right and in order, but some registers still differ."
+            a.cannot_tell = "With $these all instructions are right and in order, but some registers still differ.$rest"
             return true
         }
         a.also.push("then the register: ${more.value} needs ${more.original_needs}")
     }
     a.proved = .Some(true)
+    a.cannot_tell = if whole { "Which source gives that order. The proof forces the order of the whole block, not only this code.$rest" } else { "" }
     true
 }
+
+const CUT: str = " The search stopped early: some choices of the compiler were not tried."
+
+/// Keeps what a search says about its end when its answer is not used.
+priv fn say_cut(mut a: WhyAnswer, search: WhyAnswer) { if search.cannot_tell.ends_with(CUT.trim()) { a.cannot_tell = "${a.cannot_tell}$CUT".trim() } }

@@ -1,0 +1,155 @@
+/// Where the stack frame of the original has more or less room than ours.
+///
+/// The compiler gives the places of a function one after the other, from low to high: arguments, variables of pasted functions and
+/// temporaries, then the declared variables with the last one first. In a pasted function the last one stands highest. A variable that
+/// the optimizer removed keeps its place. So the place of a gap says which source is missing, also when all other code is equal.
+namespace gc
+
+/// In the text of a room that lies above a name.
+pub const MORE_ABOVE: str = "bytes more above "
+
+/// The place that an instruction reads, writes or calculates from r1.
+priv fn stack_place(w: u32) -> Option<i64> {
+    let op = w >> 26
+    if (w >> 16) & 31 != 1 || w >> 16 == 0x9421 || (op != 14 && (op < 32 || op > 55)) { return .None }
+    let v = (w & 0xFFFF).to_i64()
+    .Some(if v > 0x7FFF { v - 0x10000 } else { v })
+}
+
+/// The place of each slot in the original, or None when no equal instruction uses it, or when two of them disagree. When other code differs,
+/// one instruction can stand next to a wrong one, so two must agree.
+priv fn places(r: Record, ours: Code, target: Code) -> Vec<Option<i64>> {
+    let out: Vec<Option<i64>> = Vec.filled(r.slots.len(), .None)
+    let wrong: Vec<bool> = Vec.filled(r.slots.len(), false)
+    let uses: Vec<u64> = Vec.filled(r.slots.len(), 0)
+    let pairs = align(ours.keys, target.keys)
+    for i in 0..pairs.len() {
+        if pairs[i] < 0 { continue }
+        let .Some(x) = stack_place(ours.body.words[i]) else { continue }
+        let .Some(y) = stack_place(target.body.words[pairs[i].to_u64()]) else { continue }
+        for k in 0..r.slots.len() {
+            let s = r.slots[k]
+            if x < s.at || x >= s.at + s.size { continue }
+            if out[k] is .Some(z) && z != y - x + s.at { wrong[k] = true }
+            out[k] = .Some(y - x + s.at)
+            uses[k] += 1
+        }
+    }
+    let enough: u64 = if ours.keys == target.keys { 1 } else { 2 }
+    for k in 0..out.len() { if wrong[k] || uses[k] < enough { out[k] = .None } }
+    out
+}
+
+/// The first place from `end` on where a variable can stand. Its size and its places in ours and the original are multiples of its alignment.
+priv fn aligned(end: i64, s: Slot, place: i64) -> i64 {
+    let a: i64 = 8
+    while a > 1 && (s.size % a != 0 || s.at % a != 0 || place % a != 0) { a /= 2 }
+    (end + a - 1) / a * a
+}
+
+/// A slot in the words of the source, or "" for a temporary of the compiler.
+priv fn slot_name(r: Record, s: Slot) -> str {
+    if !s.name.starts_with("@") { return "`${s.name}`" }
+    let .Some(o) = r.origins.get_view(s.name) else { return "" }
+    if o.how == "param" || o.how == "local" { "`${o.name}` of the pasted `${plain_name(o.function)}`" } else { "" }
+}
+
+/// Is it surely a variable that the function declares? Arguments stand before all temporaries, so a name without one below can be an argument.
+priv fn is_declared(r: Record, slot: u64) -> bool {
+    if r.slots[slot].name.starts_with("@") { return false }
+    for i in 0..slot { if r.slots[i].name.starts_with("@") { return true } }
+    false
+}
+
+/// Every gap between the slots of ours and the original, or the first two that stand the other way round.
+pub fn slot_changes(r: Record, ours: Code, target: Code) -> Vec<str> {
+    let out: Vec<str> = []
+    let theirs = places(r, ours, target)
+    let last: Option<u64> = .None
+    for k in 0..theirs.len() {
+        let .Some(y) = theirs[k] else { continue }
+        if last is .Some(j) && theirs[j] is .Some(x) && x > y {
+            let a = slot_name(r, r.slots[j])
+            let b = slot_name(r, r.slots[k])
+            return if a == "" || b == "" { [] } else { ["the original has $a above $b, ours below it${order_text(r, r.slots[j].name, r.slots[k].name)}"] }
+        }
+        last = .Some(k)
+    }
+    let end = r.first_slot
+    // The last slot that an equal instruction uses. A gap lies above it.
+    let used: Option<u64> = .None
+    for k in 0..theirs.len() {
+        let place = aligned(end, r.slots[k], theirs[k] ?? r.slots[k].at)
+        let y = theirs[k] ?? place
+        end = y + r.slots[k].size
+        if theirs[k] is .None { continue }
+        let low: Option<u64> = if used is .Some(j) { next_name(r, j, 0) } else { .None }
+        let last_used = used
+        used = .Some(k)
+        if y == place { continue }
+        let .Some(h) = next_name(r, k, r.slots.len() - 1) else { continue }
+        let temporary = if h == k { "" } else { "below a temporary " }
+        let (where, between) = match low {
+            .Some(l) => ("${temporary}between ${slot_name(r, r.slots[l])} and ${slot_name(r, r.slots[h])}", is_declared(r, l)),
+            _ => ("${temporary}below ${slot_name(r, r.slots[h])}", false),
+        }
+        let what = if r.slots[h].name.starts_with("@") { "variables of a pasted function" }
+            else if between { "a variable that is declared between them${if low == last_used { or_type(r, low, y > place) } else { "" }}" }
+            else { "variables of a pasted function, temporaries, or variables that are declared later" }
+        out.push(if y > place { "the original has ${y - place} bytes more $where: $what" } else { "ours has ${place - y} bytes more $where: $what" })
+    }
+    out
+}
+
+/// What the order of two variables says about their declarations. The variables of a pasted function get their places the other way round.
+priv fn order_text(r: Record, one: str, two: str) -> str {
+    let a = r.origins.get_view(one)
+    let b = r.origins.get_view(two)
+    if a is .None && b is .None { return ". A variable that is declared later stands lower" }
+    if a is .Some(x) && b is .Some(y) && x.how == "local" && y.how == "local" && x.function == y.function && x.name != y.name {
+        return ". In a pasted function, a variable that is declared later stands higher"
+    }
+    ""
+}
+
+/// A variable right below the room can take it itself.
+priv fn or_type(r: Record, slot: Option<u64>, more: bool) -> str {
+    let .Some(k) = slot else { return "" }
+    ", or a ${if more { "larger" } else { "smaller" }} type of ${slot_name(r, r.slots[k])} in the original"
+}
+
+/// The first slot with a name, on the way from one slot to another.
+priv fn next_name(r: Record, from: u64, to: u64) -> Option<u64> {
+    let i = from
+    while i < r.slots.len() {
+        if slot_name(r, r.slots[i]) != "" { return .Some(i) }
+        if i == to { break }
+        if to > from { i += 1 } else { i -= 1 }
+    }
+    .None
+}
+
+/// The room that no gap shows, for a frame that is `more` bytes larger than ours. A frame is a multiple of 8, so it is a range.
+/// A name that stands at the same place in both has all of it above.
+pub fn frame_room(r: Record, ours: Code, target: Code, more: i64) -> str {
+    if r.slots.is_empty() { return "" }
+    let last = r.slots[r.slots.len() - 1]
+    let end = last.at + last.size
+    let most = more + (end + 7) / 8 * 8 - end
+    let least = most - 7
+    if least <= 0 && most >= 0 { return "" }
+    let size = if least > 0 { "the original has $least to $most bytes more" } else { "ours has ${-most} to ${-least} bytes more" }
+    let theirs = places(r, ours, target)
+    let k = r.slots.len()
+    while k > 0 {
+        k -= 1
+        let name = slot_name(r, r.slots[k])
+        let .Some(y) = theirs[k] else { continue }
+        // An argument has nearly the whole frame above it.
+        if name == "" || (!r.slots[k].name.starts_with("@") && !is_declared(r, k)) { continue }
+        if y != r.slots[k].at { break }
+        let place = if r.origins.get_view(r.slots[k].name) is .Some(o) { "the variables of the pasted `${plain_name(o.function)}`" } else { name }
+        return "$size above $place: most often a variable that the function declares${if is_declared(r, k) { " before it${or_type(r, .Some(k), least > 0)}" } else { "" }}"
+    }
+    "$size for variables and temporaries. No instruction shows where${if least > 16 { ". One pasted call takes 4 to 12 bytes most often, so more than one thing is missing" } else { "" }}"
+}

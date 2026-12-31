@@ -73,6 +73,79 @@ test "operands the other way round are no wrong pick" {
     assert kept.wanted[32] == 30 && kept.wanted[33] == 31
 }
 
+/// Value 32 is read from memory, and 33 is the sum of it and the second argument.
+const LIVES: str = """
+F 1 add
+S graph-0
+B 0 1 1 0 >
+I a1 LWZ 0 r32.2 r3.1 #0
+I a2 ADD 0 r33.2 r32.1 r4.1
+I a3 STW 0 r33.1 r3.1 #0
+G 0 34 29
+K 0 1ff9
+V 0 32 t - 0 0 0 -1 : 0 3 4
+V 0 33 t - 0 0 0 -1 : 0 3
+C 0 33 4
+C 0 32 5
+S final
+B 0 1 1 0 >
+I a1 LWZ 0 r5.2 r3.1 #0
+I a2 ADD 0 r4.2 r5.1 r4.1
+I a3 STW 0 r4.1 r3.1 #0
+O 0 a1
+O 4 a2
+O 8 a3
+E 1 add__FPii
+"""
+
+test "the lives of the values in the original" {
+    let .Some(r) = read_record(LIVES, "add__FPii") else { fail Failed { why: "no record" } }
+    let .Some(g) = r.graph(0) else { fail Failed { why: "no graph" } }
+    // lwz r5,0(r3); add r4,r5,r4; stw r4,0(r3)
+    let ours = code([0x80A30000, 0x7C852214, 0x90830000])
+    // The sum goes back into r5.
+    let .Some(one) = find_lives(r, ours, code([0x80A30000, 0x7CA52214, 0x90A30000]), g) else { fail Failed { why: "nothing found" } }
+    assert one.skips.is_empty() && one.joins.map({ j => (j.at, j.result, j.operand) }) == [(1, 33, 32)]
+    // The first value is in r6, so something else is in r5.
+    let .Some(taken) = find_lives(r, ours, code([0x80C30000, 0x7C862214, 0x90830000]), g) else { fail Failed { why: "nothing found" } }
+    assert taken.joins.is_empty() && taken.skips.map({ s => (s.value, s.register) }) == [(32, 5)]
+    // Nothing explains r31 for a value that no call crosses.
+    assert find_lives(r, ours, code([0x83E30000, 0x7C9F2214, 0x90830000]), g) is .None
+}
+
+/// Two copies for a call. The last clean-up writes them as additions.
+const COPIES: str = """
+F 1 pass
+S graph-0
+B 0 1 1 0 >
+I a1 MR 0 r3.2 r32.1
+I a2 MR 0 r4.2 r33.1
+G 0 34 29
+K 0 0
+V 0 32 l x 1 4 0 -1 : 33
+V 0 33 l y 1 5 0 -1 : 32
+C 0 33 31
+C 0 32 30
+S final
+B 0 1 1 0 >
+I a1 ADDI 0 r3.2 r30.1 #0
+I a2 ADDI 0 r4.2 r31.1 #0
+O 0 a1
+O 4 a2
+E 1 pass__Fv
+"""
+
+test "copies that became additions" {
+    let .Some(r) = read_record(COPIES, "pass__Fv") else { fail Failed { why: "no record" } }
+    let .Some(g) = r.graph(0) else { fail Failed { why: "no graph" } }
+    // addi r3,r30,0; addi r4,r31,0
+    let ours = code([0x387E0000, 0x389F0000])
+    let other = code([0x387F0000, 0x389E0000])
+    assert read_registers(r, ours, other, g).wanted[32] == 31
+    assert read_swaps(r, ours, other, g).is_empty()
+    assert read_swaps(r, ours, code([0x389F0000, 0x387E0000]), g) == [0]
+}
+
 /// Values 32 to 35 that all live at the same time, without a free register at the start.
 priv fn four(wanted: Vec<i64>) -> Puzzle {
     let near: Vec<Vec<u64>> = Vec.filled(32, [])
@@ -83,7 +156,7 @@ priv fn four(wanted: Vec<i64>) -> Puzzle {
     }
     let all: Vec<i64> = Vec.filled(32, -1)
     for w in wanted { all.push(w) }
-    Puzzle { count: 36, near, merged: Vec.filled(36, false), free: 29, mask: 0, wanted: all }
+    Puzzle { count: 36, near, merged: Vec.filled(36, false), free: 29, mask: 0, costs: Vec.filled(36, 0), made: 36, wanted: all }
 }
 
 test "which moves give the registers of the original" {
@@ -101,6 +174,14 @@ test "which moves give the registers of the original" {
     let (left, moves, order) = best_moves(reversed, first_order(reversed), true, 1000, 0)
     assert left == 0 && moves.len() == 2
     assert wrong_values(reversed, order) == 0
+}
+
+test "the cheapest value goes on the stack first when too many live at once" {
+    let p = four([29, 28, 30, 31])
+    assert !is_crowded(p) && wrong_values(p, first_order(p)) == 2
+    p.free = 2
+    for (r, cost) in [(32u64, 5i64), (33, 1), (34, 9), (35, 9)] { p.costs[r] = cost }
+    assert is_crowded(p) && wrong_values(p, first_order(p)) == 0
 }
 
 test "which words are the same code" {
@@ -184,6 +265,18 @@ test "the words of a forced copy compare like an object" {
     assert compare_bodies(read_forced(mut bench, reads("5 0 @7")), read_body(game, g)) == .Code
 }
 
+test "a search starts near the wrong code, and tries the same registers only once" {
+    let .Some(record) = read_record(RECORD.replace("L a2 5", "L a2 14").replace("S graph-0", "S before-coloring"), "sum__Fii") else { fail Failed { why: "no record" } }
+    let ours = code([0x7C7E1B78, 0x7C9F2378, 0x7C7EFA14])
+    let p = Place { code: ours, object: reads_constant(16, "@7", ONE, 1), record, forced: [], far: Far { other: 0, order: 2, words: 0 } }
+    // The original has the second instruction, of line 14, in another place.
+    let target = code([0x7C7E1B78, 0x7C7EFA14, 0x7C9F2378])
+    let lines = open_choices(p, target).map { x => line_of_choice(x) }
+    assert lines[0] == "x 0 55 0" && lines[1] == "x 0 55 14" && lines[2] == "x 18 66 0"
+    // Two values can only change places, from the one side or from the other.
+    assert pick_moves(p, target).len() == 1
+}
+
 test "the nearest code has the right instructions first, then their order, then their registers" {
     let g = open_goal(code([0x38600001, 0x38800002, 0x38A00003, 0x7C7E1B78]))
     let same = measure(g, code([0x38600001, 0x38800002, 0x38A00003, 0x7C7E1B78]), LOST)
@@ -193,6 +286,16 @@ test "the nearest code has the right instructions first, then their order, then 
     assert same == (Far { other: 0, order: 0, words: 0 })
     assert register.words == 1 && order == (Far { other: 0, order: 2, words: 0 }) && other.other == 1
     assert nearer(same, register) && nearer(register, order) && nearer(order, other)
+}
+
+test "what comes earlier in the original, and the order that is forced" {
+    for (ours, target, first, second) in [("a b c d e", "a d b c e", 3u64, 1u64), ("a x c d e", "a c d x e", 3, 1), ("a b c d e f", "c a b f d e", 2, 0)] {
+        let (places, moved) = find_places(ours.split(" "), target.split(" "))
+        assert find_early(places, moved) == .Some(Early { first, second })
+    }
+    let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
+    let (places, moved) = find_places(["x", "y", "z"], ["y", "x", "z"])
+    assert force_blocks(r, places, moved, "p") == "p 0 161 1500;p 0 162 500;p 0 163 2500"
 }
 
 /// One line reads a member, one changes a member through itself.
@@ -250,4 +353,141 @@ test "real code of the game that ours can write out" {
             assert ask(record, earlier, 3).len() == shown
         }
     }
+}
+
+test "no accessor of an own field" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(BASE)?
+        let .Some(record) = read_record(TOUCHES, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+        // A function that does more than read, copy or set the member is no accessor.
+        for (operators, read, shown) in [
+            ("-", "data->mNormal.y", 1u64), ("-", "data.mNormal.y", 1), ("-", "mNormal.y", 0), ("-", "this->mNormal.y", 0), ("=;", "mNormal.y", 0),
+            ("-", "mNormal.y + data->mNormal.y", 1), ("|;=;", "mNormal.y", 1),
+        ] {
+            std.sys.write_text("$BASE/inlines.tsv", "getNormal__12TBGCheckDataCFv\t-\tTBGCheckData::mNormal;\t-\t$operators\t36\t\n")?
+            assert ask(record, "\n f32 y = $read;", 2).len() == shown
+        }
+    }
+}
+
+/// The frame of `bind`: an argument, a parameter of the pasted `getPosition`, a temporary, and `mtx` declared before `pos`.
+const FRAME: str = """
+N @7 param 3 this getPosition__6TActorCFv
+F 1 bind
+D 0 4 this
+D 4 4 @7
+D 8 4 @8
+D 12 12 pos
+D 24 48 mtx
+D 8 0 -
+E 1 bind__7TWalkerFv
+"""
+
+/// `addi r3,r1,place` for two variables.
+priv fn uses(a: u32, b: u32) -> Code { code([0x38610000 | a, 0x38610000 | b, 0x4E800020]) }
+
+test "where the original has more room in the frame" {
+    let .Some(record) = read_record(FRAME, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    let pasted = "variables of a pasted function, temporaries, or variables that are declared later"
+    // Ours has `this` at 8, `@8` at 16, `pos` at 20 and `mtx` at 32.
+    let cases: Vec<(u32, u32, u32, u32, str)> = [
+        (20, 32, 20, 32, ""),
+        (20, 32, 28, 40, "the original has 8 bytes more below `pos`: $pasted"),
+        (20, 32, 16, 28, "ours has 4 bytes more below `pos`: $pasted"),
+        (20, 32, 20, 44, "the original has 12 bytes more between `pos` and `mtx`: a variable that is declared between them, or a larger type of `pos` in the original"),
+        (20, 32, 20, 28, "ours has 4 bytes more between `pos` and `mtx`: a variable that is declared between them, or a smaller type of `pos` in the original"),
+        (20, 32, 68, 20, "the original has `pos` above `mtx`, ours below it. A variable that is declared later stands lower"),
+        // `this` is an argument, so nothing is declared between it and `pos`.
+        (8, 20, 8, 24, "the original has 4 bytes more between `this` and `pos`: $pasted"),
+        (16, 20, 20, 24, "the original has 4 bytes more below a temporary below `pos`: $pasted"),
+    ]
+    for (a, b, x, y, text) in cases { assert std.text.join(slot_changes(record, uses(a, b), uses(x, y)), "|") == text }
+    // Two variables of one pasted function, and one that has another owner.
+    let .Some(pasted_two) = read_record(FRAME.replace("N @7 param 3 this getPosition__6TActorCFv", "N @7 local 3 point setGoal__6TActorFv\nN @8 local 3 range setGoal__6TActorFv"), "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    assert slot_changes(pasted_two, uses(12, 16), uses(16, 12)) == ["the original has `point` of the pasted `TActor::setGoal` above `range` of the pasted `TActor::setGoal`, ours below it. In a pasted function, a variable that is declared later stands higher"]
+    assert slot_changes(pasted_two, uses(12, 20), uses(20, 12)) == ["the original has `point` of the pasted `TActor::setGoal` above `pos`, ours below it"]
+}
+
+/// The same with a frame of `size` bytes.
+priv fn framed(size: u32, a: u32, b: u32) -> Code { code([0x94210000 | (0x10000 - size), 0x38610000 | a, 0x38610000 | b, 0x4E800020]) }
+
+test "what an edit did to the frame" {
+    let .Some(r) = read_record(FRAME, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    // The edit puts a temporary of 8 bytes below `pos`.
+    let .Some(more) = read_record(FRAME.replace("D 12 12 pos", "D 12 8 @9\nD 20 12 pos").replace("D 24 48 mtx", "D 32 48 mtx"), "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    let small = framed(80, 20, 32)
+    let large = framed(88, 28, 40)
+    let last = "between `pos` and `mtx`"
+    assert frame_text(r, small, more, large, framed(104, 28, 56)) == "88 bytes now, 80 before, the original has 104. right now: `pos`. next: the original has 16 bytes more $last"
+    assert frame_text(r, small, more, large, framed(96, 36, 48)) == "88 bytes now, 80 before, the original has 96. next: the original has 8 bytes more below `pos`"
+    // The same size, with places that move away or nearer.
+    assert frame_text(r, framed(88, 20, 32), more, large, framed(88, 20, 40)) == "the right size of 88 bytes, but places in it differ. right now: `mtx`. wrong now: `pos`. next: ours has 8 bytes more below `pos`"
+    assert frame_text(r, framed(88, 20, 32), more, large, framed(96, 36, 48)) == "still 88 bytes, the original has 96. `pos` is 8 bytes from its place, 16 before. next: the original has 8 bytes more below `pos`"
+    // The frame grew, but not where the original has more room.
+    assert frame_text(r, small, r, framed(88, 20, 32), framed(96, 36, 48)) == "88 bytes now, 80 before, the original has 96. next, as before: the original has 16 bytes more below `pos`"
+    // No gap shows the room, only the size.
+    assert frame_text(r, small, r, small, framed(88, 20, 32)) == "still 80 bytes, the original has 88. next, as before: the original has 1 to 8 bytes more above `mtx`"
+    // All was right before.
+    assert frame_text(r, small, more, large, small) == "88 bytes now, 80 before, the original has 80. wrong now: `pos`, `mtx`. next: ours has 8 bytes more below `pos`"
+}
+
+test "how much room the original has when no gap shows it" {
+    let .Some(record) = read_record(FRAME, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+    // The variables of ours end at 80, so a frame of 8 bytes more has room for 1 to 8.
+    let cases: Vec<(u32, u32, i64, str)> = [
+        (20, 20, 8, "the original has 1 to 8 bytes more above `pos`: most often a variable that the function declares before it, or a larger type of `pos` in the original"),
+        (20, 20, -8, "ours has 8 to 15 bytes more above `pos`: most often a variable that the function declares before it, or a smaller type of `pos` in the original"),
+        (12, 12, 8, "the original has 1 to 8 bytes more above the variables of the pasted `TActor::getPosition`: most often a variable that the function declares"),
+        // `this` is an argument, and `@8` has no name.
+        (8, 16, 24, "the original has 17 to 24 bytes more for variables and temporaries. No instruction shows where. One pasted call takes 4 to 12 bytes most often, so more than one thing is missing"),
+        (20, 20, 0, ""),
+    ]
+    for (a, b, more, text) in cases {
+        let room = frame_room(record, uses(a, b), uses(a, b), more)
+        assert room == text
+    }
+}
+
+test "what the first instructions of a gap say about the source" {
+    for (original, ours, says) in [
+        ("mr r4,r31", "addi r4,r31,0", "Both sides copy"), ("addi r4,r28,0", "mr r4,r28", "Both sides copy"), ("addi r28,r25,0", "nothing", "one more variable"),
+        ("lfs f31,0(0) [constant 0x4120]", "nothing", "variable of its own"), ("lwz r3,20(r3)", "nothing", "reads memory here once more"),
+        ("extsh. r0,r0", "cmpwi r0,0", "another size"),
+    ] { assert hint(original, ours).contains(says) }
+}
+
+test "a test of a number that is written another way" {
+    // addi r0,r27,-17; cmplwi r0,1; bgt
+    let one = code([0x381BFFEF, 0x28000001, 0x41810010])
+    // cmpwi r27,17; beq; cmpwi r27,18; bne
+    let two = code([0x2C1B0011, 0x41820008, 0x2C1B0012, 0x40820010])
+    assert range_check(one.body, 0, 3) == .Some((1, 17, 18)) && range_check(two.body, 0, 4) is .None
+    assert compares_both(two.body, 0, 4, 17, 18) && !compares_both(one.body, 0, 3, 17, 18) && !compares_both(two.body, 0, 4, 16, 17)
+    for (x, n, y, m, same) in [("<", 2i64, "<=", 1i64, true), (">=", 2, ">", 1, true), ("<", 2, "<", 1, false), ("<", 2, ">=", 2, false)] { assert (edge(x, n) == edge(y, m)) == same }
+}
+
+test "an object that is copied to the stack frame first" {
+    // lwz r3,20(r31); lwz r0,24(r31); stw r3,128(r1); stw r0,132(r1). Then the same with r4 in place of r1.
+    assert stack_copies(code([0x807F0014, 0x801F0018, 0x90610080, 0x90010084]).body) == [(1, 20)]
+    assert stack_copies(code([0x807F0014, 0x801F0018, 0x90640080, 0x90040084]).body).is_empty()
+}
+
+test "a value in two registers is most often an exchange" {
+    let .Some(r) = read_record(RECORD, "sum__Fii") else { fail Failed { why: "no record" } }
+    // mr r31,r4; mr r30,r3; add r3,r30,r31: the two copies stand the other way round.
+    let .Some((swaps, rest)) = find_exchanges(r, code(OURS), code([0x7C9F2378, 0x7C7E1B78, 0x7C7EFA14])) else { fail Failed { why: "no exchange" } }
+    assert swaps == [Exchange { at: 0, with: 1 }] && rest.body.words == OURS
+    assert find_exchanges(r, code(OURS), code(OURS)) is .None
+    // cmpw r31,r30 where ours has cmpw r30,r31.
+    let .Some(compared) = read_record(RECORD.replace("ADD 0 r3.2 ", "CMP 0 cr0.2 "), "sum__Fii") else { fail Failed { why: "no record" } }
+    let .Some((turns, _)) = find_exchanges(compared, code([0x7C7E1B78, 0x7C9F2378, 0x7C1EF800]), code([0x7C7E1B78, 0x7C9F2378, 0x7C1FF000])) else { fail Failed { why: "no exchange" } }
+    assert turns == [Exchange { at: 2, with: 2 }]
+}
+
+test "registers that differ with no value in a wrong one" {
+    // add r3,r30,r31, or r3 and r4 from r30 and r31, against the same the other way round.
+    assert first_exchange(code([0x7C7EFA14]), code([0x7C7FF214])) == .Some(Exchange { at: 0, with: 0 })
+    assert first_exchange(code([0x7FC3F378, 0x7FE4FB78]), code([0x7FE4FB78, 0x7FC3F378])) == .Some(Exchange { at: 0, with: 1 })
+    assert first_exchange(code([0x7C7EFA14]), code([0x7C7EF214])) is .None
+    assert wrong_text(0, 2) == "another register in 2 instructions"
 }

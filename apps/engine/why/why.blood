@@ -219,7 +219,7 @@ priv fn count_of(list: Vec<str>, x: str) -> u64 {
     n
 }
 
-priv fn cuts_a_number(op: str) -> bool { op == "clrlwi" || op == "clrlwi." || op == "extsb" || op == "extsh" || op == "rlwinm" }
+priv fn cuts_a_number(op: str) -> bool { op == "clrlwi" || op == "clrlwi." || op == "extsb" || op == "extsb." || op == "extsh" || op == "extsh." || op == "rlwinm" }
 priv fn copies(text: str) -> bool { text.starts_with("mr ") || text.starts_with("fmr ") || (text.starts_with("addi ") && text.ends_with(",0")) }
 priv fn reads_memory(op: str) -> bool { op.starts_with("l") && op != "li" && op != "lis" }
 
@@ -231,10 +231,16 @@ priv fn hint(original: str, ours: str) -> str {
     let x: str = ours.split(" ")[0].clone()
     if o == "lis" && x == "lis" { return "The two name another object, or the constants of the file start with another one. If all else is equal, look at what stands above this function in the file." }
     if cuts_a_number(o) != cuts_a_number(x) { return "The type of a variable, a cast or a return value has another size: `u8`, `s8`, `u16`, `s16` or `bool` against `int`." }
+    if copies(original.split("; ")[0]) && copies(ours.split("; ")[0]) {
+        return "Both sides copy the value here. The compiler writes `addi x,y,0` when a simple integer instruction, such as an add, a number or a compare, stands right beside the copy, and `mr` when a load, a store or nothing does. So the copy is right and the code beside it is not: another order, or something that is calculated at another place or once more."
+    }
     if copies(original) && o != x { return "The original copies a value: one more variable, or a parameter of an inline function." }
     if copies(ours) && o != x { return "Ours copies a value that the original does not: one variable less." }
     if (o.starts_with("cmpl") && x.starts_with("cmpw")) || (o.starts_with("cmpw") && x.starts_with("cmpl")) { return "One side compares signed and the other unsigned numbers. Pointers and `u32` are unsigned." }
     if o.starts_with("frsp") || x.starts_with("frsp") { return "One side calculates in `f64` and the other in `f32`. See the constants and casts." }
+    if reads_memory(o) && !reads_memory(x) && original.split("; ")[0].contains("[constant ") {
+        return "The original has this number in a variable of its own, which it sets here: `f32 speed = 10.0f;` before the call or the calculation. An inline function that returns the number does the same. `x * 1.0f` with the number written out is only `x`."
+    }
     if reads_memory(o) && !reads_memory(x) { return "The original reads memory here once more: do not keep the value in a variable, or read it earlier." }
     if reads_memory(x) && !reads_memory(o) { return "Ours reads memory here once more: keep the value in a variable." }
     if (o.starts_with("b") || x.starts_with("b")) && o != x { return CONTROL_FLOW }
@@ -322,16 +328,24 @@ priv fn explain_instructions(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.
         a = move steps
         return
     }
+    if explain_form(c, gap, mut a) {
+        say_cut(mut a, steps)
+        return
+    }
     a.choice = "instruction"
     a.original_needs = "other instructions, so other source and not only another form"
     a.edit = hint(original, ours)
     if a.edit == "" { a.cannot_tell = "Which source makes these instructions. The registers after this place say nothing until they are right." }
+    say_cut(mut a, steps)
 }
 
 priv fn frame_of(c: Code) -> i64 {
     for w in c.body.words { if w >> 16 == 0x9421 { return 0x10000 - (w & 0xFFFF).to_i64() } }
     0
 }
+
+/// What a frame can prove stands in the README of gc.
+const FRAME_ONLY: str = "The frame alone proves no source, so stop here without other evidence. Evidence is the same form in a sibling function of this file, an accessor of another object that holds at every site of its member, or a wrong type of a variable. The final check accepts an edit that moves only the frame just for an order of two declarations that the offsets prove."
 
 priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
     a.choice = "stack slot"
@@ -344,16 +358,18 @@ priv fn explain_stack(c: Case, mut a: WhyAnswer) needs { std.sys.Process } {
             break
         }
     }
-    if x < y { a.edit = "Most often the original calls an inline function that ours writes out, or it has `x += y` where ours has `x = x + y`. Each takes 8 bytes or more of the frame, also when the code stays equal." }
-    a.cannot_tell = "Which variable or temporary takes the space. All other code is equal."
+    let changes = slot_changes(c.record, c.now.code, c.target)
+    for i in 0..changes.len() { if i == 0 { a.value = changes[i].clone() } else if i < 4 { a.also.push(changes[i].clone()) } }
+    if changes.is_empty() && x > 0 && y > 0 { a.value = frame_room(c.record, c.now.code, c.target, y - x) }
+    a.edit = FRAME_ONLY
+    a.cannot_tell = "Which source takes the space. All code is right, and many edits give the same frame, so the frame proves none of them."
 }
 
-/// Not for a wrong number, a value that needs a variable, a call that stays one, or a frame that is not too small: another form of the
-/// code does not help there.
+/// Not for a wrong number, a value that needs a variable or a call that stays one: another form of the code does not help there. Not for
+/// a frame: many forms give the same one, so it is no evidence for any of them.
 priv fn can_be_real_code(a: WhyAnswer) -> bool {
     match a.choice {
-        "" | "value" => false,
-        "stack slot" => a.edit != "",
+        "" | "value" | "stack slot" => false,
         _ => !a.value.contains(READS_AGAIN) && !a.value.contains(STAYS_CALL),
     }
 }
@@ -410,10 +426,13 @@ priv fn explain(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, 
             }
             let other = a.clone()
             if a.state == "order" {
-                if explain_by_force(c, mut other) { a = move other } else { no_single_move(c, mut a) }
+                if explain_by_force(c, mut other) { a = move other } else {
+                    explain_order(c, mut a)
+                    say_cut(mut a, other)
+                }
             } else {
                 explain_registers(c, c.record, ours, c.target, [], mut a)
-                if a.proved == .Some(false) && explain_by_force(c, mut other) && other.proved == .Some(true) { a = move other }
+                if a.proved == .Some(false) { if explain_by_force(c, mut other) && other.proved == .Some(true) { a = move other } else { say_cut(mut a, other) } }
             }
         }
         _ => {
@@ -425,4 +444,8 @@ priv fn explain(c: Case, mut a: WhyAnswer) needs { std.sys.Fs, std.sys.Process, 
             } else { explain_instructions(c, mut a) }
         }
     }
+    // The room in the frame also says something when other code differs.
+    if a.state == "stack only" || a.state == "same" || a.also.len() > 3 { return }
+    let changes = slot_changes(c.record, ours, c.target)
+    if !changes.is_empty() { a.also.push("stack frame: ${changes[0]}") }
 }

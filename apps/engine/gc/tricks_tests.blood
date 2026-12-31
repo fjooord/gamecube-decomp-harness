@@ -12,7 +12,7 @@ test "each forbidden trick" {
     assert all_tricks("void f()\n{\n\tasm { nop }\n}\n") == "x.cpp:3 adds inline assembly"
     assert all_tricks("int f(register int x) { return x; }\n") == "x.cpp:1 adds `register`"
     assert all_tricks("void f()\n{\n\tvolatile int a = 1;\n\tg(a);\n}\n") == "x.cpp:3 adds `volatile` to the local `a`"
-    assert all_tricks("void T::f() const\n{\n\tif (a) {\n\t\tu8 room[16];\n\t}\n}\n") == "x.cpp:4 adds the padding array `room`"
+    assert all_tricks("void T::f() const\n{\n\tif (a == b) {\n\t\tu8 room[16];\n\t}\n}\n") == "x.cpp:4 adds the padding array `room`"
     assert all_tricks("void f()\n{\n\tchar pad[8];\n\tg(pad);\n}\n") == "x.cpp:3 adds the padding array `pad`"
     assert all_tricks("static void order()\n{\n\tg(1.0f);\n}\n") == "x.cpp:1 adds the static `order`, and nothing uses it"
     assert all_tricks("static const float x = 1.0f;\nstatic int y[3] = { 1, 2, 3 };\n") == "x.cpp:1 adds the static `x`, and nothing uses it\nx.cpp:2 adds the static `y`, and nothing uses it"
@@ -51,16 +51,26 @@ test "plain code has no trick" {
     assert all_tricks(plain) == ""
 }
 
-test "the local variables that a file declares" {
-    let cases: Vec<(str, u64)> = [
-        ("g(x); x = y; T::sCount = x; mTimer += 1; a->b = 2; return x;", 0),
-        ("int a; const JGeometry::TVec3<f32>& v = get(x, y); char pad[8]; Vec p(1, 2);", 4),
-        ("int a = g(x, y), *b, c[2];", 3),
-        ("for (int i = 0; i < 4; ++i) { if (x) { f32 z = 1.0f; } else { g(x); } }", 2),
-        ("switch (x) { case 1: y = 2; break; default: g(y); }", 0),
-        ("TVec3<f32> v[] = { a, b };", 1),
+test "an edit that only exchanges declarations" {
+    let cases: Vec<(str, str, str)> = [
+        ("Vec a; Vec b; g(a, b);", "Vec b; Vec a; g(a, b);", "b a"),
+        ("Vec a = p; const T* b, *c; g(a);", "const T* b, *c; Vec a = p; g(a);", "b a, c a"),
+        ("Mtx m; f(m); JGeometry::TVec3<f32> v(0.0f, 4.0f, 0.0f); g(v);", "JGeometry::TVec3<f32> v(0.0f, 4.0f, 0.0f); Mtx m; f(m); g(v);", "v m"),
+        ("if (x == 2) { Vec a; Vec b; g(a, b); }", "if (x == 2) { Vec b; Vec a; g(a, b); }", "b a"),
+        ("Vec a; Vec b;", "Vec a; Vec b;", ""),
+        // Anything else is another edit.
+        ("Vec a; Vec b; g(a, b);", "Vec b; Vec a; g(b, a);", "no"),
+        ("Vec a; Vec b;", "Vec b; Vec a; int c;", "no"),
+        ("Vec a = p; Vec b;", "Vec b; Vec a; a = p;", "no"),
+        ("Vec a; Vec b;", "Vec b; Mtx a;", "no"),
+        ("Vec a; if (x) { Vec b; }", "if (x) { Vec b; Vec a; }", "no"),
+        ("Vec a; f(); f(); f(); f(); Vec b; g(a, b);", "Vec b; Vec a; f(); f(); f(); f(); g(a, b);", "no"),
+        ("a = b; b = c;", "b = c; a = b;", "no"),
     ]
-    for (body, wanted) in cases { assert local_variables("int sGlobal;\nstruct T { int member; };\nvoid f(int x, int y)\n{\n$body\n}\n") == wanted }
+    for (before, after, wanted) in cases {
+        let found = exchanged_declarations("#include <a.h>\nvoid f()\n{\n$before\n}\n", "#include <a.h>\r\nvoid f()\r\n{\r\n$after\r\n}\r\n")
+        assert (if found is .Some(x) { std.text.join(x.map({ p => "${p.0} ${p.1}" }), ", ") } else { "no" }) == wanted
+    }
 }
 
 test "only added lines count" {

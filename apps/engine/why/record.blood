@@ -7,10 +7,12 @@ pub struct Ins { id: str, op: str, args: Vec<str> }
 pub struct Stage { name: str, blocks: Vec<Vec<Ins>> }
 
 /// A value that needs a register. `kind` is `a` for an argument, `l` for a named local, `@` for a temporary and `t` for a value without a name.
-pub struct Value { kind: u8, name: str, merged: bool, near: Vec<u64> }
+/// `cost` is what it costs to keep it in memory: 2 for each read and 1 for each write, times the weight of the block.
+pub struct Value { kind: u8, name: str, merged: bool, near: Vec<u64>, cost: i64 = 0 }
 
 /// What the allocator saw for one register class: 0 is r0 to r31, 1 is f0 to f31. Values start at number 32.
-pub struct Graph { class: u64, count: u64, free: u64, mask: u32, stage: u64, values: Vec<Value>, colors: Vec<i64> }
+/// The values from `made` on come from an earlier spill.
+pub struct Graph { class: u64, count: u64, made: u64, free: u64, mask: u32, stage: u64, values: Vec<Value>, colors: Vec<i64> }
 
 /// Where a temporary comes from: `param`, `local` or `result` of a pasted function, or `repeated` for an expression that occurs more than once.
 pub struct Origin { how: str, line: i64, name: str, function: str }
@@ -30,6 +32,9 @@ pub struct Step { kind: u64, key: u64, line: i64, text: str, killer: str = "", k
 @derive(Eq)
 pub struct Word { word: u32, name: str }
 
+/// A variable in the stack frame. `at` counts from r1.
+pub struct Slot { at: i64, size: i64, name: str }
+
 pub struct Record {
     /// The place of the function in the file, for a second compile that forces a choice.
     number: u64
@@ -43,6 +48,9 @@ pub struct Record {
     touches: Vec<Touch>
     steps: Vec<Step>
     words: Vec<Word>
+    /// From low to high. `first_slot` is where they start: above the arguments of calls.
+    slots: Vec<Slot>
+    first_slot: i64
 }
 
 priv fn int(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
@@ -61,26 +69,43 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
         start = i + 1
     }
     if end == 0 { return .None }
-    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [], touches: [], steps: [], words: [] }
+    let r = Record { number: 0, stages: [], graphs: [], code: [], lines: Map.new(), origins: Map.new(), calls: [], touches: [], steps: [], words: [], slots: [], first_slot: 0 }
     // A temporary can be older than the function that uses it: a pasted function keeps its own.
     for i in 0..end {
         if !lines[i].starts_with("N ") { continue }
         let w = lines[i].split(" ")
         if w.len() >= 6 { r.origins.insert(w[1].clone(), Origin { how: w[2].clone(), line: int(w[3]), name: w[4].clone(), function: w[5].clone() }) }
     }
+    // The reads and writes of each value in the stage that the allocator sees.
+    let costs: Map<(u64, u64), i64> = Map.new()
+    let weight: i64 = 1
     for i in start..end {
         let line = lines[i]
         if line.len() < 2 { continue }
         let w = line.split(" ")
         match line.byte(0) {
             'F' => { r.number = std.num.parse_u64(w[1]) ?? 0 }
-            'S' => r.stages.push(Stage { name: w[1].clone(), blocks: [] }),
-            'B' => { if !r.stages.is_empty() { r.stages[r.stages.len() - 1].blocks.push([]) } }
+            'S' => {
+                r.stages.push(Stage { name: w[1].clone(), blocks: [] })
+                costs = Map.new()
+            }
+            'B' => {
+                if r.stages.is_empty() { continue }
+                r.stages[r.stages.len() - 1].blocks.push([])
+                weight = if w.len() >= 4 { int(w[3]) } else { 1 }
+            }
             'I' => {
                 let s = r.stages.len() - 1
+                let in_graph = r.stages[s].name.starts_with("graph-")
                 let b = r.stages[s].blocks.len() - 1
                 let args: Vec<str> = []
-                for k in 4..w.len() { args.push(w[k].clone()) }
+                for k in 4..w.len() {
+                    if in_graph && read_reg(w[k]) is .Some(x) {
+                        let key = (x.class, x.number)
+                        costs.insert(key, (costs.lookup(key) ?? 0) + weight * ((x.flags & 1) * 2 + (x.flags >> 1 & 1)).to_i64())
+                    }
+                    args.push(w[k].clone())
+                }
                 r.stages[s].blocks[b].push(Ins { id: w[1].clone(), op: w[2].clone(), args })
             }
             'L' => { if !r.lines.contains(w[1].clone()) { r.lines.insert(w[1].clone(), int(w[2])) } }
@@ -109,16 +134,27 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
                     })
                 }
             }
+            'D' => {
+                if w.len() != 4 { continue }
+                if w[2] != "0" { r.slots.push(Slot { at: int(w[1]), size: int(w[2]), name: w[3].clone() }) } else { r.first_slot = int(w[1]) }
+            }
             'W' => r.words.push(read_word(line)),
             'G' => {
                 let count = std.num.parse_u64(w[2]) ?? 0
+                let class = std.num.parse_u64(w[1]) ?? 0
+                let first = r.graphs.find_index({ g => g.class == class })
+                let made = if first is .Some(i) { r.graphs[i].count } else { count }
                 r.graphs.push(Graph {
-                    class: std.num.parse_u64(w[1]) ?? 0, count, free: std.num.parse_u64(w[3]) ?? 0, mask: 0, stage: r.stages.len() - 1,
+                    class, count, made, free: std.num.parse_u64(w[3]) ?? 0, mask: 0, stage: r.stages.len() - 1,
                     values: [], colors: Vec.filled(count, -1),
                 })
             }
             'K' => { r.graphs[r.graphs.len() - 1].mask = hex(w[2]).to_u32() }
-            'V' => { r.graphs[r.graphs.len() - 1].values.push(read_value(w)) }
+            'V' => {
+                let v = read_value(w)
+                v.cost = costs.lookup((std.num.parse_u64(w[1]) ?? 0, std.num.parse_u64(w[2]) ?? 0)) ?? 0
+                r.graphs[r.graphs.len() - 1].values.push(v)
+            }
             'C' => {
                 let g = r.graphs.len() - 1
                 let n = std.num.parse_u64(w[2]) ?? 0
@@ -127,6 +163,7 @@ pub fn read_record(text: str, function: str) -> Option<Record> {
             _ => {}
         }
     }
+    for i in 0..r.slots.len() { r.slots[i].at += r.first_slot }
     .Some(move r)
 }
 

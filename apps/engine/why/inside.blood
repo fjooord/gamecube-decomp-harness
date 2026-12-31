@@ -81,12 +81,42 @@ priv fn new_steps(was: Record, now: Record, kind: u64) -> Vec<str> {
 
 priv struct Picks { wrong: u64, wrong_names: Vec<str>, next: str }
 
+/// Two operands or two equal instructions that the original has the other way round, when nothing else differs in them.
+priv fn first_exchange(ours: Code, target: Code) -> Option<Exchange> {
+    let x = ours.body.words
+    let y = target.body.words
+    for i in 0..x.len() {
+        if !differs(ours, target, i) { continue }
+        if turned(y[i]) == x[i] { return .Some(Exchange { at: i, with: i }) }
+        for k in i + 1..std.num.min(i + 9, x.len()) {
+            if ours.keys[i] == ours.keys[k] && x[i] == y[k] && x[k] == y[i] { return .Some(Exchange { at: i, with: k }) }
+        }
+    }
+    .None
+}
+
+/// The first place where a register differs, when every value has the one of the original at most of its places.
+priv fn first_register(c: Case, splits: Vec<(u64, Split)>) -> str {
+    if first_exchange(c.now.code, c.target) is .Some(x) { return "${exchange_text(c, x)} are the other way round" }
+    for (class, s) in splits {
+        let .Some(g) = c.record.graph(class) else { continue }
+        let reg = if class == 0 { "r" } else { "f" }
+        return "${describe(c, g, s.value)} is in one register in ours. The original has it in $reg${s.first} at instruction ${s.from} and in $reg${s.second} at instruction ${s.then_at}"
+    }
+    for i in 0..c.now.code.body.words.len() {
+        if differs(c.now.code, c.target, i) { return "instruction $i, `${word_text(c.now.code.body.words[i], refers_to(c.now.code.body, i))}`${at_line(line_near(c, i))}, has another register" }
+    }
+    ""
+}
+
 /// The registers of a function whose instructions are right.
 priv fn look_at_picks(c: Case) -> Picks {
     let out = Picks { wrong: 0, wrong_names: [], next: "" }
+    let splits: Vec<(u64, Split)> = []
     for class in 0..2u64 {
         let .Some(g) = c.record.graph(class) else { continue }
         let kept = read_registers(c.record, c.now.code, c.target, g)
+        for s in kept.splits { splits.push((class, s.clone())) }
         for n in 32..g.count {
             if kept.wanted[n] < 0 || kept.wanted[n] == g.colors[n] { continue }
             out.wrong += 1
@@ -95,10 +125,70 @@ priv fn look_at_picks(c: Case) -> Picks {
         if out.next == "" && !kept.flips.is_empty() { out.next = "the two operands of instruction ${kept.flips[0].at}${at_line(line_near(c, kept.flips[0].at))} are the other way round" }
         if out.next == "" && find_choice(c.record, c.now.code, c.target, class, 4000) is .Some(f) && !f.pairs.is_empty() { out.next = pair_text(c, g, f.pairs[0]) }
     }
+    // With a wrong value, operands can stand the other way round only because of it.
+    if out.wrong == 0 && out.next == "" { out.next = first_register(c, splits) }
     move out
 }
 
-priv fn values(n: u64) -> str { if n == 1 { "1 value" } else { "$n values" } }
+/// How many registers are wrong. A value can have its register at most places and another one at the rest, so without a wrong value the
+/// instructions count.
+priv fn wrong_text(values: u64, instructions: u64) -> str {
+    if values > 0 { return "$values ${if values == 1 { "value" } else { "values" }} in a wrong register" }
+    "another register in $instructions ${if instructions == 1 { "instruction" } else { "instructions" }}"
+}
+
+/// Places in the frame, the ones with a name first. A temporary has none that a reader knows.
+priv fn list_places(names: Vec<str>) -> str {
+    let known: Vec<str> = []
+    let others: u64 = 0
+    for n in names { if n == "" || n.starts_with("`@") { others += 1 } else if !known.contains(n) { known.push(n.clone()) } }
+    let out = if known.is_empty() { "" } else { list_some(known, 3) }
+    if others == 0 { return out }
+    "$out${if out == "" { "" } else { ", " }}${if others == 1 { "a temporary" } else { "$others temporaries" }}"
+}
+
+/// The first room of the frame that is still wrong, or "". What can stand there is in the answer of `why`.
+priv fn first_room(r: Record, ours: Code, target: Code) -> str {
+    let gaps = slot_changes(r, ours, target)
+    if !gaps.is_empty() { return gaps[0].split(": ")[0].clone() }
+    let room = frame_room(r, ours, target, frame_of(target) - frame_of(ours))
+    if room.contains(MORE_ABOVE) { room.split(": ")[0].clone() } else { "" }
+}
+
+/// The frame of a function whose code is right: its size, the places that the edit moved, and what the original has at the first wrong one.
+/// `r` is the record of `ours`, `old` the one of `before`.
+pub fn frame_text(old: Record, before: Code, r: Record, ours: Code, target: Code) -> str {
+    let x = frame_of(before)
+    let y = frame_of(ours)
+    let z = frame_of(target)
+    let was = if x == y { "" } else { " now, $x before" }
+    let out: Vec<str> = [if y == z { "the right size of $z bytes$was, but places in it differ" } else if x == y { "still $y bytes, the original has $z" } else { "$y bytes$was, the original has $z" }]
+    let theirs = places(r, ours, target)
+    let theirs_before = places(old, before, target)
+    let right: Vec<str> = []
+    let lost: Vec<str> = []
+    let moved = ""
+    for k in 0..theirs.len() {
+        let .Some(place) = theirs[k] else { continue }
+        // The same place in the original is the same variable, also when the edit gave it another name.
+        let .Some(j) = theirs_before.find_index({ p => p == .Some(place) }) else { continue }
+        let far = (place - r.slots[k].at).abs()
+        let far_before = (place - old.slots[j].at).abs()
+        if far == far_before { continue }
+        let name = slot_name(r, r.slots[k])
+        // The new size already says that a place moved, but not when the place went the other way.
+        let says_more = x == y || (far < far_before) != ((y - z).abs() < (x - z).abs())
+        if far == 0 { right.push(name) } else if far_before == 0 { lost.push(name) } else if says_more && moved == "" {
+            moved = "${list_places([name])} is $far bytes from its place, $far_before before"
+        }
+    }
+    if !right.is_empty() { out.push("right now: ${list_places(right)}") }
+    if !lost.is_empty() { out.push("wrong now: ${list_places(lost)}") }
+    if right.is_empty() && lost.is_empty() && moved != "" { out.push(moved) }
+    let next = first_room(r, ours, target)
+    if next != "" { out.push("next${if next == first_room(old, before, target) { ", as before" } else { "" }}: $next") }
+    std.text.join(out, ". ")
+}
 
 /// What is different inside after an edit. `before` is the file as it is now, `after` the edited one.
 pub fn inside(before: Case, after: Case) -> str {
@@ -116,17 +206,19 @@ pub fn inside(before: Case, after: Case) -> str {
     let state = state_of(y, target)
     match state {
         "same" => { return "All code is that of the original." }
-        "stack only" => { return "All code is that of the original, only the stack frame differs." }
+        "stack only" => { return "All code is that of the original, only the stack frame differs. The frame alone proves no source, so stop here without other evidence. Frame: ${frame_text(before.record, x, after.record, y, target)}." }
         "registers" => {
             let a = look_at_picks(after)
             if state_of(x, target) == "registers" {
                 let b = look_at_picks(before)
                 let right = b.wrong_names.filter { n => !a.wrong_names.contains(n) }
                 let lost = a.wrong_names.filter { n => !b.wrong_names.contains(n) }
-                out.push("${values(a.wrong)} in a wrong register, ${b.wrong} before")
+                let by_value = a.wrong > 0 && b.wrong > 0
+                let n = if by_value { a.wrong } else { 0 }
+                out.push("${wrong_text(n, count_differences(y, target))}, ${if by_value { b.wrong } else { count_differences(x, target) }} before")
                 if !right.is_empty() { out.push("right now: ${list_some(right, 3)}") }
                 if !lost.is_empty() { out.push("wrong now: ${list_some(lost, 3)}") }
-            } else { out.push("All instructions are right now, with ${values(a.wrong)} in a wrong register") }
+            } else { out.push("All instructions are right now, with ${wrong_text(a.wrong, count_differences(y, target))}") }
             if a.next != "" { out.push("next: ${a.next}") }
         }
         _ => {

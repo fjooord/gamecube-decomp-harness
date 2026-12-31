@@ -6,8 +6,8 @@ pub struct Change { unit: str, function: str, from: f64, to: f64 }
 
 @derive(std.Json)
 pub struct CheckAnswer {
-    status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, better: Vec<Change>, worse: Vec<Change>,
-    map_errors: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
+    status: str, score_before: f64, score_after: Option<f64>, reasons: Vec<str>, warnings: Vec<str>, better: Vec<Change>, worse: Vec<Change>,
+    map_errors: Vec<str>, evidence: Vec<str>, files: Vec<str>, formatted: Vec<str>, patch: str,
 }
 
 @derive(Show)
@@ -138,21 +138,46 @@ priv fn map_errors(files: Vec<str>) -> Vec<str> needs { std.sys.Process } fails 
     out
 }
 
-/// True when the changed sources declare more local variables than the base. A new variable moves the stack by itself.
-priv fn adds_variable(files: Vec<str>, revision: str) -> bool needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    let before: u64 = 0
-    let after: u64 = 0
+/// The one thing that a stack frame proves alone: the order of two declarations. Each function that comes to 100% needs two variables that
+/// its code uses, that changed their order, and that stand where the original has them now. Answers a sentence for each, or nothing.
+priv fn order_evidence(files: Vec<str>, revision: str, better: Vec<Change>, tools: str, scratch: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let pairs: Vec<(str, str)> = []
     for f in files {
-        if !is_source(f) { continue }
-        // A new file is not in the base: git answers nothing.
-        before += local_variables(std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout))
-        if std.sys.Fs.exists("$WORK/$f")? { after += local_variables(std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f")?)) }
+        if !is_source(f) || !std.sys.Fs.exists("$WORK/$f")? { return [] }
+        let before = std.text.from_utf8_lossy(std.sys.run_bytes(command("git", ["show", "$revision:$f"], WORK), 0)?.stdout)
+        let .Some(found) = exchanged_declarations(before, std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$f")?)) else { return [] }
+        pairs.append_move(found)
     }
-    after > before
+    let out: Vec<str> = []
+    if pairs.is_empty() { return out }
+    for b in better {
+        let seen: Option<Case> = try {
+            let j = open_job(b.function, b.unit, tools, scratch)?
+            score_tree(j, "order", make_variant(j, "order", .None)?, 0)?.2
+        } catch { Failed { .. } | Wrong { .. } => .None, std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind } }
+        let .Some(c) = seen else { return [] }
+        let theirs = places(c.record, c.now.code, c.target)
+        let text = ""
+        for (first, second) in pairs {
+            let high = named_slot(c.record, theirs, first)
+            let low = named_slot(c.record, theirs, second)
+            // A variable that the code does not use only makes room, and many edits do that.
+            if high is .None && low is .None { return [] }
+            if text == "" && high is .Some(x) && low is .Some(y) && x > y { text = "in ${b.function} the original has `$first` at $x(r1) and `$second` at $y(r1), so `$first` is declared before `$second`" }
+        }
+        if text == "" || b.to < 100.0 { return [] }
+        out.push(text)
+    }
+    out
+}
+
+priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64> {
+    for i in 0..r.slots.len() { if r.slots[i].name == name && places[i] is .Some(x) { return .Some(x) } }
+    .None
 }
 
 /// Looks into every object that the edit changed, for what the scores do not say.
-priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, stack_counts: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, BadObject } {
+priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better: Vec<Change>, proved: bool) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, BadObject } {
     let out: Vec<str> = []
     let all = Difference.Same
     let code_is_better = false
@@ -184,7 +209,7 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             out.push("${g.name} in ${u.name} is at 100%, but $hidden")
         }
     }
-    if !stack_counts && (all == .Stack || (!better.is_empty() && !code_is_better)) { out.push("the edit only changes the stack frame") }
+    if !proved && (all == .Stack || (!better.is_empty() && !code_is_better)) { out.push("only the stack frame supports this edit") }
     out
 }
 
@@ -199,13 +224,13 @@ priv fn linker_map(object: str) -> str needs { std.sys.Fs } fails { Wrong } {
 
 priv fn percent(x: f64) -> str { if x == x.round() { "${x.to_u64()}%" } else { "$x%" } }
 
-pub fn check(function: str, wanted: str, at_once: u64, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
+pub fn check(function: str, wanted: str, at_once: u64, tools: str, scratch: str) -> CheckAnswer needs { std.sys.Process, std.sys.Fs } fails { Wrong, NoCheck, BadObject, std.sys.IoError } {
     let base = read_report("$BASE/report.json")?
     let unit = find_unit(base, function, wanted)?
     let revision = read_text("$BASE/revision")?.trim().clone()
     let out = CheckAnswer {
-        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], better: [], worse: [],
-        map_errors: [], files: [], formatted: [], patch: "",
+        status: "nothing", score_before: score_in(base, unit, function), score_after: .Some(score_in(base, unit, function)), reasons: [], warnings: [], better: [], worse: [],
+        map_errors: [], evidence: [], files: [], formatted: [], patch: "",
     }
     for f in work_diff(revision, scratch, ["--name-only"])?.lines() { if f != "" { out.files.push(f.clone()) } }
     if out.files.is_empty() { return out }
@@ -214,7 +239,11 @@ pub fn check(function: str, wanted: str, at_once: u64, scratch: str) -> CheckAns
     out.patch = work_diff(revision, scratch, [])?
     let units = read_units()?
     let map = linker_map(units[0].base_path)?
-    for (file, lines) in added_lines(work_diff(revision, scratch, ["-U0"])?) {
+    let changes = added_lines(work_diff(revision, scratch, ["-U0"])?)
+    let fakes = look_for_fakes(changes)?
+    out.reasons.append_move(fakes.reasons)
+    out.warnings = fakes.warnings
+    for (file, lines) in changes {
         if !is_source(file) { continue }
         let text = std.text.from_utf8_lossy(std.sys.Fs.read("$WORK/$file")?)
         out.reasons.append_move(find_tricks(file, text, lines, { n => map.contains(" ${n}__") || map.contains(" $n ") }))
@@ -239,10 +268,8 @@ pub fn check(function: str, wanted: str, at_once: u64, scratch: str) -> CheckAns
             else { "${w.function} in ${w.unit} went from ${percent(w.from)} to ${percent(w.to)}" })
     }
     out.reasons.append_move(lost_data(base, now))
-    // A right frame at 100% comes from the real source, for example an inline call. A new variable can also force it.
-    let exact = false
-    for b in better { if b.to == 100.0 { exact = true } }
-    out.reasons.append_move(read_objects(units, base, now, better, exact && !adds_variable(out.files, revision)?)?)
+    out.evidence = order_evidence(out.files, revision, better, tools, scratch)?
+    out.reasons.append_move(read_objects(units, base, now, better, !out.evidence.is_empty())?)
     out.map_errors = map_errors(out.files)?
     for e in out.map_errors { out.reasons.push("new symbol map error: $e") }
     out.status = if !out.reasons.is_empty() { "rejected" } else if better.is_empty() { "nothing" } else { "passed" }

@@ -1,0 +1,270 @@
+/// Differences that the two lists of instructions already name: a comparison written another way, an object that is copied first, the
+/// address of a member that is kept, and two operands or two equal instructions that are exchanged.
+namespace gc
+
+/// An instruction that compares a register with a number: `cmpwi` or `cmplwi`.
+priv fn compares_number(w: u32) -> bool { w >> 26 == 10 || w >> 26 == 11 }
+priv fn number_in(w: u32) -> i64 { if w >> 26 == 10 { (w & 0xFFFF).to_i64() } else { ((w & 0xFFFF) ^ 0x8000).to_i64() - 0x8000 } }
+priv fn base_of(w: u32) -> u32 { (w >> 16) & 31 }
+priv fn result_of(w: u32) -> u32 { (w >> 21) & 31 }
+priv fn is_memory(w: u32) -> bool { w >> 26 >= 32 && w >> 26 <= 55 }
+
+/// The relation that makes the next conditional branch after `at` jump, and the one that makes it go on.
+priv fn relations(b: Body, at: u64) -> Option<(str, str)> {
+    for i in at + 1..std.num.min(at + 5, b.words.len()) {
+        let w = b.words[i]
+        if compares_number(w) { return .None }
+        if w >> 26 != 16 { continue }
+        let all: (str, str) = match (w >> 16) & 3 { 0 => ("<", ">="), 1 => (">", "<="), _ => ("==", "!=") }
+        return match (w >> 21) & 31 { 12 => .Some(all), 4 => .Some((all.1.clone(), all.0.clone())), _ => .None }
+    }
+    .None
+}
+
+/// `x < 2` is `x <= 1`. The numbers that pass, as the last one below or the first one above.
+priv fn edge(relation: str, n: i64) -> Option<(bool, i64)> {
+    match relation { "<" => .Some((true, n - 1)), "<=" => .Some((true, n)), ">" => .Some((false, n + 1)), ">=" => .Some((false, n)), _ => .None }
+}
+
+/// One range check for two numbers next to each other: `x - 17 <= 1` for `x == 17 || x == 18`. Gives the two numbers.
+priv fn range_check(b: Body, from: u64, to: u64) -> Option<(u64, i64, i64)> {
+    for i in from..std.num.min(to, b.words.len()) {
+        let w = b.words[i]
+        let .Some(r) = relations(b, i) else { continue }
+        if w >> 26 != 10 || (r.0 != ">" && r.0 != "<=") || number_in(w) < 1 || number_in(w) > 3 { continue }
+        let first: i64 = 0
+        if i > 0 && b.words[i - 1] >> 26 == 14 && result_of(b.words[i - 1]) == base_of(w) && base_of(b.words[i - 1]) != 0 { first = -(((b.words[i - 1] & 0xFFFF) ^ 0x8000).to_i64() - 0x8000) }
+        return .Some((i, first, first + number_in(w)))
+    }
+    .None
+}
+
+/// Does the code compare with both numbers, one after the other and for equal?
+priv fn compares_both(b: Body, from: u64, to: u64, one: i64, two: i64) -> bool {
+    let seen = false
+    for i in from..std.num.min(to, b.words.len()) {
+        if !compares_number(b.words[i]) { continue }
+        let .Some(r) = relations(b, i) else { continue }
+        if r.0 != "==" && r.0 != "!=" { continue }
+        if seen && number_in(b.words[i]) == two { return true }
+        if number_in(b.words[i]) == one { seen = true }
+    }
+    false
+}
+
+/// The same test with another number, or two tests that one side joins into one.
+priv fn explain_comparison(c: Case, gap: (u64, u64, u64, u64), mut a: WhyAnswer) -> bool {
+    let ours = c.now.code.body
+    let target = c.target.body
+    if range_check(ours, gap.2, gap.3 + 3) is .Some(r) && compares_both(target, gap.0, gap.1 + 4, r.1, r.2) && !compares_both(ours, gap.2, gap.3 + 3, r.1, r.2) {
+        a.value = "the comparison with ${r.1} and ${r.2}${at_line(line_near(c, r.0))}: ours makes one range check of it"
+        a.original_needs = "two comparisons, one after the other"
+        a.edit = "The compiler joins `x == ${r.1} || x == ${r.2}` only when both sides read `x` in the same way. Give one side another form: a cast such as `(s32)x == ${r.2}`${if r.1 == 0 { ", `!x` for `x == 0`" } else { "" }}, or an accessor of another object that reads the value."
+        return true
+    }
+    if range_check(target, gap.0, gap.1 + 3) is .Some(r) && compares_both(ours, gap.2, gap.3 + 4, r.1, r.2) {
+        a.value = "the two comparisons with ${r.1} and ${r.2}${at_line(line_near(c, gap.2))}"
+        a.original_needs = "one range check for both"
+        a.edit = "Write `x == ${r.1} || x == ${r.2}` in one condition, with `x` read in the same way on both sides."
+        return true
+    }
+    for i in gap.0..gap.1 {
+        for k in gap.2..gap.3 {
+            if !compares_number(target.words[i]) || target.words[i] >> 26 != ours.words[k] >> 26 { continue }
+            let .Some(x) = relations(target, i) else { continue }
+            let .Some(y) = relations(ours, k) else { continue }
+            let n = number_in(target.words[i])
+            let m = number_in(ours.words[k])
+            if n == m || edge(x.0, n) is .None || edge(x.0, n) != edge(y.0, m) { continue }
+            a.value = "the comparison with $m${at_line(line_near(c, k))}"
+            a.original_needs = "the same test with the number $n"
+            a.edit = "Write `${x.0} $n` in place of `${y.0} $m`, or `${x.1} $n` in place of `${y.1} $m`."
+            return true
+        }
+    }
+    false
+}
+
+/// An object that is copied word by word into the stack frame: the instruction of its first word, and its place in the owner.
+priv fn stack_copies(b: Body) -> Vec<(u64, u32)> {
+    let out: Vec<(u64, u32)> = []
+    // For each register the load that filled it.
+    let from: Vec<i64> = Vec.filled(32, -1)
+    let last: Option<(u32, u32, u32)> = .None
+    for i in 0..b.words.len() {
+        let w = b.words[i]
+        let r = result_of(w).to_u64()
+        if w >> 26 == 32 {
+            from[r] = if base_of(w) != 1 && refers_to(b, i) == "" { i.to_i64() } else { -1 }
+            continue
+        }
+        if w >> 26 == 36 && base_of(w) == 1 && from[r] >= 0 {
+            let at = from[r].to_u64()
+            let load = b.words[at]
+            let place = (base_of(load), load & 0xFFFF, w & 0xFFFF)
+            if last is .Some(l) && l.0 == place.0 && l.1 + 4 == place.1 && l.2 + 4 == place.2 {
+                if !out.any({ x => at - x.0 < 8 && x.1 < place.1 && place.1 - x.1 <= 12 }) { out.push((at, l.1)) }
+            }
+            last = .Some(place)
+            continue
+        }
+        if w >> 26 == 14 || w >> 26 == 31 { from[r] = -1 }
+    }
+    out
+}
+
+priv fn explain_copy(c: Case, gap: (u64, u64, u64, u64), mut a: WhyAnswer) -> bool {
+    let theirs = stack_copies(c.target.body)
+    if theirs.len() <= stack_copies(c.now.code.body).len() { return false }
+    for x in theirs {
+        if x.0 + 2 < gap.0 || x.0 > gap.1 + 2 { continue }
+        a.value = "the object at offset ${x.1} of its owner${at_line(line_near(c, gap.2))}: ours uses it where it is"
+        a.original_needs = "a copy of the whole object in a local variable, made before it is used"
+        a.edit = "Give it a variable of its own, such as `JGeometry::TVec3<f32> v = mPosition;`, and use `v` from there on. An inline function that takes or returns the object by value makes the copy too."
+        return true
+    }
+    false
+}
+
+/// The address of a member that the original keeps in a register, where ours adds the offset to each load.
+priv fn explain_address(c: Case, gap: (u64, u64, u64, u64), mut a: WhyAnswer) -> bool {
+    let ours = c.now.code.body
+    let target = c.target.body
+    for i in gap.0..gap.1 {
+        let w = target.words[i]
+        let offset = w & 0xFFFF
+        if w >> 26 != 14 || base_of(w) < 2 || base_of(w) == result_of(w) || offset < 8 || offset >= 0x8000 || refers_to(target, i) != "" { continue }
+        // Ours keeps the same address too, so the difference is another one.
+        let kept = false
+        for k in gap.2..std.num.min(gap.3 + 12, ours.words.len()) { if ours.words[k] >> 26 == 14 && base_of(ours.words[k]) > 1 && ours.words[k] & 0xFFFF == offset { kept = true } }
+        if kept { continue }
+        for j in i + 1..std.num.min(i + 12, target.words.len()) {
+            let u = target.words[j]
+            let next = u >> 26 == 14 && base_of(u) == result_of(w) && refers_to(target, j) == ""
+            let indexed = u >> 26 == 31 && ((u >> 11) & 31 == result_of(w) || base_of(u) == result_of(w)) && word_text(u, "").ends_with("x")
+            let direct = is_memory(u) && base_of(u) == result_of(w)
+            if !indexed && !direct && !next { continue }
+            let want = offset + (if indexed { 0 } else { u & 0xFFFF })
+            for k in gap.2..std.num.min(gap.3 + 12, ours.words.len()) {
+                let o = ours.words[k]
+                if (if next { o >> 26 != 14 } else { !is_memory(o) }) || base_of(o) < 2 || o & 0xFFFF != want || refers_to(ours, k) != "" { continue }
+                a.value = "the member at offset $offset${at_line(line_near(c, k))}: ours adds the offset to each use"
+                a.original_needs = "the address of the member in a register first"
+                a.edit = "Reach the member, or the object that it is in, through an accessor of another object that returns a reference, or through a reference variable."
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Explains the first gap by its instructions alone. Nothing here was forced, so nothing is proved.
+priv fn explain_form(c: Case, gap: (u64, u64, u64, u64), mut a: WhyAnswer) -> bool {
+    if !explain_comparison(c, gap, mut a) && !explain_copy(c, gap, mut a) && !explain_address(c, gap, mut a) { return false }
+    a.choice = "instruction"
+    true
+}
+
+/// The places of the two operands that can stand either way round in a word.
+priv fn either_way(w: u32) -> Option<(u32, u32)> {
+    match w >> 26 {
+        31 => match (w >> 1) & 0x3FF {
+            0 | 32 | 266 | 235 | 75 | 11 => .Some((16, 11)),
+            28 | 124 | 284 | 316 | 444 | 476 => .Some((21, 11)),
+            _ => .None,
+        },
+        59 | 63 => match (w >> 1) & 31 {
+            21 => .Some((16, 11)),
+            25 | 28 | 29 | 30 | 31 => .Some((16, 6)),
+            0 if w >> 26 == 63 => .Some((16, 11)),
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// The word with its two operands exchanged.
+priv fn turned(w: u32) -> u32 {
+    let .Some(p) = either_way(w) else { return w }
+    let one = (w >> p.0) & 31
+    let two = (w >> p.1) & 31
+    (w & ~(31u32 << p.0) & ~(31u32 << p.1)) | (one << p.1) | (two << p.0)
+}
+
+/// What to exchange in the original to get ours: the operands of an instruction, or two equal instructions.
+@derive(Copy, Eq, Show)
+priv struct Exchange { at: u64, with: u64 }
+
+priv fn exchanged(target: Code, x: Exchange) -> Code {
+    let out = target.clone()
+    if x.at == x.with { out.body.words[x.at] = turned(target.body.words[x.at]) } else {
+        out.body.words[x.at] = target.body.words[x.with]
+        out.body.words[x.with] = target.body.words[x.at]
+    }
+    out
+}
+
+priv fn all_splits(record: Record, ours: Code, target: Code) -> Vec<Split> {
+    let out: Vec<Split> = []
+    for class in 0..2u64 { if record.graph(class) is .Some(g) { for s in read_registers(record, ours, target, g).splits { out.push(s.clone()) } } }
+    out
+}
+
+/// The exchanges after which each value of ours has one register in the original. None when there are no such ones, or nothing to explain.
+priv fn find_exchanges(record: Record, ours: Code, target: Code) -> Option<(Vec<Exchange>, Code)> {
+    let splits = all_splits(record, ours, target)
+    if splits.is_empty() { return .None }
+    let out: Vec<Exchange> = []
+    let now = target.clone()
+    while !splits.is_empty() {
+        let wrong: Vec<u64> = []
+        for i in 0..ours.body.words.len() { if differs(ours, now, i) || splits.any({ s => s.from == i || s.then_at == i }) { wrong.push(i) } }
+        if out.len() == 4 || wrong.len() > 60 { return .None }
+        let best: Option<(Exchange, Code, u64)> = .None
+        for i in 0..wrong.len() {
+            for k in i..std.num.min(i + 6, wrong.len()) {
+                let x = Exchange { at: wrong[i], with: wrong[k] }
+                if (i == k && turned(now.body.words[x.at]) == now.body.words[x.at]) || ours.keys[x.at] != ours.keys[x.with] || x.with - x.at > 8 { continue }
+                let next = exchanged(now, x)
+                let n = all_splits(record, ours, next).len()
+                let better = match best { .Some(b) => n < b.2 || (n == b.2 && count_differences(ours, next) < count_differences(ours, b.1)), .None => n < splits.len() }
+                if better { best = .Some((x, next, n)) }
+            }
+        }
+        let .Some(b) = best else { return .None }
+        out.push(b.0)
+        now = b.1.clone()
+        splits = all_splits(record, ours, now)
+    }
+    .Some((move out, move now))
+}
+
+/// A value of ours in two registers of the original is most often no second value: the original only has two operands or two equal
+/// instructions the other way round.
+priv fn explain_exchange(c: Case, record: Record, ours: Code, target: Code, forced: Vec<str>, mut a: WhyAnswer) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let .Some((all, rest)) = find_exchanges(record, ours, target) else { return false }
+    let x = all[0]
+    let operands = x.at == x.with
+    a.choice = if operands { "register" } else { "order of instructions" }
+    a.value = exchange_text(c, x)
+    a.original_needs = "the other way round"
+    a.edit = if operands {
+        "The compiler, not the text, picks which operand comes first, so exchanging them in the source often changes nothing. Change how one of them is made: an expression or an accessor of another object in place of a variable, a variable in place of an expression, or `x += y` before the use.${if ours.body.words[x.at] >> 26 == 63 && (ours.body.words[x.at] >> 1) & 31 == 0 { " `if (x)` in place of `x != 0.0f` also exchanges them." } else { "" }}"
+    } else { "Exchange the statements, arguments or members that the two come from. When one inline function makes both, look at its body and at how its arguments are read." }
+    for i in 1..all.len() { a.also.push("${exchange_text(c, all[i])} too") }
+    a.proved = .Some(false)
+    if compare_code(ours, rest) != .Code {
+        a.original_needs = "the other way round. All other code is equal then"
+        return true
+    }
+    let more = WhyAnswer { function: "", source: "", state: "" }
+    explain_picks(c, record, ours, rest, forced, mut more)
+    if more.value != "" { a.also.push("then the register: ${more.value} needs ${more.original_needs}") }
+    a.cannot_tell = more.cannot_tell.clone()
+    true
+}
+
+priv fn exchange_text(c: Case, x: Exchange) -> str {
+    if x.at == x.with { return "the two operands of instruction ${x.at}${at_line(line_near(c, x.at))}" }
+    "the instructions ${x.at} and ${x.with}, both `${word_text(c.now.code.body.words[x.at], "")}`${at_line(line_near(c, x.at))}"
+}

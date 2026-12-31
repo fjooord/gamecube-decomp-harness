@@ -24,6 +24,7 @@ GAME = Path(os.environ.get("GAME", "/work"))
 BASE = GAME / "build/gc-base"
 INDEX = BASE / "like.pickle"
 INLINES = BASE / "inlines.tsv"
+TIPS = GAME / "docs/AGENT_MATCHING_TIPS.md"
 VERSION = "GMSJ01"
 RECORDER = "/opt/gc/recorder/blood/GC/1.2.5/mwblood"
 # A pattern is this many instructions. A longer one says more, so its hits count more.
@@ -198,6 +199,13 @@ def body_line(text, name):
     return 0
 
 
+def refuted(tips):
+    """The functions that the game's table of accessor verdicts calls fake or refuted, as `source_name` gives them."""
+    table = re.split(r"\n## ", tips.partition("\n## Known accessor verdicts\n")[2])[0]
+    names = [n for row in re.findall(r"^\|([^|]*)\| *(?:Fake|Refuted)\b", table, re.M) for n in re.findall(r"`([^`]+)`", row)]
+    return {(word, owner.split("::")[-1]) for n in names for owner, _, word in [n.split("(")[0].rpartition("::")]}
+
+
 # ---- The index
 
 def index_unit(job):
@@ -253,9 +261,10 @@ def build():
     for path in sources.values():
         files.update(set(WORD.findall((BASE / path).read_text(errors="replace"))))
     INDEX.write_bytes(pickle.dumps((functions, {k: dict(v) for k, v in places.items()}, sources, dict(files))))
+    fakes = refuted(TIPS.read_text(errors="replace")) if TIPS.exists() else set()
     # Name, its line when it is in a source file, members, functions that it calls, operators, how many calls of it, two of their lines.
     INLINES.write_text("".join("\t".join([*key, *body, str(calls[key].total()), *(f"{path}:{line}" for path, line in sorted(places_of[key])[:2])]) + "\n"
-                               for key, body in sorted(bodies.items())))
+                               for key, body in sorted(bodies.items()) if source_name(key[0]) not in fakes))
     print(f"like: {len(functions)} matched functions, {sum(len(f[2]) for f in functions)} instructions")
 
 

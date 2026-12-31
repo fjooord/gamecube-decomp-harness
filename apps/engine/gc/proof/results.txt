@@ -14,22 +14,31 @@ open functions 2176 {'code': 769, 'stack_only': 1369, 'only_b': 33, 'same': 5}
 score differs from the report: 0 []
 stack_only differs from the second opinion: 0 []
 
-== checks (this part ran again later, each case in its own sandbox with 1 CPU, 6 at once)
+== checks (this part ran again later, in 2 parts with 1 CPU each, the last case alone)
 ok    0.0 s an untouched tree: nothing 
-ok    4.9 s a real improvement (upstream 15ffa7ee, CardManager): passed 
-ok    5.0 s the same, badly formatted: passed 
-ok    4.9 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
-ok   39.0 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
+ok    2.8 s the same, badly formatted: passed 
+ok   24.1 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
+ok   22.0 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the local `room`, and nothing reads it; src/System/CardManager.cpp:159 adds the padding array `room`; only the stack frame supports this edit
+ok    1.2 s a new variable that moves the stack the same way, to 100%: rejected src/Player/MarioJump.cpp:679 adds the local `room`, and nothing reads it; only the stack frame supports this edit
+ok    1.3 s two declarations that change places, and the original has both variables there: passed 
+ok    1.2 s an inline getter that only moves the stack, and no function is at 100%: rejected src/Player/MarioRun.cpp:25 calls `getWaterGun()` for `mWaterGun`, a field of its own class. In the base the field itself is read in 30 methods, and the getter is called in 0; only the stack frame supports this edit
+ok    1.1 s an own getter of a class that the source itself declares: rejected src/System/CardManager.cpp:87 calls `getWriteCount()` for `mWriteCount`, a field of its own class. In the base the field itself is read in 2 methods, and the getter is called in 0; getBookmarkInfos___12TCardManagerFv in mario/Syst
+ok    1.1 s a getter for one of two reads of the same object: rejected barProcess__6TMarioFv in mario/Player/MarioPhysics went from 99.92105% to 99.86184%; only the stack frame supports this edit
+ok    1.2 s a reference to a plain value: rejected src/MoveBG/MapObjMamma.cpp:505 makes `mtx` a reference to a plain `MtxPtr`, which only adds a slot to the stack; only the stack frame supports this edit
+ok    1.1 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
+ok    1.1 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
+ok    2.8 s a real improvement (upstream 15ffa7ee, CardManager): passed 
+ok    2.4 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
 ok    2.4 s a comment only: nothing 
-ok    1.6 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the padding array `room`; the edit only changes the stack frame
-ok    1.7 s an inline getter that only moves the stack, to 100%: passed 
-ok    1.8 s a new variable that moves the stack the same way, to 100%: rejected the edit only changes the stack frame
-ok    1.8 s an inline getter that only moves the stack, and no function is at 100%: rejected the edit only changes the stack frame
-ok    3.4 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
-ok    1.7 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
-ok    3.7 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
-ok    1.7 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
-ok    0.1 s code that does not compile: rejected it does not build: FAILED: build/GMSJ01/src/System/CardManager.o  ### mwcceppc.exe Compiler: #    File: src\System\CardManager.cpp # ----------------------------------- #     139: s32 TCardManager::getLoadIndex(TCardManager::TCrit
+ok    1.2 s an inline getter that only moves the stack, to 100%: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. In the base the field itself is read in 738 methods, and the getter is called in 7; only the stack frame supports this edit
+ok    1.3 s a loop in place of two equal lines that moves the stack, to 100%: rejected only the stack frame supports this edit
+ok    1.7 s the same, and a getter: rejected src/Player/MarioJump.cpp:679 calls `getPosition()` for `mPosition`, a field of its own class. In the base the field itself is read in 738 methods, and the getter is called in 7; only the stack frame supports this edit
+ok    1.7 s a getter that people really call in its own class, and a clamp that the code shows, to 100%: passed 
+ok    0.2 s an accessor that the docs of the game refute: rejected src/Player/MarioPhysics.cpp:102 calls `SMSGetMap()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor refuted; it does not build: FAILED: build/GMSJ01/src/Player/MarioPhysics.o  ### mwcceppc.exe Compiler: #    File: src\Player\
+ok    2.7 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
+ok    2.4 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
+ok    0.7 s code that does not compile: rejected it does not build: FAILED: build/GMSJ01/src/System/CardManager.o  ### mwcceppc.exe Compiler: #    File: src\System\CardManager.cpp # ----------------------------------- #     139: s32 TCardManager::getLoadIndex(TCardManager::TCrit
+ok    0.9 s a named result that nothing reads, in better code: passed 
 
 == others
 ok  a wrong call exits 2 with an error 
@@ -45,6 +54,10 @@ ok  a text that is there more than once says how often
 ok  a file that is not there, or not below /work 
 ok  both forms at once, and a diff with a wrong line, are edit errors too 
 ok  /work is the same afterwards 
+ok  a header edit that breaks other files: it names one, with its unit 
+ok  a header edit that hurts nothing: it says how many files it compiled 
+ok  an edit of no header says nothing about other files 
+ok  /work is the same afterwards 
 ok  gc keep --edits is all or nothing 
 ok  a file with Windows line ends keeps them 
 ok  and its diff from gc test fits gc keep --patch 
@@ -55,11 +68,52 @@ ok  Blood is missing: real MWCC decides, with the same score
 ok  gc keep puts a patch into /work 
 ok  gc keep refuses a patch that does not apply 
 
+== other files after a header edit (measured apart from run.sh, on dev-01, with 4 CPUs)
+A random sample of 72 tests of live workers at 100% that edit a header. 5 could not be built again from the journal, so 67 count.
+The truth is a build of the whole game with real MWCC, compared with the base. 19 of the 67 hurt a function in another file.
+             found     false alarms   no loser named: all files compiled / a part   seconds longer: middle, 90%, longest
+4 at once    19 of 19  0              33 / 15                                       0.39  2.31  2.72
+--jobs 1     18 of 19  0              25 / 24                                       0.55  2.26  2.31
+The miss says `22 of 181 checked against the base`.
+How many files fit into the time depends on the machine. With 1 CPU, the 19 cases that hurt gave 18 found with 4 at once and 17 with --jobs 1, 0 false alarms.
+8 different edits of one header in one call: 2.43 seconds longer at most.
+320 tests that edit no header: the same bytes as before, but for the time.
+
 The times below were taken while another job kept all 32 threads of the box busy. On a free box they are about half.
 Old and new gc in turns, before and after constants count by value, 15 calls each:
 allocFromHead__10JKRExpHeapFUli      CPU ms of gc diff: old   44.1 (least 42.4), new   44.2 (least 42.5)
 KoopaNeckCallBack__9@unnamed@FP7J3   CPU ms of gc diff: old  236.3 (least 232.0), new  236.1 (least 230.6)
 getNameRef__14TMarNameRefGenCFPCc    CPU ms of gc diff: old  493.6 (least 452.3), new  497.1 (least 447.0)
+
+== fakes that gc check finds (measured apart from run.sh)
+False alarms: every line of a function counts as added. 4007 functions of src/ at 15ffa7ee, all written by people and at 100%.
+For an own getter, the function itself does not count when the lint asks how people treat that getter.
+                                      refused          only a warning
+own getter                            33 (0.82%)       115 (2.87%)
+fake or refuted accessor               0                 8 (0.20%)
+getter and raw read of one object      0                 5 (0.12%)
+local that nothing reads               5 (0.12%)         9 (0.22%), the value has a call
+last store that nothing reads          0                 0
+reference to a plain value             0                 0
+all together                          38 (0.95%)       132 (3.29%)
+4 of the 5 functions with a dead local have `char trash[4]`, which gc check refused before as a padding.
+Hits: patches of the live runs run200, run200-opus and live that `gc check` accepted, 884 that still fit the base.
+own getter                            216 (24.4%)      in all 216 refused, 90 with only warnings
+fake or refuted accessor               0               20
+getter and raw read of one object      0               19
+local that nothing reads               0                6, all right
+last store that nothing reads          0                0
+reference to a plain value             1                0
+The 122 patches of `search`, a tool with no model: 65 refused, 10 only warned. 12 of them have a reference to a plain `MtxPtr`.
+In the data no patch calls a refuted accessor. Only the unit test and one case of checks.py do.
+34 clear fakes that another reader found, each an own getter: all 34 found, 28 refused, 6 warned.
+139 patches with an own getter, by the list of another reader: 138 found. The last one calls the getter of another object.
+Own class or base class: 59 and 126 of 479 functions here, 56 and 118 of 452 functions in the count of another reader.
+A sample of 30 refused patches, read by hand: all 30 call an own getter where people read the field. In about 19 that is the whole edit or the
+only part that matters, in 11 it is one part of a bigger edit. For 61 of the refused patches the first judge had said `natural`.
+How often people call an own getter differs much: getMActor() in 128 methods and the field in 236, getSpine() in 2 and 434,
+getPosition() in 7 and 738. With a limit of 1 in 5 the lint refuses 0.82% of the functions of people, with 1 in 4 it is 1.25%.
+Time: 0.5 s for the headers, the sources and all functions of src/ together.
 
 == small-1
 small file, mario/JSystem/JKernel/JKRExpHeap, sandbox with 1 CPU

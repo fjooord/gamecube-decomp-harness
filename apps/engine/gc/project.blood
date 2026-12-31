@@ -43,6 +43,8 @@ pub struct Unit {
     sjis: bool
     /// The precompiled header this file starts with, or "".
     pch: str
+    /// How long one compile of it may take.
+    time_ns: u64 = 120_000_000_000
 }
 
 pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
