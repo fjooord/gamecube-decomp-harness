@@ -73,10 +73,15 @@ def changed_lines(patch):
     return [l for l in patch.split("\n@@ ", 1)[1].split("\n") if l[:1] in ("+", "-")]
 
 
+def same_file(got):
+    """Without the functions of other files, which the header edits name. Which ones it finds first can change from call to call."""
+    return {**got, "worse": [w for w in got["worse"] if "unit" not in w]}
+
+
 def same_as_text(unit, function, name, patch, got):
     """The change as plain text must give the same answer, and both must give the diff back."""
     edits = as_edits(name, patch)
-    text = gc_test(tool, unit, function, [{"edits": edits}])[0]
+    text = same_file(gc_test(tool, unit, function, [{"edits": edits}])[0])
     if text["error_kind"] == "edit":
         content = open(name, encoding="utf-8").read()
         if any(content.count(e["old"]) != 1 for e in edits):
@@ -89,11 +94,11 @@ def one_edit(edit):
     (unit, name, patch), real, kind = edit
     job, now = edit[0], REPORT[unit]
     if real is None:
-        got = gc_test(tool, unit, next(iter(now)), [patch])[0]
+        got = same_file(gc_test(tool, unit, next(iter(now)), [patch])[0])
         return job, kind, got["error_kind"] == "compile" and got["score"] is None, got, same_as_text(unit, next(iter(now)), name, patch, got)
     # Ask for the function that the edit moves most.
     function = max(now, key=lambda f: abs(real[f] - now[f]))
-    got = gc_test(tool, unit, function, [patch])[0]
+    got = same_file(gc_test(tool, unit, function, [patch])[0])
     worse = sorted((f, now[f], real[f]) for f in now if f != function and real[f] < now[f])
     good = got["score"] == real[function] and worse == sorted((w["function"], w["from"], w["to"]) for w in got["worse"]) and abs(got["delta"] - (real[function] - now[function])) < 1e-5
     return job, kind, good, got, same_as_text(unit, function, name, patch, got)

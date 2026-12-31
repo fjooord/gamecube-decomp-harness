@@ -46,6 +46,10 @@ ok  a text that is there more than once says how often
 ok  a file that is not there, or not below /work 
 ok  both forms at once, and a diff with a wrong line, are edit errors too 
 ok  /work is the same afterwards 
+ok  a header edit that breaks other files: it names one, with its unit 
+ok  a header edit that hurts nothing: it says how many files it compiled 
+ok  an edit of no header says nothing about other files 
+ok  /work is the same afterwards 
 ok  gc keep --edits is all or nothing 
 ok  a file with Windows line ends keeps them 
 ok  and its diff from gc test fits gc keep --patch 
@@ -55,6 +59,17 @@ ok  Blood crashes: real MWCC decides, with the same score
 ok  Blood is missing: real MWCC decides, with the same score 
 ok  gc keep puts a patch into /work 
 ok  gc keep refuses a patch that does not apply 
+
+== other files after a header edit (measured apart from run.sh, on dev-01, with 4 CPUs)
+A random sample of 72 tests of live workers at 100% that edit a header. 5 could not be built again from the journal, so 67 count.
+The truth is a build of the whole game with real MWCC, compared with the base. 19 of the 67 hurt a function in another file.
+             found     false alarms   no loser named: all files compiled / a part   seconds longer: middle, 90%, longest
+4 at once    19 of 19  0              33 / 15                                       0.39  2.31  2.72
+--jobs 1     18 of 19  0              25 / 24                                       0.55  2.26  2.31
+The miss says `22 of 181 checked against the base`.
+How many files fit into the time depends on the machine. With 1 CPU, the 19 cases that hurt gave 18 found with 4 at once and 17 with --jobs 1, 0 false alarms.
+8 different edits of one header in one call: 2.43 seconds longer at most.
+320 tests that edit no header: the same bytes as before, but for the time.
 
 The times below were taken while another job kept all 32 threads of the box busy. On a free box they are about half.
 Old and new gc in turns, before and after constants count by value, 15 calls each:

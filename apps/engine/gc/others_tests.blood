@@ -1,0 +1,20 @@
+namespace gc
+
+const DEPS: str = "build/G/src/a.o: #deps 3, deps mtime 1 (VALID)\n    src/a.cpp\n    include/Actor.hpp\n    /work/include/Flag.hpp\n\n/work/build/G/include/All.mch: #deps 2, deps mtime 1 (VALID)\n    include/All.pch\n    include/Flag.hpp\n\nbuild/G/src/b.o: #deps 2, deps mtime 1 (VALID)\n    src/b.cpp\n    include/Actor.hpp\n\nbuild/G/src/c.o: #deps 2, deps mtime 1 (VALID)\n    src/c.cpp\n    include/Flag.hpp\n"
+
+priv fn sources(files: Vec<str>, own: str) -> str { std.text.join(read_users(DEPS, files, own).map({ u => u.1.clone() }), " ") }
+
+test "the files that hold a changed header" {
+    assert sources(["include/Flag.hpp"], "") == "src/a.cpp src/c.cpp"
+    assert sources(["include/Flag.hpp"], "build/G/src/c.o") == "src/a.cpp"
+    assert sources(["include/Actor.hpp", "include/Flag.hpp"], "") == "src/a.cpp src/b.cpp src/c.cpp"
+    assert sources(["src/a.cpp"], "build/G/src/a.o") == ""
+}
+
+test "what a change of a header is called" {
+    let header = "class TActor : public TBase {\npublic:\n\tbool checkFlag(u32 flag) const { return mFlag & flag; }\n\tbool isAirborne() const\n\t{\n\t\treturn checkFlag(AIRBORNE) ? 1 : 0;\n\t}\n\tvoid fall() { if (isAirborne()) drop(); }\n\tvoid other() { rest(); }\n};\ninline void TActor::land()\n{\n\tisAirborne();\n}\n"
+    let (around, inside) = changed_names(header, "include/Actor.hpp b/include/Actor.hpp\n--- a/include/Actor.hpp\n+++ b/include/Actor.hpp\n@@ -4,4 +4,4 @@ public:\n \tbool isAirborne() const\n \t{\n-\t\treturn checkFlag(AIRBORNE) ? 1 : 0;\n+\t\treturn mFlag & AIRBORNE ? 1 : 0;\n \t}\n")
+    // A file that calls only `fall` uses the change too.
+    assert std.text.join(around, " ") == "isAirborne TActor fall land"
+    assert inside.contains("mFlag") && !inside.contains("drop")
+}
