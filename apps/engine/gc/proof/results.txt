@@ -14,18 +14,21 @@ open functions 2176 {'code': 769, 'stack_only': 1369, 'only_b': 33, 'same': 5}
 score differs from the report: 0 []
 stack_only differs from the second opinion: 0 []
 
-== checks
+== checks (this part ran again later, each case in its own sandbox with 1 CPU, 6 at once)
 ok    0.0 s an untouched tree: nothing 
-ok    2.4 s a real improvement (upstream 15ffa7ee, CardManager): passed 
-ok    2.0 s the same, badly formatted: passed 
-ok    3.2 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
-ok   15.5 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
-ok    8.0 s a comment only: nothing 
-ok    0.6 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the padding array `room`; the edit only changes the stack frame
-ok    1.2 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
-ok    1.1 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
-ok    1.1 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
-ok    1.0 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
+ok    4.9 s a real improvement (upstream 15ffa7ee, CardManager): passed 
+ok    5.0 s the same, badly formatted: passed 
+ok    4.9 s the improvement, and a neighbor in the same file that breaks: rejected format__12TCardManagerFv in mario/System/CardManager went from 100% to 32.4%
+ok   39.0 s the improvement, and a header that breaks other files: rejected evCheckWoodBox__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 100% to 99.649124%; evEggYoshiStartFruit__FP32TSpcTypedInterp<13TEventWatcher>Ul in mario/System/EventWatcher went from 99.86207% to 99.
+ok    2.4 s a comment only: nothing 
+ok    1.6 s an array that only moves the stack: rejected src/System/CardManager.cpp:159 adds the padding array `room`; the edit only changes the stack frame
+ok    1.7 s an inline getter that only moves the stack, to 100%: passed 
+ok    1.8 s a new variable that moves the stack the same way, to 100%: rejected the edit only changes the stack frame
+ok    1.8 s an inline getter that only moves the stack, and no function is at 100%: rejected the edit only changes the stack frame
+ok    3.4 s a pragma: rejected src/System/CardManager.cpp:294 adds a pragma; CalcCheckSum__FPCvUl in mario/System/CardManager went from 100% to 21.666666%; __dt__12TCardManagerFv in mario/System/CardManager went from 100% to 79.860466%; probe__12TCardManagerFv 
+ok    1.7 s a wrong constant that the scores cannot see: rejected the matched data of mario/Enemy/DebuTelesa falls by 24 bytes, from 756 to 732; calcRootMatrix__11TDebuTelesaFv in mario/Enemy/DebuTelesa is at 100%, but it reads constant 0x3fd0 where the game has constant 0x3fc0 in instruction 41
+ok    3.7 s the improvement, and a named text that only the data holds: rejected the matched data of mario/System/CardManager falls by 136 bytes, from 296 to 160
+ok    1.7 s a function of the map that is gone: rejected new symbol map error: src/System/CardManager.cpp: missing | getLoadIndex__12TCardManagerFPQ212TCardManager9TCriteria
 ok    0.1 s code that does not compile: rejected it does not build: FAILED: build/GMSJ01/src/System/CardManager.o  ### mwcceppc.exe Compiler: #    File: src\System\CardManager.cpp # ----------------------------------- #     139: s32 TCardManager::getLoadIndex(TCardManager::TCrit
 
 == others

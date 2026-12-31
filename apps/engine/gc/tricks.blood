@@ -70,27 +70,36 @@ pub fn find_tricks(file: str, source: str, added: Vec<u64>, in_game: str -> bool
     for t in ts {
         if starts_word(t.text) { uses.insert(t.text.clone(), (uses.lookup(t.text) ?? 0) + 1) }
     }
+    for token in ts {
+        if !new.contains(token.line) { continue }
+        let t = token.text
+        let at = "$file:${token.line}"
+        if t.starts_with("#") && t[1..].trim().starts_with("pragma") { out.push("$at adds a pragma") }
+        if t == "asm" || t == "__asm" || t == "__asm__" { out.push("$at adds inline assembly") }
+        if t == "register" { out.push("$at adds `register`") }
+        if t == "_Pragma" || t == "__pragma" { out.push("$at adds a pragma") }
+    }
+    for s in statements(ts) {
+        if new.contains(ts[s.to].line) || (s.from < s.to && new.contains(ts[s.from].line)) { check_statement(file, ts, s, uses, { n => in_game(n) }, mut out) }
+    }
+    out
+}
+
+/// The tokens from the last `;`, `{` or `}` up to the next `;` or `{`, and where they stand.
+priv struct Statement { from: u64, to: u64, in_body: bool, inner: Scope }
+
+priv fn statements(ts: Vec<Token>) -> Vec<Statement> {
+    let out: Vec<Statement> = []
     let scopes: Vec<Scope> = []
-    // The statement that runs from the last `;`, `{` or `}`.
     let from: u64 = 0
     for i in 0..ts.len() {
         let t = ts[i].text
         let in_body = scopes.contains(.Body)
-        if new.contains(ts[i].line) {
-            let at = "$file:${ts[i].line}"
-            if t.starts_with("#") && t[1..].trim().starts_with("pragma") { out.push("$at adds a pragma") }
-            if t == "asm" || t == "__asm" || t == "__asm__" { out.push("$at adds inline assembly") }
-            if t == "register" { out.push("$at adds `register`") }
-            if t == "_Pragma" || t == "__pragma" { out.push("$at adds a pragma") }
-        }
         if t.starts_with("#") {
             if from == i { from = i + 1 }
             continue
         }
-        if t == ";" || t == "{" {
-            let inner = if scopes.is_empty() { Scope.Space } else { scopes[scopes.len() - 1] }
-            if new.contains(ts[i].line) || (from < i && new.contains(ts[from].line)) { check_statement(file, ts, from, i, in_body, inner, uses, { n => in_game(n) }, mut out) }
-        }
+        if t == ";" || t == "{" { out.push(Statement { from, to: i, in_body, inner: if scopes.is_empty() { Scope.Space } else { scopes[scopes.len() - 1] } }) }
         if t == "{" {
             scopes.push(scope_of(ts, from, i, in_body))
             from = i + 1
@@ -118,7 +127,8 @@ priv fn scope_of(ts: Vec<Token>, from: u64, to: u64, in_body: bool) -> Scope {
 }
 
 /// Looks at one declaration: `volatile` or a padding array in a function, and a static thing that nothing uses.
-priv fn check_statement(file: str, ts: Vec<Token>, from: u64, to: u64, in_body: bool, inner: Scope, uses: Map<str, u64>, in_game: str -> bool, mut out: Vec<str>) {
+priv fn check_statement(file: str, ts: Vec<Token>, s: Statement, uses: Map<str, u64>, in_game: str -> bool, mut out: Vec<str>) {
+    let Statement { from, to, in_body, inner } = s
     if inner == .Values || from >= to { return }
     let at = "$file:${ts[from].line}"
     let depth: u64 = 0
@@ -155,6 +165,40 @@ priv fn check_statement(file: str, ts: Vec<Token>, from: u64, to: u64, in_body: 
     if in_body && inner == .Body && array && (used < 2 || is_padding(name)) { out.push("$at adds the padding array `$name`") }
     // A static member belongs to its class, and other files can use what a header holds.
     if is_static && inner != .Type && !file.ends_with(".h") && !file.ends_with(".hpp") && used < 2 && !in_game(name) { out.push("$at adds the static `$name`, and nothing uses it") }
+}
+
+/// How many local variables the functions of a file declare. Parameters do not count.
+pub fn local_variables(source: str) -> u64 {
+    let ts = tokens(source)
+    let all: u64 = 0
+    for s in statements(ts) {
+        if s.inner != .Body || s.from >= s.to || is_statement(ts[s.from].text) { continue }
+        // `for (int i = 0;`
+        let from = if ts[s.from].text == "for" { s.from + 2 } else { s.from }
+        let words: u64 = 0
+        let depth: u64 = 0
+        let names: u64 = 0
+        for i in from..s.to {
+            let t = ts[i].text
+            if names == 0 && depth == 0 && (t == "=" || t == "(" || t == "[" || t == ",") {
+                // One word is a call or a plain statement, not a declaration.
+                if words < 2 { break }
+                names = 1
+            }
+            if t == "(" || t == "[" || t == "<" { depth += 1 }
+            else if t == ")" || t == "]" || t == ">" { if depth > 0 { depth -= 1 } }
+            else if depth > 0 { continue }
+            else if t == "," { names += 1 }
+            else if names == 0 && starts_word(t) { if i == from || ts[i - 1].text != ":" { words += 1 } }
+            else if names == 0 && t != "*" && t != "&" && t != ":" {
+                words = 0
+                break
+            }
+        }
+        if names == 0 && words >= 2 && ts[s.to].text == ";" { names = 1 }
+        all += names
+    }
+    all
 }
 
 priv fn is_statement(word: str) -> bool {

@@ -18,7 +18,7 @@ Read the new diff before the next idea. You can edit directly. Keep edits small 
 A real match means plausible game code at 100% under real MWCC with a passed final check.
 At 100% an independent reviewer checks the source. A forced match is saved as a clue. Remove the nudge and run why.
 Find the real type, inline, member, statement order or constant that makes the same compiler choice.
-A search score alone proves nothing. A stack-only change does not count. No other function may get worse or disappear.
+A search score alone proves nothing. A stack-only change counts only when it reaches 100% without a new variable. No other function may get worse or disappear.
 Keep partial gains with keep_variant and keep working toward 100%.
 Use finish only for a match or when out of ideas. Explain why the source makes sense. Set out_of_ideas when exhausted.
 If the final check saves a partial result and says you can continue, try another idea. Your best accepted patch is safe.
