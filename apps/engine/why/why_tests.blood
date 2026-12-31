@@ -329,9 +329,13 @@ priv fn ask(r: Record, source: str, line: i64) -> Vec<str> needs { std.sys.Fs } 
 
 test "real code of the game that ours can write out" {
     provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("$PEOPLE_CODE_AT/src")?
+        std.sys.write_text("$PEOPLE_CODE_AT/inlines.tsv", INLINES)?
+        // The base of a shared game: a worker made this one up, and calls it.
         std.sys.Fs.make_dir_all("$BASE/src")?
-        std.sys.write_text("$BASE/inlines.tsv", INLINES)?
-        std.sys.write_text("$BASE/src/a.cpp", "{\n    up = wall->getNormal().y;\n}\n")?
+        std.sys.write_text("$BASE/inlines.tsv", "getUp__12TBGCheckDataCFv\t-\tTBGCheckData::mNormal;\t-\t-\t90\tsrc/a.cpp:1\n")?
+        std.sys.write_text("$BASE/src/a.cpp", "up = wall->getUp().y;\n")?
+        std.sys.write_text("$PEOPLE_CODE_AT/src/a.cpp", "{\n    up = wall->getNormal().y;\n}\n")?
         let .Some(record) = read_record(TOUCHES, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
         let getter = "`TBGCheckData::getNormal()` can be what ours writes out at line 2 `f32 y = data->mNormal.y;`. Finished code calls it 36 times, such as src/a.cpp:2 `up = wall->getNormal().y;`."
         let change = "`mFlags |= ...` in place of `mFlags = mFlags | ...` at line 3. The compiler reads `mFlags` again for it."
@@ -340,31 +344,40 @@ test "real code of the game that ours can write out" {
         assert ask(record, "\n    f32 y = data->mNormal.y;", 2) == [getter]
         let row = "height__FP12TBGCheckData\t{home}\tTBGCheckData::mNormal;\t-\t-\t3\t{place}\nshort\t-\n"
         // A body in another file, or one that comes later, cannot stand there.
-        std.sys.write_text("$BASE/src/walker.cpp", "static f32 height(TBGCheckData* data) {\n")?
+        std.sys.write_text("$PEOPLE_CODE_AT/src/walker.cpp", "static f32 height(TBGCheckData* data) {\n")?
         let earlier = "\nstatic f32 height(TBGCheckData* data) {\n    f32 y = data->mNormal.y;"
         let later = "\n    f32 y = data->mNormal.y;\nstatic f32 height(TBGCheckData* data) {"
         for (home, source, line, shown) in [("src/walker.cpp:1", earlier.clone(), 3i64, 1u64), ("src/walker.cpp:1", later, 2, 0), ("src/a.cpp:1", earlier.clone(), 3, 0)] {
-            std.sys.write_text("$BASE/inlines.tsv", row.replace("{home}", home).replace("{place}", ""))?
+            std.sys.write_text("$PEOPLE_CODE_AT/inlines.tsv", row.replace("{home}", home).replace("{place}", ""))?
             assert ask(record, source, line).len() == shown
         }
-        // A place that is not a line of a file of the base.
-        for (place, shown) in [("src/a.cpp:3", 1u64), ("", 1), ("src/a.cpp:9", 0), ("src/a.cpp:x", 0), ("src/a.cpp", 0), ("src:1", 0), ("none.cpp:1", 0), ("../gc-base/src/a.cpp:1", 0), (":", 0)] {
-            std.sys.write_text("$BASE/inlines.tsv", row.replace("{home}", "-").replace("{place}", place))?
+        // A place that is not a line of a file of the people.
+        for (place, shown) in [("src/a.cpp:3", 1u64), ("", 1), ("src/a.cpp:9", 0), ("src/a.cpp:x", 0), ("src/a.cpp", 0), ("src:1", 0), ("none.cpp:1", 0), ("../people/src/a.cpp:1", 0), (":", 0)] {
+            std.sys.write_text("$PEOPLE_CODE_AT/inlines.tsv", row.replace("{home}", "-").replace("{place}", place))?
             assert ask(record, earlier, 3).len() == shown
         }
     }
 }
 
+test "no table of the people's code" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("$BASE/src")?
+        std.sys.write_text("$BASE/inlines.tsv", INLINES)?
+        let .Some(record) = read_record(TOUCHES, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
+        assert ask(record, "\n    f32 y = data->mNormal.y;", 2) == ["The prepared game has no table of the inline functions that people wrote, so none is named here."]
+    }
+}
+
 test "no accessor of an own field" {
     provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all(BASE)?
+        std.sys.Fs.make_dir_all(PEOPLE_CODE_AT)?
         let .Some(record) = read_record(TOUCHES, "bind__7TWalkerFv") else { fail Failed { why: "no record" } }
         // A function that does more than read, copy or set the member is no accessor.
         for (operators, read, shown) in [
             ("-", "data->mNormal.y", 1u64), ("-", "data.mNormal.y", 1), ("-", "mNormal.y", 0), ("-", "this->mNormal.y", 0), ("=;", "mNormal.y", 0),
             ("-", "mNormal.y + data->mNormal.y", 1), ("|;=;", "mNormal.y", 1),
         ] {
-            std.sys.write_text("$BASE/inlines.tsv", "getNormal__12TBGCheckDataCFv\t-\tTBGCheckData::mNormal;\t-\t$operators\t36\t\n")?
+            std.sys.write_text("$PEOPLE_CODE_AT/inlines.tsv", "getNormal__12TBGCheckDataCFv\t-\tTBGCheckData::mNormal;\t-\t$operators\t36\t\n")?
             assert ask(record, "\n f32 y = $read;", 2).len() == shown
         }
     }

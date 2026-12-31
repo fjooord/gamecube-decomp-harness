@@ -94,6 +94,8 @@ priv fn answer(args: Vec<str>, tools: str, scratch: str) -> str needs { std.sys.
                 _ => ?,
             }
         }
+        // For like.py: the only place of the revision is PEOPLE.
+        "people" => PEOPLE.clone()
         _ => fail Wrong { why: USAGE },
     }
 }

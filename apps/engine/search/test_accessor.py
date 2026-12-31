@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 import accessor
-from accessor import Game, Mistake, find_accessor, find_member, find_sites, judge, places_of, read_mistakes, replaced, world
+from accessor import Game, Mistake, by_workers, find_accessor, find_member, find_sites, judge, name_in_object, places_of, read_mistakes, replaced, world
 
 HEADER = b"""class TBase { public: int mState; };
 class TFoo : public TBase {
@@ -73,6 +73,50 @@ class Sites(unittest.TestCase):
         for member, name in (("TFoo::mNone", "getState"), ("TNone::mState", "getState"), ("TFoo::mState", "getNone"), ("TFoo::mState", "getBoth")):
             with self.subTest(member + name), self.assertRaises(accessor.Wrong):
                 sites(member, name)
+
+
+class People(unittest.TestCase):
+    OLD = b"""#include "Foo.hpp"
+TFoo::TFoo() { mState = 0; }
+TFoo::~TFoo() { }
+void TFoo::run()
+{
+	mState = 1;
+	mPos.x = 0.0f;
+}
+void TBar::run() { mState = 2; }
+DEFINE_NERVE(TNerveFoo, TLiveActor)
+{
+	return true;
+}
+void ff(TFoo* foo) { g(foo); }
+"""
+
+    def left_out(self, old, new, path="src/foo.cpp"):
+        """Which of these functions of the unit `foo` do not count when `path` changes like this."""
+        changed = by_workers({path: new, "src/bar.cpp": b"void gg() {}"}, {path: old, "src/bar.cpp": b"void gg() {}"}, {"foo": "src/foo.cpp", "bar": "src/bar.cpp"})
+        return [s for s in ("__ct__4TFooFv", "__dt__4TFooFv", "run__4TFooFv", "run__4TBarFv", "execute__9TNerveFooCFP24TSpineBase<10TLiveActor>", "ff__FP4TFoo", "__sinit_foo_cpp") if changed("foo", s)]
+
+    def test_only_the_function_with_the_change(self):
+        for old, new, wanted in (
+            (b"", b"", []),
+            (b"mState = 1", b"setState(1)", ["run__4TFooFv", "__sinit_foo_cpp"]),
+            (b"\tmPos.x = 0.0f;\n", b"", ["run__4TFooFv", "__sinit_foo_cpp"]),
+            (b"~TFoo() { }", b"~TFoo() { stop(); }", ["__dt__4TFooFv", "__sinit_foo_cpp"]),
+            (b"return true", b"return false", ["execute__9TNerveFooCFP24TSpineBase<10TLiveActor>", "__sinit_foo_cpp"]),
+            (b"g(foo)", b"h(foo)", ["ff__FP4TFoo", "__sinit_foo_cpp"]),
+        ):
+            with self.subTest(new):
+                self.assertEqual(self.left_out(self.OLD, self.OLD.replace(old, new)), wanted)
+
+    def test_a_function_of_a_header_and_a_file_that_people_do_not_have(self):
+        header = b"class TFoo {\n\tvoid run() { mState = 1; }\n\tTFoo() { }\n};\n"
+        self.assertEqual(self.left_out(header, header.replace(b"1", b"2"), "include/Foo.hpp"), ["run__4TFooFv"])
+        self.assertEqual(self.left_out(b"", self.OLD), ["__ct__4TFooFv", "__dt__4TFooFv", "run__4TFooFv", "run__4TBarFv", "execute__9TNerveFooCFP24TSpineBase<10TLiveActor>", "ff__FP4TFoo", "__sinit_foo_cpp"])
+
+    def test_names_of_the_compiler(self):
+        for symbol, wanted in (("@80@__dt__4TFooFv", ("~TFoo", "TFoo")), ("__mi__Q29JGeometry8TVec3<f>CFv", ("operator", "TVec3")), ("main", ("main", "")), ("load__Q26JDrama4TFooFv", ("load", "TFoo"))):
+            self.assertEqual(name_in_object(symbol), wanted)
 
 
 MISTAKES = r"""[1/2] MWCC build/GMSJ01/src/foo.o

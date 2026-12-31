@@ -11,7 +11,8 @@ pub struct Classes { all: Vec<Class>, names: Map<str, u64> }
 pub struct Verdict { class: str, name: str, word: str }
 
 /// The newest upstream revision, which only people wrote. The base of a shared game also holds matches of workers, and their getters
-/// must not count as what people do. Raise it by hand, and only to a revision of github.com/doldecomp/sms.
+/// must not count as what people do. Raise it by hand, only to a revision of github.com/doldecomp/sms, and then prepare the game again.
+/// The other tools ask `gc people` for it.
 pub const PEOPLE: str = "15ffa7ee5fa9a29f19189bc630e52a0c7d056ae4"
 
 /// The sources of that revision, and the classes of its headers.
