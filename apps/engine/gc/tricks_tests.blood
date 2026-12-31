@@ -52,15 +52,39 @@ test "plain code has no trick" {
 }
 
 test "the local variables that a file declares" {
-    let cases: Vec<(str, u64)> = [
+    let cases: Vec<(str, i64)> = [
         ("g(x); x = y; T::sCount = x; mTimer += 1; a->b = 2; return x;", 0),
         ("int a; const JGeometry::TVec3<f32>& v = get(x, y); char pad[8]; Vec p(1, 2);", 4),
         ("int a = g(x, y), *b, c[2];", 3),
         ("for (int i = 0; i < 4; ++i) { if (x) { f32 z = 1.0f; } else { g(x); } }", 2),
+        ("for (int i = 0; i < a->b; ++i) { g(i); }", 1),
         ("switch (x) { case 1: y = 2; break; default: g(y); }", 0),
         ("TVec3<f32> v[] = { a, b };", 1),
     ]
-    for (body, wanted) in cases { assert local_variables("int sGlobal;\nstruct T { int member; };\nvoid f(int x, int y)\n{\n$body\n}\n") == wanted }
+    for (body, wanted) in cases { assert local_variables("int sGlobal;\nstruct T { int member; };\nvoid f(int x, int y)\n{\n$body\n}\n").all == wanted }
+}
+
+test "a loop in place of repeated statements adds no variable" {
+    let cases: Vec<(str, str, bool)> = [
+        ("g(a[0]); g(a[1]);", "for (int i = 0; i < 2; ++i) g(a[i]);", false),
+        ("g(a[0]); g(a[1]);", "for (int i = 0; i < ARRAY_COUNT(a); i++) { if (a[i]) { g(a[i]); } }", false),
+        ("g(a[1]); g(a[0]);", "for (int i = 1; i >= 0; --i) g(a[i]);", false),
+        // It replaces nothing.
+        ("g(a[0]);", "for (int i = 0; i < n; ++i) g(a[i]);", true),
+        // It runs once, or it can.
+        ("g(a[0]); g(a[1]);", "for (int i = 0; i < 1; ++i) g(a[i], a[1]);", true),
+        ("g(a[0]); g(a[1]);", "for (int i = 0; i <= 0; ++i) g(a[i], a[1]);", true),
+        ("g(a[0]); g(a[1]);", "for (int i = 0; i < 2; i += 2) g(a[i], a[1]);", true),
+        // Nothing in it uses the counter.
+        ("g(a[0]); g(a[1]);", "for (int i = 0; i < 2; ++i) {} g(a[0], a[1]);", true),
+        ("g(a[0]); g(a[1]);", "for (int i = 0; i < 2; ++i) h(); i = 0;", true),
+        // A name for a value stays a new variable, also next to a loop.
+        ("g(a[0]); g(a[1]);", "T* b = a; g(b[0]); g(b[1]);", true),
+        ("g(a[0]); g(a[1]); g(a[2]);", "for (int i = 0; i < 3; ++i) { T b = a[i]; g(b); }", true),
+        ("g(a[0]); g(a[1]);", "for (int i = 0, n = 2; i < n; ++i) g(a[i]);", true),
+        ("int b = 1; g(b);", "g(1);", false),
+    ]
+    for (before, after, wanted) in cases { assert adds_local(local_variables("void f()\n{\n$before\n}\n"), local_variables("void f()\n{\n$after\n}\n")) == wanted }
 }
 
 test "only added lines count" {
