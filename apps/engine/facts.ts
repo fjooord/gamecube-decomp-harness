@@ -46,6 +46,24 @@ function editRows(r: Report) {
   return record(r.edits) && Array.isArray(r.edits.rows) ? r.edits.rows.filter(record) : []
 }
 
+function location(row: Record<string, unknown>, fallback: string) {
+  return typeof row.file === "string" && Array.isArray(row.lines)
+    ? row.file + ":" + [...new Set(row.lines)].join("-") : String(row.file ?? fallback)
+}
+
+function editSummary(r: Report, row: Record<string, unknown>) {
+  const affected = others(row)
+  const names = Array.isArray(row.enclosing) ? row.enclosing : []
+  const owner = names[0] ?? affected[0]?.function ?? (row.side ? "outside target" : r.symbol)
+  const count = names.length || Number(row.othersCount ?? 0)
+  const target = row.target ?? row.without
+  const effects = new Set(affected.map(x => x.without))
+  if (!effects.size || target !== "nothing changes") effects.add(target)
+  const flags = [row.side && "side", row.clearFake && "clearFake", row.dead && "dead"].filter(Boolean)
+  return [location(row, r.source), String(owner) + (count > 1 ? " +" + (count - 1) : ""),
+    [...effects].join(", "), ...flags].join(" | ")
+}
+
 // Only the two successful by-place proofs from gc check grant this exception.
 export function byPlace(evidence?: readonly string[]) {
   return evidence?.some(line =>
@@ -64,8 +82,7 @@ export function ruleNudge(r: Report, check: Check) {
   const made = Array.isArray(row.made) ? row.made.filter(record) : []
   const name = made.find(x => x.map === false && typeof x.form === "string")?.form ?? "this function"
   const places = Array.isArray(row.places) && row.places.length ? row.places.filter(record) : [row]
-  const lines = places.map(p => typeof p.file === "string" && Array.isArray(p.lines)
-    ? p.file + ":" + [...new Set(p.lines)].join("-") : String(row.text ?? r.source))
+  const lines = places.map(p => location(p, r.source))
   const affected = others(row)[0]?.function ?? r.symbol
   const reason = row.dead
     ? { why: "Removing this edit changes no function.", hint: "This edit changes nothing. Take it out." }
@@ -87,9 +104,10 @@ export function forJudge(r: Report) {
   const locals = new Set(rows.filter(stack).flatMap(row =>
     Array.isArray(row.oneUseLocal) ? row.oneUseLocal.filter(name => typeof name === "string") : []))
   const warnings = [...locals].slice(0, 12).map(name => `${name} is read once, and without it only the stack differs.`)
-  const edits = { complete: measured.complete === true, omitted: Math.max(0, rows.length - 12),
-    ...(warnings.length && { warnings }),
-    rows: rows.sort((a, b) => priority(a) - priority(b)).slice(0, 12) }
+  rows.sort((a, b) => priority(a) - priority(b))
+  const summaries = rows.slice(12).sort((a, b) => Number(stack(b)) - Number(stack(a))).map(x => editSummary(r, x))
+  const edits = { complete: measured.complete === true, omitted: summaries.length, rows: rows.slice(0, 12),
+    ...(warnings.length && { warnings }), ...(summaries.length && { summaries }) }
   // Never use counts from a worker's tree, even when reading an older journal.
   const forms = r.forms.filter(record).slice(0, 12).map(({ form, added, removed, owner, people, peopleAny, onlyThisRun }) =>
     ({ form, added, removed, owner, people, peopleAny, onlyThisRun }))

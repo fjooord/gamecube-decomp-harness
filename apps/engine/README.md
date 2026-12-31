@@ -153,6 +153,7 @@ After a 100% check, a one-core offline copy of that job's game version compares 
 The temporary commit exists only in that copy. A `facts` event saves the report and time, or the failed step.
 The reviewer gets a shorter `facts` field with slot alignment, possible callees and other exact edits.
 It shows up to 12 edit effects, prioritizing clear fakes, side and dead edits, then stack-only changes. The judge sees only pre-run form counts.
+Each remaining edit gets a summary with its location, function when known and undo effects. Stack differences come first in the summaries.
 `onlyThisRun` marks forms without an earlier example. A changed callee carries its origin.
 When a quoted or inspected file changed in this run, the engine lists the functions affected by its published patches.
 These changes cannot independently support another match. The list follows the worker's pinned commit through refreshes and audits.

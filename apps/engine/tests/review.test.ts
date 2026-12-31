@@ -83,6 +83,19 @@ test("an unused edit is refused, while cosmetic and incomplete evidence stay wit
     expect((await assess(facts)).requests).toHaveLength(1)
 })
 
+test("the judge gets a line for every omitted edit with stack differences first", () => {
+  const rows = [
+    { file: "one.cpp", lines: [4, 4], side: true, enclosing: ["Clock::start"], without: "instructions" },
+    { file: "two.cpp", lines: [7, 9], side: true, without: "other functions", target: "nothing changes",
+      others: [{ function: "Clock::stop", without: "stack only" }] },
+    { file: "three.cpp", lines: [1, 1], side: true, dead: true, enclosing: ["Clock::read"], without: "nothing changes" }
+  ]
+  const { edits } = forJudge(report(...Array(12).fill(fake), ...rows))
+  expect(edits.rows).toHaveLength(12)
+  expect(edits.summaries).toEqual(["two.cpp:7-9 | Clock::stop | stack only | side",
+    "one.cpp:4 | Clock::start | instructions | side", "three.cpp:1 | Clock::read | nothing changes | side | dead"])
+})
+
 test("a supported import goes to the judge even when a row is marked clearFake", async () => {
   const { requests } = await assess(report(fake), { support: "Check the other caller." })
   expect(requests[0].support?.claim).toBe("Check the other caller.")
@@ -186,7 +199,8 @@ test("the judge sees stack-only edits first and only counts from before the run"
       { form: "getY()", game: 909 }], alternatives: probe, relocations: probe })
   const text = JSON.stringify(reviewInput(job, "", "", "", "", [], facts))
   const shown = JSON.parse(text).facts
-  expect(shown.edits).toEqual({ complete: true, omitted: 2, rows: [...rows.slice(12), ...rows.slice(0, 10)] })
+  expect(shown.edits).toMatchObject({ complete: true, omitted: 2, rows: [...rows.slice(12), ...rows.slice(0, 10)] })
+  expect(shown.edits.summaries).toHaveLength(2)
   expect(shown.forms).toEqual([{ form: "getX()", people: 0, peopleAny: 0, onlyThisRun: true }, { form: "getY()" }])
   expect(shown.calls).toEqual([{ origin: "changed this run" }])
   expect(shown.guide.onlyThisRun).toContain("no independent support")
