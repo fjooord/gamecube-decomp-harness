@@ -3,6 +3,9 @@
 /// It first prints where the file is that search can write. Then it answers each line of its input with one JSON line:
 /// `try` compiles the file and measures the function. `look` does the same and remembers the code. `cut` tells if the file, now
 /// without its other functions, still gives that code. `types` answers all messages of the compiler.
+///
+/// `measure --compare` is for accessor. Each line of its input names a unit and two objects, with tabs between them. It answers one
+/// JSON line for each function whose code differs between the two.
 namespace gc
 
 @derive(std.Json)
@@ -66,6 +69,21 @@ priv fn messages(b: Trial) -> str needs { std.sys.Process } {
     "${std.text.from_utf8_lossy(run.stdout)}${std.text.from_utf8_lossy(run.stderr)}"
 }
 
+@derive(std.Json)
+priv struct Changed { unit: str, function: str, differs: str }
+
+/// What differs between two objects of one unit: only the stack frame, or more.
+priv fn compare_files(line: str) needs { std.sys.Fs, std.sys.Stdio } fails { BadObject, std.sys.IoError } {
+    let parts = line.split("\t")
+    let a = Object.parse(std.sys.Fs.read(parts[1])?)?
+    let b = Object.parse(std.sys.Fs.read(parts[2])?)?
+    for f in a.functions {
+        let .Some(g) = b.function(f.name) else { continue }
+        let differs = match compare_functions(a, f, b, g) { .Same => continue, .Stack => "stack", .Code => "code" }
+        say(std.json.encode(Changed { unit: parts[0].clone(), function: f.name.clone(), differs }))
+    }
+}
+
 priv fn option(args: Vec<str>, name: str) -> str {
     for i in 1..args.len() { if args[i - 1] == name { return args[i].clone() } }
     ""
@@ -94,6 +112,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Proc
     defer clean(scratch)
     try {
         let args = std.os.args()
+        if args.contains("--compare") {
+            let left = std.bytes.Bytes.new()
+            while next_line(mut left) is .Some(line) { compare_files(line)? }
+            return 0
+        }
         let here = std.path.parent(std.sys.Process.self_path()?) ?? "/opt/gc"
         std.sys.Fs.make_dir_all(scratch)?
         let b = open_trial(option(args, "--function"), option(args, "--unit"), here, scratch)?
