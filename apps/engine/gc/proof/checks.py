@@ -15,6 +15,7 @@ WANWAN, TARGET, CLAMP = "src/Enemy/bosswanwan.cpp", "\tJGeometry::TVec3<f32> pos
 FRAME, OWN = "only the stack frame supports this edit", "calls `getPosition()` for `mPosition`, a field of its own class"
 POINT, POSITION = "include/Enemy/PathNode.hpp", "\t\t\treturn unk0->getPosition();\n\n\t\treturn unk4;\n"
 HOOK, GRAPH = "src/Enemy/riccohook.cpp", "self->unk124->unk0 == nullptr || self->unk124->unk0->isDummy()"
+ANIMALS, ANIMALS_H, CLIP = "src/Animal/AnimalManager.cpp", "include/Animal/AnimalManager.hpp", "clipEnemies__18TAnimalManagerBaseFPQ26JDrama9TGraphics"
 INIT = "filledInitData___12TCardManagerFP12CARDFileInfo"
 git = lambda *a: subprocess.run(["git", *a], cwd="/work", capture_output=True, text=True, check=True).stdout
 
@@ -127,6 +128,12 @@ CASES = {
         lambda: (edit(WANWAN, TARGET, TARGET.replace("mCurrentTarget", "getCurrentTarget()")), edit(WANWAN, CLAMP, "diff = MsMax(diff, -turnSpeed);")),
         lambda a: a["status"] == "passed" and a["better"][0]["to"] == 100 and len(a["warnings"]) == 1 and "calls `getCurrentTarget()` for `mCurrentTarget`" in a["warnings"][0],
     ),
+    "an own getter that the instructions prove": (
+        lambda: (edit(ANIMALS_H, "\tvoid loadSaveParams_(const char*);\n", "\tvoid loadSaveParams_(const char*);\n\tf32 getViewClipNear() const { return mViewClipNear; }\n\tconst f32& getViewClipFar() const { return *mViewClipFarPtr; }\n"),
+                 edit(ANIMALS, "mViewClipNear, *mViewClipFarPtr", "getViewClipNear(), getViewClipFar()"), edit(ANIMALS, "actor->mPosition;", "actor->getPosition();")),
+        lambda a: any("calls `getViewClipNear()`" in w and "But instructions prove this getter: with `mViewClipNear` in its place" in w for w in a["warnings"]) and not any("getViewClipNear" in r for r in a["reasons"]),
+        ["--function", CLIP],
+    ),
     "an own getter, and the history does not have the people's revision": (
         lambda: (forget_people(), edit(CARD, "s32 writeCount   = mWriteCount;", "s32 writeCount   = getWriteCount();")),
         lambda a: any(NEXT in w and "not counted" in w for w in a["warnings"]) and any(w.endswith("`mWriteCount`, a field of its own class") for w in a["warnings"]) and not any("getWriteCount" in r for r in a["reasons"]),
@@ -175,7 +182,8 @@ for name, (change, right, *more) in CASES.items():
     change()
     before = git("diff")
     start = time.time()
-    answer = gc(tool, "check", "--function", INIT, *(more[0] if more else []))
+    options = more[0] if more else []
+    answer = gc(tool, "check", *([] if "--function" in options else ["--function", INIT]), *options)
     took = time.time() - start
     remember_people()
     ok = "error" not in answer and right(answer)

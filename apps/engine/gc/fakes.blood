@@ -2,8 +2,9 @@
 /// the game's docs refute, a member read in two ways, a local or a store that nothing reads. It reads words and signs, and the classes of the headers.
 namespace gc
 
-/// A class of the headers. `getters` has the plain ones, `T getX() const { return mX; }`, with their member. `fields` has the class of each field.
-priv struct Class { bases: Vec<str>, getters: Map<str, str>, methods: Set<str>, fields: Map<str, str> }
+/// A class of the headers. `getters` has the plain ones, `T getX() const { return mX; }`, with their member, and `gives` what stands after
+/// `return`, such as `mX.y`. `fields` has the class of each field.
+priv struct Class { bases: Vec<str>, getters: Map<str, str>, gives: Map<str, str>, methods: Set<str>, fields: Map<str, str> }
 
 pub struct Classes { all: Vec<Class>, names: Map<str, u64> }
 
@@ -120,7 +121,11 @@ pub fn read_classes(source: str, mut into: Classes) {
             if first + 1 >= b.close || ts[b.close - 1].text != ";" || !starts_word(ts[first].text) { continue }
             let plain = true
             for i in first..b.close - 1 { let t = ts[i].text; if !is_word(t.byte(0)) && t != "." && t != "[" && t != "]" { plain = false } }
-            if plain { into.all[k].getters.insert(name, ts[first].text.clone()) }
+            if !plain { continue }
+            let gives = ""
+            for i in b.open + 2..b.close - 1 { gives.push(ts[i].text) }
+            into.all[k].gives.insert(name.clone(), gives)
+            into.all[k].getters.insert(name, ts[first].text.clone())
         }
     }
 }
@@ -128,7 +133,7 @@ pub fn read_classes(source: str, mut into: Classes) {
 priv fn class_place(name: str, mut into: Classes) -> u64 {
     if into.names.lookup(name) is .Some(k) { return k }
     into.names.insert(name.clone(), into.all.len())
-    into.all.push(Class { bases: [], getters: Map.new(), methods: Set.new(), fields: Map.new() })
+    into.all.push(Class { bases: [], getters: Map.new(), gives: Map.new(), methods: Set.new(), fields: Map.new() })
     into.all.len() - 1
 }
 
@@ -439,8 +444,12 @@ pub fn count_custom(c: Classes, source: str, class: str, getter: str, mut into: 
     }
 }
 
-/// What to say about the lines that an edit adds: the reasons to refuse it, and the warnings for the judge.
-pub struct Fakes { reasons: Vec<str>, warnings: Vec<str> }
+/// A getter for an own field that people read themselves. `gives` is the field, and `lines` are its new places in `file`.
+pub struct OwnGetter { text: str, class: str, name: str, gives: str, file: str, lines: Vec<u64> }
+
+/// What to say about the lines that an edit adds: the reasons to refuse it, and the warnings for the judge. `own` is a reason too, as long as
+/// no instruction needs the getter.
+pub struct Fakes { reasons: Vec<str> = [], warnings: Vec<str> = [], own: Vec<OwnGetter> = [] }
 
 /// `before` is the file in the base. Without `people` an own getter is only a warning.
 pub fn find_fakes(c: Classes, verdicts: Vec<Verdict>, people: Option<People>, file: str, before: str, after: str, added: Vec<u64>, mut out: Fakes) {
@@ -467,7 +476,14 @@ pub fn find_fakes(c: Classes, verdicts: Vec<Verdict>, people: Option<People>, fi
                 let known = answer_of(p.classes, h.class, h.name) != ""
                 for source in p.sources { if known { count_custom(p.classes, source, h.class, h.name, mut n) } else { count_custom(c, source, h.class, h.name, mut n) } }
                 let counted = "$text. People read the field itself in ${n.reads} methods, and call the getter in ${n.calls}"
-                if is_rare(n) { out.reasons.push(counted) } else { out.warnings.push(counted) }
+                if !is_rare(n) {
+                    out.warnings.push(counted)
+                    continue
+                }
+                let lines: Vec<u64> = []
+                for x in now { if x.key == h.key && added.contains(x.line) && !lines.contains(x.line) { lines.push(x.line) } }
+                let gives = if c.names.lookup(h.class) is .Some(k) { c.all[k].gives.lookup(h.name) ?? "" } else { "" }
+                out.own.push(OwnGetter { text: counted, class: h.class.clone(), name: h.name.clone(), gives, file: file.clone(), lines })
             }
             .Known => {
                 let text = "$at calls `${h.on}${h.name}()`, and docs/AGENT_MATCHING_TIPS.md calls that accessor ${h.member}"
@@ -509,7 +525,7 @@ priv fn read_people(scratch: str) -> Option<People> needs { std.sys.Process, std
 
 /// Runs `find_fakes` on every source that the edit changes. `changes` has the added lines of each file.
 pub fn look_for_fakes(changes: Vec<(str, Vec<u64>)>, scratch: str) -> Fakes needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    let out = Fakes { reasons: [], warnings: [] }
+    let out = Fakes {}
     if !changes.any({ x => is_source(x.0) && !x.1.is_empty() }) { return out }
     let classes = no_classes()
     let people = read_people(scratch)?
