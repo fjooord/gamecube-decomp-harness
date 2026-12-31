@@ -4,6 +4,7 @@ import { Effect } from "effect"
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { call } from "../fake"
+import { measureFacts } from "../facts"
 import { AgentHost } from "../mcp"
 import { sharedGame } from "../measure"
 import { prepareSwitch } from "../measure/switch"
@@ -256,6 +257,10 @@ if r.get("repair"):
     caller = git("show", r["rev"] + ":src/other.c")
     assert caller in ("caller", "supported")
     farther = [{"unit":"demo", "function":"fall"+str(i), "from":90, "to":89.91} for i in range(3)] if caller == "supported" else []
+    gains = [{"unit":"demo", "function":name, "from":90, "to":95} for name in ("demo","other","third")]
+    if caller == "supported":
+        gains += [{"unit":"demo", "function":"match"+str(i), "from":90, "to":100} for i in range(4)]
+    assert r["affected"] == gains + farther
     print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
         scoreAfter=95, nearer=[dict(unit="demo", function=name, to=95) for name in ("demo","other","third")],
         farther=farther, state="code", stackOnly=False, frameOnly=False, exactByPlace=False, orderOnly=False,
@@ -268,12 +273,32 @@ else:
 Path("src/value.c").write_text("damaged")
 print(json.dumps(dict(job=r["id"], source=r["source"], symbol=r["symbol"], revision=r["rev"],
     scoreAfter=100, state="stack only", stackOnly=True, frameOnly=False, exactByPlace=True,
-    orderOnly=False, wrongSlots=[], forms=[], calls=[], compiler=current,
+    orderOnly=False, wrongSlots=[], forms=[], calls=[], compiler=current, affected=r["affected"],
     alternatives=dict(tried=2, compiled=1, exact=[dict(label="move", change="test", worse=0)], tests=[["move",100]]),
     relocations=dict(tried=0,exact=[]))))
 `)
   return kit
 }
+
+test.skipIf(!ready)("exact matches send every affected function and both scores to the independent kit", async () => {
+  const dir = mkdtempSync("./test-affected-")
+  const game = mkdtempSync(resolve(dir, "game-"))
+  const j = new Journal(":memory:")
+  try {
+    const patch = fixture(game)("src/value.c", "forced")
+    const id = j.start(job)
+    const better = Array.from({ length: 20 }, (_, i) => ({
+      unit: "file" + i, function: "shared", from: 80, to: 90 + i / 2, change: "code", family: "same"
+    }))
+    const worse = [{ unit: "caller", function: "read", from: 91, to: 90, change: "frame" }]
+    const falls = [{ unit: "caller", function: "write", from: 90, to: 89.9, change: "code" as const, bytes: 0 }]
+    await Effect.runPromise(measureFacts(job, id, j, image, game, factsKit(dir), {
+      status: "passed", patch, score_before: 90, score_after: 100, reasons: [], better, worse, falls
+    }))
+    expect(j.export(id)!.facts[0].report.affected).toEqual([...better, ...worse, ...falls].map(
+      ({ unit, function: name, from, to }) => ({ unit, function: name, from, to })))
+  } finally { j.db.close(); rmSync(dir, { recursive: true, force: true }) }
+}, 30000)
 
 test.skipIf(!ready)("two incomplete repair measurements cause a named engine fault before review", async () => {
   const dir = mkdtempSync("./test-repair-facts-")

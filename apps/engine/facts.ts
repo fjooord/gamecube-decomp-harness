@@ -198,19 +198,29 @@ export function checkFacts(check: Pick<Check, "warnings" | "evidence" | "falls">
 }
 export type Facts = Partial<ReturnType<typeof forJudge>> & ReturnType<typeof checkFacts>
 
+const affectedRows = Schema.Array(Schema.Struct({
+  unit: Schema.NonEmptyString, function: Schema.NonEmptyString, from: Schema.Number, to: Schema.Number
+}))
+
 export const measureFacts = Effect.fn("engine.measureFacts")(function* (
-  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, patch: string, commit?: string, score = 100,
-  falls: Check["falls"] = []
+  job: Job, id: string, journal: Journal, image: string, game: string, kit: string, check: Check, commit?: string
 ) {
+  const { patch, score_after: score, falls } = check
+  if (score === null) return
   const dir = resolve(kit)
   let stage = "installation"
   const measure = Effect.gen(function* () {
     if (!existsSync(resolve(dir, "facts.py")) || !existsSync(resolve(dir, "gc"))) return
+    // The scorer moves allowed declines out of worse. The kit needs all users
+    // of a shared inline, even when the target itself is now exact.
+    stage = "affected functions"
+    const affected = yield* Schema.decodeUnknownEffect(affectedRows)([check.better ?? [], check.worse ?? [], falls ?? []].flat())
     stage = "sandbox"
     const box = yield* sandbox({ image, game, profile: { facts: dir }, cpus: 1, commandSeconds: 110 })
     stage = "candidate"
     const request = yield* box.exec(["python3", "-IS", "-c", candidate],
-      JSON.stringify({ id, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch, ...(score < 100 && { repair: true }) }), 10)
+      JSON.stringify({ id, symbol: job.symbol, unit: job.unit, source: job.source, commit, patch, affected,
+        ...(score < 100 && { repair: true }) }), 10)
     stage = "measurement"
     const raw = yield* box.exec(["nice", "-n", "19", "python3", "-B", "/facts/facts.py"], request)
     stage = "report"
