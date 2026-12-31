@@ -190,7 +190,7 @@ priv fn named_slot(r: Record, places: Vec<Option<i64>>, name: str) -> Option<i64
 }
 
 /// What the objects say. `frames_only`: nothing but stack frames supports the edit.
-priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], real: Vec<Trick> = [] }
+priv struct Seen { reasons: Vec<str> = [], frames_only: bool = false, moved: Vec<Moved> = [], sizes: Vec<SizeRow> = [], values: Vec<ValueRow> = [], warnings: Vec<str> = [], real: Vec<Trick> = [] }
 
 /// What an edit did to one function: `x` in the object `a`, `y` in `b`, and `g` in the original.
 pub fn read_move(a: Object, x: Function, b: Object, y: Function, target: Object, g: Function, code: bool) -> Moved {
@@ -238,6 +238,7 @@ priv fn read_objects(units: Vec<ProjectUnit>, base: Report, now: Report, better:
             if a.function(g.name) is .Some(x) && b.function(g.name) is .Some(y) {
                 let (old, new, theirs) = (read_body(a, x), read_body(b, y), read_body(target, g))
                 let how = compare_bodies(old, new)
+                if how != .Same { out.warnings.append_move(place_warnings(u.name, g.name, mixed_places(code_of(old.clone(), []), code_of(theirs.clone(), [])), mixed_places(code_of(new.clone(), []), code_of(theirs.clone(), [])))) }
                 if how == .Code {
                     let (was, now) = (wrong_operands(old, theirs), wrong_operands(new, theirs))
                     // The instructions were right and still are, so the code did not move.
@@ -469,6 +470,7 @@ pub fn check(function: str, wanted: str, at_once: u64, claim: Claim, tools: str,
     let (good, bad) = size_texts(seen.sizes)
     let (good_values, bad_values, value_warnings) = value_texts(seen.values)
     out.warnings.append_move(value_warnings)
+    out.warnings.append_move(seen.warnings)
     let proved = !seen.frames_only || !order.is_empty() || by_fact
     out.evidence.append_move(order)
     let lacks = ""

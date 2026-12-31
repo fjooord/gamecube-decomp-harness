@@ -1,0 +1,56 @@
+/// A line can use the wrong variable, and only a place in the stack shows it. The frame of an unfinished function is often moved as a whole, so
+/// a wrong place alone says nothing. But each place of ours must stand for one place of the original, and each place of the original for one of
+/// ours.
+namespace gc
+
+/// A place that has two partners or more. `at` is the place, in our frame when `is_ours`, `partners` are those in the other one.
+@derive(Eq, Show)
+pub struct Mixed { is_ours: bool, at: i64, partners: Vec<i64>, instructions: Vec<u64> }
+
+/// So many instructions in a row must agree with the original. Between wrong ones a few can agree by chance.
+const IN_A_ROW: u64 = 5
+
+priv fn stands_in_a_row(partners: Vec<i64>, i: u64) -> bool {
+    if partners[i] < 0 { return false }
+    let (from, end) = (i, i + 1)
+    while from > 0 && end - from < IN_A_ROW && partners[from - 1] >= 0 && partners[from - 1] + 1 == partners[from] { from -= 1 }
+    while end < partners.len() && end - from < IN_A_ROW && partners[end] == partners[end - 1] + 1 { end += 1 }
+    end - from == IN_A_ROW
+}
+
+/// Compares the places in the instructions that agree.
+pub fn mixed_places(ours: Code, target: Code) -> Vec<Mixed> {
+    let out: Vec<Mixed> = []
+    let pairs: Vec<(i64, i64, u64)> = []
+    let partners = align(ours.keys, target.keys)
+    for i in 0..partners.len() {
+        if !stands_in_a_row(partners, i) { continue }
+        let j = partners[i].to_u64()
+        if ours.body.masks[i] | target.body.masks[j] != 0 { continue }
+        if stack_place(ours.body.words[i]) is .Some(x) && stack_place(target.body.words[j]) is .Some(y) { pairs.push((x, y, i)) }
+    }
+    for is_ours in [true, false] {
+        let found: Vec<Mixed> = []
+        for (x, y, i) in pairs {
+            let (at, partner) = if is_ours { (x, y) } else { (y, x) }
+            match found.find_index({ m => m.at == at }) {
+                .None => found.push(Mixed { is_ours, at, partners: [partner], instructions: [i] }),
+                .Some(k) => if !found[k].partners.contains(partner) { found[k].partners.push(partner); found[k].instructions.push(i) },
+            }
+        }
+        out.append_move(found.filter({ m => m.partners.len() > 1 }))
+    }
+    out
+}
+
+/// What the worker should know: the places that this edit mixed up, or that show now because more instructions agree.
+pub fn place_warnings(unit: str, function: str, before: Vec<Mixed>, now: Vec<Mixed>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in now {
+        // An edit can move our frame as a whole. The places of the original stay.
+        if before.any({ w => w.is_ours == m.is_ours && (if m.is_ours { w.partners == m.partners } else { w.at == m.at }) }) { continue }
+        let (one, two) = if m.is_ours { ("the place ${m.at} of our frame stands for the places", "of the original") } else { ("the place ${m.at} of the original stands for the places", "of our frame") }
+        out.push("In $function in $unit $one ${std.text.join(m.partners.map({ p => "$p" }), " and ")} $two (instructions ${std.text.join(m.instructions.map({ i => "$i" }), " and ")}). One of these lines uses another variable than the original, or a variable is missing or too much")
+    }
+    out
+}

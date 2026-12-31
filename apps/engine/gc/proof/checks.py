@@ -310,6 +310,11 @@ CASES = {
         lambda a: says(a, "the edit also changes slipFalling__6TMarioFv, and that change has no proof of its own"),
         ["--function", MOVE, "--tries", "100"],
     ),
+    "another variable, and only the stack shows it": (
+        lambda: edit("src/Animal/BeeHive.cpp", 'newAndRegisterObjByEventID(itemEventId, "")', 'newAndRegisterObjByEventID(coinEventId, "")'),
+        lambda a: a["score_before"] < 100 and any("In load__8TBeeHiveFR20JSUMemoryInputStream in mario/Animal/BeeHive the place" in w for w in a["warnings"]),
+        ["--function", "load__8TBeeHiveFR20JSUMemoryInputStream"],
+    ),
     "two tables of the original that no code uses": (
         lambda: edit(SHADE, SHADE_HEAD, SHADE_HEAD + SHADE_TABLES),
         lambda a: a["status"] == "passed" and a["reasons"] == [] and sum("at the same place of its data" in e for e in a["evidence"]) == 2,

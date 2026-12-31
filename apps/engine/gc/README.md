@@ -187,6 +187,14 @@ A row has `unit`, `function`, `original`, `before`, `now` and `state`. `before` 
 
 In the game at a100887be, 12,458 functions have the right instructions and 11,063 of them are at 100%. 6 of those used something wrong that changes how the game plays, all in text that people wrote. Of 88 wrong numbers, names and strings put into functions at 99.6% or more, the check refuses all 86 that change the object.
 
+### A wrong variable
+
+A line can use the wrong variable, and only its place in the stack shows it. In an unfinished function many places are wrong anyway, because the frame is moved as a whole. But each variable of ours still stands for one variable of the original. So `gc check` compares the places in the instructions that agree with the original, where at least five in a row agree. When one place of ours stands for two of the original, or two of ours for one, `warnings` gives the places and the numbers of the instructions.
+
+It warns only about what the edit mixes up, or what shows for the first time because more instructions agree. A variable that is missing or too much gives the same picture, so this never changes `status`.
+
+In the game at a100887be, 10 of the 1,395 unfinished functions with the right instructions have such a place. Of 1,500 wrong variables put into the game, 51 leave all instructions right, and the check warns about 50 of these. A variable that lives in a register has no place in the stack, so the check cannot see that one.
+
 ### Tables that no code uses
 
 An array that nothing reads is refused as padding, and an unused static as a trick. But the original keeps the tables of functions that the linker threw away. `TModelShadow::TModelShadow()` is one of these, and its file still holds two tables of four floats.
@@ -291,7 +299,7 @@ The rules of the game, in its `AGENTS.md`, call some code fake on sight. `fakes`
 
 ## Files
 
-`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks`, `fakes` and `prove` hold the final check, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function.
+`main` reads the call. `project` reads objdiff.json, build.ninja and the report. `build` makes the link folders and compiles. `score` runs objdiff. `elf`, `follow` and `stack` compare objects word by word. `edit` replaces text. `test` holds diff, test and keep. `others` looks for losses in other files after a header edit. `check`, `tricks`, `fakes` and `prove` hold the final check, `sizes`, `values` and `places` what the objects say about the linker map, about what a function uses and about its variables, `shared` what the frames of all functions prove together, and `votes` what each shared change proves alone. `form` asks the same for many texts of one inline function.
 
 ## Build and test
 
